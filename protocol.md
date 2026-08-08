@@ -1,0 +1,294 @@
+# DQVN Protocol Draft
+
+## The basics
+
+DQVN will have two type of communications:
+
+1. node to node
+2. client to node
+
+Nodes will listen on a TCP port for incoming connections, using the same port
+for incoming clients and incoming nodes.
+
+The connection must be unencrypted (clear text), as we wish to accommodate
+connections over ham radio, where encryption to obscure content is not legal.
+
+Each node or client will have an ID and keypair that is generated on first
+use.  These will persist across connections.  The key for the client will be
+different than the key for the callsign (used to sign QSOs).
+
+Messages will be signed by the originator.  The signature validation model
+will be "trust on first use" (TOFU).
+
+Messages will be JSON formatted, using UTF-8 encoding.
+
+Semantics of the message will vary by message type.
+
+Messages will consist of a header, and a payload.  The payload will be
+immutable as a message is passed through the network, but the header will
+change.
+
+Message type should be versioned.  Additive changes to a message type may
+occur without changing the message type version.  Breaking changes to a
+message type must result in a new version.
+
+## Header
+
+Semantics:
+
+* header may be altered as messages traverse from node to node
+* `msgId`, `msgType`, `src`, `dest`, `payload` and `signature` must not be modified
+* `msgId` must not be reused, ever
+* `ttl` must be decremented for each hop
+* `dest` may be `*` to indicate broadcast messages
+* `sourceRoute`, if present, must be popped as the message traverses hop to hop
+* `seenBy` must be appended to as the message traverses the network
+
+```json
+{
+  "msgId": "<unique id>",
+  "msgType": "<string>",
+  "src": "<id>",
+  "dest": "<id>",
+  "sourceRoute": [ "<id1>", "<id2>", "<id_n>" ],
+  "seenBy": [ "<id1>", "<id2>", "<id_n>" ],
+  "ttl": <int>,
+  "payload": "<base64>",
+  "signature": "<base64>"
+}
+```
+
+## Node Hello `nodeHello_v1` payload
+
+Semantics: one hop, sent by listening node upon receiving a connection.  May
+also be sent from node to node upon connecting.
+
+```json
+{
+  "id": "<id>",
+  "userAgent": "dqvn_node v0.0.1",
+  "comment": "administered by CALLSIGN; see qrz.com for contact info"
+  "listeningOn": [ "129.21.3.103:16230", "[2600:0420:f5:59::73]:16230", ],
+  "publicKey": <PEM base64>,
+  "networkParams": {
+    "netName": "test",
+    "defaultPort": 16230,
+    "bucketSize_min": 5,
+    "hashDifficulty": [
+      {
+        "expr": "$year <= 2026", /* QSO year */
+        "algo": "argon2id_v13",
+        "params": { "iterations": 2, "mem_mib": 512, "threads": 4, "version": 19 }
+      },
+      {
+        "expr": "$year == 2027",
+        "algo": "argon2id_v13",
+        "params": { "iterations": 3, "mem_mib": 512, "threads": 4, "version": 19 }
+      },
+      .. etc ..
+    ]
+    .. etc ..
+  }
+}
+```
+
+
+## Client Hello `clientHello_v1` payload
+
+Semantics: one hop, sent by client after receiving Node Hello. This provides
+the public key of the client, not of the callsign.
+
+```json
+{
+  "id": "<id>",
+  "userAgent": "dqvn_client v0.0.1",
+  "comment": "operated by CALLSIGN"
+  "publicKey": <PEM base64>,
+}
+```
+
+
+## Error `error_v1` payload
+
+Semantics: multi-hop, sent by any system in response to an invalid request or
+other problem.  Uses source routing.
+
+```json
+{
+  "origin": "<id>",
+  "inResponseTo": "<msgId>",
+  "errorNum": <num>,
+  "errorMsg": "Error description",
+}
+```
+
+
+## Goodbye `goodbye_v1` payload
+
+Semantics: one hop, sent to connections when disconnecting.  After receipt,
+either side may terminate the connection.
+
+```json
+{
+  "origin": "<id>",
+  "inResponseTo": "<msgId>", /* optional */
+  "reason": "Reason for disconnecting",
+  "shouldReconnect": true,
+}
+```
+
+
+## Node discovery request `nodeDiscoveryReq_v1` payload
+
+Semantics: one hop, sent by client or node after Hello handshake and periodically.
+
+```json
+{
+  "reqCount": 64
+}
+```
+
+
+## Node discovery response `nodeDiscoveryResp_v1` payload
+
+Semantics: one hop, sent by node in response to Node discovery request.
+
+```json
+{
+  "nodes": [
+    { 
+      "id": "<id1>",
+      "userAgent": "dqvn_node v0.0.1",
+      "comment": "administered by CALLSIGN"
+      "listeningOn": [ "129.21.3.103:16230", "[2600:0420:f5:59::73]:16230", ],
+      "publicKey": <PEM base64>,
+    },
+    { 
+      "id": "<id2>",
+      "userAgent": "dqvn_node v0.0.1",
+      "comment": "administered by CALLSIGN"
+      "listeningOn": [ "129.21.3.104:16230", "[2600:0420:f5:59::88]:16230", ],
+      "publicKey": <PEM base64>,
+    },
+  ]
+}
+```
+
+## Client subscription request `subscribeReq_v1` payload
+
+Semantics: sent by client, one hop.  Indicates callsigns that the client wants
+to get new QSL messages for.
+
+```json
+{
+  "callsigns": [
+    "CALL",
+    "CALL/*",
+    "*/CALL",
+    "*/CALL/*"
+  ]
+}
+```
+
+## Subscription response `subscribeResp_v1` payload
+
+Semantics: sent by node to client, one hop.  Indicates callsigns client is
+currently subscribed to.
+
+```json
+{
+  "callsigns": [
+    "CALL",
+    "CALL/*",
+    "*/CALL",
+    "*/CALL/*"
+  ]
+}
+```
+
+## QSO Submission `qso_v1` payload
+
+Semantics: sent by client, broadcast to all nodes
+
+```json
+{
+  "hashedQsoVariants": [
+    {
+      "matchHash": "q9zCHTV9HegMCTI98NkjzJIpG3KQtSA5eq1x8PdrEkQ",
+      "version": 0,
+      "payload": "fk7EE-IMIZCij0mEm_-t8A:m2oNs01....hx3IASBCAo:DJDPQqUndudZ4tvB1M37Bg",
+      "keypart": "dn--DOZ55eIj1W7U-NnSi0nBYJZahoaYctDQJwVYzPs"
+    },
+    {
+      "matchHash": "-Onp_sNhQHOTTNfziWvhi1lpe7BWKqdFP_Ii9ztNPTc",
+      "version": 0,
+      "payload": "T3CZEczUhbO8MtqwSWVTfw:nk7UVcCY...y_m5n7eI:A6vnZxql4g5EiOTjlJr0yA",
+      "keypart": "xZ1lvlI6h9vyDhSxm6GaylTyoxXAJUl9Ouywu03y5AE"
+    },
+    {
+      "matchHash": "qdXA35CZY1BsP-dZrH322FooURO8yut3I1_FlU4gmmY",
+      "version": 0,
+      "payload": "g8wW1jMoHsmj_J1E8ajlKA:x3qCOGfv...t4uG7yqu:KRPWaVWTsgbGjzfbYFIyzQ",
+      "keypart": "HrgMjoCUIHn89FU-jjOnhZjfFHE8BpBl4z-FIFewDi8"
+    }
+  ],
+  "signature": "9TAJ4IoXiQtSO8FOuaXO0b9d8OrleAL0Ay7cCXGUVOKAomvzMcCBVsyhw1TW-XEPBmlPnZsUqIShlAzWQnkSCg",
+  "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPsXiVKmWtX/ovCIwymtFoEtzuDthWKq+CknOawA7wSI=\n-----END PUBLIC KEY-----\n"
+}
+```
+
+
+## QSL notice `qsl_v1` payload
+
+Semantics: sent by node upon validated match, broadcast to all nodes; relayed
+to clients with matching subscriptions.  Nodes and clients will accumulate
+signatures and store them.
+
+```json
+{
+  "qsl": {
+    "qsoDateUtc": "2026-04-10",
+    "band": "20m",
+    "mode": "SSB",
+    "callA": {
+      "callsign": "K1ABC",
+      "awards": {
+        "dxccName": "United States of America",
+        "dxccNum": 291,
+        "state": "CT"
+        "county": "Fairfield"
+        "cqZone": 5,
+        "ituZone": 8,
+        "grid4": "FN31",
+        "grid6": "FN31gh",
+      }
+    }
+    "callB": {
+      "callsign": "W2DEF",
+      "awards":  {
+        "dxccName": "United States of America",
+        "dxccNum": 291,
+        "state": "NY"
+        "county": "Hamilton"
+        "cqZone": 5,
+        "ituZone": 8,
+        "grid4": "FN23",
+        "grid6": "FN23tl",
+        "pota": "US-2001",
+      }
+    }
+  }
+  "signedBy": [
+    {
+      "id": <id1>,
+      "signature": <base64>
+      "publicKey": <pem>
+    },
+    {
+      "id": <id2>,
+      "signature": <base64>
+      "publicKey": <pem>
+    },
+  ]
+}
+```

@@ -1,0 +1,44 @@
+# Design questions To Do
+
+[ ] how to prevent association of public key and callsign?  would reduce hash
+    entropy significantly.
+[ ] are anti-spam measures impossible in principle?
+[ ] consider network-wide canonicalization specification of mode, etc.
+[ ] consider client key versioning and rotation
+[ ] consider time-limited keys with expiration
+[ ] document key compromise/loss procedures; key revocation?
+[ ] clarify versioned QSOs with updated award data -- need to keep all
+    previous, and verify signatures match the pubkey for original and all later
+    versions
+[ ] document de-duplication on accidental QSO resubmission (only IV will differ)
+[ ] envelope metadata to prevent submission replay attacks?
+[ ] envelope metadata to prevent modification in flight
+[x] license decision - GPLv3/LGPL?  BSD 2 clause?
+[x] update readme to note that post-match, public keys will correspond to a
+    known callsign.  this reduces search space.  examine implications.  Allow
+    clients to use the same key for multiple callsigns?  Does this matter?
+    ANSWER: doesn't make a difference, as you could always target particular
+    callsigns for match.  With your callsign known and his callsign known, the
+    search space is just 28 bits for band, mode and timestamp.  This is only
+    310 days at 100ms per hash.  Inconvenient but not impossible.
+[x] IDEA: every year we ratchet up the hash requirements
+    * reject qsos with the wrong hash parameters for the year
+    * submission contains hash parameters: time_cost, memory_cost, paralleism
+    * requires a release every year?
+    * pre-plan a few years ahead. e.g.:
+        i.e QSOs for <= 2026 have time_cost=2,memory_cost=512MB
+        but 2027 has time_cost=2,memory cost=768MB
+        and 2028 has time_cost=2,memory cost=1024MB
+        and 2029 has time_cost=3,memory_cost=512MB
+        and 2030 has time_cost=3,memory_cost=768MB
+        and 2030 has time_cost=3,memory_cost=1024MB
+        time: 2; mem: 512.0 MiB; threads: 4 => average 355 ms
+        time: 3; mem: 512.0 MiB; threads: 4 => average 449 ms
+        time: 4; mem: 512.0 MiB; threads: 6 => average 493 ms
+        time: 2; mem: 768.0 MiB; threads: 4 => average 542 ms
+        time: 3; mem: 768.0 MiB; threads: 4 => average 705 ms
+        time: 2; mem: 1024.0 MiB; threads: 4 => average 726 ms
+        time: 4; mem: 768.0 MiB; threads: 6 => average 795 ms
+        time: 3; mem: 1024.0 MiB; threads: 4 => average 957 ms
+        time: 4; mem: 1024.0 MiB; threads: 6 => average 1075 ms
+    * modern CPUs double single-thread performance in 3-4 years
