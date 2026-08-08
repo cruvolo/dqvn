@@ -1,0 +1,62 @@
+# (c)2026 Chris Ruvolo K2CR. All rights reserved.
+# License: 2-clause BSD
+#
+# linux.mk -- linux build config
+#
+
+CC=/usr/bin/gcc
+CXX=/usr/bin/g++
+AR=/usr/bin/ar
+
+ARCREATE = crs
+
+PERL=/usr/bin/perl
+TOUCH=/bin/touch
+MKDIR=/bin/mkdir
+MKDIRALL=$(MKDIR) -p
+CTAGS=/usr/bin/ctags
+INSTALL=/usr/bin/install
+
+# file extensions for this platform
+# D = dynamic libs; A = static libs; O = object files; E = exes
+D:=.so
+A:=.a
+O:=.o
+E:=
+
+CFLAGS += -fPIC -Wall -Werror
+CXXFLAGS += -xc++ -std=c++17
+
+#LDFLAGS += -L$(ISVINSTDIR)/lib
+SOFLAGS += -shared $(LDFLAGS)
+
+# debug options
+# no optimization, debug, want symbols
+ifeq ($(BUILD), debug)
+  CFLAGS += -O0 -g
+  CPPFLAGS += -DDEBUG -UNDEBUG
+endif
+
+# ship options
+# optimize, no debug, want symbols (for core file debugging)
+ifeq ($(BUILD), ship)
+  CFLAGS += -O3 -g
+  CPPFLAGS += -UDEBUG -DNDEBUG
+endif
+
+CCMD = $(CC) -c $(CFLAGS) $(CPPFLAGS) -o $(OUTDIR)/$@ $<
+CPPCMD = $(CC) -E -dD -dI $(CFLAGS) $(CPPFLAGS) -o $(OUTDIR)/$@ $<
+CASMCMD = $(CC) -S -fverbose-asm $(CFLAGS) $(CPPFLAGS) -o $(OUTDIR)/$@ $<
+
+CXXCMD = $(CXX) -c $(CFLAGS) $(CPPFLAGS) $(CXXFLAGS) -o $(OUTDIR)/$@ $<
+CXXPPCMD = $(CXX) -E -dD -dI $(CFLAGS) $(CPPFLAGS) $(CXXFLAGS) \
+	   -o $(OUTDIR)/$@ $<
+CXXASMCMD = $(CXX) -S -fverbose-asm $(CFLAGS) $(CPPFLAGS) $(CXXFLAGS) \
+	    -o $(OUTDIR)/$@ $<
+
+LINKCMD = $(CC) -o $(OUTDIR)/$@
+CXXLINKCMD = $(CXX) -o $(OUTDIR)/$@
+
+DEPENDCXX = $(CXX) -M $(CFLAGS) $(CPPFLAGS) $(CXXFLAGS)
+DEPENDCC = $(CC) -M $(CFLAGS) $(CPPFLAGS)
+

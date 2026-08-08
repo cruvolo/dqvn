@@ -1,0 +1,33 @@
+# (c)2026 Chris Ruvolo K2CR. All rights reserved.
+# License: 2-clause BSD
+#
+# Skeleton Makefile
+#
+
+# if a top-level checkout
+#TOPDIR := $(shell realpath `pwd`)
+#export TOPDIR
+
+# initialization makefile
+include $(TOPDIR)/makefiles/start.mk
+
+# include any outside component makefiles here
+# e.g.:
+#include $(TOPDIR)/makefiles/lib/foo.mk
+
+# list any subdirectories to be traversed here
+#SUBDIRS =
+
+# C or C++ program
+#
+#EXES = progname
+#
+#progname_CXXFILES = file1.cpp file2.cpp
+#progname_CFILES = file3.c file4.c
+#progname_OBJS = $(progname_CFILES:.c=$O) $(progname_CXXFILES:.cpp=$O)
+#progname_LIBS = -lpcap
+#progname: $(progname_OBJS)
+
+# include the main makefiles
+include $(TOPDIR)/makefiles/rules.mk
+

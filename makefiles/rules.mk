@@ -1,0 +1,200 @@
+# (c)2026 Chris Ruvolo K2CR. All rights reserved.
+# License: 2-clause BSD
+#
+# rules.mk: GNU Makefile build rules
+#
+
+default: all
+all:
+	$(MAKE) outdirs
+	$(MAKE)	derived
+	$(MAKE)	depend
+	$(MAKE) libs
+	$(MAKE) exes
+	$(MAKE) tests
+
+#preparation
+prep:
+	$(MAKE) outdirs
+	$(MAKE)	derived
+	$(MAKE)	depend
+
+
+# recurse to subdirectories
+.PHONY: subdirs
+subdirs:
+	@for dir in $(SUBDIRS); do \
+		echo $(MAKE) -C $$dir $(MAKECMDGOALS); \
+		$(MAKE) -C $$dir $(MAKECMDGOALS); \
+	done
+
+#
+# manage output directories
+#
+VPATH=$(OUTDIR)
+
+.PHONY: outdirs
+outdirs: subdirs
+	@if [ "$(BUILD)" = "" ]; then \
+		echo "BUILD not set."; \
+		exit 1; \
+	fi;
+	$(MKDIRALL) $(OUTDIR)
+
+.PHONY: clean
+clean: subdirs
+	-rm -rf $(OUTDIR)/*
+
+.PHONY: realclean
+realclean: clean-derived subdirs
+	-rm -rf out
+
+#
+# building native C and C++ code
+#
+
+%.o: %.c
+	$(CCMD)
+
+%.o: %.cpp
+	$(CXXCMD)
+
+%.ii: %.c
+	$(CPPCMD)
+
+%.ii: %.cpp
+	$(CXXPPCMD)
+
+%.s: %.c
+	$(CASMCMD)
+
+%.s: %.cpp
+	$(CXXASMCMD)
+
+# all of the binaries to build
+BUILDEXES = $(EXES) $(EXES_$(OS))
+
+# all of the test binaries to build
+BUILDTESTS = $(TESTEXES) $(TESTEXES_$(OS))
+
+# all of the libraries to build
+BUILDLIBS = $(LIBS) $(LIBS_$(OS))
+
+# includes
+INCFLAGS = $(addprefix -I,$(INCPATH) .)
+CPPFLAGS += $(INCFLAGS)
+
+# executables:
+$(BUILDEXES): $($@_OBJS) $($@_LIBS)
+	@if [ "$(strip $($@_CXXFILES))" = "" ]; then \
+	echo $(LINKCMD) $(LDFLAGS) -o $(OUTDIR)/$@ \
+		$(addprefix $(OUTDIR)/,$($@_OBJS)) $($@_LIBS) ;\
+	$(LINKCMD) $(LDFLAGS) -o $(OUTDIR)/$@ \
+		$(addprefix $(OUTDIR)/,$($@_OBJS)) $($@_LIBS) ;\
+	else \
+	echo $(CXXLINKCMD) $(LDFLAGS) -o $(OUTDIR)/$@ \
+		$(addprefix $(OUTDIR)/,$($@_OBJS)) $($@_LIBS);\
+	$(CXXLINKCMD) $(LDFLAGS) -o $(OUTDIR)/$@ \
+		$(addprefix $(OUTDIR)/,$($@_OBJS)) $($@_LIBS);\
+	fi
+
+$(BUILDTESTS): $($@_OBJS) $($@_LIBS)
+	@if [ "$(strip $($@_CXXFILES))" = "" ]; then \
+	echo $(LINKCMD) $(LDFLAGS) -o $(OUTDIR)/$@ \
+		$(addprefix $(OUTDIR)/,$($@_OBJS)) $($@_LIBS) ;\
+	$(LINKCMD) $(LDFLAGS) -o $(OUTDIR)/$@ \
+		$(addprefix $(OUTDIR)/,$($@_OBJS)) $($@_LIBS) ;\
+	else \
+	echo $(CXXLINKCMD) $(LDFLAGS) -o $(OUTDIR)/$@ \
+		$(addprefix $(OUTDIR)/,$($@_OBJS)) $($@_LIBS);\
+	$(CXXLINKCMD) $(LDFLAGS) -o $(OUTDIR)/$@ \
+		$(addprefix $(OUTDIR)/,$($@_OBJS)) $($@_LIBS);\
+	fi
+
+# dynamic lib: use $D
+%.so: $($*_OBJS) $($*_LIBS)
+	@if [ "$(strip $($*_CXXFILES))" = "" ]; then \
+	echo $(LINKCMD) $(SOFLAGS) -o $(OUTDIR)/$@ \
+		$(addprefix $(OUTDIR)/, $($*_OBJS)) $($*_LIBS) ; \
+	$(LINKCMD) $(SOFLAGS) -o $(OUTDIR)/$@ \
+		$(addprefix $(OUTDIR)/, $($*_OBJS)) $($*_LIBS) ; \
+	else \
+	echo $(CXXLINKCMD) $(SOFLAGS) -o $(OUTDIR)/$@ \
+		$(addprefix $(OUTDIR)/, $($*_OBJS)) $($*_LIBS) ; \
+	$(CXXLINKCMD) $(SOFLAGS) -o $(OUTDIR)/$@ \
+		$(addprefix $(OUTDIR)/, $($*_OBJS)) $($*_LIBS) ; \
+	fi
+
+# static lib: use $A
+%.a: $($*_OBJS)
+	$(AR) $(ARCREATE) $(OUTDIR)/$@ $(addprefix $(OUTDIR)/, $($*_OBJS))
+
+exes: subdirs $(BUILDEXES)
+
+# test binaries are separate from exes; `make test` builds and runs them
+tests: subdirs $(BUILDTESTS)
+
+# Run every test binary; a nonzero exit fails the build (so CI fails on a
+# failing test).  The framework adds no rpath, so LD_LIBRARY_PATH is populated
+# from each test's <exe>_LDPATH variable (a colon-separated list of library
+# directories, e.g. LIB_DQVN_LDPATH from libdqvn.mk), preserving any
+# pre-existing value from the environment.
+.PHONY: test
+test: tests
+	@$(foreach t,$(BUILDTESTS),echo "  test: $(t)"; \
+	  LD_LIBRARY_PATH="$($(t)_LDPATH)$${LD_LIBRARY_PATH:+:$$LD_LIBRARY_PATH}" \
+	  $(OUTDIR)/$(t) || exit 1; )
+
+libs: subdirs $(BUILDLIBS)
+
+DEPENDFILE=$(OUTDIR)/depend
+
+CXXFILES := $(foreach exe, $(BUILDEXES), $($(exe)_CXXFILES)) \
+	$(foreach lib, $(BUILDLIBS), $($(subst $(strip $A),,$(lib))_CXXFILES)) \
+	$(foreach lib, $(BUILDLIBS), $($(subst $(strip $D),,$(lib))_CXXFILES))
+
+CFILES := $(foreach exe, $(BUILDEXES), $($(exe)_CFILES)) \
+	$(foreach lib, $(BUILDLIBS), $($(subst $(strip $A),,$(lib))_CFILES)) \
+	$(foreach lib, $(BUILDLIBS), $($(subst $(strip $D),,$(lib))_CFILES))
+
+OBJFILES := $(subst .cpp,$(strip $O),$(CXXFILES)) \
+	$(subst .c,$(strip $O),$(CFILES))
+
+objs: $(OBJFILES)
+
+#
+# Misc
+#
+
+.PHONY: tags
+tags:
+	cd $(LMTOP) ; $(CTAGS) -R -f $@
+
+#
+# derived files
+#
+derived: $(DERIVEDFILES) subdirs
+
+clean-derived:
+ifneq ($(strip $(DERIVEDFILES)),)
+	-rm -f $(DERIVEDFILES)
+endif
+
+#
+# automatic makefile dependencies
+#
+.PHONY: depend
+depend: $(OUTDIR) subdirs $(CFILES) $(CXXFILES)
+ifneq ($(strip $(CXXFILES) $(CFILES)),)
+	rm -f $(DEPENDFILE)
+	touch $(DEPENDFILE)
+endif
+ifneq ($(strip $(CXXFILES)),)
+	$(DEPENDCXX) $(CXXFILES) >> $(DEPENDFILE)
+endif
+ifneq ($(strip $(CFILES)),)
+	$(DEPENDCC) $(CFILES) >> $(DEPENDFILE)
+endif
+
+# should come last in this file?
+-include $(DEPENDFILE)
