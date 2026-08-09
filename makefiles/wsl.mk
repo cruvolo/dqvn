@@ -3,7 +3,7 @@
 #
 # wsl.mk
 #
-# use to build win64 exes under WSL
+# use to build native win64 exes under a WSL build system
 #
 # TODO FIXME UNTESTED
 # NEEDS MAINTAINER

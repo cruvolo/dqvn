@@ -12,7 +12,23 @@ INCPATH += ../include
 INCPATH += $(INC_CRYPTO)
 INCPATH += $(INC_NLJSON)
 
-libdqvn_CXXFILES = libdqvn.cpp Base64.cpp Bytes.cpp HashProfile.cpp
+libdqvn_CXXFILES = libdqvn.cpp Base64.cpp Bytes.cpp HashProfile.cpp Platform.cpp
+
+# The per-OS platform implementation is compiled in to match the single #ifdef
+# in Platform::instance(): linux compiles with __linux__, macos with __APPLE__,
+# and the wsl build uses the mingw64 cross-compiler (x86_64-w64-mingw32-g++,
+# see makefiles/wsl.mk) to target native win64, so it defines _WIN32 and uses
+# the Windows implementation.  The child headers are portable, so only the
+# child .cpp must be chosen by the build OS.
+ifeq ($(OS),linux)
+libdqvn_CXXFILES += LinuxPlatform.cpp
+else ifeq ($(OS),macos)
+libdqvn_CXXFILES += MacOSPlatform.cpp
+else ifeq ($(OS),wsl)
+libdqvn_CXXFILES += WindowsPlatform.cpp
+else
+$(error unsupported OS "$(OS)" for the Platform hierarchy; expected linux, macos, or wsl)
+endif
 libdqvn_OBJS = $(libdqvn_CFILES:.c=$O) $(libdqvn_CXXFILES:.cpp=$O)
 libdqvn_LIBS = $(LIB_CRYPTO) $(LIB_NLJSON)
 libdqvn$D: $(libdqvn_OBJS)

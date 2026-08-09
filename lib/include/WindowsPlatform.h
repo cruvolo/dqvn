@@ -1,0 +1,24 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+#ifndef DQVN_WINDOWSPLATFORM_H
+#define DQVN_WINDOWSPLATFORM_H
+
+#include "Platform.h"
+
+namespace dqvn
+{
+    // Windows implementation of the platform layer.
+    //
+    // This header must stay free of OS-specific includes: Platform.cpp
+    // includes it unconditionally.  OS headers belong in WindowsPlatform.cpp.
+    class WindowsPlatform : public Platform
+    {
+    public:
+        std::string os_name() const override;
+        std::string hostname() const override;
+        int64_t pid() const override;
+    };
+}
+
+#endif
