@@ -7,7 +7,9 @@
 #include "MacOSPlatform.h"
 
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <unistd.h>
@@ -36,5 +38,15 @@ namespace dqvn
     MacOSPlatform::pid() const
     {
         return static_cast<int64_t>(::getpid());
+    }
+
+    std::string
+    MacOSPlatform::config_directory() const
+    {
+        // Apple's convention for per-user application data.
+        const char* home = std::getenv("HOME");
+        if (home == nullptr)
+            throw std::runtime_error("MacOSPlatform::config_directory: HOME is not set");
+        return (std::filesystem::path(home) / "Library" / "Application Support" / "dqvn").string();
     }
 }

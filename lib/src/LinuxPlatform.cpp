@@ -4,7 +4,9 @@
 #include "LinuxPlatform.h"
 
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <unistd.h>
@@ -34,5 +36,20 @@ namespace dqvn
     LinuxPlatform::pid() const
     {
         return static_cast<int64_t>(::getpid());
+    }
+
+    std::string
+    LinuxPlatform::config_directory() const
+    {
+        // XDG Base Directory Specification: $XDG_CONFIG_HOME/dqvn, falling back
+        // to $HOME/.config/dqvn.
+        const char* xdg = std::getenv("XDG_CONFIG_HOME");
+        if (xdg != nullptr && *xdg != '\0') {
+            return (std::filesystem::path(xdg) / "dqvn").string();
+        }
+        const char* home = std::getenv("HOME");
+        if (home == nullptr)
+            throw std::runtime_error("LinuxPlatform::config_directory: neither XDG_CONFIG_HOME nor HOME is set");
+        return (std::filesystem::path(home) / ".config" / "dqvn").string();
     }
 }

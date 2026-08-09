@@ -19,8 +19,9 @@ namespace dqvn
     //
     // The class also manages the profile set as a whole.  The planned ratchet
     // is available from defaults(); profiles can be persisted to and loaded
-    // from a JSON configuration file under $HOME/.config/dqvn/; and
-    // get_for_date()/get_for_timestamp() select the profile for a QSO's UTC
+    // from a JSON configuration file in the platform configuration directory
+    // (dqvn::Platform::config_directory()); and get_for_date()/get_for_timestamp()
+    // select the profile for a QSO's UTC
     // date, throwing std::out_of_range when no profile covers that year
     // (e.g. after 2031, until the ratchet table is extended).
     //
@@ -47,8 +48,10 @@ namespace dqvn
         // The default profile set: the planned difficulty ratchet.
         static std::vector<HashProfile> defaults();
 
-        // Location of the profile configuration file, $HOME/.config/dqvn/.
-        // Throws std::runtime_error if HOME is not set.
+        // Location of the profile configuration file, hashprofiles.json in
+        // the platform configuration directory (dqvn::Platform::
+        // config_directory()).  Throws std::runtime_error if the platform
+        // cannot determine a configuration directory.
         static std::string config_path();
 
         // Persist the profile set, creating the config directory as needed.

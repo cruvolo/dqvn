@@ -7,6 +7,8 @@
 
 #include "WindowsPlatform.h"
 
+#include <cstdlib>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <windows.h>
@@ -36,5 +38,18 @@ namespace dqvn
     WindowsPlatform::pid() const
     {
         return static_cast<int64_t>(::GetCurrentProcessId());
+    }
+
+    std::string
+    WindowsPlatform::config_directory() const
+    {
+        // Roaming per-user application data.  %APPDATA% is set by the shell to
+        // C:\Users\<name>\AppData\Roaming.  (SHGetKnownFolderPath with
+        // FOLDERID_RoamingAppData is the API equivalent, but it needs the
+        // Shell32 import; the env var is sufficient here.)
+        const char* appdata = std::getenv("APPDATA");
+        if (appdata == nullptr)
+            throw std::runtime_error("WindowsPlatform::config_directory: APPDATA is not set");
+        return (std::filesystem::path(appdata) / "dqvn").string();
     }
 }

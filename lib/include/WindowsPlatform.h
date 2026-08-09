@@ -22,6 +22,7 @@ namespace dqvn
         std::string os_name() const override;
         std::string hostname() const override;
         int64_t pid() const override;
+        std::string config_directory() const override;
     };
 }
 

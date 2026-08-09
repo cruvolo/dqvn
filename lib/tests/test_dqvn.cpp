@@ -586,28 +586,36 @@ HashProfileSuite::testGetForYearGap()
 void
 HashProfileSuite::testConfigPath()
 {
-    // The config lives under $HOME/.config/dqvn/.
+    // The config lives in the platform configuration directory, which on
+    // Linux is $XDG_CONFIG_HOME/dqvn with a $HOME/.config/dqvn fallback (see
+    // dqvn::Platform::config_directory()).  Unset XDG_CONFIG_HOME for the
+    // duration so the $HOME/.config branch is exercised deterministically;
+    // restore both variables afterwards so the environment is unchanged for
+    // any later test.
+    const bool had_xdg = (std::getenv("XDG_CONFIG_HOME") != nullptr);
+    const std::string saved_xdg = had_xdg ? std::string(std::getenv("XDG_CONFIG_HOME")) : std::string();
+    const bool had_home = (std::getenv("HOME") != nullptr);
+    const std::string saved_home = had_home ? std::string(std::getenv("HOME")) : std::string();
+
+    ::unsetenv("XDG_CONFIG_HOME");  // POSIX; these live in the global namespace, not std
     const char* home = std::getenv("HOME");
     CPPUNIT_ASSERT(home != nullptr);
     const std::string path = HashProfile::config_path();
     CPPUNIT_ASSERT(path.rfind(home, 0) == 0);
     CPPUNIT_ASSERT(path.find("/.config/dqvn/hashprofiles.json") != std::string::npos);
 
-    // Without HOME the location cannot be determined; restore HOME afterwards
-    // so the environment is unchanged for any later test.
-    const bool had_home = (std::getenv("HOME") != nullptr);
-    const std::string saved_home = had_home ? std::string(std::getenv("HOME")) : std::string();
-    ::unsetenv("HOME");  // POSIX; these live in the global namespace, not std
+    // Without HOME (and XDG_CONFIG_HOME) the location cannot be determined.
+    ::unsetenv("HOME");
     bool threw = false;
     try {
         (void)HashProfile::config_path();
     } catch (const std::runtime_error&) {
         threw = true;
     }
-    if (had_home)
-        ::setenv("HOME", saved_home.c_str(), 1);
-    else
-        ::unsetenv("HOME");
+
+    // Restore the environment before asserting so a failure cannot leak state.
+    if (had_xdg) ::setenv("XDG_CONFIG_HOME", saved_xdg.c_str(), 1); else ::unsetenv("XDG_CONFIG_HOME");
+    if (had_home) ::setenv("HOME", saved_home.c_str(), 1); else ::unsetenv("HOME");
     CPPUNIT_ASSERT(threw);
 }
 
@@ -798,6 +806,8 @@ class PlatformSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testOsName);
     CPPUNIT_TEST(testHostname);
     CPPUNIT_TEST(testPid);
+    CPPUNIT_TEST(testConfigDirectory);
+    CPPUNIT_TEST(testConfigDirectoryEnv);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -805,6 +815,8 @@ public:
     void testOsName();
     void testHostname();
     void testPid();
+    void testConfigDirectory();
+    void testConfigDirectoryEnv();
 };
 
 // The compile-time operating system, mirroring the single #ifdef in
@@ -859,6 +871,61 @@ PlatformSuite::testPid()
     CPPUNIT_ASSERT(pid > 0);
     // The PID is stable for the lifetime of the process.
     CPPUNIT_ASSERT_EQUAL(pid, dqvn::Platform::instance().pid());
+}
+
+void
+PlatformSuite::testConfigDirectory()
+{
+    // The config directory is dqvn-specific and absolute on every platform
+    // (Linux XDG, macOS Application Support, Windows %APPDATA%), so this runs
+    // against whichever implementation is compiled in; only the Linux build is
+    // verified here.
+    const std::string dir = dqvn::Platform::instance().config_directory();
+    CPPUNIT_ASSERT(!dir.empty());
+    CPPUNIT_ASSERT(std::filesystem::path(dir).is_absolute());
+    CPPUNIT_ASSERT_EQUAL(std::string("dqvn"),
+                         std::filesystem::path(dir).filename().string());
+}
+
+void
+PlatformSuite::testConfigDirectoryEnv()
+{
+    // The governing environment variable differs per OS.  Only the __linux__
+    // branch ($XDG_CONFIG_HOME with a $HOME/.config fallback) is exercised by
+    // CI; the macOS ($HOME/Library/Application Support) and Windows (%APPDATA%)
+    // env behavior is untested, so those builds run this as a no-op.
+#ifdef __linux__
+    const bool had_xdg = (std::getenv("XDG_CONFIG_HOME") != nullptr);
+    const std::string saved_xdg = had_xdg ? std::string(std::getenv("XDG_CONFIG_HOME")) : std::string();
+    const bool had_home = (std::getenv("HOME") != nullptr);
+    const std::string saved_home = had_home ? std::string(std::getenv("HOME")) : std::string();
+
+    // $XDG_CONFIG_HOME wins when set.
+    ::setenv("XDG_CONFIG_HOME", "/tmp/dqvn-xdg", 1);
+    ::setenv("HOME", "/tmp/dqvn-home", 1);
+    const std::string xdg_dir = dqvn::Platform::instance().config_directory();
+
+    // Without XDG_CONFIG_HOME, fall back to $HOME/.config.
+    ::unsetenv("XDG_CONFIG_HOME");
+    const std::string home_dir = dqvn::Platform::instance().config_directory();
+
+    // Without either, the location cannot be determined.
+    ::unsetenv("HOME");
+    bool threw = false;
+    try {
+        (void)dqvn::Platform::instance().config_directory();
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+
+    // Restore the environment before asserting so a failure cannot leak state.
+    if (had_xdg) ::setenv("XDG_CONFIG_HOME", saved_xdg.c_str(), 1); else ::unsetenv("XDG_CONFIG_HOME");
+    if (had_home) ::setenv("HOME", saved_home.c_str(), 1); else ::unsetenv("HOME");
+
+    CPPUNIT_ASSERT_EQUAL((std::filesystem::path("/tmp/dqvn-xdg") / "dqvn").string(), xdg_dir);
+    CPPUNIT_ASSERT_EQUAL((std::filesystem::path("/tmp/dqvn-home") / ".config" / "dqvn").string(), home_dir);
+    CPPUNIT_ASSERT(threw);
+#endif
 }
 
 // Prints one line per test as it completes: the test name plus its PASS/FAIL

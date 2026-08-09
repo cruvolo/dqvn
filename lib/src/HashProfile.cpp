@@ -3,6 +3,8 @@
 
 #include "HashProfile.h"
 
+#include "Platform.h"
+
 #include <cctype>
 #include <cstdlib>
 #include <ctime>
@@ -146,10 +148,8 @@ HashProfile::defaults()
 std::string
 HashProfile::config_path()
 {
-    const char* home = std::getenv("HOME");
-    if (home == nullptr)
-        throw std::runtime_error("HashProfile::config_path: HOME environment variable is not set");
-    return std::string(home) + "/.config/dqvn/" + kConfigFilename;
+    return (std::filesystem::path(Platform::instance().config_directory()) /
+            kConfigFilename).string();
 }
 
 void
