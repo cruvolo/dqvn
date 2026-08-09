@@ -22,7 +22,8 @@ namespace dqvn
 std::string
 Base64::encode_std_padded(const std::vector<uint8_t>& data)
 {
-    BIO *bmem, *b64;
+    BIO *bmem = nullptr;
+    BIO *b64 = nullptr;
     BUF_MEM *bptr;
     std::string result;
 
