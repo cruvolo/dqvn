@@ -86,8 +86,9 @@ HashProfile::to_json() const
     return j;
 }
 
-// j.at() raises nlohmann::json::out_of_range (a std::out_of_range) for a
-// missing key; callers wrap that with file context.
+// j.at() raises nlohmann::json::out_of_range (derived from std::exception,
+// not std::out_of_range) for a missing key; callers wrap that with file
+// context.
 HashProfile
 HashProfile::from_json(const nlohmann::json& j)
 {
