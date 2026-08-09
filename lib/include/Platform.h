@@ -15,9 +15,8 @@ namespace dqvn
     // implemented by the per-OS subclass that Platform::instance() selects at
     // compile time.
     //
-    // All methods are stubs for now: the hierarchy exists to establish the
-    // abstraction before real implementations are needed.  Each method's doc
-    // comment notes the OS calls the real implementation will use.
+    // Only the Linux implementation (LinuxPlatform.cpp) is exercised by CI and
+    // the unit tests; the macOS and Windows implementations are untested.
     class Platform
     {
     public:
@@ -27,13 +26,13 @@ namespace dqvn
         // "windows".  Used in log lines and user-visible strings.
         virtual std::string os_name() const = 0;
 
-        // Local hostname, used for node identity and logging.  Real
-        // implementations use ::gethostname() on POSIX and ::GetComputerNameA()
-        // on Windows.
+        // Local hostname, used for node identity and logging.  Implemented
+        // with ::gethostname() on POSIX and ::GetComputerNameA() on Windows.
+        // Throws std::runtime_error if the hostname cannot be determined.
         virtual std::string hostname() const = 0;
 
         // Process ID of the calling process, used to disambiguate log and temp
-        // file names.  Real implementations use ::getpid() on POSIX and
+        // file names.  Implemented with ::getpid() on POSIX and
         // ::GetCurrentProcessId() on Windows.
         virtual int64_t pid() const = 0;
 

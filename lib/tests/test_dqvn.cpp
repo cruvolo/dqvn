@@ -26,6 +26,7 @@
 #include "Base64.h"
 #include "Bytes.h"
 #include "HashProfile.h"
+#include "Platform.h"
 
 // The other suites call into dqvn with fully qualified names; the
 // HashProfileSuite below uses the class heavily, so bring just that one name
@@ -783,6 +784,81 @@ HashProfileSuite::testFromJsonInvalid()
     bad_range["first_year"] = 2030;
     bad_range["last_year"] = 2020;
     CPPUNIT_ASSERT_THROW(HashProfile::from_json(bad_range), std::invalid_argument);
+}
+
+// Exercises dqvn::Platform against whichever per-OS implementation is compiled
+// in (see lib/src/Makefile and Platform.cpp).  The suite runs on the
+// compile-time OS, so it covers all three platforms in principle; but only the
+// Linux build is verified here.  The macOS and Windows implementations, and
+// their test paths, are untested.
+class PlatformSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(PlatformSuite);
+    CPPUNIT_TEST(testSingleton);
+    CPPUNIT_TEST(testOsName);
+    CPPUNIT_TEST(testHostname);
+    CPPUNIT_TEST(testPid);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testSingleton();
+    void testOsName();
+    void testHostname();
+    void testPid();
+};
+
+// The compile-time operating system, mirroring the single #ifdef in
+// Platform::instance().  Only the __linux__ branch is exercised by CI.
+static std::string
+expected_os_name()
+{
+#ifdef __linux__
+    return "linux";
+#elif defined(__APPLE__)
+    return "macos";
+#elif defined(_WIN32)
+    return "windows";
+#else
+#error "PlatformSuite: unsupported compile-time operating system"
+#endif
+}
+
+CPPUNIT_TEST_SUITE_REGISTRATION(PlatformSuite);
+
+void
+PlatformSuite::testSingleton()
+{
+    dqvn::Platform& a = dqvn::Platform::instance();
+    dqvn::Platform& b = dqvn::Platform::instance();
+    CPPUNIT_ASSERT(&a == &b);
+}
+
+void
+PlatformSuite::testOsName()
+{
+    // The singleton must return the implementation for the compile-time OS.
+    CPPUNIT_ASSERT_EQUAL(expected_os_name(), dqvn::Platform::instance().os_name());
+}
+
+void
+PlatformSuite::testHostname()
+{
+    // The real hostname() reads the system hostname; this only guards against
+    // an empty result.  All implementations are bounded by a 256-byte buffer
+    // (Windows' MAX_COMPUTERNAME_LENGTH is well under that).
+    const std::string host = dqvn::Platform::instance().hostname();
+    CPPUNIT_ASSERT(!host.empty());
+    CPPUNIT_ASSERT(host.size() <= 256);
+}
+
+void
+PlatformSuite::testPid()
+{
+    // A real process ID is always positive; the old stub returned 0.
+    const int64_t pid = dqvn::Platform::instance().pid();
+    CPPUNIT_ASSERT(pid > 0);
+    // The PID is stable for the lifetime of the process.
+    CPPUNIT_ASSERT_EQUAL(pid, dqvn::Platform::instance().pid());
 }
 
 // Prints one line per test as it completes: the test name plus its PASS/FAIL

@@ -8,7 +8,8 @@
 
 namespace dqvn
 {
-    // Linux implementation of the platform layer.
+    // Linux implementation of the platform layer.  This is the implementation
+    // exercised by CI and the unit tests; the macOS and Windows ones are not.
     //
     // This header must stay free of OS-specific includes: Platform.cpp
     // includes it unconditionally.  OS headers belong in LinuxPlatform.cpp.

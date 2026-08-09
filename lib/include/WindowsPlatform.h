@@ -10,6 +10,10 @@ namespace dqvn
 {
     // Windows implementation of the platform layer.
     //
+    // UNTESTED: this header is only compiled by the wsl build (mingw64
+    // cross-compiler) for Windows-native targets, which the Linux dev
+    // environment and CI never do; its methods are not verified by tests.
+    //
     // This header must stay free of OS-specific includes: Platform.cpp
     // includes it unconditionally.  OS headers belong in WindowsPlatform.cpp.
     class WindowsPlatform : public Platform

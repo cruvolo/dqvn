@@ -1,7 +1,15 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 
+// UNTESTED: this implementation is only built by the wsl build (mingw64
+// cross-compiler) for Windows-native targets, which the Linux dev environment
+// and CI never do; its methods are not verified by the unit tests.
+
 #include "WindowsPlatform.h"
+
+#include <stdexcept>
+#include <string>
+#include <windows.h>
 
 namespace dqvn
 {
@@ -11,19 +19,22 @@ namespace dqvn
         return "windows";
     }
 
-    // Stub: returns a placeholder until the real ::GetComputerNameA() call is
-    // wired up.
     std::string
     WindowsPlatform::hostname() const
     {
-        return "localhost";
+        char buf[MAX_COMPUTERNAME_LENGTH + 1];
+        DWORD size = static_cast<DWORD>(sizeof(buf));
+        if (::GetComputerNameA(buf, &size) == 0) {
+            throw std::runtime_error("WindowsPlatform::hostname: GetComputerNameA failed: error " +
+                                     std::to_string(static_cast<unsigned long>(::GetLastError())));
+        }
+        // On success size is the name length in chars, excluding the NUL.
+        return std::string(buf, size);
     }
 
-    // Stub: returns a placeholder until the real ::GetCurrentProcessId() call
-    // is wired up.
     int64_t
     WindowsPlatform::pid() const
     {
-        return 0;
+        return static_cast<int64_t>(::GetCurrentProcessId());
     }
 }

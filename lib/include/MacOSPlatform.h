@@ -10,6 +10,9 @@ namespace dqvn
 {
     // macOS implementation of the platform layer.
     //
+    // UNTESTED: this header is only compiled on macOS, which the Linux dev
+    // environment and CI never do; its methods are not verified by tests.
+    //
     // This header must stay free of OS-specific includes: Platform.cpp
     // includes it unconditionally.  OS headers belong in MacOSPlatform.cpp.
     class MacOSPlatform : public Platform
