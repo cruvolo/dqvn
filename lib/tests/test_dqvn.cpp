@@ -28,6 +28,7 @@
 #include "HashProfile.h"
 #include "Platform.h"
 #include "crypto/Hash.h"
+#include "crypto/Sha256.h"
 
 // The other suites call into dqvn with fully qualified names; the
 // HashProfileSuite below uses the class heavily, so bring just that one name
@@ -1085,6 +1086,127 @@ CryptoHashSuite::testShortSaltThrows()
     p.salt = "abc";
     CPPUNIT_ASSERT_THROW(dqvn::crypto::Hash::hash("K2CR|W1AW|20M|SSB|1767225600", p),
                          std::runtime_error);
+}
+
+// SHA-256 and HMAC-SHA256, ported from the POC's sha256_hash()/hmac_sha256()
+// (dqvn-poc/dqvn_generator.cpp).  Known vectors are NIST FIPS 180-4 and
+// RFC 4231.
+class CryptoSha256Suite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(CryptoSha256Suite);
+    CPPUNIT_TEST(testSha256KnownVectors);
+    CPPUNIT_TEST(testHmacKnownVectors);
+    CPPUNIT_TEST(testDeterministic);
+    CPPUNIT_TEST(testPocKeySplitFlow);
+    CPPUNIT_TEST(testHmacEmptyKeyThrows);
+    CPPUNIT_TEST(testHmacEmptyMessageThrows);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testSha256KnownVectors();
+    void testHmacKnownVectors();
+    void testDeterministic();
+    void testPocKeySplitFlow();
+    void testHmacEmptyKeyThrows();
+    void testHmacEmptyMessageThrows();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(CryptoSha256Suite);
+
+void
+CryptoSha256Suite::testSha256KnownVectors()
+{
+    // NIST FIPS 180-4: SHA-256("abc") and SHA-256("").  The empty input
+    // mirrors the POC, which hashes any buffer rather than rejecting empty
+    // ones.
+    CPPUNIT_ASSERT_EQUAL(
+        std::string("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+        dqvn::Bytes::to_hex(dqvn::crypto::Sha256::hash(dqvn::Bytes::from_string("abc"))));
+
+    const std::vector<uint8_t> empty;
+    CPPUNIT_ASSERT_EQUAL(
+        std::string("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+        dqvn::Bytes::to_hex(dqvn::crypto::Sha256::hash(empty)));
+}
+
+void
+CryptoSha256Suite::testHmacKnownVectors()
+{
+    // RFC 4231 test cases 1-3.
+    // 1: key = 0x0b * 20, data = "Hi There".
+    CPPUNIT_ASSERT_EQUAL(
+        std::string("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"),
+        dqvn::Bytes::to_hex(dqvn::crypto::Sha256::hmac(
+            std::vector<uint8_t>(20, 0x0b), dqvn::Bytes::from_string("Hi There"))));
+    // 2: key = "Jefe", data = "what do ya want for nothing?".
+    CPPUNIT_ASSERT_EQUAL(
+        std::string("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"),
+        dqvn::Bytes::to_hex(dqvn::crypto::Sha256::hmac(
+            dqvn::Bytes::from_string("Jefe"),
+            dqvn::Bytes::from_string("what do ya want for nothing?"))));
+    // 3: key = 0xaa * 20, data = 0xdd * 50.
+    CPPUNIT_ASSERT_EQUAL(
+        std::string("773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"),
+        dqvn::Bytes::to_hex(dqvn::crypto::Sha256::hmac(
+            std::vector<uint8_t>(20, 0xaa), std::vector<uint8_t>(50, 0xdd))));
+}
+
+void
+CryptoSha256Suite::testDeterministic()
+{
+    const std::vector<uint8_t> msg = dqvn::Bytes::from_string("K2CR|W1AW|20M|SSB|1767225600");
+    const std::vector<uint8_t> key = dqvn::Bytes::from_string("some test key");
+    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(dqvn::crypto::Sha256::hash(msg)),
+                         dqvn::Bytes::to_hex(dqvn::crypto::Sha256::hash(msg)));
+    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(dqvn::crypto::Sha256::hmac(key, msg)),
+                         dqvn::Bytes::to_hex(dqvn::crypto::Sha256::hmac(key, msg)));
+}
+
+void
+CryptoSha256Suite::testPocKeySplitFlow()
+{
+    // The POC key-splitting flow (dqvn-poc/dqvn_generator.cpp): the AES key is
+    // SHA256(match_hash + "|" + match_string), then keyfrag1 =
+    // HMAC-SHA256(key, "dqvn_keyfrag_v1|" + match_string).  Both steps must be
+    // deterministic so both sides of a QSO derive the same key fragments.
+    // match_hash here is the hex of the golden Argon2 match hash; its exact
+    // encoding is irrelevant to the flow.
+    const std::string match_hash = "55119a97e55c4db8cad589730086925941ff1ec0f6dc2b4ee3048ef2505abfbf";
+    const std::string match_string = "K2CR|W1AW|20M|SSB|1767225600";
+
+    const std::vector<uint8_t> key_material =
+        dqvn::Bytes::from_string(match_hash + "|" + match_string);
+    const std::vector<uint8_t> key = dqvn::crypto::Sha256::hash(key_material);
+
+    // The key must be 32 bytes: it is the AES-256-GCM submission key.
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(32), key.size());
+
+    const std::vector<uint8_t> keyfrag_material =
+        dqvn::Bytes::from_string("dqvn_keyfrag_v1|" + match_string);
+    const std::vector<uint8_t> keyfrag1 = dqvn::crypto::Sha256::hmac(key, keyfrag_material);
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(32), keyfrag1.size());
+
+    // Deterministic: recomputing yields the same key and the same fragment.
+    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(key),
+                         dqvn::Bytes::to_hex(dqvn::crypto::Sha256::hash(key_material)));
+    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(keyfrag1),
+                         dqvn::Bytes::to_hex(dqvn::crypto::Sha256::hmac(key, keyfrag_material)));
+}
+
+void
+CryptoSha256Suite::testHmacEmptyKeyThrows()
+{
+    const std::vector<uint8_t> empty;
+    const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::Sha256::hmac(empty, msg), std::invalid_argument);
+}
+
+void
+CryptoSha256Suite::testHmacEmptyMessageThrows()
+{
+    const std::vector<uint8_t> key = dqvn::Bytes::from_string("key");
+    const std::vector<uint8_t> empty;
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::Sha256::hmac(key, empty), std::invalid_argument);
 }
 
 // Prints one line per test as it completes: the test name plus its PASS/FAIL
