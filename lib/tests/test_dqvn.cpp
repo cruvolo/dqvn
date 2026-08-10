@@ -15,6 +15,7 @@
 // VerboseProgressListener), prints detailed diagnostics for any failures, then
 // exits nonzero on failure.
 
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -22,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 #include "libdqvn.h"
 #include "Base64.h"
@@ -930,11 +932,18 @@ PlatformSuite::testConfigDirectoryEnv()
 }
 
 // Prints one line per test as it completes: the test name plus its PASS/FAIL
-// status.  The framework calls endTest even when a test fails, so the status
-// is reliable.  Detailed failure diagnostics are printed separately in main().
+// status, colored green/red when stdout is a terminal (standard ANSI escapes;
+// plain text when piped).  The framework calls endTest even when a test fails,
+// so the status is reliable.  Detailed failure diagnostics are printed
+// separately in main().
 class VerboseProgressListener : public CppUnit::TestListener
 {
 public:
+    VerboseProgressListener()
+        : color_(::isatty(::fileno(stdout)) != 0)
+    {
+    }
+
     void startTest(CppUnit::Test *) override
     {
         failed_ = false;
@@ -947,11 +956,18 @@ public:
 
     void endTest(CppUnit::Test *test) override
     {
-        std::cout << (failed_ ? "FAIL " : "PASS ") << test->getName() << std::endl;
+        if (color_) {
+            // Standard Linux ANSI escapes: 31 = red, 32 = green, 0 = reset.
+            const char* status = failed_ ? "\033[31mFAIL\033[0m" : "\033[32mPASS\033[0m";
+            std::cout << status << ' ' << test->getName() << std::endl;
+        } else {
+            std::cout << (failed_ ? "FAIL " : "PASS ") << test->getName() << std::endl;
+        }
     }
 
 private:
     bool failed_ = false;
+    bool color_ = false;
 };
 
 int
