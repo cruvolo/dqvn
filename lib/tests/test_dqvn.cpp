@@ -964,7 +964,7 @@ class CryptoHashSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(CryptoHashSuite);
     CPPUNIT_TEST(testKnownVector);
-    CPPUNIT_TEST(testParametersDriveOutput);
+    CPPUNIT_TEST(testSingleParameterChangesHash);
     CPPUNIT_TEST(testDeterministic);
     CPPUNIT_TEST(testEmptyInputThrows);
     CPPUNIT_TEST(testUnsupportedAlgorithmThrows);
@@ -975,7 +975,7 @@ class CryptoHashSuite : public CppUnit::TestFixture
 
 public:
     void testKnownVector();
-    void testParametersDriveOutput();
+    void testSingleParameterChangesHash();
     void testDeterministic();
     void testEmptyInputThrows();
     void testUnsupportedAlgorithmThrows();
@@ -997,24 +997,33 @@ CryptoHashSuite::testKnownVector()
 }
 
 void
-CryptoHashSuite::testParametersDriveOutput()
+CryptoHashSuite::testSingleParameterChangesHash()
 {
+    // Cheap costs keep the differential test fast (the POC's 512 MiB per hash
+    // would dominate); each variant differs from the baseline profile in
+    // exactly one parameter.  Changing any one of salt, iterations, memory, or
+    // threads (parallelism) must yield a hash that no longer matches the
+    // previously generated baseline hash.
     const std::string input = "K2CR|W1AW|20M|SSB|1767225600";
     const HashProfile base = cheap_profile();
 
-    const std::string ref = dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, base));
+    const std::string baseline = dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, base));
+
     HashProfile p = base;
+    p.salt = "a_different_salt_constant";
+    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, p)) != baseline);
+
+    p = base;
     p.iterations = 2;  // different time cost
-    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, p)) != ref);
+    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, p)) != baseline);
+
     p = base;
     p.memory_mib = 32;  // different memory cost
-    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, p)) != ref);
+    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, p)) != baseline);
+
     p = base;
-    p.parallelism = 4;  // different lane count
-    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, p)) != ref);
-    p = base;
-    p.salt = "a_different_salt_constant";
-    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, p)) != ref);
+    p.parallelism = 4;  // different thread/lane count
+    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, p)) != baseline);
 }
 
 void
