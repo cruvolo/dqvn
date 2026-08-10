@@ -813,6 +813,7 @@ class PlatformSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testConfigDirectory);
     CPPUNIT_TEST(testConfigDirectoryEnv);
     CPPUNIT_TEST(testStrptime);
+    CPPUNIT_TEST(testTimegm);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -823,6 +824,7 @@ public:
     void testConfigDirectory();
     void testConfigDirectoryEnv();
     void testStrptime();
+    void testTimegm();
 };
 
 // The compile-time operating system, mirroring the single #ifdef in
@@ -978,6 +980,48 @@ PlatformSuite::testStrptime()
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), platform.strptime("", "%Y-%m-%d", bad));
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), platform.strptime("not-a-date", "%Y-%m-%d", bad));
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), platform.strptime("2026-13-40", "%Y-%m-%d", bad));
+}
+
+void
+PlatformSuite::testTimegm()
+{
+    // timegm() converts a broken-down UTC time to epoch seconds without ever
+    // consulting the local timezone.  The Linux and macOS builds use the
+    // BSD-origin timegm(); the Windows build uses _mkgmtime().  Only the
+    // timegm() (Linux) behavior is verified here.
+    dqvn::Platform& platform = dqvn::Platform::instance();
+
+    // Known instant, verified with `date -u -d "2026-08-10 14:30:59" +%s`.
+    struct tm known {};
+    (void)platform.strptime("2026-08-10 14:30:59", "%Y-%m-%d %H:%M:%S", known);
+    CPPUNIT_ASSERT_EQUAL(static_cast<time_t>(1786372259), platform.timegm(known));
+
+    // Unlike mktime(), the result must not depend on the local timezone: the
+    // same broken-down UTC time yields the same epoch for any TZ.  (POSIX TZ
+    // strings are used so the test needs no tzdata.)  EST5 and PST8 differ by
+    // 3 hours, so a timezone-sensitive conversion would produce different
+    // results here.
+    const bool had_tz = (std::getenv("TZ") != nullptr);
+    const std::string saved_tz = had_tz ? std::string(std::getenv("TZ")) : std::string();
+    ::setenv("TZ", "EST5", 1);          // UTC-5
+    ::tzset();
+    const time_t east = platform.timegm(known);
+    ::setenv("TZ", "PST8", 1);          // UTC-8
+    ::tzset();
+    const time_t west = platform.timegm(known);
+    // Restore the environment before asserting so a failure cannot leak state.
+    if (had_tz) ::setenv("TZ", saved_tz.c_str(), 1); else ::unsetenv("TZ");
+    ::tzset();
+    CPPUNIT_ASSERT_EQUAL(east, west);
+
+    // Out-of-range fields are normalized into calendar range, as with
+    // mktime(): month 13 of 2026 is January of 2027.
+    // (`date -u -d "2027-01-01 00:00:00" +%s` == 1798761600.)
+    struct tm roll {};
+    roll.tm_year = 2026 - 1900;
+    roll.tm_mon = 12;                   // month 13
+    roll.tm_mday = 1;
+    CPPUNIT_ASSERT_EQUAL(static_cast<time_t>(1798761600), platform.timegm(roll));
 }
 
 // Prints one line per test as it completes: the test name plus its PASS/FAIL

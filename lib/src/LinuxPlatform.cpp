@@ -67,4 +67,14 @@ namespace dqvn
             return 0;
         return static_cast<size_t>(end - input.c_str());
     }
+
+    // The BSD-origin timegm() extension is provided by glibc: like mktime()
+    // but computed in UTC, never consulting the local timezone.  It normalizes
+    // out-of-range fields, fills in tm_wday/tm_yday, and returns (time_t)-1 on
+    // overflow.
+    time_t
+    LinuxPlatform::timegm(struct tm& tm) const
+    {
+        return ::timegm(&tm);
+    }
 }

@@ -64,6 +64,20 @@ namespace dqvn
                                 const std::string& format,
                                 struct tm& result) const = 0;
 
+        // Convert the broken-down UTC time in `tm` to seconds since the Unix
+        // epoch (time_t).  Like mktime(), the fields are normalized into their
+        // calendar range and tm_wday/tm_yday are filled in; but unlike
+        // mktime() the conversion is done in UTC and the local timezone is
+        // never consulted, so the result is independent of the process's TZ
+        // setting.  Returns (time_t)-1 if the time cannot be represented.
+        // `tm_isdst` is ignored.
+        //
+        // Implemented with the BSD-origin timegm() (available in glibc and
+        // macOS libc) on Linux and macOS, and with _mkgmtime() on Windows.
+        // Where the two differ, the timegm() behavior is the contract; the
+        // Windows implementation is the standard-library equivalent.
+        virtual time_t timegm(struct tm& tm) const = 0;
+
         // The platform for the compile-time operating system.  This is the
         // only place the platform #ifdefs live; see Platform.cpp.
         static Platform& instance();

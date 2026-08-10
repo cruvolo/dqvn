@@ -8,6 +8,7 @@
 #include "WindowsPlatform.h"
 
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <iomanip>
 #include <sstream>
@@ -75,5 +76,15 @@ namespace dqvn
         if (pos == std::streampos(-1))
             return input.size();    // parse succeeded; assume the whole input was consumed
         return static_cast<size_t>(pos);
+    }
+
+    // _mkgmtime() is the MSVC equivalent of BSD timegm(): it converts a
+    // broken-down UTC time to epoch seconds without consulting the local
+    // timezone, and returns (time_t)-1 (setting errno to EINVAL) if the time
+    // cannot be represented.  timegm() behavior is the documented contract.
+    time_t
+    WindowsPlatform::timegm(struct tm& tm) const
+    {
+        return ::_mkgmtime(&tm);
     }
 }

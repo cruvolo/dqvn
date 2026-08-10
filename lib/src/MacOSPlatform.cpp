@@ -63,4 +63,12 @@ namespace dqvn
             return 0;
         return static_cast<size_t>(end - input.c_str());
     }
+
+    // macOS libc provides the BSD timegm() extension, so this matches the
+    // Linux implementation exactly.
+    time_t
+    MacOSPlatform::timegm(struct tm& tm) const
+    {
+        return ::timegm(&tm);
+    }
 }
