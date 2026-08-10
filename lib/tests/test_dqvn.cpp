@@ -1278,7 +1278,7 @@ public:
     {
         if (color_) {
             // Standard Linux ANSI escapes: 31 = red, 32 = green, 0 = reset.
-            const char* status = failed_ ? "\033[31mFAIL\033[0m" : "\033[32mPASS\033[0m";
+            const char* status = failed_ ? "\033[31;1mFAIL\033[0m" : "\033[32;1mPASS\033[0m";
             std::cout << status << ' ' << test->getName() << std::endl;
         } else {
             std::cout << (failed_ ? "FAIL " : "PASS ") << test->getName() << std::endl;
