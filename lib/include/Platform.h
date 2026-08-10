@@ -4,7 +4,9 @@
 #ifndef DQVN_PLATFORM_H
 #define DQVN_PLATFORM_H
 
+#include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <string>
 
 namespace dqvn
@@ -43,6 +45,24 @@ namespace dqvn
         // not exist yet; callers create it as needed.  Throws
         // std::runtime_error if the governing environment variable is not set.
         virtual std::string config_directory() const = 0;
+
+        // Parse the leading portion of `input` as a timestamp described by
+        // `format`, filling `result` with the broken-down time.  `format` uses
+        // POSIX strptime(3) conversions (e.g. "%Y-%m-%d %H:%M:%S"); only the
+        // fields named by `format` are set, so callers should zero-initialize
+        // `result` first.  Returns the number of characters of `input`
+        // consumed by the parse, or 0 if `input` does not match `format`.
+        // As with POSIX strptime, the format need not consume the whole
+        // string: trailing characters are simply not examined, and out-of-range
+        // field values (e.g. month 13) cause the whole parse to fail.
+        //
+        // Implemented with ::strptime() on Linux and macOS, and with
+        // std::get_time() on Windows.  Where the two differ, POSIX strptime
+        // behavior is the contract; the Windows implementation is a best-effort
+        // approximation of it.
+        virtual size_t strptime(const std::string& input,
+                                const std::string& format,
+                                struct tm& result) const = 0;
 
         // The platform for the compile-time operating system.  This is the
         // only place the platform #ifdefs live; see Platform.cpp.

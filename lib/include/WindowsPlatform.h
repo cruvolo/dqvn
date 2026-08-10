@@ -23,6 +23,9 @@ namespace dqvn
         std::string hostname() const override;
         int64_t pid() const override;
         std::string config_directory() const override;
+        size_t strptime(const std::string& input,
+                        const std::string& format,
+                        struct tm& result) const override;
     };
 }
 

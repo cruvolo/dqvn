@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -48,5 +49,18 @@ namespace dqvn
         if (home == nullptr)
             throw std::runtime_error("MacOSPlatform::config_directory: HOME is not set");
         return (std::filesystem::path(home) / "Library" / "Application Support" / "dqvn").string();
+    }
+
+    // macOS ships POSIX strptime(3) in libc, so this matches the Linux
+    // implementation exactly.
+    size_t
+    MacOSPlatform::strptime(const std::string& input,
+                            const std::string& format,
+                            struct tm& result) const
+    {
+        char* end = ::strptime(input.c_str(), format.c_str(), &result);
+        if (end == nullptr)
+            return 0;
+        return static_cast<size_t>(end - input.c_str());
     }
 }

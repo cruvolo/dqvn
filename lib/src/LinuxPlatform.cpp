@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -51,5 +52,19 @@ namespace dqvn
         if (home == nullptr)
             throw std::runtime_error("LinuxPlatform::config_directory: neither XDG_CONFIG_HOME nor HOME is set");
         return (std::filesystem::path(home) / ".config" / "dqvn").string();
+    }
+
+    size_t
+    LinuxPlatform::strptime(const std::string& input,
+                            const std::string& format,
+                            struct tm& result) const
+    {
+        // ::strptime returns a pointer just past the last converted character,
+        // or NULL on the first mismatch (including an out-of-range field value,
+        // which POSIX requires to fail the whole parse).
+        char* end = ::strptime(input.c_str(), format.c_str(), &result);
+        if (end == nullptr)
+            return 0;
+        return static_cast<size_t>(end - input.c_str());
     }
 }

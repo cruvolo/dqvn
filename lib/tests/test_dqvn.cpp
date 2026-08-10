@@ -17,6 +17,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -811,6 +812,7 @@ class PlatformSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPid);
     CPPUNIT_TEST(testConfigDirectory);
     CPPUNIT_TEST(testConfigDirectoryEnv);
+    CPPUNIT_TEST(testStrptime);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -820,6 +822,7 @@ public:
     void testPid();
     void testConfigDirectory();
     void testConfigDirectoryEnv();
+    void testStrptime();
 };
 
 // The compile-time operating system, mirroring the single #ifdef in
@@ -929,6 +932,52 @@ PlatformSuite::testConfigDirectoryEnv()
     CPPUNIT_ASSERT_EQUAL((std::filesystem::path("/tmp/dqvn-home") / ".config" / "dqvn").string(), home_dir);
     CPPUNIT_ASSERT(threw);
 #endif
+}
+
+void
+PlatformSuite::testStrptime()
+{
+    // strptime() documents POSIX strptime(3) semantics; the Linux and macOS
+    // builds implement them directly with ::strptime(), while the Windows build
+    // approximates them with std::get_time().  Only the POSIX (Linux) behavior
+    // is verified here.
+    dqvn::Platform& platform = dqvn::Platform::instance();
+
+    // A full parse sets every field named by the format.  Callers must
+    // zero-initialize the tm, because strptime leaves fields it does not set
+    // untouched.
+    struct tm full {};
+    const size_t n_full = platform.strptime("2026-08-10 14:30:59", "%Y-%m-%d %H:%M:%S", full);
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(19), n_full);
+    CPPUNIT_ASSERT_EQUAL(2026 - 1900, full.tm_year);    // years since 1900
+    CPPUNIT_ASSERT_EQUAL(8 - 1, full.tm_mon);           // zero-based month
+    CPPUNIT_ASSERT_EQUAL(10, full.tm_mday);
+    CPPUNIT_ASSERT_EQUAL(14, full.tm_hour);
+    CPPUNIT_ASSERT_EQUAL(30, full.tm_min);
+    CPPUNIT_ASSERT_EQUAL(59, full.tm_sec);
+
+    // A compact format parses the same way.
+    struct tm compact {};
+    const size_t n_compact = platform.strptime("20260810", "%Y%m%d", compact);
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(8), n_compact);
+    CPPUNIT_ASSERT_EQUAL(2026 - 1900, compact.tm_year);
+    CPPUNIT_ASSERT_EQUAL(8 - 1, compact.tm_mon);
+    CPPUNIT_ASSERT_EQUAL(10, compact.tm_mday);
+
+    // The format need not consume the whole input: trailing characters are
+    // ignored, and only the parsed prefix is counted.
+    struct tm prefix {};
+    const size_t n_prefix = platform.strptime("2026-08-10Z", "%Y-%m-%d", prefix);
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(10), n_prefix);
+
+    // Any mismatch fails the whole parse, returning 0: empty input, a string
+    // that is not a date, and an out-of-range field value.  Rejecting month 13
+    // / day 40 is the canonical POSIX behavior (glibc rejects it); the Windows
+    // std::get_time approximation is not guaranteed to.
+    struct tm bad {};
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), platform.strptime("", "%Y-%m-%d", bad));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), platform.strptime("not-a-date", "%Y-%m-%d", bad));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), platform.strptime("2026-13-40", "%Y-%m-%d", bad));
 }
 
 // Prints one line per test as it completes: the test name plus its PASS/FAIL

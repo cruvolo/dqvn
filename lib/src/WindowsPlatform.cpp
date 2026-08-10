@@ -9,6 +9,8 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <windows.h>
@@ -51,5 +53,27 @@ namespace dqvn
         if (appdata == nullptr)
             throw std::runtime_error("WindowsPlatform::config_directory: APPDATA is not set");
         return (std::filesystem::path(appdata) / "dqvn").string();
+    }
+
+    // Windows has no POSIX strptime, so this uses the standard-library
+    // equivalent, std::get_time().  POSIX strptime behavior is the documented
+    // contract; std::get_time is a close but not identical approximation (for
+    // example, it does not reliably reject out-of-range field values such as
+    // month 13, and it understands fewer of the %-conversions).  The consumed
+    // count comes from tellg(), i.e. the get position just past the parsed
+    // fields.
+    size_t
+    WindowsPlatform::strptime(const std::string& input,
+                              const std::string& format,
+                              struct tm& result) const
+    {
+        std::istringstream in(input);
+        in >> std::get_time(&result, format.c_str());
+        if (in.fail())
+            return 0;
+        const std::streampos pos = in.tellg();
+        if (pos == std::streampos(-1))
+            return input.size();    // parse succeeded; assume the whole input was consumed
+        return static_cast<size_t>(pos);
     }
 }
