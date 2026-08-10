@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace dqvn
 {
@@ -15,9 +16,10 @@ namespace dqvn
     // syntax is POSIX strptime's and, per the platform contract, any
     // characters trailing the parsed fields are ignored.
     //
-    // Timestamps are always UTC; no timezone conversion is performed.  A
+    // Timestamps are always UTC; no timezone conversion is performed, and
+    // dates before the Unix epoch are represented as negative values.  A
     // malformed string throws std::invalid_argument; an instant that cannot be
-    // represented as a unix time throws std::runtime_error.
+    // represented throws std::runtime_error.
     class Timestamp
     {
     public:
@@ -25,15 +27,35 @@ namespace dqvn
         // seconds.  The "T" separator may be replaced with a space and the
         // trailing "Z" may be omitted, each independently: all four of
         // "2026-08-10T14:30:59Z", "2026-08-10 14:30:59Z", "2026-08-10T14:30:59",
-        // and "2026-08-10 14:30:59" are accepted.
-        static uint64_t parse_iso(const std::string& timestamp);
+        // and "2026-08-10 14:30:59" are accepted.  Dates before 1970 are
+        // accepted and returned as negative values.
+        static int64_t parse_iso(const std::string& timestamp);
 
         // Parse an ADIF-style timestamp "YYYYMMDD HHMMSS" into unix epoch
         // seconds.  The space is optional: "20260810 143059" and
         // "20260810143059" are both accepted.  The seconds field may be
         // omitted ("YYYYMMDD HHMM", space optional), in which case the seconds
         // are zero: "20260810 1430" and "202608101430" are both accepted.
-        static uint64_t parse_adif(const std::string& timestamp);
+        // Dates before 1970 are accepted and returned as negative values.
+        static int64_t parse_adif(const std::string& timestamp);
+
+        // Quantize `timestamp` (unix epoch seconds, negative for dates before
+        // 1970) onto `minutes_per_bucket`-minute boundaries and return
+        // `num_buckets` bucket timestamps centered on the quantized value,
+        // mirroring the POC's get_timestamp_buckets().  The returned
+        // timestamps are the quantized base plus offsets of
+        // -(num_buckets-1)/2 .. +(num_buckets-1)/2 buckets, in ascending
+        // order: e.g. 5 buckets of 10 minutes yield offsets of -20, -10, 0,
+        // +10, and +20 minutes.
+        //
+        // `num_buckets` must be an odd number greater than zero, and
+        // `minutes_per_bucket` greater than zero, or std::invalid_argument is
+        // thrown.  The same exception is thrown if the resulting window falls
+        // outside the representable int64 range.
+        static std::vector<int64_t> get_timestamp_buckets(
+            int64_t timestamp,
+            unsigned int num_buckets,
+            unsigned int minutes_per_bucket);
     };
 }
 

@@ -15,6 +15,7 @@
 // VerboseProgressListener), prints detailed diagnostics for any failures, then
 // exits nonzero on failure.
 
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -1033,19 +1034,43 @@ class TimestampSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(TimestampSuite);
     CPPUNIT_TEST(testParseIsoVariants);
+    CPPUNIT_TEST(testParseIsoPreEpoch);
     CPPUNIT_TEST(testParseIsoInvalidThrows);
     CPPUNIT_TEST(testParseAdifVariants);
+    CPPUNIT_TEST(testParseAdifPreEpoch);
     CPPUNIT_TEST(testParseAdifInvalidThrows);
     CPPUNIT_TEST(testIsoAdifAgree);
+    CPPUNIT_TEST(testGetTimestampBuckets);
+    CPPUNIT_TEST(testGetTimestampBucketsPreEpoch);
+    CPPUNIT_TEST(testGetTimestampBucketsUnrepresentableThrows);
+    CPPUNIT_TEST(testGetTimestampBucketsEvenThrows);
+    CPPUNIT_TEST(testGetTimestampBucketsZeroMinutesThrows);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testParseIsoVariants();
+    void testParseIsoPreEpoch();
     void testParseIsoInvalidThrows();
     void testParseAdifVariants();
+    void testParseAdifPreEpoch();
     void testParseAdifInvalidThrows();
     void testIsoAdifAgree();
+    void testGetTimestampBuckets();
+    void testGetTimestampBucketsPreEpoch();
+    void testGetTimestampBucketsUnrepresentableThrows();
+    void testGetTimestampBucketsEvenThrows();
+    void testGetTimestampBucketsZeroMinutesThrows();
 };
+
+// cppunit cannot stringify std::vector, so compare bucket lists element-wise.
+static void
+check_buckets(const std::vector<int64_t>& expected,
+              const std::vector<int64_t>& actual)
+{
+    CPPUNIT_ASSERT_EQUAL(expected.size(), actual.size());
+    for (size_t i = 0; i < expected.size(); ++i)
+        CPPUNIT_ASSERT_EQUAL(expected[i], actual[i]);
+}
 
 // 2026-08-10 14:30:59 UTC == 1786372259 and 2026-08-10 14:30:00 UTC ==
 // 1786372200.
@@ -1054,13 +1079,28 @@ CPPUNIT_TEST_SUITE_REGISTRATION(TimestampSuite);
 void
 TimestampSuite::testParseIsoVariants()
 {
-    const uint64_t expected = 1786372259;
+    const int64_t expected = 1786372259;
     // The "T" separator, a space separator, a trailing "Z", and no trailing
     // "Z" are each accepted independently.
     CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_iso("2026-08-10T14:30:59Z"));
     CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_iso("2026-08-10 14:30:59Z"));
     CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_iso("2026-08-10T14:30:59"));
     CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_iso("2026-08-10 14:30:59"));
+}
+
+void
+TimestampSuite::testParseIsoPreEpoch()
+{
+    // Dates before 1970 parse to negative values.  1969-12-31 23:59:59 UTC is
+    // -1, the value timegm() also uses as its failure sentinel, so this also
+    // exercises the errno disambiguation in parse_with_formats().
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(-1),
+                         dqvn::Timestamp::parse_iso("1969-12-31T23:59:59Z"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(-1),
+                         dqvn::Timestamp::parse_iso("1969-12-31 23:59:59"));
+    // 1945-07-16 12:00:00 UTC.
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(-771940800),
+                         dqvn::Timestamp::parse_iso("1945-07-16T12:00:00Z"));
 }
 
 void
@@ -1079,16 +1119,30 @@ TimestampSuite::testParseAdifVariants()
 {
     // Date and time, with or without the separating space, and with or
     // without the seconds field.
-    CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(1786372259),
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1786372259),
                          dqvn::Timestamp::parse_adif("20260810 143059"));
     // The unspaced HHMMSS form must not be truncated to HHMM by the
     // seconds-omitted format (which would yield 14:30:00, not 14:30:59).
-    CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(1786372259),
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1786372259),
                          dqvn::Timestamp::parse_adif("20260810143059"));
-    CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(1786372200),
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1786372200),
                          dqvn::Timestamp::parse_adif("20260810 1430"));
-    CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(1786372200),
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1786372200),
                          dqvn::Timestamp::parse_adif("202608101430"));
+}
+
+void
+TimestampSuite::testParseAdifPreEpoch()
+{
+    // The ADIF encodings of the same pre-1970 instants, spaced and unspaced.
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(-1),
+                         dqvn::Timestamp::parse_adif("19691231235959"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(-1),
+                         dqvn::Timestamp::parse_adif("19691231 235959"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(-771940800),
+                         dqvn::Timestamp::parse_adif("19450716 120000"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(-771940800),
+                         dqvn::Timestamp::parse_adif("19450716120000"));
 }
 
 void
@@ -1106,9 +1160,95 @@ void
 TimestampSuite::testIsoAdifAgree()
 {
     // The two encodings of the same instant agree.
-    const uint64_t expected = 1786372259;
+    const int64_t expected = 1786372259;
     CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_iso("2026-08-10T14:30:59Z"));
     CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_adif("20260810 143059"));
+}
+
+void
+TimestampSuite::testGetTimestampBuckets()
+{
+    const int64_t ts = 1786372259;    // 2026-08-10 14:30:59 UTC
+
+    // The example from the spec: 5 buckets of 10 minutes.  The timestamp is
+    // floored onto the 10-minute boundary at 14:30:00 (1786372200), and the
+    // buckets sit at offsets of -20, -10, 0, +10, and +20 minutes.
+    check_buckets({1786371000, 1786371600, 1786372200, 1786372800, 1786373400},
+                  dqvn::Timestamp::get_timestamp_buckets(ts, 5, 10));
+
+    // The POC shape: 3 buckets of 5 minutes, offsets -5, 0, +5 minutes.
+    check_buckets({1786371900, 1786372200, 1786372500},
+                  dqvn::Timestamp::get_timestamp_buckets(ts, 3, 5));
+
+    // A single bucket is just the quantized base.
+    check_buckets({1786372200},
+                  dqvn::Timestamp::get_timestamp_buckets(ts, 1, 10));
+
+    // A timestamp already on a bucket boundary quantizes to itself.
+    check_buckets({1786371000, 1786371600, 1786372200, 1786372800, 1786373400},
+                  dqvn::Timestamp::get_timestamp_buckets(1786372200, 5, 10));
+
+    // Composes with the parsers: parse the timestamp string, then bucket it.
+    check_buckets(
+        {1786371000, 1786371600, 1786372200, 1786372800, 1786373400},
+        dqvn::Timestamp::get_timestamp_buckets(
+            dqvn::Timestamp::parse_iso("2026-08-10T14:30:59Z"), 5, 10));
+}
+
+void
+TimestampSuite::testGetTimestampBucketsEvenThrows()
+{
+    // Zero or an even bucket count is rejected; odd counts are accepted.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::get_timestamp_buckets(1786372200, 0, 10),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::get_timestamp_buckets(1786372200, 2, 10),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::get_timestamp_buckets(1786372200, 4, 10),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_NO_THROW(dqvn::Timestamp::get_timestamp_buckets(1786372200, 1, 10));
+    CPPUNIT_ASSERT_NO_THROW(dqvn::Timestamp::get_timestamp_buckets(1786372200, 3, 10));
+    CPPUNIT_ASSERT_NO_THROW(dqvn::Timestamp::get_timestamp_buckets(1786372200, 5, 10));
+}
+
+void
+TimestampSuite::testGetTimestampBucketsZeroMinutesThrows()
+{
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::get_timestamp_buckets(1786372200, 3, 0),
+                         std::invalid_argument);
+}
+
+void
+TimestampSuite::testGetTimestampBucketsPreEpoch()
+{
+    // A pre-1970 timestamp floors onto the bucket boundary at or below it:
+    // -1 (1969-12-31 23:59:59) floors to -300 with 5-minute buckets, so the
+    // 3-bucket window spans -600, -300, and 0.
+    check_buckets({-600, -300, 0},
+                  dqvn::Timestamp::get_timestamp_buckets(-1, 3, 5));
+    // 1945-07-16 12:00:00 sits exactly on a 5-minute boundary, so the buckets
+    // straddle it symmetrically.  This also exercises composing the parser
+    // with a pre-epoch instant.
+    check_buckets({-771941100, -771940800, -771940500},
+                  dqvn::Timestamp::get_timestamp_buckets(
+                      dqvn::Timestamp::parse_iso("1945-07-16T12:00:00Z"), 3, 5));
+    // A single pre-epoch bucket still works.
+    check_buckets({-300},
+                  dqvn::Timestamp::get_timestamp_buckets(-1, 1, 5));
+}
+
+void
+TimestampSuite::testGetTimestampBucketsUnrepresentableThrows()
+{
+    // Timestamps within a bucket of the int64 extremes are rejected rather
+    // than silently overflowing the floor or the window.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::get_timestamp_buckets(INT64_MIN, 3, 5),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::get_timestamp_buckets(INT64_MAX, 3, 5),
+                         std::invalid_argument);
+    // A window too wide to represent (half * bucket_seconds would overflow
+    // int64) is rejected before any arithmetic.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::get_timestamp_buckets(0, 4294967295u, 4294967295u),
+                         std::invalid_argument);
 }
 
 // Prints one line per test as it completes: the test name plus its PASS/FAIL
