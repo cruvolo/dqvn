@@ -1,0 +1,77 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+#ifndef DQVN_CRYPTO_KEYPAIR_H
+#define DQVN_CRYPTO_KEYPAIR_H
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+// Opaque libcrypto types, forward-declared so this header needs no OpenSSL
+// includes.
+typedef struct evp_md_st EVP_MD;
+typedef struct evp_pkey_st EVP_PKEY;
+
+namespace dqvn::crypto
+{
+    // A public/private keypair, the base of the library's signing identities.
+    // The concrete subclasses are Ed25519KeyPair (raw 32-byte keys, as used
+    // throughout the POC) and RsaKeyPair (DER-encoded keys).  A keypair may
+    // hold only the public key (as loaded from a public-key PEM): such an
+    // object can verify signatures but sign() throws std::runtime_error.
+    //
+    // Subclasses provide key generation, PEM loading, and construction from
+    // raw key bytes; this base supplies the shared one-shot EVP sign/verify
+    // plumbing, ported from the POC's sign_data() (dqvn-poc/dqvn_generator.cpp)
+    // and validate_decrypted_string() (dqvn-poc/dqvn_validator.cpp).
+    class KeyPair
+    {
+    public:
+        virtual ~KeyPair() = default;
+
+        // Algorithm identifier: "ed25519" or "rsa".
+        virtual std::string algorithm() const = 0;
+
+        // True if a private key is present (i.e. this object can sign).
+        virtual bool has_private() const = 0;
+
+        // The size of the key in bits, matching libcrypto's EVP_PKEY_bits():
+        // 256 for Ed25519, the RSA modulus size (1024..4096) for RSA.
+        virtual unsigned int bits() const = 0;
+
+        // The public key, and the private key if present.  The byte
+        // representation is subclass-specific: raw 32-byte keys for Ed25519,
+        // DER (SPKI for the public, PKCS#8 for the private) for RSA.
+        // private_key() throws std::runtime_error when only the public key is
+        // held.
+        virtual std::vector<uint8_t> public_key() const = 0;
+        virtual std::vector<uint8_t> private_key() const = 0;
+
+        // Sign `data` and return the signature, or verify that `signature` is
+        // a valid signature of `data` under this keypair's public key.
+        // verify() returns false for a signature that does not match and
+        // throws only on a genuine libcrypto failure (as in the POC).  sign()
+        // throws std::invalid_argument for empty data and std::runtime_error
+        // when no private key is held.
+        virtual std::vector<uint8_t> sign(const std::vector<uint8_t>& data) const = 0;
+        virtual bool verify(const std::vector<uint8_t>& signature,
+                            const std::vector<uint8_t>& data) const = 0;
+
+    protected:
+        // One-shot EVP sign/verify, shared by the subclasses.  `md` is the
+        // digest for hashed schemes (RSA passes EVP_sha256()); Ed25519 signs
+        // directly and passes nullptr, as in the POC.  Both throw
+        // std::runtime_error (with the OpenSSL error string) on any libcrypto
+        // failure; evp_verify() returns false for a non-matching signature.
+        static std::vector<uint8_t> evp_sign(EVP_PKEY* pkey,
+                                             const std::vector<uint8_t>& data,
+                                             const EVP_MD* md);
+        static bool evp_verify(EVP_PKEY* pkey,
+                               const std::vector<uint8_t>& signature,
+                               const std::vector<uint8_t>& data,
+                               const EVP_MD* md);
+    };
+}
+
+#endif

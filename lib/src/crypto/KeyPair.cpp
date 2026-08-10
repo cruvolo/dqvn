@@ -1,0 +1,88 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+#include "crypto/KeyPair.h"
+
+#include <openssl/err.h>
+#include <openssl/evp.h>
+
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace dqvn::crypto
+{
+    namespace
+    {
+        // libcrypto failure message: the operation name plus the OpenSSL error
+        // stack, matching the POC's ERR_error_string()/ERR_get_error() idiom.
+        std::string
+        openssl_error(const char* what)
+        {
+            return std::string(what) + ": " + ERR_error_string(ERR_get_error(), nullptr);
+        }
+    }
+
+    std::vector<uint8_t>
+    KeyPair::evp_sign(EVP_PKEY* pkey, const std::vector<uint8_t>& data, const EVP_MD* md)
+    {
+        if (data.empty())
+            throw std::invalid_argument("crypto::KeyPair::evp_sign: data to sign is empty");
+
+        EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+        if (ctx == nullptr)
+            throw std::runtime_error(openssl_error("crypto::KeyPair: EVP_MD_CTX_new failed"));
+
+        try {
+            // A null md selects a digest-free scheme (Ed25519); RSA passes
+            // EVP_sha256().
+            if (EVP_DigestSignInit(ctx, nullptr, md, nullptr, pkey) <= 0)
+                throw std::runtime_error(openssl_error("crypto::KeyPair: EVP_DigestSignInit failed"));
+
+            // Two-pass call, as in the POC: query the signature length, then
+            // produce the signature.
+            size_t sig_len = 0;
+            if (EVP_DigestSign(ctx, nullptr, &sig_len, data.data(), data.size()) <= 0)
+                throw std::runtime_error(openssl_error("crypto::KeyPair: EVP_DigestSign #1 failed"));
+
+            std::vector<uint8_t> signature(sig_len);
+            if (EVP_DigestSign(ctx, signature.data(), &sig_len, data.data(), data.size()) <= 0)
+                throw std::runtime_error(openssl_error("crypto::KeyPair: EVP_DigestSign #2 failed"));
+
+            signature.resize(sig_len);
+            EVP_MD_CTX_free(ctx);
+            return signature;
+        } catch (...) {
+            EVP_MD_CTX_free(ctx);
+            throw;
+        }
+    }
+
+    bool
+    KeyPair::evp_verify(EVP_PKEY* pkey, const std::vector<uint8_t>& signature,
+                        const std::vector<uint8_t>& data, const EVP_MD* md)
+    {
+        EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+        if (ctx == nullptr)
+            throw std::runtime_error(openssl_error("crypto::KeyPair: EVP_MD_CTX_new failed"));
+
+        try {
+            if (EVP_DigestVerifyInit(ctx, nullptr, md, nullptr, pkey) != 1)
+                throw std::runtime_error(openssl_error("crypto::KeyPair: EVP_DigestVerifyInit failed"));
+
+            // 1 = valid signature, 0 = does not match, -1 = error.  As in the
+            // POC, a genuine failure throws; a non-matching signature is
+            // simply a false result.
+            int ret = EVP_DigestVerify(ctx, signature.data(), signature.size(),
+                                       data.data(), data.size());
+            if (ret < 0)
+                throw std::runtime_error(openssl_error("crypto::KeyPair: EVP_DigestVerify failed"));
+
+            EVP_MD_CTX_free(ctx);
+            return ret == 1;
+        } catch (...) {
+            EVP_MD_CTX_free(ctx);
+            throw;
+        }
+    }
+}
