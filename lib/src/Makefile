@@ -17,7 +17,7 @@ INCPATH += ../include
 INCPATH += $(INC_CRYPTO)
 INCPATH += $(INC_NLJSON)
 
-libdqvn_CXXFILES = libdqvn.cpp Base64.cpp Bytes.cpp HashProfile.cpp Platform.cpp
+libdqvn_CXXFILES = libdqvn.cpp Base64.cpp Bytes.cpp HashProfile.cpp Platform.cpp Timestamp.cpp
 
 # The per-OS platform implementation is compiled in to match the single #ifdef
 # in Platform::instance(): linux compiles with __linux__, macos with __APPLE__,

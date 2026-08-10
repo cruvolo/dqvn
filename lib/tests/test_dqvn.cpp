@@ -31,6 +31,7 @@
 #include "Bytes.h"
 #include "HashProfile.h"
 #include "Platform.h"
+#include "Timestamp.h"
 
 // The other suites call into dqvn with fully qualified names; the
 // HashProfileSuite below uses the class heavily, so bring just that one name
@@ -1022,6 +1023,92 @@ PlatformSuite::testTimegm()
     roll.tm_mon = 12;                   // month 13
     roll.tm_mday = 1;
     CPPUNIT_ASSERT_EQUAL(static_cast<time_t>(1798761600), platform.timegm(roll));
+}
+
+// Exercises dqvn::Timestamp parsing against known unix epoch instants,
+// verified with `date -u -d ... +%s`.  Parsing goes through
+// Platform::strptime() + Platform::timegm(), so like the PlatformSuite it is
+// exercised only on the Linux build.
+class TimestampSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(TimestampSuite);
+    CPPUNIT_TEST(testParseIsoVariants);
+    CPPUNIT_TEST(testParseIsoInvalidThrows);
+    CPPUNIT_TEST(testParseAdifVariants);
+    CPPUNIT_TEST(testParseAdifInvalidThrows);
+    CPPUNIT_TEST(testIsoAdifAgree);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testParseIsoVariants();
+    void testParseIsoInvalidThrows();
+    void testParseAdifVariants();
+    void testParseAdifInvalidThrows();
+    void testIsoAdifAgree();
+};
+
+// 2026-08-10 14:30:59 UTC == 1786372259 and 2026-08-10 14:30:00 UTC ==
+// 1786372200.
+CPPUNIT_TEST_SUITE_REGISTRATION(TimestampSuite);
+
+void
+TimestampSuite::testParseIsoVariants()
+{
+    const uint64_t expected = 1786372259;
+    // The "T" separator, a space separator, a trailing "Z", and no trailing
+    // "Z" are each accepted independently.
+    CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_iso("2026-08-10T14:30:59Z"));
+    CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_iso("2026-08-10 14:30:59Z"));
+    CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_iso("2026-08-10T14:30:59"));
+    CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_iso("2026-08-10 14:30:59"));
+}
+
+void
+TimestampSuite::testParseIsoInvalidThrows()
+{
+    // Empty input, non-timestamp text, a truncated timestamp, and an
+    // out-of-range field value all fail with std::invalid_argument.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso(""), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("not-a-date"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-08-10T14:30"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-13-40T14:30:59Z"), std::invalid_argument);
+}
+
+void
+TimestampSuite::testParseAdifVariants()
+{
+    // Date and time, with or without the separating space, and with or
+    // without the seconds field.
+    CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(1786372259),
+                         dqvn::Timestamp::parse_adif("20260810 143059"));
+    // The unspaced HHMMSS form must not be truncated to HHMM by the
+    // seconds-omitted format (which would yield 14:30:00, not 14:30:59).
+    CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(1786372259),
+                         dqvn::Timestamp::parse_adif("20260810143059"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(1786372200),
+                         dqvn::Timestamp::parse_adif("20260810 1430"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(1786372200),
+                         dqvn::Timestamp::parse_adif("202608101430"));
+}
+
+void
+TimestampSuite::testParseAdifInvalidThrows()
+{
+    // Empty input, too-few date digits, an out-of-range field value, and a
+    // bare hour (no minutes) all fail with std::invalid_argument.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif(""), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("2026081"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("20261310 1430"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("20260810 14"), std::invalid_argument);
+}
+
+void
+TimestampSuite::testIsoAdifAgree()
+{
+    // The two encodings of the same instant agree.
+    const uint64_t expected = 1786372259;
+    CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_iso("2026-08-10T14:30:59Z"));
+    CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_adif("20260810 143059"));
 }
 
 // Prints one line per test as it completes: the test name plus its PASS/FAIL
