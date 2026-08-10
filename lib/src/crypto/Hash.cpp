@@ -1,0 +1,59 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+#include "crypto/Hash.h"
+
+#include "HashProfile.h"
+
+#include <argon2.h>
+
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace dqvn::crypto
+{
+    std::vector<uint8_t>
+    Hash::hash(const std::string& input, const dqvn::HashProfile& profile)
+    {
+        if (input.empty())
+            throw std::invalid_argument("crypto::Hash::hash: input is empty");
+        if (profile.algorithm != "argon2id")
+            throw std::invalid_argument("crypto::Hash::hash: unsupported algorithm \"" +
+                                        profile.algorithm + "\"");
+        if (profile.version != "1.3")
+            throw std::invalid_argument("crypto::Hash::hash: unsupported Argon2 version \"" +
+                                        profile.version + "\"");
+        if (profile.iterations <= 0 || profile.memory_mib <= 0 || profile.parallelism <= 0)
+            throw std::invalid_argument("crypto::Hash::hash: iterations, memory_mib, and "
+                                        "parallelism must be positive");
+
+        // The Argon2 parameters are the profile's: time cost is iterations,
+        // memory cost is memory_mib expressed in KiB, and the lane count is
+        // parallelism.  The salt and the 32-byte (256-bit) output size match the
+        // POC (dqvn-poc/dqvn_generator.cpp, Argon2Params).
+        const uint32_t hash_len = 32;
+        const uint32_t memory_kib = static_cast<uint32_t>(profile.memory_mib) * 1024;
+
+        std::vector<uint8_t> out(hash_len);
+        const int r = argon2_hash(
+            static_cast<uint32_t>(profile.iterations),
+            memory_kib,
+            static_cast<uint32_t>(profile.parallelism),
+            input.data(),
+            input.size(),
+            profile.salt.data(),
+            profile.salt.size(),
+            out.data(),
+            out.size(),
+            nullptr,
+            -1,             // no encoded output, as in the POC
+            Argon2_id,
+            ARGON2_VERSION_13);
+
+        if (r != ARGON2_OK)
+            throw std::runtime_error(std::string("crypto::Hash::hash: argon2_hash failed: ") +
+                                     argon2_error_message(r));
+        return out;
+    }
+}

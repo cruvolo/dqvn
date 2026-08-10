@@ -27,6 +27,7 @@
 #include "Bytes.h"
 #include "HashProfile.h"
 #include "Platform.h"
+#include "crypto/Hash.h"
 
 // The other suites call into dqvn with fully qualified names; the
 // HashProfileSuite below uses the class heavily, so bring just that one name
@@ -926,6 +927,155 @@ PlatformSuite::testConfigDirectoryEnv()
     CPPUNIT_ASSERT_EQUAL((std::filesystem::path("/tmp/dqvn-home") / ".config" / "dqvn").string(), home_dir);
     CPPUNIT_ASSERT(threw);
 #endif
+}
+
+// Exercises dqvn::crypto::Hash, the Argon2id wrapper around libargon2.  The
+// golden vector in testKnownVector was produced by argon2_hash_libargon2()
+// from dqvn-poc/dqvn_generator.cpp with the POC's Argon2Params (salt
+// "dqvn_system_salt_2026", t=2, m=512 MiB, p=4, 32-byte Argon2id v1.3
+// output); the profile below carries exactly those parameters, so a match
+// proves Hash and the POC agree on the same input.
+static HashProfile
+poc_profile()
+{
+    HashProfile p;
+    p.algorithm = "argon2id";
+    p.version = "1.3";
+    p.salt = "dqvn_system_salt_2026";
+    p.iterations = 2;
+    p.memory_mib = 512;
+    p.parallelism = 4;
+    return p;
+}
+
+// Cheap costs for the differential and determinism tests, so they do not pay
+// the POC's 512 MiB per hash.
+static HashProfile
+cheap_profile()
+{
+    HashProfile p = poc_profile();
+    p.iterations = 1;
+    p.memory_mib = 16;
+    p.parallelism = 2;
+    return p;
+}
+
+class CryptoHashSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(CryptoHashSuite);
+    CPPUNIT_TEST(testKnownVector);
+    CPPUNIT_TEST(testParametersDriveOutput);
+    CPPUNIT_TEST(testDeterministic);
+    CPPUNIT_TEST(testEmptyInputThrows);
+    CPPUNIT_TEST(testUnsupportedAlgorithmThrows);
+    CPPUNIT_TEST(testUnsupportedVersionThrows);
+    CPPUNIT_TEST(testNonPositiveParamsThrows);
+    CPPUNIT_TEST(testShortSaltThrows);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testKnownVector();
+    void testParametersDriveOutput();
+    void testDeterministic();
+    void testEmptyInputThrows();
+    void testUnsupportedAlgorithmThrows();
+    void testUnsupportedVersionThrows();
+    void testNonPositiveParamsThrows();
+    void testShortSaltThrows();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(CryptoHashSuite);
+
+void
+CryptoHashSuite::testKnownVector()
+{
+    const std::vector<uint8_t> out =
+        dqvn::crypto::Hash::hash("K2CR|W1AW|20M|SSB|1767225600", poc_profile());
+    CPPUNIT_ASSERT_EQUAL(
+        std::string("55119a97e55c4db8cad589730086925941ff1ec0f6dc2b4ee3048ef2505abfbf"),
+        dqvn::Bytes::to_hex(out));
+}
+
+void
+CryptoHashSuite::testParametersDriveOutput()
+{
+    const std::string input = "K2CR|W1AW|20M|SSB|1767225600";
+    const HashProfile base = cheap_profile();
+
+    const std::string ref = dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, base));
+    HashProfile p = base;
+    p.iterations = 2;  // different time cost
+    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, p)) != ref);
+    p = base;
+    p.memory_mib = 32;  // different memory cost
+    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, p)) != ref);
+    p = base;
+    p.parallelism = 4;  // different lane count
+    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, p)) != ref);
+    p = base;
+    p.salt = "a_different_salt_constant";
+    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, p)) != ref);
+}
+
+void
+CryptoHashSuite::testDeterministic()
+{
+    const std::string input = "K2CR|W1AW|20M|SSB|1767225600";
+    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, cheap_profile())),
+                         dqvn::Bytes::to_hex(dqvn::crypto::Hash::hash(input, cheap_profile())));
+}
+
+void
+CryptoHashSuite::testEmptyInputThrows()
+{
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::Hash::hash("", poc_profile()), std::invalid_argument);
+}
+
+void
+CryptoHashSuite::testUnsupportedAlgorithmThrows()
+{
+    HashProfile p = poc_profile();
+    p.algorithm = "argon2i";
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::Hash::hash("K2CR|W1AW|20M|SSB|1767225600", p),
+                         std::invalid_argument);
+}
+
+void
+CryptoHashSuite::testUnsupportedVersionThrows()
+{
+    HashProfile p = poc_profile();
+    p.version = "1.2";
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::Hash::hash("K2CR|W1AW|20M|SSB|1767225600", p),
+                         std::invalid_argument);
+}
+
+void
+CryptoHashSuite::testNonPositiveParamsThrows()
+{
+    // A hand-built profile can bypass HashProfile::from_json()'s checks, so
+    // Hash enforces positive costs itself (and thereby never asks argon2 to
+    // allocate absurd memory from a negative value).
+    const std::string input = "K2CR|W1AW|20M|SSB|1767225600";
+    HashProfile p = poc_profile();
+    p.iterations = 0;
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::Hash::hash(input, p), std::invalid_argument);
+    p = poc_profile();
+    p.memory_mib = 0;
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::Hash::hash(input, p), std::invalid_argument);
+    p = poc_profile();
+    p.parallelism = 0;
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::Hash::hash(input, p), std::invalid_argument);
+}
+
+void
+CryptoHashSuite::testShortSaltThrows()
+{
+    // Argon2 rejects salts shorter than 8 bytes; the libargon2 failure must
+    // surface as std::runtime_error with its message, not be swallowed.
+    HashProfile p = cheap_profile();
+    p.salt = "abc";
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::Hash::hash("K2CR|W1AW|20M|SSB|1767225600", p),
+                         std::runtime_error);
 }
 
 // Prints one line per test as it completes: the test name plus its PASS/FAIL

@@ -3,8 +3,13 @@
 
 # initialization makefile
 include $(TOPDIR)/makefiles/start.mk
+include $(TOPDIR)/makefiles/libdqvn_crypto.mk
 include $(TOPDIR)/makefiles/lib/crypto.mk
 include $(TOPDIR)/makefiles/lib/nl_json.mk
+include $(TOPDIR)/makefiles/lib/argon2.mk
+
+# list any subdirectories to be traversed here
+SUBDIRS = crypto
 
 LIBS=libdqvn$D
 
@@ -30,7 +35,7 @@ else
 $(error unsupported OS "$(OS)" for the Platform hierarchy; expected linux, macos, or wsl)
 endif
 libdqvn_OBJS = $(libdqvn_CFILES:.c=$O) $(libdqvn_CXXFILES:.cpp=$O)
-libdqvn_LIBS = $(LIB_CRYPTO) $(LIB_NLJSON)
+libdqvn_LIBS = $(LIB_DQVN_CRYPTO) $(LIB_CRYPTO) $(LIB_NLJSON) $(LIB_ARGON2)
 libdqvn$D: $(libdqvn_OBJS)
 
 # include the main makefiles
