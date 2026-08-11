@@ -1903,6 +1903,7 @@ class LogSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testInvalidConfig);
     CPPUNIT_TEST(testResetStopsLogging);
     CPPUNIT_TEST(testBeforeInitIsNoop);
+    CPPUNIT_TEST(testStringMethods);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1917,6 +1918,7 @@ public:
     void testInvalidConfig();
     void testResetStopsLogging();
     void testBeforeInitIsNoop();
+    void testStringMethods();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(LogSuite);
@@ -2171,6 +2173,38 @@ LogSuite::testBeforeInitIsNoop()
         Log::info() << "nothing configured";
     }
     CPPUNIT_ASSERT(capture.str().empty());
+}
+
+void
+LogSuite::testStringMethods()
+{
+    std::filesystem::remove_all(temp_log_dir());
+    const std::string path = temp_log_dir() + "/string.log";
+
+    Log::Config config;
+    config.iso_timestamps = false;
+    config.min_severity = dqvn::Severity::trace;
+    Log::FileSinkConfig file;
+    file.path = path;
+    config.file = file;
+    Log::init(config);
+
+    // Every severity has a string form that logs the whole message.
+    Log::trace("string trace");
+    Log::debug("string debug");
+    Log::info("string info");
+    Log::warn("string warn");
+    Log::error("string error");
+    Log::fatal("string fatal");
+
+    Log::reset();
+    const std::string contents = read_file(path);
+    CPPUNIT_ASSERT(contents.find("[trace] string trace") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("[debug] string debug") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("[info] string info") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("[warn] string warn") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("[error] string error") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("[fatal] string fatal") != std::string::npos);
 }
 
 // Prints one line per test as it completes: the test name plus its PASS/FAIL

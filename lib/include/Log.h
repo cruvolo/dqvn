@@ -119,6 +119,17 @@ namespace dqvn
         static Stream warn();
         static Stream error();
         static Stream fatal();
+
+        // Per-severity string forms, e.g.  Log::error("message").  Each is
+        // equivalent to streaming the string through the same-severity record
+        // stream; provided as a convenience for callers that already hold the
+        // full message text.
+        static void trace(const std::string& message);
+        static void debug(const std::string& message);
+        static void info(const std::string& message);
+        static void warn(const std::string& message);
+        static void error(const std::string& message);
+        static void fatal(const std::string& message);
     };
 }
 

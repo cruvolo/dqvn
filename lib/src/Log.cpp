@@ -243,4 +243,40 @@ Log::fatal()
         boost::log::keywords::severity = Severity::fatal));
 }
 
+void
+Log::trace(const std::string& message)
+{
+    trace() << message;
+}
+
+void
+Log::debug(const std::string& message)
+{
+    debug() << message;
+}
+
+void
+Log::info(const std::string& message)
+{
+    info() << message;
+}
+
+void
+Log::warn(const std::string& message)
+{
+    warn() << message;
+}
+
+void
+Log::error(const std::string& message)
+{
+    error() << message;
+}
+
+void
+Log::fatal(const std::string& message)
+{
+    fatal() << message;
+}
+
 } // namespace dqvn
