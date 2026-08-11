@@ -154,7 +154,13 @@ namespace dqvn::crypto
         if (ctx == nullptr)
             throw evp_failure("decrypt", "EVP_CIPHER_CTX_new");
         try {
-            std::vector<uint8_t> plaintext(ciphertext.size());
+            // GCM is a stream mode so the plaintext is never longer than the
+            // ciphertext, but keep at least one byte of backing storage: an
+            // empty vector's data() may be nullptr, and the output pointer
+            // arithmetic below (data() + len) would then be nullptr + 0.  The
+            // resize() after EVP_DecryptFinal_ex trims it back to the real
+            // length (0 for an empty ciphertext).
+            std::vector<uint8_t> plaintext(ciphertext.empty() ? 1 : ciphertext.size());
             if (EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1)
                 throw evp_failure("decrypt", "EVP_DecryptInit_ex (cipher)");
             if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(iv.size()),
