@@ -3,11 +3,11 @@
 
 // Unit tests for the dqvn::crypto module (lib/src/crypto), run via `make test`
 // (cppunit): Argon2id match hashing (crypto/Hash.h), SHA-256/HMAC-SHA256
-// (crypto/Sha256.h), and the keypair classes (crypto/KeyPair.h with the
-// Ed25519KeyPair and RsaKeyPair subclasses).  Split out of test_dqvn.cpp so
-// the driver and the non-crypto suites stay small; the suites here register
-// through the same CPPUNIT_TEST_SUITE mechanism, which the runner in
-// test_dqvn.cpp picks up automatically.
+// (crypto/Sha256.h), AES-256-GCM (crypto/AesGcm.h), and the keypair classes
+// (crypto/KeyPair.h with the Ed25519KeyPair and RsaKeyPair subclasses).  Split
+// out of test_dqvn.cpp so the driver and the non-crypto suites stay small; the
+// suites here register through the same CPPUNIT_TEST_SUITE mechanism, which
+// the runner in test_dqvn.cpp picks up automatically.
 
 #include <cstdint>
 #include <filesystem>
@@ -26,6 +26,7 @@
 
 #include "Bytes.h"
 #include "HashProfile.h"
+#include "crypto/AesGcm.h"
 #include "crypto/Ed25519KeyPair.h"
 #include "crypto/Hash.h"
 #include "crypto/KeyPair.h"
@@ -937,4 +938,251 @@ KeyPairRsaSuite::testSignEmptyThrows()
     dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(1024);
     const std::vector<uint8_t> empty;
     CPPUNIT_ASSERT_THROW(kp.sign(empty), std::invalid_argument);
+}
+
+// Exercises dqvn::crypto::AesGcm, the AES-256-GCM wrapper around libcrypto.
+// The golden vectors in testGoldenVectors were produced independently with
+// Python's cryptography package (AESGCM over the same key and IV), so the EVP
+// call sequence is pinned to a reference implementation, not just to itself.
+class CryptoAesGcmSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(CryptoAesGcmSuite);
+    CPPUNIT_TEST(testGoldenVectors);
+    CPPUNIT_TEST(testRoundTrip);
+    CPPUNIT_TEST(testRoundTripWithGeneratedIv);
+    CPPUNIT_TEST(testDifferentIvChangesOutput);
+    CPPUNIT_TEST(testDifferentKeyChangesOutput);
+    CPPUNIT_TEST(testTamperedCiphertextThrows);
+    CPPUNIT_TEST(testTamperedTagThrows);
+    CPPUNIT_TEST(testWrongKeyThrows);
+    CPPUNIT_TEST(testWrongIvThrows);
+    CPPUNIT_TEST(testGenerateIv);
+    CPPUNIT_TEST(testInvalidInputsThrow);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testGoldenVectors();
+    void testRoundTrip();
+    void testRoundTripWithGeneratedIv();
+    void testDifferentIvChangesOutput();
+    void testDifferentKeyChangesOutput();
+    void testTamperedCiphertextThrows();
+    void testTamperedTagThrows();
+    void testWrongKeyThrows();
+    void testWrongIvThrows();
+    void testGenerateIv();
+    void testInvalidInputsThrow();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(CryptoAesGcmSuite);
+
+// Fixed 32-byte key and 12-byte IV shared by the suite.
+static const std::vector<uint8_t> AES_KEY =
+    dqvn::Bytes::from_hex("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
+static const std::vector<uint8_t> AES_IV =
+    dqvn::Bytes::from_hex("000102030405060708090a0b");
+
+// Assert that encrypting `plaintext` under `key`/`iv` reproduces the reference
+// ciphertext and tag.  Named helper so the golden hex strings stay one per
+// line.
+static void
+check_golden(const std::vector<uint8_t>& key,
+             const std::vector<uint8_t>& iv,
+             const std::vector<uint8_t>& plaintext,
+             const std::string& expected_ct_hex,
+             const std::string& expected_tag_hex)
+{
+    const auto result = dqvn::crypto::AesGcm::encrypt(key, iv, plaintext);
+    CPPUNIT_ASSERT_EQUAL(expected_ct_hex, dqvn::Bytes::to_hex(result.first));
+    CPPUNIT_ASSERT_EQUAL(expected_tag_hex, dqvn::Bytes::to_hex(result.second));
+}
+
+void
+CryptoAesGcmSuite::testGoldenVectors()
+{
+    // GCM is a stream mode, so the ciphertext matches the plaintext length;
+    // the empty plaintext authenticates an empty ciphertext with a valid tag.
+    check_golden(AES_KEY, AES_IV, dqvn::Bytes::from_string("A"),
+                 "57", "84021b854787f7b36ab244eae5529e3d");
+    check_golden(AES_KEY, AES_IV, dqvn::Bytes::from_string("0123456789abcdef"),
+                 "26298705747cfb81f1020e9e52b10149", "ebd7739f027ca41cfd46f8e092aba2b2");
+
+    const std::string sentence = "The quick brown fox jumps over the lazy dog.";
+    const std::string long_text = sentence + sentence + sentence;    // 132 bytes
+    check_golden(
+        AES_KEY, AES_IV, dqvn::Bytes::from_string(long_text),
+        "4270d016313ca4d5a21b0d8e5ea20a0f085adf5e917116ef4a022eba41900a438aa195068395a807fe3981afb8d3c3e36e78dc6ff7c6b8414a58c8d7d3f8e0dbdc0008009093bbacd01ebee4477dbb0184eb0d59888185f2f43ceb1363ffb06764e3fe23dcbb98162c40bcc82cba5565b8e39cffcb5afa659be8fe901254a7c90ee0de2d",
+        "d2e122f8c06e538aa940ec46991ac611");
+
+    const std::vector<uint8_t> empty;
+    check_golden(AES_KEY, AES_IV, empty,
+                 "", "913b2ae7c43368164e7c710454b17ca3");
+}
+
+void
+CryptoAesGcmSuite::testRoundTrip()
+{
+    // A range of plaintext lengths, including the AES block boundary and an
+    // empty plaintext, must survive encrypt -> decrypt with the same key and
+    // IV.
+    const std::string filler(997, 'x');    // well off the 16-byte boundaries
+    const std::vector<uint8_t> samples[] = {
+        {},
+        {0x00},
+        {0x00, 0x01, 0x02, 0x03},
+        dqvn::Bytes::from_string("0123456789abcdef"),
+        dqvn::Bytes::from_string("0123456789abcdef0123456789abcdef"),
+        dqvn::Bytes::from_string(filler),
+    };
+    for (const std::vector<uint8_t>& plaintext : samples) {
+        const auto enc = dqvn::crypto::AesGcm::encrypt(AES_KEY, AES_IV, plaintext);
+        const std::vector<uint8_t> dec =
+            dqvn::crypto::AesGcm::decrypt(AES_KEY, AES_IV, enc.first, enc.second);
+        CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(plaintext), dqvn::Bytes::to_hex(dec));
+    }
+}
+
+void
+CryptoAesGcmSuite::testRoundTripWithGeneratedIv()
+{
+    // A freshly generated IV participates in a working round trip.  The key is
+    // derived with crypto::Sha256, so the test also shows the class composing
+    // with the rest of the module.
+    const std::vector<uint8_t> key =
+        dqvn::crypto::Sha256::hash(dqvn::Bytes::from_string("dqvn aes test key"));
+    const std::vector<uint8_t> plaintext =
+        dqvn::Bytes::from_string("K2CR|W1AW|20M|SSB|1767225600");
+    const std::vector<uint8_t> iv = dqvn::crypto::AesGcm::generate_iv();
+    const auto enc = dqvn::crypto::AesGcm::encrypt(key, iv, plaintext);
+    const std::vector<uint8_t> dec =
+        dqvn::crypto::AesGcm::decrypt(key, iv, enc.first, enc.second);
+    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(plaintext), dqvn::Bytes::to_hex(dec));
+}
+
+void
+CryptoAesGcmSuite::testDifferentIvChangesOutput()
+{
+    // A different IV must change both the ciphertext and the tag for the same
+    // key and plaintext.
+    const std::vector<uint8_t> plaintext = dqvn::Bytes::from_string("same plaintext");
+    const std::vector<uint8_t> iv2 = dqvn::Bytes::from_hex("000102030405060708090a0c");
+    const auto a = dqvn::crypto::AesGcm::encrypt(AES_KEY, AES_IV, plaintext);
+    const auto b = dqvn::crypto::AesGcm::encrypt(AES_KEY, iv2, plaintext);
+    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(a.first) != dqvn::Bytes::to_hex(b.first));
+    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(a.second) != dqvn::Bytes::to_hex(b.second));
+}
+
+void
+CryptoAesGcmSuite::testDifferentKeyChangesOutput()
+{
+    const std::vector<uint8_t> plaintext = dqvn::Bytes::from_string("same plaintext");
+    std::vector<uint8_t> key2 = AES_KEY;
+    key2[0] ^= 0x01;
+    const auto a = dqvn::crypto::AesGcm::encrypt(AES_KEY, AES_IV, plaintext);
+    const auto b = dqvn::crypto::AesGcm::encrypt(key2, AES_IV, plaintext);
+    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(a.first) != dqvn::Bytes::to_hex(b.first));
+    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(a.second) != dqvn::Bytes::to_hex(b.second));
+}
+
+void
+CryptoAesGcmSuite::testTamperedCiphertextThrows()
+{
+    const std::vector<uint8_t> plaintext = dqvn::Bytes::from_string("attack at dawn");
+    const auto enc = dqvn::crypto::AesGcm::encrypt(AES_KEY, AES_IV, plaintext);
+    std::vector<uint8_t> tampered = enc.first;
+    tampered[tampered.size() / 2] ^= 0x01;
+    CPPUNIT_ASSERT_THROW(
+        dqvn::crypto::AesGcm::decrypt(AES_KEY, AES_IV, tampered, enc.second),
+        std::runtime_error);
+}
+
+void
+CryptoAesGcmSuite::testTamperedTagThrows()
+{
+    const std::vector<uint8_t> plaintext = dqvn::Bytes::from_string("attack at dawn");
+    const auto enc = dqvn::crypto::AesGcm::encrypt(AES_KEY, AES_IV, plaintext);
+    std::vector<uint8_t> bad_tag = enc.second;
+    bad_tag[0] ^= 0x01;
+    CPPUNIT_ASSERT_THROW(
+        dqvn::crypto::AesGcm::decrypt(AES_KEY, AES_IV, enc.first, bad_tag),
+        std::runtime_error);
+}
+
+void
+CryptoAesGcmSuite::testWrongKeyThrows()
+{
+    const std::vector<uint8_t> plaintext = dqvn::Bytes::from_string("attack at dawn");
+    const auto enc = dqvn::crypto::AesGcm::encrypt(AES_KEY, AES_IV, plaintext);
+    std::vector<uint8_t> wrong_key = AES_KEY;
+    wrong_key[31] ^= 0x80;
+    CPPUNIT_ASSERT_THROW(
+        dqvn::crypto::AesGcm::decrypt(wrong_key, AES_IV, enc.first, enc.second),
+        std::runtime_error);
+}
+
+void
+CryptoAesGcmSuite::testWrongIvThrows()
+{
+    const std::vector<uint8_t> plaintext = dqvn::Bytes::from_string("attack at dawn");
+    const auto enc = dqvn::crypto::AesGcm::encrypt(AES_KEY, AES_IV, plaintext);
+    const std::vector<uint8_t> wrong_iv = dqvn::Bytes::from_hex("000102030405060708090a0c");
+    CPPUNIT_ASSERT_THROW(
+        dqvn::crypto::AesGcm::decrypt(AES_KEY, wrong_iv, enc.first, enc.second),
+        std::runtime_error);
+}
+
+void
+CryptoAesGcmSuite::testGenerateIv()
+{
+    const std::vector<uint8_t> iv = dqvn::crypto::AesGcm::generate_iv();
+    const std::vector<uint8_t> iv2 = dqvn::crypto::AesGcm::generate_iv();
+    // A 96-bit IV that encrypt() accepts.
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(12), iv.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(12), iv2.size());
+    // The RNG must not hand back the same IV twice in a row (collision chance
+    // 2^-96).
+    CPPUNIT_ASSERT(dqvn::Bytes::to_hex(iv) != dqvn::Bytes::to_hex(iv2));
+    // A generated IV round-trips a payload.
+    const std::vector<uint8_t> plaintext = dqvn::Bytes::from_string("round trip with random iv");
+    const auto enc = dqvn::crypto::AesGcm::encrypt(AES_KEY, iv, plaintext);
+    const std::vector<uint8_t> dec = dqvn::crypto::AesGcm::decrypt(AES_KEY, iv, enc.first, enc.second);
+    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(plaintext), dqvn::Bytes::to_hex(dec));
+}
+
+void
+CryptoAesGcmSuite::testInvalidInputsThrow()
+{
+    // The key must be 32 bytes and the IV 12 bytes on both paths; the tag must
+    // be 16 bytes on decrypt.  The contents are irrelevant: validation fails
+    // on size alone.
+    const std::vector<uint8_t> key31(31, 0x01);
+    const std::vector<uint8_t> key33(33, 0x01);
+    const std::vector<uint8_t> iv11(11, 0x02);
+    const std::vector<uint8_t> iv13(13, 0x02);
+    const std::vector<uint8_t> tag15(15, 0x03);
+    const std::vector<uint8_t> tag16(16, 0x03);
+    const std::vector<uint8_t> tag17(17, 0x03);
+    const std::vector<uint8_t> plaintext = dqvn::Bytes::from_string("data");
+
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::encrypt(key31, AES_IV, plaintext),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::encrypt(key33, AES_IV, plaintext),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::encrypt(AES_KEY, iv11, plaintext),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::encrypt(AES_KEY, iv13, plaintext),
+                         std::invalid_argument);
+
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt(key31, AES_IV, plaintext, tag16),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt(key33, AES_IV, plaintext, tag16),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt(AES_KEY, iv11, plaintext, tag16),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt(AES_KEY, iv13, plaintext, tag16),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt(AES_KEY, AES_IV, plaintext, tag15),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt(AES_KEY, AES_IV, plaintext, tag17),
+                         std::invalid_argument);
 }
