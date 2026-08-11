@@ -223,6 +223,22 @@ namespace dqvn::crypto
         return private_der_;
     }
 
+    std::string
+    RsaKeyPair::public_key_pem() const
+    {
+        EVP_PKEY* pkey = decode_public_der(public_der_);
+        try {
+            std::string pem = KeyPair::pem_public_key(pkey);
+            EVP_PKEY_free(pkey);
+            pkey = nullptr;
+            return pem;
+        } catch (...) {
+            if (pkey)
+                EVP_PKEY_free(pkey);
+            throw;
+        }
+    }
+
     std::vector<uint8_t>
     RsaKeyPair::sign(const std::vector<uint8_t>& data) const
     {

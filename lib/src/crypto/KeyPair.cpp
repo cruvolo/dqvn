@@ -3,8 +3,10 @@
 
 #include "crypto/KeyPair.h"
 
+#include <openssl/bio.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/pem.h>
 
 #include <stdexcept>
 #include <string>
@@ -84,5 +86,31 @@ namespace dqvn::crypto
             EVP_MD_CTX_free(ctx);
             throw;
         }
+    }
+
+    std::string
+    KeyPair::pem_public_key(EVP_PKEY* pkey)
+    {
+        // Render the public key as a PEM SubjectPublicKeyInfo block, the
+        // inverse of the load_public_key_pem() loaders.  The PEM body is
+        // captured from the memory BIO before it is freed.
+        BIO* bio = BIO_new(BIO_s_mem());
+        if (bio == nullptr)
+            throw std::runtime_error(openssl_error("crypto::KeyPair: BIO_new failed"));
+
+        if (PEM_write_bio_PUBKEY(bio, pkey) != 1) {
+            BIO_free(bio);
+            throw std::runtime_error(openssl_error("crypto::KeyPair: PEM_write_bio_PUBKEY failed"));
+        }
+
+        char* data = nullptr;
+        const long len = BIO_get_mem_data(bio, &data);
+        if (len < 0) {
+            BIO_free(bio);
+            throw std::runtime_error(openssl_error("crypto::KeyPair: BIO_get_mem_data failed"));
+        }
+        std::string pem(data, static_cast<size_t>(len));
+        BIO_free(bio);
+        return pem;
     }
 }

@@ -48,6 +48,16 @@ namespace dqvn::crypto
         virtual std::vector<uint8_t> public_key() const = 0;
         virtual std::vector<uint8_t> private_key() const = 0;
 
+        // The public key as a PEM string: a "-----BEGIN PUBLIC KEY-----"
+        // SubjectPublicKeyInfo block as libcrypto's PEM_write_bio_PUBKEY()
+        // emits.  This is the form the POC publishes in a submission's
+        // "publicKey" field (dqvn-poc/dqvn_generator.cpp) and the form the
+        // load_public_key_pem() loaders accept, so public_key_pem()
+        // round-trips through them.  Unlike public_key(), whose byte form is
+        // subclass-specific, the PEM format is uniform across algorithms.
+        // Throws std::runtime_error if libcrypto fails to render the key.
+        virtual std::string public_key_pem() const = 0;
+
         // Sign `data` and return the signature, or verify that `signature` is
         // a valid signature of `data` under this keypair's public key.
         // verify() returns false for a signature that does not match and
@@ -71,6 +81,13 @@ namespace dqvn::crypto
                                const std::vector<uint8_t>& signature,
                                const std::vector<uint8_t>& data,
                                const EVP_MD* md);
+
+        // Render `pkey`'s public key as a PEM SubjectPublicKeyInfo string via
+        // PEM_write_bio_PUBKEY(), the inverse of the load_public_key_pem()
+        // path.  Shared by the subclasses' public_key_pem() overrides.  Throws
+        // std::runtime_error (with the OpenSSL error string) on any libcrypto
+        // failure.
+        static std::string pem_public_key(EVP_PKEY* pkey);
     };
 }
 

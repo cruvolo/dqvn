@@ -434,6 +434,7 @@ class KeyPairEd25519Suite : public CppUnit::TestFixture
     CPPUNIT_TEST(testLoadBadPemThrows);
     CPPUNIT_TEST(testLoadMissingFileThrows);
     CPPUNIT_TEST(testPrivateKeyOnVerifyOnlyThrows);
+    CPPUNIT_TEST(testPublicKeyPem);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -456,6 +457,7 @@ public:
     void testLoadBadPemThrows();
     void testLoadMissingFileThrows();
     void testPrivateKeyOnVerifyOnlyThrows();
+    void testPublicKeyPem();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(KeyPairEd25519Suite);
@@ -721,6 +723,33 @@ KeyPairEd25519Suite::testPrivateKeyOnVerifyOnlyThrows()
     CPPUNIT_ASSERT_THROW(pub.private_key(), std::runtime_error);
 }
 
+void
+KeyPairEd25519Suite::testPublicKeyPem()
+{
+    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    const std::string pem = kp.public_key_pem();
+
+    // The export must be a standard SPKI PEM public-key block, byte-identical
+    // to libcrypto's own PEM writer for the same key (which is how the POC's
+    // publicKey field is built, and what the loaders are the inverse of).
+    CPPUNIT_ASSERT_EQUAL(ed25519_public_pem(kp.public_key()), pem);
+    const std::string begin_marker = "-----BEGIN PUBLIC KEY-----";
+    CPPUNIT_ASSERT(pem.compare(0, begin_marker.size(), begin_marker) == 0);
+    CPPUNIT_ASSERT(pem.find("-----END PUBLIC KEY-----") != std::string::npos);
+
+    // It must load back into a verify-only keypair carrying the same key, and
+    // verify that keypair's signatures.
+    dqvn::crypto::Ed25519KeyPair loaded =
+        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(pem);
+    CPPUNIT_ASSERT(!loaded.has_private());
+    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(kp.public_key()),
+                         dqvn::Bytes::to_hex(loaded.public_key()));
+
+    const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
+    std::vector<uint8_t> sig = kp.sign(msg);
+    CPPUNIT_ASSERT(loaded.verify(sig, msg));
+}
+
 // Tests for dqvn::crypto::RsaKeyPair: generation across the supported size
 // range, the DER and PEM constructors/loaders, and sign/verify
 // (RSASSA-PKCS1-v1_5 with SHA-256).
@@ -741,6 +770,7 @@ class KeyPairRsaSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testVerifyTamperedSignature);
     CPPUNIT_TEST(testVerifyWrongKey);
     CPPUNIT_TEST(testSignEmptyThrows);
+    CPPUNIT_TEST(testPublicKeyPem);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -758,6 +788,7 @@ public:
     void testVerifyTamperedSignature();
     void testVerifyWrongKey();
     void testSignEmptyThrows();
+    void testPublicKeyPem();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(KeyPairRsaSuite);
@@ -940,6 +971,32 @@ KeyPairRsaSuite::testSignEmptyThrows()
     dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(1024);
     const std::vector<uint8_t> empty;
     CPPUNIT_ASSERT_THROW(kp.sign(empty), std::invalid_argument);
+}
+
+void
+KeyPairRsaSuite::testPublicKeyPem()
+{
+    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(1024);
+    const std::string pem = kp.public_key_pem();
+
+    // Same format guarantee as the Ed25519 export: standard SPKI PEM,
+    // byte-identical to libcrypto's own PEM writer for the same key.
+    CPPUNIT_ASSERT_EQUAL(rsa_public_pem(kp.public_key()), pem);
+    const std::string begin_marker = "-----BEGIN PUBLIC KEY-----";
+    CPPUNIT_ASSERT(pem.compare(0, begin_marker.size(), begin_marker) == 0);
+    CPPUNIT_ASSERT(pem.find("-----END PUBLIC KEY-----") != std::string::npos);
+
+    // It must load back into a verify-only keypair carrying the same key, and
+    // verify that keypair's signatures.
+    dqvn::crypto::RsaKeyPair loaded =
+        dqvn::crypto::RsaKeyPair::load_public_key_pem(pem);
+    CPPUNIT_ASSERT(!loaded.has_private());
+    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(kp.public_key()),
+                         dqvn::Bytes::to_hex(loaded.public_key()));
+
+    const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
+    std::vector<uint8_t> sig = kp.sign(msg);
+    CPPUNIT_ASSERT(loaded.verify(sig, msg));
 }
 
 // Exercises dqvn::crypto::AesGcm, the AES-256-GCM wrapper around libcrypto.

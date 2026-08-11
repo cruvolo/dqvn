@@ -178,6 +178,27 @@ namespace dqvn::crypto
         return private_bytes_;
     }
 
+    std::string
+    Ed25519KeyPair::public_key_pem() const
+    {
+        EVP_PKEY* pkey = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr,
+                                                     public_bytes_.data(), public_bytes_.size());
+        if (pkey == nullptr)
+            throw std::runtime_error(openssl_error(
+                "crypto::Ed25519KeyPair::public_key_pem: EVP_PKEY_new_raw_public_key failed"));
+
+        try {
+            std::string pem = KeyPair::pem_public_key(pkey);
+            EVP_PKEY_free(pkey);
+            pkey = nullptr;
+            return pem;
+        } catch (...) {
+            if (pkey)
+                EVP_PKEY_free(pkey);
+            throw;
+        }
+    }
+
     std::vector<uint8_t>
     Ed25519KeyPair::sign(const std::vector<uint8_t>& data) const
     {
