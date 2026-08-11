@@ -119,9 +119,9 @@ namespace dqvn
         // The buckets come from Timestamp::get_timestamp_buckets() over the
         // QSO timestamp: `num_buckets` (default 3, matching the POC's three
         // hashes per QSO to tolerate clock skew) of `minutes_per_bucket`
-        // (default 5).  The same validation applies: num_buckets must be odd
-        // and both parameters greater than zero, or std::invalid_argument is
-        // thrown.
+        // (default 5).  The same validation applies: num_buckets must be odd,
+        // at most 1001, and both parameters greater than zero, or
+        // std::invalid_argument is thrown.
         std::vector<MatchString> match_strings(
             unsigned int num_buckets = 3,
             unsigned int minutes_per_bucket = 5);

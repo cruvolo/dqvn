@@ -48,7 +48,8 @@ namespace dqvn
         // order: e.g. 5 buckets of 10 minutes yield offsets of -20, -10, 0,
         // +10, and +20 minutes.
         //
-        // `num_buckets` must be an odd number greater than zero, and
+        // `num_buckets` must be an odd number greater than zero (and at most
+        // 1001, to bound the size of the returned vector), and
         // `minutes_per_bucket` greater than zero, or std::invalid_argument is
         // thrown.  The same exception is thrown if the resulting window falls
         // outside the representable int64 range.

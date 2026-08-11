@@ -1083,6 +1083,7 @@ class TimestampSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testGetTimestampBucketsUnrepresentableThrows);
     CPPUNIT_TEST(testGetTimestampBucketsEvenThrows);
     CPPUNIT_TEST(testGetTimestampBucketsZeroMinutesThrows);
+    CPPUNIT_TEST(testGetTimestampBucketsCapThrows);
     CPPUNIT_TEST(testGetDateForTimestamp);
     CPPUNIT_TEST(testGetDateForTimestampPreEpoch);
     CPPUNIT_TEST(testGetDateForTimestampRoundTrip);
@@ -1102,6 +1103,7 @@ public:
     void testGetTimestampBucketsUnrepresentableThrows();
     void testGetTimestampBucketsEvenThrows();
     void testGetTimestampBucketsZeroMinutesThrows();
+    void testGetTimestampBucketsCapThrows();
     void testGetDateForTimestamp();
     void testGetDateForTimestampPreEpoch();
     void testGetDateForTimestampRoundTrip();
@@ -1255,6 +1257,17 @@ TimestampSuite::testGetTimestampBucketsEvenThrows()
     CPPUNIT_ASSERT_NO_THROW(dqvn::Timestamp::get_timestamp_buckets(1786372200, 1, 10));
     CPPUNIT_ASSERT_NO_THROW(dqvn::Timestamp::get_timestamp_buckets(1786372200, 3, 10));
     CPPUNIT_ASSERT_NO_THROW(dqvn::Timestamp::get_timestamp_buckets(1786372200, 5, 10));
+}
+
+void
+TimestampSuite::testGetTimestampBucketsCapThrows()
+{
+    // An odd count larger than the 1001-bucket cap is rejected up front, so a
+    // caller cannot ask get_timestamp_buckets to allocate an absurdly large
+    // vector (2^32-1 buckets would be ~34 GB).
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::get_timestamp_buckets(1786372200, 1003, 10),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_NO_THROW(dqvn::Timestamp::get_timestamp_buckets(1786372200, 1001, 10));
 }
 
 void
@@ -1787,6 +1800,8 @@ QsoSuite::testMatchStringsInvalidBucketsThrow()
     CPPUNIT_ASSERT_THROW(q.match_strings(0, 5), std::invalid_argument);
     CPPUNIT_ASSERT_THROW(q.match_strings(2, 5), std::invalid_argument);
     CPPUNIT_ASSERT_THROW(q.match_strings(3, 0), std::invalid_argument);
+    // An odd count over the cap is rejected by get_timestamp_buckets too.
+    CPPUNIT_ASSERT_THROW(q.match_strings(1003, 5), std::invalid_argument);
 }
 
 void

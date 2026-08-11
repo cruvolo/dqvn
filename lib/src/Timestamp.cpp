@@ -18,6 +18,14 @@ namespace dqvn
 {
     namespace
     {
+        // Cap on the number of buckets get_timestamp_buckets() will return.
+        // The bucket window is bounded only by how much clock skew the network
+        // tolerates (three 5-minute buckets in the POC), and an uncapped count
+        // lets a caller request a vector too large to allocate (2^32-1 buckets
+        // is ~34 GB).  1001 buckets of 5 minutes covers nearly 3.5 days, far
+        // beyond any real QSO, so anything larger is a mistake.
+        constexpr unsigned int kMaxBuckets = 1001;
+
         // Shared parse-and-convert step, mirroring the POC's
         // parse_iso_timestamp(): empty input and a string matching no format
         // throw std::invalid_argument, and an instant timegm() cannot
@@ -93,6 +101,10 @@ namespace dqvn
         if (num_buckets == 0 || num_buckets % 2 == 0)
             throw std::invalid_argument(
                 "Timestamp::get_timestamp_buckets: num_buckets must be an odd number greater than zero");
+        if (num_buckets > kMaxBuckets)
+            throw std::invalid_argument(
+                "Timestamp::get_timestamp_buckets: num_buckets must be at most " +
+                std::to_string(kMaxBuckets));
         if (minutes_per_bucket == 0)
             throw std::invalid_argument(
                 "Timestamp::get_timestamp_buckets: minutes_per_bucket must be greater than zero");
