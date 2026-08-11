@@ -11,6 +11,7 @@
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
 
+#include <climits>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
@@ -41,7 +42,8 @@ namespace dqvn::crypto
                                std::istreambuf_iterator<char>());
         }
 
-        // DER-encode an EVP_PKEY: PKCS#8 PrivateKeyInfo for a private key,
+        // DER-encode an EVP_PKEY: the traditional (PKCS#1) RSAPrivateKey form
+        // for a private key, as i2d_PrivateKey() emits, and a
         // SubjectPublicKeyInfo for a public key.
         std::vector<uint8_t>
         der_encode(EVP_PKEY* pkey, bool is_private)
@@ -280,6 +282,12 @@ namespace dqvn::crypto
     RsaKeyPair
     RsaKeyPair::load_private_key_pem(const std::string& pem)
     {
+        // BIO_new_mem_buf() takes an int length: a PEM larger than INT_MAX
+        // would truncate, or (once the cast goes negative) be treated as a
+        // NUL-terminated string and read past the end.  PEM keys are a few
+        // hundred bytes, so reject anything that large outright.
+        if (pem.size() > static_cast<size_t>(INT_MAX))
+            throw std::invalid_argument("crypto::RsaKeyPair: PEM is too large");
         BIO* bio = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
         if (bio == nullptr)
             throw std::runtime_error(openssl_error(
@@ -330,6 +338,9 @@ namespace dqvn::crypto
     RsaKeyPair
     RsaKeyPair::load_public_key_pem(const std::string& pem)
     {
+        // See load_private_key_pem(): BIO_new_mem_buf() takes an int length.
+        if (pem.size() > static_cast<size_t>(INT_MAX))
+            throw std::invalid_argument("crypto::RsaKeyPair: PEM is too large");
         BIO* bio = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
         if (bio == nullptr)
             throw std::runtime_error(openssl_error(
