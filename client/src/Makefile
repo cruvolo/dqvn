@@ -7,8 +7,14 @@ include $(TOPDIR)/makefiles/start.mk
 
 # include any outside component makefiles here
 include $(TOPDIR)/makefiles/libdqvn.mk
+include $(TOPDIR)/makefiles/lib/boost_program_options.mk
 
 INCPATH += $(LIB_DQVN_INC)
+
+# Program_options is a shared library; BOOST_PROGRAM_OPTIONS_DYN_LINK (from
+# boost_program_options.mk) selects the shared-library declarations and must
+# precede any <boost/program_options/...> include.
+CPPFLAGS += $(LIB_BOOST_PROGRAM_OPTIONS_DEFS)
 
 # list any subdirectories to be traversed here
 #SUBDIRS =
@@ -20,7 +26,7 @@ EXES = dqvn-client
 dqvn-client_CXXFILES = dqvn-client.cpp
 #dqvn-client_CFILES = file3.c file4.c
 dqvn-client_OBJS = $(dqvn-client_CFILES:.c=$O) $(dqvn-client_CXXFILES:.cpp=$O)
-dqvn-client_LIBS = $(LIB_DQVN)
+dqvn-client_LIBS = $(LIB_DQVN) $(LIB_BOOST_PROGRAM_OPTIONS)
 dqvn-client: $(dqvn-client_OBJS)
 
 # include the main makefiles
