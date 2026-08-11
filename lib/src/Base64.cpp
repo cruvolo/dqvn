@@ -138,8 +138,11 @@ Base64::decode(const std::string& input)
         bmem = BIO_new_mem_buf(in.data(), in.length());
         if (bmem == nullptr)
             throw std::runtime_error("Base64::decode: BIO_new_mem_buf failed");
+        // BIO_push() never fails: it appends the source to the filter and
+        // returns the new top of the chain (the filter), so bmem now names the
+        // whole chain and BIO_free_all(bmem) below frees both BIOs.
         bmem = BIO_push(b64, bmem);
-        if (bmem == nullptr)
+        if (bmem == nullptr)    // this should never happen, but be defensive anyway
             throw std::runtime_error("Base64::decode: BIO_push failed");
 
         BIO_set_flags(bmem, BIO_FLAGS_BASE64_NO_NL); // returns void, nothing to check
