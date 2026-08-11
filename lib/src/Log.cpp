@@ -1,0 +1,244 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+#include "Log.h"
+
+#include <boost/core/null_deleter.hpp>
+#include <boost/core/uncaught_exceptions.hpp>
+#include <boost/log/attributes/clock.hpp>
+#include <boost/log/core/core.hpp>
+#include <boost/log/expressions.hpp>
+#include <boost/log/expressions/formatters/date_time.hpp>
+#include <boost/log/sinks/sync_frontend.hpp>
+#include <boost/log/sinks/text_file_backend.hpp>
+#include <boost/log/sinks/text_ostream_backend.hpp>
+#include <boost/log/sources/severity_logger.hpp>
+#include <boost/log/support/date_time.hpp>
+#include <boost/log/trivial.hpp>
+#include <boost/make_shared.hpp>
+
+#include <filesystem>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <utility>
+
+namespace dqvn
+{
+
+namespace
+{
+
+using boost::log::trivial::severity_level;
+
+// The single process-wide severity logger that every Log::Stream record is
+// opened on.  Its severity attribute uses the trivial severity_level's
+// standard attribute name "Severity", which the sink filters and formatters
+// below read.
+boost::log::sources::severity_logger<severity_level>&
+logger()
+{
+    static boost::log::sources::severity_logger<severity_level> lg;
+    return lg;
+}
+
+// The global "TimeStamp" attribute added by init().  reset() removes it again
+// so init() can be called repeatedly; the iterator comes from
+// add_global_attribute() and is only valid while the attribute exists.
+boost::log::attribute_set::iterator timestamp_attr;
+bool have_timestamp_attr = false;
+
+severity_level
+to_boost(Severity sev)
+{
+    switch (sev) {
+    case Severity::trace:   return boost::log::trivial::trace;
+    case Severity::debug:   return boost::log::trivial::debug;
+    case Severity::info:    return boost::log::trivial::info;
+    case Severity::warn:    return boost::log::trivial::warning;
+    case Severity::error:   return boost::log::trivial::error;
+    case Severity::fatal:   return boost::log::trivial::fatal;
+    }
+    // Unreachable: every enumerator is covered above.  Kept to satisfy
+    // -Wreturn-type if a future enumerator is added.
+    return boost::log::trivial::info;
+}
+
+// A formatter that writes "[severity] message", prefixed with an ISO 8601 UTC
+// timestamp (fractional seconds, Z suffix) when iso_timestamps is set.
+boost::log::formatter
+make_formatter(bool iso_timestamps)
+{
+    if (iso_timestamps) {
+        return boost::log::expressions::stream
+            << boost::log::expressions::format_date_time<boost::posix_time::ptime>(
+                   "TimeStamp", "%Y-%m-%d %H:%M:%S.%f")
+            << " [" << boost::log::expressions::attr<severity_level>("Severity") << "] "
+            << boost::log::expressions::message;
+    }
+    return boost::log::expressions::stream
+        << "[" << boost::log::expressions::attr<severity_level>("Severity") << "] "
+        << boost::log::expressions::message;
+}
+
+} // namespace
+
+Log::Stream::Stream(boost::log::record&& rec)
+    : m_rec(std::move(rec))
+    , m_exceptions(boost::core::uncaught_exceptions())
+{
+    // An empty record (open_record returned no record because the severity is
+    // below every sink's filter) leaves the stream detached: operator<< is a
+    // no-op and the destructor pushes nothing.
+    if (m_rec)
+        m_ostr.attach_record(m_rec);
+}
+
+Log::Stream::~Stream()
+{
+    // Commit the record exactly like boost::log::aux::record_pump does: flush
+    // the composed message into the record, then push it to the core.  The
+    // uncaught-exception check drops a partial record when the streaming
+    // expression itself throws, so unwinding never logs half a message.
+    if (m_rec && m_exceptions == boost::core::uncaught_exceptions()) {
+        m_ostr.get_record();
+        logger().push_record(std::move(m_rec));
+    }
+}
+
+void
+Log::reset()
+{
+    boost::log::core::get()->remove_all_sinks();
+    if (have_timestamp_attr) {
+        boost::log::core::get()->remove_global_attribute(timestamp_attr);
+        have_timestamp_attr = false;
+    }
+}
+
+void
+Log::init(const Config& config)
+{
+    if (config.file && config.file->path.empty())
+        throw std::invalid_argument("Log::init: file sink requires a non-empty path");
+
+    reset();
+
+    // Every record carries a UTC timestamp so logs line up with the network's
+    // UTC timestamps regardless of the host timezone.
+    const std::pair<boost::log::attribute_set::iterator, bool> added =
+        boost::log::core::get()->add_global_attribute(
+            "TimeStamp", boost::log::attributes::utc_clock());
+    timestamp_attr = added.first;
+    have_timestamp_attr = true;
+
+    const severity_level min_level = to_boost(config.min_severity);
+
+    if (config.console != Console::none) {
+        auto sink = boost::make_shared<
+            boost::log::sinks::synchronous_sink<boost::log::sinks::text_ostream_backend>>();
+        // Console output must appear promptly, so flush after every record.
+        sink->locked_backend()->auto_flush(true);
+        std::ostream& os =
+            (config.console == Console::Stderr) ? std::cerr : std::cout;
+        sink->locked_backend()->add_stream(
+            boost::shared_ptr<std::ostream>(&os, boost::null_deleter()));
+        sink->set_filter(
+            boost::log::expressions::attr<severity_level>("Severity") >= min_level);
+        sink->set_formatter(make_formatter(config.iso_timestamps));
+        boost::log::core::get()->add_sink(sink);
+    }
+
+    if (config.file) {
+        const FileSinkConfig& fc = *config.file;
+
+        // Create the log directory so the backend can open the file, and so
+        // the rotation collector has a target directory to scan.
+        const std::filesystem::path parent =
+            std::filesystem::path(fc.path).parent_path();
+        if (!parent.empty()) {
+            std::error_code ec;
+            std::filesystem::create_directories(parent, ec);
+            if (ec)
+                throw std::runtime_error("Log::init: cannot create log directory: " + ec.message());
+        }
+
+        // rotation_size 0 means "never rotate" in FileSinkConfig, but Boost.Log
+        // uses 0 as a live threshold (the file is "full" the moment it holds a
+        // byte), so an explicit 0 would rotate after every record.  Boost's own
+        // convention for "no size-based rotation" is the max value, which is
+        // what it defaults to when the keyword is omitted.
+        const uintmax_t rotation_size =
+            (fc.rotation_size == 0) ? (std::numeric_limits<uintmax_t>::max)()
+                                    : fc.rotation_size;
+
+        auto backend = boost::make_shared<
+            boost::log::sinks::text_file_backend>(
+            boost::log::keywords::file_name = fc.path,
+            boost::log::keywords::rotation_size = rotation_size,
+            boost::log::keywords::auto_flush = fc.auto_flush);
+
+        if (fc.max_files > 0) {
+            // The file collector scans the log directory for rotated files
+            // matching the path template and deletes the oldest once more
+            // than max_files exist.
+            const std::string target =
+                parent.empty() ? std::string(".") : parent.string();
+            backend->set_file_collector(
+                boost::log::sinks::file::make_collector(
+                    boost::log::keywords::target = target,
+                    boost::log::keywords::max_files = fc.max_files));
+        }
+
+        auto sink = boost::make_shared<
+            boost::log::sinks::synchronous_sink<boost::log::sinks::text_file_backend>>(backend);
+        sink->set_filter(
+            boost::log::expressions::attr<severity_level>("Severity") >= min_level);
+        sink->set_formatter(make_formatter(config.iso_timestamps));
+        boost::log::core::get()->add_sink(sink);
+    }
+}
+
+Log::Stream
+Log::trace()
+{
+    return Stream(logger().open_record(
+        boost::log::keywords::severity = boost::log::trivial::trace));
+}
+
+Log::Stream
+Log::debug()
+{
+    return Stream(logger().open_record(
+        boost::log::keywords::severity = boost::log::trivial::debug));
+}
+
+Log::Stream
+Log::info()
+{
+    return Stream(logger().open_record(
+        boost::log::keywords::severity = boost::log::trivial::info));
+}
+
+Log::Stream
+Log::warn()
+{
+    return Stream(logger().open_record(
+        boost::log::keywords::severity = boost::log::trivial::warning));
+}
+
+Log::Stream
+Log::error()
+{
+    return Stream(logger().open_record(
+        boost::log::keywords::severity = boost::log::trivial::error));
+}
+
+Log::Stream
+Log::fatal()
+{
+    return Stream(logger().open_record(
+        boost::log::keywords::severity = boost::log::trivial::fatal));
+}
+
+} // namespace dqvn

@@ -6,3 +6,4 @@ include $(TOPDIR)/makefiles/lib/crypto.mk
 
 LIB_DQVN_LDPATH = $(TOPDIR)/lib/src/$(OUTDIR)
 LIB_DQVN = -L$(LIB_DQVN_LDPATH) -ldqvn $(LIB_NLJSON) $(LIB_CRYPTO)
+LIB_DQVN_INC = $(TOPDIR)/lib/include/

@@ -8,6 +8,8 @@ include $(TOPDIR)/makefiles/start.mk
 # include any outside component makefiles here
 include $(TOPDIR)/makefiles/libdqvn.mk
 
+INCPATH += $(LIB_DQVN_INC)
+
 # list any subdirectories to be traversed here
 #SUBDIRS =
 
