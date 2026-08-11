@@ -15,6 +15,7 @@
 // VerboseProgressListener), prints detailed diagnostics for any failures, then
 // exits nonzero on failure.
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1309,6 +1310,11 @@ class QsoSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNormalizeModeAdif);
     CPPUNIT_TEST(testNormalizeIdempotent);
     CPPUNIT_TEST(testValidate);
+    CPPUNIT_TEST(testMatchStrings);
+    CPPUNIT_TEST(testMatchStringsSortedCallsigns);
+    CPPUNIT_TEST(testMatchStringsNormalizes);
+    CPPUNIT_TEST(testMatchStringsCustomBuckets);
+    CPPUNIT_TEST(testMatchStringsInvalidBucketsThrow);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1327,6 +1333,11 @@ public:
     void testNormalizeModeAdif();
     void testNormalizeIdempotent();
     void testValidate();
+    void testMatchStrings();
+    void testMatchStringsSortedCallsigns();
+    void testMatchStringsNormalizes();
+    void testMatchStringsCustomBuckets();
+    void testMatchStringsInvalidBucketsThrow();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(QsoSuite);
@@ -1624,6 +1635,84 @@ QsoSuite::testValidate()
     // A default QSO (empty band and mode) is not valid.
     dqvn::Qso empty;
     CPPUNIT_ASSERT(!empty.validate());
+}
+
+void
+QsoSuite::testMatchStrings()
+{
+    // 2026-08-10T14:30:59Z quantizes to the 14:30 5-minute bucket, so the
+    // three buckets are 14:25/14:30/14:35.  Each match string is
+    // "call1|call2|band|mode|<bucket_timestamp>", in ascending bucket order.
+    dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    const std::vector<dqvn::Qso::MatchString> matches = q.match_strings();
+    const std::vector<int64_t> buckets = dqvn::Timestamp::get_timestamp_buckets(1786372259, 3, 5);
+    CPPUNIT_ASSERT(matches.size() == 3);
+    CPPUNIT_ASSERT(matches.size() == buckets.size());
+    for (size_t i = 0; i < matches.size(); ++i) {
+        CPPUNIT_ASSERT(matches[i].timestamp == buckets[i]);
+        CPPUNIT_ASSERT(matches[i].match_string ==
+                       "K1ABC|W2DEF|40m|SSB|" + std::to_string(buckets[i]));
+    }
+}
+
+void
+QsoSuite::testMatchStringsSortedCallsigns()
+{
+    // Both sides of the QSO must produce identical match strings, so the
+    // callsigns are sorted lexicographically regardless of which station is
+    // "mine".
+    dqvn::Qso a("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    dqvn::Qso b("W2DEF", "K1ABC", "40m", "SSB", 1786372259);
+    const std::vector<dqvn::Qso::MatchString> ma = a.match_strings();
+    const std::vector<dqvn::Qso::MatchString> mb = b.match_strings();
+    CPPUNIT_ASSERT(ma.size() == mb.size());
+    for (size_t i = 0; i < ma.size(); ++i) {
+        CPPUNIT_ASSERT(ma[i].match_string == mb[i].match_string);
+        CPPUNIT_ASSERT(ma[i].timestamp == mb[i].timestamp);
+    }
+}
+
+void
+QsoSuite::testMatchStringsNormalizes()
+{
+    // An un-normalized QSO is normalized first, so the match strings use the
+    // sorted, uppercased callsigns and normalized band/mode.
+    dqvn::Qso q("w2def", "k1abc", "40M", "usb", 1786372259);
+    const std::vector<dqvn::Qso::MatchString> matches = q.match_strings();
+    CPPUNIT_ASSERT(q.is_normalized());
+    CPPUNIT_ASSERT(matches.size() == 3);
+    for (const dqvn::Qso::MatchString& m : matches) {
+        CPPUNIT_ASSERT(m.match_string.rfind("K1ABC|W2DEF|40m|SSB|", 0) == 0);
+        // Exactly four '|' separators: call1, call2, band, mode, timestamp.
+        CPPUNIT_ASSERT(std::count(m.match_string.begin(), m.match_string.end(), '|') == 4);
+    }
+}
+
+void
+QsoSuite::testMatchStringsCustomBuckets()
+{
+    // 5 buckets of 10 minutes produce 5 match strings spaced 10 minutes apart.
+    dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    const std::vector<dqvn::Qso::MatchString> matches = q.match_strings(5, 10);
+    const std::vector<int64_t> buckets = dqvn::Timestamp::get_timestamp_buckets(1786372259, 5, 10);
+    CPPUNIT_ASSERT(matches.size() == 5);
+    CPPUNIT_ASSERT(matches.size() == buckets.size());
+    for (size_t i = 0; i < matches.size(); ++i) {
+        CPPUNIT_ASSERT(matches[i].timestamp == buckets[i]);
+        CPPUNIT_ASSERT(matches[i].match_string ==
+                       "K1ABC|W2DEF|40m|SSB|" + std::to_string(buckets[i]));
+    }
+}
+
+void
+QsoSuite::testMatchStringsInvalidBucketsThrow()
+{
+    // The bucket parameters are validated by Timestamp::get_timestamp_buckets
+    // and rejected the same way.
+    dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    CPPUNIT_ASSERT_THROW(q.match_strings(0, 5), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(q.match_strings(2, 5), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(q.match_strings(3, 0), std::invalid_argument);
 }
 
 void

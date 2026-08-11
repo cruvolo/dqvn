@@ -5,6 +5,8 @@
 
 #include "Timestamp.h"
 
+#include <utility>
+
 namespace dqvn
 {
     namespace
@@ -452,5 +454,30 @@ namespace dqvn
         if (!is_normalized_)
             normalize();
         return is_valid_band(band_) && is_valid_mode(mode_);
+    }
+
+    std::vector<Qso::MatchString>
+    Qso::match_strings(unsigned int num_buckets, unsigned int minutes_per_bucket)
+    {
+        if (!is_normalized_)
+            normalize();
+        const std::vector<int64_t> buckets =
+            Timestamp::get_timestamp_buckets(timestamp_, num_buckets, minutes_per_bucket);
+
+        // Both sides of the QSO must sort the callsigns identically for their
+        // match strings to collide (proposal.md "Normalization").
+        std::string call1 = my_call_;
+        std::string call2 = their_call_;
+        if (call1 > call2)
+            std::swap(call1, call2);
+
+        std::vector<MatchString> result;
+        result.reserve(buckets.size());
+        for (int64_t b : buckets) {
+            result.push_back({call1 + "|" + call2 + "|" + band_ + "|" + mode_ + "|" +
+                                  std::to_string(b),
+                              b});
+        }
+        return result;
     }
 } // namespace dqvn

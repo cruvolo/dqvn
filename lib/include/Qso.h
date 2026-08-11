@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -29,6 +30,14 @@ namespace dqvn
     class Qso
     {
     public:
+        // One candidate match string for a QSO: the match string itself and the
+        // quantized timestamp bucket it was built from.
+        struct MatchString
+        {
+            std::string match_string;
+            int64_t timestamp;
+        };
+
         Qso();
         Qso(const std::string& my_call,
             const std::string& their_call,
@@ -92,6 +101,28 @@ namespace dqvn
         // mode that normalize() could not map onto the ADIF enumerations
         // validates false.
         bool validate();
+
+        // Build the QSO's match strings for hashing, one per quantized
+        // timestamp bucket in ascending bucket order.  The format follows the
+        // POC's generate_match_string() (dqvn-poc/dqvn_generator.cpp) and
+        // proposal.md "Hash generation":
+        //
+        //     "call1|call2|band|mode|<bucket_timestamp>"
+        //
+        // where call1 and call2 are this QSO's callsigns sorted
+        // lexicographically (so both sides of the QSO produce the same
+        // string), and band/mode are this QSO's normalized values.  If the QSO
+        // is not yet normalized it is normalized first, as validate() does.
+        //
+        // The buckets come from Timestamp::get_timestamp_buckets() over the
+        // QSO timestamp: `num_buckets` (default 3, matching the POC's three
+        // hashes per QSO to tolerate clock skew) of `minutes_per_bucket`
+        // (default 5).  The same validation applies: num_buckets must be odd
+        // and both parameters greater than zero, or std::invalid_argument is
+        // thrown.
+        std::vector<MatchString> match_strings(
+            unsigned int num_buckets = 3,
+            unsigned int minutes_per_bucket = 5);
 
     private:
         std::string my_call_;
