@@ -168,7 +168,7 @@ objs: $(OBJFILES)
 
 .PHONY: tags
 tags:
-	cd $(LMTOP) ; $(CTAGS) -R -f $@
+	cd $(TOPDIR) ; $(CTAGS) -R -f $@
 
 #
 # derived files
