@@ -1083,6 +1083,10 @@ class TimestampSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testGetTimestampBucketsUnrepresentableThrows);
     CPPUNIT_TEST(testGetTimestampBucketsEvenThrows);
     CPPUNIT_TEST(testGetTimestampBucketsZeroMinutesThrows);
+    CPPUNIT_TEST(testGetDateForTimestamp);
+    CPPUNIT_TEST(testGetDateForTimestampPreEpoch);
+    CPPUNIT_TEST(testGetDateForTimestampRoundTrip);
+    CPPUNIT_TEST(testGetDateForTimestampUnrepresentableThrows);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1098,6 +1102,10 @@ public:
     void testGetTimestampBucketsUnrepresentableThrows();
     void testGetTimestampBucketsEvenThrows();
     void testGetTimestampBucketsZeroMinutesThrows();
+    void testGetDateForTimestamp();
+    void testGetDateForTimestampPreEpoch();
+    void testGetDateForTimestampRoundTrip();
+    void testGetDateForTimestampUnrepresentableThrows();
 };
 
 // cppunit cannot stringify std::vector, so compare bucket lists element-wise.
@@ -1287,6 +1295,70 @@ TimestampSuite::testGetTimestampBucketsUnrepresentableThrows()
     // int64) is rejected before any arithmetic.
     CPPUNIT_ASSERT_THROW(dqvn::Timestamp::get_timestamp_buckets(0, 4294967295u, 4294967295u),
                          std::invalid_argument);
+}
+
+void
+TimestampSuite::testGetDateForTimestamp()
+{
+    // Known instants and their UTC dates (all verified with `date -u -d ...`):
+    // 2026-08-10T14:30:59Z == 1786372259, 2026-08-10T00:00:00Z == 1786320000,
+    // 2026-08-10T23:59:59Z == 1786406399, 2026-03-05T08:00:00Z == 1772697600,
+    // 0 == 1970-01-01T00:00:00Z, 2025-12-31T23:59:59Z == 1767225599, and
+    // 2026-01-01T00:00:00Z == 1767225600.
+    CPPUNIT_ASSERT_EQUAL(std::string("2026-08-10"),
+                         dqvn::Timestamp::get_date_for_timestamp(1786372259));
+    // A timestamp already at midnight, and one at the last second of the day,
+    // both map to the same date.
+    CPPUNIT_ASSERT_EQUAL(std::string("2026-08-10"),
+                         dqvn::Timestamp::get_date_for_timestamp(1786320000));
+    CPPUNIT_ASSERT_EQUAL(std::string("2026-08-10"),
+                         dqvn::Timestamp::get_date_for_timestamp(1786406399));
+    CPPUNIT_ASSERT_EQUAL(std::string("2026-03-05"),
+                         dqvn::Timestamp::get_date_for_timestamp(1772697600));
+    CPPUNIT_ASSERT_EQUAL(std::string("1970-01-01"),
+                         dqvn::Timestamp::get_date_for_timestamp(0));
+    // Midnight on January 1, 2026 is the instant after the last second of 2025.
+    CPPUNIT_ASSERT_EQUAL(std::string("2025-12-31"),
+                         dqvn::Timestamp::get_date_for_timestamp(1767225599));
+    CPPUNIT_ASSERT_EQUAL(std::string("2026-01-01"),
+                         dqvn::Timestamp::get_date_for_timestamp(1767225600));
+}
+
+void
+TimestampSuite::testGetDateForTimestampPreEpoch()
+{
+    // Pre-1970 dates map to their (negative) epoch instants: -1 is the last
+    // second of 1969, and 1945-07-16T12:00:00Z == -771940800.
+    CPPUNIT_ASSERT_EQUAL(std::string("1969-12-31"),
+                         dqvn::Timestamp::get_date_for_timestamp(-1));
+    CPPUNIT_ASSERT_EQUAL(std::string("1945-07-16"),
+                         dqvn::Timestamp::get_date_for_timestamp(-771940800));
+}
+
+void
+TimestampSuite::testGetDateForTimestampRoundTrip()
+{
+    // The date string is the date-only prefix of the ISO encoding of the same
+    // instant.
+    const std::string iso = "2026-08-10T14:30:59Z";
+    CPPUNIT_ASSERT_EQUAL(iso.substr(0, 10),
+                         dqvn::Timestamp::get_date_for_timestamp(
+                             dqvn::Timestamp::parse_iso(iso)));
+    const std::string pre = "1945-07-16T12:00:00Z";
+    CPPUNIT_ASSERT_EQUAL(pre.substr(0, 10),
+                         dqvn::Timestamp::get_date_for_timestamp(
+                             dqvn::Timestamp::parse_iso(pre)));
+}
+
+void
+TimestampSuite::testGetDateForTimestampUnrepresentableThrows()
+{
+    // Instants the platform cannot represent as a UTC calendar time throw
+    // rather than returning an unspecified or truncated date.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::get_date_for_timestamp(INT64_MIN),
+                         std::runtime_error);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::get_date_for_timestamp(INT64_MAX),
+                         std::runtime_error);
 }
 
 // Tests for dqvn::Qso.  Timestamp expectations use the verified epochs from

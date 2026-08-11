@@ -56,6 +56,16 @@ namespace dqvn
             int64_t timestamp,
             unsigned int num_buckets,
             unsigned int minutes_per_bucket);
+
+        // Return the UTC date of `timestamp` (unix epoch seconds, negative for
+        // dates before 1970) as an ISO 8601 date string "YYYY-MM-DD".  This is
+        // the date-only portion of a QSO that the network reveals on a match
+        // (see proposal.md, Part 4: only the UTC *date* is published, never the
+        // time).  The year is zero-padded with %04d, and the formatting is
+        // locale-independent.  Throws std::runtime_error if `timestamp` cannot
+        // be represented as a UTC calendar time, or if its year falls outside
+        // the fixed-width 0000-9999 range the format can express.
+        static std::string get_date_for_timestamp(int64_t timestamp);
     };
 }
 

@@ -7,6 +7,7 @@
 
 #include <cerrno>
 #include <cstddef>
+#include <cstdio>
 #include <ctime>
 #include <limits>
 #include <stdexcept>
@@ -140,5 +141,34 @@ namespace dqvn
         for (int64_t offset = -half; offset <= half; ++offset)
             buckets.push_back(base + offset * bucket_seconds);
         return buckets;
+    }
+
+    std::string
+    Timestamp::get_date_for_timestamp(int64_t timestamp)
+    {
+        Platform& platform = Platform::instance();
+        struct tm tm = {};
+        if (!platform.gmtime(timestamp, tm))
+            throw std::runtime_error(
+                "Timestamp::get_date_for_timestamp: timestamp cannot be converted to a UTC date");
+
+        // gmtime fills tm per its contract, but the fields are plain ints, so
+        // bound them before formatting: the year must fit the fixed four-digit
+        // "YYYY" field, and the month/day must be in calendar range.  A
+        // representable QSO date always passes; the checks are defense in
+        // depth, and they also keep snprintf's output provably within the
+        // fixed-size buffer, so -Wformat-truncation cannot fire.
+        const int year = tm.tm_year + 1900;
+        const int month = tm.tm_mon + 1;
+        const int day = tm.tm_mday;
+        if (year < 0 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31)
+            throw std::runtime_error(
+                "Timestamp::get_date_for_timestamp: out-of-range date fields for timestamp");
+
+        // snprintf with explicit field widths rather than strftime, so the
+        // formatting never depends on the process locale.
+        char date[11];                  // "YYYY-MM-DD" plus NUL
+        std::snprintf(date, sizeof(date), "%04d-%02d-%02d", year, month, day);
+        return std::string(date);
     }
 }
