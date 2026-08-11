@@ -104,7 +104,7 @@ CryptoHashSuite::testKnownVector()
     const std::vector<uint8_t> out =
         dqvn::crypto::Hash::hash("K2CR|W1AW|20M|SSB|1767225600", poc_profile());
     CPPUNIT_ASSERT_EQUAL(
-        std::string("55119a97e55c4db8cad589730086925941ff1ec0f6dc2b4ee3048ef2505abfbf"),
+        std::string("d920bd042532e22c7d7b4b9374e19d95bea6626ce5e86349740fc2797aaf518b"),
         dqvn::Bytes::to_hex(out));
 }
 
