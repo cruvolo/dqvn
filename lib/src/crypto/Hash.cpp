@@ -33,6 +33,12 @@ namespace dqvn::crypto
         // parallelism.  The salt and the 32-byte (256-bit) output size match the
         // POC (dqvn-poc/dqvn_generator.cpp, Argon2Params).
         const uint32_t hash_len = 32;
+        // argon2's memory cost is a uint32_t count of KiB, so the profile's MiB
+        // value must fit: memory_mib * 1024 silently wraps for a profile above
+        // 4 TiB (memory_mib > 4194303), hashing with far less memory than
+        // configured.  Reject such a profile instead.
+        if (static_cast<int64_t>(profile.memory_mib) * 1024 > static_cast<int64_t>(UINT32_MAX))
+            throw std::invalid_argument("crypto::Hash::hash: memory_mib is too large");
         const uint32_t memory_kib = static_cast<uint32_t>(profile.memory_mib) * 1024;
 
         std::vector<uint8_t> out(hash_len);

@@ -89,6 +89,7 @@ class CryptoHashSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testUnsupportedVersionThrows);
     CPPUNIT_TEST(testNonPositiveParamsThrows);
     CPPUNIT_TEST(testShortSaltThrows);
+    CPPUNIT_TEST(testMemoryTooLargeThrows);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -100,6 +101,7 @@ public:
     void testUnsupportedVersionThrows();
     void testNonPositiveParamsThrows();
     void testShortSaltThrows();
+    void testMemoryTooLargeThrows();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(CryptoHashSuite);
@@ -203,6 +205,18 @@ CryptoHashSuite::testShortSaltThrows()
     p.salt = "abc";
     CPPUNIT_ASSERT_THROW(dqvn::crypto::Hash::hash("K2CR|W1AW|20M|SSB|1767225600", p),
                          std::runtime_error);
+}
+
+void
+CryptoHashSuite::testMemoryTooLargeThrows()
+{
+    // memory_mib * 1024 must fit argon2's uint32_t KiB memory cost; a profile
+    // above 4 TiB (4194304 MiB) would silently wrap to a tiny cost.  The check
+    // fires before argon2 runs, so this stays cheap despite the huge value.
+    HashProfile p = cheap_profile();
+    p.memory_mib = 4194304;
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::Hash::hash("K2CR|W1AW|20M|SSB|1767225600", p),
+                         std::invalid_argument);
 }
 
 // SHA-256 and HMAC-SHA256, ported from the POC's sha256_hash()/hmac_sha256()
