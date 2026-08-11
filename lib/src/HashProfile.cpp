@@ -253,6 +253,7 @@ HashProfile
 HashProfile::get_for_timestamp(int64_t timestamp,
                                const std::vector<HashProfile>& profiles)
 {
+    // time_t is 64-bit (static_assert in Platform.h), so this cannot narrow.
     const time_t t = static_cast<time_t>(timestamp);
     struct tm tm_buf;
     if (::gmtime_r(&t, &tm_buf) == nullptr) {

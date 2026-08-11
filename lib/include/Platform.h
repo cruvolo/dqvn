@@ -9,6 +9,15 @@
 #include <ctime>
 #include <string>
 
+// The dqvn library stores timestamps as int64_t and converts them to time_t
+// for the C library (gmtime_r, timegm, and friends).  A 32-bit time_t cannot
+// hold the full int64_t range (dates before 1901 or after 2038 would silently
+// truncate), so require a 64-bit time_t at compile time.  All supported
+// targets qualify: 64-bit Linux, macOS, and Windows (whose time_t is 64-bit
+// unless the deprecated _USE_32BIT_TIME_T is defined).
+static_assert(sizeof(time_t) >= 8,
+              "dqvn requires a 64-bit time_t: a 32-bit time_t would truncate timestamps");
+
 namespace dqvn
 {
     // Abstract base for the OS-specific platform layer.  The dqvn library is

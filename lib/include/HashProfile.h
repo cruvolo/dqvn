@@ -70,6 +70,9 @@ namespace dqvn
         // also accepted.  Throws std::invalid_argument for a malformed date.
         static HashProfile get_for_date(const std::string& iso_date,
                                         const std::vector<HashProfile>& profiles = load());
+        // The profile whose year range covers the UTC year of `timestamp`
+        // (int64_t unix epoch seconds, negative before 1970).  Throws
+        // std::out_of_range when no profile covers its year.
         static HashProfile get_for_timestamp(int64_t timestamp,
                                              const std::vector<HashProfile>& profiles = load());
     };

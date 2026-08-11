@@ -77,6 +77,7 @@ namespace dqvn
     bool
     MacOSPlatform::gmtime(int64_t timestamp, struct tm& result) const
     {
+        // time_t is 64-bit (static_assert in Platform.h), so this cannot narrow.
         const time_t t = static_cast<time_t>(timestamp);
         return ::gmtime_r(&t, &result) != nullptr;
     }
