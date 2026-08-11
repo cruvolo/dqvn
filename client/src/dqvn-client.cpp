@@ -29,7 +29,8 @@ global_options()
     po::options_description desc("Global options");
     desc.add_options()
         ("help,h", "print this help message and exit")
-        ("debug", "enable debug-level logging");
+        ("debug", "enable debug-level logging")
+        ("quiet", "only log warnings and above");
     return desc;
 }
 
@@ -112,11 +113,14 @@ main(int argc, char* argv[])
     }
 
     // Restore the default logging setup: records at info level and above go to
-    // standard output.  The global --debug option lowers the floor to debug so
-    // the verbose messages are emitted as well.
+    // standard output.  The global --debug and --quiet options move the floor
+    // down to debug or up to warn respectively.  When both are given, --quiet
+    // wins: the more restrictive level is the safer default.
     Log::Config config;
     config.console = Log::Console::Stdout;
-    if (vm.count("debug"))
+    if (vm.count("quiet"))
+        config.min_severity = dqvn::Severity::warn;
+    else if (vm.count("debug"))
         config.min_severity = dqvn::Severity::debug;
     Log::init(config);
 
