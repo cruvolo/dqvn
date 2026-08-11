@@ -1951,7 +1951,7 @@ LogSuite::testFileSinkSeverityFiltering()
     CPPUNIT_ASSERT(contents.find("debug dropped") == std::string::npos);
     CPPUNIT_ASSERT(contents.find("info dropped") == std::string::npos);
     // Records at or above it carry their severity label.
-    CPPUNIT_ASSERT(contents.find("[warning] warning kept") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("[warn] warning kept") != std::string::npos);
     CPPUNIT_ASSERT(contents.find("[error] error kept") != std::string::npos);
     CPPUNIT_ASSERT(contents.find("[fatal] fatal kept") != std::string::npos);
 }

@@ -14,7 +14,6 @@
 #include <boost/log/sinks/text_ostream_backend.hpp>
 #include <boost/log/sources/severity_logger.hpp>
 #include <boost/log/support/date_time.hpp>
-#include <boost/log/trivial.hpp>
 #include <boost/make_shared.hpp>
 
 #include <filesystem>
@@ -26,19 +25,38 @@
 namespace dqvn
 {
 
+// The severity label that appears in the "[...]" prefix of each formatted
+// record.  Streaming a dqvn::Severity through this operator is how the sink
+// formatters below emit the level, so the labels are entirely under our
+// control (Boost.Log's trivial::severity_level hardcodes "warning"; we use the
+// short "warn" that matches the enumerator name).
+std::ostream&
+operator<<(std::ostream& os, Severity sev)
+{
+    switch (sev) {
+    case Severity::trace: return os << "trace";
+    case Severity::debug: return os << "debug";
+    case Severity::info:  return os << "info";
+    case Severity::warn:  return os << "warn";
+    case Severity::error: return os << "error";
+    case Severity::fatal: return os << "fatal";
+    }
+    // Unreachable: every enumerator is covered above.  Kept to satisfy
+    // -Wreturn-type if a future enumerator is added.
+    return os << "info";
+}
+
 namespace
 {
 
-using boost::log::trivial::severity_level;
-
 // The single process-wide severity logger that every Log::Stream record is
-// opened on.  Its severity attribute uses the trivial severity_level's
+// opened on.  Its severity attribute carries a dqvn::Severity under the
 // standard attribute name "Severity", which the sink filters and formatters
 // below read.
-boost::log::sources::severity_logger<severity_level>&
+boost::log::sources::severity_logger<Severity>&
 logger()
 {
-    static boost::log::sources::severity_logger<severity_level> lg;
+    static boost::log::sources::severity_logger<Severity> lg;
     return lg;
 }
 
@@ -47,22 +65,6 @@ logger()
 // add_global_attribute() and is only valid while the attribute exists.
 boost::log::attribute_set::iterator timestamp_attr;
 bool have_timestamp_attr = false;
-
-severity_level
-to_boost(Severity sev)
-{
-    switch (sev) {
-    case Severity::trace:   return boost::log::trivial::trace;
-    case Severity::debug:   return boost::log::trivial::debug;
-    case Severity::info:    return boost::log::trivial::info;
-    case Severity::warn:    return boost::log::trivial::warning;
-    case Severity::error:   return boost::log::trivial::error;
-    case Severity::fatal:   return boost::log::trivial::fatal;
-    }
-    // Unreachable: every enumerator is covered above.  Kept to satisfy
-    // -Wreturn-type if a future enumerator is added.
-    return boost::log::trivial::info;
-}
 
 // A formatter that writes "[severity] message", prefixed with an ISO 8601 UTC
 // timestamp (fractional seconds, Z suffix) when iso_timestamps is set.
@@ -73,11 +75,11 @@ make_formatter(bool iso_timestamps)
         return boost::log::expressions::stream
             << boost::log::expressions::format_date_time<boost::posix_time::ptime>(
                    "TimeStamp", "%Y-%m-%d %H:%M:%S.%f")
-            << " [" << boost::log::expressions::attr<severity_level>("Severity") << "] "
+            << " [" << boost::log::expressions::attr<Severity>("Severity") << "] "
             << boost::log::expressions::message;
     }
     return boost::log::expressions::stream
-        << "[" << boost::log::expressions::attr<severity_level>("Severity") << "] "
+        << "[" << boost::log::expressions::attr<Severity>("Severity") << "] "
         << boost::log::expressions::message;
 }
 
@@ -132,7 +134,7 @@ Log::init(const Config& config)
     timestamp_attr = added.first;
     have_timestamp_attr = true;
 
-    const severity_level min_level = to_boost(config.min_severity);
+    const Severity min_level = config.min_severity;
 
     if (config.console != Console::none) {
         auto sink = boost::make_shared<
@@ -144,7 +146,7 @@ Log::init(const Config& config)
         sink->locked_backend()->add_stream(
             boost::shared_ptr<std::ostream>(&os, boost::null_deleter()));
         sink->set_filter(
-            boost::log::expressions::attr<severity_level>("Severity") >= min_level);
+            boost::log::expressions::attr<Severity>("Severity") >= min_level);
         sink->set_formatter(make_formatter(config.iso_timestamps));
         boost::log::core::get()->add_sink(sink);
     }
@@ -193,7 +195,7 @@ Log::init(const Config& config)
         auto sink = boost::make_shared<
             boost::log::sinks::synchronous_sink<boost::log::sinks::text_file_backend>>(backend);
         sink->set_filter(
-            boost::log::expressions::attr<severity_level>("Severity") >= min_level);
+            boost::log::expressions::attr<Severity>("Severity") >= min_level);
         sink->set_formatter(make_formatter(config.iso_timestamps));
         boost::log::core::get()->add_sink(sink);
     }
@@ -203,42 +205,42 @@ Log::Stream
 Log::trace()
 {
     return Stream(logger().open_record(
-        boost::log::keywords::severity = boost::log::trivial::trace));
+        boost::log::keywords::severity = Severity::trace));
 }
 
 Log::Stream
 Log::debug()
 {
     return Stream(logger().open_record(
-        boost::log::keywords::severity = boost::log::trivial::debug));
+        boost::log::keywords::severity = Severity::debug));
 }
 
 Log::Stream
 Log::info()
 {
     return Stream(logger().open_record(
-        boost::log::keywords::severity = boost::log::trivial::info));
+        boost::log::keywords::severity = Severity::info));
 }
 
 Log::Stream
 Log::warn()
 {
     return Stream(logger().open_record(
-        boost::log::keywords::severity = boost::log::trivial::warning));
+        boost::log::keywords::severity = Severity::warn));
 }
 
 Log::Stream
 Log::error()
 {
     return Stream(logger().open_record(
-        boost::log::keywords::severity = boost::log::trivial::error));
+        boost::log::keywords::severity = Severity::error));
 }
 
 Log::Stream
 Log::fatal()
 {
     return Stream(logger().open_record(
-        boost::log::keywords::severity = boost::log::trivial::fatal));
+        boost::log::keywords::severity = Severity::fatal));
 }
 
 } // namespace dqvn
