@@ -16,9 +16,10 @@ namespace dqvn::crypto
     // An RSA keypair, supporting key sizes from 1024 to 4096 bits.  Unlike the
     // Ed25519 keys (which the POC carries as raw 32-byte strings), an RSA key
     // has no single raw form, so the byte representation here is DER: the
-    // public key is a SubjectPublicKeyInfo and the private key a PKCS#8
-    // PrivateKeyInfo.  The single-argument constructor and from_public_key()
-    // accept those encodings; the PEM loaders accept the equivalent PEM.
+    // public key is a SubjectPublicKeyInfo and the private key a traditional
+    // (PKCS#1) RSAPrivateKey, as i2d_PrivateKey() emits.  The single-argument
+    // constructor and from_public_key() accept those encodings; the PEM loaders
+    // accept both the traditional and the PKCS#8 PEM forms.
     //
     // Signatures are RSASSA-PKCS1-v1_5 with SHA-256 (OpenSSL's EVP default for
     // RSA), via the same EVP one-shot plumbing the POC uses for Ed25519.
