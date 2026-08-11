@@ -1,0 +1,94 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+#ifndef DQVN_QSO_H
+#define DQVN_QSO_H
+
+#include <cstdint>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+namespace dqvn
+{
+    // A QSO (ham-radio contact) as submitted to the network: the two callsigns,
+    // band, mode, and UTC timestamp, plus an arbitrary JSON "awards" object
+    // carrying awards data (state, county, DXCC, grid, etc.).
+    //
+    // The timestamp is stored as int64_t unix epoch seconds (negative before
+    // 1970).  It can be set directly, or from an ISO 8601 or ADIF string via
+    // set_timestamp_iso()/set_timestamp_adif(), which parse through dqvn::
+    // Timestamp.
+    //
+    // is_normalized() tracks whether the callsign/band/mode fields have been
+    // run through normalize().  Every setter clears the flag; normalize() sets
+    // it again.  QSOs must be normalized before their match string is hashed
+    // (proposal.md "Normalization"), so the flag is how a caller knows a QSO is
+    // ready to submit.  A freshly constructed QSO is never normalized, even if
+    // its inputs already are.
+    class Qso
+    {
+    public:
+        Qso();
+        Qso(const std::string& my_call,
+            const std::string& their_call,
+            const std::string& band,
+            const std::string& mode,
+            int64_t timestamp);
+        // Convenience form that parses an ISO 8601 timestamp string instead of
+        // taking epoch seconds.  Throws std::invalid_argument for a malformed
+        // timestamp.
+        Qso(const std::string& my_call,
+            const std::string& their_call,
+            const std::string& band,
+            const std::string& mode,
+            const std::string& iso_timestamp);
+
+        // Accessors.  None of them affect is_normalized().
+        const std::string& my_call() const;
+        const std::string& their_call() const;
+        const std::string& band() const;
+        const std::string& mode() const;
+        int64_t timestamp() const;
+        // Const accessor, and a mutable accessor for building the awards object
+        // up in place.  In-place mutation through the mutable accessor is NOT
+        // tracked: it does not clear is_normalized().  Use set_awards() to
+        // replace the whole object and have the flag cleared.
+        const nlohmann::json& awards() const;
+        nlohmann::json& awards();
+        bool is_normalized() const;
+
+        // Setters.  Every setter clears is_normalized().
+        void set_my_call(const std::string& my_call);
+        void set_their_call(const std::string& their_call);
+        void set_band(const std::string& band);
+        void set_mode(const std::string& mode);
+        void set_timestamp(int64_t timestamp);
+        // Parse the timestamp from an ISO 8601 or ADIF string; both throw
+        // std::invalid_argument on a malformed string.  Each clears
+        // is_normalized().
+        void set_timestamp_iso(const std::string& iso_timestamp);
+        void set_timestamp_adif(const std::string& adif_timestamp);
+        void set_awards(const nlohmann::json& awards);
+
+        // Normalize the callsign, band, and mode fields in place, porting the
+        // POC's normalize_callsign()/to_upper() (dqvn-poc/dqvn_generator.cpp)
+        // per proposal.md "Normalization": callsigns are uppercased and reduced
+        // to A-Z, 0-9, '/' and '-'; band is uppercased; and mode is uppercased
+        // with LSB and USB mapped to SSB.  The timestamp and awards are left
+        // untouched.  Sets is_normalized() to true; normalizing twice is a
+        // no-op on the already-normalized values.
+        void normalize();
+
+    private:
+        std::string my_call_;
+        std::string their_call_;
+        std::string band_;
+        std::string mode_;
+        int64_t timestamp_ = 0;
+        nlohmann::json awards_ = nlohmann::json::object();
+        bool is_normalized_ = false;
+    };
+}
+
+#endif

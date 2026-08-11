@@ -32,6 +32,7 @@
 #include "Bytes.h"
 #include "HashProfile.h"
 #include "Platform.h"
+#include "Qso.h"
 #include "Timestamp.h"
 
 // The other suites call into dqvn with fully qualified names; the
@@ -1285,6 +1286,235 @@ TimestampSuite::testGetTimestampBucketsUnrepresentableThrows()
     // int64) is rejected before any arithmetic.
     CPPUNIT_ASSERT_THROW(dqvn::Timestamp::get_timestamp_buckets(0, 4294967295u, 4294967295u),
                          std::invalid_argument);
+}
+
+// Tests for dqvn::Qso.  Timestamp expectations use the verified epochs from
+// the TimestampSuite: 2026-08-10T14:30:59Z == 1786372259 and
+// 1945-07-16T12:00:00Z == -771940800.
+class QsoSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(QsoSuite);
+    CPPUNIT_TEST(testDefaultConstructor);
+    CPPUNIT_TEST(testFullConstructor);
+    CPPUNIT_TEST(testIsoTimestampConstructor);
+    CPPUNIT_TEST(testAccessorsAndSetters);
+    CPPUNIT_TEST(testTimestampIsoSetter);
+    CPPUNIT_TEST(testTimestampAdifSetter);
+    CPPUNIT_TEST(testTimestampInvalidThrows);
+    CPPUNIT_TEST(testAwards);
+    CPPUNIT_TEST(testSettersResetNormalized);
+    CPPUNIT_TEST(testNormalize);
+    CPPUNIT_TEST(testNormalizeModeMapping);
+    CPPUNIT_TEST(testNormalizeIdempotent);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testDefaultConstructor();
+    void testFullConstructor();
+    void testIsoTimestampConstructor();
+    void testAccessorsAndSetters();
+    void testTimestampIsoSetter();
+    void testTimestampAdifSetter();
+    void testTimestampInvalidThrows();
+    void testAwards();
+    void testSettersResetNormalized();
+    void testNormalize();
+    void testNormalizeModeMapping();
+    void testNormalizeIdempotent();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(QsoSuite);
+
+void
+QsoSuite::testDefaultConstructor()
+{
+    const dqvn::Qso q;
+    CPPUNIT_ASSERT(q.my_call().empty());
+    CPPUNIT_ASSERT(q.their_call().empty());
+    CPPUNIT_ASSERT(q.band().empty());
+    CPPUNIT_ASSERT(q.mode().empty());
+    CPPUNIT_ASSERT(q.timestamp() == 0);
+    // The awards object starts as an empty JSON object, not null.
+    CPPUNIT_ASSERT(q.awards().is_object());
+    CPPUNIT_ASSERT(q.awards().empty());
+    CPPUNIT_ASSERT(!q.is_normalized());
+}
+
+void
+QsoSuite::testFullConstructor()
+{
+    const dqvn::Qso q("K1ABC", "W2DEF", "20m", "SSB", 1786372259);
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), q.my_call());
+    CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), q.their_call());
+    CPPUNIT_ASSERT_EQUAL(std::string("20m"), q.band());
+    CPPUNIT_ASSERT_EQUAL(std::string("SSB"), q.mode());
+    CPPUNIT_ASSERT(q.timestamp() == 1786372259);
+    // A freshly constructed QSO is never already normalized, even though its
+    // inputs happen to be.
+    CPPUNIT_ASSERT(!q.is_normalized());
+}
+
+void
+QsoSuite::testIsoTimestampConstructor()
+{
+    // The string form of the constructor parses an ISO 8601 timestamp.
+    const dqvn::Qso q("K1ABC", "W2DEF", "20m", "SSB", "2026-08-10T14:30:59Z");
+    CPPUNIT_ASSERT(q.timestamp() == 1786372259);
+    CPPUNIT_ASSERT(!q.is_normalized());
+}
+
+void
+QsoSuite::testAccessorsAndSetters()
+{
+    dqvn::Qso q;
+    q.set_my_call("K1ABC");
+    q.set_their_call("W2DEF");
+    q.set_band("40m");
+    q.set_mode("CW");
+    q.set_timestamp(1786372259);
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), q.my_call());
+    CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), q.their_call());
+    CPPUNIT_ASSERT_EQUAL(std::string("40m"), q.band());
+    CPPUNIT_ASSERT_EQUAL(std::string("CW"), q.mode());
+    CPPUNIT_ASSERT(q.timestamp() == 1786372259);
+}
+
+void
+QsoSuite::testTimestampIsoSetter()
+{
+    dqvn::Qso q;
+    q.set_timestamp_iso("2026-08-10T14:30:59Z");
+    CPPUNIT_ASSERT(q.timestamp() == 1786372259);
+    // Dates before the unix epoch are accepted and stored as negative values.
+    q.set_timestamp_iso("1945-07-16T12:00:00Z");
+    CPPUNIT_ASSERT(q.timestamp() == -771940800);
+}
+
+void
+QsoSuite::testTimestampAdifSetter()
+{
+    dqvn::Qso q;
+    q.set_timestamp_adif("20260810 143059");
+    CPPUNIT_ASSERT(q.timestamp() == 1786372259);
+    q.set_timestamp_adif("19450716 120000");
+    CPPUNIT_ASSERT(q.timestamp() == -771940800);
+}
+
+void
+QsoSuite::testTimestampInvalidThrows()
+{
+    dqvn::Qso q;
+    CPPUNIT_ASSERT_THROW(q.set_timestamp_iso("not a timestamp"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(q.set_timestamp_adif("not a timestamp"), std::invalid_argument);
+    // The ISO-timestamp constructor rejects malformed input too.
+    CPPUNIT_ASSERT_THROW(dqvn::Qso("K1ABC", "W2DEF", "20m", "SSB", "not a timestamp"),
+                         std::invalid_argument);
+}
+
+void
+QsoSuite::testAwards()
+{
+    dqvn::Qso q;
+    q.set_awards({{"state", "OH"}, {"county", "CUYAHOGA"}, {"dxcc", 291}, {"grid", "FN31"}});
+    CPPUNIT_ASSERT_EQUAL(std::string("OH"), q.awards().at("state").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("CUYAHOGA"), q.awards().at("county").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(291, q.awards().at("dxcc").get<int>());
+    CPPUNIT_ASSERT_EQUAL(std::string("FN31"), q.awards().at("grid").get<std::string>());
+
+    // The mutable accessor lets callers extend the object in place.
+    q.awards()["cq_zone"] = 4;
+    CPPUNIT_ASSERT_EQUAL(4, q.awards().at("cq_zone").get<int>());
+
+    // set_awards() replaces the whole object.
+    const nlohmann::json fresh = {{"grid", "DM03"}};
+    q.set_awards(fresh);
+    CPPUNIT_ASSERT_EQUAL(std::string("DM03"), q.awards().at("grid").get<std::string>());
+    CPPUNIT_ASSERT(q.awards().size() == 1);
+}
+
+void
+QsoSuite::testSettersResetNormalized()
+{
+    // Every setter, including the timestamp-string and awards forms, clears
+    // the normalized flag once normalize() has set it.
+    dqvn::Qso q;
+    q.normalize();
+    CPPUNIT_ASSERT(q.is_normalized());
+
+    q.set_my_call("K1ABC");
+    CPPUNIT_ASSERT(!q.is_normalized());
+    q.normalize();
+    q.set_their_call("W2DEF");
+    CPPUNIT_ASSERT(!q.is_normalized());
+    q.normalize();
+    q.set_band("40m");
+    CPPUNIT_ASSERT(!q.is_normalized());
+    q.normalize();
+    q.set_mode("CW");
+    CPPUNIT_ASSERT(!q.is_normalized());
+    q.normalize();
+    q.set_timestamp(1);
+    CPPUNIT_ASSERT(!q.is_normalized());
+    q.normalize();
+    q.set_timestamp_iso("2026-08-10T14:30:59Z");
+    CPPUNIT_ASSERT(!q.is_normalized());
+    q.normalize();
+    q.set_timestamp_adif("20260810 143059");
+    CPPUNIT_ASSERT(!q.is_normalized());
+    q.normalize();
+    q.set_awards({{"grid", "FN31"}});
+    CPPUNIT_ASSERT(!q.is_normalized());
+}
+
+void
+QsoSuite::testNormalize()
+{
+    // Lowercase callsigns, band, and mode get uppercased; characters that are
+    // not legal in a callsign are stripped.
+    dqvn::Qso q(" k1abc!", "W2DEF/p", "40m", "usb", 1786372259);
+    q.set_awards({{"grid", "FN31"}});
+    q.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), q.my_call());
+    CPPUNIT_ASSERT_EQUAL(std::string("W2DEF/P"), q.their_call());
+    CPPUNIT_ASSERT_EQUAL(std::string("40M"), q.band());
+    CPPUNIT_ASSERT_EQUAL(std::string("SSB"), q.mode());
+    // normalize() leaves the timestamp and awards untouched.
+    CPPUNIT_ASSERT(q.timestamp() == 1786372259);
+    CPPUNIT_ASSERT_EQUAL(std::string("FN31"), q.awards().at("grid").get<std::string>());
+    CPPUNIT_ASSERT(q.is_normalized());
+}
+
+void
+QsoSuite::testNormalizeModeMapping()
+{
+    // The two single-sideband modes map to SSB (proposal.md "Normalization");
+    // other modes pass through uppercased.
+    dqvn::Qso a("K1ABC", "W2DEF", "40m", "LSB", 1786372259);
+    a.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("SSB"), a.mode());
+    dqvn::Qso b("K1ABC", "W2DEF", "40m", "usb", 1786372259);
+    b.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("SSB"), b.mode());
+    dqvn::Qso c("K1ABC", "W2DEF", "40m", "cw", 1786372259);
+    c.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("CW"), c.mode());
+    dqvn::Qso d("K1ABC", "W2DEF", "40m", "ft8", 1786372259);
+    d.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("FT8"), d.mode());
+}
+
+void
+QsoSuite::testNormalizeIdempotent()
+{
+    // Normalizing already-normalized values is a no-op, so calling normalize()
+    // twice yields the same result.
+    dqvn::Qso q("k1abc", "w2def/p", "40m", "usb", 1786372259);
+    q.normalize();
+    const std::string once = q.my_call() + "|" + q.their_call() + "|" + q.band() + "|" + q.mode();
+    q.normalize();
+    const std::string twice = q.my_call() + "|" + q.their_call() + "|" + q.band() + "|" + q.mode();
+    CPPUNIT_ASSERT(once == twice);
+    CPPUNIT_ASSERT(q.is_normalized());
 }
 
 // Prints one line per test as it completes: the test name plus its PASS/FAIL
