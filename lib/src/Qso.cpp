@@ -3,8 +3,15 @@
 
 #include "Qso.h"
 
+#include "Base64.h"
+#include "Bytes.h"
+#include "HashProfile.h"
 #include "Timestamp.h"
+#include "crypto/AesGcm.h"
+#include "crypto/Hash.h"
+#include "crypto/Sha256.h"
 
+#include <stdexcept>
 #include <utility>
 
 namespace dqvn
@@ -479,5 +486,89 @@ namespace dqvn
                               b});
         }
         return result;
+    }
+
+    nlohmann::json
+    Qso::create_submission(const crypto::KeyPair& keypair)
+    {
+        // A verify-only keypair cannot sign; fail up front rather than deep in
+        // the signer with a less specific error.
+        if (!keypair.has_private())
+            throw std::invalid_argument(
+                "Qso::create_submission: keypair has no private key");
+        if (!is_normalized_)
+            normalize();
+        if (my_call_.empty() || their_call_.empty())
+            throw std::invalid_argument(
+                "Qso::create_submission: callsigns must not be empty");
+        if (my_call_ == their_call_)
+            throw std::invalid_argument(
+                "Qso::create_submission: my_call must not be the same as their_call");
+        if (band_.empty())
+            throw std::invalid_argument("Qso::create_submission: band must not be empty");
+        if (mode_.empty())
+            throw std::invalid_argument("Qso::create_submission: mode must not be empty");
+        if (!awards_.is_object())
+            throw std::invalid_argument(
+                "Qso::create_submission: awards must be a JSON object");
+
+        // The payload each variant encrypts: the two callsigns, the UTC date
+        // (never the time -- proposal.md "Blind matching"), the band and mode,
+        // and the awards.  The field order matches the POC; nlohmann's default
+        // std::map object type sorts keys on dump() regardless, so the serialized
+        // bytes are byte-identical to the POC's payload.dump().
+        nlohmann::json payload;
+        payload["my_call"] = my_call_;
+        payload["their_call"] = their_call_;
+        payload["utc_date"] = Timestamp::get_date_for_timestamp(timestamp_);
+        payload["band"] = band_;
+        payload["mode"] = mode_;
+        payload["awards"] = awards_;
+        const std::vector<uint8_t> payload_bytes = Bytes::from_string(payload.dump());
+
+        // Sign the exact payload bytes the network will see after decryption.
+        const std::vector<uint8_t> signature = keypair.sign(payload_bytes);
+
+        nlohmann::json variants = nlohmann::json::array();
+        for (const MatchString& ms : match_strings()) {
+            // The profile comes from the bucket's own timestamp, so a window
+            // that straddles a year boundary hashes each side under that year's
+            // salt (the constant that must match between the two stations).
+            const HashProfile profile = HashProfile::get_for_timestamp(ms.timestamp);
+            const std::vector<uint8_t> match_hash =
+                crypto::Hash::hash(ms.match_string, profile);
+            const std::string match_hash_b64 = Base64::encode_urlsafe(match_hash);
+
+            // key = SHA256(match_hash + "|" + match_string), as in the POC:
+            // the hash is published in the clear, but only a station that can
+            // produce the same match string can recompute the key.
+            const std::vector<uint8_t> key = crypto::Sha256::hash(
+                Bytes::from_string(match_hash_b64 + "|" + ms.match_string));
+
+            const std::string encrypted_payload =
+                crypto::AesGcm::encrypt_b64(key, payload_bytes);
+
+            // Split the key: keyfrag1 is the deterministic HMAC of the key
+            // under the match string, keyfrag2 its XOR complement, so
+            // keyfrag1 XOR keyfrag2 recovers the key on match.  Each side
+            // publishes the fragment its callsign position selects.
+            const std::vector<uint8_t> keyfrag1 = crypto::Sha256::hmac(
+                key, Bytes::from_string("dqvn_keyfrag_v1|" + ms.match_string));
+            const std::vector<uint8_t> keyfrag2 = Bytes::xor_bytes(key, keyfrag1);
+            const std::vector<uint8_t>& keypart =
+                (my_call_ < their_call_) ? keyfrag1 : keyfrag2;
+
+            nlohmann::json variant;
+            variant["matchHash"] = match_hash_b64;
+            variant["payload"] = encrypted_payload;
+            variant["keypart"] = Base64::encode_urlsafe(keypart);
+            variants.push_back(std::move(variant));
+        }
+
+        nlohmann::json submission;
+        submission["hashedQsoVariants"] = std::move(variants);
+        submission["signature"] = Base64::encode_urlsafe(signature);
+        submission["publicKey"] = keypair.public_key_pem();
+        return submission;
     }
 } // namespace dqvn

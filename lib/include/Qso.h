@@ -10,6 +10,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "crypto/KeyPair.h"
+
 namespace dqvn
 {
     // A QSO (ham-radio contact) as submitted to the network: the two callsigns,
@@ -123,6 +125,45 @@ namespace dqvn
         std::vector<MatchString> match_strings(
             unsigned int num_buckets = 3,
             unsigned int minutes_per_bucket = 5);
+
+        // Build the wire-format QSO submission for this QSO, ported from the
+        // POC's create_submission() (dqvn-poc/dqvn_generator.cpp).  Returns a
+        // JSON object with a "hashedQsoVariants" array, one entry per
+        // quantized timestamp bucket from Timestamp::get_timestamp_buckets(),
+        // plus the submission's "signature" and the signing "publicKey" (a
+        // SubjectPublicKeyInfo PEM via KeyPair::public_key_pem(), byte-
+        // identical to the POC's hand-built field).
+        //
+        // The QSO is normalized first (as match_strings() does) if it is not
+        // already.  Each variant carries:
+        //
+        //   matchHash -- the URL-safe base64 of the Argon2id hash of the
+        //       bucket's match string, under the hash profile selected by
+        //       HashProfile::get_for_timestamp() for that bucket's timestamp
+        //       (not the QSO timestamp, so a bucket window straddling a year
+        //       boundary uses each year's own salt);
+        //   payload  -- the AES-256-GCM wire payload (AesGcm::encrypt_b64())
+        //       encrypting the QSO's my_call, their_call, utc_date, band,
+        //       mode, and awards under the key SHA256(matchHash + "|" +
+        //       match_string), exactly as in the POC;
+        //   keypart  -- the URL-safe base64 of one of the two fragments the
+        //       AES key is split into (keyfrag1 = HMAC-SHA256 of the key,
+        //       keyfrag2 = key XOR keyfrag1), the one chosen by callsign
+        //       order so the two sides of a QSO publish complementary
+        //       fragments.
+        //
+        // The same payload bytes are signed with `keypair`; "signature" is the
+        // URL-safe base64 of that signature, and "publicKey" lets the other
+        // side verify it.  For the same QSO the output is byte-compatible with
+        // the POC's create_submission().
+        //
+        // Throws std::invalid_argument if `keypair` has no private key
+        // (KeyPair::has_private()), if a callsign, band, or mode is empty, if
+        // the two callsigns are identical (which would make both sides publish
+        // the same key fragment), or if awards is not a JSON object.
+        // HashProfile::get_for_timestamp() propagates std::out_of_range when no
+        // profile covers a bucket's year.
+        nlohmann::json create_submission(const crypto::KeyPair& keypair);
 
     private:
         std::string my_call_;

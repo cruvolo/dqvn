@@ -4,10 +4,12 @@
 // Unit tests for the dqvn::crypto module (lib/src/crypto), run via `make test`
 // (cppunit): Argon2id match hashing (crypto/Hash.h), SHA-256/HMAC-SHA256
 // (crypto/Sha256.h), AES-256-GCM (crypto/AesGcm.h), and the keypair classes
-// (crypto/KeyPair.h with the Ed25519KeyPair and RsaKeyPair subclasses).  Split
-// out of test_dqvn.cpp so the driver and the non-crypto suites stay small; the
-// suites here register through the same CPPUNIT_TEST_SUITE mechanism, which
-// the runner in test_dqvn.cpp picks up automatically.
+// (crypto/KeyPair.h with the Ed25519KeyPair and RsaKeyPair subclasses).  Also
+// covers dqvn::Qso::create_submission() (Qso.h), the library's port of the
+// POC's submission builder, which composes these primitives.  Split out of
+// test_dqvn.cpp so the driver and the non-crypto suites stay small; the suites
+// here register through the same CPPUNIT_TEST_SUITE mechanism, which the runner
+// in test_dqvn.cpp picks up automatically.
 
 #include <algorithm>
 #include <cstdint>
@@ -25,9 +27,13 @@
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 
+#include <nlohmann/json.hpp>
+
 #include "Base64.h"
 #include "Bytes.h"
 #include "HashProfile.h"
+#include "Qso.h"
+#include "Timestamp.h"
 #include "crypto/AesGcm.h"
 #include "crypto/Ed25519KeyPair.h"
 #include "crypto/Hash.h"
@@ -1440,4 +1446,330 @@ CryptoAesGcmSuite::testB64InvalidKeyThrows()
     const std::string good = dqvn::crypto::AesGcm::encrypt_b64(AES_KEY, plaintext);
     CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt_b64(key31, good),
                          std::invalid_argument);
+}
+
+// Wire-format checks shared by the submission tests.  The POC renders every
+// binary field as URL-safe base64 without '=' padding (RFC 4648 section 5),
+// and the encrypted payload as three such fields joined by ':'.
+static void
+check_urlsafe(const std::string& s)
+{
+    const std::string alphabet =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    CPPUNIT_ASSERT(!s.empty());
+    CPPUNIT_ASSERT(s.find('=') == std::string::npos);
+    CPPUNIT_ASSERT(s.find_first_not_of(alphabet) == std::string::npos);
+}
+
+static void
+check_wire_payload(const std::string& payload)
+{
+    const size_t first = payload.find(':');
+    const size_t second = payload.find(':', first + 1);
+    CPPUNIT_ASSERT(first != std::string::npos);
+    CPPUNIT_ASSERT(second != std::string::npos);
+    CPPUNIT_ASSERT(payload.find(':', second + 1) == std::string::npos);
+    // The IV (12 bytes) and tag (16 bytes) are fixed-length fields; the
+    // ciphertext of a QSO payload is never empty.
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(16), first);
+    CPPUNIT_ASSERT(!payload.substr(first + 1, second - first - 1).empty());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(22), payload.size() - second - 1);
+    check_urlsafe(payload.substr(0, first));
+    check_urlsafe(payload.substr(second + 1));
+}
+
+// The JSON payload create_submission() signs and encrypts for a QSO, exactly
+// as built in Qso.cpp.  Recomputing it here lets a test verify a submission's
+// signature without first recovering the AES key (which needs both fragments).
+// The QSO must already be normalized, as it is after create_submission() runs.
+static nlohmann::json
+expected_payload(const dqvn::Qso& q)
+{
+    nlohmann::json payload;
+    payload["my_call"] = q.my_call();
+    payload["their_call"] = q.their_call();
+    payload["utc_date"] = dqvn::Timestamp::get_date_for_timestamp(q.timestamp());
+    payload["band"] = q.band();
+    payload["mode"] = q.mode();
+    payload["awards"] = q.awards();
+    return payload;
+}
+
+// Tests for dqvn::Qso::create_submission(), the library port of the POC's
+// create_submission() (dqvn-poc/dqvn_generator.cpp).  The submission-building
+// tests pay real Argon2 cost -- each pays the 512 MiB of the 2026 profile
+// three times, once per bucket -- and unwind the result the way the POC's
+// validator does: find a shared match hash, XOR the two published key
+// fragments to recover the AES key, decrypt the payload, and verify the
+// signature against the published public key.
+class QsoSubmissionSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(QsoSubmissionSuite);
+    CPPUNIT_TEST(testSubmissionStructure);
+    CPPUNIT_TEST(testNormalizesBeforeSubmit);
+    CPPUNIT_TEST(testMatchingPairCollidesAndDecrypts);
+    CPPUNIT_TEST(testRsaSubmission);
+    CPPUNIT_TEST(testNoPrivateKeyThrows);
+    CPPUNIT_TEST(testInvalidQsoThrows);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testSubmissionStructure();
+    void testNormalizesBeforeSubmit();
+    void testMatchingPairCollidesAndDecrypts();
+    void testRsaSubmission();
+    void testNoPrivateKeyThrows();
+    void testInvalidQsoThrows();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(QsoSubmissionSuite);
+
+void
+QsoSubmissionSuite::testSubmissionStructure()
+{
+    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);    // 2026-08-10T14:30:59Z
+    q.set_awards({{"state", "CT"}});
+    const nlohmann::json sub = q.create_submission(kp);
+
+    // Top level: the per-bucket variants, the signature, and the public key.
+    CPPUNIT_ASSERT(sub.contains("hashedQsoVariants"));
+    CPPUNIT_ASSERT(sub.at("hashedQsoVariants").is_array());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), sub.at("hashedQsoVariants").size());
+    CPPUNIT_ASSERT(sub.contains("signature"));
+    CPPUNIT_ASSERT(sub.contains("publicKey"));
+
+    // publicKey is the keypair's SPKI PEM, exactly the form the POC publishes.
+    const std::string pub_pem = sub.at("publicKey").get<std::string>();
+    CPPUNIT_ASSERT_EQUAL(kp.public_key_pem(), pub_pem);
+    CPPUNIT_ASSERT_EQUAL(ed25519_public_pem(kp.public_key()), pub_pem);
+    const std::string begin_marker = "-----BEGIN PUBLIC KEY-----";
+    CPPUNIT_ASSERT(pub_pem.compare(0, begin_marker.size(), begin_marker) == 0);
+    CPPUNIT_ASSERT(pub_pem.find("-----END PUBLIC KEY-----") != std::string::npos);
+
+    // The Ed25519 signature of the payload is 64 bytes: 86 URL-safe base64
+    // chars without padding.
+    const std::string sig_b64 = sub.at("signature").get<std::string>();
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(86), sig_b64.size());
+    check_urlsafe(sig_b64);
+
+    // Each variant carries the match hash (32 bytes), the encrypted payload,
+    // and one key fragment (32 bytes), all in the POC's wire format.
+    for (const nlohmann::json& variant : sub.at("hashedQsoVariants")) {
+        CPPUNIT_ASSERT(variant.contains("matchHash"));
+        CPPUNIT_ASSERT(variant.contains("payload"));
+        CPPUNIT_ASSERT(variant.contains("keypart"));
+        const std::string match_hash = variant.at("matchHash").get<std::string>();
+        const std::string keypart = variant.at("keypart").get<std::string>();
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(43), match_hash.size());
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(43), keypart.size());
+        check_urlsafe(match_hash);
+        check_urlsafe(keypart);
+        check_wire_payload(variant.at("payload").get<std::string>());
+    }
+
+    // A peer who knows the match string can recompute the AES key directly
+    // from the published match hash (the fragments exist to keep *nodes* from
+    // decrypting, not the two stations): each variant must decrypt to the same
+    // signed QSO.  Variants and match strings are in the same bucket order.
+    const std::vector<dqvn::Qso::MatchString> strings = q.match_strings();
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), strings.size());
+    const nlohmann::json& variants = sub.at("hashedQsoVariants");
+    for (size_t i = 0; i < variants.size(); ++i) {
+        const std::string match_hash_b64 = variants[i].at("matchHash").get<std::string>();
+        const std::vector<uint8_t> key = dqvn::crypto::Sha256::hash(
+            dqvn::Bytes::from_string(match_hash_b64 + "|" + strings[i].match_string));
+        const std::vector<uint8_t> plaintext = dqvn::crypto::AesGcm::decrypt_b64(
+            key, variants[i].at("payload").get<std::string>());
+        const nlohmann::json dec = nlohmann::json::parse(dqvn::Bytes::to_string(plaintext));
+        CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), dec.at("my_call").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), dec.at("their_call").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(std::string("2026-08-10"), dec.at("utc_date").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(std::string("40m"), dec.at("band").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(std::string("SSB"), dec.at("mode").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(std::string("CT"),
+                             dec.at("awards").at("state").get<std::string>());
+    }
+}
+
+void
+QsoSubmissionSuite::testNormalizesBeforeSubmit()
+{
+    // An un-normalized QSO is normalized in place before the submission is
+    // built, so the payload, the match strings, and the published signature
+    // all use the normalized values.  normalize() uppercases each field in
+    // place (it does not swap the callsigns; the lexicographic sort for the
+    // match string happens inside match_strings()).
+    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::Qso q("w2def", "k1abc", "40M", "usb", 1786372259);
+    const nlohmann::json sub = q.create_submission(kp);
+
+    CPPUNIT_ASSERT(q.is_normalized());
+    CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), q.my_call());
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), q.their_call());
+    CPPUNIT_ASSERT_EQUAL(std::string("40m"), q.band());
+    CPPUNIT_ASSERT_EQUAL(std::string("SSB"), q.mode());
+
+    // The signature verifies against the published public key over the exact
+    // payload bytes the variants encrypt.
+    const std::vector<uint8_t> payload_bytes =
+        dqvn::Bytes::from_string(expected_payload(q).dump());
+    const std::vector<uint8_t> sig =
+        dqvn::Base64::decode(sub.at("signature").get<std::string>());
+    dqvn::crypto::Ed25519KeyPair pub =
+        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(
+            sub.at("publicKey").get<std::string>());
+    CPPUNIT_ASSERT(pub.verify(sig, payload_bytes));
+}
+
+void
+QsoSubmissionSuite::testMatchingPairCollidesAndDecrypts()
+{
+    // The POC's matching pair (dqvn-poc/dqvn_generator.cpp main()): the same
+    // contact logged by both stations five minutes apart, within the clock
+    // skew window, with the callsigns in the opposite order and sloppy casing
+    // on one side.  Their shared buckets must produce identical match hashes,
+    // and the two published key fragments must XOR back to the AES key.
+    dqvn::crypto::Ed25519KeyPair key_a = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::crypto::Ed25519KeyPair key_b = dqvn::crypto::Ed25519KeyPair::generate();
+
+    dqvn::Qso a("K1ABC", "W2DEF", "20M", "SSB", "2026-04-10T12:01:00Z");
+    a.set_awards({{"state", "CT"}, {"dxcc", "USA"}});
+    const nlohmann::json sub_a = a.create_submission(key_a);
+
+    dqvn::Qso b("W2DEF", "K1ABC", "20m", "ssb", "2026-04-10T12:06:00Z");
+    b.set_awards({{"state", "NY"}, {"dxcc", "USA"}, {"pota", "US-2001"}});
+    const nlohmann::json sub_b = b.create_submission(key_b);
+
+    // 12:01 floors to 12:00 and 12:06 to 12:05, so the three-bucket windows
+    // share the 12:00 and 12:05 buckets.  Find one shared match hash.
+    const nlohmann::json& va = sub_a.at("hashedQsoVariants");
+    const nlohmann::json& vb = sub_b.at("hashedQsoVariants");
+    const nlohmann::json* shared_a = nullptr;
+    const nlohmann::json* shared_b = nullptr;
+    for (const nlohmann::json& x : va) {
+        for (const nlohmann::json& y : vb) {
+            if (x.at("matchHash") == y.at("matchHash")) {
+                shared_a = &x;
+                shared_b = &y;
+                break;
+            }
+        }
+        if (shared_a != nullptr)
+            break;
+    }
+    CPPUNIT_ASSERT(shared_a != nullptr);
+
+    // Recover the AES key as the validator does: keyfrag1 XOR keyfrag2.
+    // K1ABC < W2DEF, so side A published keyfrag1 and side B keyfrag2.
+    const std::vector<uint8_t> frag_a =
+        dqvn::Base64::decode(shared_a->at("keypart").get<std::string>());
+    const std::vector<uint8_t> frag_b =
+        dqvn::Base64::decode(shared_b->at("keypart").get<std::string>());
+    const std::vector<uint8_t> key = dqvn::Bytes::xor_bytes(frag_a, frag_b);
+
+    // Each side encrypted its own payload with that same key; both decrypt.
+    const std::vector<uint8_t> payload_a =
+        dqvn::crypto::AesGcm::decrypt_b64(key, shared_a->at("payload").get<std::string>());
+    const std::vector<uint8_t> payload_b =
+        dqvn::crypto::AesGcm::decrypt_b64(key, shared_b->at("payload").get<std::string>());
+
+    // The decrypted payloads are the two stations' views of the same contact.
+    const nlohmann::json j_a = nlohmann::json::parse(dqvn::Bytes::to_string(payload_a));
+    const nlohmann::json j_b = nlohmann::json::parse(dqvn::Bytes::to_string(payload_b));
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), j_a.at("my_call").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), j_a.at("their_call").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), j_b.at("my_call").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), j_b.at("their_call").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("2026-04-10"), j_a.at("utc_date").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("20m"), j_a.at("band").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("SSB"), j_a.at("mode").get<std::string>());
+    // The two payloads differ in the awards, so they really are distinct.
+    CPPUNIT_ASSERT_EQUAL(std::string("CT"),
+                         j_a.at("awards").at("state").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("NY"),
+                         j_b.at("awards").at("state").get<std::string>());
+
+    // Each side's signature verifies against its published public key over its
+    // own decrypted payload bytes.
+    dqvn::crypto::Ed25519KeyPair pub_a =
+        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(
+            sub_a.at("publicKey").get<std::string>());
+    CPPUNIT_ASSERT(pub_a.verify(
+        dqvn::Base64::decode(sub_a.at("signature").get<std::string>()), payload_a));
+    dqvn::crypto::Ed25519KeyPair pub_b =
+        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(
+            sub_b.at("publicKey").get<std::string>());
+    CPPUNIT_ASSERT(pub_b.verify(
+        dqvn::Base64::decode(sub_b.at("signature").get<std::string>()), payload_b));
+}
+
+void
+QsoSubmissionSuite::testRsaSubmission()
+{
+    // create_submission is algorithm-agnostic: an RSA keypair produces the
+    // same shape, with an RSA public-key PEM and an RSA (RSASSA-PKCS1-v1_5
+    // with SHA-256) signature.
+    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(1024);
+    dqvn::Qso q("K1ABC", "W2DEF", "40m", "CW", 1786372259);
+    const nlohmann::json sub = q.create_submission(kp);
+
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), sub.at("hashedQsoVariants").size());
+    for (const nlohmann::json& variant : sub.at("hashedQsoVariants")) {
+        CPPUNIT_ASSERT(variant.contains("matchHash"));
+        CPPUNIT_ASSERT(variant.contains("payload"));
+        CPPUNIT_ASSERT(variant.contains("keypart"));
+        check_wire_payload(variant.at("payload").get<std::string>());
+    }
+
+    // The published key is the RSA SPKI PEM, and the signature verifies over
+    // the exact payload bytes.
+    const std::string pub_pem = sub.at("publicKey").get<std::string>();
+    CPPUNIT_ASSERT_EQUAL(rsa_public_pem(kp.public_key()), pub_pem);
+    const std::vector<uint8_t> payload_bytes =
+        dqvn::Bytes::from_string(expected_payload(q).dump());
+    const std::vector<uint8_t> sig =
+        dqvn::Base64::decode(sub.at("signature").get<std::string>());
+    dqvn::crypto::RsaKeyPair pub =
+        dqvn::crypto::RsaKeyPair::load_public_key_pem(pub_pem);
+    CPPUNIT_ASSERT(pub.verify(sig, payload_bytes));
+}
+
+void
+QsoSubmissionSuite::testNoPrivateKeyThrows()
+{
+    // A verify-only keypair (public key but no private key) cannot sign: the
+    // submission is rejected up front.
+    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::crypto::Ed25519KeyPair pub =
+        dqvn::crypto::Ed25519KeyPair::from_public_key(kp.public_key());
+    dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    CPPUNIT_ASSERT_THROW(q.create_submission(pub), std::invalid_argument);
+}
+
+void
+QsoSubmissionSuite::testInvalidQsoThrows()
+{
+    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    const int64_t ts = 1786372259;
+
+    // A callsign, band, or mode that is (or normalizes to) empty.
+    CPPUNIT_ASSERT_THROW(dqvn::Qso("", "W2DEF", "40m", "SSB", ts).create_submission(kp),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Qso("K1ABC", "", "40m", "SSB", ts).create_submission(kp),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Qso("K1ABC", "W2DEF", "", "SSB", ts).create_submission(kp),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Qso("K1ABC", "W2DEF", "40m", "", ts).create_submission(kp),
+                         std::invalid_argument);
+
+    // Identical callsigns would make both sides publish the same key fragment,
+    // so the key could never be recovered.
+    CPPUNIT_ASSERT_THROW(dqvn::Qso("K1ABC", "K1ABC", "40m", "SSB", ts).create_submission(kp),
+                         std::invalid_argument);
+
+    // Awards must be a JSON object.
+    dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", ts);
+    q.set_awards(nlohmann::json::array({1, 2, 3}));
+    CPPUNIT_ASSERT_THROW(q.create_submission(kp), std::invalid_argument);
 }
