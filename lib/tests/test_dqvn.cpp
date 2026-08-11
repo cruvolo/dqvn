@@ -1144,9 +1144,10 @@ TimestampSuite::testParseIsoPreEpoch()
                          dqvn::Timestamp::parse_iso("1969-12-31T23:59:59Z"));
     CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(-1),
                          dqvn::Timestamp::parse_iso("1969-12-31 23:59:59"));
-    // 1945-07-16 12:00:00 UTC.
-    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(-771940800),
-                         dqvn::Timestamp::parse_iso("1945-07-16T12:00:00Z"));
+    // 1918-11-11 11:00:00 UTC: the World War I armistice came into effect at
+    // the eleventh hour of the eleventh day of the eleventh month.
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(-1613826000),
+                         dqvn::Timestamp::parse_iso("1918-11-11T11:00:00Z"));
 }
 
 void
@@ -1185,10 +1186,10 @@ TimestampSuite::testParseAdifPreEpoch()
                          dqvn::Timestamp::parse_adif("19691231235959"));
     CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(-1),
                          dqvn::Timestamp::parse_adif("19691231 235959"));
-    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(-771940800),
-                         dqvn::Timestamp::parse_adif("19450716 120000"));
-    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(-771940800),
-                         dqvn::Timestamp::parse_adif("19450716120000"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(-1613826000),
+                         dqvn::Timestamp::parse_adif("19181111 110000"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(-1613826000),
+                         dqvn::Timestamp::parse_adif("19181111110000"));
 }
 
 void
@@ -1271,12 +1272,12 @@ TimestampSuite::testGetTimestampBucketsPreEpoch()
     // 3-bucket window spans -600, -300, and 0.
     check_buckets({-600, -300, 0},
                   dqvn::Timestamp::get_timestamp_buckets(-1, 3, 5));
-    // 1945-07-16 12:00:00 sits exactly on a 5-minute boundary, so the buckets
-    // straddle it symmetrically.  This also exercises composing the parser
-    // with a pre-epoch instant.
-    check_buckets({-771941100, -771940800, -771940500},
+    // 1918-11-11 11:00:00 (the World War I armistice) sits exactly on a 5-minute
+    // boundary, so the buckets straddle it symmetrically.  This also exercises
+    // composing the parser with a pre-epoch instant.
+    check_buckets({-1613826300, -1613826000, -1613825700},
                   dqvn::Timestamp::get_timestamp_buckets(
-                      dqvn::Timestamp::parse_iso("1945-07-16T12:00:00Z"), 3, 5));
+                      dqvn::Timestamp::parse_iso("1918-11-11T11:00:00Z"), 3, 5));
     // A single pre-epoch bucket still works.
     check_buckets({-300},
                   dqvn::Timestamp::get_timestamp_buckets(-1, 1, 5));
@@ -1328,11 +1329,12 @@ void
 TimestampSuite::testGetDateForTimestampPreEpoch()
 {
     // Pre-1970 dates map to their (negative) epoch instants: -1 is the last
-    // second of 1969, and 1945-07-16T12:00:00Z == -771940800.
+    // second of 1969, and 1918-11-11T11:00:00Z (the World War I armistice) ==
+    // -1613826000.
     CPPUNIT_ASSERT_EQUAL(std::string("1969-12-31"),
                          dqvn::Timestamp::get_date_for_timestamp(-1));
-    CPPUNIT_ASSERT_EQUAL(std::string("1945-07-16"),
-                         dqvn::Timestamp::get_date_for_timestamp(-771940800));
+    CPPUNIT_ASSERT_EQUAL(std::string("1918-11-11"),
+                         dqvn::Timestamp::get_date_for_timestamp(-1613826000));
 }
 
 void
@@ -1344,7 +1346,7 @@ TimestampSuite::testGetDateForTimestampRoundTrip()
     CPPUNIT_ASSERT_EQUAL(iso.substr(0, 10),
                          dqvn::Timestamp::get_date_for_timestamp(
                              dqvn::Timestamp::parse_iso(iso)));
-    const std::string pre = "1945-07-16T12:00:00Z";
+    const std::string pre = "1918-11-11T11:00:00Z";
     CPPUNIT_ASSERT_EQUAL(pre.substr(0, 10),
                          dqvn::Timestamp::get_date_for_timestamp(
                              dqvn::Timestamp::parse_iso(pre)));
@@ -1363,7 +1365,7 @@ TimestampSuite::testGetDateForTimestampUnrepresentableThrows()
 
 // Tests for dqvn::Qso.  Timestamp expectations use the verified epochs from
 // the TimestampSuite: 2026-08-10T14:30:59Z == 1786372259 and
-// 1945-07-16T12:00:00Z == -771940800.
+// 1918-11-11T11:00:00Z == -1613826000.
 class QsoSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(QsoSuite);
@@ -1475,8 +1477,8 @@ QsoSuite::testTimestampIsoSetter()
     q.set_timestamp_iso("2026-08-10T14:30:59Z");
     CPPUNIT_ASSERT(q.timestamp() == 1786372259);
     // Dates before the unix epoch are accepted and stored as negative values.
-    q.set_timestamp_iso("1945-07-16T12:00:00Z");
-    CPPUNIT_ASSERT(q.timestamp() == -771940800);
+    q.set_timestamp_iso("1918-11-11T11:00:00Z");
+    CPPUNIT_ASSERT(q.timestamp() == -1613826000);
 }
 
 void
@@ -1485,8 +1487,8 @@ QsoSuite::testTimestampAdifSetter()
     dqvn::Qso q;
     q.set_timestamp_adif("20260810 143059");
     CPPUNIT_ASSERT(q.timestamp() == 1786372259);
-    q.set_timestamp_adif("19450716 120000");
-    CPPUNIT_ASSERT(q.timestamp() == -771940800);
+    q.set_timestamp_adif("19181111 110000");
+    CPPUNIT_ASSERT(q.timestamp() == -1613826000);
 }
 
 void
