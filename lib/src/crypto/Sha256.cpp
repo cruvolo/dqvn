@@ -7,6 +7,7 @@
 #include <openssl/hmac.h>
 #include <openssl/sha.h>
 
+#include <climits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -36,6 +37,11 @@ namespace dqvn::crypto
             throw std::invalid_argument("crypto::Sha256::hmac: key is empty");
         if (msg.empty())
             throw std::invalid_argument("crypto::Sha256::hmac: msg is empty");
+        // HMAC()'s key length parameter is an int; a key larger than INT_MAX
+        // would silently truncate.  Keys here are 32 bytes, so reject anything
+        // that large outright.
+        if (key.size() > static_cast<size_t>(INT_MAX))
+            throw std::invalid_argument("crypto::Sha256::hmac: key is too large");
 
         std::vector<uint8_t> result(SHA256_DIGEST_LENGTH);
         unsigned int result_len = 0;
