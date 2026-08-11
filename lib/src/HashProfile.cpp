@@ -165,10 +165,16 @@ HashProfile::save(const std::vector<HashProfile>& profiles, const std::string& p
     check_no_overlap(profiles);
 
     const std::filesystem::path fs_path(path);
-    std::error_code ec;
-    std::filesystem::create_directories(fs_path.parent_path(), ec);
-    if (ec)
-        throw std::runtime_error("HashProfile::save: cannot create config directory: " + ec.message());
+    // A bare filename has no parent directory to create, and
+    // create_directories("") would fail with an error; only create the parent
+    // when one actually exists.
+    const std::filesystem::path parent = fs_path.parent_path();
+    if (!parent.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(parent, ec);
+        if (ec)
+            throw std::runtime_error("HashProfile::save: cannot create config directory: " + ec.message());
+    }
 
     nlohmann::json j;
     j["hash_profiles"] = nlohmann::json::array();

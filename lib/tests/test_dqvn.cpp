@@ -499,6 +499,7 @@ class HashProfileSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testConfigPath);
     CPPUNIT_TEST(testSaveLoadRoundTrip);
     CPPUNIT_TEST(testSaveCreatesDirectories);
+    CPPUNIT_TEST(testSaveBareFilename);
     CPPUNIT_TEST(testLoadMissingFileReturnsDefaults);
     CPPUNIT_TEST(testLoadMalformedConfig);
     CPPUNIT_TEST(testLoadOverlappingRejected);
@@ -518,6 +519,7 @@ public:
     void testConfigPath();
     void testSaveLoadRoundTrip();
     void testSaveCreatesDirectories();
+    void testSaveBareFilename();
     void testLoadMissingFileReturnsDefaults();
     void testLoadMalformedConfig();
     void testLoadOverlappingRejected();
@@ -695,6 +697,19 @@ HashProfileSuite::testSaveCreatesDirectories()
     const std::vector<HashProfile> loaded = HashProfile::load(path);
     CPPUNIT_ASSERT_EQUAL(defs.size(), loaded.size());
     std::filesystem::remove_all(std::filesystem::temp_directory_path() / "dqvn-test-nested");
+}
+
+void
+HashProfileSuite::testSaveBareFilename()
+{
+    // A bare filename has no parent directory; save() must not try to create
+    // one (create_directories("") would fail) and should write to the cwd.
+    const std::string path = "dqvn-test-bare.json";
+    const std::vector<HashProfile> defs = HashProfile::defaults();
+    HashProfile::save(defs, path);
+    const std::vector<HashProfile> loaded = HashProfile::load(path);
+    CPPUNIT_ASSERT_EQUAL(defs.size(), loaded.size());
+    std::filesystem::remove(path);
 }
 
 void
