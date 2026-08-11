@@ -530,11 +530,15 @@ namespace dqvn
         const std::vector<uint8_t> signature = keypair.sign(payload_bytes);
 
         nlohmann::json variants = nlohmann::json::array();
+        // get_for_timestamp()'s default profile set re-reads hashprofiles.json
+        // from disk on every call, so load it once and pass it in: a submission
+        // reads the config a single time no matter how many buckets it has.
+        const std::vector<HashProfile> profiles = HashProfile::load();
         for (const MatchString& ms : match_strings()) {
             // The profile comes from the bucket's own timestamp, so a window
             // that straddles a year boundary hashes each side under that year's
             // salt (the constant that must match between the two stations).
-            const HashProfile profile = HashProfile::get_for_timestamp(ms.timestamp);
+            const HashProfile profile = HashProfile::get_for_timestamp(ms.timestamp, profiles);
             const std::vector<uint8_t> match_hash =
                 crypto::Hash::hash(ms.match_string, profile);
             const std::string match_hash_b64 = Base64::encode_urlsafe(match_hash);
