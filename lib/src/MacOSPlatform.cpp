@@ -71,4 +71,13 @@ namespace dqvn
     {
         return ::timegm(&tm);
     }
+
+    // macOS ships POSIX gmtime_r(3), so this matches the Linux implementation
+    // exactly.
+    bool
+    MacOSPlatform::gmtime(int64_t timestamp, struct tm& result) const
+    {
+        const time_t t = static_cast<time_t>(timestamp);
+        return ::gmtime_r(&t, &result) != nullptr;
+    }
 }

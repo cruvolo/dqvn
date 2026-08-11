@@ -78,6 +78,20 @@ namespace dqvn
         // Windows implementation is the standard-library equivalent.
         virtual time_t timegm(struct tm& tm) const = 0;
 
+        // Convert `timestamp` (seconds since the Unix epoch, signed so dates
+        // before 1970 are negative) to the broken-down UTC time, filling
+        // `result`.  This is the inverse of timegm(): the field layout matches
+        // what timegm() accepts back, and tm_wday/tm_yday are filled in.
+        // Returns true on success and false if `timestamp` cannot be
+        // represented as a UTC calendar time (in which case `result` is left
+        // unspecified).
+        //
+        // Implemented with ::gmtime_r() on Linux and macOS, and with
+        // _gmtime64_s() on Windows.  Where the two differ, gmtime_r() behavior
+        // is the contract; the Windows implementation is the standard-library
+        // equivalent.
+        virtual bool gmtime(int64_t timestamp, struct tm& result) const = 0;
+
         // The platform for the compile-time operating system.  This is the
         // only place the platform #ifdefs live; see Platform.cpp.
         static Platform& instance();

@@ -77,4 +77,14 @@ namespace dqvn
     {
         return ::timegm(&tm);
     }
+
+    // ::gmtime_r fills in the struct tm in UTC, including tm_wday/tm_yday, and
+    // returns NULL if the timestamp is outside the representable range.  It
+    // keeps its result in the caller's buffer, so it is thread-safe.
+    bool
+    LinuxPlatform::gmtime(int64_t timestamp, struct tm& result) const
+    {
+        const time_t t = static_cast<time_t>(timestamp);
+        return ::gmtime_r(&t, &result) != nullptr;
+    }
 }

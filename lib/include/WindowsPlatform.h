@@ -27,6 +27,7 @@ namespace dqvn
                         const std::string& format,
                         struct tm& result) const override;
         time_t timegm(struct tm& tm) const override;
+        bool gmtime(int64_t timestamp, struct tm& result) const override;
     };
 }
 

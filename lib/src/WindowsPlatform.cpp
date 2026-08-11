@@ -87,4 +87,16 @@ namespace dqvn
     {
         return ::_mkgmtime(&tm);
     }
+
+    // _gmtime64_s() is the MSVC equivalent of POSIX gmtime_r(): it fills in the
+    // broken-down UTC time in the caller's buffer, using a 64-bit time_t so
+    // dates before 1970 and far in the future are representable.  It returns
+    // 0 on success and a nonzero errno_t on failure.  gmtime_r() behavior is
+    // the documented contract.
+    bool
+    WindowsPlatform::gmtime(int64_t timestamp, struct tm& result) const
+    {
+        const __time64_t t = static_cast<__time64_t>(timestamp);
+        return ::_gmtime64_s(&result, &t) == 0;
+    }
 }
