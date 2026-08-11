@@ -1306,6 +1306,7 @@ class QsoSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNormalize);
     CPPUNIT_TEST(testNormalizeBand);
     CPPUNIT_TEST(testNormalizeModeMapping);
+    CPPUNIT_TEST(testNormalizeModeAdif);
     CPPUNIT_TEST(testNormalizeIdempotent);
     CPPUNIT_TEST_SUITE_END();
 
@@ -1322,6 +1323,7 @@ public:
     void testNormalize();
     void testNormalizeBand();
     void testNormalizeModeMapping();
+    void testNormalizeModeAdif();
     void testNormalizeIdempotent();
 };
 
@@ -1532,6 +1534,61 @@ QsoSuite::testNormalizeModeMapping()
     dqvn::Qso d("K1ABC", "W2DEF", "40m", "ft8", 1786372259);
     d.normalize();
     CPPUNIT_ASSERT_EQUAL(std::string("FT8"), d.mode());
+}
+
+void
+QsoSuite::testNormalizeModeAdif()
+{
+    // A submode that is not itself a valid mode normalizes to its primary mode
+    // (the ADIF mode enumeration's second column).
+    dqvn::Qso a("K1ABC", "W2DEF", "20m", "FSKHELL", 1786372259);
+    a.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("HELL"), a.mode());
+
+    // A submode that is ALSO a valid mode (an import-only mode) is kept, not
+    // mapped to its parent: PSK31 stays PSK31 even though it is a submode of
+    // PSK.
+    dqvn::Qso b("K1ABC", "W2DEF", "20m", "PSK31", 1786372259);
+    b.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("PSK31"), b.mode());
+
+    // Matching is case-insensitive.
+    dqvn::Qso c("K1ABC", "W2DEF", "20m", "fskhell", 1786372259);
+    c.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("HELL"), c.mode());
+    dqvn::Qso d("K1ABC", "W2DEF", "20m", "psk31", 1786372259);
+    d.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("PSK31"), d.mode());
+
+    // LSB and USB are ADIF submodes of SSB.
+    dqvn::Qso e("K1ABC", "W2DEF", "20m", "LSB", 1786372259);
+    e.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("SSB"), e.mode());
+
+    // More submode -> mode mappings, including a submode with spaces.
+    dqvn::Qso f("K1ABC", "W2DEF", "20m", "JT9-1", 1786372259);
+    f.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("JT9"), f.mode());
+    dqvn::Qso g("K1ABC", "W2DEF", "20m", "VARA FM 1200", 1786372259);
+    g.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("DYNAMIC"), g.mode());
+    dqvn::Qso h("K1ABC", "W2DEF", "20m", "OLIVIA 4/125", 1786372259);
+    h.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("OLIVIA"), h.mode());
+    dqvn::Qso i("K1ABC", "W2DEF", "20m", "DMR", 1786372259);
+    i.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("DIGITALVOICE"), i.mode());
+
+    // A valid mode that has no submodes stays put.
+    dqvn::Qso j("K1ABC", "W2DEF", "20m", "FT8", 1786372259);
+    j.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("FT8"), j.mode());
+
+    // A mode the ADIF enumeration does not cover passes through uppercased, so
+    // normalize() stays total.
+    dqvn::Qso k("K1ABC", "W2DEF", "20m", "foobar", 1786372259);
+    k.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("FOOBAR"), k.mode());
 }
 
 void

@@ -125,6 +125,162 @@ namespace dqvn
             const std::string canonical = canonical_band(clean);
             return canonical.empty() ? clean : canonical;
         }
+
+        // The valid modes from the ADIF 3.1.7 mode enumeration
+        // (adif.org/317/ADIF_317.htm, section III.B.10), left column: the
+        // current modes plus the deprecated "import-only" modes.  All are
+        // uppercase by construction, so a mode input is matched after
+        // uppercasing.
+        const char* const kAdifModes[] = {
+            "AM", "ARDOP", "ATV", "CHIP", "CLO", "CONTESTI", "CW",
+            "DIGITALVOICE", "DOMINO", "DYNAMIC", "FAX", "FM", "FSK441", "FSK",
+            "FT8", "HELL", "ISCAT", "JT4", "JT6M", "JT9", "JT44", "JT65",
+            "MFSK", "MSK144", "MTONE", "MT63", "OFDM", "OLIVIA", "OPERA",
+            "PAC", "PAX", "PKT", "PSK", "PSK2K", "Q15", "QRA64", "ROS", "RTTY",
+            "RTTYM", "SSB", "SSTV", "T10", "THOR", "THRB", "TOR", "V4", "VOI",
+            "WINMOR", "WSPR",
+            // Deprecated "import-only" modes (kept as valid for import).
+            "AMTORFEC", "ASCI", "C4FM", "CHIP64", "CHIP128", "DOMINOF",
+            "DSTAR", "FMHELL", "FSK31", "GTOR", "HELL80", "HFSK", "JT4A",
+            "JT4B", "JT4C", "JT4D", "JT4E", "JT4F", "JT4G", "JT65A", "JT65B",
+            "JT65C", "MFSK8", "MFSK16", "PAC2", "PAC3", "PAX2", "PCW", "PSK10",
+            "PSK31", "PSK63", "PSK63F", "PSK125", "PSKAM10", "PSKAM31",
+            "PSKAM50", "PSKFEC31", "PSKHELL", "QPSK31", "QPSK63", "QPSK125",
+            "THRBX",
+        };
+
+        // The submodes from the same enumeration's second column, mapped to
+        // their primary mode.  normalize_mode() consults kAdifModes first, so a
+        // submode that is also a valid mode (e.g. PSK31, an import-only mode)
+        // is kept; this table catches the rest (e.g. FSKHELL -> HELL and
+        // LSB/USB -> SSB).
+        const char* const kSubmodeToMode[][2] = {
+            // CHIP
+            {"CHIP64", "CHIP"}, {"CHIP128", "CHIP"},
+            // CW
+            {"PCW", "CW"},
+            // DIGITALVOICE
+            {"C4FM", "DIGITALVOICE"}, {"DMR", "DIGITALVOICE"},
+            {"DSTAR", "DIGITALVOICE"}, {"FREEDV", "DIGITALVOICE"},
+            {"M17", "DIGITALVOICE"},
+            // DOMINO
+            {"DOM-M", "DOMINO"}, {"DOM4", "DOMINO"}, {"DOM5", "DOMINO"},
+            {"DOM8", "DOMINO"}, {"DOM11", "DOMINO"}, {"DOM16", "DOMINO"},
+            {"DOM22", "DOMINO"}, {"DOM44", "DOMINO"}, {"DOM88", "DOMINO"},
+            {"DOMINOEX", "DOMINO"}, {"DOMINOF", "DOMINO"},
+            // DYNAMIC
+            {"FREEDATA", "DYNAMIC"}, {"VARA HF", "DYNAMIC"},
+            {"VARA SATELLITE", "DYNAMIC"}, {"VARA FM 1200", "DYNAMIC"},
+            {"VARA FM 9600", "DYNAMIC"},
+            // FSK
+            {"SCAMP_FAST", "FSK"}, {"SCAMP_SLOW", "FSK"},
+            {"SCAMP_VSLOW", "FSK"},
+            // HELL
+            {"FMHELL", "HELL"}, {"FSKH105", "HELL"}, {"FSKH245", "HELL"},
+            {"FSKHELL", "HELL"}, {"HELL80", "HELL"}, {"HELLX5", "HELL"},
+            {"HELLX9", "HELL"}, {"HFSK", "HELL"}, {"PSKHELL", "HELL"},
+            {"SLOWHELL", "HELL"},
+            // ISCAT
+            {"ISCAT-A", "ISCAT"}, {"ISCAT-B", "ISCAT"},
+            // JT4
+            {"JT4A", "JT4"}, {"JT4B", "JT4"}, {"JT4C", "JT4"}, {"JT4D", "JT4"},
+            {"JT4E", "JT4"}, {"JT4F", "JT4"}, {"JT4G", "JT4"},
+            // JT9
+            {"JT9-1", "JT9"}, {"JT9-2", "JT9"}, {"JT9-5", "JT9"},
+            {"JT9-10", "JT9"}, {"JT9-30", "JT9"}, {"JT9A", "JT9"},
+            {"JT9B", "JT9"}, {"JT9C", "JT9"}, {"JT9D", "JT9"}, {"JT9E", "JT9"},
+            {"JT9E FAST", "JT9"}, {"JT9F", "JT9"}, {"JT9F FAST", "JT9"},
+            {"JT9G", "JT9"}, {"JT9G FAST", "JT9"}, {"JT9H", "JT9"},
+            {"JT9H FAST", "JT9"},
+            // JT65
+            {"JT65A", "JT65"}, {"JT65B", "JT65"}, {"JT65B2", "JT65"},
+            {"JT65C", "JT65"}, {"JT65C2", "JT65"},
+            // MFSK
+            {"FSQCALL", "MFSK"}, {"FST4", "MFSK"}, {"FST4W", "MFSK"},
+            {"FT2", "MFSK"}, {"FT4", "MFSK"}, {"JS8", "MFSK"}, {"JTMS", "MFSK"},
+            {"MFSK4", "MFSK"}, {"MFSK8", "MFSK"}, {"MFSK11", "MFSK"},
+            {"MFSK16", "MFSK"}, {"MFSK22", "MFSK"}, {"MFSK31", "MFSK"},
+            {"MFSK32", "MFSK"}, {"MFSK64", "MFSK"}, {"MFSK64L", "MFSK"},
+            {"MFSK128", "MFSK"}, {"MFSK128L", "MFSK"}, {"Q65", "MFSK"},
+            // MTONE
+            {"SCAMP_OO", "MTONE"}, {"SCAMP_OO_SLW", "MTONE"},
+            // OFDM
+            {"RIBBIT_PIX", "OFDM"}, {"RIBBIT_SMS", "OFDM"},
+            // OLIVIA
+            {"OLIVIA 4/125", "OLIVIA"}, {"OLIVIA 4/250", "OLIVIA"},
+            {"OLIVIA 8/250", "OLIVIA"}, {"OLIVIA 8/500", "OLIVIA"},
+            {"OLIVIA 16/500", "OLIVIA"}, {"OLIVIA 16/1000", "OLIVIA"},
+            {"OLIVIA 32/1000", "OLIVIA"},
+            // OPERA
+            {"OPERA-BEACON", "OPERA"}, {"OPERA-QSO", "OPERA"},
+            // PAC
+            {"PAC2", "PAC"}, {"PAC3", "PAC"}, {"PAC4", "PAC"},
+            // PAX
+            {"PAX2", "PAX"},
+            // PSK
+            {"8PSK125", "PSK"}, {"8PSK125F", "PSK"}, {"8PSK125FL", "PSK"},
+            {"8PSK250", "PSK"}, {"8PSK250F", "PSK"}, {"8PSK250FL", "PSK"},
+            {"8PSK500", "PSK"}, {"8PSK500F", "PSK"}, {"8PSK1000", "PSK"},
+            {"8PSK1000F", "PSK"}, {"8PSK1200F", "PSK"}, {"FSK31", "PSK"},
+            {"PSK10", "PSK"}, {"PSK31", "PSK"}, {"PSK63", "PSK"},
+            {"PSK63F", "PSK"}, {"PSK63RC4", "PSK"}, {"PSK63RC5", "PSK"},
+            {"PSK63RC10", "PSK"}, {"PSK63RC20", "PSK"}, {"PSK63RC32", "PSK"},
+            {"PSK125", "PSK"}, {"PSK125C12", "PSK"}, {"PSK125R", "PSK"},
+            {"PSK125RC10", "PSK"}, {"PSK125RC12", "PSK"},
+            {"PSK125RC16", "PSK"}, {"PSK125RC4", "PSK"}, {"PSK125RC5", "PSK"},
+            {"PSK250", "PSK"}, {"PSK250C6", "PSK"}, {"PSK250R", "PSK"},
+            {"PSK250RC2", "PSK"}, {"PSK250RC3", "PSK"}, {"PSK250RC5", "PSK"},
+            {"PSK250RC6", "PSK"}, {"PSK250RC7", "PSK"}, {"PSK500", "PSK"},
+            {"PSK500C2", "PSK"}, {"PSK500C4", "PSK"}, {"PSK500R", "PSK"},
+            {"PSK500RC2", "PSK"}, {"PSK500RC3", "PSK"}, {"PSK500RC4", "PSK"},
+            {"PSK800C2", "PSK"}, {"PSK800RC2", "PSK"}, {"PSK1000", "PSK"},
+            {"PSK1000C2", "PSK"}, {"PSK1000R", "PSK"}, {"PSK1000RC2", "PSK"},
+            {"PSKAM10", "PSK"}, {"PSKAM31", "PSK"}, {"PSKAM50", "PSK"},
+            {"PSKFEC31", "PSK"}, {"QPSK31", "PSK"}, {"QPSK63", "PSK"},
+            {"QPSK125", "PSK"}, {"QPSK250", "PSK"}, {"QPSK500", "PSK"},
+            {"SIM31", "PSK"},
+            // QRA64
+            {"QRA64A", "QRA64"}, {"QRA64B", "QRA64"}, {"QRA64C", "QRA64"},
+            {"QRA64D", "QRA64"}, {"QRA64E", "QRA64"},
+            // ROS
+            {"ROS-EME", "ROS"}, {"ROS-HF", "ROS"}, {"ROS-MF", "ROS"},
+            // RTTY
+            {"ASCI", "RTTY"},
+            // SSB
+            {"LSB", "SSB"}, {"USB", "SSB"},
+            // THOR
+            {"THOR-M", "THOR"}, {"THOR4", "THOR"}, {"THOR5", "THOR"},
+            {"THOR8", "THOR"}, {"THOR11", "THOR"}, {"THOR16", "THOR"},
+            {"THOR22", "THOR"}, {"THOR25X4", "THOR"}, {"THOR50X1", "THOR"},
+            {"THOR50X2", "THOR"}, {"THOR100", "THOR"},
+            // THRB
+            {"THRBX", "THRB"}, {"THRBX1", "THRB"}, {"THRBX2", "THRB"},
+            {"THRBX4", "THRB"}, {"THROB1", "THRB"}, {"THROB2", "THRB"},
+            {"THROB4", "THRB"},
+            // TOR
+            {"AMTORFEC", "TOR"}, {"GTOR", "TOR"}, {"NAVTEX", "TOR"},
+            {"SITORB", "TOR"},
+        };
+
+        // Normalize a mode name per the ADIF mode enumeration: a valid mode
+        // (left column, including the deprecated import-only modes) is kept;
+        // a submode (second column) that is not itself a valid mode is
+        // replaced by its primary mode (FSKHELL -> HELL, LSB -> SSB); anything
+        // else passes through uppercased, so normalize() stays total.
+        std::string
+        normalize_mode(const std::string& mode)
+        {
+            const std::string upper = to_upper(mode);
+            for (const char* name : kAdifModes) {
+                if (upper == name)
+                    return upper;
+            }
+            for (const auto& entry : kSubmodeToMode) {
+                if (upper == entry[0])
+                    return entry[1];
+            }
+            return upper;
+        }
     }
 
     Qso::Qso() = default;
@@ -259,9 +415,7 @@ namespace dqvn
         my_call_ = normalize_callsign(my_call_);
         their_call_ = normalize_callsign(their_call_);
         band_ = normalize_band(band_);
-        mode_ = to_upper(mode_);
-        if (mode_ == "LSB" || mode_ == "USB")
-            mode_ = "SSB";
+        mode_ = normalize_mode(mode_);
         is_normalized_ = true;
     }
 } // namespace dqvn
