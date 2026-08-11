@@ -10,8 +10,11 @@
 #include <vector>
 
 #include <libdqvn.h>
+#include <Log.h>
 
 namespace po = boost::program_options;
+
+using dqvn::Log;
 
 namespace
 {
@@ -25,7 +28,8 @@ global_options()
 {
     po::options_description desc("Global options");
     desc.add_options()
-        ("help,h", "print this help message and exit");
+        ("help,h", "print this help message and exit")
+        ("debug", "enable debug-level logging");
     return desc;
 }
 
@@ -106,6 +110,15 @@ main(int argc, char* argv[])
         print_usage(std::cerr);
         return EXIT_FAILURE;
     }
+
+    // Restore the default logging setup: records at info level and above go to
+    // standard output.  The global --debug option lowers the floor to debug so
+    // the verbose messages are emitted as well.
+    Log::Config config;
+    config.console = Log::Console::Stdout;
+    if (vm.count("debug"))
+        config.min_severity = dqvn::Severity::debug;
+    Log::init(config);
 
     // The first collected token is the command word itself; the rest are the
     // arguments for that command.
