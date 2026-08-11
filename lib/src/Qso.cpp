@@ -281,6 +281,33 @@ namespace dqvn
             }
             return upper;
         }
+
+        // Whether `band` is one of the canonical ADIF band values.  After
+        // normalize(), a recognized band is in canonical form, so an
+        // unrecognized one shows up here as the lowercased fallthrough.
+        bool
+        is_valid_band(const std::string& band)
+        {
+            for (const char* name : kAdifBands) {
+                if (band == name)
+                    return true;
+            }
+            return false;
+        }
+
+        // Whether `mode` is one of the valid ADIF modes (including the
+        // deprecated import-only modes).  After normalize(), a recognized mode
+        // is either a valid mode or the primary of a mapped submode, so an
+        // unrecognized one shows up here as the uppercased fallthrough.
+        bool
+        is_valid_mode(const std::string& mode)
+        {
+            for (const char* name : kAdifModes) {
+                if (mode == name)
+                    return true;
+            }
+            return false;
+        }
     }
 
     Qso::Qso() = default;
@@ -417,5 +444,13 @@ namespace dqvn
         band_ = normalize_band(band_);
         mode_ = normalize_mode(mode_);
         is_normalized_ = true;
+    }
+
+    bool
+    Qso::validate()
+    {
+        if (!is_normalized_)
+            normalize();
+        return is_valid_band(band_) && is_valid_mode(mode_);
     }
 } // namespace dqvn

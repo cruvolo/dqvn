@@ -1308,6 +1308,7 @@ class QsoSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNormalizeModeMapping);
     CPPUNIT_TEST(testNormalizeModeAdif);
     CPPUNIT_TEST(testNormalizeIdempotent);
+    CPPUNIT_TEST(testValidate);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1325,6 +1326,7 @@ public:
     void testNormalizeModeMapping();
     void testNormalizeModeAdif();
     void testNormalizeIdempotent();
+    void testValidate();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(QsoSuite);
@@ -1589,6 +1591,39 @@ QsoSuite::testNormalizeModeAdif()
     dqvn::Qso k("K1ABC", "W2DEF", "20m", "foobar", 1786372259);
     k.normalize();
     CPPUNIT_ASSERT_EQUAL(std::string("FOOBAR"), k.mode());
+}
+
+void
+QsoSuite::testValidate()
+{
+    // A QSO on a valid band and mode validates.
+    dqvn::Qso good("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    CPPUNIT_ASSERT(good.validate());
+
+    // A QSO that is not yet normalized is normalized first, so an uppercase
+    // band and a submode validate after the implicit normalize(), which is
+    // visible afterwards.
+    dqvn::Qso submode("K1ABC", "W2DEF", "40M", "FSKHELL", 1786372259);
+    CPPUNIT_ASSERT(submode.validate());
+    CPPUNIT_ASSERT(submode.is_normalized());
+    CPPUNIT_ASSERT_EQUAL(std::string("40m"), submode.band());
+    CPPUNIT_ASSERT_EQUAL(std::string("HELL"), submode.mode());
+
+    // A band the ADIF list does not cover fails validation.
+    dqvn::Qso bad_band("K1ABC", "W2DEF", "5MHz", "SSB", 1786372259);
+    CPPUNIT_ASSERT(!bad_band.validate());
+
+    // A mode the ADIF enumeration does not cover fails validation.
+    dqvn::Qso bad_mode("K1ABC", "W2DEF", "40m", "FOOBAR", 1786372259);
+    CPPUNIT_ASSERT(!bad_mode.validate());
+
+    // A submode that is also a valid mode (PSK31) validates.
+    dqvn::Qso psk31("K1ABC", "W2DEF", "40m", "PSK31", 1786372259);
+    CPPUNIT_ASSERT(psk31.validate());
+
+    // A default QSO (empty band and mode) is not valid.
+    dqvn::Qso empty;
+    CPPUNIT_ASSERT(!empty.validate());
 }
 
 void

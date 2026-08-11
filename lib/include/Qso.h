@@ -85,6 +85,14 @@ namespace dqvn
         // already-normalized values.
         void normalize();
 
+        // Validate the QSO's band and mode.  If the QSO is not yet normalized,
+        // it is normalized first (in place, as normalize() would).  Returns
+        // whether the band is one of the ADIF band values and the mode one of
+        // the valid ADIF modes (including the import-only modes): a band or
+        // mode that normalize() could not map onto the ADIF enumerations
+        // validates false.
+        bool validate();
+
     private:
         std::string my_call_;
         std::string their_call_;
