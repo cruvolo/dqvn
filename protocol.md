@@ -74,16 +74,19 @@ also be sent from node to node upon connecting.
     "netName": "test",
     "defaultPort": 16230,
     "bucketSize_min": 5,
-    "hashDifficulty": [
+    "num_buckets": 3,
+    "hashProfiles": [
       {
-        "expr": "$year <= 2026", /* QSO year */
-        "algo": "argon2id_v13",
-        "params": { "iterations": 2, "mem_mib": 512, "threads": 4, "version": 19 }
+        "start_yr": 0,
+        "end_yr": 2026,
+        "algo": "argon2id",
+        "params": { version: "1.3", "iterations": 2, "mem_mib": 512, "parallelism": 4, "salt": "SALT_LTE_2026_OsF28YVFuHHpraRI" }
       },
       {
-        "expr": "$year == 2027",
-        "algo": "argon2id_v13",
-        "params": { "iterations": 3, "mem_mib": 512, "threads": 4, "version": 19 }
+        "start_yr": 2027,
+        "end_yr": 2027,
+        "algo": "argon2id",
+        "params": { version: "1.3", "iterations": 3, "mem_mib": 512, "parallelism": 4, "salt": "SALT_EQ_2027_oc1TA4DMVWazMjFV" }
       },
       .. etc ..
     ]
@@ -126,7 +129,7 @@ other problem.  Uses source routing.
 ## Goodbye `goodbye_v1` payload
 
 Semantics: one hop, sent to connections when disconnecting.  After receipt,
-either side may terminate the connection.
+either side may close the connection.
 
 ```json
 {
@@ -144,7 +147,7 @@ Semantics: one hop, sent by client or node after Hello handshake and periodicall
 
 ```json
 {
-  "reqCount": 64
+  "reqCount": 32
 }
 ```
 
@@ -192,8 +195,8 @@ to get new QSL messages for.
 
 ## Subscription response `subscribeResp_v1` payload
 
-Semantics: sent by node to client, one hop.  Indicates callsigns client is
-currently subscribed to.
+Semantics: sent by node to client, one hop.  Indicates callsigns that the node
+believes the client is currently subscribed to.
 
 ```json
 {
