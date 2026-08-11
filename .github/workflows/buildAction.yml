@@ -1,0 +1,33 @@
+name: libdqvn CI/CD
+
+on:
+  push:
+      branches: [ main ]
+  pull_request:
+      branches: [ main ]
+
+jobs:
+  build:
+      runs-on: ubuntu-24.04
+      steps:
+      - name: install dependencies
+        run: sudo apt install -y libboost-all-dev libssl-dev nlohmann-json3-dev libcppunit-dev
+      - name: checkout
+        uses: actions/checkout@v6
+      - name: make
+        run: make
+      - name: libdqvn upload
+        id: libdqvn-upload-step
+        uses: actions/upload-artifact@v7
+        with:
+          name: libdqvn-linux-amd64-debug.so
+          path: lib/src/out/debug-linux/libdqvn.so
+          if-no-files-found: error
+          compression-level: 9
+      - name: Output artifact ID
+        run: echo "Artifact ID:" ${{ steps.libdqvn-upload-step.outputs.artifact-id }}
+      - name: Output artifact URL
+        run: echo "Artifact URL:" ${{ steps.libdqvn-upload-step.outputs.artifact-url }}
+
+      - name: make test
+        run: make test

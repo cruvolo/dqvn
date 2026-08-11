@@ -1,0 +1,20 @@
+# check for DOS-style CRLF files
+
+name: Check for CRLF (DOS) files
+on:
+  push:
+jobs:
+  # note: can be run locally with the command: act -j check_crlf -P ubuntu-latest=catthehacker/ubuntu:act-latest
+  check_crlf:
+    name: Check for CRLF files
+    runs-on: ubuntu-latest
+    steps:
+    - name: Check out code
+      uses: actions/checkout@v6
+    - name: Check files for DOS linefeeds (CRLF)
+      # find and display any files with CRLF termination.
+      # Exit value is inverted by the ! operator.
+      # i.e. finding a match causes exit value 1
+      run: |
+        git ls-files -z | xargs -0 file | ( ! grep '\<CRLF\>' )
+
