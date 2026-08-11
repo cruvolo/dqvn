@@ -106,6 +106,13 @@ static const std::vector<uint8_t> B0001FF80{0x00, 0x01, 0xFF, 0x80};
 static const std::vector<uint8_t> BABCDEF{0xAB, 0xCD, 0xEF};
 static const std::vector<uint8_t> BDEADBEEF{0xDE, 0xAD, 0xBE, 0xEF};
 
+// Expected values for the Bytes::xor_bytes tests.  Named so commas inside the
+// braced lists don't trip the CPPUNIT_ASSERT macros.
+static const std::vector<uint8_t> B111213{0x11, 0x12, 0x13};
+static const std::vector<uint8_t> B707070{0x70, 0x70, 0x70};
+static const std::vector<uint8_t> FF4{0xFF, 0xFF, 0xFF, 0xFF};
+static const std::vector<uint8_t> B21524110{0x21, 0x52, 0x41, 0x10};
+
 // Tests for dqvn::Base64, ported from the POC (dqvn-poc/*.cpp).
 class Base64Suite : public CppUnit::TestFixture
 {
@@ -280,6 +287,7 @@ class BytesSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testHexRoundTrip);
     CPPUNIT_TEST(testFromHexInvalid);
     CPPUNIT_TEST(testConcat);
+    CPPUNIT_TEST(testXor);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -291,6 +299,7 @@ public:
     void testHexRoundTrip();
     void testFromHexInvalid();
     void testConcat();
+    void testXor();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(BytesSuite);
@@ -389,6 +398,33 @@ BytesSuite::testConcat()
     CPPUNIT_ASSERT(empty_left == B6162);
     const std::vector<uint8_t> empty_right = dqvn::Bytes::concat(B6162, std::vector<uint8_t>{});
     CPPUNIT_ASSERT(empty_right == B6162);
+}
+
+void
+BytesSuite::testXor()
+{
+    // xor_bytes() takes two arguments, so results are captured in locals before
+    // assertion (the CPPUNIT_ASSERT macros take a single argument).
+    // XORing with an all-zero buffer is the identity.
+    const std::vector<uint8_t> identity =
+        dqvn::Bytes::xor_bytes(B616263, std::vector<uint8_t>{0x00, 0x00, 0x00});
+    CPPUNIT_ASSERT(identity == B616263);
+    // A known XOR: 0x616263 ^ 0x111213 == 0x707070.
+    const std::vector<uint8_t> known = dqvn::Bytes::xor_bytes(B616263, B111213);
+    CPPUNIT_ASSERT(known == B707070);
+    // XORing with an all-0xFF buffer is the bitwise complement.
+    const std::vector<uint8_t> complement = dqvn::Bytes::xor_bytes(BDEADBEEF, FF4);
+    CPPUNIT_ASSERT(complement == B21524110);
+    // XOR is symmetric, matching the POC's use in key-fragment recovery.
+    const std::vector<uint8_t> forward = dqvn::Bytes::xor_bytes(BDEADBEEF, FF4);
+    const std::vector<uint8_t> reverse = dqvn::Bytes::xor_bytes(FF4, BDEADBEEF);
+    CPPUNIT_ASSERT(forward == reverse);
+    // XORing two empty buffers yields an empty buffer.
+    const std::vector<uint8_t> empty =
+        dqvn::Bytes::xor_bytes(std::vector<uint8_t>{}, std::vector<uint8_t>{});
+    CPPUNIT_ASSERT(empty == std::vector<uint8_t>{});
+    // A size mismatch is a programming error and is rejected.
+    CPPUNIT_ASSERT_THROW(dqvn::Bytes::xor_bytes(B6162, B616263), std::invalid_argument);
 }
 
 // Expected values for HashProfile::defaults(), matching the difficulty ratchet

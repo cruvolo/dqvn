@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <stdexcept>
+#include <string>
 
 namespace dqvn
 {
@@ -77,6 +78,24 @@ Bytes::concat(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b)
     result.reserve(a.size() + b.size());
     result.insert(result.end(), a.begin(), a.end());
     result.insert(result.end(), b.begin(), b.end());
+    return result;
+}
+
+// Ported from the POC's key-fragment XOR in decrypt()
+// (dqvn-poc/dqvn_validator.cpp): the two fragments are XORed element-wise to
+// recover the original key.  Unlike the POC (which threw std::runtime_error),
+// a size mismatch throws std::invalid_argument, matching the rest of Bytes.
+std::vector<uint8_t>
+Bytes::xor_bytes(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b)
+{
+    if (a.size() != b.size())
+        throw std::invalid_argument(std::string("Bytes::xor_bytes: buffers must be the same size (") +
+                                    std::to_string(a.size()) + " vs " +
+                                    std::to_string(b.size()) + ")");
+    std::vector<uint8_t> result;
+    result.reserve(a.size());
+    for (size_t i = 0; i < a.size(); ++i)
+        result.push_back(static_cast<uint8_t>(a[i] ^ b[i]));
     return result;
 }
 
