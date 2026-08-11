@@ -44,7 +44,7 @@ using dqvn::HashProfile;
 // Exercises dqvn::crypto::Hash, the Argon2id wrapper around libargon2.  The
 // golden vector in testKnownVector was produced by argon2_hash_libargon2()
 // from dqvn-poc/dqvn_generator.cpp with the POC's Argon2Params (salt
-// "dqvn_system_salt_2026", t=2, m=512 MiB, p=4, 32-byte Argon2id v1.3
+// "SALT_LTE_2026_OsF28YVFuHHpraRI", t=2, m=512 MiB, p=4, 32-byte Argon2id v1.3
 // output); the profile below carries exactly those parameters, so a match
 // proves Hash and the POC agree on the same input.
 static HashProfile
@@ -53,7 +53,7 @@ poc_profile()
     HashProfile p;
     p.algorithm = "argon2id";
     p.version = "1.3";
-    p.salt = "dqvn_system_salt_2026";
+    p.salt = "SALT_LTE_2026_OsF28YVFuHHpraRI";
     p.iterations = 2;
     p.memory_mib = 512;
     p.parallelism = 4;
