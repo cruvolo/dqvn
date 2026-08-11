@@ -24,7 +24,7 @@ A:=.a
 O:=.o
 E:=
 
-CFLAGS += -fPIC -Wall -Werror
+CFLAGS += -fPIC -Wall -Wextra -Wpedantic -Werror
 CXXFLAGS += -xc++ -std=c++17
 
 #LDFLAGS += -L$(ISVINSTDIR)/lib
