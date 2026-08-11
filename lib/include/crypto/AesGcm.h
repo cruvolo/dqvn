@@ -5,6 +5,7 @@
 #define DQVN_CRYPTO_AESGCM_H
 
 #include <cstdint>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -20,8 +21,12 @@ namespace dqvn::crypto
     // Every method validates its inputs and throws std::invalid_argument on a
     // malformed parameter and std::overflow_error on an input too large to pass
     // to libcrypto; every libcrypto failure is reported as std::runtime_error
-    // carrying ERR_error_string()'s description.  Convenience methods for
-    // base64-encoded strings with concatenated components are a later step.
+    // carrying ERR_error_string()'s description.
+    //
+    // The *_b64 methods are convenience wrappers for the wire format the POC
+    // uses to publish an encrypted submission: the URL-safe base64 without
+    // padding (RFC 4648 section 5) of the IV, ciphertext, and tag, joined by
+    // ':'.
     class AesGcm
     {
     public:
@@ -54,6 +59,30 @@ namespace dqvn::crypto
             const std::vector<uint8_t>& iv,
             const std::vector<uint8_t>& ciphertext,
             const std::vector<uint8_t>& tag);
+
+        // Encrypt `plaintext` under `key` with a freshly generated IV, then
+        // render the components in the POC's wire format: URL-safe base64
+        // without padding of the IV, ciphertext, and tag, joined by ':'.
+        //
+        //     base64url(iv) + ":" + base64url(ciphertext) + ":" + base64url(tag)
+        //
+        // This is the string decrypt_b64() parses and the same format as the
+        // POC's "encrypted_payload" (dqvn-poc/dqvn_generator.cpp).  Throws
+        // std::invalid_argument if `key` is not 32 bytes or `plaintext` is too
+        // large, and std::runtime_error if the RNG or libcrypto fails.
+        static std::string encrypt_b64(const std::vector<uint8_t>& key,
+                                       const std::vector<uint8_t>& plaintext);
+
+        // Parse a payload string in the format produced by encrypt_b64() and
+        // decrypt it under `key`, verifying the tag.  Returns the plaintext.
+        //
+        // Throws std::invalid_argument if the string is not exactly three
+        // colon-separated base64 fields, or if the IV/tag fields do not decode
+        // to the required 12/16 bytes (the ciphertext field may be empty, for
+        // an empty plaintext), and std::runtime_error if the tag does not
+        // authenticate the ciphertext.
+        static std::vector<uint8_t> decrypt_b64(const std::vector<uint8_t>& key,
+                                                const std::string& payload);
     };
 }
 

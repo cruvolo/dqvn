@@ -3,11 +3,14 @@
 
 #include "crypto/AesGcm.h"
 
+#include "Base64.h"
+
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 
 #include <climits>
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -21,6 +24,34 @@ namespace dqvn::crypto
         constexpr size_t kKeySize = 32;    // AES-256
         constexpr size_t kIvSize = 12;     // 96-bit GCM IV, the recommended length
         constexpr size_t kTagSize = 16;    // 128-bit GCM authentication tag
+
+        // The POC's wire format joins the URL-safe base64 of the IV,
+        // ciphertext, and tag with ':' (dqvn-poc/dqvn_generator.cpp,
+        // "encrypted_payload").
+        constexpr char kFieldSeparator = ':';
+
+        // Split a payload string into its three ':'-separated base64 fields.
+        // Returns false (and leaves the fields untouched) if the string does
+        // not contain exactly two separators.
+        bool
+        split_payload(const std::string& payload,
+                      std::string& iv_b64,
+                      std::string& ct_b64,
+                      std::string& tag_b64)
+        {
+            const size_t first = payload.find(kFieldSeparator);
+            if (first == std::string::npos)
+                return false;
+            const size_t second = payload.find(kFieldSeparator, first + 1);
+            if (second == std::string::npos)
+                return false;
+            if (payload.find(kFieldSeparator, second + 1) != std::string::npos)
+                return false;
+            iv_b64 = payload.substr(0, first);
+            ct_b64 = payload.substr(first + 1, second - first - 1);
+            tag_b64 = payload.substr(second + 1);
+            return true;
+        }
 
         std::runtime_error
         evp_failure(const char* method, const char* call)
@@ -154,5 +185,40 @@ namespace dqvn::crypto
             EVP_CIPHER_CTX_free(ctx);
             throw;
         }
+    }
+
+    std::string
+    AesGcm::encrypt_b64(const std::vector<uint8_t>& key, const std::vector<uint8_t>& plaintext)
+    {
+        // The POC's encrypt-and-publish flow: generate an IV, encrypt, then
+        // join the URL-safe base64 of the three components with ':'.
+        const std::vector<uint8_t> iv = generate_iv();
+        const auto result = encrypt(key, iv, plaintext);
+
+        std::string payload = Base64::encode_urlsafe(iv);
+        payload.push_back(kFieldSeparator);
+        payload += Base64::encode_urlsafe(result.first);
+        payload.push_back(kFieldSeparator);
+        payload += Base64::encode_urlsafe(result.second);
+        return payload;
+    }
+
+    std::vector<uint8_t>
+    AesGcm::decrypt_b64(const std::vector<uint8_t>& key, const std::string& payload)
+    {
+        // The inverse of encrypt_b64(): split the three fields, decode them,
+        // and hand the bytes to decrypt(), which validates the IV/tag sizes
+        // (an empty IV or tag field decodes to the wrong length and is
+        // rejected there) and verifies the tag.
+        std::string iv_b64;
+        std::string ct_b64;
+        std::string tag_b64;
+        if (!split_payload(payload, iv_b64, ct_b64, tag_b64))
+            throw std::invalid_argument(
+                "crypto::AesGcm::decrypt_b64: payload must be 'iv:ciphertext:tag' in URL-safe base64");
+        const std::vector<uint8_t> iv = Base64::decode(iv_b64);
+        const std::vector<uint8_t> ciphertext = Base64::decode(ct_b64);
+        const std::vector<uint8_t> tag = Base64::decode(tag_b64);
+        return decrypt(key, iv, ciphertext, tag);
     }
 }

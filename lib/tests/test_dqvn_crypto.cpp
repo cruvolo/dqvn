@@ -9,6 +9,7 @@
 // suites here register through the same CPPUNIT_TEST_SUITE mechanism, which
 // the runner in test_dqvn.cpp picks up automatically.
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +25,7 @@
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 
+#include "Base64.h"
 #include "Bytes.h"
 #include "HashProfile.h"
 #include "crypto/AesGcm.h"
@@ -958,6 +960,14 @@ class CryptoAesGcmSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testWrongIvThrows);
     CPPUNIT_TEST(testGenerateIv);
     CPPUNIT_TEST(testInvalidInputsThrow);
+    CPPUNIT_TEST(testB64RoundTrip);
+    CPPUNIT_TEST(testB64EmptyPlaintext);
+    CPPUNIT_TEST(testB64MatchesByteApi);
+    CPPUNIT_TEST(testB64Format);
+    CPPUNIT_TEST(testB64EncryptionsDiffer);
+    CPPUNIT_TEST(testB64MalformedThrows);
+    CPPUNIT_TEST(testB64TamperThrows);
+    CPPUNIT_TEST(testB64InvalidKeyThrows);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -972,6 +982,14 @@ public:
     void testWrongIvThrows();
     void testGenerateIv();
     void testInvalidInputsThrow();
+    void testB64RoundTrip();
+    void testB64EmptyPlaintext();
+    void testB64MatchesByteApi();
+    void testB64Format();
+    void testB64EncryptionsDiffer();
+    void testB64MalformedThrows();
+    void testB64TamperThrows();
+    void testB64InvalidKeyThrows();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(CryptoAesGcmSuite);
@@ -1184,5 +1202,185 @@ CryptoAesGcmSuite::testInvalidInputsThrow()
     CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt(AES_KEY, AES_IV, plaintext, tag15),
                          std::invalid_argument);
     CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt(AES_KEY, AES_IV, plaintext, tag17),
+                         std::invalid_argument);
+}
+
+// Split a concatenated base64 payload into its decoded components, as
+// decrypt_b64() does internally.  The colons are asserted present so a
+// malformed string fails the test rather than running off the end.
+static void
+split_b64_payload(const std::string& payload, std::vector<uint8_t>& iv,
+                  std::vector<uint8_t>& ct, std::vector<uint8_t>& tag)
+{
+    const size_t first = payload.find(':');
+    const size_t second = payload.find(':', first + 1);
+    CPPUNIT_ASSERT(first != std::string::npos);
+    CPPUNIT_ASSERT(second != std::string::npos);
+    CPPUNIT_ASSERT(payload.find(':', second + 1) == std::string::npos);
+    iv = dqvn::Base64::decode(payload.substr(0, first));
+    ct = dqvn::Base64::decode(payload.substr(first + 1, second - first - 1));
+    tag = dqvn::Base64::decode(payload.substr(second + 1));
+}
+
+void
+CryptoAesGcmSuite::testB64RoundTrip()
+{
+    // The concatenated string round-trips for various plaintexts, including an
+    // empty one, whose ciphertext field is empty in the wire format.
+    const std::vector<uint8_t> samples[] = {
+        {},
+        {0x00},
+        dqvn::Bytes::from_string("hello"),
+        dqvn::Bytes::from_string("the quick brown fox"),
+    };
+    for (const std::vector<uint8_t>& plaintext : samples) {
+        const std::string payload = dqvn::crypto::AesGcm::encrypt_b64(AES_KEY, plaintext);
+        const std::vector<uint8_t> dec = dqvn::crypto::AesGcm::decrypt_b64(AES_KEY, payload);
+        CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(plaintext), dqvn::Bytes::to_hex(dec));
+    }
+}
+
+void
+CryptoAesGcmSuite::testB64EmptyPlaintext()
+{
+    // An empty plaintext yields an empty ciphertext, so the middle field of the
+    // payload is empty.
+    const std::vector<uint8_t> empty;
+    const std::string payload = dqvn::crypto::AesGcm::encrypt_b64(AES_KEY, empty);
+    const size_t first = payload.find(':');
+    const size_t second = payload.find(':', first + 1);
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), second - first - 1);
+    CPPUNIT_ASSERT(dqvn::crypto::AesGcm::decrypt_b64(AES_KEY, payload).empty());
+}
+
+void
+CryptoAesGcmSuite::testB64MatchesByteApi()
+{
+    // The concatenated string is exactly the byte-level API, base64-joined:
+    // split it, and the components must match encrypt() run with the IV the
+    // wrapper chose.
+    const std::vector<uint8_t> plaintext = dqvn::Bytes::from_string("wire payload");
+    const std::string payload = dqvn::crypto::AesGcm::encrypt_b64(AES_KEY, plaintext);
+    std::vector<uint8_t> iv;
+    std::vector<uint8_t> ct;
+    std::vector<uint8_t> tag;
+    split_b64_payload(payload, iv, ct, tag);
+    const auto direct = dqvn::crypto::AesGcm::encrypt(AES_KEY, iv, plaintext);
+    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(direct.first), dqvn::Bytes::to_hex(ct));
+    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(direct.second), dqvn::Bytes::to_hex(tag));
+    // And the decoded components decrypt through the byte API too.
+    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(plaintext),
+                         dqvn::Bytes::to_hex(dqvn::crypto::AesGcm::decrypt(AES_KEY, iv, ct, tag)));
+}
+
+void
+CryptoAesGcmSuite::testB64Format()
+{
+    // The POC wire format: URL-safe base64 without '=' padding, joined by ':'.
+    // "format check!" is 13 bytes, so its ciphertext field is a partial group
+    // (18 chars) and must not be padded.
+    const std::vector<uint8_t> plaintext = dqvn::Bytes::from_string("format check!");
+    const std::string payload = dqvn::crypto::AesGcm::encrypt_b64(AES_KEY, plaintext);
+
+    CPPUNIT_ASSERT(std::count(payload.begin(), payload.end(), ':') == 2);
+    CPPUNIT_ASSERT(payload.find('=') == std::string::npos);
+    CPPUNIT_ASSERT(payload.find('+') == std::string::npos);
+    CPPUNIT_ASSERT(payload.find('/') == std::string::npos);
+
+    // Every field is drawn from the URL-safe alphabet.
+    const std::string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    CPPUNIT_ASSERT(payload.find_first_not_of(alphabet + ":") == std::string::npos);
+
+    // Field lengths follow from the component sizes: 12 -> 16 chars, 13 -> 18,
+    // 16 -> 22.
+    const size_t first = payload.find(':');
+    const size_t second = payload.find(':', first + 1);
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(16), first);
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(18), second - first - 1);
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(22), payload.size() - second - 1);
+}
+
+void
+CryptoAesGcmSuite::testB64EncryptionsDiffer()
+{
+    // Each call draws a fresh IV, so the strings differ; both still decrypt to
+    // the same plaintext.
+    const std::vector<uint8_t> plaintext = dqvn::Bytes::from_string("same plaintext");
+    const std::string a = dqvn::crypto::AesGcm::encrypt_b64(AES_KEY, plaintext);
+    const std::string b = dqvn::crypto::AesGcm::encrypt_b64(AES_KEY, plaintext);
+    CPPUNIT_ASSERT(a != b);
+    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(plaintext),
+                         dqvn::Bytes::to_hex(dqvn::crypto::AesGcm::decrypt_b64(AES_KEY, a)));
+    CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(plaintext),
+                         dqvn::Bytes::to_hex(dqvn::crypto::AesGcm::decrypt_b64(AES_KEY, b)));
+}
+
+void
+CryptoAesGcmSuite::testB64MalformedThrows()
+{
+    const std::vector<uint8_t> plaintext = dqvn::Bytes::from_string("data");
+    const std::string good = dqvn::crypto::AesGcm::encrypt_b64(AES_KEY, plaintext);
+
+    // Not three colon-separated fields.
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt_b64(AES_KEY, ""), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt_b64(AES_KEY, "no-colon"),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt_b64(AES_KEY, "a:b"),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt_b64(AES_KEY, "a:b:c:d"),
+                         std::invalid_argument);
+
+    // A field that is not valid base64.
+    const size_t first = good.find(':');
+    std::string bad_iv = good;
+    bad_iv[first - 1] = '!';
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt_b64(AES_KEY, bad_iv),
+                         std::invalid_argument);
+
+    // A field that decodes to the wrong length (the IV must be 12 bytes).
+    const std::string short_iv =
+        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(11, 0x01)) + ":" +
+        good.substr(first + 1);
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt_b64(AES_KEY, short_iv),
+                         std::invalid_argument);
+}
+
+void
+CryptoAesGcmSuite::testB64TamperThrows()
+{
+    const std::vector<uint8_t> plaintext = dqvn::Bytes::from_string("attack at dawn");
+    const std::string good = dqvn::crypto::AesGcm::encrypt_b64(AES_KEY, plaintext);
+    const size_t first = good.find(':');
+    const size_t second = good.find(':', first + 1);
+
+    // Flip a base64 char in the ciphertext field: it still decodes to a byte
+    // vector of the same length, but the tag no longer authenticates it.
+    std::string tampered_ct = good;
+    tampered_ct[first + 1] = (good[first + 1] == 'A') ? 'B' : 'A';
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt_b64(AES_KEY, tampered_ct),
+                         std::runtime_error);
+
+    // Flip a char in the tag field.
+    std::string tampered_tag = good;
+    tampered_tag[second + 1] = (good[second + 1] == 'A') ? 'B' : 'A';
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt_b64(AES_KEY, tampered_tag),
+                         std::runtime_error);
+
+    // Wrong key.
+    std::vector<uint8_t> wrong_key = AES_KEY;
+    wrong_key[0] ^= 0x01;
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt_b64(wrong_key, good),
+                         std::runtime_error);
+}
+
+void
+CryptoAesGcmSuite::testB64InvalidKeyThrows()
+{
+    const std::vector<uint8_t> plaintext = dqvn::Bytes::from_string("data");
+    const std::vector<uint8_t> key31(31, 0x01);
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::encrypt_b64(key31, plaintext),
+                         std::invalid_argument);
+    const std::string good = dqvn::crypto::AesGcm::encrypt_b64(AES_KEY, plaintext);
+    CPPUNIT_ASSERT_THROW(dqvn::crypto::AesGcm::decrypt_b64(key31, good),
                          std::invalid_argument);
 }
