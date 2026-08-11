@@ -74,10 +74,12 @@ namespace dqvn
         // Normalize the callsign, band, and mode fields in place, porting the
         // POC's normalize_callsign()/to_upper() (dqvn-poc/dqvn_generator.cpp)
         // per proposal.md "Normalization": callsigns are uppercased and reduced
-        // to A-Z, 0-9, '/' and '-'; band is uppercased; and mode is uppercased
-        // with LSB and USB mapped to SSB.  The timestamp and awards are left
-        // untouched.  Sets is_normalized() to true; normalizing twice is a
-        // no-op on the already-normalized values.
+        // to A-Z, 0-9, '/' and '-'; band is lowercased and mapped onto the ADIF
+        // band enumeration (adif.org/317/ADIF_317.htm), with the common aliases
+        // 75m -> 80m and 2200m -> 2190m; and mode is uppercased with LSB and
+        // USB mapped to SSB.  The timestamp and awards are left untouched.
+        // Sets is_normalized() to true; normalizing twice is a no-op on the
+        // already-normalized values.
         void normalize();
 
     private:

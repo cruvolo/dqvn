@@ -1304,6 +1304,7 @@ class QsoSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testAwards);
     CPPUNIT_TEST(testSettersResetNormalized);
     CPPUNIT_TEST(testNormalize);
+    CPPUNIT_TEST(testNormalizeBand);
     CPPUNIT_TEST(testNormalizeModeMapping);
     CPPUNIT_TEST(testNormalizeIdempotent);
     CPPUNIT_TEST_SUITE_END();
@@ -1319,6 +1320,7 @@ public:
     void testAwards();
     void testSettersResetNormalized();
     void testNormalize();
+    void testNormalizeBand();
     void testNormalizeModeMapping();
     void testNormalizeIdempotent();
 };
@@ -1469,19 +1471,48 @@ QsoSuite::testSettersResetNormalized()
 void
 QsoSuite::testNormalize()
 {
-    // Lowercase callsigns, band, and mode get uppercased; characters that are
+    // Lowercase callsigns and mode get uppercased (band is normalized to the
+    // lowercase ADIF form, covered in testNormalizeBand); characters that are
     // not legal in a callsign are stripped.
     dqvn::Qso q(" k1abc!", "W2DEF/p", "40m", "usb", 1786372259);
     q.set_awards({{"grid", "FN31"}});
     q.normalize();
     CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), q.my_call());
     CPPUNIT_ASSERT_EQUAL(std::string("W2DEF/P"), q.their_call());
-    CPPUNIT_ASSERT_EQUAL(std::string("40M"), q.band());
+    CPPUNIT_ASSERT_EQUAL(std::string("40m"), q.band());
     CPPUNIT_ASSERT_EQUAL(std::string("SSB"), q.mode());
     // normalize() leaves the timestamp and awards untouched.
     CPPUNIT_ASSERT(q.timestamp() == 1786372259);
     CPPUNIT_ASSERT_EQUAL(std::string("FN31"), q.awards().at("grid").get<std::string>());
     CPPUNIT_ASSERT(q.is_normalized());
+}
+
+void
+QsoSuite::testNormalizeBand()
+{
+    // The ADIF band enumeration is canonical and lowercase; input is matched
+    // case- and space-insensitively.
+    dqvn::Qso a("K1ABC", "W2DEF", "40M", "SSB", 1786372259);
+    a.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("40m"), a.band());
+    dqvn::Qso b("K1ABC", "W2DEF", "70 CM", "SSB", 1786372259);
+    b.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("70cm"), b.band());
+
+    // Common aliases map to their ADIF bands: 75m is the voice segment of the
+    // 80m allocation, and 2200m the common name for the 2190m band.
+    dqvn::Qso c("K1ABC", "W2DEF", "75m", "SSB", 1786372259);
+    c.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("80m"), c.band());
+    dqvn::Qso d("K1ABC", "W2DEF", "2200m", "SSB", 1786372259);
+    d.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("2190m"), d.band());
+
+    // A band the ADIF list does not cover passes through lowercased, so
+    // normalize() stays total even for unusual segments or frequency notation.
+    dqvn::Qso e("K1ABC", "W2DEF", "5MHz", "SSB", 1786372259);
+    e.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("5mhz"), e.band());
 }
 
 void
@@ -1515,6 +1546,13 @@ QsoSuite::testNormalizeIdempotent()
     const std::string twice = q.my_call() + "|" + q.their_call() + "|" + q.band() + "|" + q.mode();
     CPPUNIT_ASSERT(once == twice);
     CPPUNIT_ASSERT(q.is_normalized());
+
+    // An aliased band converges on the first pass: 75m -> 80m, and stays 80m.
+    dqvn::Qso r("k1abc", "w2def", "75m", "usb", 1786372259);
+    r.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("80m"), r.band());
+    r.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("80m"), r.band());
 }
 
 // Prints one line per test as it completes: the test name plus its PASS/FAIL
