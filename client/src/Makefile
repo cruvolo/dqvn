@@ -10,6 +10,9 @@ include $(TOPDIR)/makefiles/libdqvn.mk
 include $(TOPDIR)/makefiles/lib/boost_program_options.mk
 
 INCPATH += $(LIB_DQVN_INC)
+# The submission JSON (and the awards option) are built with nlohmann::json;
+# the test-submission command includes <nlohmann/json.hpp> directly.
+INCPATH += $(INC_NLJSON)
 
 # Program_options is a shared library; BOOST_PROGRAM_OPTIONS_DYN_LINK (from
 # boost_program_options.mk) selects the shared-library declarations and must
