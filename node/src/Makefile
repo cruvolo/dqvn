@@ -9,7 +9,7 @@ include $(TOPDIR)/makefiles/start.mk
 include $(TOPDIR)/makefiles/libdqvn.mk
 
 # list any subdirectories to be traversed here
-#SUBDIRS = 
+#SUBDIRS =
 
 # C or C++ program
 #
