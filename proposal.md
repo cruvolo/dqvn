@@ -960,7 +960,7 @@ See [protocol.md](protocol.md).
    * Keypair management
    * Unit test crypto signing
 
-### Milestone 2: Node daemon infrastructure
+### Milestone 2: Node daemon infrastructure -- DONE 2026-08-12
 
  * Node:
    * Run as a daemon (startup, shutdown, signal handling)
