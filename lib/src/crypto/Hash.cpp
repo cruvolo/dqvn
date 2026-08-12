@@ -4,9 +4,11 @@
 #include "crypto/Hash.h"
 
 #include "HashProfile.h"
+#include "Log.h"
 
 #include <argon2.h>
 
+#include <chrono>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -42,6 +44,12 @@ namespace dqvn::crypto
         const uint32_t memory_kib = static_cast<uint32_t>(profile.memory_mib) * 1024;
 
         std::vector<uint8_t> out(hash_len);
+
+        // Time the argon2_hash call itself; the elapsed wall-clock is logged at
+        // debug level so hash cost can be observed (e.g. tuning the difficulty
+        // ratchet).  steady_clock is monotonic, so it is safe across clock
+        // adjustments.
+        const auto hashing_started = std::chrono::steady_clock::now();
         const int r = argon2_hash(
             static_cast<uint32_t>(profile.iterations),
             memory_kib,
@@ -57,9 +65,13 @@ namespace dqvn::crypto
             Argon2_id,
             ARGON2_VERSION_13);
 
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - hashing_started);
+
         if (r != ARGON2_OK)
             throw std::runtime_error(std::string("crypto::Hash::hash: argon2_hash failed: ") +
                                      argon2_error_message(r));
+        Log::debug() << "argon2_hash took " << elapsed_ms.count() << " ms";
         return out;
     }
 }
