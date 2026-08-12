@@ -6,6 +6,7 @@
 #include "Base64.h"
 #include "Bytes.h"
 #include "HashProfile.h"
+#include "Log.h"
 #include "Timestamp.h"
 #include "crypto/AesGcm.h"
 #include "crypto/Hash.h"
@@ -13,6 +14,8 @@
 
 #include <stdexcept>
 #include <utility>
+
+using dqvn::Log;
 
 namespace dqvn
 {
@@ -132,6 +135,7 @@ namespace dqvn
         {
             const std::string clean = strip_whitespace(to_lower(band));
             const std::string canonical = canonical_band(clean);
+            Log::debug() << "Normalized " << band << " to " << (canonical.empty() ? clean : canonical);
             return canonical.empty() ? clean : canonical;
         }
 
@@ -281,13 +285,18 @@ namespace dqvn
         {
             const std::string upper = to_upper(mode);
             for (const char* name : kAdifModes) {
-                if (upper == name)
+                if (upper == name) {
+                    Log::debug() << "Normalized " << mode << " to " << upper;
                     return upper;
+                }
             }
             for (const auto& entry : kSubmodeToMode) {
-                if (upper == entry[0])
+                if (upper == entry[0]) {
+                    Log::debug() << "Normalized " << mode << " to " << entry[1];
                     return entry[1];
+                }
             }
+            Log::debug() << "Normalized " << mode << " to " << upper;
             return upper;
         }
 
@@ -460,7 +469,14 @@ namespace dqvn
     {
         if (!is_normalized_)
             normalize();
-        return is_valid_band(band_) && is_valid_mode(mode_);
+        // TODO FIXME:
+        // * validate callsigns
+        // * validate awards
+        // * validate award fields, and that award fields match each other
+        bool result = is_valid_band(band_) && is_valid_mode(mode_);
+        if (!result)
+            Log::warn() << "Invalid QSO. band: " << band_ << " mode: " << mode_;
+        return result;
     }
 
     std::vector<Qso::MatchString>
@@ -481,9 +497,9 @@ namespace dqvn
         std::vector<MatchString> result;
         result.reserve(buckets.size());
         for (int64_t b : buckets) {
-            result.push_back({call1 + "|" + call2 + "|" + band_ + "|" + mode_ + "|" +
-                                  std::to_string(b),
+            result.push_back({call1 + "|" + call2 + "|" + band_ + "|" + mode_ + "|" + std::to_string(b),
                               b});
+            Log::debug() << "matchString: " << result.back().match_string;
         }
         return result;
     }
@@ -542,6 +558,8 @@ namespace dqvn
             const std::vector<uint8_t> match_hash =
                 crypto::Hash::hash(ms.match_string, profile);
             const std::string match_hash_b64 = Base64::encode_urlsafe(match_hash);
+
+            Log::debug() << "match hash: " << match_hash_b64;
 
             // key = SHA256(match_hash + "|" + match_string), as in the POC:
             // the hash is published in the clear, but only a station that can

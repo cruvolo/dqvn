@@ -4,6 +4,7 @@
 #include "HashProfile.h"
 
 #include "Platform.h"
+#include "Log.h"
 
 #include <cctype>
 #include <cstdlib>
@@ -11,6 +12,8 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+
+using dqvn::Log;
 
 namespace dqvn
 {
@@ -45,6 +48,7 @@ get_for_year(int year, const std::vector<HashProfile>& profiles)
 {
     for (const HashProfile& p : profiles) {
         if (year >= p.first_year && year <= p.last_year) {
+            Log::debug() << "Selected hash profile for " << year << " with salt: " << p.salt;
             return p;
         }
     }
@@ -164,6 +168,8 @@ HashProfile::save(const std::vector<HashProfile>& profiles, const std::string& p
     // Refuse to write a set that could never be loaded.
     check_no_overlap(profiles);
 
+    Log::debug() << "Saving HashProfile to " << path;
+
     const std::filesystem::path fs_path(path);
     // A bare filename has no parent directory to create, and
     // create_directories("") would fail with an error; only create the parent
@@ -201,6 +207,8 @@ HashProfile::load(const std::string& path)
         // No config file yet: fall back to the planned difficulty ratchet.
         return defaults();
     }
+
+    Log::debug() << "Loading HashProfile from " << path;
 
     std::ifstream in(path);
     if (!in)
