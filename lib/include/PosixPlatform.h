@@ -1,0 +1,37 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+#ifndef DQVN_POSIXPLATFORM_H
+#define DQVN_POSIXPLATFORM_H
+
+#include "Platform.h"
+
+namespace dqvn
+{
+    // Shared parent of the Linux and macOS platform implementations.  The two
+    // systems expose the same POSIX interface for the operations in this class
+    // (gethostname, getpid, strptime, timegm, gmtime_r, and the classic
+    // double-fork daemonization recipe), so their implementations were
+    // identical and now live here once.  The operations that genuinely differ
+    // per system -- os_name() and config_directory() -- are inherited pure
+    // virtual from Platform and remain unimplemented here, so PosixPlatform is
+    // still abstract and the child classes implement only those two.
+    //
+    // This header must stay free of OS-specific includes: Platform.cpp
+    // includes the child headers (which include this one) unconditionally.  OS
+    // headers belong in PosixPlatform.cpp.
+    class PosixPlatform : public Platform
+    {
+    public:
+        std::string hostname() const override;
+        int64_t pid() const override;
+        size_t strptime(const std::string& input,
+                        const std::string& format,
+                        struct tm& result) const override;
+        time_t timegm(struct tm& tm) const override;
+        bool gmtime(int64_t timestamp, struct tm& result) const override;
+        void daemonize() const override;
+    };
+}
+
+#endif

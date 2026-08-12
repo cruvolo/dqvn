@@ -4,7 +4,7 @@
 #ifndef DQVN_MACOSPLATFORM_H
 #define DQVN_MACOSPLATFORM_H
 
-#include "Platform.h"
+#include "PosixPlatform.h"
 
 namespace dqvn
 {
@@ -12,22 +12,17 @@ namespace dqvn
     //
     // UNTESTED: this header is only compiled on macOS, which the Linux dev
     // environment and CI never do; its methods are not verified by tests.
+    // The POSIX-shared operations (hostname, pid, strptime, timegm, gmtime,
+    // daemonize) are inherited from PosixPlatform; only the macOS-specific
+    // parts live here.
     //
     // This header must stay free of OS-specific includes: Platform.cpp
     // includes it unconditionally.  OS headers belong in MacOSPlatform.cpp.
-    class MacOSPlatform : public Platform
+    class MacOSPlatform : public PosixPlatform
     {
     public:
         std::string os_name() const override;
-        std::string hostname() const override;
-        int64_t pid() const override;
         std::string config_directory() const override;
-        size_t strptime(const std::string& input,
-                        const std::string& format,
-                        struct tm& result) const override;
-        time_t timegm(struct tm& tm) const override;
-        bool gmtime(int64_t timestamp, struct tm& result) const override;
-        void daemonize() const override;
     };
 }
 
