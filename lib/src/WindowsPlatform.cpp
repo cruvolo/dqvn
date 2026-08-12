@@ -14,6 +14,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 #include <windows.h>
 
 namespace dqvn
@@ -98,5 +99,69 @@ namespace dqvn
     {
         const __time64_t t = static_cast<__time64_t>(timestamp);
         return ::_gmtime64_s(&result, &t) == 0;
+    }
+
+    // Windows has no fork() or process-session concept, so a background
+    // process is a fresh copy of the executable created with DETACHED_PROCESS
+    // (no console, no inherited handles).  The DQVN_DAEMONIZED environment
+    // variable distinguishes the detached child from the original process:
+    // the parent sets it before spawning and the child inherits it, so on the
+    // child's re-entry into the program this method is a no-op.  Otherwise the
+    // current process spawns the detached child and then terminates itself,
+    // because if it simply returned, both processes would run the daemon body.
+    void
+    WindowsPlatform::daemonize() const
+    {
+        // If the marker is "1", this process is the detached child the parent
+        // spawned: continue as the daemon.
+        char marker[16] = {0};
+        const DWORD marker_len = ::GetEnvironmentVariableA(
+            "DQVN_DAEMONIZED", marker, sizeof(marker));
+        if (marker_len == 1 && std::string(marker) == "1")
+            return;
+
+        // Mark this environment so the detached child inherits the marker and
+        // knows not to daemonize again.
+        if (::SetEnvironmentVariableA("DQVN_DAEMONIZED", "1") == 0)
+            throw std::runtime_error("WindowsPlatform::daemonize: SetEnvironmentVariableA failed: error " +
+                                     std::to_string(static_cast<unsigned long>(::GetLastError())));
+
+        // CreateProcess may write to the command line buffer it is given, so
+        // the process's own command line must be copied before use.
+        const std::string command_line(::GetCommandLineA());
+        std::vector<char> mutable_command_line(command_line.begin(),
+                                               command_line.end());
+        mutable_command_line.push_back('\0');
+
+        STARTUPINFOA si;
+        ::ZeroMemory(&si, sizeof(si));
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi;
+        ::ZeroMemory(&pi, sizeof(pi));
+        const BOOL spawned = ::CreateProcessA(
+            nullptr,                        // application name from the command line
+            mutable_command_line.data(),
+            nullptr,                        // default process security attributes
+            nullptr,                        // default thread security attributes
+            FALSE,                          // do not inherit handles
+            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+            nullptr,                        // inherit this environment, incl. the marker
+            nullptr,                        // inherit the current directory
+            &si,
+            &pi);
+        if (!spawned) {
+            const std::string err =
+                std::to_string(static_cast<unsigned long>(::GetLastError()));
+            // Undo the marker so a caller that retries starts from a clean
+            // environment.
+            (void)::SetEnvironmentVariableA("DQVN_DAEMONIZED", nullptr);
+            throw std::runtime_error("WindowsPlatform::daemonize: CreateProcess failed: error " + err);
+        }
+        ::CloseHandle(pi.hThread);
+        ::CloseHandle(pi.hProcess);
+
+        // The original process has done its job: terminate it so only the
+        // detached child keeps running.  This never returns.
+        ::ExitProcess(0);
     }
 }

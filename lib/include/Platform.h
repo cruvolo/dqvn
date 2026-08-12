@@ -101,6 +101,37 @@ namespace dqvn
         // equivalent.
         virtual bool gmtime(int64_t timestamp, struct tm& result) const = 0;
 
+        // Detach the process from the invoking terminal and run it as a
+        // background daemon.  A daemon has no controlling terminal, runs from a
+        // stable working directory, inherits no umask, and holds no inherited
+        // file descriptors, so it survives the shell session that launched it.
+        //
+        // Linux and macOS follow the classic POSIX recipe: fork and have the
+        // parent exit, create a new session with setsid(), fork again so the
+        // process is not a session leader (and so cannot reacquire a
+        // controlling terminal), chdir to "/", clear the umask, and close
+        // every file descriptor, reopening stdin, stdout, and stderr on
+        // /dev/null.  On return the caller runs in the daemonized process with
+        // its streams pointing at /dev/null.
+        //
+        // Windows has no fork() or process-session concept.  A background
+        // process is created by relaunching the current executable detached
+        // (DETACHED_PROCESS) and letting the original process exit.  This
+        // method checks the DQVN_DAEMONIZED environment variable: if set, the
+        // process is the detached child and daemonize() returns immediately; if
+        // unset, the method spawns the detached child (which inherits the
+        // variable, set here) and never returns, because the calling process
+        // terminates.  Callers treat daemonize() as "continue here as the
+        // daemon, or this process has exited."
+        //
+        // The POSIX path forks, so call daemonize() early, before starting
+        // threads: a fork in a multithreaded process leaves only the calling
+        // thread running in the child.
+        //
+        // Throws std::runtime_error if the process cannot be detached (a failed
+        // fork, setsid, or chdir on POSIX, or a failed spawn on Windows).
+        virtual void daemonize() const = 0;
+
         // The platform for the compile-time operating system.  This is the
         // only place the platform #ifdefs live; see Platform.cpp.
         static Platform& instance();
