@@ -1,0 +1,354 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: GPLv3 only
+//
+// Black-box regression tests for the dqvn-node command-line program.
+//
+// Each test spawns the built node binary (DQVN_NODE_BIN) as a child process,
+// captures its stdout, stderr, and exit code, and checks the result.  The
+// tests exercise the command-line surface (help, version, the --debug/--quiet
+// logging switches, and the rejection of unknown options and stray positional
+// arguments).
+//
+// The child node is expected to find libdqvn.so through the LD_LIBRARY_PATH
+// the build framework sets for the test process; the spawned child inherits
+// it.
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <fcntl.h>
+#include <sys/select.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cppunit/CompilerOutputter.h>
+#include <cppunit/Test.h>
+#include <cppunit/TestFailure.h>
+#include <cppunit/TestListener.h>
+#include <cppunit/TestResult.h>
+#include <cppunit/TestResultCollector.h>
+#include <cppunit/extensions/HelperMacros.h>
+#include <cppunit/extensions/TestFactoryRegistry.h>
+
+namespace
+{
+
+// The result of running a command: its exit code plus captured stdout/stderr.
+struct CommandResult
+{
+    int exit_code = -1;
+    std::string out;
+    std::string err;
+};
+
+// Run argv (argv[0] is the program path) and capture stdout, stderr, and the
+// exit code.  The child's streams are piped and drained concurrently with
+// select() so a chatty process cannot deadlock the parent.  A failed exec is
+// surfaced as exit code 127 with the reason on stdout.
+CommandResult
+run_command(const std::vector<std::string>& argv)
+{
+    std::vector<char*> cargv;
+    for (const std::string& arg : argv)
+        cargv.push_back(const_cast<char*>(arg.c_str()));
+    cargv.push_back(nullptr);
+
+    int out_pipe[2] = {-1, -1};
+    int err_pipe[2] = {-1, -1};
+    if (::pipe(out_pipe) != 0 || ::pipe(err_pipe) != 0)
+        throw std::runtime_error("run_command: pipe() failed");
+
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(out_pipe[0]);
+        ::close(out_pipe[1]);
+        ::close(err_pipe[0]);
+        ::close(err_pipe[1]);
+        throw std::runtime_error("run_command: fork() failed");
+    }
+
+    if (pid == 0) {
+        // Child: wire stdout/stderr to the pipes, then exec.  On failure report
+        // the reason and exit 127 (the convention for "command not found").
+        ::dup2(out_pipe[1], STDOUT_FILENO);
+        ::dup2(err_pipe[1], STDERR_FILENO);
+        ::close(out_pipe[0]);
+        ::close(out_pipe[1]);
+        ::close(err_pipe[0]);
+        ::close(err_pipe[1]);
+        ::execv(cargv[0], cargv.data());
+        const std::string msg =
+            "run_command: execv(" + argv[0] + ") failed: " +
+            std::strerror(errno) + "\n";
+        (void)!::write(STDOUT_FILENO, msg.data(), msg.size());
+        ::_exit(127);
+    }
+
+    // Parent: close the write ends and drain both pipes nonblocking.
+    ::close(out_pipe[1]);
+    ::close(err_pipe[1]);
+    ::fcntl(out_pipe[0], F_SETFL, O_NONBLOCK);
+    ::fcntl(err_pipe[0], F_SETFL, O_NONBLOCK);
+
+    CommandResult result;
+    bool out_open = true;
+    bool err_open = true;
+    while (out_open || err_open) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        int maxfd = -1;
+        if (out_open) {
+            FD_SET(out_pipe[0], &rfds);
+            maxfd = out_pipe[0];
+        }
+        if (err_open) {
+            FD_SET(err_pipe[0], &rfds);
+            maxfd = std::max(maxfd, err_pipe[0]);
+        }
+        if (::select(maxfd + 1, &rfds, nullptr, nullptr, nullptr) < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        char buf[4096];
+        if (out_open && FD_ISSET(out_pipe[0], &rfds)) {
+            const ssize_t n = ::read(out_pipe[0], buf, sizeof(buf));
+            if (n > 0)
+                result.out.append(buf, static_cast<size_t>(n));
+            else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
+                out_open = false;
+        }
+        if (err_open && FD_ISSET(err_pipe[0], &rfds)) {
+            const ssize_t n = ::read(err_pipe[0], buf, sizeof(buf));
+            if (n > 0)
+                result.err.append(buf, static_cast<size_t>(n));
+            else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
+                err_open = false;
+        }
+    }
+    ::close(out_pipe[0]);
+    ::close(err_pipe[0]);
+
+    int status = 0;
+    ::waitpid(pid, &status, 0);
+    if (WIFEXITED(status))
+        result.exit_code = WEXITSTATUS(status);
+    else if (WIFSIGNALED(status))
+        result.exit_code = 128 + WTERMSIG(status);
+    return result;
+}
+
+// Run the node binary (DQVN_NODE_BIN) with the given arguments.
+CommandResult
+run_node(const std::vector<std::string>& args)
+{
+    std::vector<std::string> argv;
+    argv.push_back(DQVN_NODE_BIN);
+    argv.insert(argv.end(), args.begin(), args.end());
+    return run_command(argv);
+}
+
+bool
+contains(const std::string& haystack, const std::string& needle)
+{
+    return haystack.find(needle) != std::string::npos;
+}
+
+} // namespace
+
+// Suite for the top-level command-line surface: usage text and version output.
+class UsageSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(UsageSuite);
+    CPPUNIT_TEST(testHelpListsOptions);
+    CPPUNIT_TEST(testShortHelp);
+    CPPUNIT_TEST(testVersionOption);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testHelpListsOptions()
+    {
+        const CommandResult r = run_node({"--help"});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "Usage: dqvn-node"));
+        for (const char* opt : {"--help", "--version", "--debug", "--quiet"}) {
+            CPPUNIT_ASSERT_MESSAGE(std::string("help omits ") + opt,
+                                   contains(r.out, opt));
+        }
+        CPPUNIT_ASSERT(r.err.empty());
+    }
+
+    void testShortHelp()
+    {
+        const CommandResult r = run_node({"-h"});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "Usage: dqvn-node"));
+        CPPUNIT_ASSERT(r.err.empty());
+    }
+
+    void testVersionOption()
+    {
+        const CommandResult r = run_node({"--version"});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "dqvn-node"));
+        CPPUNIT_ASSERT(r.err.empty());
+    }
+};
+
+// Suite for the logging facade the --debug/--quiet switches configure: the
+// node reports to stderr (a daemon keeps stdout clean) at a floor set by the
+// switches.
+class LoggingSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(LoggingSuite);
+    CPPUNIT_TEST(testDefaultLogsInfoToStderr);
+    CPPUNIT_TEST(testDebugLowersLogFloor);
+    CPPUNIT_TEST(testQuietSuppressesInfo);
+    CPPUNIT_TEST(testQuietWinsWhenBothGiven);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testDefaultLogsInfoToStderr()
+    {
+        const CommandResult r = run_node({});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "dqvn-node starting"));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+
+    void testDebugLowersLogFloor()
+    {
+        const CommandResult r = run_node({"--debug"});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "[debug]"));
+        CPPUNIT_ASSERT(contains(r.err, "node debug logging enabled"));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+
+    void testQuietSuppressesInfo()
+    {
+        const CommandResult r = run_node({"--quiet"});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(r.err.empty());
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+
+    void testQuietWinsWhenBothGiven()
+    {
+        const CommandResult r = run_node({"--quiet", "--debug"});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(r.err.empty());
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+};
+
+// Suite for invalid input: unknown options and stray positional arguments are
+// rejected with a nonzero exit and a message on stderr.
+class ErrorSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ErrorSuite);
+    CPPUNIT_TEST(testUnknownOption);
+    CPPUNIT_TEST(testStrayArgument);
+    CPPUNIT_TEST(testStrayArgumentWithDebug);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testUnknownOption()
+    {
+        const CommandResult r = run_node({"--frobnicate"});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "--frobnicate"));
+        CPPUNIT_ASSERT(contains(r.err, "Usage: dqvn-node"));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+
+    void testStrayArgument()
+    {
+        const CommandResult r = run_node({"strayarg"});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "unexpected argument"));
+        CPPUNIT_ASSERT(contains(r.err, "strayarg"));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+
+    void testStrayArgumentWithDebug()
+    {
+        // A stray argument is rejected regardless of other options: the check
+        // runs before logging is initialized, so no log lines are emitted.
+        const CommandResult r = run_node({"--debug", "strayarg"});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "unexpected argument"));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(UsageSuite);
+CPPUNIT_TEST_SUITE_REGISTRATION(LoggingSuite);
+CPPUNIT_TEST_SUITE_REGISTRATION(ErrorSuite);
+
+// Report each test's outcome on stdout as it runs: "PASS <name>" or
+// "FAIL <name>".  Detailed failure diagnostics are printed at the end by the
+// CompilerOutputter.  Mirrors the library's and client's test suites so they
+// share output conventions.
+class VerboseProgressListener : public CppUnit::TestListener
+{
+public:
+    VerboseProgressListener()
+        : color_(::isatty(::fileno(stdout)) != 0)
+    {
+    }
+
+    void startTest(CppUnit::Test*) override
+    {
+        failed_ = false;
+    }
+
+    void addFailure(const CppUnit::TestFailure&) override
+    {
+        failed_ = true;
+    }
+
+    void endTest(CppUnit::Test* test) override
+    {
+        if (color_) {
+            // Standard Linux ANSI escapes: 31 = red, 32 = green, 0 = reset.
+            const char* status =
+                failed_ ? "\033[31;1mFAIL\033[0m" : "\033[32;1mPASS\033[0m";
+            std::cout << status << ' ' << test->getName() << std::endl;
+        } else {
+            std::cout << (failed_ ? "FAIL " : "PASS ")
+                      << test->getName() << std::endl;
+        }
+    }
+
+private:
+    bool failed_ = false;
+    bool color_ = false;
+};
+
+int
+main()
+{
+    CppUnit::Test* suite =
+        CppUnit::TestFactoryRegistry::getRegistry().makeTest();
+
+    CppUnit::TestResult controller;
+    CppUnit::TestResultCollector result;
+    VerboseProgressListener listener;
+    controller.addListener(&result);
+    controller.addListener(&listener);
+    suite->run(&controller);
+
+    CppUnit::CompilerOutputter outputter(&result, std::cerr);
+    outputter.write();
+
+    return result.wasSuccessful() ? 0 : 1;
+}
