@@ -4,13 +4,14 @@
 // Black-box regression tests for the dqvn-node command-line program.
 //
 // Each test spawns the built node binary (DQVN_NODE_BIN) as a child process,
-// captures its stdout, stderr, and exit code, and checks the result.  The
-// tests exercise the command-line surface (help, version, the --debug/--quiet
-// logging switches, the --foreground/--logstderr/--logstdout daemon and log
-// routing options, and the rejection of unknown options, stray positional
-// arguments, and invalid option combinations).  Disk-logging tests point
-// XDG_CONFIG_HOME at a temporary directory so the node's log file never
-// touches the real user config directory.
+// captures its stdout, stderr, exit code, and pid, and checks the result.
+// The tests exercise the command-line surface (help, version, the
+// --debug/--quiet logging switches, the --foreground/--logstderr/--logstdout
+// daemon and log routing options, the pid the node logs at startup, and the
+// rejection of unknown options, stray positional arguments, and invalid
+// option combinations).  Disk-logging tests point XDG_CONFIG_HOME at a
+// temporary directory so the node's log file never touches the real user
+// config directory.
 //
 // The child node is expected to find libdqvn.so through the LD_LIBRARY_PATH
 // the build framework sets for the test process; the spawned child inherits
@@ -48,10 +49,12 @@
 namespace
 {
 
-// The result of running a command: its exit code plus captured stdout/stderr.
+// The result of running a command: its exit code, the pid of the spawned
+// child, plus the captured stdout/stderr.
 struct CommandResult
 {
     int exit_code = -1;
+    pid_t pid = -1;
     std::string out;
     std::string err;
 };
@@ -106,6 +109,7 @@ run_command(const std::vector<std::string>& argv)
     ::fcntl(err_pipe[0], F_SETFL, O_NONBLOCK);
 
     CommandResult result;
+    result.pid = pid;       // the spawned child, for tests that need it
     bool out_open = true;
     bool err_open = true;
     while (out_open || err_open) {
@@ -231,6 +235,23 @@ read_file(const std::string& path)
     return contents.str();
 }
 
+// Extract the process id from a startup log line like
+// "dqvn-node starting (pid 12345)", or -1 if the text carries none.
+long
+pid_from_log(const std::string& text)
+{
+    const std::string marker = "(pid ";
+    const size_t pos = text.find(marker);
+    if (pos == std::string::npos)
+        return -1;
+    const char* digits = text.c_str() + pos + marker.size();
+    char* end = nullptr;
+    const long pid = std::strtol(digits, &end, 10);
+    if (end == digits)
+        return -1;          // no digits followed the marker
+    return pid;
+}
+
 // Wait up to timeout_ms for `path` to exist and contain `needle`.  Used for
 // the daemonized runs, whose log file appears asynchronously.
 bool
@@ -324,6 +345,9 @@ public:
                                wait_for_file_contains(log_path,
                                                       "dqvn-node starting",
                                                       5000));
+        // The daemon double-forks away from the invoking child, so the pid in
+        // the log cannot be compared to the child's; just require a valid one.
+        CPPUNIT_ASSERT(pid_from_log(read_file(log_path)) > 0);
     }
 
     void testForegroundLogsToDisk()
@@ -342,6 +366,10 @@ public:
                                wait_for_file_contains(log_path,
                                                       "dqvn-node starting",
                                                       2000));
+        // In foreground mode the process that writes the log is the child this
+        // test spawned, so the logged pid must match exactly.
+        CPPUNIT_ASSERT_EQUAL(static_cast<long>(r.pid),
+                             pid_from_log(read_file(log_path)));
     }
 
     void testForegroundLogstderr()
@@ -349,6 +377,9 @@ public:
         const CommandResult r = run_node({"--foreground", "--logstderr"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(contains(r.err, "dqvn-node starting"));
+        // The logged pid is the node process's own, which in foreground mode
+        // is the child this test spawned.
+        CPPUNIT_ASSERT_EQUAL(static_cast<long>(r.pid), pid_from_log(r.err));
         CPPUNIT_ASSERT(r.out.empty());
     }
 
@@ -357,6 +388,7 @@ public:
         const CommandResult r = run_node({"--foreground", "--logstdout"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(contains(r.out, "dqvn-node starting"));
+        CPPUNIT_ASSERT_EQUAL(static_cast<long>(r.pid), pid_from_log(r.out));
         CPPUNIT_ASSERT(r.err.empty());
     }
 
@@ -367,6 +399,7 @@ public:
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(contains(r.err, "[debug]"));
         CPPUNIT_ASSERT(contains(r.err, "node debug logging enabled"));
+        CPPUNIT_ASSERT_EQUAL(static_cast<long>(r.pid), pid_from_log(r.err));
         CPPUNIT_ASSERT(r.out.empty());
     }
 

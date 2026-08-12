@@ -153,8 +153,11 @@ main(int argc, char* argv[])
 
         // Placeholder daemon body: the node proper (peer discovery, message
         // relay, validation) is future work.  Report through the logging
-        // facade so the logging switches have an observable effect.
-        Log::info() << "dqvn-node starting";
+        // facade so the logging switches have an observable effect.  The pid
+        // is read after daemonize() above, so in the default (daemon) mode it
+        // is the daemon's pid, not that of the process the user launched.
+        Log::info() << "dqvn-node starting (pid "
+                    << dqvn::Platform::instance().pid() << ")";
         Log::debug() << "node debug logging enabled";
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";
