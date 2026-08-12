@@ -943,14 +943,14 @@ See [protocol.md](protocol.md).
 
 ## Part 10: The Roadmap
 
-### Milestone 0: Initial Setup
+### Milestone 0: Initial Setup -- DONE
 
  * Git repos for each component
  * Decisions on programming language for each component
  * Decisions on license for each component
  * Build system, build dependencies, CI pipelines
 
-### Milestone 1: Basic QSO signing
+### Milestone 1: Basic QSO signing -- DONE 2026-08-11
 
  * Command line client:
    * Produce signed QSOs based on input from a simple local data like PEM
