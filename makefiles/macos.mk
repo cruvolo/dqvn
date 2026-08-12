@@ -24,10 +24,12 @@ INSTALL=/usr/bin/install
 
 # file extensions for this platform
 # D = dynamic libs; A = static libs; O = object files; E = exes
-D:=.dll
-A:=.lib
-O:=.obj
-E:=.exe
+D:=.dylib
+A:=.a
+O:=.o
+E:=
+
+SOFLAGS += -dynamiclib $(LDFLAGS)
 
 # debug options
 # no optimization, debug, want symbols

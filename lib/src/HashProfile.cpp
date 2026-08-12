@@ -261,10 +261,8 @@ HashProfile
 HashProfile::get_for_timestamp(int64_t timestamp,
                                const std::vector<HashProfile>& profiles)
 {
-    // time_t is 64-bit (static_assert in Platform.h), so this cannot narrow.
-    const time_t t = static_cast<time_t>(timestamp);
     struct tm tm_buf;
-    if (::gmtime_r(&t, &tm_buf) == nullptr) {
+    if (!Platform::instance().gmtime(timestamp, tm_buf)) {
         throw std::runtime_error("HashProfile::get_for_timestamp: cannot convert timestamp to UTC");
     }
     return get_for_year(tm_buf.tm_year + 1900, profiles);

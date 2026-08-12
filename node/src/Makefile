@@ -22,7 +22,7 @@ CPPFLAGS += $(LIB_BOOST_PROGRAM_OPTIONS_DEFS)
 
 # C or C++ program
 #
-EXES = dqvn-node
+EXES = dqvn-node$E
 
 dqvn-node_CXXFILES = dqvn-node.cpp TcpServer.cpp
 #dqvn-node_CFILES = file3.c file4.c

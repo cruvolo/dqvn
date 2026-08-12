@@ -32,6 +32,8 @@ A:=.lib
 O:=.obj
 E:=.exe
 
+SOFLAGS += -shared $(LDFLAGS)
+
 # debug options
 # no optimization, debug, want symbols
 ifeq ($(BUILD), debug)

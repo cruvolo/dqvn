@@ -53,10 +53,10 @@ realclean: clean-derived subdirs
 # building native C and C++ code
 #
 
-%.o: %.c
+%$(O): %.c
 	$(CCMD)
 
-%.o: %.cpp
+%$(O): %.cpp
 	$(CXXCMD)
 
 %.ii: %.c
@@ -112,7 +112,7 @@ $(BUILDTESTS): $($@_OBJS) $($@_LIBS)
 	fi
 
 # dynamic lib: use $D
-%.so: $($*_OBJS) $($*_LIBS)
+%$(D): $($*_OBJS) $($*_LIBS)
 	@if [ "$(strip $($*_CXXFILES))" = "" ]; then \
 	echo $(LINKCMD) $(SOFLAGS) -o $(OUTDIR)/$@ \
 		$(addprefix $(OUTDIR)/, $($*_OBJS)) $($*_LIBS) ; \
@@ -126,7 +126,7 @@ $(BUILDTESTS): $($@_OBJS) $($@_LIBS)
 	fi
 
 # static lib: use $A
-%.a: $($*_OBJS)
+%$(A): $($*_OBJS)
 	$(AR) $(ARCREATE) $(OUTDIR)/$@ $(addprefix $(OUTDIR)/, $($*_OBJS))
 
 exes: subdirs $(BUILDEXES)

@@ -24,7 +24,7 @@ CPPFLAGS += $(LIB_BOOST_PROGRAM_OPTIONS_DEFS)
 
 # C or C++ program
 #
-EXES = dqvn-client
+EXES = dqvn-client$E
 
 dqvn-client_CXXFILES = dqvn-client.cpp
 #dqvn-client_CFILES = file3.c file4.c
