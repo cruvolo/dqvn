@@ -5,7 +5,7 @@
 include $(TOPDIR)/makefiles/start.mk
 
 # list any subdirectories to be traversed here
-SUBDIRS = src
+SUBDIRS = src tests
 
 # include the main makefiles
 include $(TOPDIR)/makefiles/rules.mk

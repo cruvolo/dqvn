@@ -1,0 +1,656 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: GPLv3 only
+//
+// Black-box regression tests for the dqvn-client command-line program.
+//
+// Each test spawns the built client binary (DQVN_CLIENT_BIN) as a child
+// process, captures its stdout, stderr, and exit code, and checks the result.
+// The tests exercise the command-line surface (help, option validation, error
+// paths) and the JSON submission document (structure, determinism, and the
+// two-sided hash collision the blind-matching protocol depends on).
+//
+// Signing keys are generated with the library (Ed25519KeyPair::generate) and
+// written to throwaway files in the system temp directory, so a run needs no
+// checked-in fixtures.  The child client is expected to find libdqvn.so through
+// the LD_LIBRARY_PATH the build framework sets for the test process; the
+// spawned child inherits it.
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <fcntl.h>
+#include <sys/select.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <Bytes.h>
+#include <crypto/Ed25519KeyPair.h>
+#include <nlohmann/json.hpp>
+
+#include <cppunit/CompilerOutputter.h>
+#include <cppunit/Test.h>
+#include <cppunit/TestFailure.h>
+#include <cppunit/TestListener.h>
+#include <cppunit/TestResult.h>
+#include <cppunit/TestResultCollector.h>
+#include <cppunit/extensions/HelperMacros.h>
+#include <cppunit/extensions/TestFactoryRegistry.h>
+
+namespace
+{
+
+// The result of running a command: its exit code plus captured stdout/stderr.
+struct CommandResult
+{
+    int exit_code = -1;
+    std::string out;
+    std::string err;
+};
+
+// Run argv (argv[0] is the program path) and capture stdout, stderr, and the
+// exit code.  The child's streams are piped and drained concurrently with
+// select() so a chatty process cannot deadlock the parent.  A failed exec is
+// surfaced as exit code 127 with the reason on stdout.
+CommandResult
+run_command(const std::vector<std::string>& argv)
+{
+    std::vector<char*> cargv;
+    for (const std::string& arg : argv)
+        cargv.push_back(const_cast<char*>(arg.c_str()));
+    cargv.push_back(nullptr);
+
+    int out_pipe[2] = {-1, -1};
+    int err_pipe[2] = {-1, -1};
+    if (::pipe(out_pipe) != 0 || ::pipe(err_pipe) != 0)
+        throw std::runtime_error("run_command: pipe() failed");
+
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(out_pipe[0]);
+        ::close(out_pipe[1]);
+        ::close(err_pipe[0]);
+        ::close(err_pipe[1]);
+        throw std::runtime_error("run_command: fork() failed");
+    }
+
+    if (pid == 0) {
+        // Child: wire stdout/stderr to the pipes, then exec.  On failure report
+        // the reason and exit 127 (the convention for "command not found").
+        ::dup2(out_pipe[1], STDOUT_FILENO);
+        ::dup2(err_pipe[1], STDERR_FILENO);
+        ::close(out_pipe[0]);
+        ::close(out_pipe[1]);
+        ::close(err_pipe[0]);
+        ::close(err_pipe[1]);
+        ::execv(cargv[0], cargv.data());
+        const std::string msg =
+            "run_command: execv(" + argv[0] + ") failed: " +
+            std::strerror(errno) + "\n";
+        (void)!::write(STDOUT_FILENO, msg.data(), msg.size());
+        ::_exit(127);
+    }
+
+    // Parent: close the write ends and drain both pipes nonblocking.
+    ::close(out_pipe[1]);
+    ::close(err_pipe[1]);
+    ::fcntl(out_pipe[0], F_SETFL, O_NONBLOCK);
+    ::fcntl(err_pipe[0], F_SETFL, O_NONBLOCK);
+
+    CommandResult result;
+    bool out_open = true;
+    bool err_open = true;
+    while (out_open || err_open) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        int maxfd = -1;
+        if (out_open) {
+            FD_SET(out_pipe[0], &rfds);
+            maxfd = out_pipe[0];
+        }
+        if (err_open) {
+            FD_SET(err_pipe[0], &rfds);
+            maxfd = std::max(maxfd, err_pipe[0]);
+        }
+        if (::select(maxfd + 1, &rfds, nullptr, nullptr, nullptr) < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        char buf[4096];
+        if (out_open && FD_ISSET(out_pipe[0], &rfds)) {
+            const ssize_t n = ::read(out_pipe[0], buf, sizeof(buf));
+            if (n > 0)
+                result.out.append(buf, static_cast<size_t>(n));
+            else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
+                out_open = false;
+        }
+        if (err_open && FD_ISSET(err_pipe[0], &rfds)) {
+            const ssize_t n = ::read(err_pipe[0], buf, sizeof(buf));
+            if (n > 0)
+                result.err.append(buf, static_cast<size_t>(n));
+            else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
+                err_open = false;
+        }
+    }
+    ::close(out_pipe[0]);
+    ::close(err_pipe[0]);
+
+    int status = 0;
+    ::waitpid(pid, &status, 0);
+    if (WIFEXITED(status))
+        result.exit_code = WEXITSTATUS(status);
+    else if (WIFSIGNALED(status))
+        result.exit_code = 128 + WTERMSIG(status);
+    return result;
+}
+
+// Run the client binary (DQVN_CLIENT_BIN) with the given arguments.
+CommandResult
+run_client(const std::vector<std::string>& args)
+{
+    std::vector<std::string> argv;
+    argv.push_back(DQVN_CLIENT_BIN);
+    argv.insert(argv.end(), args.begin(), args.end());
+    return run_command(argv);
+}
+
+bool
+contains(const std::string& haystack, const std::string& needle)
+{
+    return haystack.find(needle) != std::string::npos;
+}
+
+// A raw Ed25519 private key written to a throwaway temp file; the file is
+// removed when the object goes out of scope.
+class TempKeyFile
+{
+public:
+    explicit TempKeyFile(const std::vector<uint8_t>& key_bytes)
+    {
+        static unsigned int counter = 0;
+        path_ = std::filesystem::temp_directory_path() /
+                ("dqvn-client-test-key-" + std::to_string(::getpid()) + "-" +
+                 std::to_string(counter++) + ".bin");
+        std::ofstream out(path_, std::ios::binary);
+        if (!out)
+            throw std::runtime_error("TempKeyFile: cannot open " + path_.string());
+        out.write(reinterpret_cast<const char*>(key_bytes.data()),
+                  static_cast<std::streamsize>(key_bytes.size()));
+        out.close();
+    }
+
+    ~TempKeyFile()
+    {
+        std::error_code ec;
+        std::filesystem::remove(path_, ec);
+    }
+
+    TempKeyFile(const TempKeyFile&) = delete;
+    TempKeyFile& operator=(const TempKeyFile&) = delete;
+
+    std::string path() const { return path_.string(); }
+
+private:
+    std::filesystem::path path_;
+};
+
+// URL-safe base64 (no padding) uses only the standard alphabet plus '-' and
+// '_'; the client never emits padding.
+bool
+is_base64url(const std::string& s)
+{
+    if (s.empty())
+        return false;
+    for (char c : s) {
+        const bool alnum =
+            (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9');
+        if (!alnum && c != '-' && c != '_')
+            return false;
+    }
+    return true;
+}
+
+// A valid submission document parsed from the client's stdout: three QSO
+// variants, each with a URL-safe base64 matchHash, an AES payload of the form
+// iv:ciphertext:tag, and a keypart, plus the Ed25519 signature and SPKI PEM
+// public key.
+void
+check_submission_shape(const nlohmann::json& sub)
+{
+    CPPUNIT_ASSERT(sub.is_object());
+    CPPUNIT_ASSERT(sub.contains("hashedQsoVariants"));
+    CPPUNIT_ASSERT(sub["hashedQsoVariants"].is_array());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3),
+                         sub["hashedQsoVariants"].size());
+
+    for (const auto& variant : sub["hashedQsoVariants"]) {
+        CPPUNIT_ASSERT(variant.is_object());
+        CPPUNIT_ASSERT(variant.contains("matchHash"));
+        CPPUNIT_ASSERT(is_base64url(variant["matchHash"].get<std::string>()));
+        CPPUNIT_ASSERT(variant.contains("payload"));
+        CPPUNIT_ASSERT(variant.contains("keypart"));
+        CPPUNIT_ASSERT(is_base64url(variant["keypart"].get<std::string>()));
+
+        // The payload is base64url iv:ciphertext:tag, three segments.
+        const std::string payload = variant["payload"].get<std::string>();
+        size_t sep_count = 0;
+        for (char c : payload)
+            sep_count += (c == ':');
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), sep_count);
+        CPPUNIT_ASSERT(is_base64url(payload.substr(0, payload.find(':'))));
+        CPPUNIT_ASSERT(is_base64url(payload.substr(payload.rfind(':') + 1)));
+    }
+
+    CPPUNIT_ASSERT(sub.contains("signature"));
+    // Ed25519 signatures are 64 bytes; unpadded URL-safe base64 is 86 chars.
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(86),
+                         sub["signature"].get<std::string>().size());
+    CPPUNIT_ASSERT(is_base64url(sub["signature"].get<std::string>()));
+
+    CPPUNIT_ASSERT(sub.contains("publicKey"));
+    CPPUNIT_ASSERT(contains(sub["publicKey"].get<std::string>(),
+                            "-----BEGIN PUBLIC KEY-----"));
+}
+
+// The canonical QSO used by the golden-values test: a fixed key, fixed
+// callsigns, band, mode, time, and awards.  matchHash, keypart, signature, and
+// publicKey are all deterministic for a given QSO and key, so the exact bytes
+// can be checked against captured values.
+void
+run_canonical_submission(const std::string& keyfile, CommandResult& result)
+{
+    result = run_client({
+        "test-submission",
+        "--mycall", "K1ABC",
+        "--theircall", "W2DEF",
+        "--utctime", "2026-04-10T12:01:00Z",
+        "--band", "20M",
+        "--mode", "SSB",
+        "--awards", R"({"state":"CT"})",
+        "--keyfile", keyfile,
+    });
+}
+
+} // namespace
+
+// Suite for the top-level command-line surface: usage text and option routing.
+class UsageSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(UsageSuite);
+    CPPUNIT_TEST(testGlobalHelpListsCommands);
+    CPPUNIT_TEST(testSubcommandHelpListsOptions);
+    CPPUNIT_TEST(testVersionCommand);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testGlobalHelpListsCommands()
+    {
+        const CommandResult r = run_client({"--help"});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "Usage:"));
+        CPPUNIT_ASSERT(contains(r.out, "version"));
+        CPPUNIT_ASSERT(contains(r.out, "test-submission"));
+        CPPUNIT_ASSERT(r.err.empty());
+    }
+
+    void testSubcommandHelpListsOptions()
+    {
+        const CommandResult r = run_client({"test-submission", "--help"});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "Usage:"));
+        CPPUNIT_ASSERT(contains(r.out, "test-submission"));
+        for (const char* opt : {"--mycall", "--theircall", "--utctime",
+                                "--mode", "--band", "--awards", "--keyfile"}) {
+            CPPUNIT_ASSERT_MESSAGE(std::string("help omits ") + opt,
+                                   contains(r.out, opt));
+        }
+        CPPUNIT_ASSERT(contains(r.out, "--help"));
+        CPPUNIT_ASSERT(r.err.empty());
+    }
+
+    void testVersionCommand()
+    {
+        const CommandResult r = run_client({"version"});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "dqvn-client"));
+        CPPUNIT_ASSERT(r.err.empty());
+    }
+};
+
+// Suite for invalid input: bad commands, missing options, unknown options, and
+// malformed values all exit nonzero with a message on stderr.
+class ErrorSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ErrorSuite);
+    CPPUNIT_TEST(testNoCommand);
+    CPPUNIT_TEST(testUnknownCommand);
+    CPPUNIT_TEST(testMissingRequiredOption);
+    CPPUNIT_TEST(testWrongCommandOption);
+    CPPUNIT_TEST(testUnknownOption);
+    CPPUNIT_TEST(testBadAwardsJson);
+    CPPUNIT_TEST(testMissingKeyFile);
+    CPPUNIT_TEST(testWrongSizeKeyFile);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testNoCommand()
+    {
+        const CommandResult r = run_client({});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "no command specified"));
+    }
+
+    void testUnknownCommand()
+    {
+        const CommandResult r = run_client({"frobnicate"});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "unknown command"));
+        CPPUNIT_ASSERT(contains(r.err, "frobnicate"));
+    }
+
+    void testMissingRequiredOption()
+    {
+        // Omit --theircall; every QSO field except --awards is required.
+        const CommandResult r = run_client({
+            "test-submission",
+            "--mycall", "K1ABC",
+            "--utctime", "2026-04-10T12:01:00Z",
+            "--mode", "SSB",
+            "--band", "20m",
+            "--keyfile", "/nonexistent",
+        });
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "missing required option --theircall"));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+
+    void testWrongCommandOption()
+    {
+        // version takes no options; a test-submission option is rejected.
+        const CommandResult r = run_client({"version", "--mycall", "K1ABC"});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "not valid for the"));
+        CPPUNIT_ASSERT(contains(r.err, "--mycall"));
+    }
+
+    void testUnknownOption()
+    {
+        const CommandResult r = run_client({"test-submission", "--frobnicate", "x"});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "--frobnicate"));
+    }
+
+    void testBadAwardsJson()
+    {
+        const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+        const CommandResult r = run_client({
+            "test-submission",
+            "--mycall", "K1ABC",
+            "--theircall", "W2DEF",
+            "--utctime", "2026-04-10T12:01:00Z",
+            "--mode", "SSB",
+            "--band", "20m",
+            "--awards", "not json at all",
+            "--keyfile", key.path(),
+        });
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "not valid JSON"));
+    }
+
+    void testMissingKeyFile()
+    {
+        const CommandResult r = run_client({
+            "test-submission",
+            "--mycall", "K1ABC",
+            "--theircall", "W2DEF",
+            "--utctime", "2026-04-10T12:01:00Z",
+            "--mode", "SSB",
+            "--band", "20m",
+            "--keyfile", "/nonexistent/key.bin",
+        });
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "cannot open key file"));
+    }
+
+    void testWrongSizeKeyFile()
+    {
+        // A 16-byte key is not a valid Ed25519 private key.
+        const TempKeyFile key(std::vector<uint8_t>(16, 0x42));
+        const CommandResult r = run_client({
+            "test-submission",
+            "--mycall", "K1ABC",
+            "--theircall", "W2DEF",
+            "--utctime", "2026-04-10T12:01:00Z",
+            "--mode", "SSB",
+            "--band", "20m",
+            "--keyfile", key.path(),
+        });
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "must be 32 bytes"));
+    }
+};
+
+// Suite for the submission document the test-submission command produces.
+class SubmissionSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(SubmissionSuite);
+    CPPUNIT_TEST(testValidSubmissionShape);
+    CPPUNIT_TEST(testDeterministicHashesRotatingPayload);
+    CPPUNIT_TEST(testTwoSidedMatch);
+    CPPUNIT_TEST(testGoldenValues);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testValidSubmissionShape()
+    {
+        const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+        const CommandResult r = run_client({
+            "test-submission",
+            "--mycall", "K1ABC",
+            "--theircall", "W2DEF",
+            "--utctime", "2026-04-10T12:01:00Z",
+            "--mode", "SSB",
+            "--band", "20m",
+            "--awards", R"({"state":"CT"})",
+            "--keyfile", key.path(),
+        });
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(r.err.empty());
+        const nlohmann::json sub = nlohmann::json::parse(r.out);
+        check_submission_shape(sub);
+    }
+
+    void testDeterministicHashesRotatingPayload()
+    {
+        const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+        CommandResult r1;
+        CommandResult r2;
+        run_canonical_submission(key.path(), r1);
+        run_canonical_submission(key.path(), r2);
+        CPPUNIT_ASSERT_EQUAL(0, r1.exit_code);
+        CPPUNIT_ASSERT_EQUAL(0, r2.exit_code);
+
+        const nlohmann::json a = nlohmann::json::parse(r1.out);
+        const nlohmann::json b = nlohmann::json::parse(r2.out);
+
+        // matchHash, keypart, signature, and publicKey are deterministic.
+        CPPUNIT_ASSERT_EQUAL(a["signature"], b["signature"]);
+        CPPUNIT_ASSERT_EQUAL(a["publicKey"], b["publicKey"]);
+        for (size_t i = 0; i < 3; ++i) {
+            CPPUNIT_ASSERT_EQUAL(a["hashedQsoVariants"][i]["matchHash"],
+                                 b["hashedQsoVariants"][i]["matchHash"]);
+            CPPUNIT_ASSERT_EQUAL(a["hashedQsoVariants"][i]["keypart"],
+                                 b["hashedQsoVariants"][i]["keypart"]);
+        }
+
+        // The payload is AES-GCM with a fresh random IV each run, so it must
+        // differ between runs for at least one variant.
+        bool any_different = false;
+        for (size_t i = 0; i < 3 && !any_different; ++i) {
+            any_different = a["hashedQsoVariants"][i]["payload"] !=
+                            b["hashedQsoVariants"][i]["payload"];
+        }
+        CPPUNIT_ASSERT(any_different);
+    }
+
+    void testTwoSidedMatch()
+    {
+        // Two stations report the same QSO from opposite sides, five minutes
+        // apart (clock skew), with band/mode written differently and differing
+        // awards.  After normalization and 5-minute bucketing, the two
+        // submissions must share a matchHash: that collision is the match.
+        const TempKeyFile key_a(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+        const TempKeyFile key_b(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+
+        const CommandResult side_a = run_client({
+            "test-submission",
+            "--mycall", "K1ABC",
+            "--theircall", "W2DEF",
+            "--utctime", "2026-04-10T12:01:00Z",
+            "--band", "20M",
+            "--mode", "SSB",
+            "--awards", R"({"state":"CT"})",
+            "--keyfile", key_a.path(),
+        });
+        const CommandResult side_b = run_client({
+            "test-submission",
+            "--mycall", "W2DEF",
+            "--theircall", "K1ABC",
+            "--utctime", "2026-04-10 12:06:00",
+            "--band", "20m",
+            "--mode", "usb",
+            "--awards", R"({"state":"NY"})",
+            "--keyfile", key_b.path(),
+        });
+        CPPUNIT_ASSERT_EQUAL(0, side_a.exit_code);
+        CPPUNIT_ASSERT_EQUAL(0, side_b.exit_code);
+        CPPUNIT_ASSERT_MESSAGE(side_a.err, side_a.err.empty());
+        CPPUNIT_ASSERT_MESSAGE(side_b.err, side_b.err.empty());
+
+        const nlohmann::json sub_a = nlohmann::json::parse(side_a.out);
+        const nlohmann::json sub_b = nlohmann::json::parse(side_b.out);
+
+        std::set<std::string> hashes_a;
+        std::set<std::string> hashes_b;
+        for (const auto& v : sub_a["hashedQsoVariants"])
+            hashes_a.insert(v["matchHash"].get<std::string>());
+        for (const auto& v : sub_b["hashedQsoVariants"])
+            hashes_b.insert(v["matchHash"].get<std::string>());
+
+        std::vector<std::string> common;
+        for (const std::string& h : hashes_a)
+            if (hashes_b.count(h))
+                common.push_back(h);
+        CPPUNIT_ASSERT_MESSAGE("no shared matchHash between the two sides",
+                               !common.empty());
+
+        // The keys are different, so each side's keypart/signature/publicKey
+        // differ; only the hashes collide.
+        CPPUNIT_ASSERT(sub_a["signature"] != sub_b["signature"]);
+        CPPUNIT_ASSERT(sub_a["publicKey"] != sub_b["publicKey"]);
+    }
+
+    void testGoldenValues()
+    {
+        // A fixed key (bytes 0..31) makes the deterministic fields checkable
+        // against captured values; change any of the inputs above and these
+        // asserts fail, which is exactly what the golden test is for.
+        const TempKeyFile key(dqvn::Bytes::from_hex(
+            "000102030405060708090a0b0c0d0e0f"
+            "101112131415161718191a1b1c1d1e1f"));
+        CommandResult r;
+        run_canonical_submission(key.path(), r);
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT_MESSAGE(r.err, r.err.empty());
+        const nlohmann::json sub = nlohmann::json::parse(r.out);
+
+        // Golden values captured from a clean build.  matchHash is the POC-
+        // verified Argon2id of "k1abc|w2def|20m|ssb|<bucket>"; keypart and
+        // signature derive from that and the fixed key.  Any change to
+        // normalization, hashing, or signing flips these and fails the test.
+        CPPUNIT_ASSERT_EQUAL(
+            std::string("UuUovpwt-xxqKr3fISTg58OzMVF9rmW6Hp1BiF6Qvnk"),
+            sub["hashedQsoVariants"][0]["matchHash"].get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(
+            std::string("xRm1BxdREv8P5OWyg5yo1bKC58XhCSMSkLIzbq8gDvI"),
+            sub["hashedQsoVariants"][0]["keypart"].get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(
+            std::string("cvoBe06T36aGpl-kD0Rw4x_prawiML5eGJRV48gdVA8rzYOe8kgDVCG6jx0fGDbCB2lqc3WzarwJSJ8VttNjAA"),
+            sub["signature"].get<std::string>());
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(UsageSuite);
+CPPUNIT_TEST_SUITE_REGISTRATION(ErrorSuite);
+CPPUNIT_TEST_SUITE_REGISTRATION(SubmissionSuite);
+
+// Report each test's outcome on stdout as it runs: "PASS <name>" or
+// "FAIL <name>".  Detailed failure diagnostics are printed at the end by the
+// CompilerOutputter.  Mirrors the library's test suite so the two share
+// output conventions.
+class VerboseProgressListener : public CppUnit::TestListener
+{
+public:
+    VerboseProgressListener()
+        : color_(::isatty(::fileno(stdout)) != 0)
+    {
+    }
+
+    void startTest(CppUnit::Test*) override
+    {
+        failed_ = false;
+    }
+
+    void addFailure(const CppUnit::TestFailure&) override
+    {
+        failed_ = true;
+    }
+
+    void endTest(CppUnit::Test* test) override
+    {
+        if (color_) {
+            // Standard Linux ANSI escapes: 31 = red, 32 = green, 0 = reset.
+            const char* status =
+                failed_ ? "\033[31;1mFAIL\033[0m" : "\033[32;1mPASS\033[0m";
+            std::cout << status << ' ' << test->getName() << std::endl;
+        } else {
+            std::cout << (failed_ ? "FAIL " : "PASS ")
+                      << test->getName() << std::endl;
+        }
+    }
+
+private:
+    bool failed_ = false;
+    bool color_ = false;
+};
+
+int
+main()
+{
+    CppUnit::Test* suite =
+        CppUnit::TestFactoryRegistry::getRegistry().makeTest();
+
+    CppUnit::TestResult controller;
+    CppUnit::TestResultCollector result;
+    VerboseProgressListener listener;
+    controller.addListener(&result);
+    controller.addListener(&listener);
+    suite->run(&controller);
+
+    CppUnit::CompilerOutputter outputter(&result, std::cerr);
+    outputter.write();
+
+    return result.wasSuccessful() ? 0 : 1;
+}
