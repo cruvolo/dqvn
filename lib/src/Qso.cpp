@@ -587,6 +587,9 @@ namespace dqvn
             variants.push_back(std::move(variant));
         }
 
+        Log::info() << "QSO: " << my_call_ << " -> " << their_call_ << " -- " << band_
+            << " " << mode_ << " " << Timestamp::get_date_for_timestamp(timestamp_);
+
         nlohmann::json submission;
         submission["hashedQsoVariants"] = std::move(variants);
         submission["signature"] = Base64::encode_urlsafe(signature);
