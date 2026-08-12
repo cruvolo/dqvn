@@ -6,8 +6,11 @@
 // Each test spawns the built node binary (DQVN_NODE_BIN) as a child process,
 // captures its stdout, stderr, and exit code, and checks the result.  The
 // tests exercise the command-line surface (help, version, the --debug/--quiet
-// logging switches, and the rejection of unknown options and stray positional
-// arguments).
+// logging switches, the --foreground/--logstderr/--logstdout daemon and log
+// routing options, and the rejection of unknown options, stray positional
+// arguments, and invalid option combinations).  Disk-logging tests point
+// XDG_CONFIG_HOME at a temporary directory so the node's log file never
+// touches the real user config directory.
 //
 // The child node is expected to find libdqvn.so through the LD_LIBRARY_PATH
 // the build framework sets for the test process; the spawned child inherits
@@ -18,9 +21,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <fcntl.h>
@@ -162,6 +169,84 @@ contains(const std::string& haystack, const std::string& needle)
     return haystack.find(needle) != std::string::npos;
 }
 
+// A temporary directory, removed on destruction, used to point the node's
+// config directory (and thus its default log file) at a scratch location so
+// the disk-logging tests never touch the real user config directory.
+class TempConfigHome
+{
+public:
+    TempConfigHome()
+    {
+        const std::string tmpl =
+            std::string(P_tmpdir) + "/dqvn-node-test-XXXXXX";
+        std::vector<char> buf(tmpl.begin(), tmpl.end());
+        buf.push_back('\0');
+        if (::mkdtemp(buf.data()) == nullptr)
+            throw std::runtime_error("TempConfigHome: mkdtemp failed");
+        path_ = buf.data();
+    }
+
+    ~TempConfigHome()
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(path_, ec);
+    }
+
+    const std::string& path() const
+    {
+        return path_;
+    }
+
+private:
+    std::string path_;
+};
+
+// Run the node with XDG_CONFIG_HOME pointed at `config_home`, then restore the
+// previous value of the variable (or unset it) once the node has finished.
+CommandResult
+run_node_with_config_home(const std::vector<std::string>& args,
+                          const std::string& config_home)
+{
+    const bool had = std::getenv("XDG_CONFIG_HOME") != nullptr;
+    const std::string previous =
+        had ? std::getenv("XDG_CONFIG_HOME") : std::string();
+    ::setenv("XDG_CONFIG_HOME", config_home.c_str(), 1);
+    const CommandResult r = run_node(args);
+    if (had)
+        ::setenv("XDG_CONFIG_HOME", previous.c_str(), 1);
+    else
+        ::unsetenv("XDG_CONFIG_HOME");
+    return r;
+}
+
+// Read the whole of `path`, or "" if it does not exist.
+std::string
+read_file(const std::string& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return "";
+    std::ostringstream contents;
+    contents << in.rdbuf();
+    return contents.str();
+}
+
+// Wait up to timeout_ms for `path` to exist and contain `needle`.  Used for
+// the daemonized runs, whose log file appears asynchronously.
+bool
+wait_for_file_contains(const std::string& path,
+                       const std::string& needle,
+                       int timeout_ms)
+{
+    const int step_ms = 25;
+    for (int elapsed = 0; elapsed < timeout_ms; elapsed += step_ms) {
+        if (contains(read_file(path), needle))
+            return true;
+        ::usleep(static_cast<useconds_t>(step_ms) * 1000);
+    }
+    return false;
+}
+
 } // namespace
 
 // Suite for the top-level command-line surface: usage text and version output.
@@ -179,7 +264,9 @@ public:
         const CommandResult r = run_node({"--help"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(contains(r.out, "Usage: dqvn-node"));
-        for (const char* opt : {"--help", "--version", "--debug", "--quiet"}) {
+        for (const char* opt :
+             {"--help", "--version", "--debug", "--quiet", "--foreground",
+              "--logstderr", "--logstdout"}) {
             CPPUNIT_ASSERT_MESSAGE(std::string("help omits ") + opt,
                                    contains(r.out, opt));
         }
@@ -203,30 +290,80 @@ public:
     }
 };
 
-// Suite for the logging facade the --debug/--quiet switches configure: the
-// node reports to stderr (a daemon keeps stdout clean) at a floor set by the
-// switches.
+// Suite for the logging the daemon options configure: by default the node
+// daemonizes and logs to a file; --foreground keeps it attached to the
+// terminal (logging still to disk unless --logstderr or --logstdout reroutes
+// it to the console).  The --debug/--quiet switches set the severity floor.
+// The console-routing tests use --foreground so the node does not detach.
 class LoggingSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(LoggingSuite);
-    CPPUNIT_TEST(testDefaultLogsInfoToStderr);
+    CPPUNIT_TEST(testDefaultDaemonizesToDisk);
+    CPPUNIT_TEST(testForegroundLogsToDisk);
+    CPPUNIT_TEST(testForegroundLogstderr);
+    CPPUNIT_TEST(testForegroundLogstdout);
     CPPUNIT_TEST(testDebugLowersLogFloor);
     CPPUNIT_TEST(testQuietSuppressesInfo);
     CPPUNIT_TEST(testQuietWinsWhenBothGiven);
     CPPUNIT_TEST_SUITE_END();
 
 public:
-    void testDefaultLogsInfoToStderr()
+    void testDefaultDaemonizesToDisk()
     {
-        const CommandResult r = run_node({});
+        // Without --foreground the node daemonizes: the invoking process
+        // returns immediately with no console output, and the daemon writes to
+        // the log file, which appears asynchronously.
+        TempConfigHome home;
+        const CommandResult r = run_node_with_config_home({}, home.path());
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(r.out.empty());
+        CPPUNIT_ASSERT(r.err.empty());
+        const std::string log_path =
+            home.path() + "/dqvn/logs/dqvn-node.log";
+        CPPUNIT_ASSERT_MESSAGE("daemon did not write its log file",
+                               wait_for_file_contains(log_path,
+                                                      "dqvn-node starting",
+                                                      5000));
+    }
+
+    void testForegroundLogsToDisk()
+    {
+        // --foreground keeps the node attached, but logging still defaults to
+        // the file: the console stays silent.
+        TempConfigHome home;
+        const CommandResult r =
+            run_node_with_config_home({"--foreground"}, home.path());
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(r.out.empty());
+        CPPUNIT_ASSERT(r.err.empty());
+        const std::string log_path =
+            home.path() + "/dqvn/logs/dqvn-node.log";
+        CPPUNIT_ASSERT_MESSAGE("node did not write its log file",
+                               wait_for_file_contains(log_path,
+                                                      "dqvn-node starting",
+                                                      2000));
+    }
+
+    void testForegroundLogstderr()
+    {
+        const CommandResult r = run_node({"--foreground", "--logstderr"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(contains(r.err, "dqvn-node starting"));
         CPPUNIT_ASSERT(r.out.empty());
     }
 
+    void testForegroundLogstdout()
+    {
+        const CommandResult r = run_node({"--foreground", "--logstdout"});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "dqvn-node starting"));
+        CPPUNIT_ASSERT(r.err.empty());
+    }
+
     void testDebugLowersLogFloor()
     {
-        const CommandResult r = run_node({"--debug"});
+        const CommandResult r =
+            run_node({"--foreground", "--logstderr", "--debug"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(contains(r.err, "[debug]"));
         CPPUNIT_ASSERT(contains(r.err, "node debug logging enabled"));
@@ -235,7 +372,8 @@ public:
 
     void testQuietSuppressesInfo()
     {
-        const CommandResult r = run_node({"--quiet"});
+        const CommandResult r =
+            run_node({"--foreground", "--logstderr", "--quiet"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(r.err.empty());
         CPPUNIT_ASSERT(r.out.empty());
@@ -243,21 +381,26 @@ public:
 
     void testQuietWinsWhenBothGiven()
     {
-        const CommandResult r = run_node({"--quiet", "--debug"});
+        const CommandResult r =
+            run_node({"--foreground", "--logstderr", "--quiet", "--debug"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(r.err.empty());
         CPPUNIT_ASSERT(r.out.empty());
     }
 };
 
-// Suite for invalid input: unknown options and stray positional arguments are
-// rejected with a nonzero exit and a message on stderr.
+// Suite for invalid input: unknown options, stray positional arguments, and
+// invalid option combinations are rejected with a nonzero exit and a message
+// on stderr.
 class ErrorSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(ErrorSuite);
     CPPUNIT_TEST(testUnknownOption);
     CPPUNIT_TEST(testStrayArgument);
     CPPUNIT_TEST(testStrayArgumentWithDebug);
+    CPPUNIT_TEST(testLogstderrRequiresForeground);
+    CPPUNIT_TEST(testLogstdoutRequiresForeground);
+    CPPUNIT_TEST(testLogstdoutAndLogstderrTogether);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -286,6 +429,40 @@ public:
         const CommandResult r = run_node({"--debug", "strayarg"});
         CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
         CPPUNIT_ASSERT(contains(r.err, "unexpected argument"));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+
+    void testLogstderrRequiresForeground()
+    {
+        // Console log routing only makes sense while the node stays attached;
+        // without --foreground it would daemonize into the background.
+        const CommandResult r = run_node({"--logstderr"});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "--logstderr"));
+        CPPUNIT_ASSERT(contains(r.err, "--foreground"));
+        CPPUNIT_ASSERT(contains(r.err, "Usage: dqvn-node"));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+
+    void testLogstdoutRequiresForeground()
+    {
+        const CommandResult r = run_node({"--logstdout"});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "--logstdout"));
+        CPPUNIT_ASSERT(contains(r.err, "--foreground"));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+
+    void testLogstdoutAndLogstderrTogether()
+    {
+        // Both console destinations at once is rejected even in foreground
+        // mode, where each would otherwise be valid.
+        const CommandResult r =
+            run_node({"--foreground", "--logstdout", "--logstderr"});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "--logstdout"));
+        CPPUNIT_ASSERT(contains(r.err, "--logstderr"));
+        CPPUNIT_ASSERT(contains(r.err, "Usage: dqvn-node"));
         CPPUNIT_ASSERT(r.out.empty());
     }
 };

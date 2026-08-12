@@ -4,9 +4,12 @@
 #include <boost/program_options.hpp>
 
 #include <cstdlib>
+#include <exception>
+#include <filesystem>
 #include <iostream>
 
 #include <Log.h>
+#include <Platform.h>
 #include <libdqvn.h>
 
 namespace po = boost::program_options;
@@ -27,7 +30,10 @@ options()
         ("help,h", "print this help message and exit")
         ("version", "print version information and exit")
         ("debug", "enable debug-level logging")
-        ("quiet", "only log warnings and above");
+        ("quiet", "only log warnings and above")
+        ("foreground", "run in the foreground instead of daemonizing")
+        ("logstderr", "write logs to standard error (requires --foreground)")
+        ("logstdout", "write logs to standard output (requires --foreground)");
     return desc;
 }
 
@@ -39,6 +45,19 @@ print_usage(std::ostream& os)
           "DQVN validation node daemon.\n"
           "\n"
        << options();
+}
+
+// Where the daemon writes its log by default: a "logs" subdirectory of the
+// platform configuration directory (e.g. $HOME/.config/dqvn/logs/dqvn-node.log
+// on Linux).  Computed before daemonize() runs because daemonize changes the
+// working directory to "/"; the result is an absolute path, so it stays valid
+// afterward.
+std::string
+default_log_path()
+{
+    return (std::filesystem::path(dqvn::Platform::instance().config_directory())
+            / "logs" / "dqvn-node.log")
+        .string();
 }
 
 } // namespace
@@ -84,23 +103,63 @@ main(int argc, char* argv[])
         }
     }
 
-    // The node is a daemon: logs go to standard error so standard output stays
-    // clean for any process output.  --debug lowers the floor to debug level,
-    // --quiet raises it to warn; when both are given the more restrictive
-    // (quiet) wins, as in dqvn-client.
-    Log::Config config;
-    config.console = Log::Console::Stderr;
-    if (vm.count("quiet"))
-        config.min_severity = dqvn::Severity::warn;
-    else if (vm.count("debug"))
-        config.min_severity = dqvn::Severity::debug;
-    Log::init(config);
+    const bool foreground = vm.count("foreground") != 0;
+    const bool log_stderr = vm.count("logstderr") != 0;
+    const bool log_stdout = vm.count("logstdout") != 0;
 
-    // Placeholder daemon body: the node proper (peer discovery, message relay,
-    // validation) is future work.  Report through the logging facade so the
-    // --debug/--quiet switches have an observable effect.
-    Log::info() << "dqvn-node starting";
-    Log::debug() << "node debug logging enabled";
+    // --logstderr/--logstdout route the log to a terminal, which only makes
+    // sense while the node stays in the foreground; the daemon default is a
+    // file.  Reject them without --foreground, and reject the two together.
+    if (!foreground && (log_stderr || log_stdout)) {
+        std::cerr << "error: option --"
+                  << (log_stderr ? "logstderr" : "logstdout")
+                  << " requires --foreground\n";
+        print_usage(std::cerr);
+        return EXIT_FAILURE;
+    }
+    if (log_stderr && log_stdout) {
+        std::cerr << "error: options --logstderr and --logstdout are mutually "
+                     "exclusive\n";
+        print_usage(std::cerr);
+        return EXIT_FAILURE;
+    }
+
+    try {
+        // By default the node logs to a file; --logstderr/--logstdout (which
+        // force --foreground) reroute the log to the console instead.  --debug
+        // lowers the floor to debug level, --quiet raises it to warn; when
+        // both are given the more restrictive (quiet) wins, as in dqvn-client.
+        Log::Config config;
+        if (vm.count("quiet"))
+            config.min_severity = dqvn::Severity::warn;
+        else if (vm.count("debug"))
+            config.min_severity = dqvn::Severity::debug;
+        if (log_stderr)
+            config.console = Log::Console::Stderr;
+        else if (log_stdout)
+            config.console = Log::Console::Stdout;
+        else
+            config.file = Log::FileSinkConfig{default_log_path()};
+
+        // Detach from the terminal unless --foreground was given.  This must
+        // run before Log::init(): daemonize() closes every file descriptor, so
+        // a log file opened first would be closed right back.  On return (or
+        // with --foreground) we continue here as the daemon; on POSIX the
+        // invoking process has already exited.
+        if (!foreground)
+            dqvn::Platform::instance().daemonize();
+
+        Log::init(config);
+
+        // Placeholder daemon body: the node proper (peer discovery, message
+        // relay, validation) is future work.  Report through the logging
+        // facade so the logging switches have an observable effect.
+        Log::info() << "dqvn-node starting";
+        Log::debug() << "node debug logging enabled";
+    } catch (const std::exception& e) {
+        std::cerr << "error: " << e.what() << "\n";
+        return EXIT_FAILURE;
+    }
 
     return EXIT_SUCCESS;
 }
