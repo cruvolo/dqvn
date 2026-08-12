@@ -8,6 +8,6 @@ namespace dqvn
     const char *
     library_version()
     {
-        return "0.0.1";
+        return "0.1.0";
     }
 }
