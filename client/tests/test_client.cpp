@@ -273,6 +273,7 @@ run_canonical_submission(const std::string& keyfile, CommandResult& result)
 {
     result = run_client({
         "test-submission",
+        "--quiet",
         "--mycall", "K1ABC",
         "--theircall", "W2DEF",
         "--utctime", "2026-04-10T12:01:00Z",
@@ -458,6 +459,7 @@ public:
         const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
         const CommandResult r = run_client({
             "test-submission",
+            "--quiet",
             "--mycall", "K1ABC",
             "--theircall", "W2DEF",
             "--utctime", "2026-04-10T12:01:00Z",
@@ -516,6 +518,7 @@ public:
 
         const CommandResult side_a = run_client({
             "test-submission",
+            "--quiet",
             "--mycall", "K1ABC",
             "--theircall", "W2DEF",
             "--utctime", "2026-04-10T12:01:00Z",
@@ -526,6 +529,7 @@ public:
         });
         const CommandResult side_b = run_client({
             "test-submission",
+            "--quiet",
             "--mycall", "W2DEF",
             "--theircall", "K1ABC",
             "--utctime", "2026-04-10 12:06:00",
