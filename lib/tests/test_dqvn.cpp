@@ -24,6 +24,7 @@
 #include <fstream>
 #include <iostream>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -36,6 +37,7 @@
 #include "HashProfile.h"
 #include "Log.h"
 #include "Platform.h"
+#include "PublicIpAddress.h"
 #include "Qso.h"
 #include "Timestamp.h"
 
@@ -872,6 +874,7 @@ class PlatformSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testConfigDirectoryEnv);
     CPPUNIT_TEST(testStrptime);
     CPPUNIT_TEST(testTimegm);
+    CPPUNIT_TEST(testPublicIpAddresses);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -883,6 +886,7 @@ public:
     void testConfigDirectoryEnv();
     void testStrptime();
     void testTimegm();
+    void testPublicIpAddresses();
 };
 
 // The compile-time operating system, mirroring the single #ifdef in
@@ -1080,6 +1084,295 @@ PlatformSuite::testTimegm()
     roll.tm_mon = 12;                   // month 13
     roll.tm_mday = 1;
     CPPUNIT_ASSERT_EQUAL(static_cast<time_t>(1798761600), platform.timegm(roll));
+}
+
+void
+PlatformSuite::testPublicIpAddresses()
+{
+    // The full enumeration + fallback path.  On a host with a public IPv4
+    // interface no network is used; otherwise the ipify fallback runs, which
+    // needs outbound access to http://api.ipify.org/.  In an environment with
+    // neither (an offline sandbox), the method throws; that is an environment
+    // limitation, not a code failure, so report it and pass.  The filtering
+    // logic itself is covered deterministically by PublicIpAddressSuite.
+    std::vector<std::string> addresses;
+    try {
+        addresses = dqvn::Platform::instance().public_ip_addresses();
+    } catch (const std::runtime_error& e) {
+        std::cout << "testPublicIpAddresses: skipped (no public IPv4 and ipify unreachable): "
+                  << e.what() << std::endl;
+        return;
+    }
+
+    // On success the result holds only distinct public addresses, in order,
+    // and always includes a public IPv4.
+    CPPUNIT_ASSERT(!addresses.empty());
+    bool saw_ipv4 = false;
+    std::set<std::string> seen;
+    for (const std::string& text : addresses) {
+        boost::system::error_code ec;
+        const boost::asio::ip::address addr = boost::asio::ip::make_address(text, ec);
+        CPPUNIT_ASSERT_MESSAGE("public_ip_addresses returned an unparseable address: " + text, !ec);
+        CPPUNIT_ASSERT_MESSAGE("public_ip_addresses returned a non-public address: " + text,
+                               dqvn::is_public_address(addr));
+        CPPUNIT_ASSERT_MESSAGE("public_ip_addresses returned a duplicate: " + text,
+                               seen.insert(text).second);
+        if (addr.is_v4())
+            saw_ipv4 = true;
+    }
+    CPPUNIT_ASSERT(saw_ipv4);
+}
+
+// Exercises the dqvn::PublicIpAddress classification, filtering, and
+// response-parsing logic.  Everything here is deterministic: the network
+// lookup (fetch_public_ipv4) is stubbed out, and the ipify fallback is
+// exercised through the injected IpifyFetch so no test touches the network.
+class PublicIpAddressSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(PublicIpAddressSuite);
+    CPPUNIT_TEST(testIpv4Classification);
+    CPPUNIT_TEST(testIpv6Classification);
+    CPPUNIT_TEST(testCidrMatch);
+    CPPUNIT_TEST(testCidrMalformed);
+    CPPUNIT_TEST(testFilterDropsNonPublicAndDedupes);
+    CPPUNIT_TEST(testFallbackAppendsWhenNoPublicIpv4);
+    CPPUNIT_TEST(testParseIpifyResponse);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testIpv4Classification();
+    void testIpv6Classification();
+    void testCidrMatch();
+    void testCidrMalformed();
+    void testFilterDropsNonPublicAndDedupes();
+    void testFallbackAppendsWhenNoPublicIpv4();
+    void testParseIpifyResponse();
+};
+
+// Parse an IPv4 or IPv6 address string, failing the test if it is malformed.
+static boost::asio::ip::address_v4
+test_v4(const char* text)
+{
+    boost::system::error_code ec;
+    const boost::asio::ip::address_v4 addr = boost::asio::ip::make_address_v4(text, ec);
+    CPPUNIT_ASSERT_MESSAGE(std::string("bad test IPv4 address: ") + text, !ec);
+    return addr;
+}
+
+static boost::asio::ip::address_v6
+test_v6(const char* text)
+{
+    boost::system::error_code ec;
+    const boost::asio::ip::address_v6 addr = boost::asio::ip::make_address_v6(text, ec);
+    CPPUNIT_ASSERT_MESSAGE(std::string("bad test IPv6 address: ") + text, !ec);
+    return addr;
+}
+
+CPPUNIT_TEST_SUITE_REGISTRATION(PublicIpAddressSuite);
+
+void
+PublicIpAddressSuite::testIpv4Classification()
+{
+    using dqvn::is_public_ipv4;
+
+    // Publicly routable addresses.
+    CPPUNIT_ASSERT(is_public_ipv4(test_v4("8.8.8.8")));
+    CPPUNIT_ASSERT(is_public_ipv4(test_v4("1.1.1.1")));
+    CPPUNIT_ASSERT(is_public_ipv4(test_v4("93.184.216.34")));
+    CPPUNIT_ASSERT(is_public_ipv4(test_v4("128.1.2.3")));
+
+    // Just outside each excluded range stays public.
+    CPPUNIT_ASSERT(is_public_ipv4(test_v4("172.32.0.1")));       // past 172.16.0.0/12
+    CPPUNIT_ASSERT(is_public_ipv4(test_v4("192.169.0.1")));      // past 192.168.0.0/16
+    CPPUNIT_ASSERT(is_public_ipv4(test_v4("100.128.0.1")));      // past 100.64.0.0/10
+
+    // Non-public ranges.
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("0.0.0.0")));          // unspecified
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("0.1.2.3")));          // 0.0.0.0/8
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("10.0.0.1")));         // 10.0.0.0/8
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("172.16.0.1")));       // 172.16.0.0/12
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("172.31.255.255")));   // 172.16.0.0/12
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("192.168.1.5")));      // 192.168.0.0/16
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("100.64.0.1")));       // 100.64.0.0/10
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("169.254.1.1")));      // 169.254.0.0/16
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("127.0.0.1")));        // loopback
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("127.255.255.254")));  // loopback
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("192.0.0.1")));        // 192.0.0.0/24
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("192.0.2.1")));        // TEST-NET-1
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("192.88.99.1")));      // deprecated 6to4 relay
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("198.18.0.1")));       // 198.18.0.0/15
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("198.51.100.7")));     // TEST-NET-2
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("203.0.113.7")));      // TEST-NET-3
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("224.0.0.1")));        // multicast
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("239.255.255.255")));  // multicast
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("240.0.0.1")));        // 240.0.0.0/4
+    CPPUNIT_ASSERT(!is_public_ipv4(test_v4("255.255.255.255")));  // limited broadcast
+}
+
+void
+PublicIpAddressSuite::testIpv6Classification()
+{
+    using dqvn::is_public_ipv6;
+
+    // Publicly routable addresses.
+    CPPUNIT_ASSERT(is_public_ipv6(test_v6("2606:4700:4700::1111")));
+    CPPUNIT_ASSERT(is_public_ipv6(test_v6("2001:4860:4860::8888")));
+    CPPUNIT_ASSERT(is_public_ipv6(test_v6("2a00:1450:4001::1")));
+
+    // Non-public ranges.
+    CPPUNIT_ASSERT(!is_public_ipv6(test_v6("::")));               // unspecified
+    CPPUNIT_ASSERT(!is_public_ipv6(test_v6("::1")));              // loopback
+    CPPUNIT_ASSERT(!is_public_ipv6(test_v6("::8.8.8.8")));        // v4-compatible
+    CPPUNIT_ASSERT(!is_public_ipv6(test_v6("::ffff:8.8.8.8")));   // v4-mapped
+    CPPUNIT_ASSERT(!is_public_ipv6(test_v6("fe80::1")));          // link-local
+    CPPUNIT_ASSERT(!is_public_ipv6(test_v6("fec0::1")));          // site-local
+    CPPUNIT_ASSERT(!is_public_ipv6(test_v6("fc00::1")));          // unique-local
+    CPPUNIT_ASSERT(!is_public_ipv6(test_v6("fd00::1")));          // unique-local
+    CPPUNIT_ASSERT(!is_public_ipv6(test_v6("ff02::1")));          // multicast
+    CPPUNIT_ASSERT(!is_public_ipv6(test_v6("64:ff9b::1")));       // NAT64 prefix
+    CPPUNIT_ASSERT(!is_public_ipv6(test_v6("100::1")));           // discard-only
+    CPPUNIT_ASSERT(!is_public_ipv6(test_v6("2001:db8::1")));      // documentation
+    CPPUNIT_ASSERT(!is_public_ipv6(test_v6("3fff::1")));          // documentation
+    CPPUNIT_ASSERT(!is_public_ipv6(test_v6("2001:10::1")));       // ORCHID
+    CPPUNIT_ASSERT(!is_public_ipv6(test_v6("2001:20::1")));       // ORCHID
+}
+
+void
+PublicIpAddressSuite::testCidrMatch()
+{
+    using dqvn::address_in_range;
+
+    // IPv4 ranges: inside, outside, and at the boundaries.
+    CPPUNIT_ASSERT(address_in_range(test_v4("10.0.0.1"), "10.0.0.0/8"));
+    CPPUNIT_ASSERT(address_in_range(test_v4("10.255.255.255"), "10.0.0.0/8"));
+    CPPUNIT_ASSERT(!address_in_range(test_v4("11.0.0.1"), "10.0.0.0/8"));
+    CPPUNIT_ASSERT(address_in_range(test_v4("172.31.255.255"), "172.16.0.0/12"));
+    CPPUNIT_ASSERT(!address_in_range(test_v4("172.32.0.1"), "172.16.0.0/12"));
+
+    // Host bits in the base are ignored: "192.168.1.5/24" is 192.168.1.0/24.
+    CPPUNIT_ASSERT(address_in_range(test_v4("192.168.1.200"), "192.168.1.5/24"));
+
+    // A /32 matches only that one host; a /0 matches the whole family.
+    CPPUNIT_ASSERT(address_in_range(test_v4("8.8.8.8"), "8.8.8.8/32"));
+    CPPUNIT_ASSERT(!address_in_range(test_v4("8.8.8.9"), "8.8.8.8/32"));
+    CPPUNIT_ASSERT(address_in_range(test_v4("192.168.1.1"), "0.0.0.0/0"));
+
+    // A v4 address never matches a v6 range.
+    CPPUNIT_ASSERT(!address_in_range(test_v4("8.8.8.8"), "fe80::/64"));
+
+    // IPv6 ranges: inside, outside, and at the boundaries.
+    CPPUNIT_ASSERT(address_in_range(test_v6("fe80::1"), "fe80::/64"));
+    CPPUNIT_ASSERT(address_in_range(test_v6("fe80::ffff"), "fe80::/10"));
+    CPPUNIT_ASSERT(!address_in_range(test_v6("fec0::1"), "fe80::/64"));
+    CPPUNIT_ASSERT(address_in_range(test_v6("2001:db8:1:2:3:4:5:6"), "2001:db8::/32"));
+    CPPUNIT_ASSERT(!address_in_range(test_v6("2001:db9::1"), "2001:db8::/32"));
+    CPPUNIT_ASSERT(address_in_range(test_v6("2001:10::1"), "2001:10::/28"));
+    CPPUNIT_ASSERT(!address_in_range(test_v6("2001:1100::1"), "2001:10::/28"));
+
+    // A /128 matches only that one host; a /0 matches the whole family.
+    CPPUNIT_ASSERT(address_in_range(test_v6("::1"), "::1/128"));
+    CPPUNIT_ASSERT(!address_in_range(test_v6("::2"), "::1/128"));
+    CPPUNIT_ASSERT(address_in_range(test_v6("::1"), "::/0"));
+
+    // A v6 address never matches a v4 range.
+    CPPUNIT_ASSERT(!address_in_range(test_v6("::1"), "10.0.0.0/8"));
+}
+
+void
+PublicIpAddressSuite::testCidrMalformed()
+{
+    using dqvn::address_in_range;
+    const boost::asio::ip::address_v4 addr = test_v4("8.8.8.8");
+
+    CPPUNIT_ASSERT_THROW(address_in_range(addr, ""), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(address_in_range(addr, "10.0.0.0"), std::invalid_argument);       // no prefix
+    CPPUNIT_ASSERT_THROW(address_in_range(addr, "not-an-address/8"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(address_in_range(addr, "10.0.0.0/33"), std::invalid_argument);    // > 32 bits
+    CPPUNIT_ASSERT_THROW(address_in_range(addr, "10.0.0.0/-1"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(address_in_range(addr, "10.0.0.0/x"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(address_in_range(test_v6("fe80::1"), "fe80::/129"),
+                         std::invalid_argument);   // > 128 bits
+    CPPUNIT_ASSERT_THROW(address_in_range(test_v6("fe80::1"), "fe80::/"),
+                         std::invalid_argument);   // empty prefix
+}
+
+void
+PublicIpAddressSuite::testFilterDropsNonPublicAndDedupes()
+{
+    bool fetch_called = false;
+    const dqvn::IpifyFetch fetch = [&]() {
+        fetch_called = true;
+        return std::string("8.8.4.4");
+    };
+
+    const std::vector<std::string> input = {
+        "127.0.0.1",                 // loopback
+        "192.168.1.5",               // private
+        "fe80::1",                   // link-local
+        "fd00::1",                   // unique-local
+        "8.8.8.8",                   // public v4
+        "2001:4860:4860::8888",      // public v6
+        "8.8.8.8",                   // duplicate
+        "224.0.0.1",                 // multicast
+    };
+    const std::vector<std::string> result = dqvn::public_addresses_from(input, fetch);
+
+    // A public IPv4 is present, so the fallback must not run.
+    CPPUNIT_ASSERT(!fetch_called);
+    // Only the two public addresses remain, in input order, deduplicated.
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), result.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("8.8.8.8"), result[0]);
+    CPPUNIT_ASSERT_EQUAL(std::string("2001:4860:4860::8888"), result[1]);
+}
+
+void
+PublicIpAddressSuite::testFallbackAppendsWhenNoPublicIpv4()
+{
+    bool fetch_called = false;
+    const dqvn::IpifyFetch fetch = [&]() {
+        fetch_called = true;
+        return std::string("8.8.4.4");
+    };
+
+    // Only non-public and IPv6 addresses: no public IPv4 on any interface, so
+    // the ipify lookup must run and its result be appended.
+    const std::vector<std::string> input = {
+        "192.168.1.5",
+        "fd00::1",
+        "2001:4860:4860::8888",
+    };
+    const std::vector<std::string> result = dqvn::public_addresses_from(input, fetch);
+    CPPUNIT_ASSERT(fetch_called);
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), result.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("2001:4860:4860::8888"), result[0]);
+    CPPUNIT_ASSERT_EQUAL(std::string("8.8.4.4"), result[1]);
+
+    // With no addresses at all, the fallback still supplies a public IPv4.
+    bool empty_fetch_called = false;
+    const dqvn::IpifyFetch empty_fetch = [&]() {
+        empty_fetch_called = true;
+        return std::string("8.8.8.8");
+    };
+    const std::vector<std::string> empty_result = dqvn::public_addresses_from({}, empty_fetch);
+    CPPUNIT_ASSERT(empty_fetch_called);
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), empty_result.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("8.8.8.8"), empty_result[0]);
+}
+
+void
+PublicIpAddressSuite::testParseIpifyResponse()
+{
+    // The body is a bare IPv4 address; Boost.Beast has already stripped the
+    // HTTP header block by the time parse_ipify_response() sees it.
+    CPPUNIT_ASSERT_EQUAL(std::string("8.8.8.8"), dqvn::parse_ipify_response("8.8.8.8\r\n"));
+    CPPUNIT_ASSERT_EQUAL(std::string("1.2.3.4"), dqvn::parse_ipify_response("1.2.3.4\n"));
+    CPPUNIT_ASSERT_EQUAL(std::string("1.2.3.4"), dqvn::parse_ipify_response("  1.2.3.4  "));
+
+    // The body must be a single valid IPv4 address.
+    CPPUNIT_ASSERT_THROW(dqvn::parse_ipify_response(""), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::parse_ipify_response("not-an-ip"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::parse_ipify_response("8.8.8.8 8.8.4.4"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::parse_ipify_response("1.2.3.4.5"), std::invalid_argument);
 }
 
 // Exercises dqvn::Timestamp parsing against known unix epoch instants,

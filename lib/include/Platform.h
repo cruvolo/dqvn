@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <ctime>
 #include <string>
+#include <vector>
 
 // The dqvn library stores timestamps as int64_t and converts them to time_t
 // for the C library (gmtime_r, timegm, and friends).  A 32-bit time_t cannot
@@ -100,6 +101,23 @@ namespace dqvn
         // is the contract; the Windows implementation is the standard-library
         // equivalent.
         virtual bool gmtime(int64_t timestamp, struct tm& result) const = 0;
+
+        // All public (globally routable) IPv4 and IPv6 addresses configured on
+        // the host's network interfaces, in the order the OS reports them,
+        // deduplicated.  Private (RFC 1918 and carrier-grade NAT), link-local,
+        // loopback, multicast, and other addresses that are by definition
+        // non-routable are excluded; see PublicIpAddress.h for the exact
+        // ranges.  If the host has no public IPv4 address on any interface,
+        // the address reported by the external service http://api.ipify.org/
+        // is appended, so on success the result always contains a public IPv4
+        // address.
+        //
+        // Implemented with getifaddrs() on Linux and macOS, and with
+        // GetAdaptersAddresses() on Windows.
+        //
+        // Throws std::runtime_error if the interface list cannot be
+        // enumerated, or if the ipify fallback is needed and the lookup fails.
+        virtual std::vector<std::string> public_ip_addresses() const = 0;
 
         // Detach the process from the invoking terminal and run it as a
         // background daemon.  A daemon has no controlling terminal, runs from a

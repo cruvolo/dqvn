@@ -28,6 +28,7 @@ namespace dqvn
                         struct tm& result) const override;
         time_t timegm(struct tm& tm) const override;
         bool gmtime(int64_t timestamp, struct tm& result) const override;
+        std::vector<std::string> public_ip_addresses() const override;
         void daemonize() const override;
     };
 }

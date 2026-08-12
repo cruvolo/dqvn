@@ -7,6 +7,8 @@
 
 #include "WindowsPlatform.h"
 
+#include "PublicIpAddress.h"
+
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
@@ -15,7 +17,12 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+// winsock2.h must precede windows.h, which otherwise pulls in the older
+// winsock.h and conflicts on the shared type names.
+#include <winsock2.h>
 #include <windows.h>
+#include <iphlpapi.h>
+#include <ws2tcpip.h>
 
 namespace dqvn
 {
@@ -99,6 +106,72 @@ namespace dqvn
     {
         const __time64_t t = static_cast<__time64_t>(timestamp);
         return ::_gmtime64_s(&result, &t) == 0;
+    }
+
+    namespace
+    {
+        // Every unicast IP address configured on the host's interfaces, as
+        // text in the form accepted by boost::asio::ip::make_address.  Uses
+        // GetAdaptersAddresses(), the Windows analog of getifaddrs().  Throws
+        // std::runtime_error if the enumeration fails.
+        std::vector<std::string>
+        interface_addresses()
+        {
+            std::vector<std::string> addresses;
+
+            const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+                                GAA_FLAG_SKIP_DNS_SERVER;
+            ULONG size = 0;
+            const ULONG needed =
+                ::GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, nullptr, &size);
+            if (needed == ERROR_NO_DATA)
+                return addresses;           // no interfaces at all
+            if (needed != ERROR_BUFFER_OVERFLOW) {
+                throw std::runtime_error(
+                    "WindowsPlatform::public_ip_addresses: GetAdaptersAddresses failed: error " +
+                    std::to_string(static_cast<unsigned long>(needed)));
+            }
+
+            std::vector<unsigned char> buffer(size);
+            const ULONG got = ::GetAdaptersAddresses(
+                AF_UNSPEC, flags, nullptr,
+                reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()), &size);
+            if (got != ERROR_SUCCESS) {
+                throw std::runtime_error(
+                    "WindowsPlatform::public_ip_addresses: GetAdaptersAddresses failed: error " +
+                    std::to_string(static_cast<unsigned long>(got)));
+            }
+
+            for (const IP_ADAPTER_ADDRESSES* adapter =
+                     reinterpret_cast<const IP_ADAPTER_ADDRESSES*>(buffer.data());
+                 adapter != nullptr; adapter = adapter->Next) {
+                for (const IP_ADAPTER_UNICAST_ADDRESS* unicast =
+                         adapter->FirstUnicastAddress;
+                     unicast != nullptr; unicast = unicast->Next) {
+                    const SOCKADDR* sa = unicast->Address.lpSockaddr;
+                    if (sa->sa_family == AF_INET) {
+                        const auto* sin =
+                            reinterpret_cast<const struct sockaddr_in*>(sa);
+                        char buf[INET_ADDRSTRLEN];
+                        if (::inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)) != nullptr)
+                            addresses.push_back(buf);
+                    } else if (sa->sa_family == AF_INET6) {
+                        const auto* sin6 =
+                            reinterpret_cast<const struct sockaddr_in6*>(sa);
+                        char buf[INET6_ADDRSTRLEN];
+                        if (::inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf)) != nullptr)
+                            addresses.push_back(buf);
+                    }
+                }
+            }
+            return addresses;
+        }
+    }
+
+    std::vector<std::string>
+    WindowsPlatform::public_ip_addresses() const
+    {
+        return public_addresses_from(interface_addresses());
     }
 
     // Windows has no fork() or process-session concept, so a background

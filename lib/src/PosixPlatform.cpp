@@ -3,13 +3,20 @@
 
 #include "PosixPlatform.h"
 
+#include "PublicIpAddress.h"
+
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <stdexcept>
 #include <string>
+#include <vector>
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -67,6 +74,57 @@ namespace dqvn
         // time_t is 64-bit (static_assert in Platform.h), so this cannot narrow.
         const time_t t = static_cast<time_t>(timestamp);
         return ::gmtime_r(&t, &result) != nullptr;
+    }
+
+    namespace
+    {
+        // Every IP address configured on the host's interfaces, as text in
+        // the form accepted by boost::asio::ip::make_address.  Uses
+        // getifaddrs(3), the standard interface enumeration on Linux and
+        // macOS.  Throws std::runtime_error if the enumeration fails.
+        std::vector<std::string>
+        interface_addresses()
+        {
+            struct ifaddrs* list = nullptr;
+            if (::getifaddrs(&list) != 0) {
+                throw std::runtime_error("PosixPlatform::public_ip_addresses: getifaddrs failed: " +
+                                         std::string(std::strerror(errno)));
+            }
+
+            std::vector<std::string> addresses;
+            for (const struct ifaddrs* ifa = list; ifa != nullptr; ifa = ifa->ifa_next) {
+                if (ifa->ifa_addr == nullptr)
+                    continue;               // interface with no address (e.g. a down link)
+                switch (ifa->ifa_addr->sa_family) {
+                case AF_INET: {
+                    const auto* sin =
+                        reinterpret_cast<const struct sockaddr_in*>(ifa->ifa_addr);
+                    char buf[INET_ADDRSTRLEN];
+                    if (::inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)) != nullptr)
+                        addresses.push_back(buf);
+                    break;
+                }
+                case AF_INET6: {
+                    const auto* sin6 =
+                        reinterpret_cast<const struct sockaddr_in6*>(ifa->ifa_addr);
+                    char buf[INET6_ADDRSTRLEN];
+                    if (::inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf)) != nullptr)
+                        addresses.push_back(buf);
+                    break;
+                }
+                default:
+                    break;                  // not an IP address (AF_PACKET, AF_BLUETOOTH, ...)
+                }
+            }
+            ::freeifaddrs(list);
+            return addresses;
+        }
+    }
+
+    std::vector<std::string>
+    PosixPlatform::public_ip_addresses() const
+    {
+        return public_addresses_from(interface_addresses());
     }
 
     // Classic double-fork daemonization: the first fork makes the invoking

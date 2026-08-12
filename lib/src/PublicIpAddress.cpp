@@ -1,0 +1,316 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+#include "PublicIpAddress.h"
+
+#include "Log.h"
+
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/address.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
+#include <boost/beast/version.hpp>
+
+// Boost.Beast shorthand, conventional for all beast code.
+namespace beast = boost::beast;
+namespace http = beast::http;
+
+namespace dqvn
+{
+    namespace
+    {
+        // IPv4 ranges that are private, link-local, multicast, reserved, or
+        // otherwise by definition non-routable on the public internet.  Each
+        // is checked with address_in_range() rather than hand-rolled byte
+        // comparisons.
+        const char* const kNonPublicIpv4[] = {
+            "0.0.0.0/8",        // "this network"
+            "10.0.0.0/8",       // private (RFC 1918)
+            "100.64.0.0/10",    // carrier-grade NAT (RFC 6598)
+            "127.0.0.0/8",      // loopback
+            "169.254.0.0/16",   // link-local
+            "172.16.0.0/12",    // private (RFC 1918)
+            "192.0.0.0/24",     // IETF protocol assignments
+            "192.0.2.0/24",     // TEST-NET-1 (RFC 5737)
+            "192.88.99.0/24",   // deprecated 6to4 relay anycast
+            "192.168.0.0/16",   // private (RFC 1918)
+            "198.18.0.0/15",    // benchmarking (RFC 2544)
+            "198.51.100.0/24",  // TEST-NET-2 (RFC 5737)
+            "203.0.113.0/24",   // TEST-NET-3 (RFC 5737)
+            "224.0.0.0/4",      // multicast
+            "240.0.0.0/4",      // reserved, includes 255.255.255.255
+        };
+
+        // IPv6 ranges that are reserved, non-global, or otherwise by
+        // definition non-routable on the public internet.
+        const char* const kNonPublicIpv6[] = {
+            "::/128",           // unspecified
+            "::1/128",          // loopback
+            "::/96",            // IPv4-compatible (deprecated, RFC 4291)
+            "::ffff:0:0/96",    // IPv4-mapped
+            "64:ff9b::/64",     // NAT64 prefix (RFC 6052); the wider /64 form
+            "100::/64",         // discard-only (RFC 6666)
+            "2001:10::/28",     // ORCHID (RFC 4843, RFC 7343)
+            "2001:20::/28",     // ORCHID (RFC 7343)
+            "2001:db8::/32",    // documentation (RFC 3849)
+            "3ff0::/12",        // documentation; the wider /12 form
+            "fe80::/10",        // link-local
+            "fec0::/10",        // site-local (deprecated)
+            "fc00::/7",         // unique-local (RFC 4193)
+            "ff00::/8",         // multicast
+        };
+
+        // Parse the decimal prefix length of a CIDR string and range-check it
+        // against the address family (max_prefix is 32 for IPv4, 128 for
+        // IPv6).  Throws std::invalid_argument if the text is empty, contains
+        // a non-digit, or exceeds the family's limit.  `cidr` is used only to
+        // make the error messages self-describing.
+        unsigned short
+        parse_cidr_prefix(const std::string& text, unsigned short max_prefix,
+                          const std::string& cidr)
+        {
+            if (text.empty())
+                throw std::invalid_argument(
+                    "CIDR \"" + cidr + "\" has an empty prefix length");
+            unsigned long value = 0;
+            for (char c : text) {
+                if (c < '0' || c > '9')
+                    throw std::invalid_argument(
+                        "CIDR \"" + cidr + "\" has an invalid prefix length");
+                value = value * 10 + static_cast<unsigned long>(c - '0');
+                if (value > max_prefix)
+                    break;      // already out of range; reported below
+            }
+            if (value > max_prefix)
+                throw std::invalid_argument(
+                    "CIDR \"" + cidr + "\" has an invalid prefix length");
+            return static_cast<unsigned short>(value);
+        }
+
+        // True if the first `prefix` bits of the byte arrays `a` and `b` are
+        // equal.  This is the CIDR membership test: an address is in the
+        // range "base/prefix" when its first `prefix` bits match the base's,
+        // with any host bits in the base ignored.  Works for both the 4-byte
+        // IPv4 and 16-byte IPv6 forms.
+        template <typename Bytes>
+        bool
+        prefix_equal(const Bytes& a, const Bytes& b, unsigned int prefix)
+        {
+            const unsigned int whole = prefix / 8;
+            const unsigned int part = prefix % 8;
+            for (unsigned int i = 0; i < whole; ++i) {
+                if (a[i] != b[i])
+                    return false;
+            }
+            if (part == 0)
+                return true;
+            const unsigned char mask =
+                static_cast<unsigned char>(0xffu << (8 - part));
+            return (a[whole] & mask) == (b[whole] & mask);
+        }
+    }
+
+    bool
+    is_public_ipv4(const boost::asio::ip::address_v4& addr)
+    {
+        // Addresses in any of the private, link-local, multicast, reserved,
+        // or otherwise non-routable ranges are not public; anything else is.
+        const boost::asio::ip::address generic(addr);
+        for (const char* cidr : kNonPublicIpv4) {
+            if (address_in_range(generic, cidr))
+                return false;
+        }
+        return true;
+    }
+
+    bool
+    is_public_ipv6(const boost::asio::ip::address_v6& addr)
+    {
+        // Addresses in any of the reserved, non-global, or otherwise
+        // non-routable ranges are not public; anything else is.
+        const boost::asio::ip::address generic(addr);
+        for (const char* cidr : kNonPublicIpv6) {
+            if (address_in_range(generic, cidr))
+                return false;
+        }
+        return true;
+    }
+
+    bool
+    is_public_address(const boost::asio::ip::address& addr)
+    {
+        if (addr.is_v4())
+            return is_public_ipv4(addr.to_v4());
+        if (addr.is_v6())
+            return is_public_ipv6(addr.to_v6());
+        return false;   // not an IP address
+    }
+
+    bool
+    address_in_range(const boost::asio::ip::address& address,
+                     const std::string& cidr)
+    {
+        // A CIDR string is "<base address>/<prefix length>".  Split the two
+        // parts so the base can be checked for a family mismatch with
+        // `address` before the prefix length is range-checked against that
+        // family.
+        const std::string::size_type slash = cidr.find('/');
+        if (slash == std::string::npos)
+            throw std::invalid_argument(
+                "CIDR \"" + cidr + "\" has no prefix length");
+        const std::string base_text = cidr.substr(0, slash);
+        const std::string prefix_text = cidr.substr(slash + 1);
+
+        boost::system::error_code ec;
+        const boost::asio::ip::address base =
+            boost::asio::ip::make_address(base_text, ec);
+        if (ec)
+            throw std::invalid_argument(
+                "CIDR \"" + cidr + "\" has an invalid base address");
+
+        // An address and its range must be the same family: a v4 address
+        // never matches a v6 range, or vice versa.
+        if (base.is_v4() != address.is_v4())
+            return false;
+
+        if (address.is_v4()) {
+            const unsigned short prefix = parse_cidr_prefix(prefix_text, 32, cidr);
+            return prefix_equal(base.to_v4().to_bytes(), address.to_v4().to_bytes(),
+                                prefix);
+        }
+        const unsigned short prefix = parse_cidr_prefix(prefix_text, 128, cidr);
+        return prefix_equal(base.to_v6().to_bytes(), address.to_v6().to_bytes(),
+                            prefix);
+    }
+
+    std::string
+    parse_ipify_response(const std::string& body)
+    {
+        // The response body is a bare IPv4 address (plus a trailing newline);
+        // trim surrounding whitespace.  Boost.Beast has already stripped the
+        // HTTP header block before this sees the response.
+        const std::string::size_type first = body.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos)
+            throw std::invalid_argument("empty response body");
+        const std::string::size_type last = body.find_last_not_of(" \t\r\n");
+        const std::string ip_text = body.substr(first, last - first + 1);
+
+        // The body must parse as a plain IPv4 address.
+        boost::system::error_code ec;
+        (void)boost::asio::ip::make_address_v4(ip_text, ec);
+        if (ec)
+            throw std::invalid_argument("response is not an IPv4 address: \"" + ip_text + "\"");
+        return ip_text;
+    }
+
+    std::string
+    fetch_public_ipv4()
+    {
+        static constexpr char kIpifyHost[] = "api.ipify.org";
+        static constexpr char kIpifyService[] = "80";
+
+        using boost::asio::io_context;
+        using boost::asio::ip::tcp;
+
+        // The HTTP exchange is driven by Boost.Beast.  HTTP/1.0 is used
+        // deliberately: the service closes the connection after the response,
+        // which needs no Content-Length or Transfer-Encoding handling and no
+        // persistent-connection bookkeeping.
+        http::request<http::string_body> request{http::verb::get, "/", 10};
+        request.set(http::field::host, kIpifyHost);
+        request.set(http::field::user_agent, BOOST_BEAST_VERSION_STRING);
+
+        io_context io;
+        tcp::resolver resolver(io);
+        beast::tcp_stream stream(io);
+
+        // ipify publishes no AAAA records; its entire purpose is to report the
+        // external IPv4 address, so resolving over IPv4 is both sufficient and
+        // correct (a v6 path would report a v6 address).
+        boost::system::error_code ec;
+        const tcp::resolver::results_type endpoints =
+            resolver.resolve(tcp::v4(), kIpifyHost, kIpifyService, ec);
+        if (ec) {
+            throw std::runtime_error("PublicIpAddress: cannot resolve " +
+                                     std::string(kIpifyHost) + ": " + ec.message());
+        }
+        stream.connect(endpoints, ec);
+        if (ec) {
+            throw std::runtime_error("PublicIpAddress: cannot connect to " +
+                                     std::string(kIpifyHost) + ": " + ec.message());
+        }
+
+        http::write(stream, request, ec);
+        if (ec) {
+            throw std::runtime_error("PublicIpAddress: cannot send request to " +
+                                     std::string(kIpifyHost) + ": " + ec.message());
+        }
+
+        // The HTTP/1.0 response body is delimited by the server closing the
+        // connection; Beast treats that clean close as the end of the message,
+        // so a well-formed response completes with no error.
+        http::response<http::string_body> response;
+        beast::flat_buffer buffer;
+        http::read(stream, buffer, response, ec);
+        if (ec) {
+            throw std::runtime_error("PublicIpAddress: cannot read response from " +
+                                     std::string(kIpifyHost) + ": " + ec.message());
+        }
+
+        std::string ip_text;
+        try {
+            ip_text = parse_ipify_response(response.body());
+        } catch (const std::invalid_argument& e) {
+            throw std::runtime_error("PublicIpAddress: malformed response from " +
+                                     std::string(kIpifyHost) + ": " + e.what());
+        }
+
+        // The service reports the address it observed, which should be a
+        // public one; reject anything that would fail the classification
+        // contract of the caller.
+        boost::system::error_code addr_ec;
+        const boost::asio::ip::address_v4 addr =
+            boost::asio::ip::make_address_v4(ip_text, addr_ec);
+        if (addr_ec || !is_public_ipv4(addr)) {
+            throw std::runtime_error("PublicIpAddress: " + std::string(kIpifyHost) +
+                                     " reported a non-public address \"" + ip_text + "\"");
+        }
+
+        Log::debug() << "PublicIpAddress: public IPv4 from " << kIpifyHost << ": " << ip_text;
+        return ip_text;
+    }
+
+    std::vector<std::string>
+    public_addresses_from(const std::vector<std::string>& interface_addresses,
+                          const IpifyFetch& fetch)
+    {
+        std::vector<std::string> public_addresses;
+        bool has_ipv4 = false;
+        std::set<std::string> seen;
+
+        for (const std::string& text : interface_addresses) {
+            boost::system::error_code ec;
+            const boost::asio::ip::address addr = boost::asio::ip::make_address(text, ec);
+            if (ec)
+                continue;                   // not an IP address; ignore
+            if (!is_public_address(addr))
+                continue;
+            if (!seen.insert(text).second)
+                continue;                   // duplicate; keep the first occurrence
+            public_addresses.push_back(text);
+            if (addr.is_v4())
+                has_ipv4 = true;
+        }
+
+        if (!has_ipv4)
+            public_addresses.push_back(fetch());
+
+        return public_addresses;
+    }
+}

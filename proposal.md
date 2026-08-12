@@ -971,6 +971,7 @@ See [protocol.md](protocol.md).
 ### Milestone 3: Peer discovery and bootstrapping
 
  * Nodes join IRC network for peer registration
+   * Node must determine all public IP addresses being listened on
  * Clients connect to IRC network for node discovery
  * Both nodes and clients cache peers locally
  * DNS seed fallback

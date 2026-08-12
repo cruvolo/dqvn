@@ -7,6 +7,7 @@ include $(TOPDIR)/makefiles/libdqvn_crypto.mk
 include $(TOPDIR)/makefiles/lib/crypto.mk
 include $(TOPDIR)/makefiles/lib/nl_json.mk
 include $(TOPDIR)/makefiles/lib/argon2.mk
+include $(TOPDIR)/makefiles/lib/boost_asio.mk
 include $(TOPDIR)/makefiles/lib/boost_log.mk
 
 # list any subdirectories to be traversed here
@@ -35,10 +36,16 @@ libdqvn_CXXFILES_macos = PosixPlatform.cpp MacOSPlatform.cpp
 libdqvn_CXXFILES_wsl = WindowsPlatform.cpp
 
 libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
-	libdqvn.cpp Base64.cpp Bytes.cpp HashProfile.cpp Log.cpp Platform.cpp Qso.cpp Timestamp.cpp
+	libdqvn.cpp Base64.cpp Bytes.cpp HashProfile.cpp Log.cpp Platform.cpp PublicIpAddress.cpp Qso.cpp Timestamp.cpp
 
 libdqvn_OBJS = $(libdqvn_CFILES:.c=$O) $(libdqvn_CXXFILES:.cpp=$O)
-libdqvn_LIBS = $(LIB_DQVN_CRYPTO) $(LIB_CRYPTO) $(LIB_NLJSON) $(LIB_ARGON2) $(LIB_BOOST_LOG)
+libdqvn_LIBS = $(LIB_DQVN_CRYPTO) $(LIB_CRYPTO) $(LIB_NLJSON) $(LIB_ARGON2) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
+# The Windows implementation of public_ip_addresses() enumerates interfaces
+# with GetAdaptersAddresses (iphlpapi) and formats addresses with inet_ntop
+# (ws2_32); boost::asio also needs ws2_32 for winsock on Windows.  These are
+# link-only requirements of the wsl build.
+libdqvn_LIBS_wsl += -liphlpapi -lws2_32
+libdqvn_LIBS += $(libdqvn_LIBS_$(OS))
 libdqvn$D: $(libdqvn_OBJS)
 
 # include the main makefiles
