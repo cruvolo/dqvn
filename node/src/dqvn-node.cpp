@@ -1,8 +1,11 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/signal_set.hpp>
 #include <boost/program_options.hpp>
 
+#include <csignal>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -11,6 +14,8 @@
 #include <Log.h>
 #include <Platform.h>
 #include <libdqvn.h>
+
+#include "TcpServer.h"
 
 namespace po = boost::program_options;
 
@@ -151,15 +156,37 @@ main(int argc, char* argv[])
 
         Log::init(config);
 
-        // Placeholder daemon body: the node proper (peer discovery, message
-        // relay, validation) is future work.  Report through the logging
-        // facade so the logging switches have an observable effect.  The pid
-        // is read after daemonize() above, so in the default (daemon) mode it
-        // is the daemon's pid, not that of the process the user launched.
+        // The daemon event loop: the TCP listener services incoming
+        // connections asynchronously, and a signal_set stops the loop on
+        // SIGINT/SIGTERM so the daemon shuts down cleanly.  io.run() blocks in
+        // the native reactor (epoll on Linux, kqueue on macOS) while idle, so
+        // the daemon burns no CPU between events.
+        //
+        // The signal handler must be installed before the first log line
+        // below: whoever reads that line may act on it (e.g. a supervisor
+        // sending SIGTERM), and a signal delivered first would hit the default
+        // disposition and kill the daemon without cleanup.
+        boost::asio::io_context io;
+        boost::asio::signal_set signals(io, SIGINT, SIGTERM);
+        signals.async_wait(
+            [&io](const boost::system::error_code& /*ec*/, int /*signum*/) {
+                io.stop();
+            });
+
+        // The pid is read after daemonize() above, so in the default (daemon)
+        // mode it is the daemon's pid, not that of the process the user
+        // launched.
         Log::info() << "dqvn-node starting (pid "
                     << dqvn::Platform::instance().pid() << ")";
         Log::debug() << "node debug logging enabled";
+
+        dqvn::node::TcpServer server(io, dqvn::node::TcpServer::kDefaultPort);
+        server.start();
+        io.run();
     } catch (const std::exception& e) {
+        // After daemonize() stderr is /dev/null, so also report through the
+        // log; a failure here is otherwise invisible to the operator.
+        Log::error() << "node failed to start: " << e.what();
         std::cerr << "error: " << e.what() << "\n";
         return EXIT_FAILURE;
     }

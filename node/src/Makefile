@@ -8,6 +8,7 @@ include $(TOPDIR)/makefiles/start.mk
 # include any outside component makefiles here
 include $(TOPDIR)/makefiles/libdqvn.mk
 include $(TOPDIR)/makefiles/lib/boost_program_options.mk
+include $(TOPDIR)/makefiles/lib/boost_asio.mk
 
 INCPATH += $(LIB_DQVN_INC)
 
@@ -23,10 +24,10 @@ CPPFLAGS += $(LIB_BOOST_PROGRAM_OPTIONS_DEFS)
 #
 EXES = dqvn-node
 
-dqvn-node_CXXFILES = dqvn-node.cpp
+dqvn-node_CXXFILES = dqvn-node.cpp TcpServer.cpp
 #dqvn-node_CFILES = file3.c file4.c
 dqvn-node_OBJS = $(dqvn-node_CFILES:.c=$O) $(dqvn-node_CXXFILES:.cpp=$O)
-dqvn-node_LIBS = $(LIB_DQVN) $(LIB_BOOST_PROGRAM_OPTIONS)
+dqvn-node_LIBS = $(LIB_DQVN) $(LIB_BOOST_PROGRAM_OPTIONS) $(LIB_BOOST_ASIO)
 dqvn-node: $(dqvn-node_OBJS)
 
 # include the main makefiles

@@ -1,0 +1,20 @@
+# (c)2026 Chris Ruvolo K2CR. All rights reserved.
+# License: 2-clause BSD
+#
+# boost_asio.mk
+#
+# use to pull in Boost.Asio, the boost asynchronous I/O library
+
+# Boost.Asio has been header-only since Boost 1.66; the one compiled Boost
+# library it needs is Boost.System (boost::system::error_code), which Debian
+# still ships as a shared library.  Debian does not ship a pkg-config file for
+# boost, so like the other third-party modules here the flags are hardcoded
+# rather than queried via pkgconf.
+LIB_BOOST_ASIO = -lboost_system
+
+# No *_DEFS are defined: Boost.Asio auto-selects the platform's native
+# reactor, epoll on Linux and kqueue on macOS, with select() as the portable
+# fallback.  These block in the kernel when the event loop is idle, so the
+# node consumes no CPU while waiting for work, and the native reactors also
+# support boost::asio::signal_set (which the select() reactor cannot observe),
+# keeping daemon shutdown portable across Linux, macOS, and Windows.
