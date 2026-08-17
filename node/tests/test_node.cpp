@@ -7,16 +7,17 @@
 // captures its stdout, stderr, exit code, and pid, and checks the result.
 // The tests exercise the command-line surface (help, version, the
 // --debug/--quiet logging switches, the --foreground/--logstderr/--logstdout
-// daemon and log routing options, the pid the node logs at startup, and the
-// rejection of unknown options, stray positional arguments, and invalid
-// option combinations).  The node now runs a persistent TCP listener (port
-// 16230, see TcpServer::kDefaultPort), so the node never exits on its own
-// after startup: the tests that spawn a live node terminate it with SIGTERM
-// (which the node's signal handler turns into a clean shutdown), and the
-// connection tests poke the listener over IPv4 and IPv6 loopback and check
-// the connect/data/disconnect log lines.  Disk-logging tests point
-// XDG_CONFIG_HOME at a temporary directory so the node's log file never
-// touches the real user config directory.
+// daemon and log routing options, the pid the node logs at startup, the IRC
+// peer-discovery clients (--no-discovery disables them, and they are disabled
+// throughout so the tests stay offline), and the rejection of unknown options,
+// stray positional arguments, and invalid option combinations).  The node now
+// runs a persistent TCP listener (port 16230, see TcpServer::kDefaultPort),
+// so the node never exits on its own after startup: the tests that spawn a
+// live node terminate it with SIGTERM (which the node's signal handler turns
+// into a clean shutdown), and the connection tests poke the listener over
+// IPv4 and IPv6 loopback and check the connect/data/disconnect log lines.
+// Disk-logging tests point XDG_CONFIG_HOME at a temporary directory so the
+// node's log file never touches the real user config directory.
 //
 // The child node is expected to find libdqvn.so through the LD_LIBRARY_PATH
 // the build framework sets for the test process; the spawned child inherits
@@ -628,7 +629,7 @@ public:
         CPPUNIT_ASSERT(contains(r.out, "Usage: dqvn-node"));
         for (const char* opt :
              {"--help", "--version", "--debug", "--quiet", "--foreground",
-              "--logstderr", "--logstdout"}) {
+              "--logstderr", "--logstdout", "--no-discovery"}) {
             CPPUNIT_ASSERT_MESSAGE(std::string("help omits ") + opt,
                                    contains(r.out, opt));
         }
@@ -678,7 +679,8 @@ public:
         // returns immediately with no console output, and the daemon writes to
         // the log file, which appears asynchronously.
         TempConfigHome home;
-        const CommandResult r = run_node_with_config_home({}, home.path());
+        const CommandResult r =
+            run_node_with_config_home({"--no-discovery"}, home.path());
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(r.out.empty());
         CPPUNIT_ASSERT(r.err.empty());
@@ -705,7 +707,7 @@ public:
         // the file: the console stays silent.
         TempConfigHome home;
         NodeProcess proc =
-            spawn_node_with_config_home({"--foreground"}, home.path());
+            spawn_node_with_config_home({"--foreground", "--no-discovery"}, home.path());
         const std::string log_path =
             home.path() + "/dqvn/logs/dqvn-node.log";
         CPPUNIT_ASSERT_MESSAGE("node did not write its log file",
@@ -722,7 +724,7 @@ public:
 
     void testForegroundLogstderr()
     {
-        NodeProcess proc = spawn_node({"--foreground", "--logstderr"});
+        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--no-discovery"});
         CPPUNIT_ASSERT(proc.wait_for_output("dqvn-node starting", 3000));
         // The logged pid is the node process's own, which in foreground mode
         // is the child this test spawned.
@@ -733,7 +735,7 @@ public:
 
     void testForegroundLogstdout()
     {
-        NodeProcess proc = spawn_node({"--foreground", "--logstdout"});
+        NodeProcess proc = spawn_node({"--foreground", "--logstdout", "--no-discovery"});
         CPPUNIT_ASSERT(proc.wait_for_output("dqvn-node starting", 3000));
         CPPUNIT_ASSERT_EQUAL(proc.pid(), pid_from_log(proc.out()));
         CPPUNIT_ASSERT(proc.err().empty());
@@ -742,7 +744,7 @@ public:
 
     void testDebugLowersLogFloor()
     {
-        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--debug"});
+        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
         CPPUNIT_ASSERT(proc.wait_for_output("[debug]", 3000));
         CPPUNIT_ASSERT(contains(proc.err(), "node debug logging enabled"));
         CPPUNIT_ASSERT_EQUAL(proc.pid(), pid_from_log(proc.err()));
@@ -752,7 +754,7 @@ public:
 
     void testQuietSuppressesInfo()
     {
-        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--quiet"});
+        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--quiet", "--no-discovery"});
         // Quiet mode should produce no console output at all; give the node a
         // moment to start and stay silent.  The process must still be alive
         // (it runs the event loop), proving it did not crash on the config.
@@ -766,7 +768,7 @@ public:
     void testQuietWinsWhenBothGiven()
     {
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--quiet", "--debug"});
+            spawn_node({"--foreground", "--logstderr", "--quiet", "--debug", "--no-discovery"});
         CPPUNIT_ASSERT(!proc.wait_for_output("dqvn-node", 500));
         CPPUNIT_ASSERT(proc.out().empty());
         CPPUNIT_ASSERT(proc.err().empty());
@@ -795,7 +797,7 @@ public:
     void testIpv4ConnectionLogged()
     {
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug"});
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
         CPPUNIT_ASSERT(proc.wait_for_output("tcp listener listening on port 16230",
                                             3000));
         TcpClient client(AF_INET, 16230);
@@ -814,7 +816,7 @@ public:
             return;
         }
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug"});
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
         CPPUNIT_ASSERT(proc.wait_for_output("tcp listener listening on port 16230",
                                             3000));
         TcpClient client(AF_INET6, 16230);
@@ -828,7 +830,7 @@ public:
     void testDataDiscardedAndCounted()
     {
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug"});
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
         CPPUNIT_ASSERT(proc.wait_for_output("tcp listener listening on port 16230",
                                             3000));
         TcpClient client(AF_INET, 16230);
@@ -846,7 +848,7 @@ public:
 
     void testDisconnectLogged()
     {
-        NodeProcess proc = spawn_node({"--foreground", "--logstderr"});
+        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--no-discovery"});
         CPPUNIT_ASSERT(proc.wait_for_output("tcp listener listening on port 16230",
                                             3000));
         TcpClient client(AF_INET, 16230);
@@ -864,16 +866,63 @@ public:
         // refuses two active listeners on the same address:port, and
         // SO_EXCLUSIVEADDRUSE on Windows).  Wait for the first listener to be
         // up before spawning the second, so the failure is deterministic.
-        NodeProcess first = spawn_node({"--foreground", "--logstderr"});
+        NodeProcess first = spawn_node({"--foreground", "--logstderr", "--no-discovery"});
         CPPUNIT_ASSERT(first.wait_for_output("tcp listener listening on port 16230",
                                              3000));
-        const CommandResult second = run_node({"--foreground", "--logstderr"});
+        const CommandResult second =
+            run_node({"--foreground", "--logstderr", "--no-discovery"});
         CPPUNIT_ASSERT_EQUAL(1, second.exit_code);
         CPPUNIT_ASSERT(contains(second.err, "bind"));
         CPPUNIT_ASSERT(contains(second.err, "Address already in use"));
         CPPUNIT_ASSERT_EQUAL(0, first.terminate(2000));
     }
 };
+
+// Suite for the IRC peer-discovery clients: by default the node starts one
+// client per public address; --no-discovery suppresses them.  The positive
+// path depends on the host's public addresses (and, on an interfaceless host,
+// the ipify lookup), so the test accepts either outcome: peer clients spawned,
+// or a logged warning that discovery was skipped.  Either way the node keeps
+// running its TCP listener.
+class DiscoverySuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(DiscoverySuite);
+    CPPUNIT_TEST(testNoDiscoverySuppressesPeers);
+    CPPUNIT_TEST(testDiscoveryAttemptsPeers);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testNoDiscoverySuppressesPeers();
+    void testDiscoveryAttemptsPeers();
+};
+
+void
+DiscoverySuite::testNoDiscoverySuppressesPeers()
+{
+    // With --no-discovery the node starts its TCP listener but no IRC peer
+    // clients: no "irc peer client" line ever appears.
+    NodeProcess proc = spawn_node(
+        {"--foreground", "--logstderr", "--debug", "--no-discovery"});
+    CPPUNIT_ASSERT(proc.wait_for_output("tcp listener listening on port 16230",
+                                        3000));
+    CPPUNIT_ASSERT(!proc.wait_for_output("irc peer client", 500));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+DiscoverySuite::testDiscoveryAttemptsPeers()
+{
+    // The default starts one IRC client per public address.  On a host whose
+    // public addresses cannot be determined, the node warns that discovery is
+    // disabled instead; either outcome proves the discovery path ran without
+    // crashing the node.
+    NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--debug"});
+    CPPUNIT_ASSERT(proc.wait_for_output("tcp listener listening on port 16230",
+                                        3000));
+    CPPUNIT_ASSERT(proc.wait_for_output("irc peer client", 8000) ||
+                   proc.wait_for_output("irc peer discovery disabled", 8000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
 
 // Suite for invalid input: unknown options, stray positional arguments, and
 // invalid option combinations are rejected with a nonzero exit and a message
@@ -956,6 +1005,7 @@ public:
 CPPUNIT_TEST_SUITE_REGISTRATION(UsageSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(LoggingSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(TcpSuite);
+CPPUNIT_TEST_SUITE_REGISTRATION(DiscoverySuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(ErrorSuite);
 
 // Report each test's outcome on stdout as it runs: "PASS <name>" or

@@ -2,17 +2,24 @@
 // License: GPLv3 only
 
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/address.hpp>
 #include <boost/asio/signal_set.hpp>
 #include <boost/program_options.hpp>
+#include <boost/system/error_code.hpp>
 
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <iostream>
+#include <memory>
+#include <vector>
 
+#include <IrcClient.h>
 #include <Log.h>
 #include <Platform.h>
+#include <PublicIpAddress.h>
 #include <libdqvn.h>
 
 #include "TcpServer.h"
@@ -38,7 +45,8 @@ options()
         ("quiet", "only log warnings and above")
         ("foreground", "run in the foreground instead of daemonizing")
         ("logstderr", "write logs to standard error (requires --foreground)")
-        ("logstdout", "write logs to standard output (requires --foreground)");
+        ("logstdout", "write logs to standard output (requires --foreground)")
+        ("no-discovery", "do not start the IRC peer-discovery clients");
     return desc;
 }
 
@@ -63,6 +71,59 @@ default_log_path()
     return (std::filesystem::path(dqvn::Platform::instance().config_directory())
             / "logs" / "dqvn-node.log")
         .string();
+}
+
+// Start one IRC peer-discovery client per public address and return them so
+// the caller keeps them alive for the life of the io_context.  Each client
+// registers with the IRC identity that encodes that address and the node's
+// listening port (see dqvn::irc_identity_from_address), so a peer that sees
+// the nick in the discovery channel can connect back to the node.
+//
+// The discovery server and channel are hardcoded until the node gains real
+// configuration.  If the host's public addresses cannot be determined, the
+// discovery clients are skipped with a warning: the node keeps serving TCP
+// connections, it just cannot advertise itself on IRC.
+std::vector<std::unique_ptr<dqvn::IrcClient>>
+start_irc_discovery(boost::asio::io_context& io)
+{
+    static constexpr char kDiscoveryServer[] = "irc.oftc.net";
+    static constexpr uint16_t kDiscoveryPort = 6667;
+    static constexpr char kDiscoveryChannel[] = "#dqvn-peers-test";
+
+    std::vector<std::unique_ptr<dqvn::IrcClient>> clients;
+    std::vector<std::string> addresses;
+    try {
+        addresses = dqvn::Platform::instance().public_ip_addresses();
+    } catch (const std::exception& e) {
+        Log::warn() << "irc peer discovery disabled: " << e.what();
+        return clients;
+    }
+
+    for (const std::string& text : addresses) {
+        boost::system::error_code ec;
+        const boost::asio::ip::address addr =
+            boost::asio::ip::make_address(text, ec);
+        if (ec) {
+            Log::warn() << "irc peer discovery: skipping unparseable address \""
+                        << text << "\"";
+            continue;
+        }
+        const dqvn::IrcIdentity identity = dqvn::irc_identity_from_address(
+            addr, dqvn::node::TcpServer::kDefaultPort);
+        dqvn::IrcClient::Config config;
+        config.server = kDiscoveryServer;
+        config.port = kDiscoveryPort;
+        config.nick = identity.nick;
+        config.username = identity.username;
+        config.realname = identity.nick;
+        config.channel = kDiscoveryChannel;
+        auto client = std::make_unique<dqvn::IrcClient>(io, config);
+        client->start();
+        Log::info() << "irc peer client for " << text << " as nick "
+                    << identity.nick << " joining " << kDiscoveryChannel;
+        clients.push_back(std::move(client));
+    }
+    return clients;
 }
 
 } // namespace
@@ -111,6 +172,7 @@ main(int argc, char* argv[])
     const bool foreground = vm.count("foreground") != 0;
     const bool log_stderr = vm.count("logstderr") != 0;
     const bool log_stdout = vm.count("logstdout") != 0;
+    const bool no_discovery = vm.count("no-discovery") != 0;
 
     // --logstderr/--logstdout route the log to a terminal, which only makes
     // sense while the node stays in the foreground; the daemon default is a
@@ -167,9 +229,17 @@ main(int argc, char* argv[])
         // sending SIGTERM), and a signal delivered first would hit the default
         // disposition and kill the daemon without cleanup.
         boost::asio::io_context io;
+        // Owned here so the IRC peer clients live for the life of io_context;
+        // they are destroyed (closing their sockets) after io.run() returns.
+        std::vector<std::unique_ptr<dqvn::IrcClient>> irc_clients;
         boost::asio::signal_set signals(io, SIGINT, SIGTERM);
         signals.async_wait(
-            [&io](const boost::system::error_code& /*ec*/, int /*signum*/) {
+            [&io, &irc_clients](const boost::system::error_code& ec, int /*signum*/) {
+                if (ec)
+                    return;
+                // Send QUIT on each peer client, then stop the loop.
+                for (const auto& client : irc_clients)
+                    client->quit("node shutting down");
                 io.stop();
             });
 
@@ -182,6 +252,8 @@ main(int argc, char* argv[])
 
         dqvn::node::TcpServer server(io, dqvn::node::TcpServer::kDefaultPort);
         server.start();
+        if (!no_discovery)
+            irc_clients = start_irc_discovery(io);
         io.run();
     } catch (const std::exception& e) {
         // After daemonize() stderr is /dev/null, so also report through the
