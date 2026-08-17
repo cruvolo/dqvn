@@ -1137,6 +1137,8 @@ class PublicIpAddressSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testFilterDropsNonPublicAndDedupes);
     CPPUNIT_TEST(testFallbackAppendsWhenNoPublicIpv4);
     CPPUNIT_TEST(testParseIpifyResponse);
+    CPPUNIT_TEST(testIrcIdentityFromAddressV4);
+    CPPUNIT_TEST(testIrcIdentityFromAddressV6);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1147,6 +1149,8 @@ public:
     void testFilterDropsNonPublicAndDedupes();
     void testFallbackAppendsWhenNoPublicIpv4();
     void testParseIpifyResponse();
+    void testIrcIdentityFromAddressV4();
+    void testIrcIdentityFromAddressV6();
 };
 
 // Parse an IPv4 or IPv6 address string, failing the test if it is malformed.
@@ -1373,6 +1377,48 @@ PublicIpAddressSuite::testParseIpifyResponse()
     CPPUNIT_ASSERT_THROW(dqvn::parse_ipify_response("not-an-ip"), std::invalid_argument);
     CPPUNIT_ASSERT_THROW(dqvn::parse_ipify_response("8.8.8.8 8.8.4.4"), std::invalid_argument);
     CPPUNIT_ASSERT_THROW(dqvn::parse_ipify_response("1.2.3.4.5"), std::invalid_argument);
+}
+
+void
+PublicIpAddressSuite::testIrcIdentityFromAddressV4()
+{
+    // The example from the design: 127.0.0.1:16230.  Loopback is not a public
+    // address, but the encoding is the same as for a public one.
+    const dqvn::IrcIdentity id =
+        dqvn::irc_identity_from_address(test_v4("127.0.0.1"), 16230);
+    CPPUNIT_ASSERT_EQUAL(std::string("__fwAAAT9m"), id.nick);
+    CPPUNIT_ASSERT_EQUAL(std::string("fwAAAT9m"), id.username);
+
+    // A public address and the default IRC port: 8.8.8.8:6667.
+    const dqvn::IrcIdentity id2 =
+        dqvn::irc_identity_from_address(test_v4("8.8.8.8"), 6667);
+    CPPUNIT_ASSERT_EQUAL(std::string("__CAgICBoL"), id2.nick);
+    CPPUNIT_ASSERT_EQUAL(std::string("CAgICBoL"), id2.username);
+
+    // The IPv4 username is the nick body: the address+port value, minus the
+    // two underscore prefixes.
+    CPPUNIT_ASSERT_EQUAL(id.username.size() + 2, id.nick.size());
+}
+
+void
+PublicIpAddressSuite::testIrcIdentityFromAddressV6()
+{
+    // The example from the design: [::1]:16230.
+    const dqvn::IrcIdentity id =
+        dqvn::irc_identity_from_address(test_v6("::1"), 16230);
+    CPPUNIT_ASSERT_EQUAL(std::string("__AAAAAAAAAAAAAAAAAAAAAT9m"), id.nick);
+    CPPUNIT_ASSERT_EQUAL(std::string("AAAAAT9m"), id.username);
+
+    // A public IPv6 address with a nonzero low 32 bits, so the username
+    // exercises the low-32-bits-plus-port path: 2606:4700:4700::1111:9999.
+    const dqvn::IrcIdentity id2 =
+        dqvn::irc_identity_from_address(test_v6("2606:4700:4700::1111"), 9999);
+    CPPUNIT_ASSERT_EQUAL(std::string("__JgZHAEcAAAAAAAAAAAAREScP"), id2.nick);
+    CPPUNIT_ASSERT_EQUAL(std::string("AAAREScP"), id2.username);
+
+    // The IPv6 username is shorter than the nick body (low 32 bits plus the
+    // port, not the whole 128-bit address).
+    CPPUNIT_ASSERT(id.username.size() < id.nick.size());
 }
 
 // Exercises dqvn::Timestamp parsing against known unix epoch instants,

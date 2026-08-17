@@ -3,8 +3,10 @@
 
 #include "PublicIpAddress.h"
 
+#include "Base64.h"
 #include "Log.h"
 
+#include <cstdint>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -312,5 +314,46 @@ namespace dqvn
             public_addresses.push_back(fetch());
 
         return public_addresses;
+    }
+
+    IrcIdentity
+    irc_identity_from_address(const boost::asio::ip::address& address,
+                              uint16_t port)
+    {
+        // The value base64url-encoded is the address bytes in network byte
+        // order followed by the 16-bit port in network byte order: 6 bytes for
+        // IPv4, 18 for IPv6.
+        std::vector<uint8_t> bytes;
+        const uint8_t port_hi = static_cast<uint8_t>(port >> 8);
+        const uint8_t port_lo = static_cast<uint8_t>(port & 0xff);
+
+        if (address.is_v4()) {
+            const boost::asio::ip::address_v4::bytes_type ip = address.to_v4().to_bytes();
+            bytes.assign(ip.begin(), ip.end());
+        } else if (address.is_v6()) {
+            const boost::asio::ip::address_v6::bytes_type ip = address.to_v6().to_bytes();
+            bytes.assign(ip.begin(), ip.end());
+        } else {
+            throw std::invalid_argument(
+                "irc_identity_from_address: address is neither IPv4 nor IPv6");
+        }
+        bytes.push_back(port_hi);
+        bytes.push_back(port_lo);
+
+        const std::string full = Base64::encode_urlsafe(bytes);
+
+        IrcIdentity identity;
+        identity.nick = "__" + full;
+        if (address.is_v4()) {
+            // The username is the same address+port value as the nick body.
+            identity.username = full;
+        } else {
+            // IPv6: the username covers only the least-significant 32 bits of
+            // the address plus the port: the last 4 address bytes, then the 2
+            // port bytes.
+            const std::vector<uint8_t> short_bytes(bytes.end() - 6, bytes.end());
+            identity.username = Base64::encode_urlsafe(short_bytes);
+        }
+        return identity;
     }
 }

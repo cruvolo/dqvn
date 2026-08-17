@@ -4,6 +4,7 @@
 #ifndef DQVN_PUBLICIPADDRESS_H
 #define DQVN_PUBLICIPADDRESS_H
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -61,6 +62,37 @@ namespace dqvn
     // fetch_public_ipv4() so the parsing can be unit-tested without the
     // network.
     std::string parse_ipify_response(const std::string& body);
+
+    // The IRC nick and username a node uses on the node-discovery IRC channel.
+    // Both derive from the node's public IP address and TCP listening port so
+    // a peer that sees the nick can reconstruct the address and connect; see
+    // irc_identity_from_address for the exact derivation.
+    struct IrcIdentity
+    {
+        std::string nick;       // "__<base64url(address bytes | port)>"
+        std::string username;   // address+port (IPv4) or low 32 bits + port (IPv6)
+    };
+
+    // The IRC nick and username for a node at `address` listening on `port`.
+    // The nick is two underscores followed by the base64url encoding (RFC 4648
+    // section 5, no padding, as in Base64::encode_urlsafe) of the address
+    // bytes in network byte order -- 4 for IPv4, 16 for IPv6 -- appended with
+    // the 16-bit port in network byte order.  The username is that same
+    // base64url string for IPv4; for IPv6 it is the base64url of only the
+    // least-significant 32 bits of the address plus the port, so the username
+    // stays short.  For example, the loopback addresses below (not public, but
+    // the encoding is the same) yield:
+    //
+    //     127.0.0.1:16230  -> nick "__fwAAAT9m", username "fwAAAT9m"
+    //     [::1]:16230       -> nick "__AAAAAAAAAAAAAAAAAAAAAT9m", username "AAAAAT9m"
+    //
+    // The node listens on IP_ADDR_ANY by default, so it advertises one identity
+    // per public address and starts one IRC client per such identity; call this
+    // once per address from public_addresses_from().
+    //
+    // Throws std::invalid_argument if `address` is neither IPv4 nor IPv6.
+    IrcIdentity irc_identity_from_address(const boost::asio::ip::address& address,
+                                          uint16_t port);
 }
 
 #endif
