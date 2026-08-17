@@ -1,0 +1,805 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+#include "IrcClient.h"
+
+#include <Log.h>
+#include <libdqvn.h>
+
+#include <boost/asio/buffer.hpp>
+#include <boost/asio/connect.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/write.hpp>
+#include <boost/system/error_code.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <deque>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace dqvn
+{
+
+namespace
+{
+
+// RFC 2812 limits a protocol line to 512 octets including the trailing CRLF.
+constexpr size_t kMaxSendLength = 510;      // outbound payload cap
+constexpr size_t kMaxLineLength = 2048;     // per-inbound-line cap (log truncated)
+constexpr size_t kMaxBufferedBytes = 65536; // read-buffer cap (protocol guard)
+
+// One RFC 2812 message: [ ':' prefix SPACE ] command [ params ] [ ':' trailing ].
+// Trailing params (the ':'-introduced final param) may contain spaces and are
+// stored whole.  All parsing is on std::string, so no input can overrun a
+// buffer.
+struct IrcMessage
+{
+    std::string prefix;
+    std::string command;
+    std::vector<std::string> params;
+};
+
+IrcMessage
+parse_message(const std::string& line)
+{
+    IrcMessage msg;
+    std::size_t i = 0;
+    if (!line.empty() && line[0] == ':') {
+        const std::size_t sp = line.find(' ');
+        if (sp == std::string::npos) {
+            msg.prefix = line.substr(1);
+            return msg; // prefix with no command; nothing else to parse
+        }
+        msg.prefix = line.substr(1, sp - 1);
+        i = sp + 1;
+    }
+    std::size_t sp = line.find(' ', i);
+    msg.command = (sp == std::string::npos) ? line.substr(i) : line.substr(i, sp - i);
+    i = (sp == std::string::npos) ? line.size() : sp + 1;
+    while (i < line.size()) {
+        if (line[i] == ':') {
+            msg.params.push_back(line.substr(i + 1)); // trailing param consumes the rest
+            break;
+        }
+        const std::size_t next = line.find(' ', i);
+        if (next == std::string::npos) {
+            msg.params.push_back(line.substr(i));
+            break;
+        }
+        msg.params.push_back(line.substr(i, next - i));
+        i = next + 1;
+    }
+    return msg;
+}
+
+// The prefix is "nick" or "nick!user@host"; return the nick part.
+std::string
+nick_from_prefix(const std::string& prefix)
+{
+    const std::size_t bang = prefix.find('!');
+    return bang == std::string::npos ? prefix : prefix.substr(0, bang);
+}
+
+// A NAMES list is space- or comma-separated nicks, each optionally carrying a
+// status prefix ('@', '+', '%', '&', '~') and, on some servers, a user@host
+// suffix.  Strip those and split into bare nicks.
+std::vector<std::string>
+parse_nick_list(const std::string& names)
+{
+    std::vector<std::string> result;
+    std::size_t start = 0;
+    while (start < names.size()) {
+        while (start < names.size() && (names[start] == ' ' || names[start] == ','))
+            ++start;
+        std::size_t end = start;
+        while (end < names.size() && names[end] != ' ' && names[end] != ',')
+            ++end;
+        if (end > start) {
+            std::string nick = names.substr(start, end - start);
+            std::size_t b = 0;
+            while (b < nick.size() && (nick[b] == '@' || nick[b] == '+' || nick[b] == '%' ||
+                                       nick[b] == '&' || nick[b] == '~'))
+                ++b;
+            const std::size_t bang = nick.find('!', b);
+            if (bang != std::string::npos)
+                nick = nick.substr(b, bang - b);
+            else
+                nick = nick.substr(b);
+            if (!nick.empty())
+                result.push_back(std::move(nick));
+        }
+        start = end;
+    }
+    return result;
+}
+
+// IRC channel targets start with '#', '&', '+', or '!'.
+bool
+is_channel(const std::string& target)
+{
+    return !target.empty() && (target[0] == '#' || target[0] == '&' ||
+                               target[0] == '+' || target[0] == '!');
+}
+
+// Safe param accessor: returns "" instead of reading past the vector end.
+std::string
+param(const std::vector<std::string>& params, std::size_t idx)
+{
+    return idx < params.size() ? params[idx] : std::string();
+}
+
+// Spliced into IRC commands, so identity and channel strings must be free of
+// spaces and CR/LF to prevent protocol injection.
+void
+require_clean_text(const std::string& value, const char* what)
+{
+    if (value.find('\n') != std::string::npos || value.find('\r') != std::string::npos ||
+        value.find(' ') != std::string::npos)
+        throw std::invalid_argument(std::string("IrcClient: ") + what +
+                                    " must not contain spaces or CR/LF");
+}
+
+} // namespace
+
+IrcClient::IrcClient(boost::asio::io_context& io, const Config& config)
+    : config_(config)
+    , io_(io)
+    , socket_(io)
+    , resolver_(io)
+    , timer_(io)
+    , close_timer_(io)
+    , current_nick_(config.nick)
+    , original_nick_(config.nick)
+    , current_backoff_(config.reconnect_delay)
+    , kick_rejoin_backoff_(config.kick_rejoin_delay)
+{
+    if (config_.server.empty())
+        throw std::invalid_argument("IrcClient: server must not be empty");
+    if (config_.port == 0)
+        throw std::invalid_argument("IrcClient: port must be nonzero");
+    if (config_.nick.empty())
+        throw std::invalid_argument("IrcClient: nick must not be empty");
+    if (!config_.channel.empty() && !is_channel(config_.channel))
+        throw std::invalid_argument("IrcClient: channel must start with '#', '&', '+', or '!'");
+    require_clean_text(config_.nick, "nick");
+    require_clean_text(config_.username, "username");
+    require_clean_text(config_.channel, "channel");
+    require_clean_text(config_.server, "server");
+    // The realname is the trailing parameter of USER, so it may legitimately
+    // contain spaces; only CR/LF would break out of the line.
+    if (config_.realname.find('\n') != std::string::npos ||
+        config_.realname.find('\r') != std::string::npos)
+        throw std::invalid_argument("IrcClient: realname must not contain CR or LF");
+    if (config_.version_string.empty())
+        config_.version_string = library_version();
+    if (config_.username.empty())
+        config_.username = config_.nick;
+    if (config_.realname.empty())
+        config_.realname = config_.nick;
+}
+
+IrcClient::~IrcClient()
+{
+    boost::system::error_code ec;
+    timer_.cancel();
+    close_timer_.cancel();
+    socket_.close(ec);
+}
+
+void
+IrcClient::start()
+{
+    if (started_)
+        return;
+    started_ = true;
+    stopping_ = false;
+    Log::info() << "irc: starting client for " << config_.server << ":" << config_.port
+                << " as " << config_.nick;
+    reset_backoff();
+    kick_rejoin_backoff_ = config_.kick_rejoin_delay;
+    do_resolve();
+}
+
+void
+IrcClient::stop()
+{
+    if (stopping_)
+        return;
+    stopping_ = true;
+    started_ = false;
+    timer_.cancel();
+    close_timer_.cancel();
+    close_socket();
+    Log::info() << "irc: stopped";
+}
+
+void
+IrcClient::quit(const std::string& reason)
+{
+    if (stopping_)
+        return;
+    stopping_ = true;
+    started_ = false;
+    timer_.cancel();
+    if (state_ != State::disconnected && socket_.is_open()) {
+        queue_line(reason.empty() ? "QUIT" : "QUIT :" + reason);
+        // Give the queued QUIT a moment to flush before closing the socket.
+        close_timer_.expires_after(std::chrono::milliseconds(250));
+        close_timer_.async_wait([this](const boost::system::error_code& ec) {
+            if (ec)
+                return;
+            Log::info() << "irc: disconnected after quit";
+            close_socket();
+        });
+    } else {
+        Log::info() << "irc: quit requested (not connected)";
+    }
+}
+
+bool
+IrcClient::connected() const
+{
+    return state_ == State::connected && socket_.is_open();
+}
+
+void
+IrcClient::set_nicklist_callback(NicklistCallback callback)
+{
+    nicklist_callback_ = std::move(callback);
+}
+
+void
+IrcClient::set_user_join_callback(UserJoinCallback callback)
+{
+    user_join_callback_ = std::move(callback);
+}
+
+void
+IrcClient::send_raw(const std::string& line)
+{
+    if (line.find('\n') != std::string::npos || line.find('\r') != std::string::npos)
+        throw std::invalid_argument("IrcClient::send_raw: line must not contain CR or LF");
+    queue_line(line);
+}
+
+void
+IrcClient::send_privmsg(const std::string& target, const std::string& text)
+{
+    send_raw("PRIVMSG " + target + " :" + text);
+}
+
+void
+IrcClient::send_notice(const std::string& target, const std::string& text)
+{
+    send_raw("NOTICE " + target + " :" + text);
+}
+
+void
+IrcClient::send_action(const std::string& target, const std::string& text)
+{
+    send_raw("PRIVMSG " + target + " :\001ACTION " + text + "\001");
+}
+
+void
+IrcClient::join_channel(const std::string& channel)
+{
+    if (!is_channel(channel))
+        throw std::invalid_argument("IrcClient::join_channel: channel must start with '#', '&', '+', or '!'");
+    send_raw("JOIN " + channel);
+}
+
+void
+IrcClient::part_channel(const std::string& channel, const std::string& reason)
+{
+    send_raw(reason.empty() ? "PART " + channel : "PART " + channel + " :" + reason);
+}
+
+void
+IrcClient::set_user_mode(const std::string& modes)
+{
+    if (modes.empty())
+        return;
+    send_raw("MODE " + current_nick_ + " " + modes);
+    user_modes_ = modes;
+}
+
+void
+IrcClient::do_resolve()
+{
+    if (stopping_)
+        return;
+    state_ = State::connecting;
+    // Resolve the host to every address (IPv4 and IPv6); async_connect() then
+    // tries them in order until one succeeds.
+    resolver_.async_resolve(config_.server, std::to_string(config_.port),
+        [this](const boost::system::error_code& ec,
+               boost::asio::ip::tcp::resolver::results_type endpoints) {
+            if (ec) {
+                Log::error() << "irc: resolve " << config_.server << " failed: " << ec.message();
+                handle_disconnect();
+                return;
+            }
+            do_connect(endpoints);
+        });
+}
+
+void
+IrcClient::do_connect(const boost::asio::ip::tcp::resolver::results_type& endpoints)
+{
+    boost::asio::async_connect(socket_, endpoints,
+        [this](const boost::system::error_code& ec, const boost::asio::ip::tcp::endpoint& ep) {
+            if (ec) {
+                Log::error() << "irc: connect to " << config_.server << ":" << config_.port
+                             << " failed: " << ec.message();
+                handle_disconnect();
+                return;
+            }
+            Log::info() << "irc: connected to " << config_.server << ":" << config_.port
+                        << " (" << ep.address().to_string() << ")";
+            state_ = State::registering;
+            alternate_attempt_ = 0;
+            current_nick_ = original_nick_;
+            send_nick_and_user();
+            do_read();
+        });
+}
+
+void
+IrcClient::send_nick_and_user()
+{
+    queue_line("NICK " + current_nick_);
+    queue_line("USER " + config_.username + " 0 * :" + config_.realname);
+}
+
+void
+IrcClient::do_read()
+{
+    socket_.async_read_some(boost::asio::buffer(read_chunk_),
+        [this](const boost::system::error_code& ec, std::size_t n) {
+            if (ec) {
+                if (ec == boost::asio::error::eof || ec == boost::asio::error::connection_reset)
+                    Log::info() << "irc: connection to " << config_.server << " closed";
+                else
+                    Log::error() << "irc: read from " << config_.server << " failed: " << ec.message();
+                handle_disconnect();
+                return;
+            }
+            line_buffer_.append(read_chunk_.data(), n);
+            if (line_buffer_.size() > kMaxBufferedBytes) {
+                Log::error() << "irc: read buffer exceeded " << kMaxBufferedBytes
+                             << " bytes without a newline; treating the server as broken";
+                handle_disconnect();
+                return;
+            }
+            process_lines();
+            do_read();
+        });
+}
+
+void
+IrcClient::process_lines()
+{
+    std::size_t pos;
+    while ((pos = line_buffer_.find('\n')) != std::string::npos) {
+        std::string line = line_buffer_.substr(0, pos);
+        line_buffer_.erase(0, pos + 1);
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.empty())
+            continue;
+        if (line.size() > kMaxLineLength) {
+            Log::warn() << "irc: line exceeds " << kMaxLineLength << " octets; "
+                        << "handling the truncated prefix";
+            line.resize(kMaxLineLength);
+        }
+        handle_line(line);
+    }
+}
+
+void
+IrcClient::handle_line(const std::string& line)
+{
+    Log::debug() << "irc: received: " << line;
+    const IrcMessage msg = parse_message(line);
+    const std::string& cmd = msg.command;
+    if (cmd == "PING") {
+        handle_ping(msg.params);
+    } else if (cmd == "PONG") {
+        Log::debug() << "irc: pong from " << (msg.prefix.empty() ? "server" : msg.prefix);
+    } else if (cmd == "JOIN") {
+        handle_join(msg.prefix, msg.params);
+    } else if (cmd == "KICK") {
+        handle_kick(msg.prefix, msg.params);
+    } else if (cmd == "PRIVMSG") {
+        handle_privmsg(msg.prefix, msg.params);
+    } else if (cmd == "NOTICE") {
+        handle_notice(msg.prefix, msg.params);
+    } else if (cmd == "MODE") {
+        handle_mode(msg.prefix, msg.params);
+    } else if (cmd == "NICK") {
+        handle_nick(msg.prefix, msg.params);
+    } else if (cmd == "ERROR") {
+        const std::string reason = param(msg.params, 0);
+        Log::error() << "irc: server ERROR: " << reason;
+        handle_disconnect();
+    } else if (cmd.size() == 3 && cmd[0] >= '0' && cmd[0] <= '9' &&
+               cmd[1] >= '0' && cmd[1] <= '9' && cmd[2] >= '0' && cmd[2] <= '9') {
+        handle_numeric(msg.params, (cmd[0] - '0') * 100 + (cmd[1] - '0') * 10 + (cmd[2] - '0'));
+    } else {
+        Log::debug() << "irc: unhandled command " << cmd;
+    }
+}
+
+void
+IrcClient::handle_numeric(const std::vector<std::string>& params, int code)
+{
+    switch (code) {
+    case 5: // RPL_ISUPPORT
+        handle_isupport(params);
+        break;
+    case 1: { // RPL_WELCOME: <client> :Welcome to the Internet Relay Network <nick>...
+        if (!params.empty())
+            current_nick_ = params[0];
+        original_nick_ = current_nick_;
+        if (state_ != State::connected) {
+            state_ = State::connected;
+            Log::info() << "irc: registered as " << current_nick_ << " on " << config_.server;
+            reset_backoff();
+            kick_rejoin_backoff_ = config_.kick_rejoin_delay;
+            if (!config_.user_modes.empty())
+                queue_line("MODE " + current_nick_ + " " + config_.user_modes);
+            if (!config_.channel.empty())
+                queue_line("JOIN " + config_.channel);
+        }
+        break;
+    }
+    case 353: { // RPL_NAMREPLY: <client> <symbol> <channel> :<names>
+        const std::string channel = param(params, 2);
+        if (!channel.empty()) {
+            const std::vector<std::string> nicks = parse_nick_list(param(params, 3));
+            std::vector<std::string>& acc = nicklists_[channel];
+            acc.insert(acc.end(), nicks.begin(), nicks.end());
+            Log::debug() << "irc: " << channel << ": " << nicks.size() << " names";
+        }
+        break;
+    }
+    case 366: { // RPL_ENDOFNAMES: <client> <channel> :End of /NAMES list.
+        const std::string channel = param(params, 1);
+        const auto it = nicklists_.find(channel);
+        if (it != nicklists_.end()) {
+            Log::info() << "irc: end of names for " << channel << " (" << it->second.size()
+                        << " nicks)";
+            if (nicklist_callback_)
+                nicklist_callback_(channel, it->second);
+            nicklists_.erase(it);
+        }
+        break;
+    }
+    case 433: // ERR_NICKNAMEINUSE
+        if (state_ == State::registering)
+            try_alternate_nick();
+        else
+            Log::warn() << "irc: nick " << param(params, 1) << " is in use";
+        break;
+    case 471:   // ERR_CHANNELISFULL
+    case 473:   // ERR_INVITEONLYCHAN
+    case 474: { // ERR_BANNEDFROMCHAN
+        const std::string channel = param(params, 1);
+        Log::warn() << "irc: cannot join " << channel << " (numeric " << code << "); retrying";
+        if (!channel.empty())
+            schedule_rejoin(channel);
+        break;
+    }
+    case 372:   // RPL_MOTD
+    case 375:   // RPL_MOTDSTART
+    case 376:   // RPL_ENDOFMOTD
+    case 422:   // ERR_NOMOTD
+        Log::debug() << "irc: motd (numeric " << code << ")";
+        break;
+    default:
+        Log::debug() << "irc: numeric " << code;
+        break;
+    }
+}
+
+void
+IrcClient::handle_isupport(const std::vector<std::string>& params)
+{
+    // RPL_ISUPPORT: <client> <token>... [<token>...] :are supported by this
+    // server.  The first param is our own nick; the tokens may span several
+    // 005 lines and, on some servers, spill into the trailing param, where
+    // several tokens are joined with spaces.
+    for (std::size_t i = 1; i < params.size(); ++i) {
+        const std::string& token = params[i];
+        const std::size_t eq = token.find("NICKLEN=");
+        if (eq == std::string::npos)
+            continue;
+        // The value runs to the end of the token, or to the next space when
+        // the trailing param carries several space-joined tokens.
+        const std::size_t end = token.find(' ', eq + 8);
+        const std::string value = token.substr(eq + 8, end == std::string::npos
+                                                          ? std::string::npos
+                                                          : end - (eq + 8));
+
+        unsigned long nicklen = 0;
+        bool valid = !value.empty();
+        for (const char c : value) {
+            if (c < '0' || c > '9') {
+                valid = false;
+                break;
+            }
+            nicklen = nicklen * 10 + static_cast<unsigned long>(c - '0');
+            if (nicklen > 512) { // sanity bound; real servers advertise far less
+                valid = false;
+                break;
+            }
+        }
+        if (!valid) {
+            Log::debug() << "irc: malformed NICKLEN token '" << token << "'";
+            continue;
+        }
+        Log::debug() << "irc: server NICKLEN is " << nicklen;
+        if (current_nick_.size() > nicklen) {
+            Log::warn() << "irc: nick '" << current_nick_ << "' is "
+                        << current_nick_.size()
+                        << " characters but the server limits nicks to " << nicklen;
+        }
+    }
+}
+
+void
+IrcClient::handle_ping(const std::vector<std::string>& params)
+{
+    const std::string token = param(params, 0);
+    Log::debug() << "irc: ping from server";
+    queue_line(token.empty() ? "PONG" : "PONG :" + token);
+}
+
+void
+IrcClient::handle_join(const std::string& prefix, const std::vector<std::string>& params)
+{
+    const std::string channel = param(params, 0);
+    if (channel.empty())
+        return;
+    const std::string nick = prefix.empty() ? std::string() : nick_from_prefix(prefix);
+    if (nick == current_nick_) {
+        Log::info() << "irc: joined " << channel;
+        kick_rejoin_backoff_ = config_.kick_rejoin_delay;
+    } else {
+        Log::info() << "irc: " << nick << " joined " << channel;
+        if (user_join_callback_)
+            user_join_callback_(channel, nick);
+    }
+}
+
+void
+IrcClient::handle_kick(const std::string& prefix, const std::vector<std::string>& params)
+{
+    // KICK <channel> <user> [:<comment>]
+    if (params.size() < 2)
+        return;
+    const std::string& channel = params[0];
+    const std::string& kicked = params[1];
+    if (kicked == current_nick_) {
+        Log::warn() << "irc: kicked from " << channel << " by "
+                    << (prefix.empty() ? std::string("server") : nick_from_prefix(prefix));
+        schedule_rejoin(channel);
+    } else {
+        Log::debug() << "irc: " << kicked << " kicked from " << channel;
+    }
+}
+
+void
+IrcClient::handle_privmsg(const std::string& prefix, const std::vector<std::string>& params)
+{
+    // PRIVMSG <target> :<text>
+    if (params.size() < 2)
+        return;
+    const std::string& target = params[0];
+    const std::string& text = params[1];
+    const std::string sender = prefix.empty() ? std::string() : nick_from_prefix(prefix);
+    if (is_channel(target)) {
+        Log::debug() << "irc: [" << target << "] <" << sender << "> " << text;
+        handle_ctcp(sender, target, text, true);
+    } else {
+        Log::info() << "irc: [" << target << "] <" << sender << "> " << text;
+        handle_ctcp(sender, target, text, false);
+    }
+}
+
+void
+IrcClient::handle_notice(const std::string& prefix, const std::vector<std::string>& params)
+{
+    // NOTICE <target> :<text>.  CTCP replies (which must not be answered, to
+    // avoid reply loops) also arrive here; both are logged and ignored.
+    if (params.size() < 2)
+        return;
+    const std::string& target = params[0];
+    const std::string sender = prefix.empty() ? std::string() : nick_from_prefix(prefix);
+    if (is_channel(target))
+        Log::debug() << "irc: notice to " << target << " from " << sender;
+    else
+        Log::info() << "irc: notice from " << sender;
+}
+
+void
+IrcClient::handle_mode(const std::string& /*prefix*/, const std::vector<std::string>& params)
+{
+    // MODE <target> [<modes> [<args>...]].  User mode changes on our own nick
+    // are tracked; channel modes are logged and ignored.
+    const std::string target = param(params, 0);
+    if (target.empty())
+        return;
+    if (target == current_nick_) {
+        user_modes_ = param(params, 1);
+        Log::debug() << "irc: user mode is now " << user_modes_;
+    } else {
+        Log::debug() << "irc: mode change on " << target;
+    }
+}
+
+void
+IrcClient::handle_nick(const std::string& prefix, const std::vector<std::string>& params)
+{
+    const std::string new_nick = param(params, 0);
+    if (new_nick.empty())
+        return;
+    const std::string old_nick = prefix.empty() ? current_nick_ : nick_from_prefix(prefix);
+    if (old_nick == current_nick_) {
+        Log::info() << "irc: nick changed from " << old_nick << " to " << new_nick;
+        current_nick_ = new_nick;
+        original_nick_ = new_nick;
+    } else {
+        Log::debug() << "irc: " << old_nick << " is now " << new_nick;
+    }
+}
+
+void
+IrcClient::handle_ctcp(const std::string& sender, const std::string& target,
+                       const std::string& text, bool to_channel)
+{
+    // A CTCP message is framed with SOH (0x01) at both ends.  Requests arrive
+    // via PRIVMSG; VERSION and PING are answered with a NOTICE, everything else
+    // is logged at the level matching where it arrived and ignored.
+    if (text.size() < 2 || text.front() != '\x01' || text.back() != '\x01')
+        return;
+    const std::string body = text.substr(1, text.size() - 2);
+    const std::size_t sp = body.find(' ');
+    const std::string verb = sp == std::string::npos ? body : body.substr(0, sp);
+    const std::string arg = sp == std::string::npos ? std::string() : body.substr(sp + 1);
+    if (verb == "ACTION") {
+        if (to_channel)
+            Log::debug() << "irc: action by " << sender << " in " << target;
+        else
+            Log::info() << "irc: action from " << sender;
+    } else if (verb == "VERSION") {
+        Log::info() << "irc: CTCP VERSION request from " << sender;
+        queue_line("NOTICE " + sender + " :\001VERSION " + config_.version_string + "\001");
+    } else if (verb == "PING") {
+        Log::info() << "irc: CTCP PING request from " << sender;
+        queue_line("NOTICE " + sender + " :\001PING " + arg + "\001");
+    } else {
+        Log::info() << "irc: CTCP " << verb << " from " << sender;
+    }
+}
+
+void
+IrcClient::try_alternate_nick()
+{
+    if (alternate_attempt_ >= config_.max_alternate_nicks) {
+        Log::error() << "irc: nick " << original_nick_ << " in use; giving up on "
+                     << config_.server;
+        handle_disconnect();
+        return;
+    }
+    ++alternate_attempt_;
+    current_nick_ = original_nick_ + std::string(alternate_attempt_, '_');
+    Log::warn() << "irc: nick in use; trying " << current_nick_;
+    queue_line("NICK " + current_nick_);
+}
+
+void
+IrcClient::queue_line(const std::string& line)
+{
+    if (state_ != State::registering && state_ != State::connected)
+        return;
+    std::string out = line;
+    if (out.size() > kMaxSendLength) {
+        Log::warn() << "irc: truncating outbound line (" << out.size() << " octets) to "
+                    << kMaxSendLength;
+        out.resize(kMaxSendLength);
+    }
+    out += "\r\n";
+    write_queue_.push_back(std::move(out));
+    if (!write_in_progress_)
+        do_write();
+}
+
+void
+IrcClient::do_write()
+{
+    if (write_queue_.empty() || write_in_progress_ || !socket_.is_open())
+        return;
+    write_in_progress_ = true;
+    boost::asio::async_write(socket_, boost::asio::buffer(write_queue_.front()),
+        [this](const boost::system::error_code& ec, std::size_t /*bytes*/) {
+            write_queue_.pop_front();
+            write_in_progress_ = false;
+            if (ec) {
+                Log::warn() << "irc: write failed: " << ec.message();
+                handle_disconnect();
+                return;
+            }
+            if (!write_queue_.empty())
+                do_write();
+        });
+}
+
+void
+IrcClient::handle_disconnect()
+{
+    if (state_ == State::disconnected)
+        return;
+    state_ = State::disconnected;
+    close_socket();
+    if (stopping_)
+        return;
+    Log::info() << "irc: disconnected from " << config_.server << "; reconnecting";
+    schedule_reconnect();
+}
+
+void
+IrcClient::schedule_reconnect()
+{
+    timer_.cancel();
+    timer_.expires_after(current_backoff_);
+    timer_.async_wait([this](const boost::system::error_code& ec) {
+        if (ec || stopping_)
+            return;
+        Log::info() << "irc: reconnecting to " << config_.server << ":" << config_.port;
+        do_resolve();
+    });
+    // Grow the delay for the attempt after this one; reset on registration.
+    current_backoff_ = std::min(current_backoff_ * 2, config_.reconnect_max_delay);
+}
+
+void
+IrcClient::schedule_rejoin(const std::string& channel)
+{
+    timer_.cancel();
+    timer_.expires_after(kick_rejoin_backoff_);
+    timer_.async_wait([this, channel](const boost::system::error_code& ec) {
+        if (ec || stopping_)
+            return;
+        if (state_ != State::connected)
+            return;
+        Log::info() << "irc: rejoining " << channel;
+        queue_line("JOIN " + channel);
+        kick_rejoin_backoff_ = std::min(kick_rejoin_backoff_ * 2, config_.reconnect_max_delay);
+    });
+}
+
+void
+IrcClient::reset_backoff()
+{
+    current_backoff_ = config_.reconnect_delay;
+}
+
+void
+IrcClient::close_socket()
+{
+    boost::system::error_code ec;
+    socket_.close(ec);
+    state_ = State::disconnected;
+    write_queue_.clear();
+    write_in_progress_ = false;
+    line_buffer_.clear();
+}
+
+} // namespace dqvn

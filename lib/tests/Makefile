@@ -6,8 +6,13 @@ include $(TOPDIR)/makefiles/start.mk
 include $(TOPDIR)/makefiles/libdqvn.mk
 include $(TOPDIR)/makefiles/lib/cppunit.mk
 include $(TOPDIR)/makefiles/lib/boost_log.mk
+include $(TOPDIR)/makefiles/lib/boost_asio.mk
 
+# irc-client-harness connects to a real IRC server, so it is built by `make`
+# but deliberately NOT run by `make test` (there is no server to connect to in
+# CI); the mock-server unit tests in test_irc_client.cpp cover the behavior.
 TESTEXES=dqvn-lib-test$E
+EXES=irc-client-harness$E
 
 INCPATH += ../include
 INCPATH += $(INC_CPPUNIT)
@@ -16,11 +21,21 @@ INCPATH += $(INC_CPPUNIT)
 # library define must precede them; see boost_log.mk.
 CPPFLAGS += $(LIB_BOOST_LOG_DEFS)
 
-dqvn-lib-test_CXXFILES = test_dqvn.cpp test_dqvn_crypto.cpp
+dqvn-lib-test_CXXFILES = test_dqvn.cpp test_dqvn_crypto.cpp test_irc_client.cpp
 dqvn-lib-test_OBJS = $(dqvn-lib-test_CXXFILES:.cpp=$O)
-dqvn-lib-test_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT) $(LIB_BOOST_LOG)
+dqvn-lib-test_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
 dqvn-lib-test_LDPATH = $(LIB_DQVN_LDPATH)
 dqvn-lib-test: $(dqvn-lib-test_OBJS)
+
+# Command-line test harness for IrcClient.  It is an EXE (not a TESTEXE) so it
+# is linked against libdqvn like any other binary; see the EXES rules in
+# rules.mk.  Run it manually against a live server; it prints the channel's
+# nick list on join and each subsequent user join.
+irc-client-harness_CXXFILES = irc-client-harness.cpp
+irc-client-harness_OBJS = $(irc-client-harness_CXXFILES:.cpp=$O)
+irc-client-harness_LIBS = $(LIB_DQVN) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
+irc-client-harness_LDPATH = $(LIB_DQVN_LDPATH)
+irc-client-harness: $(irc-client-harness_OBJS)
 
 # include the main makefiles
 include $(TOPDIR)/makefiles/rules.mk
