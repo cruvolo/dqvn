@@ -273,6 +273,7 @@ run_canonical_submission(const std::string& keyfile, CommandResult& result)
 {
     result = run_client({
         "test-submission",
+        "--no-discovery",
         "--quiet",
         "--mycall", "K1ABC",
         "--theircall", "W2DEF",
@@ -303,6 +304,7 @@ public:
         CPPUNIT_ASSERT(contains(r.out, "Usage:"));
         CPPUNIT_ASSERT(contains(r.out, "version"));
         CPPUNIT_ASSERT(contains(r.out, "test-submission"));
+        CPPUNIT_ASSERT(contains(r.out, "--no-discovery"));
         CPPUNIT_ASSERT(r.err.empty());
     }
 
@@ -323,7 +325,8 @@ public:
 
     void testVersionCommand()
     {
-        const CommandResult r = run_client({"version"});
+        // --no-discovery keeps the startup IRC join out of this test.
+        const CommandResult r = run_client({"version", "--no-discovery"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(contains(r.out, "dqvn-client"));
         CPPUNIT_ASSERT(r.err.empty());
@@ -366,6 +369,7 @@ public:
         // Omit --theircall; every QSO field except --awards is required.
         const CommandResult r = run_client({
             "test-submission",
+            "--no-discovery",
             "--mycall", "K1ABC",
             "--utctime", "2026-04-10T12:01:00Z",
             "--mode", "SSB",
@@ -398,6 +402,7 @@ public:
         const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
         const CommandResult r = run_client({
             "test-submission",
+            "--no-discovery",
             "--mycall", "K1ABC",
             "--theircall", "W2DEF",
             "--utctime", "2026-04-10T12:01:00Z",
@@ -414,6 +419,7 @@ public:
     {
         const CommandResult r = run_client({
             "test-submission",
+            "--no-discovery",
             "--mycall", "K1ABC",
             "--theircall", "W2DEF",
             "--utctime", "2026-04-10T12:01:00Z",
@@ -431,6 +437,7 @@ public:
         const TempKeyFile key(std::vector<uint8_t>(16, 0x42));
         const CommandResult r = run_client({
             "test-submission",
+            "--no-discovery",
             "--mycall", "K1ABC",
             "--theircall", "W2DEF",
             "--utctime", "2026-04-10T12:01:00Z",
@@ -459,6 +466,7 @@ public:
         const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
         const CommandResult r = run_client({
             "test-submission",
+            "--no-discovery",
             "--quiet",
             "--mycall", "K1ABC",
             "--theircall", "W2DEF",
@@ -518,6 +526,7 @@ public:
 
         const CommandResult side_a = run_client({
             "test-submission",
+            "--no-discovery",
             "--quiet",
             "--mycall", "K1ABC",
             "--theircall", "W2DEF",
@@ -529,6 +538,7 @@ public:
         });
         const CommandResult side_b = run_client({
             "test-submission",
+            "--no-discovery",
             "--quiet",
             "--mycall", "W2DEF",
             "--theircall", "K1ABC",
@@ -596,9 +606,35 @@ public:
     }
 };
 
+// Suite for the startup IRC peer discovery.  The discovery itself needs a live
+// IRC server (the mock-server tests live in the library's test_irc_client.cpp,
+// and the nick decoder is covered in the library's PublicIpAddressSuite), so
+// here the tests cover the command-line surface around it: the --no-discovery
+// switch and its presence in help.
+class DiscoverySuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(DiscoverySuite);
+    CPPUNIT_TEST(testNoDiscoverySkipsIrc);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testNoDiscoverySkipsIrc()
+    {
+        // With --no-discovery the client runs the command without starting any
+        // IRC client: no "irc:" or "peer" lines appear on stdout.
+        const CommandResult r = run_client({"version", "--no-discovery"});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "dqvn-client"));
+        CPPUNIT_ASSERT(!contains(r.out, "irc:"));
+        CPPUNIT_ASSERT(!contains(r.out, "peer"));
+        CPPUNIT_ASSERT(r.err.empty());
+    }
+};
+
 CPPUNIT_TEST_SUITE_REGISTRATION(UsageSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(ErrorSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(SubmissionSuite);
+CPPUNIT_TEST_SUITE_REGISTRATION(DiscoverySuite);
 
 // Report each test's outcome on stdout as it runs: "PASS <name>" or
 // "FAIL <name>".  Detailed failure diagnostics are printed at the end by the

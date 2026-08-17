@@ -8,6 +8,7 @@ include $(TOPDIR)/makefiles/start.mk
 # include any outside component makefiles here
 include $(TOPDIR)/makefiles/libdqvn.mk
 include $(TOPDIR)/makefiles/lib/boost_program_options.mk
+include $(TOPDIR)/makefiles/lib/boost_asio.mk
 
 INCPATH += $(LIB_DQVN_INC)
 # The submission JSON (and the awards option) are built with nlohmann::json;
@@ -29,7 +30,7 @@ EXES = dqvn-client$E
 dqvn-client_CXXFILES = dqvn-client.cpp
 #dqvn-client_CFILES = file3.c file4.c
 dqvn-client_OBJS = $(dqvn-client_CFILES:.c=$O) $(dqvn-client_CXXFILES:.cpp=$O)
-dqvn-client_LIBS = $(LIB_DQVN) $(LIB_BOOST_PROGRAM_OPTIONS)
+dqvn-client_LIBS = $(LIB_DQVN) $(LIB_BOOST_PROGRAM_OPTIONS) $(LIB_BOOST_ASIO)
 dqvn-client: $(dqvn-client_OBJS)
 
 # include the main makefiles

@@ -6,6 +6,7 @@
 #include "Base64.h"
 #include "Log.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <set>
 #include <stdexcept>
@@ -355,5 +356,56 @@ namespace dqvn
             identity.username = Base64::encode_urlsafe(short_bytes);
         }
         return identity;
+    }
+
+    IrcPeer
+    irc_peer_from_nick(const std::string& nick)
+    {
+        static constexpr char kPrefix[] = "__";
+        const std::string::size_type prefix_len = sizeof(kPrefix) - 1;
+        if (nick.size() < prefix_len ||
+            nick.compare(0, prefix_len, kPrefix) != 0) {
+            throw std::invalid_argument(
+                "irc_peer_from_nick: nick \"" + nick +
+                "\" has no \"" + kPrefix + "\" discovery prefix");
+        }
+
+        // The body is the same base64url string irc_identity_from_address
+        // encoded.
+        std::vector<uint8_t> bytes;
+        try {
+            bytes = Base64::decode(nick.substr(prefix_len));
+        } catch (const std::invalid_argument& e) {
+            throw std::invalid_argument("irc_peer_from_nick: nick \"" + nick +
+                                        "\" is not valid base64url: " +
+                                        e.what());
+        }
+
+        // The encoded value is the address bytes in network byte order followed
+        // by the 16-bit port in network byte order: 6 bytes for IPv4, 18 for
+        // IPv6.
+        if (bytes.size() != 6 && bytes.size() != 18) {
+            throw std::invalid_argument(
+                "irc_peer_from_nick: nick \"" + nick + "\" decodes to " +
+                std::to_string(bytes.size()) +
+                " bytes; expected 6 (IPv4 + port) or 18 (IPv6 + port)");
+        }
+
+        const uint16_t port =
+            (static_cast<uint16_t>(bytes[bytes.size() - 2]) << 8) |
+            static_cast<uint16_t>(bytes[bytes.size() - 1]);
+
+        IrcPeer peer;
+        peer.port = port;
+        if (bytes.size() == 6) {
+            boost::asio::ip::address_v4::bytes_type addr{};
+            std::copy(bytes.begin(), bytes.begin() + 4, addr.begin());
+            peer.address = boost::asio::ip::address_v4(addr);
+        } else {
+            boost::asio::ip::address_v6::bytes_type addr{};
+            std::copy(bytes.begin(), bytes.begin() + 16, addr.begin());
+            peer.address = boost::asio::ip::address_v6(addr);
+        }
+        return peer;
     }
 }

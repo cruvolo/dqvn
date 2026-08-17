@@ -1139,6 +1139,9 @@ class PublicIpAddressSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testParseIpifyResponse);
     CPPUNIT_TEST(testIrcIdentityFromAddressV4);
     CPPUNIT_TEST(testIrcIdentityFromAddressV6);
+    CPPUNIT_TEST(testIrcPeerFromNickRoundTripV4);
+    CPPUNIT_TEST(testIrcPeerFromNickRoundTripV6);
+    CPPUNIT_TEST(testIrcPeerFromNickMalformed);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1151,6 +1154,9 @@ public:
     void testParseIpifyResponse();
     void testIrcIdentityFromAddressV4();
     void testIrcIdentityFromAddressV6();
+    void testIrcPeerFromNickRoundTripV4();
+    void testIrcPeerFromNickRoundTripV6();
+    void testIrcPeerFromNickMalformed();
 };
 
 // Parse an IPv4 or IPv6 address string, failing the test if it is malformed.
@@ -1419,6 +1425,70 @@ PublicIpAddressSuite::testIrcIdentityFromAddressV6()
     // The IPv6 username is shorter than the nick body (low 32 bits plus the
     // port, not the whole 128-bit address).
     CPPUNIT_ASSERT(id.username.size() < id.nick.size());
+}
+
+void
+PublicIpAddressSuite::testIrcPeerFromNickRoundTripV4()
+{
+    // Encode then decode restores the original address and port for IPv4.
+    const uint16_t ports[] = {1, 16230, 6667, 65535};
+    for (uint16_t port : ports) {
+        const dqvn::IrcIdentity id =
+            dqvn::irc_identity_from_address(test_v4("127.0.0.1"), port);
+        const dqvn::IrcPeer peer = dqvn::irc_peer_from_nick(id.nick);
+        CPPUNIT_ASSERT(peer.address.is_v4());
+        CPPUNIT_ASSERT_EQUAL(std::string("127.0.0.1"), peer.address.to_string());
+        CPPUNIT_ASSERT_EQUAL(port, peer.port);
+    }
+
+    // The golden value from the encoder test: 8.8.8.8:6667.
+    const dqvn::IrcPeer peer = dqvn::irc_peer_from_nick("__CAgICBoL");
+    CPPUNIT_ASSERT(peer.address.is_v4());
+    CPPUNIT_ASSERT_EQUAL(std::string("8.8.8.8"), peer.address.to_string());
+    CPPUNIT_ASSERT_EQUAL(static_cast<uint16_t>(6667), peer.port);
+}
+
+void
+PublicIpAddressSuite::testIrcPeerFromNickRoundTripV6()
+{
+    // Encode then decode restores the original address and port for IPv6.
+    const uint16_t ports[] = {1, 16230, 9999, 65535};
+    for (uint16_t port : ports) {
+        const dqvn::IrcIdentity id =
+            dqvn::irc_identity_from_address(test_v6("2606:4700:4700::1111"), port);
+        const dqvn::IrcPeer peer = dqvn::irc_peer_from_nick(id.nick);
+        CPPUNIT_ASSERT(peer.address.is_v6());
+        CPPUNIT_ASSERT_EQUAL(std::string("2606:4700:4700::1111"),
+                             peer.address.to_string());
+        CPPUNIT_ASSERT_EQUAL(port, peer.port);
+    }
+
+    // The golden value from the encoder test: 2606:4700:4700::1111:9999.
+    const dqvn::IrcPeer peer = dqvn::irc_peer_from_nick("__JgZHAEcAAAAAAAAAAAAREScP");
+    CPPUNIT_ASSERT(peer.address.is_v6());
+    CPPUNIT_ASSERT_EQUAL(std::string("2606:4700:4700::1111"),
+                         peer.address.to_string());
+    CPPUNIT_ASSERT_EQUAL(static_cast<uint16_t>(9999), peer.port);
+}
+
+void
+PublicIpAddressSuite::testIrcPeerFromNickMalformed()
+{
+    // A nick that is not a discovery nick: missing, short, or wrong prefix.
+    CPPUNIT_ASSERT_THROW(dqvn::irc_peer_from_nick(""), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::irc_peer_from_nick("fwAAAT9m"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::irc_peer_from_nick("_fwAAAT9m"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::irc_peer_from_nick("__"), std::invalid_argument);
+
+    // The body must be valid base64url.
+    CPPUNIT_ASSERT_THROW(dqvn::irc_peer_from_nick("__!!!!"), std::invalid_argument);
+
+    // The decoded body must be 6 (IPv4 + port) or 18 (IPv6 + port) bytes.
+    // "AAAAAAA" is 7 base64url chars decoding to 5 zero bytes; the 16-char
+    // body decodes to 12 zero bytes.
+    CPPUNIT_ASSERT_THROW(dqvn::irc_peer_from_nick("__AAAAAAA"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::irc_peer_from_nick("__AAAAAAAAAAAAAAAA"),
+                         std::invalid_argument);
 }
 
 // Exercises dqvn::Timestamp parsing against known unix epoch instants,

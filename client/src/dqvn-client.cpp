@@ -1,17 +1,24 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
 
+#include <boost/asio/io_context.hpp>
 #include <boost/program_options.hpp>
 
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <random>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include <IrcClient.h>
+#include <PublicIpAddress.h>
 #include <Qso.h>
 #include <crypto/Ed25519KeyPair.h>
 #include <libdqvn.h>
@@ -36,7 +43,8 @@ global_options()
     desc.add_options()
         ("help,h", "print this help message and exit")
         ("debug", "enable debug-level logging")
-        ("quiet", "only log warnings and above");
+        ("quiet", "only log warnings and above")
+        ("no-discovery", "do not join the IRC peer-discovery channel on startup");
     return desc;
 }
 
@@ -179,6 +187,111 @@ test_submission_command(const po::variables_map& vm)
     }
 }
 
+// A random alphanumeric string of `length` characters.  The first character is
+// always a letter: RFC 2812 forbids a nick that begins with a digit, and the
+// same generator is used for the USER username, where that restriction is
+// harmless.  std::random_device seeds a std::mt19937; the value is only a
+// channel handle, not a secret.
+std::string
+random_alnum(std::size_t length)
+{
+    static constexpr char kLetters[] =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    static constexpr char kAlnum[] =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    static std::mt19937 rng(std::random_device{}());
+
+    std::string s;
+    s.reserve(length);
+    if (length > 0) {
+        const std::size_t letter_count = sizeof(kLetters) - 1;
+        s.push_back(kLetters[std::uniform_int_distribution<std::size_t>(
+            0, letter_count - 1)(rng)]);
+    }
+    for (std::size_t i = s.size(); i < length; ++i) {
+        const std::size_t alnum_count = sizeof(kAlnum) - 1;
+        s.push_back(kAlnum[std::uniform_int_distribution<std::size_t>(
+            0, alnum_count - 1)(rng)]);
+    }
+    return s;
+}
+
+// Join the IRC peer-discovery channel and log the nodes found there, then
+// disconnect and return so the caller can continue with the command.  The
+// server, port, and channel are hardcoded to the same values the node uses
+// (see dqvn-node.cpp).  Discovery is best-effort: an unreachable server is
+// given up on after a timeout rather than allowed to hang the client.
+void
+run_peer_discovery()
+{
+    static constexpr char kDiscoveryServer[] = "irc.oftc.net";
+    static constexpr uint16_t kDiscoveryPort = 6667;
+    static constexpr char kDiscoveryChannel[] = "#dqvn-peers-test";
+    static constexpr std::chrono::seconds kDiscoveryTimeout(10);
+
+    boost::asio::io_context io;
+    dqvn::IrcClient::Config config;
+    config.server = kDiscoveryServer;
+    config.port = kDiscoveryPort;
+    config.nick = random_alnum(16);
+    config.username = random_alnum(8);
+    config.realname = config.nick;
+    config.channel = kDiscoveryChannel;
+
+    dqvn::IrcClient client(io, config);
+
+    // The channel's nick list ends the exchange: decode each nick with the
+    // discovery prefix to the address and port it advertises and log it at
+    // info level, ignore every other nick, then quit and let the caller
+    // continue.
+    bool got_names = false;
+    client.set_nicklist_callback(
+        [&](const std::string&, const std::vector<std::string>& nicks) {
+            for (const std::string& nick : nicks) {
+                if (nick.size() < 2 || nick.compare(0, 2, "__") != 0)
+                    continue;
+                try {
+                    const dqvn::IrcPeer peer = dqvn::irc_peer_from_nick(nick);
+                    Log::info() << "peer discovered: " << peer.address.to_string()
+                                << ":" << peer.port << " (nick " << nick << ")";
+                } catch (const std::invalid_argument& e) {
+                    Log::warn() << "peer discovery: ignoring malformed nick \""
+                                << nick << "\": " << e.what();
+                }
+            }
+            got_names = true;
+            client.quit("peer discovery complete");
+        });
+
+    client.start();
+
+    // Drive the exchange until the nick list arrives or the deadline passes.
+    // While disconnected the IrcClient keeps rescheduling reconnect timers, so
+    // io_context::run_for() slices the loop; the callback above sets
+    // got_names and quits the client, which leaves no work for the loop.
+    const std::chrono::steady_clock::time_point start =
+        std::chrono::steady_clock::now();
+    while (!got_names &&
+           std::chrono::steady_clock::now() - start < kDiscoveryTimeout) {
+        io.run_for(std::chrono::milliseconds(100));
+    }
+
+    if (!got_names) {
+        Log::warn() << "peer discovery timed out after "
+                    << kDiscoveryTimeout.count()
+                    << "s; continuing without peers";
+        client.quit("peer discovery timeout");
+        // Abandon any in-flight connect/read so io.run() returns now; the
+        // IrcClient is destroyed (closing the socket) at scope end.
+        io.stop();
+        return;
+    }
+
+    // The callback quit the client; drain the QUIT and the socket close so the
+    // disconnect completes cleanly before the io_context is destroyed.
+    io.run();
+}
+
 } // namespace
 
 int
@@ -252,7 +365,8 @@ main(int argc, char* argv[])
     const std::set<std::string> allowed = test_submission_option_names();
     for (const auto& entry : vm) {
         const std::string& key = entry.first;
-        if (key == "command" || key == "help" || key == "debug" || key == "quiet")
+        if (key == "command" || key == "help" || key == "debug" || key == "quiet"
+            || key == "no-discovery")
             continue;
         if (command != "test-submission" || !allowed.count(key)) {
             std::cerr << "error: option --" << key << " is not valid for the \""
@@ -261,12 +375,27 @@ main(int argc, char* argv[])
         }
     }
 
+    // Reject an unknown command before peer discovery runs, so a typo fails
+    // fast instead of first spending up to the discovery timeout on the
+    // network.
+    if (command != "version" && command != "test-submission") {
+        std::cerr << "error: unknown command \"" << command << "\"\n";
+        print_usage(std::cerr);
+        return EXIT_FAILURE;
+    }
+
+    // Startup peer discovery: join the IRC discovery channel, log the nodes
+    // found there, then disconnect and run the command.  Discovery is
+    // best-effort; a failure must not stop the client from proceeding.
+    if (!vm.count("no-discovery")) {
+        try {
+            run_peer_discovery();
+        } catch (const std::exception& e) {
+            Log::warn() << "peer discovery failed: " << e.what();
+        }
+    }
+
     if (command == "version")
         return version_command();
-    if (command == "test-submission")
-        return test_submission_command(vm);
-
-    std::cerr << "error: unknown command \"" << command << "\"\n";
-    print_usage(std::cerr);
-    return EXIT_FAILURE;
+    return test_submission_command(vm);
 }
