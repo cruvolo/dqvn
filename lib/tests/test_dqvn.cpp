@@ -228,7 +228,7 @@ Base64Suite::testDecodeInvalidCharacters()
     // decoded to nothing.  This matters for a network-facing library: garbage
     // from a peer must surface as an error, never be mistaken for a real QSL.
     // (Whitespace-only input is the exception: RFC 4648 whitespace is stripped
-    // before validation, so it decodes to nothing rather than throwing — see
+    // before validation, so it decodes to nothing rather than throwing -- see
     // testDecodeIgnoresWhitespace.)
     const std::vector<std::string> garbage = {
         "!", "#", "%", "%%%%", "$^&*",
