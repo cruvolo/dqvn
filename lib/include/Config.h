@@ -83,7 +83,7 @@ namespace dqvn::config
     class Config
     {
     public:
-        // Filename of the configuration file, config.json in the platform
+        // Filename of the configuration file, config.jsonc in the platform
         // configuration directory (dqvn::Platform::config_directory()).
         static std::string config_path();
 

@@ -48,7 +48,7 @@ global_options()
         ("quiet", "only log warnings and above")
         ("no-discovery", "do not join the IRC peer-discovery channel on startup")
         ("config", po::value<std::string>(),
-         "path to the configuration file (default: config.json in the platform config directory)");
+         "path to the configuration file (default: config.jsonc in the platform config directory)");
     return desc;
 }
 

@@ -50,7 +50,7 @@ options()
         ("logstdout", "write logs to standard output (requires --foreground)")
         ("no-discovery", "do not start the IRC peer-discovery clients")
         ("config", po::value<std::string>(),
-         "path to the configuration file (default: config.json in the platform config directory)");
+         "path to the configuration file (default: config.jsonc in the platform config directory)");
     return desc;
 }
 

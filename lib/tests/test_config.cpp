@@ -102,7 +102,7 @@ ConfigSuite::tearDown()
 void
 ConfigSuite::testWritesDefaultWhenMissing()
 {
-    const fs::path path = scratch_dir() / "config.json";
+    const fs::path path = scratch_dir() / "config.jsonc";
     dqvn::config::Config cfg(path.string());
 
     CPPUNIT_ASSERT(fs::exists(path));
@@ -124,7 +124,7 @@ ConfigSuite::testWritesDefaultWhenMissing()
 void
 ConfigSuite::testLoadsJsoncWithComments()
 {
-    const fs::path path = scratch_dir() / "config.json";
+    const fs::path path = scratch_dir() / "config.jsonc";
     write_text(path,
                "// a leading comment\n"
                "{\n"
@@ -143,7 +143,7 @@ ConfigSuite::testLoadsJsoncWithComments()
 void
 ConfigSuite::testPartialConfigKeepsDefaults()
 {
-    const fs::path path = scratch_dir() / "config.json";
+    const fs::path path = scratch_dir() / "config.jsonc";
     write_text(path, "{}");
     dqvn::config::Config cfg(path.string());
     CPPUNIT_ASSERT_EQUAL(std::string("test"), cfg.network());
@@ -161,7 +161,7 @@ ConfigSuite::testPartialConfigKeepsDefaults()
 void
 ConfigSuite::testSettersAndSaveRoundTrip()
 {
-    const fs::path path = scratch_dir() / "config.json";
+    const fs::path path = scratch_dir() / "config.jsonc";
     dqvn::config::Config cfg(path.string());
     cfg.set_network("main");
     cfg.set_callsign("K2CR");
@@ -185,7 +185,7 @@ ConfigSuite::testSettersAndSaveRoundTrip()
 void
 ConfigSuite::testOptionalFieldClear()
 {
-    const fs::path path = scratch_dir() / "config.json";
+    const fs::path path = scratch_dir() / "config.jsonc";
     dqvn::config::Config cfg(path.string());
     CPPUNIT_ASSERT(!cfg.node_listen_port().has_value());
     cfg.set_node_listen_port(17000);
@@ -204,7 +204,7 @@ ConfigSuite::testOptionalFieldClear()
 void
 ConfigSuite::testNetworkParsing()
 {
-    const fs::path path = scratch_dir() / "config.json";
+    const fs::path path = scratch_dir() / "config.jsonc";
     dqvn::config::Config cfg(path.string());
     const std::vector<dqvn::config::Network> networks = cfg.networks();
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), networks.size());
@@ -234,7 +234,7 @@ ConfigSuite::testNetworkParsing()
 void
 ConfigSuite::testNetworkDefaultsFromDefaultConfig()
 {
-    const fs::path path = scratch_dir() / "config.json";
+    const fs::path path = scratch_dir() / "config.jsonc";
     write_text(path,
                "{ \"networks\": ["
                "  { \"name\": \"custom\", \"defaultNodePort\": 16250, "
@@ -254,7 +254,7 @@ ConfigSuite::testNetworkDefaultsFromDefaultConfig()
 void
 ConfigSuite::testHashProfilesFromNestedParams()
 {
-    const fs::path path = scratch_dir() / "config.json";
+    const fs::path path = scratch_dir() / "config.jsonc";
     dqvn::config::Config cfg(path.string());
     const std::vector<dqvn::config::Network> networks = cfg.networks();
     for (const dqvn::config::Network& network : networks) {
@@ -276,7 +276,7 @@ ConfigSuite::testHashProfilesFromNestedParams()
 void
 ConfigSuite::testNetworkRoundTrip()
 {
-    const fs::path path = scratch_dir() / "config.json";
+    const fs::path path = scratch_dir() / "config.jsonc";
     dqvn::config::Config cfg(path.string());
     std::vector<dqvn::config::Network> networks = cfg.networks();
     networks[0].irc.server = "irc.example.net";
@@ -298,7 +298,7 @@ ConfigSuite::testNetworkRoundTrip()
 void
 ConfigSuite::testBadConfigThrows()
 {
-    const fs::path path = scratch_dir() / "config.json";
+    const fs::path path = scratch_dir() / "config.jsonc";
     write_text(path, "{ \"network\": ");
     CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
 
@@ -318,7 +318,7 @@ ConfigSuite::testBadConfigThrows()
 void
 ConfigSuite::testLogDirPlaceholderResolved()
 {
-    const fs::path path = scratch_dir() / "config.json";
+    const fs::path path = scratch_dir() / "config.jsonc";
     dqvn::config::Config cfg(path.string());
     const std::string expected =
         (fs::path(dqvn::config::Config::config_dir()) / "logs").string();

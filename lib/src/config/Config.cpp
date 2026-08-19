@@ -25,7 +25,7 @@ namespace
 {
 
 // Filename of the configuration file, in the platform configuration directory.
-const char kConfigFilename[] = "config.json";
+const char kConfigFilename[] = "config.jsonc";
 
 // The built-in default configuration, the base64-encoded config-default.jsonc
 // embedded by the build (see lib/src/config/Makefile, "make derived").  Returns

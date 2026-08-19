@@ -1045,7 +1045,7 @@ ConfigSuite::testDefaultConfigCreated()
     NodeProcess proc = spawn_node_with_config_home(
         {"--foreground", "--logstderr", "--no-discovery"}, home.path());
     CPPUNIT_ASSERT(proc.wait_for_output("dqvn-node starting", 3000));
-    const std::string config_path = home.path() + "/dqvn/config.json";
+    const std::string config_path = home.path() + "/dqvn/config.jsonc";
     CPPUNIT_ASSERT_MESSAGE("node did not create its default configuration file",
                            wait_for_file_contains(config_path, "\"network\"", 2000));
     CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
@@ -1057,7 +1057,7 @@ ConfigSuite::testCustomConfigListenPort()
     // A --config file overrides the node's settings: the node binds the
     // file's node.listenPort instead of the network profile's default.
     TempConfigHome home;
-    const std::string config_path = home.path() + "/custom-config.json";
+    const std::string config_path = home.path() + "/custom-config.jsonc";
     write_file(config_path, "{ \"node\": { \"listenPort\": 16231 } }\n");
     NodeProcess proc = spawn_node({"--config", config_path, "--foreground",
                                    "--logstderr", "--no-discovery"});
@@ -1073,7 +1073,7 @@ ConfigSuite::testBadConfigRejected()
     // nonzero before starting.  The failure happens before daemonization, so
     // the invoking process carries the error out.
     TempConfigHome home;
-    const std::string config_path = home.path() + "/bad-config.json";
+    const std::string config_path = home.path() + "/bad-config.jsonc";
     write_file(config_path, "{ \"network\": ");
     const CommandResult r = run_node({"--config", config_path});
     CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
