@@ -1,10 +1,10 @@
 # (c)2026 Chris Ruvolo K2CR. All rights reserved.
 # License: LGPLv3 only
 
-# dqvn::crypto — match hashing (Argon2id on libargon2) and SHA-256/HMAC-SHA256
-# (on OpenSSL libcrypto).  Built as a static archive; consumers (the lib tests,
-# and later node/client) fold it in via libdqvn_crypto.mk rather than taking a
-# runtime dependency on another shared object.
+# dqvn::crypto -- match hashing (Argon2id on libargon2) and SHA-256/HMAC-SHA256
+# (on OpenSSL libcrypto).  Built as a static archive; consumer (libdqvn.so),
+# folds it in via libdqvn_crypto.mk rather than taking a dependency on another
+# shared object.
 
 # initialization makefile
 include $(TOPDIR)/makefiles/start.mk
