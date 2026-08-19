@@ -13,8 +13,8 @@ LIBS=libdqvn_config$A
 INCPATH += ../../include
 INCPATH += $(OUTDIR)
 
-$(OUTDIR)/DefaultConfig.h: config-default.json
-	python3 $(TOPDIR)/tools/file2header.py config-default.json "dqvn::config::defaultConfig" > $@
+$(OUTDIR)/DefaultConfig.h: config-default.jsonc
+	python3 $(TOPDIR)/tools/file2header.py config-default.jsonc "dqvn::config::defaultConfig" > $@
 
 DERIVEDFILES = $(OUTDIR)/DefaultConfig.h
 
