@@ -34,6 +34,7 @@
 #include "libdqvn.h"
 #include "Base64.h"
 #include "Bytes.h"
+#include "Config.h"
 #include "HashProfile.h"
 #include "Log.h"
 #include "Platform.h"
@@ -434,8 +435,9 @@ BytesSuite::testXor()
     CPPUNIT_ASSERT_THROW(dqvn::Bytes::xor_bytes(B6162, B616263), std::invalid_argument);
 }
 
-// Expected values for HashProfile::defaults(), matching the difficulty ratchet
-// in proposal.md ("Hash difficulty ratcheting").
+// Expected values for the default configuration's ratchet (the active
+// network's hashProfiles), matching the difficulty ratchet in proposal.md
+// ("Hash difficulty ratcheting").
 struct ExpectedProfile
 {
     const char* salt;
@@ -478,57 +480,49 @@ temp_config_path()
     return (std::filesystem::temp_directory_path() / "dqvn-hashprofile-test.json").string();
 }
 
-// Writes a config file, used to exercise the load() error paths.
-static void
-write_config_file(const std::string& path, const std::string& contents)
+// The active network's hash profiles from the built-in default configuration,
+// the source of the difficulty ratchet now that the standalone
+// HashProfile::defaults()/save()/load() file API is gone.  A Config is
+// constructed from a throwaway path so the shipped default document is used,
+// never the operator's config home.
+static std::vector<HashProfile>
+default_profiles()
 {
-    std::ofstream out(path);
-    CPPUNIT_ASSERT(out.is_open());
-    out << contents;
-    CPPUNIT_ASSERT(out.good());
+    const std::string path = temp_config_path();
+    const dqvn::config::Config cfg(path);
+    const std::optional<dqvn::config::Network> active =
+        cfg.network_by_name(cfg.network());
+    CPPUNIT_ASSERT(active.has_value());
+    return active->hash_profiles;
 }
 
 // Tests for dqvn::HashProfile: the difficulty-ratchet profiles from
-// proposal.md, date/timestamp lookup, JSON serialization, and the
-// $HOME/.config/dqvn/ config-file persistence.
+// proposal.md (sourced from the default configuration's active network),
+// date/timestamp lookup, overlap validation, and JSON serialization.
 class HashProfileSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(HashProfileSuite);
-    CPPUNIT_TEST(testDefaultsRatchet);
+    CPPUNIT_TEST(testConfigDefaultRatchet);
     CPPUNIT_TEST(testGetForDate);
     CPPUNIT_TEST(testGetForDateOutOfRange);
     CPPUNIT_TEST(testGetForDateMalformed);
     CPPUNIT_TEST(testGetForTimestamp);
     CPPUNIT_TEST(testGetForTimestampOutOfRange);
     CPPUNIT_TEST(testGetForYearGap);
-    CPPUNIT_TEST(testConfigPath);
-    CPPUNIT_TEST(testSaveLoadRoundTrip);
-    CPPUNIT_TEST(testSaveCreatesDirectories);
-    CPPUNIT_TEST(testSaveBareFilename);
-    CPPUNIT_TEST(testLoadMissingFileReturnsDefaults);
-    CPPUNIT_TEST(testLoadMalformedConfig);
-    CPPUNIT_TEST(testLoadOverlappingRejected);
-    CPPUNIT_TEST(testSaveOverlappingRejected);
+    CPPUNIT_TEST(testCheckNoOverlap);
     CPPUNIT_TEST(testJsonRoundTrip);
     CPPUNIT_TEST(testFromJsonInvalid);
     CPPUNIT_TEST_SUITE_END();
 
 public:
-    void testDefaultsRatchet();
+    void testConfigDefaultRatchet();
     void testGetForDate();
     void testGetForDateOutOfRange();
     void testGetForDateMalformed();
     void testGetForTimestamp();
     void testGetForTimestampOutOfRange();
     void testGetForYearGap();
-    void testConfigPath();
-    void testSaveLoadRoundTrip();
-    void testSaveCreatesDirectories();
-    void testSaveBareFilename();
-    void testLoadMissingFileReturnsDefaults();
-    void testLoadMalformedConfig();
-    void testLoadOverlappingRejected();
-    void testSaveOverlappingRejected();
+    void testCheckNoOverlap();
     void testJsonRoundTrip();
     void testFromJsonInvalid();
 };
@@ -536,9 +530,9 @@ public:
 CPPUNIT_TEST_SUITE_REGISTRATION(HashProfileSuite);
 
 void
-HashProfileSuite::testDefaultsRatchet()
+HashProfileSuite::testConfigDefaultRatchet()
 {
-    const std::vector<HashProfile> defs = HashProfile::defaults();
+    const std::vector<HashProfile> defs = default_profiles();
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(6), defs.size());
     for (size_t i = 0; i < defs.size(); ++i) {
         CPPUNIT_ASSERT_EQUAL(std::string("argon2id"), defs[i].algorithm);
@@ -555,7 +549,7 @@ HashProfileSuite::testDefaultsRatchet()
 void
 HashProfileSuite::testGetForDate()
 {
-    const std::vector<HashProfile> defs = HashProfile::defaults();
+    const std::vector<HashProfile> defs = default_profiles();
     // The first profile has an open lower bound: any year <= 2026.
     CPPUNIT_ASSERT_EQUAL(std::string(kExpectedRatchet[0].salt), HashProfile::get_for_date("1900-01-01", defs).salt);
     CPPUNIT_ASSERT_EQUAL(std::string(kExpectedRatchet[0].salt), HashProfile::get_for_date("2026-01-01", defs).salt);
@@ -580,7 +574,7 @@ HashProfileSuite::testGetForDate()
 void
 HashProfileSuite::testGetForDateOutOfRange()
 {
-    const std::vector<HashProfile> defs = HashProfile::defaults();
+    const std::vector<HashProfile> defs = default_profiles();
     // The ratchet table ends at 2031; later dates have no profile yet.
     CPPUNIT_ASSERT_THROW(HashProfile::get_for_date("2032-01-01", defs), std::out_of_range);
     CPPUNIT_ASSERT_THROW(HashProfile::get_for_date("2032", defs), std::out_of_range);
@@ -590,7 +584,7 @@ HashProfileSuite::testGetForDateOutOfRange()
 void
 HashProfileSuite::testGetForDateMalformed()
 {
-    const std::vector<HashProfile> defs = HashProfile::defaults();
+    const std::vector<HashProfile> defs = default_profiles();
     // Too short to contain a year.
     CPPUNIT_ASSERT_THROW(HashProfile::get_for_date("", defs), std::invalid_argument);
     CPPUNIT_ASSERT_THROW(HashProfile::get_for_date("202", defs), std::invalid_argument);
@@ -605,7 +599,7 @@ HashProfileSuite::testGetForDateMalformed()
 void
 HashProfileSuite::testGetForTimestamp()
 {
-    const std::vector<HashProfile> defs = HashProfile::defaults();
+    const std::vector<HashProfile> defs = default_profiles();
     // Timestamps are interpreted as UTC; the UTC year selects the profile.
     CPPUNIT_ASSERT_EQUAL(std::string(kExpectedRatchet[0].salt), HashProfile::get_for_timestamp(1767225600, defs).salt);  // 2026-01-01 00:00:00Z
     CPPUNIT_ASSERT_EQUAL(std::string(kExpectedRatchet[0].salt), HashProfile::get_for_timestamp(1798761599, defs).salt);  // 2026-12-31 23:59:59Z
@@ -618,7 +612,7 @@ HashProfileSuite::testGetForTimestamp()
 void
 HashProfileSuite::testGetForTimestampOutOfRange()
 {
-    const std::vector<HashProfile> defs = HashProfile::defaults();
+    const std::vector<HashProfile> defs = default_profiles();
     CPPUNIT_ASSERT_THROW(HashProfile::get_for_timestamp(1956528000, defs), std::out_of_range);  // 2032-01-01 00:00:00Z
 }
 
@@ -635,174 +629,36 @@ HashProfileSuite::testGetForYearGap()
 }
 
 void
-HashProfileSuite::testConfigPath()
+HashProfileSuite::testCheckNoOverlap()
 {
-    // The config lives in the platform configuration directory, which on
-    // Linux is $XDG_CONFIG_HOME/dqvn with a $HOME/.config/dqvn fallback (see
-    // dqvn::Platform::config_directory()).  Unset XDG_CONFIG_HOME for the
-    // duration so the $HOME/.config branch is exercised deterministically;
-    // restore both variables afterwards so the environment is unchanged for
-    // any later test.
-    const bool had_xdg = (std::getenv("XDG_CONFIG_HOME") != nullptr);
-    const std::string saved_xdg = had_xdg ? std::string(std::getenv("XDG_CONFIG_HOME")) : std::string();
-    const bool had_home = (std::getenv("HOME") != nullptr);
-    const std::string saved_home = had_home ? std::string(std::getenv("HOME")) : std::string();
+    // The default configuration's ratchet is non-overlapping: every year is
+    // covered by exactly one profile, so the check must accept it.
+    const std::vector<HashProfile> defaults = default_profiles();
+    CPPUNIT_ASSERT_NO_THROW(HashProfile::check_no_overlap(defaults));
 
-    ::unsetenv("XDG_CONFIG_HOME");  // POSIX; these live in the global namespace, not std
-    const char* home = std::getenv("HOME");
-    CPPUNIT_ASSERT(home != nullptr);
-    const std::string path = HashProfile::config_path();
-    CPPUNIT_ASSERT(path.rfind(home, 0) == 0);
-    CPPUNIT_ASSERT(path.find("/.config/dqvn/hashprofiles.json") != std::string::npos);
-
-    // Without HOME (and XDG_CONFIG_HOME) the location cannot be determined.
-    ::unsetenv("HOME");
-    bool threw = false;
-    try {
-        (void)HashProfile::config_path();
-    } catch (const std::runtime_error&) {
-        threw = true;
-    }
-
-    // Restore the environment before asserting so a failure cannot leak state.
-    if (had_xdg) ::setenv("XDG_CONFIG_HOME", saved_xdg.c_str(), 1); else ::unsetenv("XDG_CONFIG_HOME");
-    if (had_home) ::setenv("HOME", saved_home.c_str(), 1); else ::unsetenv("HOME");
-    CPPUNIT_ASSERT(threw);
-}
-
-void
-HashProfileSuite::testSaveLoadRoundTrip()
-{
-    const std::string path = temp_config_path();
-    const std::vector<HashProfile> defs = HashProfile::defaults();
-    HashProfile::save(defs, path);
-    const std::vector<HashProfile> loaded = HashProfile::load(path);
-    CPPUNIT_ASSERT_EQUAL(defs.size(), loaded.size());
-    for (size_t i = 0; i < defs.size(); ++i) {
-        CPPUNIT_ASSERT_EQUAL(defs[i].salt, loaded[i].salt);
-        CPPUNIT_ASSERT_EQUAL(defs[i].algorithm, loaded[i].algorithm);
-        CPPUNIT_ASSERT_EQUAL(defs[i].version, loaded[i].version);
-        CPPUNIT_ASSERT_EQUAL(defs[i].iterations, loaded[i].iterations);
-        CPPUNIT_ASSERT_EQUAL(defs[i].memory_mib, loaded[i].memory_mib);
-        CPPUNIT_ASSERT_EQUAL(defs[i].parallelism, loaded[i].parallelism);
-        CPPUNIT_ASSERT_EQUAL(defs[i].first_year, loaded[i].first_year);
-        CPPUNIT_ASSERT_EQUAL(defs[i].last_year, loaded[i].last_year);
-    }
-    std::filesystem::remove(path);
-}
-
-void
-HashProfileSuite::testSaveCreatesDirectories()
-{
-    // save() creates the parent directories for the config file.
-    const std::string path =
-        (std::filesystem::temp_directory_path() / "dqvn-test-nested" / "sub" / "hp.json").string();
-    const std::vector<HashProfile> defs = HashProfile::defaults();
-    HashProfile::save(defs, path);
-    const std::vector<HashProfile> loaded = HashProfile::load(path);
-    CPPUNIT_ASSERT_EQUAL(defs.size(), loaded.size());
-    std::filesystem::remove_all(std::filesystem::temp_directory_path() / "dqvn-test-nested");
-}
-
-void
-HashProfileSuite::testSaveBareFilename()
-{
-    // A bare filename has no parent directory; save() must not try to create
-    // one (create_directories("") would fail) and should write to the cwd.
-    const std::string path = "dqvn-test-bare.json";
-    const std::vector<HashProfile> defs = HashProfile::defaults();
-    HashProfile::save(defs, path);
-    const std::vector<HashProfile> loaded = HashProfile::load(path);
-    CPPUNIT_ASSERT_EQUAL(defs.size(), loaded.size());
-    std::filesystem::remove(path);
-}
-
-void
-HashProfileSuite::testLoadMissingFileReturnsDefaults()
-{
-    const std::string path =
-        (std::filesystem::temp_directory_path() / "dqvn-hashprofile-missing.json").string();
-    std::filesystem::remove(path);  // ensure it is absent
-    const std::vector<HashProfile> loaded = HashProfile::load(path);
-    const std::vector<HashProfile> defs = HashProfile::defaults();
-    CPPUNIT_ASSERT_EQUAL(defs.size(), loaded.size());
-    CPPUNIT_ASSERT_EQUAL(defs[0].salt, loaded[0].salt);
-}
-
-void
-HashProfileSuite::testLoadMalformedConfig()
-{
-    const std::string path = temp_config_path();
-
-    // Not valid JSON at all.
-    write_config_file(path, "this is not json");
-    CPPUNIT_ASSERT_THROW(HashProfile::load(path), std::runtime_error);
-
-    // Valid JSON missing the "hash_profiles" array.
-    write_config_file(path, "{}");
-    CPPUNIT_ASSERT_THROW(HashProfile::load(path), std::runtime_error);
-
-    // "hash_profiles" present but not an array.
-    write_config_file(path, "{\"hash_profiles\": 42}");
-    CPPUNIT_ASSERT_THROW(HashProfile::load(path), std::runtime_error);
-
-    // An entry missing a required field.
-    write_config_file(path, "{\"hash_profiles\":[{\"algorithm\":\"argon2id\"}]}");
-    CPPUNIT_ASSERT_THROW(HashProfile::load(path), std::runtime_error);
-
-    // An entry whose year range is inverted.
-    write_config_file(path,
-        "{\"hash_profiles\":[{\"algorithm\":\"argon2id\",\"version\":\"1.3\",\"salt\":\"X\","
-        "\"iterations\":2,\"memory_mib\":512,\"parallelism\":4,"
-        "\"first_year\":2030,\"last_year\":2020}]}");
-    CPPUNIT_ASSERT_THROW(HashProfile::load(path), std::runtime_error);
-
-    std::filesystem::remove(path);
-}
-
-void
-HashProfileSuite::testLoadOverlappingRejected()
-{
-    const std::string path = temp_config_path();
-    // One range fully contains another: A [2024,2027] and B [2026,2026].
-    write_config_file(path,
-        "{\"hash_profiles\":["
-        "{\"algorithm\":\"argon2id\",\"version\":\"1.3\",\"salt\":\"A\","
-        "\"iterations\":2,\"memory_mib\":512,\"parallelism\":4,"
-        "\"first_year\":2024,\"last_year\":2027},"
-        "{\"algorithm\":\"argon2id\",\"version\":\"1.3\",\"salt\":\"B\","
-        "\"iterations\":2,\"memory_mib\":512,\"parallelism\":4,"
-        "\"first_year\":2026,\"last_year\":2026}]}");
-    CPPUNIT_ASSERT_THROW(HashProfile::load(path), std::runtime_error);
+    // One range fully contained in another: A [2024,2027] and B [2026,2026].
+    std::vector<HashProfile> nested;
+    nested.push_back(make_profile("A", 2024, 2027));
+    nested.push_back(make_profile("B", 2026, 2026));
+    CPPUNIT_ASSERT_THROW(HashProfile::check_no_overlap(nested), std::invalid_argument);
 
     // Ranges sharing a single boundary year: [2024,2026] and [2026,2027].
-    write_config_file(path,
-        "{\"hash_profiles\":["
-        "{\"algorithm\":\"argon2id\",\"version\":\"1.3\",\"salt\":\"C\","
-        "\"iterations\":2,\"memory_mib\":512,\"parallelism\":4,"
-        "\"first_year\":2024,\"last_year\":2026},"
-        "{\"algorithm\":\"argon2id\",\"version\":\"1.3\",\"salt\":\"D\","
-        "\"iterations\":2,\"memory_mib\":512,\"parallelism\":4,"
-        "\"first_year\":2026,\"last_year\":2027}]}");
-    CPPUNIT_ASSERT_THROW(HashProfile::load(path), std::runtime_error);
+    std::vector<HashProfile> boundary;
+    boundary.push_back(make_profile("C", 2024, 2026));
+    boundary.push_back(make_profile("D", 2026, 2027));
+    CPPUNIT_ASSERT_THROW(HashProfile::check_no_overlap(boundary), std::invalid_argument);
 
-    std::filesystem::remove(path);
-}
-
-void
-HashProfileSuite::testSaveOverlappingRejected()
-{
-    // save() refuses to write a set that could never be loaded.
-    std::vector<HashProfile> overlap;
-    overlap.push_back(make_profile("A", 2024, 2027));
-    overlap.push_back(make_profile("B", 2026, 2026));
-    CPPUNIT_ASSERT_THROW(HashProfile::save(overlap, temp_config_path()), std::invalid_argument);
+    // Disjoint ranges, with a gap between them, are fine.
+    std::vector<HashProfile> disjoint;
+    disjoint.push_back(make_profile("E", 2024, 2025));
+    disjoint.push_back(make_profile("F", 2027, 2028));
+    CPPUNIT_ASSERT_NO_THROW(HashProfile::check_no_overlap(disjoint));
 }
 
 void
 HashProfileSuite::testJsonRoundTrip()
 {
-    const std::vector<HashProfile> defs = HashProfile::defaults();
+    const std::vector<HashProfile> defs = default_profiles();
     const HashProfile p = defs[2];
     const nlohmann::json j = p.to_json();
     // Every parameter is serialized; relative_time (informational only, not an

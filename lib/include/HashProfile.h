@@ -17,16 +17,15 @@ namespace dqvn
     // node uses to compute QSO match hashes, the network-wide constant salt
     // for the period, and the inclusive UTC-year range the profile applies to.
     //
-    // The class also manages the profile set as a whole.  The planned ratchet
-    // is available from defaults(); profiles can be persisted to and loaded
-    // from a JSON configuration file in the platform configuration directory
-    // (dqvn::Platform::config_directory()); and get_for_date()/get_for_timestamp()
-    // select the profile for a QSO's UTC
-    // date, throwing std::out_of_range when no profile covers that year
-    // (e.g. after 2031, until the ratchet table is extended).
+    // get_for_date()/get_for_timestamp() select the profile for a QSO's UTC
+    // date from an explicit profile set (the active network's hashProfiles),
+    // throwing std::out_of_range when no profile covers that year (e.g. after
+    // 2031, until the ratchet table is extended).  check_no_overlap() rejects
+    // a set in which a single year could match more than one profile.
     //
     // Example:
-    //   HashProfile p = HashProfile::get_for_date("2027-05-14");
+    //   std::vector<HashProfile> profiles;   // the active network's hashProfiles
+    //   HashProfile p = HashProfile::get_for_date("2027-05-14", profiles);
     class HashProfile
     {
     public:
@@ -45,36 +44,20 @@ namespace dqvn
         nlohmann::json to_json() const;
         static HashProfile from_json(const nlohmann::json& j);
 
-        // The default profile set: the planned difficulty ratchet.
-        static std::vector<HashProfile> defaults();
-
-        // Location of the profile configuration file, hashprofiles.json in
-        // the platform configuration directory (dqvn::Platform::
-        // config_directory()).  Throws std::runtime_error if the platform
-        // cannot determine a configuration directory.
-        static std::string config_path();
-
-        // Persist the profile set, creating the config directory as needed.
-        // Throws std::invalid_argument if any two profiles cover overlapping
-        // years (a set that could never be loaded).
-        static void save(const std::vector<HashProfile>& profiles,
-                         const std::string& path = config_path());
-        static void save_defaults(const std::string& path = config_path());
-        // Load the profile set.  If the file does not exist yet, returns
-        // defaults().  Throws std::runtime_error on a malformed config file
-        // or one where two profiles cover overlapping years.
-        static std::vector<HashProfile> load(const std::string& path = config_path());
-
         // The profile whose year range covers the QSO's UTC date.  iso_date
         // is an ISO 8601 date ("YYYY-MM-DD"); "YYYY" and datetime forms are
         // also accepted.  Throws std::invalid_argument for a malformed date.
         static HashProfile get_for_date(const std::string& iso_date,
-                                        const std::vector<HashProfile>& profiles = load());
+                                        const std::vector<HashProfile>& profiles);
         // The profile whose year range covers the UTC year of `timestamp`
         // (int64_t unix epoch seconds, negative before 1970).  Throws
         // std::out_of_range when no profile covers its year.
         static HashProfile get_for_timestamp(int64_t timestamp,
-                                             const std::vector<HashProfile>& profiles = load());
+                                             const std::vector<HashProfile>& profiles);
+
+        // Throws std::invalid_argument if any two profiles cover overlapping
+        // years, i.e. if a single year could match more than one profile.
+        static void check_no_overlap(const std::vector<HashProfile>& profiles);
     };
 }
 

@@ -31,6 +31,7 @@
 
 #include "Base64.h"
 #include "Bytes.h"
+#include "Config.h"
 #include "HashProfile.h"
 #include "Qso.h"
 #include "Timestamp.h"
@@ -1509,15 +1510,26 @@ expected_payload(const dqvn::Qso& q)
     return payload;
 }
 
-// The default hashing context the submission tests use: the planned ratchet
-// (HashProfile::defaults()) and the default geometry of 3 buckets of 5 minutes,
-// the same values the shipped default config's "test" network carries.  Passing
-// them explicitly (create_submission takes no defaults) keeps the tests
-// independent of any on-disk hashprofiles.json.
-const std::vector<HashProfile>&
+// The default hashing context the submission tests use: the active network's
+// hash profiles from the shipped default configuration (a Config is
+// constructed from a throwaway path, never the operator's config home) and
+// the default geometry of 3 buckets of 5 minutes.  Passing them explicitly
+// (create_submission takes no defaults) keeps the tests independent of any
+// on-disk profile file.
+static const std::vector<HashProfile>&
 default_profiles()
 {
-    static const std::vector<HashProfile> profiles = HashProfile::defaults();
+    static const std::vector<HashProfile> profiles = []() {
+        const std::string path = (std::filesystem::temp_directory_path() /
+                                  "dqvn-crypto-profile-test.json").string();
+        const dqvn::config::Config cfg(path);
+        const std::optional<dqvn::config::Network> active =
+            cfg.network_by_name(cfg.network());
+        if (!active)
+            throw std::runtime_error(
+                "test: default configuration has no active network profile");
+        return active->hash_profiles;
+    }();
     return profiles;
 }
 
@@ -1835,7 +1847,7 @@ QsoSubmissionSuite::testCustomProfileChangesHash()
     dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
     dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
 
-    std::vector<HashProfile> altered = HashProfile::defaults();
+    std::vector<HashProfile> altered = default_profiles();
     for (HashProfile& p : altered) {
         if (p.first_year == 0 && p.last_year == 2026)
             p.salt = "SALT_LTE_2026_AAAAAAAAAAAAAAAAAA";
