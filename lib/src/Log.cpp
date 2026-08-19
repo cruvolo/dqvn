@@ -6,6 +6,7 @@
 #include <boost/core/null_deleter.hpp>
 #include <boost/core/uncaught_exceptions.hpp>
 #include <boost/log/attributes/clock.hpp>
+#include <boost/log/attributes/value_extraction.hpp>
 #include <boost/log/core/core.hpp>
 #include <boost/log/expressions.hpp>
 #include <boost/log/expressions/formatters/date_time.hpp>
@@ -83,13 +84,24 @@ make_formatter(bool iso_timestamps)
         << boost::log::expressions::message;
 }
 
-// A sink whose filter rejects every record.  It exists only to keep the core's
-// sink list non-empty: while the list is empty, Boost.Log routes records to a
-// built-in default sink that prints them to standard output with std::printf.
-// That would leak records emitted before Log::init() or after Log::reset() to
-// the console even though Log.h documents logging in those windows as a no-op.
-// init() registers the real sinks on top of this one; reset() drops them and
-// re-registers the guard, so the sink list is never empty.
+// The floor for records emitted outside init(): before the first init() or
+// after reset(), the guard sink below writes them to standard error at or
+// above this severity.  The node and client raise it to warn while honoring
+// --quiet; the default of info surfaces the startup diagnostics (e.g. which
+// configuration file was loaded) a fresh process emits before it can set up
+// its real sinks.
+Severity preinit_min_severity = Severity::info;
+
+// A sink that keeps the core's sink list non-empty and gives records emitted
+// outside init() a home.  With an empty sink list, Boost.Log routes records
+// to a built-in default sink that prints them to standard output with
+// std::printf, which would leak pre-init/post-reset records (e.g. the
+// configuration messages) onto stdout even though Log.h documents logging in
+// those windows as console-free.  Instead the guard writes such records to
+// standard error at or above preinit_min_severity.  init() registers the real
+// sinks on top of this one and then removes it, so normal operation has no
+// duplicate output; reset() drops the real sinks and re-registers the guard,
+// so the sink list is never empty.
 boost::shared_ptr<
     boost::log::sinks::synchronous_sink<boost::log::sinks::text_ostream_backend>>
 guard_sink()
@@ -100,9 +112,19 @@ guard_sink()
             auto s = boost::make_shared<
                 boost::log::sinks::synchronous_sink<
                     boost::log::sinks::text_ostream_backend>>();
-            s->set_filter([](const boost::log::attribute_value_set&) {
-                return false;
+            s->locked_backend()->auto_flush(true);
+            s->locked_backend()->add_stream(
+                boost::shared_ptr<std::ostream>(&std::cerr, boost::null_deleter()));
+            s->set_filter([](const boost::log::attribute_value_set& avs) {
+                // extract returns a value_ref that converts to bool (the
+                // attribute is present and holds a Severity) and dereferences
+                // to the value itself.
+                const auto sev = avs["Severity"].extract<Severity>();
+                return sev && *sev >= preinit_min_severity;
             });
+            // No timestamp in the pre-init window: the "TimeStamp" attribute
+            // is only installed by init(), so use the plain console format.
+            s->set_formatter(make_formatter(false));
             return s;
         }();
     return sink;
@@ -110,7 +132,7 @@ guard_sink()
 
 // Installs the guard sink before main() runs, so the first records a process
 // emits (typically while loading configuration, before any Log::init) are
-// dropped instead of printed to standard output.
+// written to standard error instead of leaking to standard output.
 const struct GuardSinkInstaller
 {
     GuardSinkInstaller()
@@ -158,6 +180,12 @@ Log::reset()
 }
 
 void
+Log::set_preinit_min_severity(Severity sev)
+{
+    preinit_min_severity = sev;
+}
+
+void
 Log::init(const Config& config)
 {
     if (config.file && config.file->path.empty())
@@ -174,6 +202,7 @@ Log::init(const Config& config)
     have_timestamp_attr = true;
 
     const Severity min_level = config.min_severity;
+    bool added_sink = false;
 
     if (config.console != Console::none) {
         auto sink = boost::make_shared<
@@ -188,6 +217,7 @@ Log::init(const Config& config)
             boost::log::expressions::attr<Severity>("Severity") >= min_level);
         sink->set_formatter(make_formatter(config.iso_timestamps));
         boost::log::core::get()->add_sink(sink);
+        added_sink = true;
     }
 
     if (config.file) {
@@ -237,7 +267,16 @@ Log::init(const Config& config)
             boost::log::expressions::attr<Severity>("Severity") >= min_level);
         sink->set_formatter(make_formatter(config.iso_timestamps));
         boost::log::core::get()->add_sink(sink);
+        added_sink = true;
     }
+
+    // The guard sink owns the pre-init/post-reset window only.  With real
+    // sinks registered, leaving it in the list would duplicate every record
+    // on standard error.  When no real sink is configured (console none and
+    // no file), keep the guard so the sink list never empties and records
+    // keep flowing to standard error.
+    if (added_sink)
+        boost::log::core::get()->remove_sink(guard_sink());
 }
 
 Log::Stream

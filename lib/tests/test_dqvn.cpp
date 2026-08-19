@@ -2311,7 +2311,7 @@ class LogSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testFileSinkMaxFiles);
     CPPUNIT_TEST(testInvalidConfig);
     CPPUNIT_TEST(testResetStopsLogging);
-    CPPUNIT_TEST(testBeforeInitIsNoop);
+    CPPUNIT_TEST(testBeforeInitLogsToStderr);
     CPPUNIT_TEST(testStringMethods);
     CPPUNIT_TEST_SUITE_END();
 
@@ -2326,7 +2326,7 @@ public:
     void testFileSinkMaxFiles();
     void testInvalidConfig();
     void testResetStopsLogging();
-    void testBeforeInitIsNoop();
+    void testBeforeInitLogsToStderr();
     void testStringMethods();
 };
 
@@ -2560,28 +2560,38 @@ LogSuite::testResetStopsLogging()
     }
     CPPUNIT_ASSERT(before.str().find("before reset") != std::string::npos);
 
-    // ...and reset() removes every sink, so later records go nowhere.
+    // ...and reset() drops every configured sink, returning to the guard
+    // sink, which writes later records to standard error instead of the
+    // console.
     Log::reset();
     std::stringbuf after;
+    std::stringbuf after_err;
     {
-        OstreamBufGuard guard(std::cout, &after);
+        OstreamBufGuard guard_out(std::cout, &after);
+        OstreamBufGuard guard_err(std::cerr, &after_err);
         Log::info() << "after reset";
     }
     CPPUNIT_ASSERT(after.str().empty());
+    CPPUNIT_ASSERT(after_err.str().find("after reset") != std::string::npos);
 }
 
 void
-LogSuite::testBeforeInitIsNoop()
+LogSuite::testBeforeInitLogsToStderr()
 {
     // No init() in this test; reset() first so no sink survives from an
-    // earlier test.  Logging before init() is safe and produces nothing.
+    // earlier test.  Logging before init() is safe: the guard sink writes the
+    // record to standard error at or above the pre-init floor, so it never
+    // reaches the console.
     Log::reset();
     std::stringbuf capture;
+    std::stringbuf capture_err;
     {
-        OstreamBufGuard guard(std::cout, &capture);
+        OstreamBufGuard guard_out(std::cout, &capture);
+        OstreamBufGuard guard_err(std::cerr, &capture_err);
         Log::info() << "nothing configured";
     }
     CPPUNIT_ASSERT(capture.str().empty());
+    CPPUNIT_ASSERT(capture_err.str().find("nothing configured") != std::string::npos);
 }
 
 void

@@ -362,11 +362,13 @@ public:
 
     void testVersionCommand()
     {
-        // --no-discovery keeps the startup IRC join out of this test.
+        // --no-discovery keeps the startup IRC join out of this test.  The
+        // configuration's pre-init diagnostics land on stderr, separate from
+        // the version output on stdout.
         const CommandResult r = run_client({"version", "--no-discovery"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(contains(r.out, "dqvn-client"));
-        CPPUNIT_ASSERT(r.err.empty());
+        CPPUNIT_ASSERT(contains(r.err, "Loading configuration from"));
     }
 };
 
@@ -664,7 +666,8 @@ public:
         CPPUNIT_ASSERT(contains(r.out, "dqvn-client"));
         CPPUNIT_ASSERT(!contains(r.out, "irc:"));
         CPPUNIT_ASSERT(!contains(r.out, "peer"));
-        CPPUNIT_ASSERT(r.err.empty());
+        // The only stderr output is the configuration's pre-init diagnostics.
+        CPPUNIT_ASSERT(contains(r.err, "Loading configuration from"));
     }
 };
 
@@ -688,13 +691,14 @@ void
 ConfigSuite::testConfigOptionAccepted()
 {
     // An empty object selects all defaults; the client accepts the file and
-    // runs the command.
+    // runs the command.  The configuration's pre-init diagnostics appear on
+    // stderr.
     const TempConfigFile cfg("{}");
     const CommandResult r =
         run_client({"version", "--config", cfg.path(), "--no-discovery"});
     CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
     CPPUNIT_ASSERT(contains(r.out, "dqvn-client"));
-    CPPUNIT_ASSERT(r.err.empty());
+    CPPUNIT_ASSERT(contains(r.err, "Loading configuration from"));
 }
 
 void

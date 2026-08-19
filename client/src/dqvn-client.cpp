@@ -374,10 +374,15 @@ main(int argc, char* argv[])
     }
 
     // Load the configuration (creating the default on first run) before
-    // logging is set up: its info messages must not pollute the command's
-    // stdout, and a bad --config path is reported on stderr.  An optional
-    // guards the load so the error path returns here instead of running any
-    // further code with no configuration.
+    // logging is set up: its info messages reach the pre-init guard sink,
+    // which writes them to standard error so they do not pollute the
+    // command's stdout, and a bad --config path is reported on stderr.  An
+    // optional guards the load so the error path returns here instead of
+    // running any further code with no configuration.  --quiet raises the
+    // guard's floor to warn, so the config messages are suppressed like any
+    // other info record.
+    if (vm.count("quiet"))
+        Log::set_preinit_min_severity(dqvn::Severity::warn);
     const std::string config_path = vm.count("config")
         ? vm["config"].as<std::string>()
         : dqvn::config::Config::config_path();

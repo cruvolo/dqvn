@@ -691,14 +691,15 @@ public:
     void testDefaultDaemonizesToDisk()
     {
         // Without --foreground the node daemonizes: the invoking process
-        // returns immediately with no console output, and the daemon writes to
-        // the log file, which appears asynchronously.
+        // returns immediately, and the daemon writes to the log file, which
+        // appears asynchronously.  The only output the invoking process sees
+        // is the configuration's pre-init diagnostics on standard error.
         TempConfigHome home;
         const CommandResult r =
             run_node_with_config_home({"--no-discovery"}, home.path());
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(r.out.empty());
-        CPPUNIT_ASSERT(r.err.empty());
+        CPPUNIT_ASSERT(contains(r.err, "Loading configuration from"));
         const std::string log_path =
             home.path() + "/dqvn/logs/dqvn-node.log";
         CPPUNIT_ASSERT_MESSAGE("daemon did not write its log file",
@@ -719,7 +720,8 @@ public:
     void testForegroundLogsToDisk()
     {
         // --foreground keeps the node attached, but logging still defaults to
-        // the file: the console stays silent.
+        // the file: the console stays silent apart from the configuration's
+        // pre-init diagnostics on standard error.
         TempConfigHome home;
         NodeProcess proc =
             spawn_node_with_config_home({"--foreground", "--no-discovery"}, home.path());
@@ -733,7 +735,10 @@ public:
         // test spawned, so the logged pid must match exactly.
         CPPUNIT_ASSERT_EQUAL(proc.pid(), pid_from_log(read_file(log_path)));
         CPPUNIT_ASSERT(proc.out().empty());
-        CPPUNIT_ASSERT(proc.err().empty());
+        // The configuration's pre-init diagnostics are the only stderr output.
+        // wait_for_file_contains above never drains the child's pipes, so wait
+        // for (and drain) the message here before asserting on stderr.
+        CPPUNIT_ASSERT(proc.wait_for_output("Loading configuration from", 2000));
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 
@@ -753,7 +758,10 @@ public:
         NodeProcess proc = spawn_node({"--foreground", "--logstdout", "--no-discovery"});
         CPPUNIT_ASSERT(proc.wait_for_output("dqvn-node starting", 3000));
         CPPUNIT_ASSERT_EQUAL(proc.pid(), pid_from_log(proc.out()));
-        CPPUNIT_ASSERT(proc.err().empty());
+        // The node's own logs all go to stdout; the only stderr output is the
+        // configuration's pre-init diagnostics, emitted before --logstdout
+        // takes effect.
+        CPPUNIT_ASSERT(contains(proc.err(), "Loading configuration from"));
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 

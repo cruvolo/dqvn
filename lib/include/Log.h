@@ -41,7 +41,10 @@ namespace dqvn
     //     dqvn::Log::warn() << "peer " << peer << " not reachable";
     //
     // Records below min_severity are dropped before they are formatted, so the
-    // check is cheap.  Logging before init() is safe: records go nowhere.
+    // check is cheap.  Logging outside init() is safe: before the first
+    // init() and after reset() no configured sinks exist, and such records
+    // are written to standard error at or above the floor set by
+    // set_preinit_min_severity() (default: info).
     class Log
     {
     public:
@@ -82,9 +85,16 @@ namespace dqvn
         static void init(const Config& config);
 
         // Remove all sinks and attributes installed by init(), returning to
-        // the default silent state.  Used at shutdown and by tests to isolate
-        // configurations.
+        // the pre-init state: records go to standard error at or above the
+        // pre-init floor (see set_preinit_min_severity).  Used at shutdown and
+        // by tests to isolate configurations.
         static void reset();
+
+        // Set the minimum severity for records emitted outside init() --
+        // before the first init() call, or after reset() -- which the guard
+        // sink writes to standard error.  The default is Severity::info; the
+        // node and client raise it to warn while honoring --quiet.
+        static void set_preinit_min_severity(Severity sev);
 
         // A handle to a single log record being composed.  Returned by the
         // per-severity accessors below; stream into it and the record is
