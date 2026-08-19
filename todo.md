@@ -1,5 +1,8 @@
 # Design questions To Do
 
+[ ] change HashProfile first year/last year to first date/last date
+[ ] change HashProfile to have nested params everywhere, allows easier changes
+    for a future hash algo that is not argon2id.
 [ ] how to prevent association of public key and callsign?  would reduce hash
     entropy significantly.
 [ ] are anti-spam measures impossible in principle?
