@@ -1,0 +1,179 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+#ifndef DQVN_CONFIG_H
+#define DQVN_CONFIG_H
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "HashProfile.h"
+
+namespace dqvn::config
+{
+    // IRC peer-discovery settings for one network profile, the "irc" object of
+    // a "networks" entry in the configuration file.
+    //
+    // The default value for server_port is not hardcoded here: from_json()
+    // sources it from the default configuration (config-default.jsonc), so
+    // changing the default is a one-line edit to that file.  The zero
+    // initializer only marks a value that from_json() has not loaded yet.
+    struct IrcSettings
+    {
+        std::string server;
+        int server_port = 0;
+        std::string channel;
+
+        // JSON serialization of the settings.  Throws std::invalid_argument
+        // for structurally invalid settings.
+        nlohmann::json to_json() const;
+        static IrcSettings from_json(const nlohmann::json& j);
+    };
+
+    // One network profile, a "networks" entry in the configuration file.  The
+    // hash_profiles difficulty ratchet is stored in the file's nested "params"
+    // form and mapped to and from dqvn::HashProfile on load and save.
+    //
+    // Like IrcSettings, the default values for bucket_size_min and num_buckets
+    // are not hardcoded here: from_json() sources them from the default
+    // configured network in config-default.jsonc, so changing a default is a
+    // one-line edit to that file.  The zero initializers only mark values that
+    // from_json() has not loaded yet.
+    struct Network
+    {
+        std::string name;
+        int default_node_port = 0;
+        std::string peer_discovery_dns;
+        std::vector<std::string> fallback_seeds;
+        IrcSettings irc;
+        int bucket_size_min = 0;
+        int num_buckets = 0;
+        std::vector<dqvn::HashProfile> hash_profiles;
+
+        // JSON serialization of the profile.  Throws std::invalid_argument for
+        // structurally invalid profiles.
+        nlohmann::json to_json() const;
+        static Network from_json(const nlohmann::json& j);
+    };
+
+    // The node/client configuration, structured after config-default.jsonc
+    // (which is base64-encoded into the library as dqvn::config::defaultConfig).
+    //
+    // The configuration file is JSON with comments (jsonc): the parser accepts
+    // // and /* */ comments so the shipped default can carry documentation.
+    // A Config is constructed from a path; if the file does not exist, the
+    // built-in default (comments and all) is written to the path first so the
+    // operator starts from a documented file.  Loaded values override the
+    // defaults field by field, so a partial file keeps the defaults for the
+    // fields it omits.
+    //
+    // config-default.jsonc is the single source of truth for default values:
+    // none are hardcoded in this code, so changing a default (an IRC port, a
+    // bucket size, the listen address) is a one-line edit to that file.
+    // Network-level defaults come from the default configured network, the
+    // "networks" entry whose "name" matches the top-level "network" field.
+    //
+    // Values stored as "%%CONFIGDIR%%" placeholders in path settings (the
+    // default "logDir") are substituted with the platform configuration
+    // directory when read through resolve_placeholders().
+    class Config
+    {
+    public:
+        // Filename of the configuration file, config.json in the platform
+        // configuration directory (dqvn::Platform::config_directory()).
+        static std::string config_path();
+
+        // The platform configuration directory, the value substituted for the
+        // %%CONFIGDIR%% placeholder.  Throws std::runtime_error if the
+        // platform cannot determine one.
+        static std::string config_dir();
+
+        // Load the configuration from `path`, or from config_path() if
+        // omitted.  If the file does not exist, write the built-in default
+        // configuration to `path` first, then load it.  Throws
+        // std::runtime_error if the file cannot be read or parsed, or if the
+        // resulting configuration is structurally invalid.
+        explicit Config(const std::string& path = config_path());
+
+        // Re-load the configuration from `path`, with the same
+        // write-the-default-first behavior as the constructor.  Any edits made
+        // through the setters are discarded.
+        void load(const std::string& path = config_path());
+
+        // Write the current configuration to `path` as indented JSON, creating
+        // the parent directory as needed.  The parser accepts comments, but the
+        // serializer emits plain JSON, so comments are not preserved.  Throws
+        // std::runtime_error if the file cannot be written.
+        void save(const std::string& path = config_path()) const;
+
+        // --- Top level ---
+
+        // The active network profile, matched to a "networks" entry's "name".
+        std::string network() const;
+        void set_network(const std::string& network);
+
+        // Optional operator callsign; empty when not configured.
+        std::string callsign() const;
+        void set_callsign(const std::string& callsign);
+        void clear_callsign();
+
+        // --- node ---
+
+        // Address the node binds for listening; "IP_ADDR_ANY" means all
+        // interfaces.
+        std::string node_listen_addr() const;
+        void set_node_listen_addr(const std::string& addr);
+
+        // Optional explicit listen port, overriding the active network's
+        // default node port; empty when the network default applies.
+        std::optional<int> node_listen_port() const;
+        void set_node_listen_port(int port);
+        void clear_node_listen_port();
+
+        // Optional address:port pairs to advertise to peers; empty when the
+        // automatically detected public addresses are used instead.
+        std::vector<std::string> node_advertise_addrs() const;
+        void set_node_advertise_addrs(const std::vector<std::string>& addrs);
+        void clear_node_advertise_addrs();
+
+        // Where the node writes its log files, with any %%CONFIGDIR%%
+        // placeholder expanded to the platform configuration directory.
+        std::string node_log_dir() const;
+        void set_node_log_dir(const std::string& dir);
+
+        // --- client ---
+
+        // Optional fixed port the client connects to, overriding the active
+        // network's default node port; empty when the network default applies.
+        std::optional<int> client_assume_port() const;
+        void set_client_assume_port(int port);
+        void clear_client_assume_port();
+
+        // --- networks ---
+
+        // All network profiles in the "networks" array.
+        std::vector<Network> networks() const;
+        void set_networks(const std::vector<Network>& networks);
+
+        // The profile whose "name" matches `name`, or an empty optional if no
+        // profile has that name.
+        std::optional<Network> network_by_name(const std::string& name) const;
+
+        // Replace every %%CONFIGDIR%% placeholder in `value` with the platform
+        // configuration directory.
+        static std::string resolve_placeholders(const std::string& value);
+
+    private:
+        // Verify the merged document satisfies the schema so every getter is
+        // safe to call.  Throws std::runtime_error on the first violation.
+        void validate() const;
+
+        nlohmann::json document_;
+    };
+}
+
+#endif

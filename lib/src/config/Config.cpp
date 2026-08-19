@@ -1,8 +1,555 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 
+#include "Config.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "Base64.h"
 #include "DefaultConfig.h"
+#include "Log.h"
+#include "Platform.h"
+
+using dqvn::Log;
 
 namespace dqvn::config
 {
+
+namespace
+{
+
+// Filename of the configuration file, in the platform configuration directory.
+const char kConfigFilename[] = "config.json";
+
+// The built-in default configuration, the base64-encoded config-default.jsonc
+// embedded by the build (see lib/src/config/Makefile, "make derived").  Returns
+// the decoded JSONC text, comments and all, which is what gets written to disk
+// when no configuration file exists yet.
+std::string
+default_config_text()
+{
+    const std::vector<uint8_t> bytes = dqvn::Base64::decode(dqvn::config::defaultConfig);
+    return std::string(bytes.begin(), bytes.end());
 }
+
+// Parse `text` as JSON, accepting // and /* */ comments: the configuration
+// files are jsonc so the shipped default can carry documentation.  The fourth
+// argument to parse() is ignore_comments.  Throws nlohmann::json::parse_error
+// (derived from std::exception) on malformed input.
+nlohmann::json
+parse_jsonc(const std::string& text)
+{
+    return nlohmann::json::parse(text, nullptr, true, true);
+}
+
+// The built-in default configuration as a JSON document, parsed once and
+// cached (function-local statics are initialized thread-safely).  This is the
+// source of the default values below: a default lives in config-default.jsonc,
+// not in this code, so changing one is a one-line edit to that file.
+const nlohmann::json&
+default_document()
+{
+    static const nlohmann::json document = parse_jsonc(default_config_text());
+    return document;
+}
+
+// The default configuration's configured network profile: the "networks"
+// entry whose "name" matches the default document's top-level "network" field
+// ("test" in the shipped default).  Network-level defaults (IRC server port,
+// bucket size, bucket count) are taken from this profile, so again
+// config-default.jsonc is the one place such a default changes.  The default
+// document is a static, so the returned pointer stays valid for the program's
+// lifetime.  Returns nullptr if the default configuration has no configured
+// network (a config-authoring bug).
+const nlohmann::json*
+default_configured_network()
+{
+    const nlohmann::json& def = default_document();
+    if (!def.is_object() || !def.contains("networks") || !def["networks"].is_array())
+        return nullptr;
+    const std::string name = def.value("network", std::string());
+    for (const nlohmann::json& network : def["networks"]) {
+        if (network.value("name", std::string()) == name)
+            return &network;
+    }
+    return nullptr;
+}
+
+// A network-parameter default (bucket size, bucket count) from the default
+// configured network in config-default.jsonc.  Throws std::invalid_argument if
+// the default configuration does not provide `key`: the JSON is the source of
+// truth for these values, so there is no hardcoded fallback.
+int
+default_network_int(const char* key)
+{
+    const nlohmann::json* network = default_configured_network();
+    if (!network)
+        throw std::invalid_argument(
+            "Config: default configuration has no configured network to source network defaults from");
+    const auto it = network->find(key);
+    if (it == network->end() || !it->is_number_integer())
+        throw std::invalid_argument(
+            std::string("Config: default configuration's configured network defines no integer \"")
+            + key + "\"");
+    return it->get<int>();
+}
+
+// The IRC server port default, from the default configured network's "irc"
+// object in config-default.jsonc.  Throws std::invalid_argument if the default
+// configuration does not provide one, for the same reason as default_network_int().
+int
+default_irc_server_port()
+{
+    const nlohmann::json* network = default_configured_network();
+    if (!network)
+        throw std::invalid_argument(
+            "Config: default configuration has no configured network to source IRC defaults from");
+    const auto it = network->find("irc");
+    if (it == network->end() || !it->is_object() || !it->contains("serverPort")
+        || !(*it)["serverPort"].is_number_integer()) {
+        throw std::invalid_argument(
+            "Config: default configuration's configured network defines no integer IRC server port");
+    }
+    return (*it)["serverPort"].get<int>();
+}
+
+// Read the entire file into a string.  Throws std::runtime_error on failure.
+std::string
+read_file(const std::string& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        throw std::runtime_error("Config: cannot open " + path + " for reading");
+    std::ostringstream contents;
+    contents << in.rdbuf();
+    if (in.bad())
+        throw std::runtime_error("Config: failed to read " + path);
+    return contents.str();
+}
+
+// Write `text` to `path`, creating the parent directory as needed.  Throws
+// std::runtime_error on failure.
+void
+write_file(const std::string& path, const std::string& text)
+{
+    const std::filesystem::path fs_path(path);
+    // A bare filename has no parent directory to create; create_directories("")
+    // would fail with an error, so only create a parent when one actually
+    // exists.
+    const std::filesystem::path parent = fs_path.parent_path();
+    if (!parent.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(parent, ec);
+        if (ec)
+            throw std::runtime_error("Config: cannot create config directory: " + ec.message());
+    }
+    std::ofstream out(path, std::ios::binary);
+    if (!out)
+        throw std::runtime_error("Config: cannot open " + path + " for writing");
+    out << text;
+    if (!out)
+        throw std::runtime_error("Config: failed to write " + path);
+}
+
+// Map one config-file hash profile entry (nested "params" object) to a
+// dqvn::HashProfile.  The config file names the memory cost "memory_mib";
+// "mem_mib" (the name used by protocol.md's networkParams) is accepted as an
+// alias.  Throws std::invalid_argument (via HashProfile::from_json) for an
+// invalid entry.
+dqvn::HashProfile
+hash_profile_from_json(const nlohmann::json& j)
+{
+    nlohmann::json flat = j;
+    const nlohmann::json params = j.value("params", nlohmann::json::object());
+    flat["version"] = params.value("version", "");
+    flat["iterations"] = params.value("iterations", 0);
+    flat["memory_mib"] = params.value("memory_mib", params.value("mem_mib", 0));
+    flat["parallelism"] = params.value("parallelism", 0);
+    flat["salt"] = params.value("salt", "");
+    return dqvn::HashProfile::from_json(flat);
+}
+
+// The inverse of hash_profile_from_json(): one dqvn::HashProfile back to the
+// config file's nested "params" form.
+nlohmann::json
+hash_profile_to_json(const dqvn::HashProfile& profile)
+{
+    nlohmann::json j;
+    j["first_year"] = profile.first_year;
+    j["last_year"] = profile.last_year;
+    j["algorithm"] = profile.algorithm;
+    nlohmann::json params;
+    params["version"] = profile.version;
+    params["iterations"] = profile.iterations;
+    params["memory_mib"] = profile.memory_mib;
+    params["parallelism"] = profile.parallelism;
+    params["salt"] = profile.salt;
+    j["params"] = params;
+    return j;
+}
+
+} // namespace
+
+std::string
+Config::config_dir()
+{
+    return dqvn::Platform::instance().config_directory();
+}
+
+std::string
+Config::config_path()
+{
+    return (std::filesystem::path(config_dir()) / kConfigFilename).string();
+}
+
+std::string
+Config::resolve_placeholders(const std::string& value)
+{
+    static const char kPlaceholder[] = "%%CONFIGDIR%%";
+    std::string result;
+    result.reserve(value.size());
+    std::size_t pos = 0;
+    while (pos < value.size()) {
+        const std::size_t found = value.find(kPlaceholder, pos);
+        if (found == std::string::npos) {
+            result.append(value, pos, std::string::npos);
+            break;
+        }
+        result.append(value, pos, found - pos);
+        result += config_dir();
+        pos = found + sizeof(kPlaceholder) - 1;
+    }
+    return result;
+}
+
+Config::Config(const std::string& path)
+{
+    load(path);
+}
+
+void
+Config::load(const std::string& path)
+{
+    // When no configuration file exists yet, write the built-in default so the
+    // operator starts from a documented, commented file on first run.
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(path, ec);
+    if (ec)
+        throw std::runtime_error("Config: cannot check " + path + ": " + ec.message());
+    if (!exists) {
+        Log::info() << "Writing default configuration to " << path;
+        write_file(path, default_config_text());
+    }
+
+    Log::info() << "Loading configuration from " << path;
+
+    nlohmann::json loaded;
+    try {
+        loaded = parse_jsonc(read_file(path));
+    } catch (const nlohmann::json::exception& e) {
+        throw std::runtime_error("Config: cannot parse " + path + ": " + e.what());
+    } catch (const std::exception& e) {
+        throw std::runtime_error("Config: cannot read " + path + ": " + e.what());
+    }
+
+    // Merge the loaded values over the built-in defaults (RFC 7396 merge
+    // patch): a field the file sets overrides its default, arrays are replaced
+    // wholesale, and a field the file omits keeps its default.  A top-level
+    // null deletes the key, so a user can clear an optional field by setting it
+    // to null.
+    nlohmann::json merged = default_document();
+    try {
+        merged.merge_patch(loaded);
+    } catch (const std::exception& e) {
+        throw std::runtime_error("Config: cannot merge " + path + ": " + e.what());
+    }
+    document_ = std::move(merged);
+
+    // Validate up front so every getter is safe to call after load().
+    try {
+        validate();
+    } catch (const std::exception& e) {
+        throw std::runtime_error("Config: invalid configuration in " + path + ": " + e.what());
+    }
+
+    // Report the effective settings an operator looks for at startup.  The
+    // log directory is the resolved path, %%CONFIGDIR%% expanded, since that is
+    // what gets created and written to.
+    Log::info() << "Using network profile \"" << network() << "\"";
+    Log::info() << "Node log directory: " << node_log_dir();
+}
+
+void
+Config::save(const std::string& path) const
+{
+    Log::info() << "Saving configuration to " << path;
+    write_file(path, document_.dump(2) + "\n");
+}
+
+std::string
+Config::network() const
+{
+    // The merged document always carries the default from config-default.jsonc;
+    // the fallback only guards a document that was never merged.
+    return document_.value("network",
+                           default_document().value("network", std::string()));
+}
+
+void
+Config::set_network(const std::string& network)
+{
+    document_["network"] = network;
+}
+
+std::string
+Config::callsign() const
+{
+    return document_.value("callsign", std::string());
+}
+
+void
+Config::set_callsign(const std::string& callsign)
+{
+    document_["callsign"] = callsign;
+}
+
+void
+Config::clear_callsign()
+{
+    document_.erase("callsign");
+}
+
+std::string
+Config::node_listen_addr() const
+{
+    // The "IP_ADDR_ANY" default lives in config-default.jsonc, not here.
+    return document_["node"].value(
+        "listenAddr", default_document()["node"].value("listenAddr", std::string()));
+}
+
+void
+Config::set_node_listen_addr(const std::string& addr)
+{
+    document_["node"]["listenAddr"] = addr;
+}
+
+std::optional<int>
+Config::node_listen_port() const
+{
+    const nlohmann::json& node = document_["node"];
+    if (!node.contains("listenPort") || node["listenPort"].is_null())
+        return std::nullopt;
+    return node["listenPort"].get<int>();
+}
+
+void
+Config::set_node_listen_port(int port)
+{
+    document_["node"]["listenPort"] = port;
+}
+
+void
+Config::clear_node_listen_port()
+{
+    document_["node"].erase("listenPort");
+}
+
+std::vector<std::string>
+Config::node_advertise_addrs() const
+{
+    const nlohmann::json& node = document_["node"];
+    if (!node.contains("advertiseAddr") || node["advertiseAddr"].is_null())
+        return {};
+    return node["advertiseAddr"].get<std::vector<std::string>>();
+}
+
+void
+Config::set_node_advertise_addrs(const std::vector<std::string>& addrs)
+{
+    document_["node"]["advertiseAddr"] = addrs;
+}
+
+void
+Config::clear_node_advertise_addrs()
+{
+    document_["node"].erase("advertiseAddr");
+}
+
+std::string
+Config::node_log_dir() const
+{
+    // The "%%CONFIGDIR%%/logs" default lives in config-default.jsonc, not here.
+    return resolve_placeholders(document_["node"].value(
+        "logDir", default_document()["node"].value("logDir", std::string())));
+}
+
+void
+Config::set_node_log_dir(const std::string& dir)
+{
+    document_["node"]["logDir"] = dir;
+}
+
+std::optional<int>
+Config::client_assume_port() const
+{
+    const nlohmann::json& client = document_["client"];
+    if (!client.contains("assumePort") || client["assumePort"].is_null())
+        return std::nullopt;
+    return client["assumePort"].get<int>();
+}
+
+void
+Config::set_client_assume_port(int port)
+{
+    document_["client"]["assumePort"] = port;
+}
+
+void
+Config::clear_client_assume_port()
+{
+    document_["client"].erase("assumePort");
+}
+
+std::vector<Network>
+Config::networks() const
+{
+    std::vector<Network> result;
+    const nlohmann::json& arr = document_.value("networks", nlohmann::json::array());
+    result.reserve(arr.size());
+    for (const nlohmann::json& item : arr)
+        result.push_back(Network::from_json(item));
+    return result;
+}
+
+void
+Config::set_networks(const std::vector<Network>& networks)
+{
+    nlohmann::json arr = nlohmann::json::array();
+    for (const Network& n : networks)
+        arr.push_back(n.to_json());
+    document_["networks"] = arr;
+}
+
+std::optional<Network>
+Config::network_by_name(const std::string& name) const
+{
+    for (const Network& n : networks()) {
+        if (n.name == name)
+            return n;
+    }
+    return std::nullopt;
+}
+
+nlohmann::json
+IrcSettings::to_json() const
+{
+    nlohmann::json j;
+    j["server"] = server;
+    j["serverPort"] = server_port;
+    j["channel"] = channel;
+    return j;
+}
+
+IrcSettings
+IrcSettings::from_json(const nlohmann::json& j)
+{
+    IrcSettings settings;
+    settings.server = j.at("server").get<std::string>();
+    // The default port comes from the default configured network in
+    // config-default.jsonc, not from a hardcoded literal here.
+    settings.server_port = j.value("serverPort", default_irc_server_port());
+    settings.channel = j.at("channel").get<std::string>();
+    if (settings.server.empty() || settings.channel.empty())
+        throw std::invalid_argument("IrcSettings: \"server\" and \"channel\" must be non-empty");
+    return settings;
+}
+
+nlohmann::json
+Network::to_json() const
+{
+    nlohmann::json j;
+    j["name"] = name;
+    j["defaultNodePort"] = default_node_port;
+    j["peerDiscoveryDNS"] = peer_discovery_dns;
+    j["fallbackSeeds"] = fallback_seeds;
+    j["irc"] = irc.to_json();
+    j["bucketSize_min"] = bucket_size_min;
+    j["numBuckets"] = num_buckets;
+    nlohmann::json profiles = nlohmann::json::array();
+    for (const dqvn::HashProfile& profile : hash_profiles)
+        profiles.push_back(hash_profile_to_json(profile));
+    j["hashProfiles"] = profiles;
+    return j;
+}
+
+Network
+Network::from_json(const nlohmann::json& j)
+{
+    Network n;
+    n.name = j.at("name").get<std::string>();
+    n.default_node_port = j.at("defaultNodePort").get<int>();
+    n.peer_discovery_dns = j.value("peerDiscoveryDNS", std::string());
+    if (j.contains("fallbackSeeds") && !j["fallbackSeeds"].is_null())
+        n.fallback_seeds = j["fallbackSeeds"].get<std::vector<std::string>>();
+    if (j.contains("irc") && !j["irc"].is_null()) {
+        n.irc = IrcSettings::from_json(j["irc"]);
+    } else {
+        // No IRC block: no peer-discovery settings, but the default port (from
+        // the JSON) still applies if one is later configured.
+        n.irc.server_port = default_irc_server_port();
+    }
+    // The default bucket size and count come from the default configured
+    // network in config-default.jsonc, not from hardcoded literals here.
+    n.bucket_size_min = j.value("bucketSize_min", default_network_int("bucketSize_min"));
+    n.num_buckets = j.value("numBuckets", default_network_int("numBuckets"));
+    if (j.contains("hashProfiles") && !j["hashProfiles"].is_null()) {
+        for (const nlohmann::json& profile : j["hashProfiles"])
+            n.hash_profiles.push_back(hash_profile_from_json(profile));
+    }
+    if (n.name.empty())
+        throw std::invalid_argument("Network: \"name\" must be non-empty");
+    if (n.default_node_port <= 0 || n.default_node_port > 65535)
+        throw std::invalid_argument("Network: \"defaultNodePort\" must be a valid port number");
+    return n;
+}
+
+void
+Config::validate() const
+{
+    if (!document_.is_object())
+        throw std::runtime_error("the configuration is not a JSON object");
+    if (!document_.contains("network") || !document_["network"].is_string())
+        throw std::runtime_error("\"network\" must be a string");
+    if (!document_.contains("node") || !document_["node"].is_object())
+        throw std::runtime_error("\"node\" must be an object");
+    if (!document_.contains("client") || !document_["client"].is_object())
+        throw std::runtime_error("\"client\" must be an object");
+    if (!document_.contains("networks") || !document_["networks"].is_array())
+        throw std::runtime_error("\"networks\" must be an array");
+
+    const nlohmann::json& node = document_["node"];
+    if (!node.contains("listenAddr") || !node["listenAddr"].is_string())
+        throw std::runtime_error("\"node.listenAddr\" must be a string");
+    if (node.contains("listenPort") && !node["listenPort"].is_number_integer())
+        throw std::runtime_error("\"node.listenPort\" must be an integer");
+    if (node.contains("advertiseAddr") && !node["advertiseAddr"].is_array())
+        throw std::runtime_error("\"node.advertiseAddr\" must be an array");
+    if (!node.contains("logDir") || !node["logDir"].is_string())
+        throw std::runtime_error("\"node.logDir\" must be a string");
+
+    const nlohmann::json& client = document_["client"];
+    if (client.contains("assumePort") && !client["assumePort"].is_number_integer())
+        throw std::runtime_error("\"client.assumePort\" must be an integer");
+
+    // Parse every network entry so a structurally bad entry fails here at load
+    // time rather than later from a getter.
+    (void)networks();
+}
+
+} // namespace dqvn::config

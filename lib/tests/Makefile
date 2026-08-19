@@ -21,7 +21,7 @@ INCPATH += $(INC_CPPUNIT)
 # library define must precede them; see boost_log.mk.
 CPPFLAGS += $(LIB_BOOST_LOG_DEFS)
 
-dqvn-lib-test_CXXFILES = test_dqvn.cpp test_dqvn_crypto.cpp test_irc_client.cpp
+dqvn-lib-test_CXXFILES = test_dqvn.cpp test_dqvn_crypto.cpp test_irc_client.cpp test_config.cpp
 dqvn-lib-test_OBJS = $(dqvn-lib-test_CXXFILES:.cpp=$O)
 dqvn-lib-test_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
 dqvn-lib-test_LDPATH = $(LIB_DQVN_LDPATH)

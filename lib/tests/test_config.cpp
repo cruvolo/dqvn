@@ -1,0 +1,332 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+// Unit tests for dqvn::config::Config (lib/src/config/Config.cpp, folded into
+// libdqvn.so), run via `make test` (cppunit).  The class reads the jsonc
+// configuration file described by config-default.jsonc, writes the default when
+// the file is missing, and exposes typed getters and setters.  Every test uses
+// an explicit path in a scratch directory under the system temp directory, so
+// the tests never read or write the platform configuration directory.
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "Config.h"
+
+#include <cppunit/extensions/HelperMacros.h>
+
+namespace fs = std::filesystem;
+
+namespace
+{
+
+// A fresh scratch directory for the config file under test, shared by all
+// tests in the suite (the driver runs them sequentially; setUp clears it).
+fs::path
+scratch_dir()
+{
+    return fs::temp_directory_path() / "dqvn-config-test";
+}
+
+void
+write_text(const fs::path& path, const std::string& text)
+{
+    std::ofstream out(path);
+    out << text;
+}
+
+std::string
+read_text(const fs::path& path)
+{
+    std::ifstream in(path);
+    return std::string((std::istreambuf_iterator<char>(in)),
+                       std::istreambuf_iterator<char>());
+}
+
+} // namespace
+
+class ConfigSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ConfigSuite);
+    CPPUNIT_TEST(testWritesDefaultWhenMissing);
+    CPPUNIT_TEST(testLoadsJsoncWithComments);
+    CPPUNIT_TEST(testPartialConfigKeepsDefaults);
+    CPPUNIT_TEST(testSettersAndSaveRoundTrip);
+    CPPUNIT_TEST(testOptionalFieldClear);
+    CPPUNIT_TEST(testNetworkParsing);
+    CPPUNIT_TEST(testNetworkDefaultsFromDefaultConfig);
+    CPPUNIT_TEST(testHashProfilesFromNestedParams);
+    CPPUNIT_TEST(testNetworkRoundTrip);
+    CPPUNIT_TEST(testBadConfigThrows);
+    CPPUNIT_TEST(testLogDirPlaceholderResolved);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void setUp() override;
+    void tearDown() override;
+
+    void testWritesDefaultWhenMissing();
+    void testLoadsJsoncWithComments();
+    void testPartialConfigKeepsDefaults();
+    void testSettersAndSaveRoundTrip();
+    void testOptionalFieldClear();
+    void testNetworkParsing();
+    void testNetworkDefaultsFromDefaultConfig();
+    void testHashProfilesFromNestedParams();
+    void testNetworkRoundTrip();
+    void testBadConfigThrows();
+    void testLogDirPlaceholderResolved();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
+
+void
+ConfigSuite::setUp()
+{
+    fs::remove_all(scratch_dir());
+    fs::create_directories(scratch_dir());
+}
+
+void
+ConfigSuite::tearDown()
+{
+    fs::remove_all(scratch_dir());
+}
+
+// Constructing a Config for a missing file writes the built-in default (the
+// jsonc text, comments and all) to that path, then loads it.
+void
+ConfigSuite::testWritesDefaultWhenMissing()
+{
+    const fs::path path = scratch_dir() / "config.json";
+    dqvn::config::Config cfg(path.string());
+
+    CPPUNIT_ASSERT(fs::exists(path));
+    const std::string contents = read_text(path);
+    // The written file is the documented, commented default, not re-dumped
+    // JSON (which would have dropped the comments).
+    CPPUNIT_ASSERT(contents.find("//") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("\"network\"") != std::string::npos);
+
+    CPPUNIT_ASSERT_EQUAL(std::string("test"), cfg.network());
+    CPPUNIT_ASSERT_EQUAL(std::string("IP_ADDR_ANY"), cfg.node_listen_addr());
+    CPPUNIT_ASSERT(!cfg.node_listen_port().has_value());
+    CPPUNIT_ASSERT(!cfg.client_assume_port().has_value());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), cfg.networks().size());
+}
+
+// The parser accepts // and /* */ comments, so a commented file loads and a
+// trailing comment on the last value is fine.
+void
+ConfigSuite::testLoadsJsoncWithComments()
+{
+    const fs::path path = scratch_dir() / "config.json";
+    write_text(path,
+               "// a leading comment\n"
+               "{\n"
+               "  \"network\": \"main\", // the active network\n"
+               "  /* block comment */\n"
+               "  \"node\": { \"listenAddr\": \"127.0.0.1\" }\n"
+               "}\n");
+    dqvn::config::Config cfg(path.string());
+    CPPUNIT_ASSERT_EQUAL(std::string("main"), cfg.network());
+    CPPUNIT_ASSERT_EQUAL(std::string("127.0.0.1"), cfg.node_listen_addr());
+}
+
+// A partial file overrides the fields it sets and keeps the defaults for the
+// fields it omits, including optional fields removed entirely (an empty
+// object is a valid file that selects all defaults).
+void
+ConfigSuite::testPartialConfigKeepsDefaults()
+{
+    const fs::path path = scratch_dir() / "config.json";
+    write_text(path, "{}");
+    dqvn::config::Config cfg(path.string());
+    CPPUNIT_ASSERT_EQUAL(std::string("test"), cfg.network());
+    CPPUNIT_ASSERT_EQUAL(std::string("IP_ADDR_ANY"), cfg.node_listen_addr());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), cfg.networks().size());
+
+    write_text(path, "{ \"network\": \"main\" }");
+    dqvn::config::Config cfg2(path.string());
+    CPPUNIT_ASSERT_EQUAL(std::string("main"), cfg2.network());
+    CPPUNIT_ASSERT_EQUAL(std::string("IP_ADDR_ANY"), cfg2.node_listen_addr());
+}
+
+// Setters mutate the document; save() persists it and a fresh Config reads it
+// back with the same values.
+void
+ConfigSuite::testSettersAndSaveRoundTrip()
+{
+    const fs::path path = scratch_dir() / "config.json";
+    dqvn::config::Config cfg(path.string());
+    cfg.set_network("main");
+    cfg.set_callsign("K2CR");
+    cfg.set_node_listen_addr("0.0.0.0");
+    cfg.set_node_listen_port(17000);
+    cfg.set_client_assume_port(16230);
+    cfg.save(path.string());
+
+    dqvn::config::Config loaded(path.string());
+    CPPUNIT_ASSERT_EQUAL(std::string("main"), loaded.network());
+    CPPUNIT_ASSERT_EQUAL(std::string("K2CR"), loaded.callsign());
+    CPPUNIT_ASSERT_EQUAL(std::string("0.0.0.0"), loaded.node_listen_addr());
+    CPPUNIT_ASSERT(loaded.node_listen_port().has_value());
+    CPPUNIT_ASSERT_EQUAL(17000, *loaded.node_listen_port());
+    CPPUNIT_ASSERT(loaded.client_assume_port().has_value());
+    CPPUNIT_ASSERT_EQUAL(16230, *loaded.client_assume_port());
+}
+
+// Optional fields read as empty when unset, and clear_* puts them back to
+// empty (they are then omitted from a save).
+void
+ConfigSuite::testOptionalFieldClear()
+{
+    const fs::path path = scratch_dir() / "config.json";
+    dqvn::config::Config cfg(path.string());
+    CPPUNIT_ASSERT(!cfg.node_listen_port().has_value());
+    cfg.set_node_listen_port(17000);
+    CPPUNIT_ASSERT(cfg.node_listen_port().has_value());
+    CPPUNIT_ASSERT_EQUAL(17000, *cfg.node_listen_port());
+    cfg.clear_node_listen_port();
+    CPPUNIT_ASSERT(!cfg.node_listen_port().has_value());
+
+    cfg.set_callsign("K2CR");
+    cfg.clear_callsign();
+    CPPUNIT_ASSERT_EQUAL(std::string(), cfg.callsign());
+}
+
+// The default file's two network profiles parse, the active one is found by
+// name, and an unknown name comes back empty.
+void
+ConfigSuite::testNetworkParsing()
+{
+    const fs::path path = scratch_dir() / "config.json";
+    dqvn::config::Config cfg(path.string());
+    const std::vector<dqvn::config::Network> networks = cfg.networks();
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), networks.size());
+
+    const dqvn::config::Network& test = networks[1];
+    CPPUNIT_ASSERT_EQUAL(std::string("test"), test.name);
+    CPPUNIT_ASSERT_EQUAL(16230, test.default_node_port);
+    CPPUNIT_ASSERT_EQUAL(std::string("seeds-test.dqvn.org"), test.peer_discovery_dns);
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(4), test.fallback_seeds.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("irc.geekshed.net"), test.irc.server);
+    CPPUNIT_ASSERT_EQUAL(6667, test.irc.server_port);
+    CPPUNIT_ASSERT_EQUAL(std::string("#dqvn-peers-test"), test.irc.channel);
+    CPPUNIT_ASSERT_EQUAL(5, test.bucket_size_min);
+    CPPUNIT_ASSERT_EQUAL(3, test.num_buckets);
+
+    const std::optional<dqvn::config::Network> main = cfg.network_by_name("main");
+    CPPUNIT_ASSERT(main.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("main"), main->name);
+    CPPUNIT_ASSERT_EQUAL(16240, main->default_node_port);
+    CPPUNIT_ASSERT_EQUAL(std::string("irc.oftc.net"), main->irc.server);
+    CPPUNIT_ASSERT(!cfg.network_by_name("nosuchnetwork").has_value());
+}
+
+// A network entry that omits a parameter gets the default from the default
+// configured network in config-default.jsonc (the "test" profile), not from a
+// hardcoded literal in the code.
+void
+ConfigSuite::testNetworkDefaultsFromDefaultConfig()
+{
+    const fs::path path = scratch_dir() / "config.json";
+    write_text(path,
+               "{ \"networks\": ["
+               "  { \"name\": \"custom\", \"defaultNodePort\": 16250, "
+               "    \"irc\": { \"server\": \"irc.example.net\", "
+               "               \"channel\": \"#dqvn-custom\" } }"
+               "] }");
+    dqvn::config::Config cfg(path.string());
+    const std::vector<dqvn::config::Network> networks = cfg.networks();
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), networks.size());
+    CPPUNIT_ASSERT_EQUAL(6667, networks[0].irc.server_port);
+    CPPUNIT_ASSERT_EQUAL(5, networks[0].bucket_size_min);
+    CPPUNIT_ASSERT_EQUAL(3, networks[0].num_buckets);
+}
+
+// The hash profiles are stored in the file with nested "params"; Config maps
+// them to dqvn::HashProfile so the ratchet reads the same on every network.
+void
+ConfigSuite::testHashProfilesFromNestedParams()
+{
+    const fs::path path = scratch_dir() / "config.json";
+    dqvn::config::Config cfg(path.string());
+    const std::vector<dqvn::config::Network> networks = cfg.networks();
+    for (const dqvn::config::Network& network : networks) {
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(6), network.hash_profiles.size());
+        const dqvn::HashProfile& first = network.hash_profiles[0];
+        CPPUNIT_ASSERT_EQUAL(std::string("argon2id"), first.algorithm);
+        CPPUNIT_ASSERT_EQUAL(std::string("1.3"), first.version);
+        CPPUNIT_ASSERT_EQUAL(0, first.first_year);
+        CPPUNIT_ASSERT_EQUAL(2026, first.last_year);
+        CPPUNIT_ASSERT_EQUAL(2, first.iterations);
+        CPPUNIT_ASSERT_EQUAL(512, first.memory_mib);
+        CPPUNIT_ASSERT_EQUAL(4, first.parallelism);
+        CPPUNIT_ASSERT_EQUAL(std::string("SALT_LTE_2026_OsF28YVFuHHpraRI"), first.salt);
+    }
+}
+
+// set_networks serializes back into the file's nested form; a save/reload
+// round-trips edits to a network including its hash profiles.
+void
+ConfigSuite::testNetworkRoundTrip()
+{
+    const fs::path path = scratch_dir() / "config.json";
+    dqvn::config::Config cfg(path.string());
+    std::vector<dqvn::config::Network> networks = cfg.networks();
+    networks[0].irc.server = "irc.example.net";
+    networks[0].fallback_seeds.clear();
+    cfg.set_networks(networks);
+    cfg.save(path.string());
+
+    dqvn::config::Config loaded(path.string());
+    const std::optional<dqvn::config::Network> modified =
+        loaded.network_by_name("main");
+    CPPUNIT_ASSERT(modified.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("irc.example.net"), modified->irc.server);
+    CPPUNIT_ASSERT(modified->fallback_seeds.empty());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(6), modified->hash_profiles.size());
+}
+
+// A file that does not parse, or one whose fields have the wrong shape, is
+// rejected at load time with std::runtime_error.
+void
+ConfigSuite::testBadConfigThrows()
+{
+    const fs::path path = scratch_dir() / "config.json";
+    write_text(path, "{ \"network\": ");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+
+    write_text(path, "{ \"network\": 123 }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+
+    write_text(path, "{ \"network\": \"test\", \"networks\": \"not-an-array\" }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+
+    write_text(path, "{ \"network\": \"test\", \"node\": { \"listenAddr\": 42 } }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+}
+
+// The default log directory carries a %%CONFIGDIR%% placeholder that resolves
+// to the platform configuration directory; other path values pass through
+// unchanged.
+void
+ConfigSuite::testLogDirPlaceholderResolved()
+{
+    const fs::path path = scratch_dir() / "config.json";
+    dqvn::config::Config cfg(path.string());
+    const std::string expected =
+        (fs::path(dqvn::config::Config::config_dir()) / "logs").string();
+    CPPUNIT_ASSERT_EQUAL(expected, cfg.node_log_dir());
+
+    CPPUNIT_ASSERT_EQUAL(dqvn::config::Config::config_dir(),
+                         dqvn::config::Config::resolve_placeholders("%%CONFIGDIR%%"));
+
+    cfg.set_node_log_dir("/var/log/dqvn");
+    CPPUNIT_ASSERT_EQUAL(std::string("/var/log/dqvn"), cfg.node_log_dir());
+}
