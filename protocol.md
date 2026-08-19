@@ -71,21 +71,21 @@ also be sent from node to node upon connecting.
   "listeningOn": [ "129.21.3.103:16230", "[2600:0420:f5:59::73]:16230", ],
   "publicKey": <PEM base64>,
   "networkParams": {
-    "netName": "test",
-    "defaultPort": 16230,
+    "name": "test",
+    "defaultNodePort": 16230,
     "bucketSize_min": 5,
-    "num_buckets": 3,
+    "numBuckets": 3,
     "hashProfiles": [
       {
-        "start_yr": 0,
-        "end_yr": 2026,
-        "algo": "argon2id",
+        "first_year": 0,
+        "last_year": 2026,
+        "algorithm": "argon2id",
         "params": { version: "1.3", "iterations": 2, "mem_mib": 512, "parallelism": 4, "salt": "SALT_LTE_2026_OsF28YVFuHHpraRI" }
       },
       {
-        "start_yr": 2027,
-        "end_yr": 2027,
-        "algo": "argon2id",
+        "first_year": 2027,
+        "last_year": 2027,
+        "algorithm": "argon2id",
         "params": { version: "1.3", "iterations": 3, "mem_mib": 512, "parallelism": 4, "salt": "SALT_EQ_2027_oc1TA4DMVWazMjFV" }
       },
       .. etc ..
