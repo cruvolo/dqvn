@@ -83,6 +83,42 @@ make_formatter(bool iso_timestamps)
         << boost::log::expressions::message;
 }
 
+// A sink whose filter rejects every record.  It exists only to keep the core's
+// sink list non-empty: while the list is empty, Boost.Log routes records to a
+// built-in default sink that prints them to standard output with std::printf.
+// That would leak records emitted before Log::init() or after Log::reset() to
+// the console even though Log.h documents logging in those windows as a no-op.
+// init() registers the real sinks on top of this one; reset() drops them and
+// re-registers the guard, so the sink list is never empty.
+boost::shared_ptr<
+    boost::log::sinks::synchronous_sink<boost::log::sinks::text_ostream_backend>>
+guard_sink()
+{
+    static boost::shared_ptr<
+        boost::log::sinks::synchronous_sink<boost::log::sinks::text_ostream_backend>>
+        sink = [] {
+            auto s = boost::make_shared<
+                boost::log::sinks::synchronous_sink<
+                    boost::log::sinks::text_ostream_backend>>();
+            s->set_filter([](const boost::log::attribute_value_set&) {
+                return false;
+            });
+            return s;
+        }();
+    return sink;
+}
+
+// Installs the guard sink before main() runs, so the first records a process
+// emits (typically while loading configuration, before any Log::init) are
+// dropped instead of printed to standard output.
+const struct GuardSinkInstaller
+{
+    GuardSinkInstaller()
+    {
+        boost::log::core::get()->add_sink(guard_sink());
+    }
+} g_guard_sink_installer;
+
 } // namespace
 
 Log::Stream::Stream(boost::log::record&& rec)
@@ -112,6 +148,9 @@ void
 Log::reset()
 {
     boost::log::core::get()->remove_all_sinks();
+    // Bring the guard sink back: an empty sink list would re-activate the
+    // default sink that prints records to stdout (see guard_sink()).
+    boost::log::core::get()->add_sink(guard_sink());
     if (have_timestamp_attr) {
         boost::log::core::get()->remove_global_attribute(timestamp_attr);
         have_timestamp_attr = false;
