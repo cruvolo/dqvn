@@ -3,6 +3,7 @@
 
 # initialization makefile
 include $(TOPDIR)/makefiles/start.mk
+include $(TOPDIR)/makefiles/libdqvn_config.mk
 include $(TOPDIR)/makefiles/libdqvn_crypto.mk
 include $(TOPDIR)/makefiles/lib/crypto.mk
 include $(TOPDIR)/makefiles/lib/nl_json.mk
@@ -11,7 +12,7 @@ include $(TOPDIR)/makefiles/lib/boost_asio.mk
 include $(TOPDIR)/makefiles/lib/boost_log.mk
 
 # list any subdirectories to be traversed here
-SUBDIRS = crypto
+SUBDIRS = config crypto
 
 LIBS=libdqvn$D
 
@@ -39,7 +40,8 @@ libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	libdqvn.cpp Base64.cpp Bytes.cpp HashProfile.cpp IrcClient.cpp Log.cpp Platform.cpp PublicIpAddress.cpp Qso.cpp Timestamp.cpp
 
 libdqvn_OBJS = $(libdqvn_CFILES:.c=$O) $(libdqvn_CXXFILES:.cpp=$O)
-libdqvn_LIBS = $(LIB_DQVN_CRYPTO) $(LIB_CRYPTO) $(LIB_NLJSON) $(LIB_ARGON2) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
+libdqvn_LIBS = $(LIB_DQVN_CONFIG) $(LIB_DQVN_CRYPTO) \
+	       $(LIB_CRYPTO) $(LIB_NLJSON) $(LIB_ARGON2) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
 # The Windows implementation of public_ip_addresses() enumerates interfaces
 # with GetAdaptersAddresses (iphlpapi) and formats addresses with inet_ntop
 # (ws2_32); boost::asio also needs ws2_32 for winsock on Windows.  These are
