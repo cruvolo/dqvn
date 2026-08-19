@@ -25,6 +25,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -63,9 +64,11 @@ struct CommandResult
 // Run argv (argv[0] is the program path) and capture stdout, stderr, and the
 // exit code.  The child's streams are piped and drained concurrently with
 // select() so a chatty process cannot deadlock the parent.  A failed exec is
-// surfaced as exit code 127 with the reason on stdout.
+// surfaced as exit code 127 with the reason on stdout.  The optional `env`
+// entries are set in the child before exec (they override any inherited value).
 CommandResult
-run_command(const std::vector<std::string>& argv)
+run_command(const std::vector<std::string>& argv,
+            const std::map<std::string, std::string>& env = {})
 {
     std::vector<char*> cargv;
     for (const std::string& arg : argv)
@@ -87,14 +90,23 @@ run_command(const std::vector<std::string>& argv)
     }
 
     if (pid == 0) {
-        // Child: wire stdout/stderr to the pipes, then exec.  On failure report
-        // the reason and exit 127 (the convention for "command not found").
+        // Child: wire stdout/stderr to the pipes, apply any env overrides, then
+        // exec.  On failure report the reason and exit 127 (the convention for
+        // "command not found").
         ::dup2(out_pipe[1], STDOUT_FILENO);
         ::dup2(err_pipe[1], STDERR_FILENO);
         ::close(out_pipe[0]);
         ::close(out_pipe[1]);
         ::close(err_pipe[0]);
         ::close(err_pipe[1]);
+        for (const auto& kv : env) {
+            if (::setenv(kv.first.c_str(), kv.second.c_str(), 1) != 0) {
+                const std::string msg = "run_command: setenv(" + kv.first +
+                                        ") failed: " + std::strerror(errno) + "\n";
+                (void)!::write(STDOUT_FILENO, msg.data(), msg.size());
+                ::_exit(127);
+            }
+        }
         ::execv(cargv[0], cargv.data());
         const std::string msg =
             "run_command: execv(" + argv[0] + ") failed: " +
@@ -167,6 +179,21 @@ run_client(const std::vector<std::string>& args)
     return run_command(argv);
 }
 
+// Run the client binary with XDG_CONFIG_HOME isolated to a throwaway
+// directory, so a test can observe what the client writes (or does not write)
+// to its config home without touching the real one.
+CommandResult
+run_client_in_config_home(const std::string& xdg_config_home,
+                          const std::vector<std::string>& args)
+{
+    std::vector<std::string> argv;
+    argv.push_back(DQVN_CLIENT_BIN);
+    argv.insert(argv.end(), args.begin(), args.end());
+    const std::map<std::string, std::string> env = {
+        {"XDG_CONFIG_HOME", xdg_config_home}};
+    return run_command(argv, env);
+}
+
 bool
 contains(const std::string& haystack, const std::string& needle)
 {
@@ -234,6 +261,35 @@ public:
 
     TempConfigFile(const TempConfigFile&) = delete;
     TempConfigFile& operator=(const TempConfigFile&) = delete;
+
+    std::string path() const { return path_.string(); }
+
+private:
+    std::filesystem::path path_;
+};
+
+// A throwaway XDG_CONFIG_HOME directory: the client under test resolves its
+// config home here instead of the real one.  Removed on destruction.
+class TempConfigHome
+{
+public:
+    TempConfigHome()
+    {
+        static unsigned int counter = 0;
+        path_ = std::filesystem::temp_directory_path() /
+                ("dqvn-client-test-home-" + std::to_string(::getpid()) + "-" +
+                 std::to_string(counter++));
+        std::filesystem::create_directories(path_);
+    }
+
+    ~TempConfigHome()
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(path_, ec);
+    }
+
+    TempConfigHome(const TempConfigHome&) = delete;
+    TempConfigHome& operator=(const TempConfigHome&) = delete;
 
     std::string path() const { return path_.string(); }
 
@@ -321,10 +377,10 @@ run_canonical_submission(const std::string& keyfile, CommandResult& result)
     });
 }
 
-// The standard 2026 ratchet salt, matching HashProfile::defaults() and the
-// shipped default config's "test" network, so a config file using it and the
-// real config home (where the runs without --config hash) produce the same
-// hashes for the same bucket geometry.
+// The standard 2026 ratchet salt, the one the shipped default config's "test"
+// network carries, so a config file using it and the real config home (where
+// the runs without --config hash) produce the same hashes for the same bucket
+// geometry.
 const char* const kStandardSalt2026 = "SALT_LTE_2026_OsF28YVFuHHpraRI";
 
 // A minimal configuration file whose "test" network entry has the given
@@ -363,6 +419,8 @@ class UsageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testGlobalHelpListsCommands);
     CPPUNIT_TEST(testSubcommandHelpListsOptions);
     CPPUNIT_TEST(testVersionCommand);
+    CPPUNIT_TEST(testVersionOption);
+    CPPUNIT_TEST(testVersionIgnoresConfiguration);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -375,6 +433,7 @@ public:
         CPPUNIT_ASSERT(contains(r.out, "test-submission"));
         CPPUNIT_ASSERT(contains(r.out, "--no-discovery"));
         CPPUNIT_ASSERT(contains(r.out, "--config"));
+        CPPUNIT_ASSERT(contains(r.out, "--version"));
         CPPUNIT_ASSERT(r.err.empty());
     }
 
@@ -395,13 +454,34 @@ public:
 
     void testVersionCommand()
     {
-        // --no-discovery keeps the startup IRC join out of this test.  The
-        // configuration's pre-init diagnostics land on stderr, separate from
-        // the version output on stdout.
-        const CommandResult r = run_client({"version", "--no-discovery"});
+        // The version command is network-free: it prints the version on stdout
+        // and exits before the configuration is loaded (no pre-init diagnostics
+        // on stderr) or peer discovery starts, so it needs no --no-discovery.
+        const CommandResult r = run_client({"version"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(contains(r.out, "dqvn-client"));
-        CPPUNIT_ASSERT(contains(r.err, "Loading configuration from"));
+        CPPUNIT_ASSERT(r.err.empty());
+    }
+
+    void testVersionOption()
+    {
+        // --version is the global alias for the "version" command: identical
+        // output and exit, also network-free.
+        const CommandResult r = run_client({"--version"});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "dqvn-client"));
+        CPPUNIT_ASSERT(r.err.empty());
+    }
+
+    void testVersionIgnoresConfiguration()
+    {
+        // The version command exits before the configuration is loaded, so even
+        // a --config path that would otherwise be a fatal error is ignored.
+        const TempConfigFile cfg("{ \"network\": ");
+        const CommandResult r = run_client({"version", "--config", cfg.path()});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "dqvn-client"));
+        CPPUNIT_ASSERT(r.err.empty());
     }
 };
 
@@ -693,31 +773,47 @@ public:
     void testNoDiscoverySkipsIrc()
     {
         // With --no-discovery the client runs the command without starting any
-        // IRC client: no "irc:" or "peer" lines appear on stdout.
-        const CommandResult r = run_client({"version", "--no-discovery"});
+        // IRC client: no "irc:" or "peer" lines appear on stdout.  The version
+        // command never touches the network, so the suppression is exercised
+        // through test-submission, which otherwise starts the startup IRC join.
+        const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+        const CommandResult r = run_client({
+            "test-submission",
+            "--no-discovery",
+            "--quiet",
+            "--mycall", "K1ABC",
+            "--theircall", "W2DEF",
+            "--utctime", "2026-04-10T12:01:00Z",
+            "--band", "20M",
+            "--mode", "SSB",
+            "--keyfile", key.path(),
+        });
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
-        CPPUNIT_ASSERT(contains(r.out, "dqvn-client"));
         CPPUNIT_ASSERT(!contains(r.out, "irc:"));
         CPPUNIT_ASSERT(!contains(r.out, "peer"));
-        // The only stderr output is the configuration's pre-init diagnostics.
-        CPPUNIT_ASSERT(contains(r.err, "Loading configuration from"));
+        // --quiet suppresses the configuration's pre-init diagnostics too.
+        CPPUNIT_ASSERT(r.err.empty());
     }
 };
 
 // Suite for the client's configuration loading: --config selects an alternate
 // configuration file (a valid one is accepted, a malformed one is rejected on
 // stderr), and the default configuration is created on first run in the real
-// config home (exercised implicitly by every run without --config).
+// config home (exercised implicitly by every run without --config).  The
+// version command is network-free and ignores the configuration entirely, so
+// these tests run through test-submission, which does load it.
 class ConfigSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(ConfigSuite);
     CPPUNIT_TEST(testConfigOptionAccepted);
     CPPUNIT_TEST(testBadConfigRejected);
+    CPPUNIT_TEST(testVersionDoesNotCreateConfig);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testConfigOptionAccepted();
     void testBadConfigRejected();
+    void testVersionDoesNotCreateConfig();
 };
 
 void
@@ -727,10 +823,20 @@ ConfigSuite::testConfigOptionAccepted()
     // runs the command.  The configuration's pre-init diagnostics appear on
     // stderr.
     const TempConfigFile cfg("{}");
-    const CommandResult r =
-        run_client({"version", "--config", cfg.path(), "--no-discovery"});
+    const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+    const CommandResult r = run_client({
+        "test-submission",
+        "--config", cfg.path(),
+        "--no-discovery",
+        "--mycall", "K1ABC",
+        "--theircall", "W2DEF",
+        "--utctime", "2026-04-10T12:01:00Z",
+        "--band", "20M",
+        "--mode", "SSB",
+        "--keyfile", key.path(),
+    });
     CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
-    CPPUNIT_ASSERT(contains(r.out, "dqvn-client"));
+    CPPUNIT_ASSERT(contains(r.out, "hashedQsoVariants"));
     CPPUNIT_ASSERT(contains(r.err, "Loading configuration from"));
 }
 
@@ -738,13 +844,30 @@ void
 ConfigSuite::testBadConfigRejected()
 {
     // A malformed configuration file is reported on stderr and the client
-    // exits nonzero without running the command.
+    // exits nonzero without running the command.  The failure happens in main()
+    // while loading the configuration, before the command runs, so no QSO
+    // fields are needed.
     const TempConfigFile cfg("{ \"network\": ");
-    const CommandResult r =
-        run_client({"version", "--config", cfg.path(), "--no-discovery"});
+    const CommandResult r = run_client({"test-submission", "--config", cfg.path()});
     CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
     CPPUNIT_ASSERT(contains(r.err, "Config"));
     CPPUNIT_ASSERT(r.out.empty());
+}
+
+void
+ConfigSuite::testVersionDoesNotCreateConfig()
+{
+    // The version command must not touch the configuration: in a fresh,
+    // isolated XDG_CONFIG_HOME, no config home directory or default config file
+    // appears after it runs.
+    TempConfigHome home;
+    const CommandResult r = run_client_in_config_home(home.path(), {"version"});
+    CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.out, "dqvn-client"));
+    CPPUNIT_ASSERT(r.err.empty());
+    CPPUNIT_ASSERT_MESSAGE(
+        "version created a config home",
+        !std::filesystem::exists(home.path() + "/dqvn"));
 }
 
 // Suite: the active network profile from the configuration drives the

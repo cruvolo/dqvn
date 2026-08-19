@@ -44,6 +44,7 @@ global_options()
     po::options_description desc("Global options");
     desc.add_options()
         ("help,h", "print this help message and exit")
+        ("version", "print version information and exit")
         ("debug", "enable debug-level logging")
         ("quiet", "only log warnings and above")
         ("no-discovery", "do not join the IRC peer-discovery channel on startup")
@@ -79,8 +80,9 @@ print_usage(std::ostream& os)
           "  test-submission  build a QSO submission and print it as JSON\n";
 }
 
-// The "version" command: prints the client name and the library version.  It
-// accepts no options; main() rejects any that are given.
+// The "version" command and the --version alias: prints the client name and
+// the library version.  The command accepts no options; main() rejects any
+// that are given, and the option form needs no command word.
 int
 version_command()
 {
@@ -346,6 +348,13 @@ main(int argc, char* argv[])
         return EXIT_SUCCESS;
     }
 
+    // --version is the global alias for the "version" command.  Like --help it
+    // needs no command word, so it is handled before the "no command" error
+    // below; and like the version command it returns before the configuration
+    // is loaded or peer discovery starts.
+    if (vm.count("version"))
+        return version_command();
+
     if (!vm.count("command")) {
         std::cerr << "error: no command specified\n";
         print_usage(std::cerr);
@@ -371,8 +380,9 @@ main(int argc, char* argv[])
     const std::set<std::string> allowed = test_submission_option_names();
     for (const auto& entry : vm) {
         const std::string& key = entry.first;
-        if (key == "command" || key == "help" || key == "debug" || key == "quiet"
-            || key == "no-discovery" || key == "config")
+        if (key == "command" || key == "help" || key == "version"
+            || key == "debug" || key == "quiet" || key == "no-discovery"
+            || key == "config")
             continue;
         if (command != "test-submission" || !allowed.count(key)) {
             std::cerr << "error: option --" << key << " is not valid for the \""
@@ -389,6 +399,12 @@ main(int argc, char* argv[])
         print_usage(std::cerr);
         return EXIT_FAILURE;
     }
+
+    // The "version" command is network-free: it prints the version and exits
+    // before the configuration is loaded (which would otherwise create the
+    // default file on first run) or peer discovery starts.
+    if (command == "version")
+        return version_command();
 
     // Load the configuration (creating the default on first run) before
     // logging is set up: its info messages reach the pre-init guard sink,
@@ -447,7 +463,5 @@ main(int argc, char* argv[])
         }
     }
 
-    if (command == "version")
-        return version_command();
     return test_submission_command(vm, *cfg);
 }
