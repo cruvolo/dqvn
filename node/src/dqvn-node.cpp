@@ -228,16 +228,6 @@ main(int argc, char* argv[])
 
         Log::init(config);
 
-        // The pid is read after daemonize() above, so in the default (daemon)
-        // mode it is the daemon's pid, not that of the process the user
-        // launched.
-        Log::info() << "dqvn-node starting (pid " << dqvn::Platform::instance().pid() << ")";
-        Log::info() << "Using configuration file " << config_path;
-        Log::info() << "Using network profile \"" << cfg.network() << "\"";
-        if (!log_stdout && !log_stderr)
-            Log::info() << "Logging to: " << (std::filesystem::path(cfg.node_log_dir()) / "dqvn-node.log").string();
-        Log::debug() << "node debug logging enabled";
-
         // The daemon event loop: the TCP listener services incoming
         // connections asynchronously, and a signal_set stops the loop on
         // SIGINT/SIGTERM so the daemon shuts down cleanly.  io.run() blocks in
@@ -262,6 +252,16 @@ main(int argc, char* argv[])
                     client->quit("node shutting down");
                 io.stop();
             });
+
+        // The pid is read after daemonize() above, so in the default (daemon)
+        // mode it is the daemon's pid, not that of the process the user
+        // launched.
+        Log::info() << "dqvn-node starting (pid " << dqvn::Platform::instance().pid() << ")";
+        Log::info() << "Using configuration file " << config_path;
+        Log::info() << "Using network profile \"" << cfg.network() << "\"";
+        if (!log_stdout && !log_stderr)
+            Log::info() << "Logging to: " << (std::filesystem::path(cfg.node_log_dir()) / "dqvn-node.log").string();
+        Log::debug() << "node debug logging enabled";
 
         // The listen port comes from the active network profile's default node
         // port, unless node.listenPort in the configuration overrides it.  The
