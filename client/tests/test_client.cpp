@@ -321,6 +321,39 @@ run_canonical_submission(const std::string& keyfile, CommandResult& result)
     });
 }
 
+// The standard 2026 ratchet salt, matching HashProfile::defaults() and the
+// shipped default config's "test" network, so a config file using it and the
+// real config home (where the runs without --config hash) produce the same
+// hashes for the same bucket geometry.
+const char* const kStandardSalt2026 = "SALT_LTE_2026_OsF28YVFuHHpraRI";
+
+// A minimal configuration file whose "test" network entry has the given
+// bucket geometry and 2026 profile salt.  The RFC 7396 merge in Config keeps
+// every other default (logDir, IRC, client keys); only the "networks" array
+// is replaced wholesale, so the entry must carry its own defaultNodePort.
+std::string
+network_config(int bucket_size_min, int num_buckets, const std::string& salt2026)
+{
+    std::string s;
+    s += "{\n";
+    s += "  \"network\": \"test\",\n";
+    s += "  \"networks\": [\n";
+    s += "    {\n";
+    s += "      \"name\": \"test\",\n";
+    s += "      \"defaultNodePort\": 16230,\n";
+    s += "      \"bucketSize_min\": " + std::to_string(bucket_size_min) + ",\n";
+    s += "      \"numBuckets\": " + std::to_string(num_buckets) + ",\n";
+    s += "      \"hashProfiles\": [\n";
+    s += "        { \"first_year\": 0, \"last_year\": 2026, \"algorithm\": \"argon2id\",\n";
+    s += "          \"params\": { \"version\": \"1.3\", \"iterations\": 2, \"memory_mib\": 512,\n";
+    s += "                       \"parallelism\": 4, \"salt\": \"" + salt2026 + "\" } }\n";
+    s += "      ]\n";
+    s += "    }\n";
+    s += "  ]\n";
+    s += "}\n";
+    return s;
+}
+
 } // namespace
 
 // Suite for the top-level command-line surface: usage text and option routing.
@@ -714,11 +747,155 @@ ConfigSuite::testBadConfigRejected()
     CPPUNIT_ASSERT(r.out.empty());
 }
 
+// Suite: the active network profile from the configuration drives the
+// submission's hashing.  Each test runs test-submission with a --config file
+// whose "test" network entry varies the bucket geometry or hash profiles, and
+// compares the result against the default config's output (the real config
+// home holds the shipped default: 5-minute, 3-bucket, standard salts).
+class ConfigSubmissionSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ConfigSubmissionSuite);
+    CPPUNIT_TEST(testNumBucketsControlsVariants);
+    CPPUNIT_TEST(testBucketSizeChangesHashes);
+    CPPUNIT_TEST(testDifferentSaltChangesHashes);
+    CPPUNIT_TEST(testEmptyHashProfilesFatal);
+    CPPUNIT_TEST(testMissingNetworkProfileFatal);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testNumBucketsControlsVariants();
+    void testBucketSizeChangesHashes();
+    void testDifferentSaltChangesHashes();
+    void testEmptyHashProfilesFatal();
+    void testMissingNetworkProfileFatal();
+};
+
+void
+ConfigSubmissionSuite::testNumBucketsControlsVariants()
+{
+    // numBuckets in the active network drives the number of variants: one
+    // bucket (no clock-skew tolerance) yields exactly one variant.
+    const TempConfigFile cfg(network_config(5, 1, kStandardSalt2026));
+    const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+    const CommandResult r = run_client({
+        "test-submission", "--no-discovery", "--quiet",
+        "--config", cfg.path(),
+        "--mycall", "K1ABC", "--theircall", "W2DEF",
+        "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB",
+        "--keyfile", key.path(),
+    });
+    CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+    const nlohmann::json sub = nlohmann::json::parse(r.out);
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
+                         sub["hashedQsoVariants"].size());
+}
+
+void
+ConfigSubmissionSuite::testBucketSizeChangesHashes()
+{
+    // The active network's bucketSize_min changes the bucket timestamps, so
+    // the same QSO hashes to different match hashes than the default 5-minute
+    // run.
+    const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+    CommandResult def;
+    run_canonical_submission(key.path(), def);
+    CPPUNIT_ASSERT_EQUAL(0, def.exit_code);
+    const nlohmann::json sub_default = nlohmann::json::parse(def.out);
+
+    const TempConfigFile cfg(network_config(10, 3, kStandardSalt2026));
+    const CommandResult r = run_client({
+        "test-submission", "--no-discovery", "--quiet",
+        "--config", cfg.path(),
+        "--mycall", "K1ABC", "--theircall", "W2DEF",
+        "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB",
+        "--keyfile", key.path(),
+    });
+    CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+    const nlohmann::json sub_10 = nlohmann::json::parse(r.out);
+
+    CPPUNIT_ASSERT(sub_default["hashedQsoVariants"][0]["matchHash"] !=
+                   sub_10["hashedQsoVariants"][0]["matchHash"]);
+}
+
+void
+ConfigSubmissionSuite::testDifferentSaltChangesHashes()
+{
+    // The active network's hashProfiles ratchet is what actually hashes each
+    // bucket: a different 2026 salt must produce a different match hash for
+    // the same QSO.
+    const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+    CommandResult def;
+    run_canonical_submission(key.path(), def);
+    CPPUNIT_ASSERT_EQUAL(0, def.exit_code);
+    const nlohmann::json sub_default = nlohmann::json::parse(def.out);
+
+    const TempConfigFile cfg(network_config(5, 3, "SALT_LTE_2026_AAAAAAAAAAAAAAAAAA"));
+    const CommandResult r = run_client({
+        "test-submission", "--no-discovery", "--quiet",
+        "--config", cfg.path(),
+        "--mycall", "K1ABC", "--theircall", "W2DEF",
+        "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB",
+        "--keyfile", key.path(),
+    });
+    CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+    const nlohmann::json sub_altered = nlohmann::json::parse(r.out);
+
+    CPPUNIT_ASSERT(sub_default["hashedQsoVariants"][0]["matchHash"] !=
+                   sub_altered["hashedQsoVariants"][0]["matchHash"]);
+}
+
+void
+ConfigSubmissionSuite::testEmptyHashProfilesFatal()
+{
+    // A network entry with no hashProfiles is a configuration error, not a
+    // signal to fall back to defaults: the submission is rejected on stderr.
+    const TempConfigFile cfg(
+        "{\n"
+        "  \"network\": \"test\",\n"
+        "  \"networks\": [\n"
+        "    { \"name\": \"test\", \"defaultNodePort\": 16230,\n"
+        "      \"bucketSize_min\": 5, \"numBuckets\": 3 }\n"
+        "  ]\n"
+        "}\n");
+    const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+    const CommandResult r = run_client({
+        "test-submission", "--no-discovery", "--quiet",
+        "--config", cfg.path(),
+        "--mycall", "K1ABC", "--theircall", "W2DEF",
+        "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB",
+        "--keyfile", key.path(),
+    });
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "hash profile"));
+    CPPUNIT_ASSERT(r.out.empty());
+}
+
+void
+ConfigSubmissionSuite::testMissingNetworkProfileFatal()
+{
+    // A configured network name that matches no "networks" entry is a
+    // configuration error: the submission command fails on stderr rather than
+    // hashing with unspecified parameters.
+    const TempConfigFile cfg("{\"network\":\"nosuch\",\"networks\":[]}");
+    const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+    const CommandResult r = run_client({
+        "test-submission", "--no-discovery", "--quiet",
+        "--config", cfg.path(),
+        "--mycall", "K1ABC", "--theircall", "W2DEF",
+        "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB",
+        "--keyfile", key.path(),
+    });
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "network profile"));
+    CPPUNIT_ASSERT(r.out.empty());
+}
+
 CPPUNIT_TEST_SUITE_REGISTRATION(UsageSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(ErrorSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(SubmissionSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(DiscoverySuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
+CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSubmissionSuite);
 
 // Report each test's outcome on stdout as it runs: "PASS <name>" or
 // "FAIL <name>".  Detailed failure diagnostics are printed at the end by the

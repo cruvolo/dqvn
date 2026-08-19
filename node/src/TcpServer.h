@@ -17,13 +17,15 @@ namespace node
 
 // Asynchronous TCP connection handler for the node daemon.
 //
-// Listens on one port for both IPv4 and IPv6 and accepts connections
-// asynchronously.  A dual-stack IPv6 socket (IPV6_V6ONLY cleared) serves both
-// families on a single listener, with a fallback to an IPv4-only listener
-// where IPv6 is unavailable.  All inbound traffic is discarded for now: every
-// accepted connection is logged at info with its origin, each chunk of data
-// read is logged at debug with the connection and the amount received, and the
-// close is logged at info.
+// Binds the configured listen address (the wildcard by default) on one port
+// and accepts connections asynchronously.  The wildcard bind is dual-stack: an
+// IPv6 socket with IPV6_V6ONLY cleared serves both families on a single
+// listener, with a fallback to an IPv4-only listener where IPv6 is
+// unavailable.  A specific bind address (e.g. "127.0.0.1" or "::1") binds only
+// that interface and family, with no dual-stack.  All inbound traffic is
+// discarded for now: every accepted connection is logged at info with its
+// origin, each chunk of data read is logged at debug with the connection and
+// the amount received, and the close is logged at info.
 //
 // Connections are serviced by Boost.Asio's native reactor (epoll on Linux,
 // kqueue on macOS), which blocks in the kernel while the loop is idle instead
@@ -35,10 +37,16 @@ public:
     // Port the node listens on for incoming client and node connections.
     static constexpr uint16_t kDefaultPort = 16230;
 
-    // Bind and listen on `port` for both address families (IPv6 dual-stack,
-    // IPv4-only if IPv6 is not available).  Throws boost::system::system_error
-    // if the listener cannot be created.
-    TcpServer(boost::asio::io_context& io, uint16_t port = kDefaultPort);
+    // Bind and listen on `port`.  `bind_addr` selects the interface:
+    // "IP_ADDR_ANY" (the default, the config-default.jsonc value) binds the
+    // wildcard address for both families (IPv6 dual-stack, IPv4-only if IPv6
+    // is not available); any other value is parsed as an IP address and binds
+    // only that interface and family.  Every failure path (unparseable
+    // address, open, bind, listen) throws boost::system::system_error, so a
+    // bind failure is fatal to the node.
+    TcpServer(boost::asio::io_context& io,
+              const std::string& bind_addr = "IP_ADDR_ANY",
+              uint16_t port = kDefaultPort);
 
     // Log the listener and begin accepting connections.  The server accepts
     // until io_context::run() returns on the context it was given.

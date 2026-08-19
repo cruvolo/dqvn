@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "HashProfile.h"
 #include "crypto/KeyPair.h"
 
 namespace dqvn
@@ -157,13 +158,27 @@ namespace dqvn
         // side verify it.  For the same QSO the output is byte-compatible with
         // the POC's create_submission().
         //
+        // The hashing context comes from the caller, not from defaults: the
+        // bucket size and count (`num_buckets` buckets of `minutes_per_bucket`
+        // minutes, validated as in match_strings()) drive
+        // Timestamp::get_timestamp_buckets(), and `profiles` is the active
+        // network's difficulty-ratchet profile set from which each bucket's
+        // Argon2id profile is selected.  None of the three has a default value:
+        // every caller must pass the active network's values, so both sides of
+        // a QSO hash identically.
+        //
         // Throws std::invalid_argument if `keypair` has no private key
         // (KeyPair::has_private()), if a callsign, band, or mode is empty, if
         // the two callsigns are identical (which would make both sides publish
-        // the same key fragment), or if awards is not a JSON object.
+        // the same key fragment), if awards is not a JSON object, or if
+        // `profiles` is empty -- an empty profile set is a configuration
+        // error, not a signal to fall back to defaults.
         // HashProfile::get_for_timestamp() propagates std::out_of_range when no
         // profile covers a bucket's year.
-        nlohmann::json create_submission(const crypto::KeyPair& keypair);
+        nlohmann::json create_submission(const crypto::KeyPair& keypair,
+                                         unsigned int num_buckets,
+                                         unsigned int minutes_per_bucket,
+                                         const std::vector<HashProfile>& profiles);
 
     private:
         std::string my_call_;

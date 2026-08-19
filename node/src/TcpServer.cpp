@@ -46,6 +46,18 @@ origin_string(const boost::asio::ip::tcp::endpoint& ep)
     return host + ":" + std::to_string(ep.port());
 }
 
+// Render a bound listen address for the listener log, bracketing an IPv6
+// address ([::], [::1]) so the "host:port" reading is unambiguous; IPv4 and
+// the v6 wildcard render without brackets ("0.0.0.0", "127.0.0.1").
+std::string
+address_string(const boost::asio::ip::address& addr)
+{
+    const std::string text = addr.to_string();
+    if (addr.is_v6() && text.find(':') != std::string::npos)
+        return "[" + text + "]";
+    return text;
+}
+
 // One accepted connection.  It holds a shared_ptr to itself for as long as the
 // socket is open, so it survives while asynchronous reads are pending and is
 // released (and destroyed) when the peer closes or the read fails.
@@ -131,57 +143,104 @@ make_bind_exclusive(boost::asio::ip::tcp::acceptor& acceptor,
 
 } // namespace
 
-TcpServer::TcpServer(boost::asio::io_context& io, uint16_t port)
+TcpServer::TcpServer(boost::asio::io_context& io,
+                     const std::string& bind_addr,
+                     uint16_t port)
     : acceptor_(io)
     , port_(port)
 {
-    // Dual-stack first: an IPv6 socket with IPV6_V6ONLY cleared accepts both
-    // native IPv6 and (as v4-mapped addresses) IPv4 connections on the one
-    // port.  If IPv6 is unavailable, or the bind fails, fall back to an
-    // IPv4-only listener.
-    boost::system::error_code ec;
-    const boost::asio::ip::tcp::endpoint v6_endpoint(boost::asio::ip::tcp::v6(), port);
-    acceptor_.open(v6_endpoint.protocol(), ec);
-    if (!ec) {
-        // Make the bind exclusive: SO_REUSEADDR on POSIX, SO_EXCLUSIVEADDRUSE
-        // on Windows (see make_bind_exclusive()).
-        make_bind_exclusive(acceptor_, ec);
+    if (bind_addr == "IP_ADDR_ANY") {
+        // Dual-stack first: an IPv6 socket with IPV6_V6ONLY cleared accepts
+        // both native IPv6 and (as v4-mapped addresses) IPv4 connections on
+        // the one port.  If IPv6 is unavailable, or the bind fails, fall back
+        // to an IPv4-only listener.
+        boost::system::error_code ec;
+        const boost::asio::ip::tcp::endpoint v6_endpoint(
+            boost::asio::ip::tcp::v6(), port);
+        acceptor_.open(v6_endpoint.protocol(), ec);
         if (!ec) {
-            acceptor_.set_option(boost::asio::ip::v6_only(false), ec);
+            // Make the bind exclusive: SO_REUSEADDR on POSIX,
+            // SO_EXCLUSIVEADDRUSE on Windows (see make_bind_exclusive()).
+            make_bind_exclusive(acceptor_, ec);
             if (!ec) {
-                acceptor_.bind(v6_endpoint, ec);
+                acceptor_.set_option(boost::asio::ip::v6_only(false), ec);
                 if (!ec) {
-                    acceptor_.listen(boost::asio::socket_base::max_listen_connections, ec);
+                    acceptor_.bind(v6_endpoint, ec);
                     if (!ec) {
-                        family_note_ = "ipv6 dual-stack";
-                        return;
+                        acceptor_.listen(
+                            boost::asio::socket_base::max_listen_connections, ec);
+                        if (!ec) {
+                            family_note_ = "ipv6 dual-stack";
+                            return;
+                        }
                     }
                 }
             }
         }
+        // The v6 attempt failed for some reason; retry as an IPv4-only
+        // listener.
+        acceptor_.close(ec);
+        const boost::asio::ip::tcp::endpoint v4_endpoint(
+            boost::asio::ip::tcp::v4(), port);
+        acceptor_.open(v4_endpoint.protocol(), ec);
+        if (ec)
+            throw boost::system::system_error(ec, "open ipv4 acceptor");
+        make_bind_exclusive(acceptor_, ec);
+        if (ec)
+            throw boost::system::system_error(ec, "make ipv4 acceptor bind exclusive");
+        acceptor_.bind(v4_endpoint, ec);
+        if (ec)
+            throw boost::system::system_error(ec, "bind ipv4 acceptor");
+        acceptor_.listen(boost::asio::socket_base::max_listen_connections, ec);
+        if (ec)
+            throw boost::system::system_error(ec, "listen ipv4 acceptor");
+        family_note_ = "ipv4 only";
+        return;
     }
-    // The v6 attempt failed for some reason; retry as an IPv4-only listener.
-    acceptor_.close(ec);
-    const boost::asio::ip::tcp::endpoint v4_endpoint(boost::asio::ip::tcp::v4(), port);
-    acceptor_.open(v4_endpoint.protocol(), ec);
+
+    // A specific bind address: parse it (make_address throws
+    // system_error on an unparseable value), open the matching protocol, and
+    // bind only that interface.  There is no dual-stack and no family
+    // fallback: a failure at any step throws system_error, which the node's
+    // top-level catch turns into a fatal startup error.
+    const boost::asio::ip::address addr = boost::asio::ip::make_address(bind_addr);
+    boost::system::error_code ec;
+    const boost::asio::ip::tcp::endpoint endpoint(addr, port);
+    // Each error context names the requested bind address, so a startup
+    // failure reports which interface could not be bound.
+    acceptor_.open(endpoint.protocol(), ec);
     if (ec)
-        throw boost::system::system_error(ec, "open ipv4 acceptor");
+        throw boost::system::system_error(ec, "open tcp acceptor " + bind_addr);
     make_bind_exclusive(acceptor_, ec);
     if (ec)
-        throw boost::system::system_error(ec, "make ipv4 acceptor bind exclusive");
-    acceptor_.bind(v4_endpoint, ec);
+        throw boost::system::system_error(ec, "make tcp acceptor bind exclusive " + bind_addr);
+    if (addr.is_v6()) {
+        // A specific IPv6 address is not a wildcard listener, so it must not
+        // accept v4-mapped connections: no dual-stack on a specific bind.
+        acceptor_.set_option(boost::asio::ip::v6_only(true), ec);
+        if (ec)
+            throw boost::system::system_error(ec, "set ipv6 v6_only " + bind_addr);
+    }
+    acceptor_.bind(endpoint, ec);
     if (ec)
-        throw boost::system::system_error(ec, "bind ipv4 acceptor");
+        throw boost::system::system_error(ec, "bind tcp acceptor " + bind_addr);
     acceptor_.listen(boost::asio::socket_base::max_listen_connections, ec);
     if (ec)
-        throw boost::system::system_error(ec, "listen ipv4 acceptor");
-    family_note_ = "ipv4 only";
+        throw boost::system::system_error(ec, "listen tcp acceptor " + bind_addr);
+    family_note_ = addr.is_v6() ? "ipv6" : "ipv4";
 }
 
 void
 TcpServer::start()
 {
-    Log::info() << "tcp listener listening on port " << port_
+    // Report the bound address rather than the requested one: for the wildcard
+    // it is the family's any-address ([::] or 0.0.0.0), for a specific bind
+    // the configured address, both read from the actual local endpoint.  The
+    // listener is already bound and listening, so local_endpoint() cannot
+    // fail; if it somehow does, the throw propagates as a fatal startup error.
+    const std::string addr =
+        address_string(acceptor_.local_endpoint().address());
+    Log::info() << "tcp listener listening on " << addr << " port " << port_
                 << " (" << family_note_ << ")";
     do_accept();
 }

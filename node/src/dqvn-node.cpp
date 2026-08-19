@@ -199,6 +199,16 @@ main(int argc, char* argv[])
             : dqvn::config::Config::config_path();
         dqvn::config::Config cfg(config_path);
 
+        // The active network profile drives the listen port, the hashing
+        // parameters, and the IRC peer-discovery settings.  A configured
+        // network name that matches no profile is a configuration error:
+        // fail here, on the terminal, before daemonization detaches.
+        const std::optional<dqvn::config::Network> active =
+            cfg.network_by_name(cfg.network());
+        if (!active)
+            throw std::runtime_error(
+                "network profile \"" + cfg.network() + "\" not found in configuration");
+
         // By default the node logs to a file; --logstderr/--logstdout (which
         // force --foreground) reroute the log to the console instead.  --debug
         // lowers the floor to debug level, --quiet raises it to warn; when
@@ -264,30 +274,21 @@ main(int argc, char* argv[])
         Log::debug() << "node debug logging enabled";
 
         // The listen port comes from the active network profile's default node
-        // port, unless node.listenPort in the configuration overrides it.  The
-        // built-in constant is the last resort, used only when the configured
-        // network has no profile.
-        uint16_t listen_port = dqvn::node::TcpServer::kDefaultPort;
-        const std::optional<dqvn::config::Network> active =
-            cfg.network_by_name(cfg.network());
+        // port, unless node.listenPort in the configuration overrides it.
+        // The active profile was resolved (and required) above.
+        uint16_t listen_port = static_cast<uint16_t>(active->default_node_port);
         if (const std::optional<int> explicit_port = cfg.node_listen_port();
             explicit_port)
             listen_port = static_cast<uint16_t>(*explicit_port);
-        else if (active)
-            listen_port = static_cast<uint16_t>(active->default_node_port);
-        else
-            Log::warn() << "network profile \"" << cfg.network()
-                        << "\" not found; listening on default port "
-                        << listen_port;
 
-        dqvn::node::TcpServer server(io, listen_port);
+        dqvn::node::TcpServer server(io, cfg.node_listen_addr(), listen_port);
         server.start();
         if (!no_discovery) {
             // Peer discovery advertises the node on the configured network's
             // IRC channel, encoding the listening port in the nick.  A profile
             // with no IRC block has an empty server and channel, which
             // IrcClient's constructor would reject; skip discovery instead.
-            if (active && active->irc.server_port >= 1 && active->irc.server_port <= 65535
+            if (active->irc.server_port >= 1 && active->irc.server_port <= 65535
                 && !active->irc.server.empty() && !active->irc.channel.empty()) {
                 irc_clients = start_irc_discovery(
                     io, active->irc.server,

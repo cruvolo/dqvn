@@ -821,7 +821,7 @@ public:
     {
         NodeProcess proc =
             spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output("tcp listener listening on port 16230",
+        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230",
                                             3000));
         TcpClient client(AF_INET, 16230);
         CPPUNIT_ASSERT(proc.wait_for_output("connection accepted from 127.0.0.1:",
@@ -840,7 +840,7 @@ public:
         }
         NodeProcess proc =
             spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output("tcp listener listening on port 16230",
+        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230",
                                             3000));
         TcpClient client(AF_INET6, 16230);
         CPPUNIT_ASSERT(proc.wait_for_output("connection accepted from ::1:",
@@ -854,7 +854,7 @@ public:
     {
         NodeProcess proc =
             spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output("tcp listener listening on port 16230",
+        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230",
                                             3000));
         TcpClient client(AF_INET, 16230);
         CPPUNIT_ASSERT(proc.wait_for_output("connection accepted from 127.0.0.1:",
@@ -872,7 +872,7 @@ public:
     void testDisconnectLogged()
     {
         NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output("tcp listener listening on port 16230",
+        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230",
                                             3000));
         TcpClient client(AF_INET, 16230);
         CPPUNIT_ASSERT(proc.wait_for_output("connection accepted from 127.0.0.1:",
@@ -890,7 +890,7 @@ public:
         // SO_EXCLUSIVEADDRUSE on Windows).  Wait for the first listener to be
         // up before spawning the second, so the failure is deterministic.
         NodeProcess first = spawn_node({"--foreground", "--logstderr", "--no-discovery"});
-        CPPUNIT_ASSERT(first.wait_for_output("tcp listener listening on port 16230",
+        CPPUNIT_ASSERT(first.wait_for_output(" port 16230",
                                              3000));
         const CommandResult second =
             run_node({"--foreground", "--logstderr", "--no-discovery"});
@@ -926,7 +926,7 @@ DiscoverySuite::testNoDiscoverySuppressesPeers()
     // clients: no "irc peer client" line ever appears.
     NodeProcess proc = spawn_node(
         {"--foreground", "--logstderr", "--debug", "--no-discovery"});
-    CPPUNIT_ASSERT(proc.wait_for_output("tcp listener listening on port 16230",
+    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230",
                                         3000));
     CPPUNIT_ASSERT(!proc.wait_for_output("irc peer client", 500));
     CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
@@ -940,7 +940,7 @@ DiscoverySuite::testDiscoveryAttemptsPeers()
     // disabled instead; either outcome proves the discovery path ran without
     // crashing the node.
     NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--debug"});
-    CPPUNIT_ASSERT(proc.wait_for_output("tcp listener listening on port 16230",
+    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230",
                                         3000));
     CPPUNIT_ASSERT(proc.wait_for_output("irc peer client", 8000) ||
                    proc.wait_for_output("irc peer discovery disabled", 8000));
@@ -1034,12 +1034,18 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(ConfigSuite);
     CPPUNIT_TEST(testDefaultConfigCreated);
     CPPUNIT_TEST(testCustomConfigListenPort);
+    CPPUNIT_TEST(testCustomConfigListenAddr);
+    CPPUNIT_TEST(testBindAddressNotLocal);
+    CPPUNIT_TEST(testMissingNetworkProfileFatal);
     CPPUNIT_TEST(testBadConfigRejected);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testDefaultConfigCreated();
     void testCustomConfigListenPort();
+    void testCustomConfigListenAddr();
+    void testBindAddressNotLocal();
+    void testMissingNetworkProfileFatal();
     void testBadConfigRejected();
 };
 
@@ -1069,9 +1075,63 @@ ConfigSuite::testCustomConfigListenPort()
     write_file(config_path, "{ \"node\": { \"listenPort\": 16231 } }\n");
     NodeProcess proc = spawn_node({"--config", config_path, "--foreground",
                                    "--logstderr", "--no-discovery"});
-    CPPUNIT_ASSERT(proc.wait_for_output("tcp listener listening on port 16231",
+    CPPUNIT_ASSERT(proc.wait_for_output(" port 16231",
                                         3000));
     CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+ConfigSuite::testCustomConfigListenAddr()
+{
+    // A node.listenAddr of "127.0.0.1" binds only loopback: the listener log
+    // reports the specific address (not the wildcard), and a loopback
+    // connection is accepted.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/listen-addr-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\", \"node\": { \"listenAddr\": \"127.0.0.1\" } }\n");
+    NodeProcess proc = spawn_node({"--config", config_path, "--foreground",
+                                   "--logstderr", "--no-discovery"});
+    CPPUNIT_ASSERT(proc.wait_for_output("127.0.0.1 port 16230", 3000));
+    TcpClient client(AF_INET, 16230);
+    CPPUNIT_ASSERT(proc.wait_for_output("connection accepted from 127.0.0.1:",
+                                        3000));
+    client.close();
+    CPPUNIT_ASSERT(proc.wait_for_output("closed by peer", 3000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+ConfigSuite::testBindAddressNotLocal()
+{
+    // A bind address that no local interface owns (8.8.8.8, a well-known
+    // public resolver) fails the bind with EADDRNOTAVAIL on every host, so
+    // the node exits nonzero and the error names the address: a bind failure
+    // is fatal, not a fallback to the wildcard.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/bind-fail-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\", \"node\": { \"listenAddr\": \"8.8.8.8\" } }\n");
+    const CommandResult r = run_node({"--config", config_path, "--foreground",
+                                      "--logstderr", "--no-discovery"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "8.8.8.8"));
+}
+
+void
+ConfigSuite::testMissingNetworkProfileFatal()
+{
+    // A configured network name that matches no "networks" entry is a
+    // configuration error: the node fails before starting (and before
+    // daemonization, so the error reaches the terminal) instead of falling
+    // back to the default port.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/missing-network-config.jsonc";
+    write_file(config_path, "{ \"network\": \"nosuch\" }\n");
+    const CommandResult r = run_node({"--config", config_path});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "network profile"));
+    CPPUNIT_ASSERT(r.out.empty());
 }
 
 void

@@ -1509,6 +1509,18 @@ expected_payload(const dqvn::Qso& q)
     return payload;
 }
 
+// The default hashing context the submission tests use: the planned ratchet
+// (HashProfile::defaults()) and the default geometry of 3 buckets of 5 minutes,
+// the same values the shipped default config's "test" network carries.  Passing
+// them explicitly (create_submission takes no defaults) keeps the tests
+// independent of any on-disk hashprofiles.json.
+const std::vector<HashProfile>&
+default_profiles()
+{
+    static const std::vector<HashProfile> profiles = HashProfile::defaults();
+    return profiles;
+}
+
 // Tests for dqvn::Qso::create_submission(), the library port of the POC's
 // create_submission() (dqvn-poc/dqvn_generator.cpp).  The submission-building
 // tests pay real Argon2 cost -- each pays the 512 MiB of the 2026 profile
@@ -1525,6 +1537,10 @@ class QsoSubmissionSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testRsaSubmission);
     CPPUNIT_TEST(testNoPrivateKeyThrows);
     CPPUNIT_TEST(testInvalidQsoThrows);
+    CPPUNIT_TEST(testBucketCountControlsVariants);
+    CPPUNIT_TEST(testCustomProfileChangesHash);
+    CPPUNIT_TEST(testEmptyProfilesThrows);
+    CPPUNIT_TEST(testInvalidBucketCountThrows);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1534,6 +1550,10 @@ public:
     void testRsaSubmission();
     void testNoPrivateKeyThrows();
     void testInvalidQsoThrows();
+    void testBucketCountControlsVariants();
+    void testCustomProfileChangesHash();
+    void testEmptyProfilesThrows();
+    void testInvalidBucketCountThrows();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(QsoSubmissionSuite);
@@ -1544,7 +1564,7 @@ QsoSubmissionSuite::testSubmissionStructure()
     dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
     dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);    // 2026-08-10T14:30:59Z
     q.set_awards({{"state", "CT"}});
-    const nlohmann::json sub = q.create_submission(kp);
+    const nlohmann::json sub = q.create_submission(kp, 3, 5, default_profiles());
 
     // Top level: the per-bucket variants, the signature, and the public key.
     CPPUNIT_ASSERT(sub.contains("hashedQsoVariants"));
@@ -1616,7 +1636,7 @@ QsoSubmissionSuite::testNormalizesBeforeSubmit()
     // match string happens inside match_strings()).
     dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
     dqvn::Qso q("w2def", "k1abc", "40M", "usb", 1786372259);
-    const nlohmann::json sub = q.create_submission(kp);
+    const nlohmann::json sub = q.create_submission(kp, 3, 5, default_profiles());
 
     CPPUNIT_ASSERT(q.is_normalized());
     CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), q.my_call());
@@ -1649,11 +1669,11 @@ QsoSubmissionSuite::testMatchingPairCollidesAndDecrypts()
 
     dqvn::Qso a("K1ABC", "W2DEF", "20M", "SSB", "2026-04-10T12:01:00Z");
     a.set_awards({{"state", "CT"}, {"dxcc", "USA"}});
-    const nlohmann::json sub_a = a.create_submission(key_a);
+    const nlohmann::json sub_a = a.create_submission(key_a, 3, 5, default_profiles());
 
     dqvn::Qso b("W2DEF", "K1ABC", "20m", "ssb", "2026-04-10T12:06:00Z");
     b.set_awards({{"state", "NY"}, {"dxcc", "USA"}, {"pota", "US-2001"}});
-    const nlohmann::json sub_b = b.create_submission(key_b);
+    const nlohmann::json sub_b = b.create_submission(key_b, 3, 5, default_profiles());
 
     // 12:01 floors to 12:00 and 12:06 to 12:05, so the three-bucket windows
     // share the 12:00 and 12:05 buckets.  Find one shared match hash.
@@ -1726,7 +1746,7 @@ QsoSubmissionSuite::testRsaSubmission()
     // with SHA-256) signature.
     dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(1024);
     dqvn::Qso q("K1ABC", "W2DEF", "40m", "CW", 1786372259);
-    const nlohmann::json sub = q.create_submission(kp);
+    const nlohmann::json sub = q.create_submission(kp, 3, 5, default_profiles());
 
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), sub.at("hashedQsoVariants").size());
     for (const nlohmann::json& variant : sub.at("hashedQsoVariants")) {
@@ -1758,7 +1778,8 @@ QsoSubmissionSuite::testNoPrivateKeyThrows()
     dqvn::crypto::Ed25519KeyPair pub =
         dqvn::crypto::Ed25519KeyPair::from_public_key(kp.public_key());
     dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
-    CPPUNIT_ASSERT_THROW(q.create_submission(pub), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(q.create_submission(pub, 3, 5, default_profiles()),
+                         std::invalid_argument);
 }
 
 void
@@ -1768,22 +1789,85 @@ QsoSubmissionSuite::testInvalidQsoThrows()
     const int64_t ts = 1786372259;
 
     // A callsign, band, or mode that is (or normalizes to) empty.
-    CPPUNIT_ASSERT_THROW(dqvn::Qso("", "W2DEF", "40m", "SSB", ts).create_submission(kp),
+    CPPUNIT_ASSERT_THROW(dqvn::Qso("", "W2DEF", "40m", "SSB", ts)
+                             .create_submission(kp, 3, 5, default_profiles()),
                          std::invalid_argument);
-    CPPUNIT_ASSERT_THROW(dqvn::Qso("K1ABC", "", "40m", "SSB", ts).create_submission(kp),
+    CPPUNIT_ASSERT_THROW(dqvn::Qso("K1ABC", "", "40m", "SSB", ts)
+                             .create_submission(kp, 3, 5, default_profiles()),
                          std::invalid_argument);
-    CPPUNIT_ASSERT_THROW(dqvn::Qso("K1ABC", "W2DEF", "", "SSB", ts).create_submission(kp),
+    CPPUNIT_ASSERT_THROW(dqvn::Qso("K1ABC", "W2DEF", "", "SSB", ts)
+                             .create_submission(kp, 3, 5, default_profiles()),
                          std::invalid_argument);
-    CPPUNIT_ASSERT_THROW(dqvn::Qso("K1ABC", "W2DEF", "40m", "", ts).create_submission(kp),
+    CPPUNIT_ASSERT_THROW(dqvn::Qso("K1ABC", "W2DEF", "40m", "", ts)
+                             .create_submission(kp, 3, 5, default_profiles()),
                          std::invalid_argument);
 
     // Identical callsigns would make both sides publish the same key fragment,
     // so the key could never be recovered.
-    CPPUNIT_ASSERT_THROW(dqvn::Qso("K1ABC", "K1ABC", "40m", "SSB", ts).create_submission(kp),
+    CPPUNIT_ASSERT_THROW(dqvn::Qso("K1ABC", "K1ABC", "40m", "SSB", ts)
+                             .create_submission(kp, 3, 5, default_profiles()),
                          std::invalid_argument);
 
     // Awards must be a JSON object.
     dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", ts);
     q.set_awards(nlohmann::json::array({1, 2, 3}));
-    CPPUNIT_ASSERT_THROW(q.create_submission(kp), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(q.create_submission(kp, 3, 5, default_profiles()),
+                         std::invalid_argument);
+}
+
+void
+QsoSubmissionSuite::testBucketCountControlsVariants()
+{
+    // The caller-supplied bucket count drives the number of variants: a single
+    // bucket (no clock-skew tolerance) yields exactly one variant.
+    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);    // 2026-08-10T14:30:59Z
+    const nlohmann::json sub = q.create_submission(kp, 1, 5, default_profiles());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), sub.at("hashedQsoVariants").size());
+}
+
+void
+QsoSubmissionSuite::testCustomProfileChangesHash()
+{
+    // The caller-supplied profile set is what actually hashes each bucket: a
+    // different 2026 salt must produce a different match hash for the same
+    // QSO.  A single bucket keeps the Argon2 cost of the two runs low.
+    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+
+    std::vector<HashProfile> altered = HashProfile::defaults();
+    for (HashProfile& p : altered) {
+        if (p.first_year == 0 && p.last_year == 2026)
+            p.salt = "SALT_LTE_2026_AAAAAAAAAAAAAAAAAA";
+    }
+
+    const nlohmann::json def = q.create_submission(kp, 1, 5, default_profiles());
+    const nlohmann::json custom = q.create_submission(kp, 1, 5, altered);
+    CPPUNIT_ASSERT(def.at("hashedQsoVariants")[0].at("matchHash") !=
+                   custom.at("hashedQsoVariants")[0].at("matchHash"));
+}
+
+void
+QsoSubmissionSuite::testEmptyProfilesThrows()
+{
+    // An empty profile set is a configuration error (a network with no
+    // hashProfiles), so create_submission rejects it up front with a clear
+    // message instead of failing later with an out_of_range from profile
+    // selection.
+    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    const std::vector<HashProfile> empty;
+    CPPUNIT_ASSERT_THROW(q.create_submission(kp, 3, 5, empty), std::invalid_argument);
+}
+
+void
+QsoSubmissionSuite::testInvalidBucketCountThrows()
+{
+    // An even bucket count is invalid (the buckets must center on the QSO
+    // timestamp), so create_submission propagates match_strings()'s
+    // std::invalid_argument before any hashing happens.
+    dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    CPPUNIT_ASSERT_THROW(q.create_submission(kp, 4, 5, default_profiles()),
+                         std::invalid_argument);
 }

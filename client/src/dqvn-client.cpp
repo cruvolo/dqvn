@@ -135,9 +135,12 @@ test_submission_option_names()
 // The "test-submission" command: build a QSO from the command-line fields,
 // sign and encrypt it into a submission (Qso::create_submission), and print
 // the resulting JSON document to standard output.  The options were already
-// parsed by main() into the shared variables_map.
+// parsed by main() into the shared variables_map.  The active network profile
+// from the loaded configuration supplies the hashing context (bucket geometry
+// and hash profiles) that create_submission requires.
 int
-test_submission_command(const po::variables_map& vm)
+test_submission_command(const po::variables_map& vm,
+                        const dqvn::config::Config& cfg)
 {
     // The QSO fields and the signing key are all required; only --awards may
     // be omitted, in which case it defaults to an empty JSON object.
@@ -180,9 +183,23 @@ test_submission_command(const po::variables_map& vm)
                       vm["utctime"].as<std::string>());
         qso.set_awards(awards);
 
+        // The hashing context comes from the active network profile: its
+        // bucket geometry (numBuckets buckets of bucketSize_min minutes) and
+        // its difficulty-ratchet hash profiles.  A configured network name
+        // that matches no profile is a configuration error, not a best-effort
+        // warning: unlike peer discovery, the hashing parameters are not
+        // optional, and both sides of a QSO must hash identically.
+        const std::optional<dqvn::config::Network> active =
+            cfg.network_by_name(cfg.network());
+        if (!active)
+            throw std::runtime_error(
+                "network profile \"" + cfg.network() + "\" not found in configuration");
+
         // create_submission() normalizes and validates the QSO, then hashes
         // (Argon2id), signs, and encrypts it into the wire-format submission.
-        const nlohmann::json submission = qso.create_submission(keypair);
+        const nlohmann::json submission = qso.create_submission(
+            keypair, static_cast<unsigned>(active->num_buckets),
+            static_cast<unsigned>(active->bucket_size_min), active->hash_profiles);
         std::cout << submission.dump(2) << "\n";
         return EXIT_SUCCESS;
     } catch (const std::exception& e) {
@@ -432,5 +449,5 @@ main(int argc, char* argv[])
 
     if (command == "version")
         return version_command();
-    return test_submission_command(vm);
+    return test_submission_command(vm, *cfg);
 }

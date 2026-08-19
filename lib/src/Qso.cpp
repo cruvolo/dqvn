@@ -505,7 +505,10 @@ namespace dqvn
     }
 
     nlohmann::json
-    Qso::create_submission(const crypto::KeyPair& keypair)
+    Qso::create_submission(const crypto::KeyPair& keypair,
+                           unsigned int num_buckets,
+                           unsigned int minutes_per_bucket,
+                           const std::vector<HashProfile>& profiles)
     {
         // A verify-only keypair cannot sign; fail up front rather than deep in
         // the signer with a less specific error.
@@ -527,6 +530,13 @@ namespace dqvn
         if (!awards_.is_object())
             throw std::invalid_argument(
                 "Qso::create_submission: awards must be a JSON object");
+        // An empty profile set is a misconfiguration (a network with no
+        // hashProfiles), not "use the defaults": a profile is required for
+        // every bucket, so fail with a clear message instead of letting
+        // get_for_timestamp() throw an opaque out_of_range below.
+        if (profiles.empty())
+            throw std::invalid_argument(
+                "Qso::create_submission: no hash profiles configured");
 
         // The payload each variant encrypts: the two callsigns, the UTC date
         // (never the time -- proposal.md "Blind matching"), the band and mode,
@@ -546,11 +556,7 @@ namespace dqvn
         const std::vector<uint8_t> signature = keypair.sign(payload_bytes);
 
         nlohmann::json variants = nlohmann::json::array();
-        // get_for_timestamp()'s default profile set re-reads hashprofiles.json
-        // from disk on every call, so load it once and pass it in: a submission
-        // reads the config a single time no matter how many buckets it has.
-        const std::vector<HashProfile> profiles = HashProfile::load();
-        for (const MatchString& ms : match_strings()) {
+        for (const MatchString& ms : match_strings(num_buckets, minutes_per_bucket)) {
             // The profile comes from the bucket's own timestamp, so a window
             // that straddles a year boundary hashes each side under that year's
             // salt (the constant that must match between the two stations).
