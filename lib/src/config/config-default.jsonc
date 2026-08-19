@@ -1,3 +1,75 @@
 {
+  "network": "test",    // which network profile to use, matched to the "name" key;
+  //"callsign": "N0CALL", // optional, used to populate some fields
+
+  "node": {
+    // IP_ADDR_ANY means listen on all IPs; may otherwise specify the bind address here
+    "listenAddr": "IP_ADDR_ANY",
+    //"listenPort": 16240,  // use this to override the default port for the network
+
+    // IP address and port to advertise on peer networks, corresponds to public
+    // reachable IP address; use this to override the detected IP list.
+    //"advertiseAddr": [ "1.2.3.4:16230", "[2001::1]:16230" ]
+
+    // The path to log to disk.  Default value is a subdirectory of the config
+    // directory. %%CONFIGDIR%% will be replaced with a platform-specific value
+    // as follows:
+    //    Linux: $XDG_CONFIG_HOME/dqvn/  --OR--  $HOME/.config/dqvn/
+    //    MacOS: $HOME/Library/Application Support/dqvn/
+    //    Windows: %APPDATA%\dqvn\
+    "logDir": "%%CONFIGDIR%%/logs/
+  },
+
+  "client": {
+    // Set the default port to connect to, overrides the network default
+    //"assumePort": 16240
+  },
+
+  "networks": [
+    {
+      "name": "main",
+      "defaultNodePort": 16240,			  // the default port the node will listen on, the default port the client will connect on
+      "peerDiscoveryDNS": "seeds-main.dqvn.org",  // to discover IP addresses that use the default port
+      // if none of the above work, add these to the list:
+      "fallbackSeeds": [ "159.203.162.152:16240", "74.102.130.61:16240", "[2001:470:1f07:152c::2]:16240", "[2604:a880:800:a1::10b5:2001]:16240" ],
+      "irc": {	// IRC information for peer discovery
+        "server": "irc.oftc.net",
+        "serverPort": 6667,
+        "channel":, "#dqvn-peers-main"
+      },
+      // the below must match the rest of the network, or else you will get no hash matches
+      "bucketSize_min": 5,
+      "numBuckets": 3,
+      "hashProfiles": [
+        { "first_year":    0, "last_year": 2026, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib":  512, "parallelism": 4, "salt": "SALT_LTE_2026_OsF28YVFuHHpraRI" } },
+        { "first_year": 2027, "last_year": 2027, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 3, "memory_mib":  512, "parallelism": 4, "salt": "SALT_EQ_2027_oc1TA4DMVWazMjFV" } },
+        { "first_year": 2028, "last_year": 2028, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib":  768, "parallelism": 4, "salt": "SALT_EQ_2028_L4sLluSniFYSSCi3" } },
+        { "first_year": 2029, "last_year": 2029, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 3, "memory_mib":  768, "parallelism": 4, "salt": "SALT_EQ_2029_P4AsLNAuKbyhAaRo" } },
+        { "first_year": 2030, "last_year": 2030, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib": 1024, "parallelism": 4, "salt": "SALT_EQ_2030_FxEqCGpc3s8BKx2B" } },
+        { "first_year": 2031, "last_year": 2031, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 3, "memory_mib": 1024, "parallelism": 4, "salt": "SALT_EQ_2031_tHxq19Alg4dAS5aC" } }
+      ]
+    },
+    {
+      "name": "test",
+      "defaultNodePort": 16230,
+      "peerDiscoveryDNS": "seeds-test.dqvn.org",
+      "fallbackSeeds": [ "159.203.162.152:16230", "74.102.130.61:16230", "[2001:470:1f07:152c::2]:16230", "[2604:a880:800:a1::10b5:2001]:16230" ],
+      "irc": {
+        "server": "irc.geekshed.net",
+        "serverPort": 6667,
+        "channel":, "#dqvn-peers-test"
+      },
+      "bucketSize_min": 5,
+      "numBuckets": 3,
+      "hashProfiles": [
+        { "first_year":    0, "last_year": 2026, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib":  512, "parallelism": 4, "salt": "SALT_LTE_2026_OsF28YVFuHHpraRI" } },
+        { "first_year": 2027, "last_year": 2027, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 3, "memory_mib":  512, "parallelism": 4, "salt": "SALT_EQ_2027_oc1TA4DMVWazMjFV" } },
+        { "first_year": 2028, "last_year": 2028, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib":  768, "parallelism": 4, "salt": "SALT_EQ_2028_L4sLluSniFYSSCi3" } },
+        { "first_year": 2029, "last_year": 2029, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 3, "memory_mib":  768, "parallelism": 4, "salt": "SALT_EQ_2029_P4AsLNAuKbyhAaRo" } },
+        { "first_year": 2030, "last_year": 2030, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib": 1024, "parallelism": 4, "salt": "SALT_EQ_2030_FxEqCGpc3s8BKx2B" } },
+        { "first_year": 2031, "last_year": 2031, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 3, "memory_mib": 1024, "parallelism": 4, "salt": "SALT_EQ_2031_tHxq19Alg4dAS5aC" } }
+      ]
+    }
+  ]
 }
 
