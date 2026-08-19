@@ -17,7 +17,7 @@
     //    Linux: $XDG_CONFIG_HOME/dqvn/  --OR--  $HOME/.config/dqvn/
     //    MacOS: $HOME/Library/Application Support/dqvn/
     //    Windows: %APPDATA%\dqvn\
-    "logDir": "%%CONFIGDIR%%/logs/
+    "logDir": "%%CONFIGDIR%%/logs"
   },
 
   "client": {
@@ -35,7 +35,7 @@
       "irc": {	// IRC information for peer discovery
         "server": "irc.oftc.net",
         "serverPort": 6667,
-        "channel":, "#dqvn-peers-main"
+        "channel": "#dqvn-peers-main"
       },
       // the below must match the rest of the network, or else you will get no hash matches
       "bucketSize_min": 5,
@@ -57,7 +57,7 @@
       "irc": {
         "server": "irc.geekshed.net",
         "serverPort": 6667,
-        "channel":, "#dqvn-peers-test"
+        "channel": "#dqvn-peers-test"
       },
       "bucketSize_min": 5,
       "numBuckets": 3,
