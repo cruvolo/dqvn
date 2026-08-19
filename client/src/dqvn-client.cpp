@@ -11,12 +11,14 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <random>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include <Config.h>
 #include <IrcClient.h>
 #include <PublicIpAddress.h>
 #include <Qso.h>
@@ -44,7 +46,9 @@ global_options()
         ("help,h", "print this help message and exit")
         ("debug", "enable debug-level logging")
         ("quiet", "only log warnings and above")
-        ("no-discovery", "do not join the IRC peer-discovery channel on startup");
+        ("no-discovery", "do not join the IRC peer-discovery channel on startup")
+        ("config", po::value<std::string>(),
+         "path to the configuration file (default: config.json in the platform config directory)");
     return desc;
 }
 
@@ -218,25 +222,22 @@ random_alnum(std::size_t length)
 
 // Join the IRC peer-discovery channel and log the nodes found there, then
 // disconnect and return so the caller can continue with the command.  The
-// server, port, and channel are hardcoded to the same values the node uses
-// (see dqvn-node.cpp).  Discovery is best-effort: an unreachable server is
-// given up on after a timeout rather than allowed to hang the client.
+// server, port, and channel come from the configured network profile's IRC
+// settings.  Discovery is best-effort: an unreachable server is given up on
+// after a timeout rather than allowed to hang the client.
 void
-run_peer_discovery()
+run_peer_discovery(const std::string& server, uint16_t server_port, const std::string& channel)
 {
-    static constexpr char kDiscoveryServer[] = "irc.oftc.net";
-    static constexpr uint16_t kDiscoveryPort = 6667;
-    static constexpr char kDiscoveryChannel[] = "#dqvn-peers-test";
     static constexpr std::chrono::seconds kDiscoveryTimeout(10);
 
     boost::asio::io_context io;
     dqvn::IrcClient::Config config;
-    config.server = kDiscoveryServer;
-    config.port = kDiscoveryPort;
+    config.server = server;
+    config.port = server_port;
     config.nick = random_alnum(16);
     config.username = random_alnum(8);
     config.realname = config.nick;
-    config.channel = kDiscoveryChannel;
+    config.channel = channel;
 
     dqvn::IrcClient client(io, config);
 
@@ -334,18 +335,6 @@ main(int argc, char* argv[])
         return EXIT_FAILURE;
     }
 
-    // Restore the default logging setup: records at info level and above go to
-    // standard output.  The global --debug and --quiet options move the floor
-    // down to debug or up to warn respectively.  When both are given, --quiet
-    // wins: the more restrictive level is the safer default.
-    Log::Config config;
-    config.console = Log::Console::Stdout;
-    if (vm.count("quiet"))
-        config.min_severity = dqvn::Severity::warn;
-    else if (vm.count("debug"))
-        config.min_severity = dqvn::Severity::debug;
-    Log::init(config);
-
     const std::string command = vm["command"].as<std::string>();
 
     // --help with a command shows that command's own options (global usage for
@@ -366,7 +355,7 @@ main(int argc, char* argv[])
     for (const auto& entry : vm) {
         const std::string& key = entry.first;
         if (key == "command" || key == "help" || key == "debug" || key == "quiet"
-            || key == "no-discovery")
+            || key == "no-discovery" || key == "config")
             continue;
         if (command != "test-submission" || !allowed.count(key)) {
             std::cerr << "error: option --" << key << " is not valid for the \""
@@ -384,14 +373,55 @@ main(int argc, char* argv[])
         return EXIT_FAILURE;
     }
 
-    // Startup peer discovery: join the IRC discovery channel, log the nodes
-    // found there, then disconnect and run the command.  Discovery is
-    // best-effort; a failure must not stop the client from proceeding.
+    // Load the configuration (creating the default on first run) before
+    // logging is set up: its info messages must not pollute the command's
+    // stdout, and a bad --config path is reported on stderr.  An optional
+    // guards the load so the error path returns here instead of running any
+    // further code with no configuration.
+    const std::string config_path = vm.count("config")
+        ? vm["config"].as<std::string>()
+        : dqvn::config::Config::config_path();
+    std::optional<dqvn::config::Config> cfg;
+    try {
+        cfg.emplace(config_path);
+    } catch (const std::exception& e) {
+        std::cerr << "error: " << e.what() << "\n";
+        return EXIT_FAILURE;
+    }
+
+    // Restore the default logging setup: records at info level and above go to
+    // standard output.  The global --debug and --quiet options move the floor
+    // down to debug or up to warn respectively.  When both are given, --quiet
+    // wins: the more restrictive level is the safer default.
+    Log::Config config;
+    config.console = Log::Console::Stdout;
+    if (vm.count("quiet"))
+        config.min_severity = dqvn::Severity::warn;
+    else if (vm.count("debug"))
+        config.min_severity = dqvn::Severity::debug;
+    Log::init(config);
+
+    // Startup peer discovery: join the configured network profile's IRC
+    // channel, log the nodes found there, then disconnect and run the command.
+    // Discovery is best-effort; a failure must not stop the client from
+    // proceeding.
     if (!vm.count("no-discovery")) {
-        try {
-            run_peer_discovery();
-        } catch (const std::exception& e) {
-            Log::warn() << "peer discovery failed: " << e.what();
+        const std::optional<dqvn::config::Network> active =
+            cfg->network_by_name(cfg->network());
+        // A profile with no IRC block has an empty server and channel, which
+        // IrcClient's constructor would reject; skip discovery instead.
+        if (active && active->irc.server_port >= 1 && active->irc.server_port <= 65535
+            && !active->irc.server.empty() && !active->irc.channel.empty()) {
+            try {
+                run_peer_discovery(active->irc.server,
+                                   static_cast<uint16_t>(active->irc.server_port),
+                                   active->irc.channel);
+            } catch (const std::exception& e) {
+                Log::warn() << "peer discovery failed: " << e.what();
+            }
+        } else {
+            Log::warn() << "network profile \"" << cfg->network()
+                        << "\" has no usable IRC settings; peer discovery skipped";
         }
     }
 

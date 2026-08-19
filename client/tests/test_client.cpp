@@ -6,8 +6,10 @@
 // Each test spawns the built client binary (DQVN_CLIENT_BIN) as a child
 // process, captures its stdout, stderr, and exit code, and checks the result.
 // The tests exercise the command-line surface (help, option validation, error
-// paths) and the JSON submission document (structure, determinism, and the
-// two-sided hash collision the blind-matching protocol depends on).
+// paths), the configuration loading (--config selects an alternate file, and a
+// bad file is rejected on stderr), and the JSON submission document
+// (structure, determinism, and the two-sided hash collision the blind-matching
+// protocol depends on).
 //
 // Signing keys are generated with the library (Ed25519KeyPair::generate) and
 // written to throwaway files in the system temp directory, so a run needs no
@@ -205,6 +207,40 @@ private:
     std::filesystem::path path_;
 };
 
+// A throwaway configuration file with the given contents; removed on
+// destruction.  The client tests run in the real config home, so an alternate
+// --config file is needed to exercise the option without touching it.
+class TempConfigFile
+{
+public:
+    explicit TempConfigFile(const std::string& contents)
+    {
+        static unsigned int counter = 0;
+        path_ = std::filesystem::temp_directory_path() /
+                ("dqvn-client-test-config-" + std::to_string(::getpid()) + "-" +
+                 std::to_string(counter++) + ".json");
+        std::ofstream out(path_);
+        if (!out)
+            throw std::runtime_error("TempConfigFile: cannot open " + path_.string());
+        out << contents;
+        out.close();
+    }
+
+    ~TempConfigFile()
+    {
+        std::error_code ec;
+        std::filesystem::remove(path_, ec);
+    }
+
+    TempConfigFile(const TempConfigFile&) = delete;
+    TempConfigFile& operator=(const TempConfigFile&) = delete;
+
+    std::string path() const { return path_.string(); }
+
+private:
+    std::filesystem::path path_;
+};
+
 // URL-safe base64 (no padding) uses only the standard alphabet plus '-' and
 // '_'; the client never emits padding.
 bool
@@ -305,6 +341,7 @@ public:
         CPPUNIT_ASSERT(contains(r.out, "version"));
         CPPUNIT_ASSERT(contains(r.out, "test-submission"));
         CPPUNIT_ASSERT(contains(r.out, "--no-discovery"));
+        CPPUNIT_ASSERT(contains(r.out, "--config"));
         CPPUNIT_ASSERT(r.err.empty());
     }
 
@@ -631,10 +668,53 @@ public:
     }
 };
 
+// Suite for the client's configuration loading: --config selects an alternate
+// configuration file (a valid one is accepted, a malformed one is rejected on
+// stderr), and the default configuration is created on first run in the real
+// config home (exercised implicitly by every run without --config).
+class ConfigSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ConfigSuite);
+    CPPUNIT_TEST(testConfigOptionAccepted);
+    CPPUNIT_TEST(testBadConfigRejected);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testConfigOptionAccepted();
+    void testBadConfigRejected();
+};
+
+void
+ConfigSuite::testConfigOptionAccepted()
+{
+    // An empty object selects all defaults; the client accepts the file and
+    // runs the command.
+    const TempConfigFile cfg("{}");
+    const CommandResult r =
+        run_client({"version", "--config", cfg.path(), "--no-discovery"});
+    CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.out, "dqvn-client"));
+    CPPUNIT_ASSERT(r.err.empty());
+}
+
+void
+ConfigSuite::testBadConfigRejected()
+{
+    // A malformed configuration file is reported on stderr and the client
+    // exits nonzero without running the command.
+    const TempConfigFile cfg("{ \"network\": ");
+    const CommandResult r =
+        run_client({"version", "--config", cfg.path(), "--no-discovery"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "Config"));
+    CPPUNIT_ASSERT(r.out.empty());
+}
+
 CPPUNIT_TEST_SUITE_REGISTRATION(UsageSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(ErrorSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(SubmissionSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(DiscoverySuite);
+CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
 
 // Report each test's outcome on stdout as it runs: "PASS <name>" or
 // "FAIL <name>".  Detailed failure diagnostics are printed at the end by the

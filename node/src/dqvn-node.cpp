@@ -14,8 +14,10 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <vector>
 
+#include <Config.h>
 #include <IrcClient.h>
 #include <Log.h>
 #include <Platform.h>
@@ -46,7 +48,9 @@ options()
         ("foreground", "run in the foreground instead of daemonizing")
         ("logstderr", "write logs to standard error (requires --foreground)")
         ("logstdout", "write logs to standard output (requires --foreground)")
-        ("no-discovery", "do not start the IRC peer-discovery clients");
+        ("no-discovery", "do not start the IRC peer-discovery clients")
+        ("config", po::value<std::string>(),
+         "path to the configuration file (default: config.json in the platform config directory)");
     return desc;
 }
 
@@ -60,36 +64,23 @@ print_usage(std::ostream& os)
        << options();
 }
 
-// Where the daemon writes its log by default: a "logs" subdirectory of the
-// platform configuration directory (e.g. $HOME/.config/dqvn/logs/dqvn-node.log
-// on Linux).  Computed before daemonize() runs because daemonize changes the
-// working directory to "/"; the result is an absolute path, so it stays valid
-// afterward.
-std::string
-default_log_path()
-{
-    return (std::filesystem::path(dqvn::Platform::instance().config_directory())
-            / "logs" / "dqvn-node.log")
-        .string();
-}
-
 // Start one IRC peer-discovery client per public address and return them so
 // the caller keeps them alive for the life of the io_context.  Each client
 // registers with the IRC identity that encodes that address and the node's
-// listening port (see dqvn::irc_identity_from_address), so a peer that sees
-// the nick in the discovery channel can connect back to the node.
+// listening port (`listen_port`), so a peer that sees the nick in the
+// discovery channel can connect back to the node.  The discovery server, port,
+// and channel come from the configured network profile's IRC settings.
 //
-// The discovery server and channel are hardcoded until the node gains real
-// configuration.  If the host's public addresses cannot be determined, the
-// discovery clients are skipped with a warning: the node keeps serving TCP
-// connections, it just cannot advertise itself on IRC.
+// If the host's public addresses cannot be determined, the discovery clients
+// are skipped with a warning: the node keeps serving TCP connections, it just
+// cannot advertise itself on IRC.
 std::vector<std::unique_ptr<dqvn::IrcClient>>
-start_irc_discovery(boost::asio::io_context& io)
+start_irc_discovery(boost::asio::io_context& io,
+                    const std::string& server,
+                    uint16_t server_port,
+                    const std::string& channel,
+                    uint16_t listen_port)
 {
-    static constexpr char kDiscoveryServer[] = "irc.oftc.net";
-    static constexpr uint16_t kDiscoveryPort = 6667;
-    static constexpr char kDiscoveryChannel[] = "#dqvn-peers-test";
-
     std::vector<std::unique_ptr<dqvn::IrcClient>> clients;
     std::vector<std::string> addresses;
     try {
@@ -108,19 +99,19 @@ start_irc_discovery(boost::asio::io_context& io)
                         << text << "\"";
             continue;
         }
-        const dqvn::IrcIdentity identity = dqvn::irc_identity_from_address(
-            addr, dqvn::node::TcpServer::kDefaultPort);
+        const dqvn::IrcIdentity identity =
+            dqvn::irc_identity_from_address(addr, listen_port);
         dqvn::IrcClient::Config config;
-        config.server = kDiscoveryServer;
-        config.port = kDiscoveryPort;
+        config.server = server;
+        config.port = server_port;
         config.nick = identity.nick;
         config.username = identity.username;
         config.realname = identity.nick;
-        config.channel = kDiscoveryChannel;
+        config.channel = channel;
         auto client = std::make_unique<dqvn::IrcClient>(io, config);
         client->start();
         Log::info() << "irc peer client for " << text << " as nick "
-                    << identity.nick << " joining " << kDiscoveryChannel;
+                    << identity.nick << " joining " << channel;
         clients.push_back(std::move(client));
     }
     return clients;
@@ -192,10 +183,22 @@ main(int argc, char* argv[])
     }
 
     try {
+        // Load the configuration up front (creating the default on first run)
+        // before logging is set up: the log path and listen port come from it,
+        // and a bad --config path must be reported on the terminal before any
+        // daemonization detaches.  The configuration's own info messages are
+        // emitted before Log::init, so they are intentionally not logged here.
+        const std::string config_path = vm.count("config")
+            ? vm["config"].as<std::string>()
+            : dqvn::config::Config::config_path();
+        dqvn::config::Config cfg(config_path);
+
         // By default the node logs to a file; --logstderr/--logstdout (which
         // force --foreground) reroute the log to the console instead.  --debug
         // lowers the floor to debug level, --quiet raises it to warn; when
         // both are given the more restrictive (quiet) wins, as in dqvn-client.
+        // The file's parent directory comes from the configuration, so it is
+        // absolute even after daemonize() changes the working directory to "/".
         Log::Config config;
         if (vm.count("quiet"))
             config.min_severity = dqvn::Severity::warn;
@@ -206,7 +209,8 @@ main(int argc, char* argv[])
         else if (log_stdout)
             config.console = Log::Console::Stdout;
         else
-            config.file = Log::FileSinkConfig{default_log_path()};
+            config.file = Log::FileSinkConfig{
+                (std::filesystem::path(cfg.node_log_dir()) / "dqvn-node.log").string()};
 
         // Detach from the terminal unless --foreground was given.  This must
         // run before Log::init(): daemonize() closes every file descriptor, so
@@ -248,12 +252,44 @@ main(int argc, char* argv[])
         // launched.
         Log::info() << "dqvn-node starting (pid "
                     << dqvn::Platform::instance().pid() << ")";
+        Log::info() << "Using network profile \"" << cfg.network() << "\"";
         Log::debug() << "node debug logging enabled";
 
-        dqvn::node::TcpServer server(io, dqvn::node::TcpServer::kDefaultPort);
+        // The listen port comes from the active network profile's default node
+        // port, unless node.listenPort in the configuration overrides it.  The
+        // built-in constant is the last resort, used only when the configured
+        // network has no profile.
+        uint16_t listen_port = dqvn::node::TcpServer::kDefaultPort;
+        const std::optional<dqvn::config::Network> active =
+            cfg.network_by_name(cfg.network());
+        if (const std::optional<int> explicit_port = cfg.node_listen_port();
+            explicit_port)
+            listen_port = static_cast<uint16_t>(*explicit_port);
+        else if (active)
+            listen_port = static_cast<uint16_t>(active->default_node_port);
+        else
+            Log::warn() << "network profile \"" << cfg.network()
+                        << "\" not found; listening on default port "
+                        << listen_port;
+
+        dqvn::node::TcpServer server(io, listen_port);
         server.start();
-        if (!no_discovery)
-            irc_clients = start_irc_discovery(io);
+        if (!no_discovery) {
+            // Peer discovery advertises the node on the configured network's
+            // IRC channel, encoding the listening port in the nick.  A profile
+            // with no IRC block has an empty server and channel, which
+            // IrcClient's constructor would reject; skip discovery instead.
+            if (active && active->irc.server_port >= 1 && active->irc.server_port <= 65535
+                && !active->irc.server.empty() && !active->irc.channel.empty()) {
+                irc_clients = start_irc_discovery(
+                    io, active->irc.server,
+                    static_cast<uint16_t>(active->irc.server_port),
+                    active->irc.channel, listen_port);
+            } else {
+                Log::warn() << "network profile \"" << cfg.network()
+                            << "\" has no usable IRC settings; peer discovery disabled";
+            }
+        }
         io.run();
     } catch (const std::exception& e) {
         // After daemonize() stderr is /dev/null, so also report through the

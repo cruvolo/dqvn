@@ -9,8 +9,11 @@
 // --debug/--quiet logging switches, the --foreground/--logstderr/--logstdout
 // daemon and log routing options, the pid the node logs at startup, the IRC
 // peer-discovery clients (--no-discovery disables them, and they are disabled
-// throughout so the tests stay offline), and the rejection of unknown options,
-// stray positional arguments, and invalid option combinations).  The node now
+// throughout so the tests stay offline), the configuration loading (the
+// default file is created on first run, --config selects an alternate file
+// whose settings take effect, and a bad file is rejected on stderr), and the
+// rejection of unknown options, stray positional arguments, and invalid option
+// combinations).  The node now
 // runs a persistent TCP listener (port 16230, see TcpServer::kDefaultPort),
 // so the node never exits on its own after startup: the tests that spawn a
 // live node terminate it with SIGTERM (which the node's signal handler turns
@@ -433,6 +436,18 @@ read_file(const std::string& path)
     return contents.str();
 }
 
+// Write `contents` to `path`.  Throws std::runtime_error on failure.
+void
+write_file(const std::string& path, const std::string& contents)
+{
+    std::ofstream out(path, std::ios::binary);
+    if (!out)
+        throw std::runtime_error("write_file: cannot open " + path + " for writing");
+    out << contents;
+    if (!out)
+        throw std::runtime_error("write_file: failed to write " + path);
+}
+
 // Extract the process id from a startup log line like
 // "dqvn-node starting (pid 12345)", or -1 if the text carries none.
 long
@@ -629,7 +644,7 @@ public:
         CPPUNIT_ASSERT(contains(r.out, "Usage: dqvn-node"));
         for (const char* opt :
              {"--help", "--version", "--debug", "--quiet", "--foreground",
-              "--logstderr", "--logstdout", "--no-discovery"}) {
+              "--logstderr", "--logstdout", "--no-discovery", "--config"}) {
             CPPUNIT_ASSERT_MESSAGE(std::string("help omits ") + opt,
                                    contains(r.out, opt));
         }
@@ -1002,11 +1017,77 @@ public:
     }
 };
 
+// Suite for the node's configuration loading: on first run the node writes the
+// built-in default to the platform config directory, a --config option selects
+// an alternate file whose settings the node uses (the listen port here), and a
+// bad configuration is rejected on stderr before the node starts.
+class ConfigSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ConfigSuite);
+    CPPUNIT_TEST(testDefaultConfigCreated);
+    CPPUNIT_TEST(testCustomConfigListenPort);
+    CPPUNIT_TEST(testBadConfigRejected);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testDefaultConfigCreated();
+    void testCustomConfigListenPort();
+    void testBadConfigRejected();
+};
+
+void
+ConfigSuite::testDefaultConfigCreated()
+{
+    // With no configuration file present, the node writes the built-in default
+    // (config-default.jsonc) to the platform config directory on first run,
+    // before it starts logging.
+    TempConfigHome home;
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--foreground", "--logstderr", "--no-discovery"}, home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output("dqvn-node starting", 3000));
+    const std::string config_path = home.path() + "/dqvn/config.json";
+    CPPUNIT_ASSERT_MESSAGE("node did not create its default configuration file",
+                           wait_for_file_contains(config_path, "\"network\"", 2000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+ConfigSuite::testCustomConfigListenPort()
+{
+    // A --config file overrides the node's settings: the node binds the
+    // file's node.listenPort instead of the network profile's default.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/custom-config.json";
+    write_file(config_path, "{ \"node\": { \"listenPort\": 16231 } }\n");
+    NodeProcess proc = spawn_node({"--config", config_path, "--foreground",
+                                   "--logstderr", "--no-discovery"});
+    CPPUNIT_ASSERT(proc.wait_for_output("tcp listener listening on port 16231",
+                                        3000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+ConfigSuite::testBadConfigRejected()
+{
+    // A malformed --config file is reported on stderr and the node exits
+    // nonzero before starting.  The failure happens before daemonization, so
+    // the invoking process carries the error out.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/bad-config.json";
+    write_file(config_path, "{ \"network\": ");
+    const CommandResult r = run_node({"--config", config_path});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "Config"));
+    CPPUNIT_ASSERT(contains(r.err, "cannot parse"));
+    CPPUNIT_ASSERT(r.out.empty());
+}
+
 CPPUNIT_TEST_SUITE_REGISTRATION(UsageSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(LoggingSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(TcpSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(DiscoverySuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(ErrorSuite);
+CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
 
 // Report each test's outcome on stdout as it runs: "PASS <name>" or
 // "FAIL <name>".  Detailed failure diagnostics are printed at the end by the
