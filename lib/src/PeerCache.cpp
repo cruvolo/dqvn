@@ -327,4 +327,33 @@ add_irc_peers(PeerCache& cache, const std::string& network,
     return added;
 }
 
+std::size_t
+add_dns_peers(PeerCache& cache, const std::string& network,
+              const std::string& hostname, uint16_t port)
+{
+    // Resolution is best-effort: the configured seed names may not exist yet
+    // (the infrastructure is being stood up), the resolver may be
+    // unreachable, or the host may be temporarily down.  Warn and leave the
+    // cache untouched so a lookup failure cannot stop the node or client from
+    // starting; every kept peer is logged, so the operator sees what was
+    // seeded and what was skipped.
+    std::vector<boost::asio::ip::address> addresses;
+    try {
+        addresses = Platform::instance().resolve_dns(hostname);
+    } catch (const std::exception& e) {
+        Log::warn() << "peer discovery dns: cannot resolve \"" << hostname
+                    << "\": " << e.what();
+        return 0;
+    }
+
+    std::size_t added = 0;
+    for (const boost::asio::ip::address& address : addresses) {
+        if (cache.add(network, Peer{address, port}))
+            ++added;
+        Log::info() << "peer discovered: " << address.to_string() << ":"
+                    << port << " (dns " << hostname << ")";
+    }
+    return added;
+}
+
 } // namespace dqvn

@@ -93,6 +93,11 @@ class PeerCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testAddIrcPeersKeepsSelfWhenNotIgnoring);
     CPPUNIT_TEST(testAddIrcPeersEmptyNicks);
     CPPUNIT_TEST(testAddIrcPeersDedups);
+    CPPUNIT_TEST(testAddDnsPeersResolvesNumeric);
+    CPPUNIT_TEST(testAddDnsPeersResolvesLocalhost);
+    CPPUNIT_TEST(testAddDnsPeersWellKnownHosts);
+    CPPUNIT_TEST(testAddDnsPeersUnknownHostWarns);
+    CPPUNIT_TEST(testAddDnsPeersDedups);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -120,6 +125,11 @@ public:
     void testAddIrcPeersKeepsSelfWhenNotIgnoring();
     void testAddIrcPeersEmptyNicks();
     void testAddIrcPeersDedups();
+    void testAddDnsPeersResolvesNumeric();
+    void testAddDnsPeersResolvesLocalhost();
+    void testAddDnsPeersWellKnownHosts();
+    void testAddDnsPeersUnknownHostWarns();
+    void testAddDnsPeersDedups();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(PeerCacheSuite);
@@ -533,6 +543,111 @@ PeerCacheSuite::testAddIrcPeersDedups()
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
                          dqvn::add_irc_peers(cache, "test", nicks,
                                              false, {}, 0));
+    CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
+    CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
+}
+
+// A numeric address resolves without any DNS round trip (getaddrinfo parses
+// the literal directly), so this deterministically exercises the v4 and v6
+// getaddrinfo conversion paths offline.  The seeded peers carry the network's
+// default node port and persist to a cache reloaded from the same path.
+void
+PeerCacheSuite::testAddDnsPeersResolvesNumeric()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
+                         dqvn::add_dns_peers(cache, "test", "127.0.0.1", 16230));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
+                         dqvn::add_dns_peers(cache, "test", "::1", 16230));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), cache.size());
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("127.0.0.1", 16230)));
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("::1", 16230)));
+
+    const dqvn::PeerCache reloaded(path.string());
+    CPPUNIT_ASSERT(reloaded.contains("test", make_peer("127.0.0.1", 16230)));
+    CPPUNIT_ASSERT(reloaded.contains("test", make_peer("::1", 16230)));
+}
+
+// "localhost" resolves through the hosts file with no network round trip, so
+// this deterministically exercises a real (non-numeric) hostname offline: the
+// well-known loopback peer is cached on the network's default port.
+void
+PeerCacheSuite::testAddDnsPeersResolvesLocalhost()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const size_t added = dqvn::add_dns_peers(cache, "test", "localhost", 16230);
+    CPPUNIT_ASSERT(added >= 1);
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("127.0.0.1", 16230)));
+    // Any AAAA record the host also lists resolves to ::1, but the IPv4
+    // loopback above is the one every hosts file guarantees.
+    const std::set<dqvn::Peer> peers = cache.peers("test");
+    CPPUNIT_ASSERT_EQUAL(added, peers.size());
+    for (const dqvn::Peer& peer : peers)
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint16_t>(16230), peer.port);
+}
+
+// A real well-known host exercises live DNS when the resolver and network are
+// available.  The test accepts either outcome: when the lookup succeeds, the
+// cached peers must be well-formed (v4 or v6) on the network's default port;
+// when the resolver is unreachable or the host has no A or AAAA record, the
+// lookup fails gracefully (a warning, 0 added, cache untouched) rather than
+// crashing, so the test is deterministic on an offline CI host.
+void
+PeerCacheSuite::testAddDnsPeersWellKnownHosts()
+{
+    const char* const hosts[] = {"example.com", "www.iana.org", "ns1.google.com"};
+    for (size_t i = 0; i < sizeof(hosts) / sizeof(hosts[0]); ++i) {
+        const fs::path path =
+            scratch_dir() / ("dns-well-known-" + std::to_string(i) + ".json");
+        dqvn::PeerCache cache(path.string());
+        const size_t added = dqvn::add_dns_peers(cache, "test", hosts[i], 16230);
+        if (added == 0) {
+            CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), cache.size());
+            continue;   // no resolver or no records: the graceful-failure path ran
+        }
+        const std::set<dqvn::Peer> peers = cache.peers("test");
+        CPPUNIT_ASSERT_EQUAL(added, peers.size());
+        for (const dqvn::Peer& peer : peers) {
+            CPPUNIT_ASSERT(peer.address.is_v4() || peer.address.is_v6());
+            CPPUNIT_ASSERT_EQUAL(static_cast<uint16_t>(16230), peer.port);
+        }
+    }
+}
+
+// ".invalid" is reserved (RFC 2606) never to resolve, so the lookup fails
+// deterministically on any host.  The failure is graceful: a warning is
+// logged, the cache is left untouched, and no cache file is written, so a
+// not-yet-created seed host cannot stop the node or client from starting.
+void
+PeerCacheSuite::testAddDnsPeersUnknownHostWarns()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
+                         dqvn::add_dns_peers(cache, "test",
+                                             "no-such-host.invalid", 16230));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), cache.size());
+    CPPUNIT_ASSERT(!fs::exists(path));
+}
+
+// Re-seeding the same host finds nothing new: no state change and no write to
+// disk (the file's mtime and contents are untouched), exactly as add_irc_peers
+// deduplicates.  "127.0.0.1" resolves deterministically offline.
+void
+PeerCacheSuite::testAddDnsPeersDedups()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
+                         dqvn::add_dns_peers(cache, "test", "127.0.0.1", 16230));
+    CPPUNIT_ASSERT(fs::exists(path));
+    const fs::file_time_type mtime = fs::last_write_time(path);
+    const std::string contents = read_text(path);
+
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
+                         dqvn::add_dns_peers(cache, "test", "127.0.0.1", 16230));
     CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }

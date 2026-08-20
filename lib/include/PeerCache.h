@@ -114,6 +114,24 @@ namespace dqvn
                               bool ignore_self,
                               const std::vector<std::string>& self_addresses,
                               uint16_t self_port);
+
+    // Seed `cache` under `network` with every IP address in `hostname`'s DNS
+    // A and AAAA records (resolved via Platform::resolve_dns), each paired
+    // with `port` -- the network's default node port, so the seeded peers are
+    // connectable as-is.  This is how a node or client bootstraps its peer
+    // set from the configured network's peerDiscoveryDNS name on startup,
+    // before IRC discovery adds peers.  A lookup failure (the seed name does
+    // not exist yet, the resolver is unreachable, or the name has no A or
+    // AAAA record) is handled gracefully: a warning is logged, the cache is
+    // left untouched, and 0 is returned, so a not-yet-created seed host
+    // cannot stop the node or client from starting.  Each peer kept is logged
+    // at info and inserted through PeerCache::add(), so a peer already cached
+    // adds nothing and writes nothing.  Returns the number of peers newly
+    // added.
+    std::size_t add_dns_peers(PeerCache& cache,
+                              const std::string& network,
+                              const std::string& hostname,
+                              uint16_t port);
 }
 
 #endif
