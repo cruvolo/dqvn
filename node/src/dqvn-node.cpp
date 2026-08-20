@@ -52,7 +52,11 @@ options()
         ("logstdout", "write logs to standard output (requires --foreground)")
         ("no-discovery", "do not start the IRC peer-discovery clients")
         ("config", po::value<std::string>(),
-         "path to the configuration file (default: config.jsonc in the platform config directory)");
+         "path to the configuration file (default: config.jsonc in the platform config directory)")
+        ("listenAddr", po::value<std::string>(),
+         "IP address to bind the TCP listener to (overrides node.listenAddr in the configuration)")
+        ("listenPort", po::value<uint16_t>(),
+         "TCP port to bind the TCP listener to, 1-65535 (overrides node.listenPort in the configuration)");
     return desc;
 }
 
@@ -213,6 +217,28 @@ main(int argc, char* argv[])
         return EXIT_FAILURE;
     }
 
+    // --listenAddr/--listenPort override the configuration file's listen settings.
+    // Validate them here, on the terminal, before any daemonization detaches
+    // stderr: a malformed value is a command-line error, not a bind-time
+    // surprise in a daemon the operator can no longer see (the same reason a
+    // bad --config path is rejected above).  Program_options already rejects a
+    // non-numeric or out-of-range --listenPort; only the 0 case slips past it.
+    if (vm.count("listenAddr")) {
+        boost::system::error_code ec;
+        (void)boost::asio::ip::make_address(vm["listenAddr"].as<std::string>(), ec);
+        if (ec) {
+            std::cerr << "error: --listenAddr is not a valid IP address: \""
+                      << vm["listenAddr"].as<std::string>() << "\"\n";
+            print_usage(std::cerr);
+            return EXIT_FAILURE;
+        }
+    }
+    if (vm.count("listenPort") && vm["listenPort"].as<uint16_t>() == 0) {
+        std::cerr << "error: --listenPort must be a port from 1 to 65535\n";
+        print_usage(std::cerr);
+        return EXIT_FAILURE;
+    }
+
     try {
         // The configuration's own info messages are emitted before Log::init
         // installs the real sinks, so the pre-init guard sink writes them to
@@ -314,14 +340,26 @@ main(int argc, char* argv[])
                     << cached.size() << " for network \"" << active->name << "\"";
 
         // The listen port comes from the active network profile's default node
-        // port, unless node.listenPort in the configuration overrides it.
-        // The active profile was resolved (and required) above.
+        // port, unless node.listenPort in the configuration overrides it, and
+        // the --listenPort option overrides both.  The active profile was
+        // resolved (and required) above; --listenAddr/--listenPort were validated
+        // on the terminal up front.  The resolved port also feeds peer
+        // discovery below, so the node advertises the port it actually listens
+        // on, whichever source it came from.
         uint16_t listen_port = static_cast<uint16_t>(active->default_node_port);
         if (const std::optional<int> explicit_port = cfg.node_listen_port();
             explicit_port)
             listen_port = static_cast<uint16_t>(*explicit_port);
+        if (vm.count("listenPort"))
+            listen_port = vm["listenPort"].as<uint16_t>();
 
-        dqvn::node::TcpServer server(io, cfg.node_listen_addr(), listen_port);
+        // The listen address comes from node.listenAddr in the configuration,
+        // unless --listenAddr overrides it.
+        std::string listen_addr = cfg.node_listen_addr();
+        if (vm.count("listenAddr"))
+            listen_addr = vm["listenAddr"].as<std::string>();
+
+        dqvn::node::TcpServer server(io, listen_addr, listen_port);
         server.start();
         if (!no_discovery) {
             // Peer discovery advertises the node on the configured network's

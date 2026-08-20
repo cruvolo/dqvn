@@ -11,9 +11,11 @@
 // peer-discovery clients (--no-discovery disables them, and they are disabled
 // throughout so the tests stay offline), the configuration loading (the
 // default file is created on first run, --config selects an alternate file
-// whose settings take effect, and a bad file is rejected on stderr), and the
-// rejection of unknown options, stray positional arguments, and invalid option
-// combinations).  The node now
+// whose settings take effect, and a bad file is rejected on stderr), the
+// --listenAddr/--listenPort options overriding the file's listen address and port
+// (a malformed value is rejected on stderr), and the rejection of unknown
+// options, stray positional arguments, and invalid option combinations).
+// The node now
 // runs a persistent TCP listener (port 16230, see TcpServer::kDefaultPort),
 // so the node never exits on its own after startup: the tests that spawn a
 // live node terminate it with SIGTERM (which the node's signal handler turns
@@ -644,7 +646,8 @@ public:
         CPPUNIT_ASSERT(contains(r.out, "Usage: dqvn-node"));
         for (const char* opt :
              {"--help", "--version", "--debug", "--quiet", "--foreground",
-              "--logstderr", "--logstdout", "--no-discovery", "--config"}) {
+              "--logstderr", "--logstdout", "--no-discovery", "--config",
+              "--listenAddr", "--listenPort"}) {
             CPPUNIT_ASSERT_MESSAGE(std::string("help omits ") + opt,
                                    contains(r.out, opt));
         }
@@ -1073,10 +1076,8 @@ ConfigSuite::testCustomConfigListenPort()
     TempConfigHome home;
     const std::string config_path = home.path() + "/custom-config.jsonc";
     write_file(config_path, "{ \"node\": { \"listenPort\": 16231 } }\n");
-    NodeProcess proc = spawn_node({"--config", config_path, "--foreground",
-                                   "--logstderr", "--no-discovery"});
-    CPPUNIT_ASSERT(proc.wait_for_output(" port 16231",
-                                        3000));
+    NodeProcess proc = spawn_node({"--config", config_path, "--foreground", "--logstderr", "--no-discovery"});
+    CPPUNIT_ASSERT(proc.wait_for_output(" port 16231", 3000));
     CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
 }
 
@@ -1150,12 +1151,144 @@ ConfigSuite::testBadConfigRejected()
     CPPUNIT_ASSERT(r.out.empty());
 }
 
+// Suite for the --listenAddr/--listenPort command-line overrides: each overrides
+// the configuration file's node.listenAddr / node.listenPort, and the two
+// compose.  The values are validated on the terminal before daemonization, so
+// a malformed value exits nonzero on stderr instead of surfacing only in the
+// daemon's log.
+class BindSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(BindSuite);
+    CPPUNIT_TEST(testBindPortOverridesDefault);
+    CPPUNIT_TEST(testBindPortOverridesConfig);
+    CPPUNIT_TEST(testBindAddrOverridesConfig);
+    CPPUNIT_TEST(testBindAddrAndPortTogether);
+    CPPUNIT_TEST(testBindPortZeroRejected);
+    CPPUNIT_TEST(testBindPortNonNumericRejected);
+    CPPUNIT_TEST(testBindPortOutOfRangeRejected);
+    CPPUNIT_TEST(testBindAddrInvalidRejected);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testBindPortOverridesDefault();
+    void testBindPortOverridesConfig();
+    void testBindAddrOverridesConfig();
+    void testBindAddrAndPortTogether();
+    void testBindPortZeroRejected();
+    void testBindPortNonNumericRejected();
+    void testBindPortOutOfRangeRejected();
+    void testBindAddrInvalidRejected();
+};
+
+void
+BindSuite::testBindPortOverridesDefault()
+{
+    // --listenPort overrides the network profile's default node port (16230 for
+    // the built-in "test" network): the listener log reports the overridden
+    // port, whatever the configuration says.
+    NodeProcess proc = spawn_node(
+        {"--foreground", "--logstderr", "--no-discovery", "--listenPort", "16241"});
+    CPPUNIT_ASSERT(proc.wait_for_output(" port 16241", 3000));
+    CPPUNIT_ASSERT(!proc.wait_for_output(" port 16230", 500));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+BindSuite::testBindPortOverridesConfig()
+{
+    // A config file's node.listenPort is itself overridden by --listenPort.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/bind-port-config.jsonc";
+    write_file(config_path, "{ \"node\": { \"listenPort\": 16242 } }\n");
+    NodeProcess proc = spawn_node({"--config", config_path, "--foreground",
+                                   "--logstderr", "--no-discovery",
+                                   "--listenPort", "16241"});
+    CPPUNIT_ASSERT(proc.wait_for_output(" port 16241", 3000));
+    CPPUNIT_ASSERT(!proc.wait_for_output(" port 16242", 500));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+BindSuite::testBindAddrOverridesConfig()
+{
+    // A config file's node.listenAddr is overridden by --listenAddr.  The
+    // configured address (8.8.8.8, owned by no local interface) would fail
+    // the bind; the CLI value wins and the node comes up on loopback.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/bind-addr-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\", \"node\": { \"listenAddr\": \"8.8.8.8\" } }\n");
+    NodeProcess proc = spawn_node({"--config", config_path, "--foreground",
+                                   "--logstderr", "--no-discovery",
+                                   "--listenAddr", "127.0.0.1"});
+    CPPUNIT_ASSERT(proc.wait_for_output("127.0.0.1 port 16230", 3000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+BindSuite::testBindAddrAndPortTogether()
+{
+    // The two options compose: the listener binds the given address and port.
+    NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--no-discovery",
+                                   "--listenAddr", "127.0.0.1",
+                                   "--listenPort", "16241"});
+    CPPUNIT_ASSERT(proc.wait_for_output("127.0.0.1 port 16241", 3000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+BindSuite::testBindPortZeroRejected()
+{
+    // Port 0 is a valid uint16_t, so program_options accepts it; the node
+    // rejects it explicitly, matching the configuration's 1-65535 rule (an
+    // advertised port of 0 would make the node unreachable on IRC).
+    const CommandResult r = run_node({"--listenPort", "0"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "listenPort"));
+    CPPUNIT_ASSERT(contains(r.err, "1 to 65535"));
+    CPPUNIT_ASSERT(r.out.empty());
+}
+
+void
+BindSuite::testBindPortNonNumericRejected()
+{
+    // Program_options rejects a non-numeric port at parse time.
+    const CommandResult r = run_node({"--listenPort", "abc"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "listenPort"));
+    CPPUNIT_ASSERT(r.out.empty());
+}
+
+void
+BindSuite::testBindPortOutOfRangeRejected()
+{
+    // A port above 65535 overflows uint16_t; program_options rejects it at
+    // parse time rather than silently wrapping.
+    const CommandResult r = run_node({"--listenPort", "70000"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "listenPort"));
+    CPPUNIT_ASSERT(r.out.empty());
+}
+
+void
+BindSuite::testBindAddrInvalidRejected()
+{
+    // An unparseable --listenAddr is rejected on the terminal before
+    // daemonization, like a bad --config path.
+    const CommandResult r = run_node({"--listenAddr", "not-an-ip"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "listenAddr"));
+    CPPUNIT_ASSERT(contains(r.err, "not-an-ip"));
+    CPPUNIT_ASSERT(r.out.empty());
+}
+
 CPPUNIT_TEST_SUITE_REGISTRATION(UsageSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(LoggingSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(TcpSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(DiscoverySuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(ErrorSuite);
 CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
+CPPUNIT_TEST_SUITE_REGISTRATION(BindSuite);
 
 // Report each test's outcome on stdout as it runs: "PASS <name>" or
 // "FAIL <name>".  Detailed failure diagnostics are printed at the end by the
