@@ -5,7 +5,9 @@
 
 #include "Log.h"
 #include "Platform.h"
+#include "PublicIpAddress.h"
 
+#include <boost/system/error_code.hpp>
 #include <nlohmann/json.hpp>
 
 #include <filesystem>
@@ -82,14 +84,24 @@ peer_to_json(const Peer& peer)
     return j;
 }
 
-// Return a copy of `peer` with a v4-mapped IPv6 address ("::ffff:127.0.0.1")
-// rewritten as the equivalent IPv4 address, so the two spellings of the same
-// peer deduplicate to one set entry.
+// The normalized form of an address for comparison: a v4-mapped IPv6 address
+// ("::ffff:127.0.0.1") rewritten as the equivalent IPv4 address, so the two
+// spellings of the same host compare equal.
+boost::asio::ip::address
+normalize_address(boost::asio::ip::address address)
+{
+    if (address.is_v6() && address.to_v6().is_v4_mapped())
+        return address.to_v6().to_v4();
+    return address;
+}
+
+// Return a copy of `peer` with a v4-mapped IPv6 address rewritten as the
+// equivalent IPv4 address, so the two spellings of the same peer deduplicate
+// to one set entry.
 Peer
 normalize(Peer peer)
 {
-    if (peer.address.is_v6() && peer.address.to_v6().is_v4_mapped())
-        peer.address = peer.address.to_v6().to_v4();
+    peer.address = normalize_address(peer.address);
     return peer;
 }
 
@@ -254,6 +266,65 @@ PeerCache::save() const
     }
     Log::debug() << "PeerCache: saving " << size() << " peers to " << path_;
     write_file(path_, doc.dump(2) + "\n");
+}
+
+std::size_t
+add_irc_peers(PeerCache& cache, const std::string& network,
+              const std::vector<std::string>& nicks, bool ignore_self,
+              const std::vector<std::string>& self_addresses,
+              uint16_t self_port)
+{
+    // The host's own advertised identities, for the self-exclusion: each
+    // public address paired with the node's listening port.  A discovered peer
+    // is "self" only when both match, so a node never caches itself, but a
+    // different node sharing an address (or the same address on another port)
+    // is still a peer.  Anything unparseable is dropped (it can match no peer).
+    std::set<std::pair<boost::asio::ip::address, uint16_t>> self;
+    if (ignore_self) {
+        for (const std::string& text : self_addresses) {
+            boost::system::error_code ec;
+            const boost::asio::ip::address address =
+                boost::asio::ip::make_address(text, ec);
+            if (!ec)
+                self.emplace(normalize_address(address), self_port);
+        }
+    }
+
+    std::size_t added = 0;
+    for (const std::string& nick : nicks) {
+        // Ignore nicks that do not carry the discovery prefix; the channel
+        // holds ordinary users too.
+        static constexpr char kPrefix[] = "__";
+        const std::string::size_type prefix_len = sizeof(kPrefix) - 1;
+        if (nick.size() < prefix_len ||
+            nick.compare(0, prefix_len, kPrefix) != 0)
+            continue;
+
+        IrcPeer peer;
+        try {
+            peer = irc_peer_from_nick(nick);
+        } catch (const std::invalid_argument& e) {
+            Log::warn() << "peer discovery: ignoring malformed nick \"" << nick
+                        << "\": " << e.what();
+            continue;
+        }
+
+        // A node's own discovery nick is on the channel too; never cache its
+        // identity (the node would just be recording itself).
+        if (ignore_self &&
+            self.count(std::make_pair(normalize_address(peer.address),
+                                      peer.port)) != 0) {
+            Log::debug() << "peer discovery: skipping own identity "
+                         << peer.address.to_string() << ":" << peer.port;
+            continue;
+        }
+
+        if (cache.add(network, Peer{peer.address, peer.port}))
+            ++added;
+        Log::info() << "peer discovered: " << peer.address.to_string() << ":"
+                    << peer.port << " (nick " << nick << ")";
+    }
+    return added;
 }
 
 } // namespace dqvn

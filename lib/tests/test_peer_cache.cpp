@@ -16,8 +16,10 @@
 #include <iterator>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "PeerCache.h"
+#include "PublicIpAddress.h"
 
 #include <cppunit/extensions/HelperMacros.h>
 
@@ -56,6 +58,15 @@ make_peer(const std::string& address, uint16_t port)
     return dqvn::Peer{boost::asio::ip::make_address(address), port};
 }
 
+// The IRC discovery nick that advertises a node at `address` on `port`, as
+// irc_identity_from_address derives it for the discovery channel.
+std::string
+discovery_nick(const std::string& address, uint16_t port)
+{
+    return dqvn::irc_identity_from_address(
+        boost::asio::ip::make_address(address), port).nick;
+}
+
 } // namespace
 
 class PeerCacheSuite : public CppUnit::TestFixture
@@ -75,6 +86,13 @@ class PeerCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testLoadSkipsInvalidEntry);
     CPPUNIT_TEST(testJsonFormat);
     CPPUNIT_TEST(testCachePath);
+    CPPUNIT_TEST(testAddIrcPeersDiscovers);
+    CPPUNIT_TEST(testAddIrcPeersIgnoresPlainNicks);
+    CPPUNIT_TEST(testAddIrcPeersSkipsMalformed);
+    CPPUNIT_TEST(testAddIrcPeersSkipsSelf);
+    CPPUNIT_TEST(testAddIrcPeersKeepsSelfWhenNotIgnoring);
+    CPPUNIT_TEST(testAddIrcPeersEmptyNicks);
+    CPPUNIT_TEST(testAddIrcPeersDedups);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -95,6 +113,13 @@ public:
     void testLoadSkipsInvalidEntry();
     void testJsonFormat();
     void testCachePath();
+    void testAddIrcPeersDiscovers();
+    void testAddIrcPeersIgnoresPlainNicks();
+    void testAddIrcPeersSkipsMalformed();
+    void testAddIrcPeersSkipsSelf();
+    void testAddIrcPeersKeepsSelfWhenNotIgnoring();
+    void testAddIrcPeersEmptyNicks();
+    void testAddIrcPeersDedups();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(PeerCacheSuite);
@@ -352,4 +377,162 @@ PeerCacheSuite::testCachePath()
     CPPUNIT_ASSERT(!path.empty());
     CPPUNIT_ASSERT_EQUAL(std::string("peer-cache.json"),
                          fs::path(path).filename().string());
+}
+
+// add_irc_peers decodes the "__"-prefixed discovery nicks into peers and adds
+// them under the network; IPv4 and IPv6 peers alike, and the entry persists to
+// a cache reloaded from the same path.
+void
+PeerCacheSuite::testAddIrcPeersDiscovers()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const std::vector<std::string> nicks = {
+        discovery_nick("203.0.113.9", 16230),
+        discovery_nick("2001:db8::1", 16230),
+    };
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2),
+                         dqvn::add_irc_peers(cache, "test", nicks,
+                                             false, {}, 0));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), cache.size());
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.9", 16230)));
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("2001:db8::1", 16230)));
+
+    const dqvn::PeerCache reloaded(path.string());
+    CPPUNIT_ASSERT(reloaded.contains("test", make_peer("203.0.113.9", 16230)));
+    CPPUNIT_ASSERT(reloaded.contains("test", make_peer("2001:db8::1", 16230)));
+}
+
+// Ordinary channel users (no discovery prefix) are ignored; only discovery
+// nicks count toward the added total.
+void
+PeerCacheSuite::testAddIrcPeersIgnoresPlainNicks()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const std::vector<std::string> nicks = {
+        discovery_nick("203.0.113.9", 16230),
+        "alice",          // ordinary channel user
+        "@bob",           // op-prefixed user
+        "#channel",       // a channel name, not a nick
+        discovery_nick("203.0.113.10", 16240),
+    };
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2),
+                         dqvn::add_irc_peers(cache, "test", nicks,
+                                             false, {}, 0));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), cache.size());
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.9", 16230)));
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.10", 16240)));
+}
+
+// A nick that carries the discovery prefix but does not decode is skipped with
+// a warning; the peers that do decode are still added.
+void
+PeerCacheSuite::testAddIrcPeersSkipsMalformed()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const std::vector<std::string> nicks = {
+        discovery_nick("203.0.113.9", 16230),
+        "__!!!!",         // not valid base64url
+    };
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
+                         dqvn::add_irc_peers(cache, "test", nicks,
+                                             false, {}, 0));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), cache.size());
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.9", 16230)));
+}
+
+// With ignore_self enabled (the node's behavior) a peer is skipped only when
+// its address AND port match one of the host's own advertised identities: the
+// node's own nick (own public address + listening port) is excluded, but a
+// peer on the same address with a different port, or on a different address,
+// is still cached.  The v4-mapped spelling of the own address still matches.
+void
+PeerCacheSuite::testAddIrcPeersSkipsSelf()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const std::vector<std::string> self = {"203.0.113.8"};
+    const uint16_t listen_port = 16230;
+
+    // The node's own identity (address + listening port) is excluded; a peer
+    // on another address and a peer sharing the address but on a different
+    // port are kept.
+    const std::vector<std::string> nicks = {
+        discovery_nick("203.0.113.8", listen_port),   // own identity: skip
+        discovery_nick("203.0.113.9", listen_port),   // a real peer
+        discovery_nick("203.0.113.8", 16231),         // same address, other port
+    };
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2),
+                         dqvn::add_irc_peers(cache, "test", nicks, true,
+                                             self, listen_port));
+    CPPUNIT_ASSERT(!cache.contains("test", make_peer("203.0.113.8", listen_port)));
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.9", listen_port)));
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.8", 16231)));
+
+    // The v4-mapped spelling of the own address still excludes the identity.
+    const std::vector<std::string> mapped = {
+        discovery_nick("203.0.113.8", 16232),
+    };
+    const std::vector<std::string> mapped_self = {"::ffff:203.0.113.8"};
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
+                         dqvn::add_irc_peers(cache, "test", mapped, true,
+                                             mapped_self, 16232));
+    CPPUNIT_ASSERT(!cache.contains("test", make_peer("203.0.113.8", 16232)));
+}
+
+// With ignore_self disabled (the client's behavior) every discovered peer is
+// cached, including the local node's own identity: for the client a co-located
+// node is a valid connection target, not itself.
+void
+PeerCacheSuite::testAddIrcPeersKeepsSelfWhenNotIgnoring()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const std::vector<std::string> self = {"203.0.113.8"};
+    const std::vector<std::string> nicks = {
+        discovery_nick("203.0.113.8", 16230),   // the local node's identity
+        discovery_nick("203.0.113.9", 16230),
+    };
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2),
+                         dqvn::add_irc_peers(cache, "test", nicks, false,
+                                             self, 16230));
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.8", 16230)));
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.9", 16230)));
+}
+
+// An empty nick list adds nothing and (no change to the cache) writes nothing.
+void
+PeerCacheSuite::testAddIrcPeersEmptyNicks()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
+                         dqvn::add_irc_peers(cache, "test", {},
+                                             false, {}, 0));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), cache.size());
+    CPPUNIT_ASSERT(!fs::exists(path));
+}
+
+// Re-running discovery for the same nick list finds nothing new: no state
+// change and no write to disk (the file's mtime and contents are untouched).
+void
+PeerCacheSuite::testAddIrcPeersDedups()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const std::vector<std::string> nicks = {discovery_nick("203.0.113.9", 16230)};
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
+                         dqvn::add_irc_peers(cache, "test", nicks,
+                                             false, {}, 0));
+    CPPUNIT_ASSERT(fs::exists(path));
+    const fs::file_time_type mtime = fs::last_write_time(path);
+    const std::string contents = read_text(path);
+
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
+                         dqvn::add_irc_peers(cache, "test", nicks,
+                                             false, {}, 0));
+    CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
+    CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }

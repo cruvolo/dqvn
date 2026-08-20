@@ -70,14 +70,20 @@ print_usage(std::ostream& os)
 // the caller keeps them alive for the life of the io_context.  Each client
 // registers with the IRC identity that encodes that address and the node's
 // listening port (`listen_port`), so a peer that sees the nick in the
-// discovery channel can connect back to the node.  The discovery server, port,
-// and channel come from the configured network profile's IRC settings.
+// discovery channel can connect back to the node.  The same clients also
+// discover peers: every discovery nick the channel advertises is added to
+// `cache` under `network`, except this node's own identity (its own public
+// address AND listening port; its own nicks are on the channel too), so the
+// node never caches itself.  The discovery server, port, and channel come from
+// the configured network profile's IRC settings.
 //
 // If the host's public addresses cannot be determined, the discovery clients
 // are skipped with a warning: the node keeps serving TCP connections, it just
 // cannot advertise itself on IRC.
 std::vector<std::unique_ptr<dqvn::IrcClient>>
 start_irc_discovery(boost::asio::io_context& io,
+                    const std::string& network,
+                    dqvn::PeerCache& cache,
                     const std::string& server,
                     uint16_t server_port,
                     const std::string& channel,
@@ -111,6 +117,29 @@ start_irc_discovery(boost::asio::io_context& io,
         config.realname = identity.nick;
         config.channel = channel;
         auto client = std::make_unique<dqvn::IrcClient>(io, config);
+
+        // Discover peers from the channel's nick list and from nodes that join
+        // while the daemon is connected.  `network`, `addresses`, and
+        // `listen_port` are copied in: this function returns while the clients
+        // live on, but `cache` (a main local) outlives them, so it is captured
+        // by reference.  All callbacks run on the io_context thread, so
+        // PeerCache::add() is not raced.  add_irc_peers deduplicates, so the
+        // several clients (one per public address, all on the same channel)
+        // settle on one cache entry; it also skips this node's own identity
+        // (own address AND listening port), so the node never caches itself.
+        client->set_nicklist_callback(
+            [network, &cache, addresses, listen_port](
+                const std::string&, const std::vector<std::string>& nicks) {
+                dqvn::add_irc_peers(cache, network, nicks, true, addresses,
+                                    listen_port);
+            });
+        client->set_user_join_callback(
+            [network, &cache, addresses, listen_port](
+                const std::string&, const std::string& nick) {
+                dqvn::add_irc_peers(cache, network, {nick}, true, addresses,
+                                    listen_port);
+            });
+
         client->start();
         Log::info() << "irc peer client for " << text << " as nick "
                     << identity.nick << " joining " << channel;
@@ -302,7 +331,7 @@ main(int argc, char* argv[])
             if (active->irc.server_port >= 1 && active->irc.server_port <= 65535
                 && !active->irc.server.empty() && !active->irc.channel.empty()) {
                 irc_clients = start_irc_discovery(
-                    io, active->irc.server,
+                    io, active->name, peer_cache, active->irc.server,
                     static_cast<uint16_t>(active->irc.server_port),
                     active->irc.channel, listen_port);
             } else {

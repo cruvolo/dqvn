@@ -240,13 +240,15 @@ random_alnum(std::size_t length)
     return s;
 }
 
-// Join the IRC peer-discovery channel and log the nodes found there, then
-// disconnect and return so the caller can continue with the command.  The
-// server, port, and channel come from the configured network profile's IRC
-// settings.  Discovery is best-effort: an unreachable server is given up on
-// after a timeout rather than allowed to hang the client.
+// Join the IRC peer-discovery channel, add the nodes found there to `cache`
+// under `network`, then disconnect and return so the caller can continue with
+// the command.  The server, port, and channel come from the configured network
+// profile's IRC settings.  Discovery is best-effort: an unreachable server is
+// given up on after a timeout rather than allowed to hang the client.
 void
-run_peer_discovery(const std::string& server, uint16_t server_port, const std::string& channel)
+run_peer_discovery(const std::string& network, dqvn::PeerCache& cache,
+                   const std::string& server, uint16_t server_port,
+                   const std::string& channel)
 {
     static constexpr std::chrono::seconds kDiscoveryTimeout(10);
 
@@ -261,25 +263,14 @@ run_peer_discovery(const std::string& server, uint16_t server_port, const std::s
 
     dqvn::IrcClient client(io, config);
 
-    // The channel's nick list ends the exchange: decode each nick with the
-    // discovery prefix to the address and port it advertises and log it at
-    // info level, ignore every other nick, then quit and let the caller
-    // continue.
+    // The channel's nick list ends the exchange: add every peer the discovery
+    // nicks advertise to the cache, then quit and let the caller continue.  No
+    // self-exclusion applies: for the client a co-located node (the host's own
+    // address and listening port) is a valid connection target, not itself.
     bool got_names = false;
     client.set_nicklist_callback(
         [&](const std::string&, const std::vector<std::string>& nicks) {
-            for (const std::string& nick : nicks) {
-                if (nick.size() < 2 || nick.compare(0, 2, "__") != 0)
-                    continue;
-                try {
-                    const dqvn::IrcPeer peer = dqvn::irc_peer_from_nick(nick);
-                    Log::info() << "peer discovered: " << peer.address.to_string()
-                                << ":" << peer.port << " (nick " << nick << ")";
-                } catch (const std::invalid_argument& e) {
-                    Log::warn() << "peer discovery: ignoring malformed nick \""
-                                << nick << "\": " << e.what();
-                }
-            }
+            dqvn::add_irc_peers(cache, network, nicks, false, {}, 0);
             got_names = true;
             client.quit("peer discovery complete");
         });
@@ -471,7 +462,8 @@ main(int argc, char* argv[])
         if (active && active->irc.server_port >= 1 && active->irc.server_port <= 65535
             && !active->irc.server.empty() && !active->irc.channel.empty()) {
             try {
-                run_peer_discovery(active->irc.server,
+                run_peer_discovery(active->name, peer_cache,
+                                   active->irc.server,
                                    static_cast<uint16_t>(active->irc.server_port),
                                    active->irc.channel);
             } catch (const std::exception& e) {
