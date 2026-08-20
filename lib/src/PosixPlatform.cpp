@@ -15,6 +15,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -125,6 +126,50 @@ namespace dqvn
     PosixPlatform::public_ip_addresses() const
     {
         return public_addresses_from(interface_addresses());
+    }
+
+    // ::getaddrinfo with ai_family AF_UNSPEC returns both A and AAAA records
+    // for the name, one entry per address.  The service name is NULL so only
+    // the numeric host address is resolved, never a service name, and
+    // ai_socktype SOCK_STREAM keeps the result to one entry per address rather
+    // than one per (protocol, address) pair.  A lookup failure -- NXDOMAIN,
+    // an unreachable resolver, or a name with no A or AAAA record -- returns a
+    // nonzero rc; the EAI_* code is converted to text with ::gai_strerror.
+    std::vector<boost::asio::ip::address>
+    PosixPlatform::resolve_dns(const std::string& hostname) const
+    {
+        struct addrinfo hints;
+        std::memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_UNSPEC;        // A and AAAA records
+        hints.ai_socktype = SOCK_STREAM;    // one entry per address
+
+        struct addrinfo* list = nullptr;
+        const int rc = ::getaddrinfo(hostname.c_str(), nullptr, &hints, &list);
+        if (rc != 0) {
+            throw std::runtime_error(
+                "PosixPlatform::resolve_dns: getaddrinfo(\"" + hostname +
+                "\") failed: " + std::string(::gai_strerror(rc)));
+        }
+
+        std::vector<boost::asio::ip::address> addresses;
+        for (const struct addrinfo* ai = list; ai != nullptr; ai = ai->ai_next) {
+            if (ai->ai_family == AF_INET) {
+                const auto* sin =
+                    reinterpret_cast<const struct sockaddr_in*>(ai->ai_addr);
+                boost::asio::ip::address_v4::bytes_type bytes;
+                std::memcpy(bytes.data(), &sin->sin_addr, bytes.size());
+                addresses.push_back(boost::asio::ip::address_v4(bytes));
+            } else if (ai->ai_family == AF_INET6) {
+                const auto* sin6 =
+                    reinterpret_cast<const struct sockaddr_in6*>(ai->ai_addr);
+                boost::asio::ip::address_v6::bytes_type bytes;
+                std::memcpy(bytes.data(), &sin6->sin6_addr, bytes.size());
+                addresses.push_back(
+                    boost::asio::ip::address_v6(bytes, sin6->sin6_scope_id));
+            }
+        }
+        ::freeaddrinfo(list);
+        return addresses;
     }
 
     // Classic double-fork daemonization: the first fork makes the invoking

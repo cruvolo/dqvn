@@ -9,6 +9,7 @@
 
 #include "PublicIpAddress.h"
 
+#include <cstring>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
@@ -172,6 +173,59 @@ namespace dqvn
     WindowsPlatform::public_ip_addresses() const
     {
         return public_addresses_from(interface_addresses());
+    }
+
+    // The Winsock ::getaddrinfo(), unlike its POSIX twin, requires Winsock to
+    // have been initialized first.  WSAStartup is reference-counted, so
+    // calling it again is harmless; WSACleanup is deliberately never called
+    // because the process may resolve again later and a cleanup concurrent
+    // with another caller's socket use would be racy.  The rest mirrors the
+    // POSIX implementation: AF_UNSPEC for both A and AAAA records, NULL
+    // service so only the host is resolved, and SOCK_STREAM so the result is
+    // one entry per address rather than one per (protocol, address) pair.
+    std::vector<boost::asio::ip::address>
+    WindowsPlatform::resolve_dns(const std::string& hostname) const
+    {
+        WSADATA data;
+        const int startup = ::WSAStartup(MAKEWORD(2, 2), &data);
+        if (startup != 0) {
+            throw std::runtime_error(
+                "WindowsPlatform::resolve_dns: WSAStartup failed: error " +
+                std::to_string(static_cast<unsigned long>(startup)));
+        }
+
+        struct addrinfo hints;
+        std::memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_UNSPEC;        // A and AAAA records
+        hints.ai_socktype = SOCK_STREAM;    // one entry per address
+
+        struct addrinfo* list = nullptr;
+        const int rc = ::getaddrinfo(hostname.c_str(), nullptr, &hints, &list);
+        if (rc != 0) {
+            throw std::runtime_error(
+                "WindowsPlatform::resolve_dns: getaddrinfo(\"" + hostname +
+                "\") failed: " + std::string(::gai_strerror(rc)));
+        }
+
+        std::vector<boost::asio::ip::address> addresses;
+        for (const struct addrinfo* ai = list; ai != nullptr; ai = ai->ai_next) {
+            if (ai->ai_family == AF_INET) {
+                const auto* sin =
+                    reinterpret_cast<const struct sockaddr_in*>(ai->ai_addr);
+                boost::asio::ip::address_v4::bytes_type bytes;
+                std::memcpy(bytes.data(), &sin->sin_addr, bytes.size());
+                addresses.push_back(boost::asio::ip::address_v4(bytes));
+            } else if (ai->ai_family == AF_INET6) {
+                const auto* sin6 =
+                    reinterpret_cast<const struct sockaddr_in6*>(ai->ai_addr);
+                boost::asio::ip::address_v6::bytes_type bytes;
+                std::memcpy(bytes.data(), &sin6->sin6_addr, bytes.size());
+                addresses.push_back(
+                    boost::asio::ip::address_v6(bytes, sin6->sin6_scope_id));
+            }
+        }
+        ::freeaddrinfo(list);
+        return addresses;
     }
 
     // Windows has no fork() or process-session concept, so a background

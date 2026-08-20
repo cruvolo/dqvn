@@ -4,6 +4,8 @@
 #ifndef DQVN_PLATFORM_H
 #define DQVN_PLATFORM_H
 
+#include <boost/asio/ip/address.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
@@ -118,6 +120,22 @@ namespace dqvn
         // Throws std::runtime_error if the interface list cannot be
         // enumerated, or if the ipify fallback is needed and the lookup fails.
         virtual std::vector<std::string> public_ip_addresses() const = 0;
+
+        // Resolve `hostname` to every IP address in its DNS A and AAAA
+        // records, in the resolver's order, via getaddrinfo() with
+        // ai_family AF_UNSPEC.  The addresses carry no port: callers pair them
+        // with the destination port (e.g. a network's default node port)
+        // separately, so the wrapper does not resolve a service name.  A
+        // lookup failure -- the name does not exist, the resolver is
+        // unreachable, or the name has no A or AAAA record -- throws
+        // std::runtime_error; callers for which seeding is best-effort catch
+        // it and warn.
+        //
+        // Implemented with ::getaddrinfo() on Linux and macOS (netdb.h), and
+        // with the Winsock ::getaddrinfo() on Windows, which additionally
+        // requires WSAStartup() to have initialized Winsock first.
+        virtual std::vector<boost::asio::ip::address> resolve_dns(
+            const std::string& hostname) const = 0;
 
         // Detach the process from the invoking terminal and run it as a
         // background daemon.  A daemon has no controlling terminal, runs from a

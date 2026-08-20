@@ -31,6 +31,8 @@ namespace dqvn
         time_t timegm(struct tm& tm) const override;
         bool gmtime(int64_t timestamp, struct tm& result) const override;
         std::vector<std::string> public_ip_addresses() const override;
+        std::vector<boost::asio::ip::address> resolve_dns(
+            const std::string& hostname) const override;
         void daemonize() const override;
     };
 }
