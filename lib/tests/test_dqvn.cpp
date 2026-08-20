@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -998,6 +999,7 @@ class PublicIpAddressSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testIrcPeerFromNickRoundTripV4);
     CPPUNIT_TEST(testIrcPeerFromNickRoundTripV6);
     CPPUNIT_TEST(testIrcPeerFromNickMalformed);
+    CPPUNIT_TEST(testParseAdvertiseAddr);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1013,6 +1015,7 @@ public:
     void testIrcPeerFromNickRoundTripV4();
     void testIrcPeerFromNickRoundTripV6();
     void testIrcPeerFromNickMalformed();
+    void testParseAdvertiseAddr();
 };
 
 // Parse an IPv4 or IPv6 address string, failing the test if it is malformed.
@@ -1345,6 +1348,66 @@ PublicIpAddressSuite::testIrcPeerFromNickMalformed()
     CPPUNIT_ASSERT_THROW(dqvn::irc_peer_from_nick("__AAAAAAA"), std::invalid_argument);
     CPPUNIT_ASSERT_THROW(dqvn::irc_peer_from_nick("__AAAAAAAAAAAAAAAA"),
                          std::invalid_argument);
+}
+
+void
+PublicIpAddressSuite::testParseAdvertiseAddr()
+{
+    // Valid forms: a bare IPv4 and a bracketed IPv6, each with a port.
+    {
+        const std::optional<dqvn::IrcPeer> peer =
+            dqvn::parse_advertise_addr("1.2.3.4:16230");
+        CPPUNIT_ASSERT(peer.has_value());
+        CPPUNIT_ASSERT(peer->address.is_v4());
+        CPPUNIT_ASSERT_EQUAL(std::string("1.2.3.4"), peer->address.to_string());
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint16_t>(16230), peer->port);
+    }
+    {
+        const std::optional<dqvn::IrcPeer> peer =
+            dqvn::parse_advertise_addr("[2001::1]:16230");
+        CPPUNIT_ASSERT(peer.has_value());
+        CPPUNIT_ASSERT(peer->address.is_v6());
+        CPPUNIT_ASSERT_EQUAL(std::string("2001::1"), peer->address.to_string());
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint16_t>(16230), peer->port);
+    }
+    {
+        // A distinct port, as a NAT/port-forwarding case would configure.
+        const std::optional<dqvn::IrcPeer> peer =
+            dqvn::parse_advertise_addr("[2001:db8::1]:16240");
+        CPPUNIT_ASSERT(peer.has_value());
+        CPPUNIT_ASSERT_EQUAL(std::string("2001:db8::1"), peer->address.to_string());
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint16_t>(16240), peer->port);
+    }
+    {
+        // The port range is 1..65535 inclusive at both ends.
+        const std::optional<dqvn::IrcPeer> min_port =
+            dqvn::parse_advertise_addr("1.2.3.4:1");
+        CPPUNIT_ASSERT(min_port.has_value());
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint16_t>(1), min_port->port);
+        const std::optional<dqvn::IrcPeer> max_port =
+            dqvn::parse_advertise_addr("1.2.3.4:65535");
+        CPPUNIT_ASSERT(max_port.has_value());
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint16_t>(65535), max_port->port);
+    }
+
+    // Malformed forms all come back empty.
+    CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("1.2.3.4").has_value());        // no port
+    CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("1.2.3.4:0").has_value());      // port 0
+    CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("1.2.3.4:65536").has_value());  // one past max
+    CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("1.2.3.4:70000").has_value());  // far past max
+    CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("1.2.3.4:16x30").has_value());  // non-digit
+    CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("1.2.3.4:16230 ").has_value()); // trailing junk
+    CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("").has_value());               // empty
+    CPPUNIT_ASSERT(!dqvn::parse_advertise_addr(":16230").has_value());         // empty host
+    CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("1.2.3.4:").has_value());       // empty port
+    CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("not-an-address:16230").has_value());
+
+    // IPv6 must be bracketed; unbracketed and half-bracketed forms are
+    // rejected.
+    CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("2001:db8::1:16230").has_value());
+    CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("[2001:db8::1:16230").has_value()); // no ']'
+    CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("[2001:db8::1]16230").has_value()); // no ':' after ']'
+    CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("[]:16230").has_value());           // empty brackets
 }
 
 // Exercises dqvn::Timestamp parsing against known unix epoch instants,

@@ -271,23 +271,19 @@ PeerCache::save() const
 std::size_t
 add_irc_peers(PeerCache& cache, const std::string& network,
               const std::vector<std::string>& nicks, bool ignore_self,
-              const std::vector<std::string>& self_addresses,
-              uint16_t self_port)
+              const std::vector<Peer>& self_identities)
 {
-    // The host's own advertised identities, for the self-exclusion: each
-    // public address paired with the node's listening port.  A discovered peer
-    // is "self" only when both match, so a node never caches itself, but a
+    // The host's own advertised identities, for the self-exclusion: the node's
+    // advertiseAddr pairs, or its public addresses each paired with its
+    // listening port.  A discovered peer is "self" only when both its address
+    // and port match one of these, so a node never caches itself, but a
     // different node sharing an address (or the same address on another port)
-    // is still a peer.  Anything unparseable is dropped (it can match no peer).
-    std::set<std::pair<boost::asio::ip::address, uint16_t>> self;
+    // is still a peer.  normalize() applies the same v4-mapped rewrite the
+    // decoded peers are matched against.
+    std::set<Peer> self;
     if (ignore_self) {
-        for (const std::string& text : self_addresses) {
-            boost::system::error_code ec;
-            const boost::asio::ip::address address =
-                boost::asio::ip::make_address(text, ec);
-            if (!ec)
-                self.emplace(normalize_address(address), self_port);
-        }
+        for (const Peer& identity : self_identities)
+            self.insert(normalize(identity));
     }
 
     std::size_t added = 0;
@@ -312,8 +308,7 @@ add_irc_peers(PeerCache& cache, const std::string& network,
         // A node's own discovery nick is on the channel too; never cache its
         // identity (the node would just be recording itself).
         if (ignore_self &&
-            self.count(std::make_pair(normalize_address(peer.address),
-                                      peer.port)) != 0) {
+            self.count(normalize(Peer{peer.address, peer.port})) != 0) {
             Log::debug() << "peer discovery: skipping own identity "
                          << peer.address.to_string() << ":" << peer.port;
             continue;

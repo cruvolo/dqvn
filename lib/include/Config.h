@@ -140,6 +140,13 @@ namespace dqvn::config
         void set_node_advertise_addrs(const std::vector<std::string>& addrs);
         void clear_node_advertise_addrs();
 
+        // Whether node.advertiseAddr is explicitly configured (present and not
+        // null in the document), even if the list is empty.  Absent and
+        // present-but-empty are different: an empty list is a misconfiguration
+        // the node must reject, while an absent list means "use the
+        // automatically detected public addresses".
+        bool node_has_advertise_addrs() const;
+
         // Where the node writes its log files, with any %%CONFIGDIR%%
         // placeholder expanded to the platform configuration directory.
         std::string node_log_dir() const;

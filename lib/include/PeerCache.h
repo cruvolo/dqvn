@@ -98,22 +98,21 @@ namespace dqvn
     // under `network`.  A nick without the "__" discovery prefix is ignored
     // (the channel holds ordinary users too) and a malformed discovery nick is
     // skipped with a warning.  When `ignore_self` is true, a peer whose
-    // address is in `self_addresses` -- the host's own public addresses, e.g.
-    // the output of Platform::public_ip_addresses() -- AND whose port equals
-    // `self_port` is skipped: that is the node's own advertised identity, and
-    // a node never caches itself.  A peer on the same address but a different
-    // port, or on a different address, is still a peer.  Callers that want
-    // every discovered peer pass `ignore_self` false (the client, for which a
-    // co-located node is a valid connection target) and dummy self values.
-    // Each peer kept is logged at info and inserted through PeerCache::add(),
-    // so a peer already cached adds nothing and writes nothing.  Returns the
-    // number of peers newly added.
+    // (address, port) matches one of `self_identities` -- the host's own
+    // advertised identities, e.g. the node's advertiseAddr pairs or its public
+    // addresses paired with its listening port -- is skipped: that is the
+    // node's own advertised identity, and a node never caches itself.  A peer
+    // on the same address but a different port, or on a different address, is
+    // still a peer.  Callers that want every discovered peer pass `ignore_self`
+    // false (the client, for which a co-located node is a valid connection
+    // target) and an empty self-identity list.  Each peer kept is logged at
+    // info and inserted through PeerCache::add(), so a peer already cached adds
+    // nothing and writes nothing.  Returns the number of peers newly added.
     std::size_t add_irc_peers(PeerCache& cache,
                               const std::string& network,
                               const std::vector<std::string>& nicks,
                               bool ignore_self,
-                              const std::vector<std::string>& self_addresses,
-                              uint16_t self_port);
+                              const std::vector<Peer>& self_identities);
 
     // Seed `cache` under `network` with every IP address in `hostname`'s DNS
     // A and AAAA records (resolved via Platform::resolve_dns), each paired

@@ -270,7 +270,7 @@ run_peer_discovery(const std::string& network, dqvn::PeerCache& cache,
     bool got_names = false;
     client.set_nicklist_callback(
         [&](const std::string&, const std::vector<std::string>& nicks) {
-            dqvn::add_irc_peers(cache, network, nicks, false, {}, 0);
+            dqvn::add_irc_peers(cache, network, nicks, false, {});
             got_names = true;
             client.quit("peer discovery complete");
         });

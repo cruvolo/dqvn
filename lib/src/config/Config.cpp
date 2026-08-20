@@ -381,6 +381,16 @@ Config::clear_node_advertise_addrs()
     document_["node"].erase("advertiseAddr");
 }
 
+bool
+Config::node_has_advertise_addrs() const
+{
+    // The null guard is defensive: RFC 7396 merge_patch turns a null value
+    // into a key deletion at load time, so a null cannot survive into the
+    // merged document.
+    const nlohmann::json& node = document_["node"];
+    return node.contains("advertiseAddr") && !node["advertiseAddr"].is_null();
+}
+
 std::string
 Config::node_log_dir() const
 {
@@ -538,8 +548,15 @@ Config::validate() const
         throw std::runtime_error("\"node.listenAddr\" must be a string");
     if (node.contains("listenPort") && !node["listenPort"].is_number_integer())
         throw std::runtime_error("\"node.listenPort\" must be an integer");
-    if (node.contains("advertiseAddr") && !node["advertiseAddr"].is_array())
-        throw std::runtime_error("\"node.advertiseAddr\" must be an array");
+    if (node.contains("advertiseAddr")) {
+        if (!node["advertiseAddr"].is_array())
+            throw std::runtime_error("\"node.advertiseAddr\" must be an array");
+        for (const nlohmann::json& entry : node["advertiseAddr"]) {
+            if (!entry.is_string())
+                throw std::runtime_error(
+                    "\"node.advertiseAddr\" entries must be strings");
+        }
+    }
     if (!node.contains("logDir") || !node["logDir"].is_string())
         throw std::runtime_error("\"node.logDir\" must be a string");
 

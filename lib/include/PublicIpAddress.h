@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -108,6 +109,13 @@ namespace dqvn
     // (IPv4 + port) or 18 (IPv6 + port) in length.  Throws
     // std::invalid_argument if any of those conditions fails.
     IrcPeer irc_peer_from_nick(const std::string& nick);
+
+    // Parse an "address:port" pair as configured in node.advertiseAddr: a bare
+    // IPv4 like "1.2.3.4:16230" or a bracketed IPv6 like "[2001::1]:16230".
+    // Returns the pair, or nullopt when the text is not well-formed.  An
+    // unbracketed IPv6 literal is rejected: its colons are ambiguous with the
+    // port separator.
+    std::optional<IrcPeer> parse_advertise_addr(const std::string& text);
 }
 
 #endif

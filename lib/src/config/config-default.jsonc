@@ -9,7 +9,7 @@
 
     // IP address and port to advertise on peer networks, corresponds to public
     // reachable IP address; use this to override the detected IP list.
-    //"advertiseAddr": [ "1.2.3.4:16230", "[2001::1]:16230" ]
+    //"advertiseAddr": [ "1.2.3.4:16230", "[2001::1]:16230" ],
 
     // The path to log to disk.  Default value is a subdirectory of the config
     // directory. %%CONFIGDIR%% will be replaced with a platform-specific value

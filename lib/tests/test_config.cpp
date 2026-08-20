@@ -63,6 +63,7 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNetworkRoundTrip);
     CPPUNIT_TEST(testBadConfigThrows);
     CPPUNIT_TEST(testLogDirPlaceholderResolved);
+    CPPUNIT_TEST(testAdvertiseAddrOptional);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -80,6 +81,7 @@ public:
     void testNetworkRoundTrip();
     void testBadConfigThrows();
     void testLogDirPlaceholderResolved();
+    void testAdvertiseAddrOptional();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
@@ -310,6 +312,51 @@ ConfigSuite::testBadConfigThrows()
 
     write_text(path, "{ \"network\": \"test\", \"node\": { \"listenAddr\": 42 } }");
     CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+
+    // node.advertiseAddr must be an array, and every element must be a string.
+    write_text(path, "{ \"network\": \"test\", \"node\": { \"advertiseAddr\": 42 } }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+
+    write_text(path, "{ \"network\": \"test\", \"node\": { \"advertiseAddr\": "
+                     "[\"1.2.3.4:16230\", 5] } }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+}
+
+// node.advertiseAddr is optional: absent means "use the automatically detected
+// public addresses", while present-but-empty is a misconfiguration the node
+// rejects.  node_has_advertise_addrs() distinguishes the two.
+void
+ConfigSuite::testAdvertiseAddrOptional()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    dqvn::config::Config cfg(path.string());
+
+    // Absent by default.
+    CPPUNIT_ASSERT(!cfg.node_has_advertise_addrs());
+    CPPUNIT_ASSERT(cfg.node_advertise_addrs().empty());
+
+    // Setting a list makes it present and readable.
+    cfg.set_node_advertise_addrs({ "1.2.3.4:16230", "[2001::1]:16230" });
+    CPPUNIT_ASSERT(cfg.node_has_advertise_addrs());
+    const std::vector<std::string> expected = { "1.2.3.4:16230", "[2001::1]:16230" };
+    CPPUNIT_ASSERT(expected == cfg.node_advertise_addrs());
+
+    // Present-but-empty is distinct from absent: has() stays true until the
+    // field is explicitly cleared.
+    cfg.set_node_advertise_addrs({});
+    CPPUNIT_ASSERT(cfg.node_has_advertise_addrs());
+    CPPUNIT_ASSERT(cfg.node_advertise_addrs().empty());
+    cfg.clear_node_advertise_addrs();
+    CPPUNIT_ASSERT(!cfg.node_has_advertise_addrs());
+
+    // A save/reload round-trips the configured list.
+    cfg.set_node_advertise_addrs({ "203.0.113.9:16230" });
+    cfg.save(path.string());
+    dqvn::config::Config loaded(path.string());
+    CPPUNIT_ASSERT(loaded.node_has_advertise_addrs());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), loaded.node_advertise_addrs().size());
+    CPPUNIT_ASSERT_EQUAL(std::string("203.0.113.9:16230"),
+                         loaded.node_advertise_addrs()[0]);
 }
 
 // The default log directory carries a %%CONFIGDIR%% placeholder that resolves

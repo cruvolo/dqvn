@@ -53,6 +53,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <boost/asio/ip/address.hpp>
+
+#include <PublicIpAddress.h>
+
 #include <cppunit/CompilerOutputter.h>
 #include <cppunit/Test.h>
 #include <cppunit/TestFailure.h>
@@ -343,6 +347,15 @@ bool
 contains(const std::string& haystack, const std::string& needle)
 {
     return haystack.find(needle) != std::string::npos;
+}
+
+// The IRC discovery nick a node at `address` on `port` registers, as the node
+// itself derives it; used to compute the expected nick for advertiseAddr tests.
+std::string
+discovery_nick(const std::string& address, uint16_t port)
+{
+    return dqvn::irc_identity_from_address(
+        boost::asio::ip::make_address(address), port).nick;
 }
 
 // A temporary directory, removed on destruction, used to point the node's
@@ -917,12 +930,18 @@ class DiscoverySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNoDiscoverySuppressesPeers);
     CPPUNIT_TEST(testDiscoveryAttemptsPeers);
     CPPUNIT_TEST(testStartupDnsSeedsPeerCache);
+    CPPUNIT_TEST(testAdvertiseAddrOverridesPublicIps);
+    CPPUNIT_TEST(testAdvertiseAddrV6WithOwnPort);
+    CPPUNIT_TEST(testAdvertiseAddrInvalidFatal);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testNoDiscoverySuppressesPeers();
     void testDiscoveryAttemptsPeers();
     void testStartupDnsSeedsPeerCache();
+    void testAdvertiseAddrOverridesPublicIps();
+    void testAdvertiseAddrV6WithOwnPort();
+    void testAdvertiseAddrInvalidFatal();
 };
 
 void
@@ -979,6 +998,97 @@ DiscoverySuite::testStartupDnsSeedsPeerCache()
     CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
                                           "127.0.0.1", 3000));
     CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+// A configured advertiseAddr list overrides the automatically detected public
+// addresses: the node starts one IRC client per advertised pair (with the nick
+// that encodes that address and port), never touching the public-IP path.  The
+// network profile carries a numeric peerDiscoveryDNS (no DNS round trip) and a
+// usable IRC block; the IRC server itself is a reserved address no service
+// listens on, so the connection fails harmlessly and asynchronously while the
+// "irc peer client" line is already on the pipe.
+void
+DiscoverySuite::testAdvertiseAddrOverridesPublicIps()
+{
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/advertise-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\",\n"
+               "  \"node\": { \"advertiseAddr\": [ \"203.0.113.9:16230\" ] },\n"
+               "  \"networks\": [\n"
+               "    { \"name\": \"test\", \"defaultNodePort\": 16230,\n"
+               "      \"peerDiscoveryDNS\": \"127.0.0.1\",\n"
+               "      \"irc\": { \"server\": \"198.51.100.1\", \"serverPort\": 6667,\n"
+               "                \"channel\": \"#dqvn-peers-test\" } }\n"
+               "  ]\n"
+               "}\n");
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--config", config_path, "--foreground", "--logstderr", "--debug"},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+    const std::string expected =
+        "irc peer client for 203.0.113.9:16230 as nick " +
+        discovery_nick("203.0.113.9", 16230) + " joining #dqvn-peers-test";
+    CPPUNIT_ASSERT(proc.wait_for_output(expected, 3000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+// Each advertiseAddr entry carries its own port: the node starts one IRC client
+// per pair, IPv4 and IPv6 alike, and each nick encodes its own address and
+// port.
+void
+DiscoverySuite::testAdvertiseAddrV6WithOwnPort()
+{
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/advertise-v6-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\",\n"
+               "  \"node\": { \"advertiseAddr\": [ \"203.0.113.9:16230\",\n"
+               "                                   \"[2001:db8::1]:16240\" ] },\n"
+               "  \"networks\": [\n"
+               "    { \"name\": \"test\", \"defaultNodePort\": 16230,\n"
+               "      \"peerDiscoveryDNS\": \"127.0.0.1\",\n"
+               "      \"irc\": { \"server\": \"198.51.100.1\", \"serverPort\": 6667,\n"
+               "                \"channel\": \"#dqvn-peers-test\" } }\n"
+               "  ]\n"
+               "}\n");
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--config", config_path, "--foreground", "--logstderr", "--debug"},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+    const std::string expected_v4 =
+        "irc peer client for 203.0.113.9:16230 as nick " +
+        discovery_nick("203.0.113.9", 16230) + " joining #dqvn-peers-test";
+    const std::string expected_v6 =
+        "irc peer client for [2001:db8::1]:16240 as nick " +
+        discovery_nick("2001:db8::1", 16240) + " joining #dqvn-peers-test";
+    CPPUNIT_ASSERT(proc.wait_for_output(expected_v4, 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(expected_v6, 3000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+// A configured advertiseAddr that is malformed (an entry with no port) or empty
+// is a misconfiguration: the node fails on the terminal before daemonization
+// with a nonzero exit and an error naming the setting.
+void
+DiscoverySuite::testAdvertiseAddrInvalidFatal()
+{
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/advertise-invalid-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\", \"node\": { \"advertiseAddr\": "
+               "[\"1.2.3.4\"] } }\n");
+    const CommandResult r = run_node({"--config", config_path});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "advertiseAddr"));
+    CPPUNIT_ASSERT(r.out.empty());
+
+    write_file(config_path,
+               "{ \"network\": \"test\", \"node\": { \"advertiseAddr\": [] } }\n");
+    const CommandResult r2 = run_node({"--config", config_path});
+    CPPUNIT_ASSERT_EQUAL(1, r2.exit_code);
+    CPPUNIT_ASSERT(contains(r2.err, "advertiseAddr"));
+    CPPUNIT_ASSERT(r2.out.empty());
 }
 
 // Suite for invalid input: unknown options, stray positional arguments, and

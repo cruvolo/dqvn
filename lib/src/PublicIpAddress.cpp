@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -406,6 +407,66 @@ namespace dqvn
             std::copy(bytes.begin(), bytes.begin() + 16, addr.begin());
             peer.address = boost::asio::ip::address_v6(addr);
         }
+        return peer;
+    }
+
+    std::optional<IrcPeer>
+    parse_advertise_addr(const std::string& text)
+    {
+        // Split into host and port.  IPv6 literals must be bracketed,
+        // "[host]:port"; anything else splits on the last ':'.
+        std::string host;
+        std::string port_text;
+        if (!text.empty() && text[0] == '[') {
+            const std::string::size_type close = text.find(']');
+            if (close == std::string::npos || close + 1 >= text.size() ||
+                text[close + 1] != ':')
+                return std::nullopt;
+            host = text.substr(1, close - 1);
+            port_text = text.substr(close + 2);
+        } else {
+            const std::string::size_type colon = text.rfind(':');
+            if (colon == std::string::npos)
+                return std::nullopt;
+            host = text.substr(0, colon);
+            // A host containing ':' was an unbracketed IPv6 literal like
+            // "2001:db8::1:16230"; its colons are ambiguous with the port
+            // separator, so it is rejected outright.  (Bracketed IPv6 hosts
+            // legitimately contain colons and are handled by the branch above.)
+            if (host.find(':') != std::string::npos)
+                return std::nullopt;
+            port_text = text.substr(colon + 1);
+        }
+
+        if (host.empty())
+            return std::nullopt;
+
+        boost::system::error_code ec;
+        const boost::asio::ip::address address =
+            boost::asio::ip::make_address(host, ec);
+        if (ec)
+            return std::nullopt;
+
+        // The port is a decimal number in 1..65535.  Accumulate into an
+        // unsigned long so an intermediate cannot wrap, and bail the moment it
+        // exceeds the range.  Any non-digit rejects the whole entry, so
+        // trailing junk like "16230 " is rejected too.
+        if (port_text.empty())
+            return std::nullopt;
+        unsigned long port = 0;
+        for (char c : port_text) {
+            if (c < '0' || c > '9')
+                return std::nullopt;
+            port = port * 10 + static_cast<unsigned long>(c - '0');
+            if (port > 65535)
+                return std::nullopt;
+        }
+        if (port == 0)
+            return std::nullopt;
+
+        IrcPeer peer;
+        peer.address = address;
+        peer.port = static_cast<uint16_t>(port);
         return peer;
     }
 }
