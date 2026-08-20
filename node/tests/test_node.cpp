@@ -904,22 +904,25 @@ public:
     }
 };
 
-// Suite for the IRC peer-discovery clients: by default the node starts one
-// client per public address; --no-discovery suppresses them.  The positive
-// path depends on the host's public addresses (and, on an interfaceless host,
-// the ipify lookup), so the test accepts either outcome: peer clients spawned,
-// or a logged warning that discovery was skipped.  Either way the node keeps
+// Suite for peer discovery: by default the node seeds its peer cache from the
+// configured network's peerDiscoveryDNS name and starts one IRC client per
+// public address; --no-discovery suppresses both.  The IRC positive path
+// depends on the host's public addresses (and, on an interfaceless host, the
+// ipify lookup), so that test accepts either outcome: peer clients spawned, or
+// a logged warning that discovery was skipped.  Either way the node keeps
 // running its TCP listener.
 class DiscoverySuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(DiscoverySuite);
     CPPUNIT_TEST(testNoDiscoverySuppressesPeers);
     CPPUNIT_TEST(testDiscoveryAttemptsPeers);
+    CPPUNIT_TEST(testStartupDnsSeedsPeerCache);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testNoDiscoverySuppressesPeers();
     void testDiscoveryAttemptsPeers();
+    void testStartupDnsSeedsPeerCache();
 };
 
 void
@@ -947,6 +950,34 @@ DiscoverySuite::testDiscoveryAttemptsPeers()
                                         3000));
     CPPUNIT_ASSERT(proc.wait_for_output("irc peer client", 8000) ||
                    proc.wait_for_output("irc peer discovery disabled", 8000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+DiscoverySuite::testStartupDnsSeedsPeerCache()
+{
+    // A network whose peerDiscoveryDNS is a numeric literal resolves with no
+    // network round trip, so this deterministically exercises the startup DNS
+    // seeding offline: the node seeds its peer cache from the configured seed
+    // name, writing the peer (on the network's default node port) to the
+    // config-home peer-cache file, and keeps serving TCP.  The config's test
+    // network has no IRC block, so only the DNS seeding runs.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/dns-seed-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\", \"networks\": [\n"
+               "    { \"name\": \"test\", \"defaultNodePort\": 16230,\n"
+               "      \"peerDiscoveryDNS\": \"127.0.0.1\" }\n"
+               "  ]\n"
+               "}\n");
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--config", config_path, "--foreground", "--logstderr", "--debug"},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "peer discovered: 127.0.0.1:16230 (dns 127.0.0.1)", 3000));
+    CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
+                                          "127.0.0.1", 3000));
     CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
 }
 

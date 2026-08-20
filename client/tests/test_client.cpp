@@ -27,6 +27,7 @@
 #include <fstream>
 #include <map>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -758,15 +759,17 @@ public:
     }
 };
 
-// Suite for the startup IRC peer discovery.  The discovery itself needs a live
+// Suite for the startup peer discovery.  The IRC discovery itself needs a live
 // IRC server (the mock-server tests live in the library's test_irc_client.cpp,
 // and the nick decoder is covered in the library's PublicIpAddressSuite), so
 // here the tests cover the command-line surface around it: the --no-discovery
-// switch and its presence in help.
+// switch and its presence in help, plus the startup DNS seeding (a numeric
+// seed name resolves offline, deterministically exercising the seeding path).
 class DiscoverySuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(DiscoverySuite);
     CPPUNIT_TEST(testNoDiscoverySkipsIrc);
+    CPPUNIT_TEST(testStartupDnsSeedsPeerCache);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -793,6 +796,56 @@ public:
         CPPUNIT_ASSERT(!contains(r.out, "peer"));
         // --quiet suppresses the configuration's pre-init diagnostics too.
         CPPUNIT_ASSERT(r.err.empty());
+    }
+
+    void testStartupDnsSeedsPeerCache()
+    {
+        // A network whose peerDiscoveryDNS is a numeric literal resolves with no
+        // network round trip, so this deterministically exercises the startup
+        // DNS seeding offline: the client seeds its peer cache from the
+        // configured seed name and runs the command.  The config's test network
+        // has no IRC block, so only the DNS seeding runs (no discovery
+        // timeout).  The seeding runs after Log::init, so its diagnostics go to
+        // the normal console sink (stdout) like the IRC discovery logs.
+        const TempConfigFile cfg(
+            "{\n"
+            "  \"network\": \"test\",\n"
+            "  \"networks\": [\n"
+            "    { \"name\": \"test\", \"defaultNodePort\": 16230,\n"
+            "      \"bucketSize_min\": 5, \"numBuckets\": 3,\n"
+            "      \"peerDiscoveryDNS\": \"127.0.0.1\",\n"
+            "      \"hashProfiles\": [ { \"first_year\": 0, \"last_year\": 2026,\n"
+            "          \"algorithm\": \"argon2id\",\n"
+            "          \"params\": { \"version\": \"1.3\", \"iterations\": 2,\n"
+            "                        \"memory_mib\": 512, \"parallelism\": 4,\n"
+            "                        \"salt\": \"SALT_LTE_2026_OsF28YVFuHHpraRI\" } } ]\n"
+            "    }\n"
+            "  ]\n"
+            "}\n");
+        const TempKeyFile key(
+            dqvn::crypto::Ed25519KeyPair::generate().private_key());
+        const TempConfigHome home;
+        const CommandResult r = run_client_in_config_home(
+            home.path(),
+            {"test-submission", "--config", cfg.path(),
+             "--mycall", "K1ABC", "--theircall", "W2DEF",
+             "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode",
+             "SSB", "--keyfile", key.path()});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        // The submission document and the seeding diagnostics are both printed
+        // to stdout (the client's console sink after Log::init), so neither
+        // appears on stderr.
+        CPPUNIT_ASSERT(contains(r.out, "hashedQsoVariants"));
+        CPPUNIT_ASSERT(contains(r.out,
+                                "peer discovered: 127.0.0.1:16230 (dns 127.0.0.1)"));
+        CPPUNIT_ASSERT(!contains(r.err, "peer discovered"));
+        // The seeded peer is persisted to the isolated config-home peer cache.
+        std::ifstream in(home.path() + "/dqvn/peer-cache.json");
+        std::ostringstream contents;
+        contents << in.rdbuf();
+        const std::string cache = contents.str();
+        CPPUNIT_ASSERT(contains(cache, "127.0.0.1"));
+        CPPUNIT_ASSERT(contains(cache, "16230"));
     }
 };
 

@@ -50,7 +50,7 @@ options()
         ("foreground", "run in the foreground instead of daemonizing")
         ("logstderr", "write logs to standard error (requires --foreground)")
         ("logstdout", "write logs to standard output (requires --foreground)")
-        ("no-discovery", "do not start the IRC peer-discovery clients")
+        ("no-discovery", "disable peer discovery: no IRC clients, no DNS seeding")
         ("config", po::value<std::string>(),
          "path to the configuration file (default: config.jsonc in the platform config directory)")
         ("listenAddr", po::value<std::string>(),
@@ -338,6 +338,24 @@ main(int argc, char* argv[])
         const std::set<dqvn::Peer> cached = peer_cache.peers(active->name);
         Log::info() << "Loaded " << peer_cache.size() << " cached peers, "
                     << cached.size() << " for network \"" << active->name << "\"";
+
+        // Seed the peer cache from the configured network's peerDiscoveryDNS
+        // name before IRC discovery: every A and AAAA address of the seed host
+        // becomes a peer on the network's default node port, so the node
+        // begins with bootstrapped peers even before the IRC channel is
+        // reached.  Like IRC discovery this is best-effort and gated by
+        // --no-discovery: a not-yet-created seed name or an unreachable
+        // resolver only warns (add_dns_peers logs it), and a disk-write
+        // failure while seeding warns too rather than stopping the node.
+        if (!no_discovery && !active->peer_discovery_dns.empty()) {
+            try {
+                dqvn::add_dns_peers(
+                    peer_cache, active->name, active->peer_discovery_dns,
+                    static_cast<uint16_t>(active->default_node_port));
+            } catch (const std::exception& e) {
+                Log::warn() << "peer discovery dns: seeding failed: " << e.what();
+            }
+        }
 
         // The listen port comes from the active network profile's default node
         // port, unless node.listenPort in the configuration overrides it, and

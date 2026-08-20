@@ -48,7 +48,7 @@ global_options()
         ("version", "print version information and exit")
         ("debug", "enable debug-level logging")
         ("quiet", "only log warnings and above")
-        ("no-discovery", "do not join the IRC peer-discovery channel on startup")
+        ("no-discovery", "disable peer discovery: no IRC channel join, no DNS seeding")
         ("config", po::value<std::string>(),
          "path to the configuration file (default: config.jsonc in the platform config directory)");
     return desc;
@@ -451,6 +451,26 @@ main(int argc, char* argv[])
     else if (vm.count("debug"))
         config.min_severity = dqvn::Severity::debug;
     Log::init(config);
+
+    // Seed the peer cache from the configured network's peerDiscoveryDNS name
+    // before IRC discovery: every A and AAAA address of the seed host becomes
+    // a peer on the network's default node port, so the client begins with
+    // bootstrapped peers even before the IRC channel is reached.  Like the
+    // node's seeding and the IRC discovery logs below, this runs after
+    // Log::init, so its diagnostics go to the normal console sink with the
+    // rest of the client's logs.  It is best-effort and gated by
+    // --no-discovery: a not-yet-created seed name or an unreachable resolver
+    // only warns (add_dns_peers logs it), and a disk-write failure while
+    // seeding warns too rather than failing the command.
+    if (active && !vm.count("no-discovery") && !active->peer_discovery_dns.empty()) {
+        try {
+            dqvn::add_dns_peers(
+                peer_cache, active->name, active->peer_discovery_dns,
+                static_cast<uint16_t>(active->default_node_port));
+        } catch (const std::exception& e) {
+            Log::warn() << "peer discovery dns: seeding failed: " << e.what();
+        }
+    }
 
     // Startup peer discovery: join the configured network profile's IRC
     // channel, log the nodes found there, then disconnect and run the command.
