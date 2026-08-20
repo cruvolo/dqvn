@@ -20,6 +20,7 @@
 
 #include <Config.h>
 #include <IrcClient.h>
+#include <PeerCache.h>
 #include <PublicIpAddress.h>
 #include <Qso.h>
 #include <crypto/Ed25519KeyPair.h>
@@ -427,6 +428,27 @@ main(int argc, char* argv[])
         return EXIT_FAILURE;
     }
 
+    // Resolve the active network profile up front: it drives peer discovery
+    // and the peer cache's per-network set.  A configured network name that
+    // matches no profile leaves it empty, and discovery (best-effort) warns
+    // about that below.
+    const std::optional<dqvn::config::Network> active =
+        cfg->network_by_name(cfg->network());
+
+    // Load the peer cache, the persisted per-network list of peers to connect
+    // to, so cached peers are known at startup even when IRC discovery is
+    // skipped.  Nothing writes to it yet: discovered peers are logged only
+    // until outbound connections (a later milestone) consume the cache.  This
+    // runs before Log::init so its diagnostics go to the pre-init guard sink
+    // (stderr) like the configuration's own, keeping the command's stdout pure
+    // for its result.
+    dqvn::PeerCache peer_cache;
+    if (active) {
+        const std::set<dqvn::Peer> cached = peer_cache.peers(active->name);
+        Log::info() << "Loaded " << peer_cache.size() << " cached peers, "
+                    << cached.size() << " for network \"" << active->name << "\"";
+    }
+
     // Restore the default logging setup: records at info level and above go to
     // standard output.  The global --debug and --quiet options move the floor
     // down to debug or up to warn respectively.  When both are given, --quiet
@@ -444,8 +466,6 @@ main(int argc, char* argv[])
     // Discovery is best-effort; a failure must not stop the client from
     // proceeding.
     if (!vm.count("no-discovery")) {
-        const std::optional<dqvn::config::Network> active =
-            cfg->network_by_name(cfg->network());
         // A profile with no IRC block has an empty server and channel, which
         // IrcClient's constructor would reject; skip discovery instead.
         if (active && active->irc.server_port >= 1 && active->irc.server_port <= 65535

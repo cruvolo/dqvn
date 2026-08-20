@@ -15,11 +15,13 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <set>
 #include <vector>
 
 #include <Config.h>
 #include <IrcClient.h>
 #include <Log.h>
+#include <PeerCache.h>
 #include <Platform.h>
 #include <PublicIpAddress.h>
 #include <libdqvn.h>
@@ -272,6 +274,15 @@ main(int argc, char* argv[])
         if (!log_stdout && !log_stderr)
             Log::info() << "Logging to: " << (std::filesystem::path(cfg.node_log_dir()) / "dqvn-node.log").string();
         Log::debug() << "node debug logging enabled";
+
+        // Load the peer cache, the persisted per-network list of peers to
+        // connect to.  It is read here at startup so the node begins with every
+        // previously known peer even when IRC discovery is off; nothing
+        // consumes it yet (outbound connections arrive in a later milestone).
+        dqvn::PeerCache peer_cache;
+        const std::set<dqvn::Peer> cached = peer_cache.peers(active->name);
+        Log::info() << "Loaded " << peer_cache.size() << " cached peers, "
+                    << cached.size() << " for network \"" << active->name << "\"";
 
         // The listen port comes from the active network profile's default node
         // port, unless node.listenPort in the configuration overrides it.
