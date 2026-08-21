@@ -975,7 +975,6 @@ See [protocol.md](protocol.md).
  * Clients connect to IRC network for node discovery
  * Configuration file shared between node and client
  * Both nodes and clients cache peers locally
-
  * DNS seed fallback
  * Hardcoded IP fallback
 

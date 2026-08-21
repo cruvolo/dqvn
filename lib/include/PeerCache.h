@@ -4,7 +4,7 @@
 #ifndef DQVN_PEERCACHE_H
 #define DQVN_PEERCACHE_H
 
-#include <boost/asio/ip/address.hpp>
+#include "Peer.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -15,20 +15,6 @@
 
 namespace dqvn
 {
-    // A peer the node or client may connect to: an IP address (IPv4 or IPv6)
-    // and a TCP port.  Two Peers are equal when both the address and the port
-    // match; the strict weak ordering (address, then port) makes a set of
-    // peers deterministic and deduplicates automatically via std::set.
-    struct Peer
-    {
-        boost::asio::ip::address address;
-        uint16_t port = 0;
-    };
-
-    bool operator==(const Peer& a, const Peer& b);
-    bool operator!=(const Peer& a, const Peer& b);
-    bool operator<(const Peer& a, const Peer& b);
-
     // A persisted cache of peers to connect to, keyed by network name so the
     // "main" and "test" networks carry independent peer sets.  The cache is
     // stored on disk as one JSON document:

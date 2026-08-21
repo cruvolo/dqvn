@@ -300,7 +300,7 @@ main(int argc, char* argv[])
                     "node.advertiseAddr must list at least one address:port pair");
             std::set<dqvn::Peer> seen;
             for (const std::string& text : advertise) {
-                const std::optional<dqvn::IrcPeer> parsed =
+                const std::optional<dqvn::Peer> parsed =
                     dqvn::parse_advertise_addr(text);
                 if (!parsed)
                     throw std::runtime_error(

@@ -359,7 +359,7 @@ namespace dqvn
         return identity;
     }
 
-    IrcPeer
+    Peer
     irc_peer_from_nick(const std::string& nick)
     {
         static constexpr char kPrefix[] = "__";
@@ -396,7 +396,7 @@ namespace dqvn
             (static_cast<uint16_t>(bytes[bytes.size() - 2]) << 8) |
             static_cast<uint16_t>(bytes[bytes.size() - 1]);
 
-        IrcPeer peer;
+        Peer peer;
         peer.port = port;
         if (bytes.size() == 6) {
             boost::asio::ip::address_v4::bytes_type addr{};
@@ -410,7 +410,7 @@ namespace dqvn
         return peer;
     }
 
-    std::optional<IrcPeer>
+    std::optional<Peer>
     parse_advertise_addr(const std::string& text)
     {
         // Split into host and port.  IPv6 literals must be bracketed,
@@ -464,7 +464,7 @@ namespace dqvn
         if (port == 0)
             return std::nullopt;
 
-        IrcPeer peer;
+        Peer peer;
         peer.address = address;
         peer.port = static_cast<uint16_t>(port);
         return peer;

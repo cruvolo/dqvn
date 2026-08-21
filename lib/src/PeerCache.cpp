@@ -107,26 +107,6 @@ normalize(Peer peer)
 
 } // namespace
 
-bool
-operator==(const Peer& a, const Peer& b)
-{
-    return a.address == b.address && a.port == b.port;
-}
-
-bool
-operator!=(const Peer& a, const Peer& b)
-{
-    return !(a == b);
-}
-
-bool
-operator<(const Peer& a, const Peer& b)
-{
-    if (a.address != b.address)
-        return a.address < b.address;
-    return a.port < b.port;
-}
-
 std::string
 PeerCache::cache_path()
 {
@@ -296,7 +276,7 @@ add_irc_peers(PeerCache& cache, const std::string& network,
             nick.compare(0, prefix_len, kPrefix) != 0)
             continue;
 
-        IrcPeer peer;
+        Peer peer;
         try {
             peer = irc_peer_from_nick(nick);
         } catch (const std::invalid_argument& e) {
@@ -307,14 +287,13 @@ add_irc_peers(PeerCache& cache, const std::string& network,
 
         // A node's own discovery nick is on the channel too; never cache its
         // identity (the node would just be recording itself).
-        if (ignore_self &&
-            self.count(normalize(Peer{peer.address, peer.port})) != 0) {
+        if (ignore_self && self.count(normalize(peer)) != 0) {
             Log::debug() << "peer discovery: skipping own identity "
                          << peer.address.to_string() << ":" << peer.port;
             continue;
         }
 
-        if (cache.add(network, Peer{peer.address, peer.port}))
+        if (cache.add(network, peer))
             ++added;
         Log::info() << "peer discovered: " << peer.address.to_string() << ":"
                     << peer.port << " (nick " << nick << ")";
@@ -362,13 +341,13 @@ add_fallback_seeds(PeerCache& cache, const std::string& network,
     // what was seeded and what was skipped.
     std::size_t added = 0;
     for (const std::string& seed : seeds) {
-        const std::optional<IrcPeer> peer = parse_advertise_addr(seed);
+        const std::optional<Peer> peer = parse_advertise_addr(seed);
         if (!peer) {
             Log::warn() << "peer discovery fallback: skipping malformed seed \""
                         << seed << "\"";
             continue;
         }
-        if (cache.add(network, Peer{peer->address, peer->port}))
+        if (cache.add(network, *peer))
             ++added;
         Log::info() << "peer discovered: " << peer->address.to_string() << ":"
                     << peer->port << " (fallback seed)";

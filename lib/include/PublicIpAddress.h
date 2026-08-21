@@ -4,6 +4,8 @@
 #ifndef DQVN_PUBLICIPADDRESS_H
 #define DQVN_PUBLICIPADDRESS_H
 
+#include "Peer.h"
+
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -95,27 +97,19 @@ namespace dqvn
     IrcIdentity irc_identity_from_address(const boost::asio::ip::address& address,
                                           uint16_t port);
 
-    // The address and TCP port a node advertises by its IRC discovery nick;
-    // the inverse of irc_identity_from_address.
-    struct IrcPeer
-    {
-        boost::asio::ip::address address;
-        uint16_t port = 0;
-    };
-
     // Decode an IRC discovery nick (see irc_identity_from_address) back into
-    // the address and port it advertises.  `nick` must carry the "__" prefix,
-    // the remainder must be valid base64url, and the decoded bytes must be 6
-    // (IPv4 + port) or 18 (IPv6 + port) in length.  Throws
+    // the address and port it advertises, as a dqvn::Peer.  `nick` must carry
+    // the "__" prefix, the remainder must be valid base64url, and the decoded
+    // bytes must be 6 (IPv4 + port) or 18 (IPv6 + port) in length.  Throws
     // std::invalid_argument if any of those conditions fails.
-    IrcPeer irc_peer_from_nick(const std::string& nick);
+    Peer irc_peer_from_nick(const std::string& nick);
 
     // Parse an "address:port" pair as configured in node.advertiseAddr: a bare
     // IPv4 like "1.2.3.4:16230" or a bracketed IPv6 like "[2001::1]:16230".
-    // Returns the pair, or nullopt when the text is not well-formed.  An
-    // unbracketed IPv6 literal is rejected: its colons are ambiguous with the
-    // port separator.
-    std::optional<IrcPeer> parse_advertise_addr(const std::string& text);
+    // Returns the pair as a dqvn::Peer, or nullopt when the text is not
+    // well-formed.  An unbracketed IPv6 literal is rejected: its colons are
+    // ambiguous with the port separator.
+    std::optional<Peer> parse_advertise_addr(const std::string& text);
 }
 
 #endif

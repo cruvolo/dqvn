@@ -1294,14 +1294,14 @@ PublicIpAddressSuite::testIrcPeerFromNickRoundTripV4()
     for (uint16_t port : ports) {
         const dqvn::IrcIdentity id =
             dqvn::irc_identity_from_address(test_v4("127.0.0.1"), port);
-        const dqvn::IrcPeer peer = dqvn::irc_peer_from_nick(id.nick);
+        const dqvn::Peer peer = dqvn::irc_peer_from_nick(id.nick);
         CPPUNIT_ASSERT(peer.address.is_v4());
         CPPUNIT_ASSERT_EQUAL(std::string("127.0.0.1"), peer.address.to_string());
         CPPUNIT_ASSERT_EQUAL(port, peer.port);
     }
 
     // The golden value from the encoder test: 8.8.8.8:6667.
-    const dqvn::IrcPeer peer = dqvn::irc_peer_from_nick("__CAgICBoL");
+    const dqvn::Peer peer = dqvn::irc_peer_from_nick("__CAgICBoL");
     CPPUNIT_ASSERT(peer.address.is_v4());
     CPPUNIT_ASSERT_EQUAL(std::string("8.8.8.8"), peer.address.to_string());
     CPPUNIT_ASSERT_EQUAL(static_cast<uint16_t>(6667), peer.port);
@@ -1315,7 +1315,7 @@ PublicIpAddressSuite::testIrcPeerFromNickRoundTripV6()
     for (uint16_t port : ports) {
         const dqvn::IrcIdentity id =
             dqvn::irc_identity_from_address(test_v6("2606:4700:4700::1111"), port);
-        const dqvn::IrcPeer peer = dqvn::irc_peer_from_nick(id.nick);
+        const dqvn::Peer peer = dqvn::irc_peer_from_nick(id.nick);
         CPPUNIT_ASSERT(peer.address.is_v6());
         CPPUNIT_ASSERT_EQUAL(std::string("2606:4700:4700::1111"),
                              peer.address.to_string());
@@ -1323,7 +1323,7 @@ PublicIpAddressSuite::testIrcPeerFromNickRoundTripV6()
     }
 
     // The golden value from the encoder test: 2606:4700:4700::1111:9999.
-    const dqvn::IrcPeer peer = dqvn::irc_peer_from_nick("__JgZHAEcAAAAAAAAAAAAREScP");
+    const dqvn::Peer peer = dqvn::irc_peer_from_nick("__JgZHAEcAAAAAAAAAAAAREScP");
     CPPUNIT_ASSERT(peer.address.is_v6());
     CPPUNIT_ASSERT_EQUAL(std::string("2606:4700:4700::1111"),
                          peer.address.to_string());
@@ -1355,7 +1355,7 @@ PublicIpAddressSuite::testParseAdvertiseAddr()
 {
     // Valid forms: a bare IPv4 and a bracketed IPv6, each with a port.
     {
-        const std::optional<dqvn::IrcPeer> peer =
+        const std::optional<dqvn::Peer> peer =
             dqvn::parse_advertise_addr("1.2.3.4:16230");
         CPPUNIT_ASSERT(peer.has_value());
         CPPUNIT_ASSERT(peer->address.is_v4());
@@ -1363,7 +1363,7 @@ PublicIpAddressSuite::testParseAdvertiseAddr()
         CPPUNIT_ASSERT_EQUAL(static_cast<uint16_t>(16230), peer->port);
     }
     {
-        const std::optional<dqvn::IrcPeer> peer =
+        const std::optional<dqvn::Peer> peer =
             dqvn::parse_advertise_addr("[2001::1]:16230");
         CPPUNIT_ASSERT(peer.has_value());
         CPPUNIT_ASSERT(peer->address.is_v6());
@@ -1372,7 +1372,7 @@ PublicIpAddressSuite::testParseAdvertiseAddr()
     }
     {
         // A distinct port, as a NAT/port-forwarding case would configure.
-        const std::optional<dqvn::IrcPeer> peer =
+        const std::optional<dqvn::Peer> peer =
             dqvn::parse_advertise_addr("[2001:db8::1]:16240");
         CPPUNIT_ASSERT(peer.has_value());
         CPPUNIT_ASSERT_EQUAL(std::string("2001:db8::1"), peer->address.to_string());
@@ -1380,11 +1380,11 @@ PublicIpAddressSuite::testParseAdvertiseAddr()
     }
     {
         // The port range is 1..65535 inclusive at both ends.
-        const std::optional<dqvn::IrcPeer> min_port =
+        const std::optional<dqvn::Peer> min_port =
             dqvn::parse_advertise_addr("1.2.3.4:1");
         CPPUNIT_ASSERT(min_port.has_value());
         CPPUNIT_ASSERT_EQUAL(static_cast<uint16_t>(1), min_port->port);
-        const std::optional<dqvn::IrcPeer> max_port =
+        const std::optional<dqvn::Peer> max_port =
             dqvn::parse_advertise_addr("1.2.3.4:65535");
         CPPUNIT_ASSERT(max_port.has_value());
         CPPUNIT_ASSERT_EQUAL(static_cast<uint16_t>(65535), max_port->port);
