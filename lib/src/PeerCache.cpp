@@ -351,4 +351,29 @@ add_dns_peers(PeerCache& cache, const std::string& network,
     return added;
 }
 
+std::size_t
+add_fallback_seeds(PeerCache& cache, const std::string& network,
+                   const std::vector<std::string>& seeds)
+{
+    // Seeding from static fallbackSeeds is fully local: parse_advertise_addr
+    // never touches the network and returns nullopt for anything malformed,
+    // which is skipped with a warning so a bad entry cannot stop the node or
+    // client from starting.  Every kept peer is logged, so the operator sees
+    // what was seeded and what was skipped.
+    std::size_t added = 0;
+    for (const std::string& seed : seeds) {
+        const std::optional<IrcPeer> peer = parse_advertise_addr(seed);
+        if (!peer) {
+            Log::warn() << "peer discovery fallback: skipping malformed seed \""
+                        << seed << "\"";
+            continue;
+        }
+        if (cache.add(network, Peer{peer->address, peer->port}))
+            ++added;
+        Log::info() << "peer discovered: " << peer->address.to_string() << ":"
+                    << peer->port << " (fallback seed)";
+    }
+    return added;
+}
+
 } // namespace dqvn

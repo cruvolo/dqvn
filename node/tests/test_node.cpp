@@ -918,18 +918,21 @@ public:
 };
 
 // Suite for peer discovery: by default the node seeds its peer cache from the
-// configured network's peerDiscoveryDNS name and starts one IRC client per
-// public address; --no-discovery suppresses both.  The IRC positive path
-// depends on the host's public addresses (and, on an interfaceless host, the
-// ipify lookup), so that test accepts either outcome: peer clients spawned, or
-// a logged warning that discovery was skipped.  Either way the node keeps
-// running its TCP listener.
+// configured network's peerDiscoveryDNS name and fallbackSeeds entries and
+// starts one IRC client per public address; --no-discovery suppresses all of
+// it.  The IRC positive path depends on the host's public addresses (and, on
+// an interfaceless host, the ipify lookup), so that test accepts either
+// outcome: peer clients spawned, or a logged warning that discovery was
+// skipped.  Either way the node keeps running its TCP listener.
 class DiscoverySuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(DiscoverySuite);
     CPPUNIT_TEST(testNoDiscoverySuppressesPeers);
     CPPUNIT_TEST(testDiscoveryAttemptsPeers);
     CPPUNIT_TEST(testStartupDnsSeedsPeerCache);
+    CPPUNIT_TEST(testFallbackSeedsSeedPeerCache);
+    CPPUNIT_TEST(testFallbackSeedMalformedSkipped);
+    CPPUNIT_TEST(testNoDiscoverySuppressesFallbackSeeds);
     CPPUNIT_TEST(testAdvertiseAddrOverridesPublicIps);
     CPPUNIT_TEST(testAdvertiseAddrV6WithOwnPort);
     CPPUNIT_TEST(testAdvertiseAddrInvalidFatal);
@@ -939,6 +942,9 @@ public:
     void testNoDiscoverySuppressesPeers();
     void testDiscoveryAttemptsPeers();
     void testStartupDnsSeedsPeerCache();
+    void testFallbackSeedsSeedPeerCache();
+    void testFallbackSeedMalformedSkipped();
+    void testNoDiscoverySuppressesFallbackSeeds();
     void testAdvertiseAddrOverridesPublicIps();
     void testAdvertiseAddrV6WithOwnPort();
     void testAdvertiseAddrInvalidFatal();
@@ -997,6 +1003,95 @@ DiscoverySuite::testStartupDnsSeedsPeerCache()
         "peer discovered: 127.0.0.1:16230 (dns 127.0.0.1)", 3000));
     CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
                                           "127.0.0.1", 3000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+// A network whose fallbackSeeds entries are static "address:port" pairs seeds
+// the peer cache directly (no DNS, no IRC): each entry keeps its own port, the
+// peers are written to the config-home peer-cache file, and the node keeps
+// serving TCP.  The config's test network has no peerDiscoveryDNS and no IRC
+// block, so only the fallback seeding runs.
+void
+DiscoverySuite::testFallbackSeedsSeedPeerCache()
+{
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/fallback-seed-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\", \"networks\": [\n"
+               "    { \"name\": \"test\", \"defaultNodePort\": 16230,\n"
+               "      \"fallbackSeeds\": [ \"203.0.113.9:16231\",\n"
+               "                          \"[2001:db8::1]:16241\" ] }\n"
+               "  ]\n"
+               "}\n");
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--config", config_path, "--foreground", "--logstderr", "--debug"},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "peer discovered: 203.0.113.9:16231 (fallback seed)", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "peer discovered: 2001:db8::1:16241 (fallback seed)", 3000));
+    CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
+                                          "203.0.113.9", 3000));
+    CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
+                                          "2001:db8::1", 3000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+// A malformed fallbackSeeds entry (no port, or an unbracketed IPv6 literal) is
+// skipped with a warning, the well-formed entries still seed the cache, and
+// the node keeps running: a bad seed cannot stop startup.
+void
+DiscoverySuite::testFallbackSeedMalformedSkipped()
+{
+    TempConfigHome home;
+    const std::string config_path =
+        home.path() + "/fallback-seed-bad-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\", \"networks\": [\n"
+               "    { \"name\": \"test\", \"defaultNodePort\": 16230,\n"
+               "      \"fallbackSeeds\": [ \"203.0.113.9:16231\",\n"
+               "                          \"203.0.113.10\",\n"
+               "                          \"2001:db8::1:16241\" ] }\n"
+               "  ]\n"
+               "}\n");
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--config", config_path, "--foreground", "--logstderr", "--debug"},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "peer discovery fallback: skipping malformed seed \"203.0.113.10\"",
+        3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "peer discovery fallback: skipping malformed seed \"2001:db8::1:16241\"",
+        3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "peer discovered: 203.0.113.9:16231 (fallback seed)", 3000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+// --no-discovery suppresses the fallbackSeeds seeding along with the DNS and
+// IRC discovery: no seed is written to the peer cache, so the config-home
+// peer-cache file is never created.
+void
+DiscoverySuite::testNoDiscoverySuppressesFallbackSeeds()
+{
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/fallback-seed-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\", \"networks\": [\n"
+               "    { \"name\": \"test\", \"defaultNodePort\": 16230,\n"
+               "      \"fallbackSeeds\": [ \"203.0.113.9:16231\" ] }\n"
+               "  ]\n"
+               "}\n");
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--config", config_path, "--foreground", "--logstderr", "--debug",
+         "--no-discovery"},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+    CPPUNIT_ASSERT(!proc.wait_for_output("peer discovered", 500));
+    // No seeding ran, so no peer-cache file was written.
+    CPPUNIT_ASSERT(!std::filesystem::exists(home.path() + "/dqvn/peer-cache.json"));
     CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
 }
 

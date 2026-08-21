@@ -131,6 +131,22 @@ namespace dqvn
                               const std::string& network,
                               const std::string& hostname,
                               uint16_t port);
+
+    // Seed `cache` under `network` with the configured network's fallbackSeeds
+    // entries: each is an "address:port" pair carrying its own port (a bare
+    // IPv4 like "159.203.162.152:16230" or a bracketed IPv6 like
+    // "[2001:470:1f07:152c::2]:16240"), parsed with parse_advertise_addr.
+    // These static seeds bootstrap the peer set alongside add_dns_peers() when
+    // IRC discovery has not produced peers yet; unlike DNS seeding the port
+    // comes from the seed entry itself, never the network's default node port.
+    // A malformed entry (no port, an unbracketed IPv6 literal) is skipped with
+    // a warning rather than failing, so a bad seed cannot stop the node or
+    // client from starting.  Each peer kept is logged at info and inserted
+    // through PeerCache::add(), so a peer already cached adds nothing and
+    // writes nothing.  Returns the number of peers newly added.
+    std::size_t add_fallback_seeds(PeerCache& cache,
+                                   const std::string& network,
+                                   const std::vector<std::string>& seeds);
 }
 
 #endif

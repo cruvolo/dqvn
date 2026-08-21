@@ -770,6 +770,7 @@ class DiscoverySuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(DiscoverySuite);
     CPPUNIT_TEST(testNoDiscoverySkipsIrc);
     CPPUNIT_TEST(testStartupDnsSeedsPeerCache);
+    CPPUNIT_TEST(testStartupFallbackSeedsSeedPeerCache);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -846,6 +847,57 @@ public:
         const std::string cache = contents.str();
         CPPUNIT_ASSERT(contains(cache, "127.0.0.1"));
         CPPUNIT_ASSERT(contains(cache, "16230"));
+    }
+
+    void testStartupFallbackSeedsSeedPeerCache()
+    {
+        // A network whose fallbackSeeds entries are static "address:port"
+        // pairs seeds the peer cache directly with no network round trip: each
+        // entry keeps its own port, the peers are persisted to the isolated
+        // config-home peer cache, and the command runs.  The config's test
+        // network has no peerDiscoveryDNS and no IRC block, so only the
+        // fallback seeding runs (no discovery timeout).
+        const TempConfigFile cfg(
+            "{\n"
+            "  \"network\": \"test\",\n"
+            "  \"networks\": [\n"
+            "    { \"name\": \"test\", \"defaultNodePort\": 16230,\n"
+            "      \"bucketSize_min\": 5, \"numBuckets\": 3,\n"
+            "      \"fallbackSeeds\": [ \"203.0.113.9:16231\",\n"
+            "                          \"[2001:db8::1]:16241\" ],\n"
+            "      \"hashProfiles\": [ { \"first_year\": 0, \"last_year\": 2026,\n"
+            "          \"algorithm\": \"argon2id\",\n"
+            "          \"params\": { \"version\": \"1.3\", \"iterations\": 2,\n"
+            "                        \"memory_mib\": 512, \"parallelism\": 4,\n"
+            "                        \"salt\": \"SALT_LTE_2026_OsF28YVFuHHpraRI\" } } ]\n"
+            "    }\n"
+            "  ]\n"
+            "}\n");
+        const TempKeyFile key(
+            dqvn::crypto::Ed25519KeyPair::generate().private_key());
+        const TempConfigHome home;
+        const CommandResult r = run_client_in_config_home(
+            home.path(),
+            {"test-submission", "--config", cfg.path(),
+             "--mycall", "K1ABC", "--theircall", "W2DEF",
+             "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode",
+             "SSB", "--keyfile", key.path()});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "hashedQsoVariants"));
+        CPPUNIT_ASSERT(contains(
+            r.out, "peer discovered: 203.0.113.9:16231 (fallback seed)"));
+        CPPUNIT_ASSERT(contains(
+            r.out, "peer discovered: 2001:db8::1:16241 (fallback seed)"));
+        // The seeded peers are persisted to the isolated config-home peer
+        // cache, each with its own port.
+        std::ifstream in(home.path() + "/dqvn/peer-cache.json");
+        std::ostringstream contents;
+        contents << in.rdbuf();
+        const std::string cache = contents.str();
+        CPPUNIT_ASSERT(contains(cache, "203.0.113.9"));
+        CPPUNIT_ASSERT(contains(cache, "16231"));
+        CPPUNIT_ASSERT(contains(cache, "2001:db8::1"));
+        CPPUNIT_ASSERT(contains(cache, "16241"));
     }
 };
 

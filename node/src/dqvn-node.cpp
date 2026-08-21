@@ -50,7 +50,7 @@ options()
         ("foreground", "run in the foreground instead of daemonizing")
         ("logstderr", "write logs to standard error (requires --foreground)")
         ("logstdout", "write logs to standard output (requires --foreground)")
-        ("no-discovery", "disable peer discovery: no IRC clients, no DNS seeding")
+        ("no-discovery", "disable peer discovery: no IRC clients, no DNS seeding, no fallback seeds")
         ("config", po::value<std::string>(),
          "path to the configuration file (default: config.jsonc in the platform config directory)")
         ("listenAddr", po::value<std::string>(),
@@ -403,6 +403,24 @@ main(int argc, char* argv[])
                     static_cast<uint16_t>(active->default_node_port));
             } catch (const std::exception& e) {
                 Log::warn() << "peer discovery dns: seeding failed: " << e.what();
+            }
+        }
+
+        // The configured network's fallbackSeeds entries are static
+        // "address:port" bootstrap peers, seeded alongside the DNS seeding
+        // above.  Unlike DNS seeding each entry carries its own port, so the
+        // peer is added exactly as configured rather than on the network's
+        // default node port.  Like the other discovery sources this is
+        // best-effort and gated by --no-discovery: a malformed seed only warns
+        // (add_fallback_seeds logs it), and a disk-write failure while seeding
+        // warns too rather than stopping the node.
+        if (!no_discovery && !active->fallback_seeds.empty()) {
+            try {
+                dqvn::add_fallback_seeds(peer_cache, active->name,
+                                         active->fallback_seeds);
+            } catch (const std::exception& e) {
+                Log::warn() << "peer discovery fallback: seeding failed: "
+                            << e.what();
             }
         }
 

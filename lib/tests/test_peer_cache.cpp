@@ -99,6 +99,10 @@ class PeerCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testAddDnsPeersWellKnownHosts);
     CPPUNIT_TEST(testAddDnsPeersUnknownHostWarns);
     CPPUNIT_TEST(testAddDnsPeersDedups);
+    CPPUNIT_TEST(testAddFallbackSeedsAdds);
+    CPPUNIT_TEST(testAddFallbackSeedsSkipsMalformed);
+    CPPUNIT_TEST(testAddFallbackSeedsDedups);
+    CPPUNIT_TEST(testAddFallbackSeedsEmpty);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -132,6 +136,10 @@ public:
     void testAddDnsPeersWellKnownHosts();
     void testAddDnsPeersUnknownHostWarns();
     void testAddDnsPeersDedups();
+    void testAddFallbackSeedsAdds();
+    void testAddFallbackSeedsSkipsMalformed();
+    void testAddFallbackSeedsDedups();
+    void testAddFallbackSeedsEmpty();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(PeerCacheSuite);
@@ -678,4 +686,79 @@ PeerCacheSuite::testAddDnsPeersDedups()
                          dqvn::add_dns_peers(cache, "test", "127.0.0.1", 16230));
     CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
+}
+
+// add_fallback_seeds parses each "address:port" seed carrying its own port
+// (IPv4 bare, IPv6 bracketed) and adds the peers under the network; the
+// entries persist to a cache reloaded from the same path.
+void
+PeerCacheSuite::testAddFallbackSeedsAdds()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const std::vector<std::string> seeds = {
+        "203.0.113.9:16231",
+        "[2001:db8::1]:16241",
+    };
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2),
+                         dqvn::add_fallback_seeds(cache, "test", seeds));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), cache.size());
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.9", 16231)));
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("2001:db8::1", 16241)));
+
+    const dqvn::PeerCache reloaded(path.string());
+    CPPUNIT_ASSERT(reloaded.contains("test", make_peer("203.0.113.9", 16231)));
+    CPPUNIT_ASSERT(reloaded.contains("test", make_peer("2001:db8::1", 16241)));
+}
+
+// A malformed seed (no port, an unbracketed IPv6 literal, an empty string) is
+// skipped; the seeds that parse are still added.
+void
+PeerCacheSuite::testAddFallbackSeedsSkipsMalformed()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const std::vector<std::string> seeds = {
+        "203.0.113.9:16231",
+        "203.0.113.10",         // no port
+        "2001:db8::1:16241",    // unbracketed IPv6: colons ambiguous with the port
+        "",                     // empty
+    };
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
+                         dqvn::add_fallback_seeds(cache, "test", seeds));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), cache.size());
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.9", 16231)));
+}
+
+// Re-seeding the same entries finds nothing new: no state change and no write
+// to disk (the file's mtime and contents are untouched), exactly as the DNS
+// and IRC seeding deduplicate.
+void
+PeerCacheSuite::testAddFallbackSeedsDedups()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const std::vector<std::string> seeds = {"203.0.113.9:16231"};
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
+                         dqvn::add_fallback_seeds(cache, "test", seeds));
+    CPPUNIT_ASSERT(fs::exists(path));
+    const fs::file_time_type mtime = fs::last_write_time(path);
+    const std::string contents = read_text(path);
+
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
+                         dqvn::add_fallback_seeds(cache, "test", seeds));
+    CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
+    CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
+}
+
+// An empty seed list adds nothing and (no change to the cache) writes nothing.
+void
+PeerCacheSuite::testAddFallbackSeedsEmpty()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
+                         dqvn::add_fallback_seeds(cache, "test", {}));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), cache.size());
+    CPPUNIT_ASSERT(!fs::exists(path));
 }
