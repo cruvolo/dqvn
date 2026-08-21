@@ -968,7 +968,7 @@ See [protocol.md](protocol.md).
    * Listen on a TCP port (discarding traffic)
    * Unit testing framework
 
-### Milestone 3: Peer discovery and bootstrapping
+### Milestone 3: Peer discovery and bootstrapping -- DONE 2026-08-21
 
  * Nodes join IRC network for peer registration
    * Node must determine all public IP addresses being listened on
