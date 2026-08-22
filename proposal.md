@@ -989,7 +989,6 @@ See [protocol.md](protocol.md).
  * Node provides client a peer list of nodes to connect to
  * Client caches list of nodes from IRC and from node peers, to be used for
    later connections
- * New nodes synchronize from existing nodes
 
 ### Milestone 5: QSO submissions
 
@@ -999,6 +998,7 @@ See [protocol.md](protocol.md).
    * Accept messages for QSO submission, store QSO records in in-memory hash
      table
    * Passes QSO messages to other peers
+ * New nodes synchronize QSOs from existing nodes
 
 ### Milestone 6: Validation
 
@@ -1007,6 +1007,7 @@ See [protocol.md](protocol.md).
  * Nodes validate QSOs cryptographically, generating QSL records
  * Nodes publish signed QSL records to clients and node peers
  * Clients receive QSL records and store
+ * New nodes synchronize QSLs from existing nodes
 
 ### Milestone 7: ADIF, LoTW integration
 
