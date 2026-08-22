@@ -66,9 +66,9 @@ also be sent from node to node upon connecting.
 ```json
 {
   "id": "<id>",
-  "userAgent": "dqvn_node v0.0.1",
-  "comment": "administered by CALLSIGN; see qrz.com for contact info"
-  "listeningOn": [ "129.21.3.103:16230", "[2600:0420:f5:59::73]:16230", ],
+  "userAgent": "dqvn-node v0.0.1",
+  "comment": "administered by CALLSIGN; see qrz.com for contact info",
+  "listeningOn": [ "129.21.3.103:16230", "[2600:0420:f5:59::73]:16230" ],
   "publicKey": <PEM base64>,
   "networkParams": {
     "name": "test",
@@ -80,13 +80,13 @@ also be sent from node to node upon connecting.
         "first_year": 0,
         "last_year": 2026,
         "algorithm": "argon2id",
-        "params": { version: "1.3", "iterations": 2, "mem_mib": 512, "parallelism": 4, "salt": "SALT_LTE_2026_OsF28YVFuHHpraRI" }
+        "params": { "version": "1.3", "iterations": 2, "mem_mib": 512, "parallelism": 4, "salt": "SALT_LTE_2026_OsF28YVFuHHpraRI" }
       },
       {
         "first_year": 2027,
         "last_year": 2027,
         "algorithm": "argon2id",
-        "params": { version: "1.3", "iterations": 3, "mem_mib": 512, "parallelism": 4, "salt": "SALT_EQ_2027_oc1TA4DMVWazMjFV" }
+        "params": { "version": "1.3", "iterations": 3, "mem_mib": 512, "parallelism": 4, "salt": "SALT_EQ_2027_oc1TA4DMVWazMjFV" }
       },
       .. etc ..
     ]
@@ -104,7 +104,7 @@ the public key of the client, not of the callsign.
 ```json
 {
   "id": "<id>",
-  "userAgent": "dqvn_client v0.0.1",
+  "userAgent": "dqvn-client v0.0.1",
   "comment": "operated by CALLSIGN"
   "publicKey": <PEM base64>,
 }
@@ -258,12 +258,12 @@ signatures and store them.
       "awards": {
         "dxccName": "United States of America",
         "dxccNum": 291,
-        "state": "CT"
-        "county": "Fairfield"
+        "state": "CT",
+        "county": "Fairfield",
         "cqZone": 5,
         "ituZone": 8,
         "grid4": "FN31",
-        "grid6": "FN31gh",
+        "grid6": "FN31gh"
       }
     }
     "callB": {
@@ -271,13 +271,13 @@ signatures and store them.
       "awards":  {
         "dxccName": "United States of America",
         "dxccNum": 291,
-        "state": "NY"
-        "county": "Hamilton"
+        "state": "NY",
+        "county": "Hamilton",
         "cqZone": 5,
         "ituZone": 8,
         "grid4": "FN23",
         "grid6": "FN23tl",
-        "pota": "US-2001",
+        "pota": "US-2001"
       }
     }
   }
