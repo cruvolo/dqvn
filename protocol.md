@@ -157,7 +157,7 @@ also be sent from node to node upon connecting.
 {
   "id": "<id>",
   "userAgent": "dqvn-node v0.0.1",
-  "comment": "administered by CALLSIGN; see qrz.com for contact info",
+  "comment": "Welcome to DQVN node, administered by CALLSIGN; see qrz.com for contact info",
   "listeningOn": [ "129.21.3.103:16230", "[2600:0420:f5:59::73]:16230" ],
   "publicKey": <PEM base64>,
   "networkParams": {
@@ -238,6 +238,10 @@ other problem.  Uses source routing.
 }
 ```
 
+### errorNum values
+
+TODO
+
 
 ## Goodbye `goodbye_v1` payload
 
@@ -302,9 +306,13 @@ to get new QSL messages for.
     "CALL/*",
     "*/CALL",
     "*/CALL/*"
-  ]
+  ],
+  "after": <unix time>
 }
 ```
+
+The since field indicates that only QSLs updated after that timestamp should be
+sent.  This allows the client to synchronize QSL state.
 
 ## Subscription response `subscribeResp_v1` payload
 
