@@ -272,19 +272,19 @@ Semantics: one hop, sent by node in response to Node discovery request.
 ```json
 {
   "nodes": [
-    { 
+    {
       "id": "<id1>",
       "userAgent": "dqvn_node v0.0.1",
-      "comment": "administered by CALLSIGN"
-      "listeningOn": [ "129.21.3.103:16230", "[2600:0420:f5:59::73]:16230", ],
-      "publicKey": <PEM base64>,
+      "comment": "administered by CALLSIGN",
+      "listeningOn": [ "129.21.3.103:16230", "[2600:0420:f5:59::73]:16230" ],
+      "publicKey": <PEM base64>
     },
-    { 
+    {
       "id": "<id2>",
       "userAgent": "dqvn_node v0.0.1",
-      "comment": "administered by CALLSIGN"
-      "listeningOn": [ "129.21.3.104:16230", "[2600:0420:f5:59::88]:16230", ],
-      "publicKey": <PEM base64>,
+      "comment": "administered by CALLSIGN",
+      "listeningOn": [ "129.21.3.104:16230", "[2600:0420:f5:59::88]:16230" ],
+      "publicKey": <PEM base64>
     },
   ]
 }
@@ -378,7 +378,7 @@ signatures and store them.
         "grid4": "FN31",
         "grid6": "FN31gh"
       }
-    }
+    },
     "callB": {
       "callsign": "W2DEF",
       "awards":  {
@@ -393,7 +393,7 @@ signatures and store them.
         "pota": "US-2001"
       }
     }
-  }
+  },
   "signedBy": [
     {
       "id": <id1>,
