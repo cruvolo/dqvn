@@ -28,9 +28,99 @@ Messages will consist of a header, and a payload.  The payload will be
 immutable as a message is passed through the network, but the header will
 change.
 
-Message type should be versioned.  Additive changes to a message type may
-occur without changing the message type version.  Breaking changes to a
-message type must result in a new version.
+Message type should be versioned.  Additive changes to a message type may occur
+without changing the message type version.  Breaking changes to a message type
+must result in a new version.  Request/response message type pairs must be
+incremented in lock step, so that response version matches request version.
+
+Each instance on the network will generate a unique ID on startup, and a key
+pair.  This ID and key pair are mapped to the node/client and identify it
+uniquely on the network.  The ID will be used in the src/dest fields of the
+header, in source routing, seenBy, etc.  The key pair will be used for the
+signature.
+
+### Framing
+
+Each message is a single JSON object, serialized compactly (no whitespace
+outside strings) and terminated by a single LF (0x0A).  A CR immediately before
+the LF is tolerated and stripped, so CRLF line endings are accepted.  Compact
+serialization is required: a message must contain no raw LF or CR bytes.  JSON
+escaping already forces this for string contents (any embedded newline becomes
+the two-character sequence backslash-n), and the base64 and PEM values in
+payloads contain no raw line breaks in their encoded form, so no message
+content can collide with the frame terminator.
+
+A frame is one complete line: an LF-terminated run of bytes, at most 1,048,576
+bytes (1 MiB) long including the terminator.  This is generous headroom: a
+qso_v1 is about 2 KB and a nodeDiscoveryResp_v1 with reqCount 32 is tens of KB.
+If a future message type needs more, the constant is raised deliberately or the
+data is chunked into a stream of frames rather than one oversized frame.
+
+The receiving side must never accumulate more than the maximum frame length.  A
+line that exceeds the maximum without a terminating LF is a framing violation,
+as are a line that is not valid UTF-8 JSON, a line that is not a JSON object,
+and a line with anything before or after the single JSON value.
+
+A framing violation means the connection is dead: stop reading, close the
+connection, and send no response (there is no parseable msgId to respond to).
+Do not attempt to resynchronize on the same connection.  Reconnecting is cheap
+for a legitimate peer, which only hits this on a rare mid-message TCP reset;
+for a broken or hostile peer, the dropped connection is exactly the desired
+outcome.  Semantic errors on well-formed messages (unknown msgType, bad base64,
+network mismatch, and so on) are handled one layer up with error_v1 and are not
+framing violations.
+
+A peer that opens a connection and never completes a frame (or never sends the
+hello) should additionally be reaped by a connection-level timeout, so
+slowloris-style dribblers are bounded as well as large-frame senders.
+
+
+## Connection sequence
+
+### Node to node
+
+* TCP connection opens, listening node sends nodeHello_v1
+* peer sends nodeHello_v1
+
+After validation of the hello messages, the listening node then enters the
+normal connection event handler, waiting for state change or requests from the
+peer.
+
+The connecting peer then should make the following requests:
+
+* nodeDiscoveryReq_v1 -- to learn about peers on the network
+* nodeSyncReq_v1 -- to synchronize peers (TBD, FIXME TODO)
+
+After the responses to these requests are completed, then the two nodes should
+have the same state and be in sync.
+
+### Client to node
+
+* TCP connection opens, listening node sends nodeHello_v1
+* client sends clientHello_v1
+
+After validation of the hello messages, the listening node then enters the
+normal connection event handler, waiting for state change or requests from the
+client.
+
+The connecting client should then make the following requests:
+
+* nodeDiscoveryReq_v1 -- to learn about peers on the network
+* subscribeReq_v1 -- to subscribe to QSL messages
+
+The node will respond with `nodeDiscoveryResp_v1` and `qsl_v1`.
+
+## Keepalive
+
+Ping/pong messages will be sent periodically.  By default, the listening node
+will send a ping 60 seconds since the last valid message of any type.  The
+connecting node/client will respond to the ping with a pong message.  If the
+connecting node/client hasn't seen a ping from the node in 90 seconds, the
+node/client will send a ping.
+
+If either side doesn't receive a pong message within 30 seconds after a ping
+message, the connection will be considered stale and reset.  No goodbye message
+will be sent in that case.
 
 ## Header
 
