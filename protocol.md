@@ -17,8 +17,8 @@ Each node or client will have an ID and keypair that is generated on first
 use.  These will persist across connections.  The key for the client will be
 different than the key for the callsign (used to sign QSOs).
 
-Messages will be signed by the originator.  The signature validation model
-will be "trust on first use" (TOFU).
+Message payloads will be signed by the originator.  The signature validation
+model will be "trust on first use" (TOFU).
 
 Messages will be JSON formatted, using UTF-8 encoding.
 
@@ -200,6 +200,29 @@ the public key of the client, not of the callsign.
 }
 ```
 
+
+## Ping `ping_v1` payload
+
+Semantics: one hop, sent by either party to detect connection drops.  ID must
+not be reused.
+
+```json
+{
+    "id": <number>
+}
+```
+
+
+## Pong `pong_v1` payload
+
+Semantics: one hop, sent by either party in response to `ping_v1`.  ID must
+match the ping message.
+
+```json
+{
+    "id": <number>
+}
+```
 
 ## Error `error_v1` payload
 
