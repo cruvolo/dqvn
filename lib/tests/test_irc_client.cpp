@@ -247,6 +247,9 @@ class IrcClientSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testKickRejoin);
     CPPUNIT_TEST(testUserMode);
     CPPUNIT_TEST(testDisconnectReconnect);
+    CPPUNIT_TEST(testNickFallbackReclaimOnQuit);
+    CPPUNIT_TEST(testNickFallbackReclaimPolling);
+    CPPUNIT_TEST(testNickFallbackReconnectPrefersOriginal);
     CPPUNIT_TEST(testMultipleInstances);
     CPPUNIT_TEST(testMessagesIgnored);
     CPPUNIT_TEST(testIsupportNicklenTooLong);
@@ -265,6 +268,9 @@ public:
     void testKickRejoin();
     void testUserMode();
     void testDisconnectReconnect();
+    void testNickFallbackReclaimOnQuit();
+    void testNickFallbackReclaimPolling();
+    void testNickFallbackReconnectPrefersOriginal();
     void testMultipleInstances();
     void testMessagesIgnored();
     void testIsupportNicklenTooLong();
@@ -618,6 +624,166 @@ IrcClientSuite::testDisconnectReconnect()
 
     CPPUNIT_ASSERT(count_prefix(server->received, "NICK tester") >= 2);
     CPPUNIT_ASSERT(client.connected());
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testNickFallbackReclaimOnQuit()
+{
+    // The preferred nick is held by a ghost (our own previous connection that
+    // the server has not yet dropped).  The client registers under a fallback
+    // nick, and when the ghost finally quits the client reclaims the preferred
+    // nick.  The reclaim delay is left at its default (well beyond the pump
+    // window) so this test proves the QUIT alone triggers the reclaim.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+
+    bool fell_back = false;
+    server->on_line = [server, &fell_back](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        const std::string nick = line.substr(5);
+        if (nick == "tester" && !fell_back) {
+            server->send(":irc.test 433 tester :Nickname is already in use");
+        } else if (nick == "tester_" && !fell_back) {
+            fell_back = true;
+            server->send(":irc.test 001 tester_ :Welcome to the Internet Relay Network tester_");
+            server->send(":irc.test 376 tester_ :End of MOTD");
+        } else if (nick == "tester") {
+            server->send(":tester_!user@host NICK tester");
+        }
+    };
+
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    IrcClient client(io, cfg);
+    client.start();
+
+    // The ghost connection is dropped 200ms in; the server broadcasts its QUIT.
+    boost::asio::steady_timer ghost_quit(io, std::chrono::milliseconds(200));
+    ghost_quit.async_wait([server](const boost::system::error_code& ec) {
+        if (!ec)
+            server->send(":tester!user@host QUIT :Ping timeout: 120 seconds");
+    });
+
+    pump(io, std::chrono::seconds(2));
+
+    // Registration NICK, then one reclaim NICK triggered by the ghost QUIT.
+    // Plus since this is a substring of the fallback nick, need to add one.
+    CPPUNIT_ASSERT_EQUAL(3, count_prefix(server->received, "NICK tester"));
+    CPPUNIT_ASSERT(count_prefix(server->received, "NICK tester_") == 1);
+    CPPUNIT_ASSERT(client.connected());
+    CPPUNIT_ASSERT_EQUAL(std::string("tester"), client.nick());
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testNickFallbackReclaimPolling()
+{
+    // No QUIT is ever seen for the ghost, so the client must win the preferred
+    // nick back through its periodic reclaim polls.  The first poll is refused
+    // (the ghost is still registered); the second succeeds.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+
+    bool fell_back = false;
+    int polls = 0;
+    server->on_line = [server, &fell_back, &polls](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        const std::string nick = line.substr(5);
+        if (nick == "tester_" && !fell_back) {
+            fell_back = true;
+            server->send(":irc.test 001 tester_ :Welcome to the Internet Relay Network tester_");
+            server->send(":irc.test 376 tester_ :End of MOTD");
+        } else if (nick == "tester" && !fell_back) {
+            server->send(":irc.test 433 tester :Nickname is already in use");
+        } else if (nick == "tester") {
+            ++polls;
+            if (polls == 1)
+                server->send(":irc.test 433 tester :Nickname is already in use");
+            else
+                server->send(":tester_!user@host NICK tester");
+        }
+    };
+
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    cfg.nick_reclaim_delay = std::chrono::milliseconds(100);
+    IrcClient client(io, cfg);
+    client.start();
+    pump(io, std::chrono::seconds(2));
+
+    // Registration NICK plus the polling reclaim NICKs.
+    CPPUNIT_ASSERT(count_prefix(server->received, "NICK tester") >= 2);
+    CPPUNIT_ASSERT(count_prefix(server->received, "NICK tester_") == 1);
+    CPPUNIT_ASSERT(client.connected());
+    CPPUNIT_ASSERT_EQUAL(std::string("tester"), client.nick());
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testNickFallbackReconnectPrefersOriginal()
+{
+    // After registering under a fallback nick, a disconnect and reconnect must
+    // try the preferred nick again (the fallback must not have overwritten it),
+    // and once it is free the client registers on it.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+
+    bool conn2 = false;
+    server->on_line = [server, &conn2](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        const std::string nick = line.substr(5);
+        if (nick == "tester_" && !conn2) {
+            server->send(":irc.test 001 tester_ :Welcome to the Internet Relay Network tester_");
+            server->send(":irc.test 376 tester_ :End of MOTD");
+        } else if (nick == "tester" && !conn2) {
+            server->send(":irc.test 433 tester :Nickname is already in use");
+        } else if (nick == "tester") {
+            server->send(":irc.test 001 tester :Welcome to the Internet Relay Network tester");
+        }
+    };
+
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    cfg.reconnect_delay = std::chrono::milliseconds(100);
+    cfg.reconnect_max_delay = std::chrono::milliseconds(500);
+    IrcClient client(io, cfg);
+    client.start();
+
+    // After the fallback registration, hang up so the client must reconnect;
+    // on the second connection the preferred nick is free.
+    boost::asio::steady_timer closer(io, std::chrono::milliseconds(200));
+    closer.async_wait([server, &conn2](const boost::system::error_code& ec) {
+        if (!ec) {
+            conn2 = true;
+            server->close_connection();
+        }
+    });
+
+    pump(io, std::chrono::seconds(3));
+
+    // One NICK tester on each connection, and the client is back on the
+    // preferred nick.
+    // Plus since this is a substring of the fallback nick, need to add one.
+    CPPUNIT_ASSERT_EQUAL(3, count_prefix(server->received, "NICK tester"));
+    CPPUNIT_ASSERT(count_prefix(server->received, "NICK tester_") == 1);
+    CPPUNIT_ASSERT(client.connected());
+    CPPUNIT_ASSERT_EQUAL(std::string("tester"), client.nick());
 
     client.stop();
 }

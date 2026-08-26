@@ -154,6 +154,7 @@ IrcClient::IrcClient(boost::asio::io_context& io, const Config& config)
     , resolver_(io)
     , timer_(io)
     , close_timer_(io)
+    , reclaim_timer_(io)
     , current_nick_(config.nick)
     , original_nick_(config.nick)
     , current_backoff_(config.reconnect_delay)
@@ -189,6 +190,7 @@ IrcClient::~IrcClient()
     boost::system::error_code ec;
     timer_.cancel();
     close_timer_.cancel();
+    reclaim_timer_.cancel();
     socket_.close(ec);
 }
 
@@ -215,6 +217,7 @@ IrcClient::stop()
     started_ = false;
     timer_.cancel();
     close_timer_.cancel();
+    reclaim_timer_.cancel();
     close_socket();
     Log::info() << "irc: stopped";
 }
@@ -246,6 +249,12 @@ bool
 IrcClient::connected() const
 {
     return state_ == State::connected && socket_.is_open();
+}
+
+const std::string&
+IrcClient::nick() const
+{
+    return current_nick_;
 }
 
 void
@@ -344,6 +353,8 @@ IrcClient::do_connect(const boost::asio::ip::tcp::resolver::results_type& endpoi
                         << " (" << ep.address().to_string() << ")";
             state_ = State::registering;
             alternate_attempt_ = 0;
+            displaced_ = false;
+            reclaim_timer_.cancel();
             current_nick_ = original_nick_;
             send_nick_and_user();
             do_read();
@@ -424,6 +435,8 @@ IrcClient::handle_line(const std::string& line)
         handle_mode(msg.prefix, msg.params);
     } else if (cmd == "NICK") {
         handle_nick(msg.prefix, msg.params);
+    } else if (cmd == "QUIT") {
+        handle_quit(msg.prefix, msg.params);
     } else if (cmd == "ERROR") {
         const std::string reason = param(msg.params, 0);
         Log::error() << "irc: server ERROR: " << reason;
@@ -446,12 +459,25 @@ IrcClient::handle_numeric(const std::vector<std::string>& params, int code)
     case 1: { // RPL_WELCOME: <client> :Welcome to the Internet Relay Network <nick>...
         if (!params.empty())
             current_nick_ = params[0];
-        original_nick_ = current_nick_;
+        // original_nick_ stays the configured preferred nick.  When the server
+        // assigned us a fallback (preferred nick in use, typically our own
+        // previous connection's ghost still holding it), mark ourselves
+        // displaced and start trying to reclaim the preferred nick.
         if (state_ != State::connected) {
             state_ = State::connected;
             Log::info() << "irc: registered as " << current_nick_ << " on " << config_.server;
             reset_backoff();
             kick_rejoin_backoff_ = config_.kick_rejoin_delay;
+            if (current_nick_ != original_nick_) {
+                displaced_ = true;
+                Log::info() << "irc: preferred nick " << original_nick_ << " is in use; "
+                            << "using " << current_nick_ << " and will reclaim the preferred "
+                            << "nick when it becomes free";
+                schedule_nick_reclaim();
+            } else {
+                displaced_ = false;
+                reclaim_timer_.cancel();
+            }
             if (!config_.user_modes.empty())
                 queue_line("MODE " + current_nick_ + " " + config_.user_modes);
             if (!config_.channel.empty())
@@ -482,10 +508,16 @@ IrcClient::handle_numeric(const std::vector<std::string>& params, int code)
         break;
     }
     case 433: // ERR_NICKNAMEINUSE
-        if (state_ == State::registering)
+        if (state_ == State::registering) {
             try_alternate_nick();
-        else
+        } else if (displaced_ && param(params, 1) == original_nick_) {
+            // A periodic reclaim attempt was refused; the holder is still
+            // around.  The reclaim timer will try again.
+            Log::debug() << "irc: preferred nick " << original_nick_
+                         << " still in use; will retry";
+        } else {
             Log::warn() << "irc: nick " << param(params, 1) << " is in use";
+        }
         break;
     case 471:   // ERR_CHANNELISFULL
     case 473:   // ERR_INVITEONLYCHAN
@@ -654,10 +686,35 @@ IrcClient::handle_nick(const std::string& prefix, const std::vector<std::string>
     if (old_nick == current_nick_) {
         Log::info() << "irc: nick changed from " << old_nick << " to " << new_nick;
         current_nick_ = new_nick;
-        original_nick_ = new_nick;
+        if (current_nick_ == original_nick_ && displaced_) {
+            // A reclaim attempt succeeded; back on the preferred nick.
+            Log::info() << "irc: reclaimed preferred nick " << original_nick_;
+            displaced_ = false;
+            reclaim_timer_.cancel();
+        }
     } else {
         Log::debug() << "irc: " << old_nick << " is now " << new_nick;
+        // The holder of the preferred nick renamed away (often our own ghost
+        // changing nick before the connection finally closes): the nick is
+        // free again, so try to reclaim it now.
+        if (displaced_ && old_nick == original_nick_)
+            attempt_nick_reclaim();
     }
+}
+
+void
+IrcClient::handle_quit(const std::string& prefix, const std::vector<std::string>& params)
+{
+    // QUIT [:<message>].  When the nick we are displaced from leaves (typically
+    // the server finally dropping our own timed-out ghost connection), its nick
+    // becomes free: try to reclaim it right away.  The reclaim timer continues
+    // to poll as a backstop for the case where no QUIT is ever seen.
+    const std::string nick = prefix.empty() ? std::string() : nick_from_prefix(prefix);
+    if (nick.empty())
+        return;
+    Log::debug() << "irc: " << nick << " quit: " << param(params, 0);
+    if (displaced_ && nick == original_nick_)
+        attempt_nick_reclaim();
 }
 
 void
@@ -702,6 +759,27 @@ IrcClient::try_alternate_nick()
     current_nick_ = original_nick_ + std::string(alternate_attempt_, '_');
     Log::warn() << "irc: nick in use; trying " << current_nick_;
     queue_line("NICK " + current_nick_);
+}
+
+void
+IrcClient::attempt_nick_reclaim()
+{
+    if (stopping_ || state_ != State::connected || !socket_.is_open() || !displaced_)
+        return;
+    Log::info() << "irc: attempting to reclaim preferred nick " << original_nick_;
+    queue_line("NICK " + original_nick_);
+    schedule_nick_reclaim();
+}
+
+void
+IrcClient::schedule_nick_reclaim()
+{
+    reclaim_timer_.expires_after(config_.nick_reclaim_delay);
+    reclaim_timer_.async_wait([this](const boost::system::error_code& ec) {
+        if (ec || stopping_ || !displaced_ || state_ != State::connected)
+            return;
+        attempt_nick_reclaim();
+    });
 }
 
 void
@@ -797,6 +875,8 @@ IrcClient::close_socket()
     boost::system::error_code ec;
     socket_.close(ec);
     state_ = State::disconnected;
+    displaced_ = false;
+    reclaim_timer_.cancel();
     write_queue_.clear();
     write_in_progress_ = false;
     line_buffer_.clear();

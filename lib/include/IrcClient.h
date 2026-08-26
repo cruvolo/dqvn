@@ -62,7 +62,7 @@ namespace dqvn
         {
             std::string server;                       // hostname or IP address
             uint16_t port = 6667;                     // default IRC server port
-            std::string nick;                         // registration nick
+            std::string nick;                         // preferred (registration) nick
             std::string username;                     // USER command; defaults to nick
             std::string realname;                     // USER realname; defaults to nick
             std::string channel;                      // auto-join on connect; empty = none
@@ -71,8 +71,14 @@ namespace dqvn
             std::chrono::milliseconds reconnect_delay = std::chrono::milliseconds(2000);
             std::chrono::milliseconds reconnect_max_delay = std::chrono::milliseconds(60000);
             std::chrono::milliseconds kick_rejoin_delay = std::chrono::milliseconds(3000);
+            std::chrono::milliseconds nick_reclaim_delay = std::chrono::milliseconds(30000);
             unsigned int max_alternate_nicks = 3;     // 433 retries before giving up
         };
+        // When the preferred nick is in use (for example, our own previous
+        // connection's ghost still holds it after the server drops us) the
+        // client registers under a fallback nick and, every nick_reclaim_delay
+        // while displaced, tries to reclaim the preferred nick.  A QUIT (or
+        // nick change away) from the holder triggers an immediate attempt.
 
         // Fired once with the full nick list when the channel's NAMES list
         // completes (RPL_ENDOFNAMES).  The nicks have any status prefixes
@@ -110,6 +116,12 @@ namespace dqvn
 
         // True once registered (RPL_WELCOME received) and the socket is open.
         bool connected() const;
+
+        // The nick currently held on the server.  While the preferred nick is
+        // in use this is the fallback nick being used (which may later become
+        // the preferred nick again once it is reclaimed).  Empty until
+        // registration completes.
+        const std::string& nick() const;
 
         // Register the callback invoked with the channel's nick list when the
         // NAMES list completes, and the callback invoked when another user
@@ -164,16 +176,20 @@ namespace dqvn
         void handle_notice(const std::string& prefix, const std::vector<std::string>& params);
         void handle_mode(const std::string& prefix, const std::vector<std::string>& params);
         void handle_nick(const std::string& prefix, const std::vector<std::string>& params);
+        void handle_quit(const std::string& prefix, const std::vector<std::string>& params);
         void handle_ctcp(const std::string& sender, const std::string& target,
                          const std::string& text, bool to_channel);
         void try_alternate_nick();
+        void attempt_nick_reclaim();
+        void schedule_nick_reclaim();
 
         Config config_;
         boost::asio::io_context& io_;
         boost::asio::ip::tcp::socket socket_;
         boost::asio::ip::tcp::resolver resolver_;
-        boost::asio::steady_timer timer_;        // reconnect / rejoin / join retry
-        boost::asio::steady_timer close_timer_;  // graceful close after QUIT
+        boost::asio::steady_timer timer_;         // reconnect / rejoin / join retry
+        boost::asio::steady_timer close_timer_;   // graceful close after QUIT
+        boost::asio::steady_timer reclaim_timer_; // periodic preferred-nick reclaim while displaced
 
         std::array<char, 4096> read_chunk_{};
         std::string line_buffer_;
@@ -181,9 +197,10 @@ namespace dqvn
         bool write_in_progress_ = false;
 
         std::string current_nick_;
-        std::string original_nick_;
+        std::string original_nick_;   // preferred nick; stays fixed once set from config
         std::string user_modes_;
         unsigned int alternate_attempt_ = 0;
+        bool displaced_ = false;      // registered under a fallback; preferred nick is in use
 
         State state_ = State::disconnected;
         bool started_ = false;
