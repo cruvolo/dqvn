@@ -35,6 +35,7 @@
 #include "libdqvn.h"
 #include "Base64.h"
 #include "Bytes.h"
+#include "ComponentState.h"
 #include "Config.h"
 #include "HashProfile.h"
 #include "Log.h"
@@ -43,6 +44,8 @@
 #include "Qso.h"
 #include "Timestamp.h"
 #include "Util.h"
+
+#include "crypto/Ed25519KeyPair.h"
 
 // The other suites call into dqvn with fully qualified names; the
 // HashProfileSuite below uses the class heavily, so bring just that one name
@@ -2610,6 +2613,104 @@ LogSuite::testStringMethods()
     CPPUNIT_ASSERT(contents.find("[warn] string warn") != std::string::npos);
     CPPUNIT_ASSERT(contents.find("[error] string error") != std::string::npos);
     CPPUNIT_ASSERT(contents.find("[fatal] string fatal") != std::string::npos);
+}
+
+// ---- ComponentState -------------------------------------------------------
+
+class ComponentStateSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ComponentStateSuite);
+    CPPUNIT_TEST(testDefaultId);
+    CPPUNIT_TEST(testSetId);
+    CPPUNIT_TEST(testKeypair);
+    CPPUNIT_TEST(testConnections);
+    CPPUNIT_TEST(testConnectionDefaults);
+    CPPUNIT_TEST(testComment);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testDefaultId();
+    void testSetId();
+    void testKeypair();
+    void testConnections();
+    void testConnectionDefaults();
+    void testComment();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(ComponentStateSuite);
+
+void
+ComponentStateSuite::testDefaultId()
+{
+    dqvn::ComponentState cs;
+    CPPUNIT_ASSERT(cs.id().empty());
+
+    dqvn::ComponentState cs2("hello");
+    CPPUNIT_ASSERT_EQUAL(std::string("hello"), cs2.id());
+}
+
+void
+ComponentStateSuite::testSetId()
+{
+    dqvn::ComponentState cs;
+    cs.set_id("abc-123");
+    CPPUNIT_ASSERT_EQUAL(std::string("abc-123"), cs.id());
+}
+
+void
+ComponentStateSuite::testKeypair()
+{
+    dqvn::ComponentState cs;
+    CPPUNIT_ASSERT(!cs.keypair());  // null by default
+
+    auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+        dqvn::crypto::Ed25519KeyPair::generate());
+    cs.set_keypair(kp);
+    CPPUNIT_ASSERT(!!cs.keypair());
+    CPPUNIT_ASSERT(cs.keypair()->has_private());
+
+    // Round-trip PEM
+    const std::string pem = cs.keypair()->private_key_pem();
+    auto loaded = dqvn::crypto::Ed25519KeyPair::load_private_key_pem(pem);
+    cs.set_keypair(std::make_shared<dqvn::crypto::Ed25519KeyPair>(std::move(loaded)));
+    CPPUNIT_ASSERT_EQUAL(pem, cs.keypair()->private_key_pem());
+}
+
+void
+ComponentStateSuite::testConnections()
+{
+    dqvn::ComponentState cs;
+    CPPUNIT_ASSERT(cs.connections().empty());
+
+    dqvn::Connection conn;
+    conn.peer = dqvn::Peer{boost::asio::ip::make_address("127.0.0.1"), 16230};
+    conn.state = dqvn::ConnectionState::established;
+    cs.connections().push_back(conn);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), cs.connections().size());
+    CPPUNIT_ASSERT_EQUAL(uint16_t(16230), cs.connections()[0].peer.port);
+    CPPUNIT_ASSERT(cs.connections()[0].state == dqvn::ConnectionState::established);
+}
+
+void
+ComponentStateSuite::testConnectionDefaults()
+{
+    dqvn::Connection conn;
+    // ConnectionType defaults to node
+    CPPUNIT_ASSERT(conn.type == dqvn::ConnectionType::node);
+    // ConnectionState defaults to disconnected
+    CPPUNIT_ASSERT(conn.state == dqvn::ConnectionState::disconnected);
+    // peer_info defaults to empty
+    CPPUNIT_ASSERT(!conn.peer_info.has_value());
+}
+
+void
+ComponentStateSuite::testComment()
+{
+    dqvn::ComponentState cs;
+    CPPUNIT_ASSERT(cs.comment().empty());
+
+    cs.set_comment("Welcome to DQVN node");
+    CPPUNIT_ASSERT_EQUAL(std::string("Welcome to DQVN node"), cs.comment());
 }
 
 // Prints one line per test as it completes: the test name plus its PASS/FAIL

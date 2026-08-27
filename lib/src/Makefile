@@ -37,7 +37,9 @@ libdqvn_CXXFILES_macos = PosixPlatform.cpp MacOSPlatform.cpp
 libdqvn_CXXFILES_wsl = WindowsPlatform.cpp
 
 libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
-	libdqvn.cpp Base64.cpp Bytes.cpp HashProfile.cpp IrcClient.cpp Log.cpp PeerCache.cpp Platform.cpp PublicIpAddress.cpp Qso.cpp Timestamp.cpp Util.cpp
+	libdqvn.cpp Base64.cpp Bytes.cpp ComponentState.cpp HashProfile.cpp \
+	IrcClient.cpp Log.cpp PeerCache.cpp Platform.cpp PublicIpAddress.cpp \
+	Qso.cpp Timestamp.cpp Util.cpp
 
 libdqvn_OBJS = $(libdqvn_CFILES:.c=$O) $(libdqvn_CXXFILES:.cpp=$O)
 libdqvn_LIBS = $(LIB_DQVN_CONFIG) $(LIB_DQVN_CRYPTO) \
