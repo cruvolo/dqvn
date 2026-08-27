@@ -11,6 +11,11 @@ include $(TOPDIR)/makefiles/start.mk
 # list any subdirectories to be traversed here
 SUBDIRS = lib client node
 
+run-node:
+	$(MAKE) -C node run
+stop-node:
+	$(MAKE) -C node stop
+
 # include the main makefiles
 include $(TOPDIR)/makefiles/rules.mk
 
