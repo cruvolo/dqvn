@@ -360,9 +360,12 @@ main(int argc, char* argv[])
         std::vector<std::unique_ptr<dqvn::IrcClient>> irc_clients;
         boost::asio::signal_set signals(io, SIGINT, SIGTERM);
         signals.async_wait(
-            [&io, &irc_clients](const boost::system::error_code& ec, int /*signum*/) {
+            [&io, &irc_clients](const boost::system::error_code& ec, int signum) {
                 if (ec)
                     return;
+                Log::info() << "received signal " << signum
+                            << " (" << (signum == SIGINT ? "SIGINT" : "SIGTERM")
+                            << "); shutting down";
                 // Send QUIT on each peer client, then stop the loop.
                 for (const auto& client : irc_clients)
                     client->quit("node shutting down");
