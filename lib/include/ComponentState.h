@@ -72,6 +72,10 @@ namespace dqvn
         std::vector<Connection>& connections();
         const std::vector<Connection>& connections() const;
 
+        // Active network profile name (e.g. "main", "test", "dev")
+        const std::string& network() const;
+        void set_network(const std::string& network);
+
         const std::string& comment() const;
         void set_comment(const std::string& comment);
 
@@ -79,6 +83,7 @@ namespace dqvn
         std::string id_;
         std::shared_ptr<crypto::KeyPair> keypair_;
         std::vector<Connection> connections_;
+        std::string network_;
         std::string comment_;
     };
 

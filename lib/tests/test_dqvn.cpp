@@ -2626,6 +2626,7 @@ class ComponentStateSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testConnections);
     CPPUNIT_TEST(testConnectionDefaults);
     CPPUNIT_TEST(testComment);
+    CPPUNIT_TEST(testNetwork);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -2635,6 +2636,7 @@ public:
     void testConnections();
     void testConnectionDefaults();
     void testComment();
+    void testNetwork();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ComponentStateSuite);
@@ -2711,6 +2713,19 @@ ComponentStateSuite::testComment()
 
     cs.set_comment("Welcome to DQVN node");
     CPPUNIT_ASSERT_EQUAL(std::string("Welcome to DQVN node"), cs.comment());
+}
+
+void
+ComponentStateSuite::testNetwork()
+{
+    dqvn::ComponentState cs;
+    CPPUNIT_ASSERT(cs.network().empty());
+
+    cs.set_network("test");
+    CPPUNIT_ASSERT_EQUAL(std::string("test"), cs.network());
+
+    cs.set_network("main");
+    CPPUNIT_ASSERT_EQUAL(std::string("main"), cs.network());
 }
 
 // Prints one line per test as it completes: the test name plus its PASS/FAIL

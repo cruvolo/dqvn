@@ -51,4 +51,14 @@ void ComponentState::set_comment(const std::string& comment)
     comment_ = comment;
 }
 
+const std::string& ComponentState::network() const
+{
+    return network_;
+}
+
+void ComponentState::set_network(const std::string& network)
+{
+    network_ = network;
+}
+
 } // namespace dqvn
