@@ -14,6 +14,7 @@
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <ctime>
 #include <utility>
 
 using dqvn::Log;
@@ -75,12 +76,61 @@ peer_from_json(const nlohmann::json& j)
     return peer;
 }
 
+// Deserialize the full peer entry including optional connectivity and identity
+// fields.  Absent fields default to zero/empty for backward compatibility with
+// old-format cache files.
+std::pair<Peer, PeerInfo>
+peer_entry_from_json(const nlohmann::json& j)
+{
+    Peer peer = peer_from_json(j);
+    PeerInfo info;
+    if (j.contains("lastAttempt") && !j["lastAttempt"].is_null())
+        info.lastAttempt = j["lastAttempt"].get<int64_t>();
+    if (j.contains("lastConnect") && !j["lastConnect"].is_null())
+        info.lastConnect = j["lastConnect"].get<int64_t>();
+    if (j.contains("connectAttemptCount") && !j["connectAttemptCount"].is_null())
+        info.connectAttemptCount = j["connectAttemptCount"].get<int>();
+    if (j.contains("connectSuccessCount") && !j["connectSuccessCount"].is_null())
+        info.connectSuccessCount = j["connectSuccessCount"].get<int>();
+    if (j.contains("id") && !j["id"].is_null())
+        info.id = j["id"].get<std::string>();
+    if (j.contains("pubkey") && !j["pubkey"].is_null())
+        info.pubkey = j["pubkey"].get<std::string>();
+    if (j.contains("comment") && !j["comment"].is_null())
+        info.comment = j["comment"].get<std::string>();
+    return {peer, info};
+}
+
 nlohmann::json
 peer_to_json(const Peer& peer)
 {
     nlohmann::json j;
     j["address"] = peer.address.to_string();
     j["port"] = peer.port;
+    return j;
+}
+
+// Serialize a peer entry including all non-default PeerInfo fields.  Fields
+// are omitted when they hold their default value so the on-disk format stays
+// compact and old-format files remain backward compatible.
+nlohmann::json
+peer_entry_to_json(const Peer& peer, const PeerInfo& info)
+{
+    nlohmann::json j = peer_to_json(peer);
+    if (info.lastAttempt != 0)
+        j["lastAttempt"] = info.lastAttempt;
+    if (info.lastConnect != 0)
+        j["lastConnect"] = info.lastConnect;
+    if (info.connectAttemptCount != 0)
+        j["connectAttemptCount"] = info.connectAttemptCount;
+    if (info.connectSuccessCount != 0)
+        j["connectSuccessCount"] = info.connectSuccessCount;
+    if (!info.id.empty())
+        j["id"] = info.id;
+    if (!info.pubkey.empty())
+        j["pubkey"] = info.pubkey;
+    if (!info.comment.empty())
+        j["comment"] = info.comment;
     return j;
 }
 
@@ -154,10 +204,11 @@ PeerCache::load()
                         << it.key() << "\" in " << path_;
             continue;
         }
-        std::set<Peer> network_peers;
+        std::map<Peer, PeerInfo> network_peers;
         for (const auto& entry : it.value()) {
             try {
-                network_peers.insert(normalize(peer_from_json(entry)));
+                const auto parsed = peer_entry_from_json(entry);
+                network_peers.insert({normalize(parsed.first), parsed.second});
             } catch (const std::exception& e) {
                 Log::warn() << "PeerCache: skipping invalid peer in " << path_
                             << ": " << e.what();
@@ -173,7 +224,10 @@ PeerCache::peers(const std::string& network) const
     const auto it = peers_.find(network);
     if (it == peers_.end())
         return {};
-    return it->second;
+    std::set<Peer> result;
+    for (const auto& entry : it->second)
+        result.insert(entry.first);
+    return result;
 }
 
 bool
@@ -197,7 +251,7 @@ PeerCache::size() const
 bool
 PeerCache::add(const std::string& network, const Peer& peer)
 {
-    const auto result = peers_[network].insert(normalize(peer));
+    const auto result = peers_[network].insert({normalize(peer), PeerInfo{}});
     if (!result.second)
         return false;  // already cached: no state change, no write
     save();
@@ -240,12 +294,105 @@ PeerCache::save() const
     nlohmann::json doc = nlohmann::json::object();
     for (const auto& entry : peers_) {
         nlohmann::json arr = nlohmann::json::array();
-        for (const Peer& peer : entry.second)
-            arr.push_back(peer_to_json(peer));
+        for (const auto& peer_entry : entry.second)
+            arr.push_back(peer_entry_to_json(peer_entry.first, peer_entry.second));
         doc[entry.first] = std::move(arr);
     }
     Log::debug() << "PeerCache: saving " << size() << " peers to " << path_;
     write_file(path_, doc.dump(2) + "\n");
+}
+
+std::map<Peer, PeerInfo>
+PeerCache::peers_with_info(const std::string& network) const
+{
+    const auto it = peers_.find(network);
+    if (it == peers_.end())
+        return {};
+    // Return a copy so callers see the current state atomically.
+    return it->second;
+}
+
+std::optional<PeerInfo>
+PeerCache::peer_info(const std::string& network, const Peer& peer) const
+{
+    const auto net_it = peers_.find(network);
+    if (net_it == peers_.end())
+        return std::nullopt;
+    const auto peer_it = net_it->second.find(normalize(peer));
+    if (peer_it == net_it->second.end())
+        return std::nullopt;
+    return peer_it->second;
+}
+
+void
+PeerCache::record_attempt(const std::string& network, const Peer& peer)
+{
+    const Peer key = normalize(peer);
+    auto& inner = peers_[network];
+    auto it = inner.find(key);
+    if (it == inner.end()) {
+        it = inner.insert({key, PeerInfo{}}).first;
+    }
+    PeerInfo& info = it->second;
+    info.lastAttempt = static_cast<int64_t>(std::time(nullptr));
+    ++info.connectAttemptCount;
+    save();
+}
+
+void
+PeerCache::record_connect(const std::string& network, const Peer& peer)
+{
+    const Peer key = normalize(peer);
+    auto& inner = peers_[network];
+    auto it = inner.find(key);
+    if (it == inner.end()) {
+        it = inner.insert({key, PeerInfo{}}).first;
+    }
+    PeerInfo& info = it->second;
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    info.lastAttempt = now;
+    info.lastConnect = now;
+    ++info.connectSuccessCount;
+    save();
+}
+
+void
+PeerCache::set_peer_id(const std::string& network, const Peer& peer,
+                       const std::string& id)
+{
+    const Peer key = normalize(peer);
+    auto& inner = peers_[network];
+    auto it = inner.find(key);
+    if (it == inner.end())
+        it = inner.insert({key, PeerInfo{}}).first;
+    it->second.id = id;
+    save();
+}
+
+void
+PeerCache::set_peer_pubkey(const std::string& network, const Peer& peer,
+                           const std::string& pubkey)
+{
+    const Peer key = normalize(peer);
+    auto& inner = peers_[network];
+    auto it = inner.find(key);
+    if (it == inner.end())
+        it = inner.insert({key, PeerInfo{}}).first;
+    it->second.pubkey = pubkey;
+    save();
+}
+
+void
+PeerCache::set_peer_comment(const std::string& network, const Peer& peer,
+                            const std::string& comment)
+{
+    const Peer key = normalize(peer);
+    auto& inner = peers_[network];
+    auto it = inner.find(key);
+    if (it == inner.end())
+        it = inner.insert({key, PeerInfo{}}).first;
+    it->second.comment = comment;
+    save();
 }
 
 std::size_t

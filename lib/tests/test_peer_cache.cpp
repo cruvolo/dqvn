@@ -14,8 +14,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <set>
 #include <string>
+#include <ctime>
 #include <vector>
 
 #include "PeerCache.h"
@@ -103,6 +105,14 @@ class PeerCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testAddFallbackSeedsSkipsMalformed);
     CPPUNIT_TEST(testAddFallbackSeedsDedups);
     CPPUNIT_TEST(testAddFallbackSeedsEmpty);
+    CPPUNIT_TEST(testPeerInfoDefaults);
+    CPPUNIT_TEST(testRecordAttempt);
+    CPPUNIT_TEST(testRecordConnect);
+    CPPUNIT_TEST(testSetPeerIdentity);
+    CPPUNIT_TEST(testNewFieldsPersistAndReload);
+    CPPUNIT_TEST(testLoadOldFormatBackwardCompat);
+    CPPUNIT_TEST(testRecordAttemptCreatesPeer);
+    CPPUNIT_TEST(testPeersWithInfo);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -140,6 +150,14 @@ public:
     void testAddFallbackSeedsSkipsMalformed();
     void testAddFallbackSeedsDedups();
     void testAddFallbackSeedsEmpty();
+    void testPeerInfoDefaults();
+    void testRecordAttempt();
+    void testRecordConnect();
+    void testSetPeerIdentity();
+    void testNewFieldsPersistAndReload();
+    void testLoadOldFormatBackwardCompat();
+    void testRecordAttemptCreatesPeer();
+    void testPeersWithInfo();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(PeerCacheSuite);
@@ -761,4 +779,203 @@ PeerCacheSuite::testAddFallbackSeedsEmpty()
                          dqvn::add_fallback_seeds(cache, "test", {}));
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), cache.size());
     CPPUNIT_ASSERT(!fs::exists(path));
+}
+
+// A newly added peer has default (zero/empty) PeerInfo values.
+void
+PeerCacheSuite::testPeerInfoDefaults()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer peer = make_peer("203.0.113.9", 16230);
+    cache.add("test", peer);
+
+    const std::optional<dqvn::PeerInfo> info = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(0), info->lastAttempt);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(0), info->lastConnect);
+    CPPUNIT_ASSERT_EQUAL(0, info->connectAttemptCount);
+    CPPUNIT_ASSERT_EQUAL(0, info->connectSuccessCount);
+    CPPUNIT_ASSERT(info->id.empty());
+    CPPUNIT_ASSERT(info->pubkey.empty());
+    CPPUNIT_ASSERT(info->comment.empty());
+}
+
+// record_attempt increments the attempt count and sets lastAttempt to a
+// recent timestamp.
+void
+PeerCacheSuite::testRecordAttempt()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer peer = make_peer("203.0.113.9", 16230);
+    cache.add("test", peer);
+
+    const int64_t before = static_cast<int64_t>(std::time(nullptr));
+    cache.record_attempt("test", peer);
+    const int64_t after = static_cast<int64_t>(std::time(nullptr));
+
+    const std::optional<dqvn::PeerInfo> info = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT(info->lastAttempt >= before && info->lastAttempt <= after);
+    CPPUNIT_ASSERT_EQUAL(1, info->connectAttemptCount);
+    CPPUNIT_ASSERT_EQUAL(0, info->connectSuccessCount);
+
+    // A second attempt increments again.
+    cache.record_attempt("test", peer);
+    const std::optional<dqvn::PeerInfo> info2 = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(info2.has_value());
+    CPPUNIT_ASSERT_EQUAL(2, info2->connectAttemptCount);
+}
+
+// record_connect increments the success count and sets both lastAttempt and
+// lastConnect to a recent timestamp.
+void
+PeerCacheSuite::testRecordConnect()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer peer = make_peer("203.0.113.9", 16230);
+    cache.add("test", peer);
+
+    const int64_t before = static_cast<int64_t>(std::time(nullptr));
+    cache.record_connect("test", peer);
+    const int64_t after = static_cast<int64_t>(std::time(nullptr));
+
+    const std::optional<dqvn::PeerInfo> info = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT(info->lastAttempt >= before && info->lastAttempt <= after);
+    CPPUNIT_ASSERT(info->lastConnect >= before && info->lastConnect <= after);
+    CPPUNIT_ASSERT_EQUAL(1, info->connectSuccessCount);
+    // record_connect does not touch the attempt counter.
+    CPPUNIT_ASSERT_EQUAL(0, info->connectAttemptCount);
+
+    // A second connect increments again.
+    cache.record_connect("test", peer);
+    const std::optional<dqvn::PeerInfo> info2 = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(info2.has_value());
+    CPPUNIT_ASSERT_EQUAL(2, info2->connectSuccessCount);
+}
+
+// Setting identity fields updates the PeerInfo and persists them.
+void
+PeerCacheSuite::testSetPeerIdentity()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer peer = make_peer("203.0.113.9", 16230);
+    cache.add("test", peer);
+
+    cache.set_peer_id("test", peer, "abc-123");
+    cache.set_peer_pubkey("test", peer, "-----BEGIN PUBLIC KEY-----\nABCD\n-----END PUBLIC KEY-----");
+    cache.set_peer_comment("test", peer, "a reliable peer");
+
+    const std::optional<dqvn::PeerInfo> info = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("abc-123"), info->id);
+    CPPUNIT_ASSERT_EQUAL(std::string("-----BEGIN PUBLIC KEY-----\nABCD\n-----END PUBLIC KEY-----"),
+                         info->pubkey);
+    CPPUNIT_ASSERT_EQUAL(std::string("a reliable peer"), info->comment);
+}
+
+// All new PeerInfo fields survive a save and reload of the cache file, and the
+// address+port membership is preserved alongside.
+void
+PeerCacheSuite::testNewFieldsPersistAndReload()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    {
+        dqvn::PeerCache cache(path.string());
+        const dqvn::Peer peer = make_peer("10.0.0.1", 16230);
+        cache.add("test", peer);
+        cache.set_peer_id("test", peer, "peer-uuid");
+        cache.set_peer_pubkey("test", peer, "pem-data");
+        cache.set_peer_comment("test", peer, "hello");
+        cache.record_attempt("test", peer);
+        cache.record_connect("test", peer);
+    }
+
+    const dqvn::PeerCache reloaded(path.string());
+    const dqvn::Peer peer = make_peer("10.0.0.1", 16230);
+    CPPUNIT_ASSERT(reloaded.contains("test", peer));
+
+    const std::optional<dqvn::PeerInfo> info = reloaded.peer_info("test", peer);
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT(info->lastAttempt > 0);
+    CPPUNIT_ASSERT(info->lastConnect > 0);
+    CPPUNIT_ASSERT_EQUAL(1, info->connectAttemptCount);
+    CPPUNIT_ASSERT_EQUAL(1, info->connectSuccessCount);
+    CPPUNIT_ASSERT_EQUAL(std::string("peer-uuid"), info->id);
+    CPPUNIT_ASSERT_EQUAL(std::string("pem-data"), info->pubkey);
+    CPPUNIT_ASSERT_EQUAL(std::string("hello"), info->comment);
+}
+
+// An old-format cache file (address+port only) loads without error, and every
+// peer carries default PeerInfo values.
+void
+PeerCacheSuite::testLoadOldFormatBackwardCompat()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    write_text(path,
+        "{\n"
+        "  \"main\": [\n"
+        "    {\"address\": \"203.0.113.1\", \"port\": 16240},\n"
+        "    {\"address\": \"2001:db8::1\", \"port\": 16240}\n"
+        "  ]\n"
+        "}\n");
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), cache.size());
+    CPPUNIT_ASSERT(cache.contains("main", make_peer("203.0.113.1", 16240)));
+    CPPUNIT_ASSERT(cache.contains("main", make_peer("2001:db8::1", 16240)));
+
+    // Every peer from the old-format file has default info.
+    const std::optional<dqvn::PeerInfo> info =
+        cache.peer_info("main", make_peer("203.0.113.1", 16240));
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(0), info->lastAttempt);
+    CPPUNIT_ASSERT(info->id.empty());
+    CPPUNIT_ASSERT(info->pubkey.empty());
+}
+
+// record_attempt on a peer not yet cached creates the peer with default info
+// and then records the attempt, so callers can use it without an explicit add.
+void
+PeerCacheSuite::testRecordAttemptCreatesPeer()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer peer = make_peer("10.0.0.2", 16230);
+    CPPUNIT_ASSERT(!cache.contains("test", peer));
+
+    cache.record_attempt("test", peer);
+    CPPUNIT_ASSERT(cache.contains("test", peer));
+    const std::optional<dqvn::PeerInfo> info = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(1, info->connectAttemptCount);
+    CPPUNIT_ASSERT(info->lastAttempt > 0);
+}
+
+// peers_with_info returns the full map of peer-to-info, allowing callers to
+// iterate over metadata alongside the peer identity.
+void
+PeerCacheSuite::testPeersWithInfo()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer p1 = make_peer("10.0.0.1", 16230);
+    const dqvn::Peer p2 = make_peer("10.0.0.2", 16230);
+    cache.add("test", p1);
+    cache.add("test", p2);
+    cache.set_peer_comment("test", p1, "first");
+
+    const std::map<dqvn::Peer, dqvn::PeerInfo> with_info =
+        cache.peers_with_info("test");
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), with_info.size());
+    auto it = with_info.find(p1);
+    CPPUNIT_ASSERT(it != with_info.end());
+    CPPUNIT_ASSERT_EQUAL(std::string("first"), it->second.comment);
+
+    it = with_info.find(p2);
+    CPPUNIT_ASSERT(it != with_info.end());
+    CPPUNIT_ASSERT(it->second.comment.empty());
 }

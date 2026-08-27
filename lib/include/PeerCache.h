@@ -9,26 +9,41 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
 namespace dqvn
 {
+    // Mutable metadata tracked alongside each cached peer: connectivity counters
+    // (updated at runtime as the node attempts and establishes connections) and
+    // identity fields (discovered and set during peer exchange).  Default values
+    // represent "unknown" or "never", so every field is optional on disk and
+    // omitted from serialization when empty/zero.
+    struct PeerInfo {
+        int64_t lastAttempt = 0;          // unix timestamp of most recent attempt
+        int64_t lastConnect = 0;          // unix timestamp of most recent connect
+        int connectAttemptCount = 0;
+        int connectSuccessCount = 0;
+        std::string id;                   // peer identity string
+        std::string pubkey;               // PEM-encoded public key
+        std::string comment;              // freeform comment
+    };
+
     // A persisted cache of peers to connect to, keyed by network name so the
     // "main" and "test" networks carry independent peer sets.  The cache is
     // stored on disk as one JSON document:
     //
     //   {
-    //     "main": [ { "address": "159.203.162.152", "port": 16240 }, ... ],
+    //     "main": [ { "address": "159.203.162.152", "port": 16240, ... }, ... ],
     //     "test": [ { "address": "2001:470:1f07:152c::2", "port": 16230 } ]
     //   }
     //
-    // The document is rewritten on every change (an add()/remove() that
-    // actually modifies a set) and read back at startup.  add() is the single
-    // insertion API every population source feeds: IRC discovery, DNS seeding,
-    // and peer exchange.  It deduplicates: adding a peer that is already
-    // present returns false and does not touch the file.
+    // Each peer entry carries a fixed address+port identity (the set key) plus
+    // optional connectivity and identity metadata (PeerInfo).  Old-format files
+    // without the metadata fields load without error -- missing fields default
+    // to zero/empty.
     //
     // The cache is derived state, never operator-authored configuration, so a
     // missing file is an empty cache and a corrupt file is skipped with a
@@ -69,6 +84,34 @@ namespace dqvn
         // nothing when it was not.  A network whose set empties is dropped.
         bool remove(const std::string& network, const Peer& peer);
 
+        // Peers and their metadata cached for `network`, or an empty map when
+        // the network has none.
+        std::map<Peer, PeerInfo> peers_with_info(const std::string& network) const;
+
+        // Return the PeerInfo for `peer` in `network`, or nullopt when the
+        // peer is not cached.
+        std::optional<PeerInfo> peer_info(const std::string& network,
+                                          const Peer& peer) const;
+
+        // Record a connection attempt: increments connectAttemptCount and
+        // updates lastAttempt to now.  Creates the peer with default info if
+        // not already cached.  Persists the change.
+        void record_attempt(const std::string& network, const Peer& peer);
+
+        // Record a successful connection: increments connectSuccessCount and
+        // updates both lastAttempt and lastConnect to now.  Creates the peer
+        // with default info if not already cached.  Persists the change.
+        void record_connect(const std::string& network, const Peer& peer);
+
+        // Set identity fields for `peer` in `network`.  Creates the peer with
+        // default info if not already cached.  Persists the change.
+        void set_peer_id(const std::string& network, const Peer& peer,
+                         const std::string& id);
+        void set_peer_pubkey(const std::string& network, const Peer& peer,
+                             const std::string& pubkey);
+        void set_peer_comment(const std::string& network, const Peer& peer,
+                              const std::string& comment);
+
         // Write the cache to disk.  Called automatically by add()/remove() on
         // change; public so callers can force a save (e.g. at shutdown).
         void save() const;
@@ -77,7 +120,7 @@ namespace dqvn
         void load();
 
         std::string path_;
-        std::map<std::string, std::set<Peer>> peers_;
+        std::map<std::string, std::map<Peer, PeerInfo>> peers_;
     };
 
     // Add the peers encoded by a channel's IRC discovery nick list to `cache`
