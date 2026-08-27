@@ -113,4 +113,32 @@ namespace dqvn::crypto
         BIO_free(bio);
         return pem;
     }
+
+    std::string
+    KeyPair::pem_private_key(EVP_PKEY* pkey)
+    {
+        // Render the private key as a PKCS#8 PEM block, the inverse of the
+        // load_private_key_pem() loaders.  The PEM body is captured from the
+        // memory BIO before it is freed.
+        BIO* bio = BIO_new(BIO_s_mem());
+        if (bio == nullptr)
+            throw std::runtime_error(openssl_error("crypto::KeyPair: BIO_new failed"));
+
+        if (PEM_write_bio_PKCS8PrivateKey(bio, pkey, nullptr, nullptr, 0,
+                                          nullptr, nullptr) != 1) {
+            BIO_free(bio);
+            throw std::runtime_error(openssl_error(
+                "crypto::KeyPair: PEM_write_bio_PKCS8PrivateKey failed"));
+        }
+
+        char* data = nullptr;
+        const long len = BIO_get_mem_data(bio, &data);
+        if (len < 0) {
+            BIO_free(bio);
+            throw std::runtime_error(openssl_error("crypto::KeyPair: BIO_get_mem_data failed"));
+        }
+        std::string pem(data, static_cast<size_t>(len));
+        BIO_free(bio);
+        return pem;
+    }
 }

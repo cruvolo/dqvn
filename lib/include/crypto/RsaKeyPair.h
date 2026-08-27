@@ -56,6 +56,9 @@ namespace dqvn::crypto
         std::vector<uint8_t> private_key() const override;
         // Standard SPKI PEM (see KeyPair::public_key_pem()).
         std::string public_key_pem() const override;
+
+        // Standard PKCS#8 PEM (see KeyPair::private_key_pem()).
+        std::string private_key_pem() const override;
         std::vector<uint8_t> sign(const std::vector<uint8_t>& data) const override;
         bool verify(const std::vector<uint8_t>& signature,
                     const std::vector<uint8_t>& data) const override;

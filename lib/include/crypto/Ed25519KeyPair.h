@@ -59,6 +59,11 @@ namespace dqvn::crypto
         // 32-byte public key, byte-identical to the POC's hand-built publicKey
         // field.
         std::string public_key_pem() const override;
+
+        // The private key as a PKCS#8 PEM string, the inverse of
+        // load_private_key_pem().  Throws std::runtime_error if no private key
+        // is present or if libcrypto fails to render the key.
+        std::string private_key_pem() const override;
         std::vector<uint8_t> sign(const std::vector<uint8_t>& data) const override;
         bool verify(const std::vector<uint8_t>& signature,
                     const std::vector<uint8_t>& data) const override;

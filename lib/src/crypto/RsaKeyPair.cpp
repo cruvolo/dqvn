@@ -241,6 +241,26 @@ namespace dqvn::crypto
         }
     }
 
+    std::string
+    RsaKeyPair::private_key_pem() const
+    {
+        if (!private_present_)
+            throw std::runtime_error(
+                "crypto::RsaKeyPair::private_key_pem: no private key");
+
+        EVP_PKEY* pkey = decode_private_der(private_der_);
+        try {
+            std::string pem = KeyPair::pem_private_key(pkey);
+            EVP_PKEY_free(pkey);
+            pkey = nullptr;
+            return pem;
+        } catch (...) {
+            if (pkey)
+                EVP_PKEY_free(pkey);
+            throw;
+        }
+    }
+
     std::vector<uint8_t>
     RsaKeyPair::sign(const std::vector<uint8_t>& data) const
     {

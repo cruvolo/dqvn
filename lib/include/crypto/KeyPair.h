@@ -58,6 +58,12 @@ namespace dqvn::crypto
         // Throws std::runtime_error if libcrypto fails to render the key.
         virtual std::string public_key_pem() const = 0;
 
+        // The private key as a PKCS#8 PEM string.  This is the inverse of the
+        // load_private_key_pem() loaders: private_key_pem() round-trips through
+        // them.  Throws std::runtime_error if no private key is held or if
+        // libcrypto fails to render the key.
+        virtual std::string private_key_pem() const = 0;
+
         // Sign `data` and return the signature, or verify that `signature` is
         // a valid signature of `data` under this keypair's public key.
         // verify() returns false for a signature that does not match and
@@ -88,6 +94,13 @@ namespace dqvn::crypto
         // std::runtime_error (with the OpenSSL error string) on any libcrypto
         // failure.
         static std::string pem_public_key(EVP_PKEY* pkey);
+
+        // Render `pkey`'s private key as a PKCS#8 PEM string via
+        // PEM_write_bio_PKCS8PrivateKey(), the inverse of the
+        // load_private_key_pem() path.  Shared by the subclasses'
+        // private_key_pem() overrides.  Throws std::runtime_error (with the
+        // OpenSSL error string) on any libcrypto failure.
+        static std::string pem_private_key(EVP_PKEY* pkey);
     };
 }
 
