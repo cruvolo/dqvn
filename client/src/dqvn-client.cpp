@@ -12,7 +12,6 @@
 #include <iostream>
 #include <iterator>
 #include <optional>
-#include <random>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -23,6 +22,7 @@
 #include <PeerCache.h>
 #include <PublicIpAddress.h>
 #include <Qso.h>
+#include <Util.h>
 #include <crypto/Ed25519KeyPair.h>
 #include <libdqvn.h>
 #include <Log.h>
@@ -211,35 +211,6 @@ test_submission_command(const po::variables_map& vm,
     }
 }
 
-// A random alphanumeric string of `length` characters.  The first character is
-// always a letter: RFC 2812 forbids a nick that begins with a digit, and the
-// same generator is used for the USER username, where that restriction is
-// harmless.  std::random_device seeds a std::mt19937; the value is only a
-// channel handle, not a secret.
-std::string
-random_alnum(std::size_t length)
-{
-    static constexpr char kLetters[] =
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    static constexpr char kAlnum[] =
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    static std::mt19937 rng(std::random_device{}());
-
-    std::string s;
-    s.reserve(length);
-    if (length > 0) {
-        const std::size_t letter_count = sizeof(kLetters) - 1;
-        s.push_back(kLetters[std::uniform_int_distribution<std::size_t>(
-            0, letter_count - 1)(rng)]);
-    }
-    for (std::size_t i = s.size(); i < length; ++i) {
-        const std::size_t alnum_count = sizeof(kAlnum) - 1;
-        s.push_back(kAlnum[std::uniform_int_distribution<std::size_t>(
-            0, alnum_count - 1)(rng)]);
-    }
-    return s;
-}
-
 // Join the IRC peer-discovery channel, add the nodes found there to `cache`
 // under `network`, then disconnect and return so the caller can continue with
 // the command.  The server, port, and channel come from the configured network
@@ -256,8 +227,8 @@ run_peer_discovery(const std::string& network, dqvn::PeerCache& cache,
     dqvn::IrcClient::Config config;
     config.server = server;
     config.port = server_port;
-    config.nick = random_alnum(16);
-    config.username = random_alnum(8);
+    config.nick = dqvn::random_alphanumeric(16);
+    config.username = dqvn::random_alphanumeric(8);
     config.realname = config.nick;
     config.channel = channel;
 
