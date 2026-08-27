@@ -196,6 +196,14 @@ namespace dqvn::config
         void set_node_comment(const std::string& comment);
         void clear_node_comment();
 
+        // Node identity fields, null by default and populated on first startup.
+        // Use save_identity() to persist them without losing file comments.
+        std::string node_id() const;
+        void set_node_id(const std::string& id);
+
+        std::string node_key_pair() const;
+        void set_node_key_pair(const std::string& pem);
+
         // --- client ---
 
         // Optional fixed port the client connects to, overriding the active
@@ -235,6 +243,14 @@ namespace dqvn::config
         void set_client_comment(const std::string& comment);
         void clear_client_comment();
 
+        // Client identity fields, null by default and populated on first startup.
+        // Use save_identity() to persist them without losing file comments.
+        std::string client_id() const;
+        void set_client_id(const std::string& id);
+
+        std::string client_key_pair() const;
+        void set_client_key_pair(const std::string& pem);
+
         // --- networks ---
 
         // All network profiles in the "networks" array.
@@ -248,6 +264,15 @@ namespace dqvn::config
         // Replace every %%CONFIGDIR%% placeholder in `value` with the platform
         // configuration directory.
         static std::string resolve_placeholders(const std::string& value);
+
+        // Save the four runtime-generated identity fields (nodeId, nodeKeyPair,
+        // clientId, clientKeyPair) to the config file, preserving all comments
+        // and formatting via text-level replacement for just these keys.  The
+        // rest of the file -- comments, whitespace, other fields -- is untouched.
+        // A full save() would strip the file's comments instead.  Skips fields
+        // that are still null.  Throws std::runtime_error if the file cannot be
+        // read or written.
+        void save_identity(const std::string& path = config_path()) const;
 
     private:
         // Verify the merged document satisfies the schema so every getter is

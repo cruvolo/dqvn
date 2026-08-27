@@ -66,6 +66,9 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testAdvertiseAddrOptional);
     CPPUNIT_TEST(testNodeCommentCallsignSubstitution);
     CPPUNIT_TEST(testClientCommentCallsignSubstitution);
+    CPPUNIT_TEST(testNodeIdentityGettersAndSetters);
+    CPPUNIT_TEST(testClientIdentityGettersAndSetters);
+    CPPUNIT_TEST(testSaveIdentityPreservesComments);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -86,6 +89,9 @@ public:
     void testAdvertiseAddrOptional();
     void testNodeCommentCallsignSubstitution();
     void testClientCommentCallsignSubstitution();
+    void testNodeIdentityGettersAndSetters();
+    void testClientIdentityGettersAndSetters();
+    void testSaveIdentityPreservesComments();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
@@ -457,4 +463,110 @@ ConfigSuite::testClientCommentCallsignSubstitution()
     CPPUNIT_ASSERT(default_client_expanded.find("K2CR") != std::string::npos);
     CPPUNIT_ASSERT(default_client_expanded.find("%%CALLSIGN%%") == std::string::npos);
     CPPUNIT_ASSERT(cfg.client_comment_raw().find("%%CALLSIGN%%") != std::string::npos);
+}
+
+// Node identity fields are null by default; getters return empty string.
+// Setters populate them and save_identity() surgically replaces the nulls
+// in the raw file text, preserving all comments.
+void
+ConfigSuite::testNodeIdentityGettersAndSetters()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    dqvn::config::Config cfg(path.string());
+
+    // Default: null -> empty string.
+    CPPUNIT_ASSERT_EQUAL(std::string(), cfg.node_id());
+    CPPUNIT_ASSERT_EQUAL(std::string(), cfg.node_key_pair());
+
+    // Set values.
+    cfg.set_node_id("abc-123");
+    cfg.set_node_key_pair("-----BEGIN PRIVATE KEY-----\nABC\n-----END PRIVATE KEY-----");
+    CPPUNIT_ASSERT_EQUAL(std::string("abc-123"), cfg.node_id());
+    CPPUNIT_ASSERT_EQUAL(std::string("-----BEGIN PRIVATE KEY-----\nABC\n-----END PRIVATE KEY-----"),
+                         cfg.node_key_pair());
+
+    // Save identity: the raw file should still have its comments, and the nulls
+    // should be replaced with the new values.
+    cfg.save_identity(path.string());
+
+    const std::string saved = read_text(path);
+    // Comments preserved.
+    CPPUNIT_ASSERT(saved.find("//") != std::string::npos);
+    // Nulls replaced.
+    CPPUNIT_ASSERT_EQUAL(std::string::npos, saved.find("\"nodeId\": null"));
+    CPPUNIT_ASSERT_EQUAL(std::string::npos, saved.find("\"nodeKeyPair\": null"));
+    // New values present.
+    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"abc-123\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("-----BEGIN PRIVATE KEY-----") != std::string::npos);
+    // The PEM newline is JSON-escaped as \n in the file.
+    CPPUNIT_ASSERT(saved.find("\\nABC\\n") != std::string::npos);
+
+    // A second save_identity call is a no-op (already non-null on disk).
+    // The file content should not change (no double-replacement).
+    const std::string before = read_text(path);
+    cfg.save_identity(path.string());
+    CPPUNIT_ASSERT_EQUAL(before, read_text(path));
+}
+
+// Client identity fields follow the same pattern as node identity.
+void
+ConfigSuite::testClientIdentityGettersAndSetters()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    dqvn::config::Config cfg(path.string());
+
+    // Default: null -> empty string.
+    CPPUNIT_ASSERT_EQUAL(std::string(), cfg.client_id());
+    CPPUNIT_ASSERT_EQUAL(std::string(), cfg.client_key_pair());
+
+    // Set and save.
+    cfg.set_client_id("client-uuid");
+    cfg.set_client_key_pair("-----BEGIN EC KEY-----\nXYZ\n-----END EC KEY-----");
+    cfg.save_identity(path.string());
+
+    const std::string saved = read_text(path);
+    CPPUNIT_ASSERT_EQUAL(std::string::npos, saved.find("\"clientId\": null"));
+    CPPUNIT_ASSERT(saved.find("\"clientId\": \"client-uuid\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("-----BEGIN EC KEY-----") != std::string::npos);
+    // Comments intact.
+    CPPUNIT_ASSERT(saved.find("//") != std::string::npos);
+}
+
+// save_identity() does not affect fields it does not touch: the rest of the
+// file (other values, comments, whitespace) survives verbatim.
+void
+ConfigSuite::testSaveIdentityPreservesComments()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    dqvn::config::Config cfg(path.string());
+
+    // Capture the raw default file.
+    const std::string original = read_text(path);
+    CPPUNIT_ASSERT(original.find("//") != std::string::npos);
+    CPPUNIT_ASSERT(original.find("\"network\": \"test\"") != std::string::npos);
+    CPPUNIT_ASSERT(original.find("\"irc.geekshed.net\"") != std::string::npos);
+
+    // Populate all four identity fields and save.
+    cfg.set_node_id("n1");
+    cfg.set_node_key_pair("node-key-pem");
+    cfg.set_client_id("c1");
+    cfg.set_client_key_pair("client-key-pem");
+    cfg.save_identity(path.string());
+
+    const std::string saved = read_text(path);
+
+    // The identity nulls are gone.
+    CPPUNIT_ASSERT_EQUAL(std::string::npos, saved.find("\"nodeId\": null"));
+    CPPUNIT_ASSERT_EQUAL(std::string::npos, saved.find("\"clientId\": null"));
+
+    // The new identity values appear.
+    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"n1\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"clientId\": \"c1\"") != std::string::npos);
+
+    // Everything else is unchanged: unchanged keys should still exist.
+    CPPUNIT_ASSERT(saved.find("\"network\": \"test\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"irc.geekshed.net\"") != std::string::npos);
+
+    // Comments survive.
+    CPPUNIT_ASSERT(saved.find("//") != std::string::npos);
 }

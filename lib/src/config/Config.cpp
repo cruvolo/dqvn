@@ -563,6 +563,36 @@ Config::clear_node_comment()
     document_["node"].erase("comment");
 }
 
+std::string
+Config::node_id() const
+{
+    const nlohmann::json& node = document_["node"];
+    if (!node.contains("nodeId") || node["nodeId"].is_null())
+        return std::string();
+    return node["nodeId"].get<std::string>();
+}
+
+void
+Config::set_node_id(const std::string& id)
+{
+    document_["node"]["nodeId"] = id;
+}
+
+std::string
+Config::node_key_pair() const
+{
+    const nlohmann::json& node = document_["node"];
+    if (!node.contains("nodeKeyPair") || node["nodeKeyPair"].is_null())
+        return std::string();
+    return node["nodeKeyPair"].get<std::string>();
+}
+
+void
+Config::set_node_key_pair(const std::string& pem)
+{
+    document_["node"]["nodeKeyPair"] = pem;
+}
+
 std::optional<int>
 Config::client_assume_port() const
 {
@@ -675,6 +705,82 @@ void
 Config::clear_client_comment()
 {
     document_["client"].erase("comment");
+}
+
+std::string
+Config::client_id() const
+{
+    const nlohmann::json& client = document_["client"];
+    if (!client.contains("clientId") || client["clientId"].is_null())
+        return std::string();
+    return client["clientId"].get<std::string>();
+}
+
+void
+Config::set_client_id(const std::string& id)
+{
+    document_["client"]["clientId"] = id;
+}
+
+std::string
+Config::client_key_pair() const
+{
+    const nlohmann::json& client = document_["client"];
+    if (!client.contains("clientKeyPair") || client["clientKeyPair"].is_null())
+        return std::string();
+    return client["clientKeyPair"].get<std::string>();
+}
+
+void
+Config::set_client_key_pair(const std::string& pem)
+{
+    document_["client"]["clientKeyPair"] = pem;
+}
+
+void
+Config::save_identity(const std::string& path) const
+{
+    // Read the raw text so every comment and whitespace character is preserved.
+    std::string text = read_file(path);
+    bool modified = false;
+
+    // For each identity field that is non-null, replace `"key": null` (the
+    // default on-disk value) with the new JSON-encoded value.  The pattern is
+    // exact and unique; the trailing comma after null stays in place because it
+    // falls outside the matched string.  If the field already has a value on
+    // disk (from a prior run), find() returns npos and we skip it.
+    //
+    // Parent map and key pair, accessed only after the contains() guard.
+    auto safe_val = [&](const char* parent, const char* key) -> const nlohmann::json* {
+        const nlohmann::json& m = document_.at(parent);
+        if (m.contains(key) && !m[key].is_null())
+            return &m[key];
+        return nullptr;
+    };
+
+    struct Field { const char* key; const nlohmann::json* val; };
+    const Field fields[] = {
+        { "nodeId",       safe_val("node",   "nodeId") },
+        { "nodeKeyPair",  safe_val("node",   "nodeKeyPair") },
+        { "clientId",     safe_val("client", "clientId") },
+        { "clientKeyPair",safe_val("client", "clientKeyPair") },
+    };
+
+    for (const Field& f : fields) {
+        if (!f.val)
+            continue;
+        const std::string pattern = std::string("\"") + f.key + "\": null";
+        const std::string::size_type pos = text.find(pattern);
+        if (pos == std::string::npos)
+            continue;   // already set on disk from a prior run
+        const std::string replacement =
+            std::string("\"") + f.key + "\": " + f.val->dump();
+        text.replace(pos, pattern.size(), replacement);
+        modified = true;
+    }
+
+    if (modified)
+        write_file(path, text);
 }
 
 std::vector<Network>
