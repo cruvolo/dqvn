@@ -84,7 +84,8 @@ slowloris-style dribblers are bounded as well as large-frame senders.
 
 After validation of the hello messages, the listening node then enters the
 normal connection event handler, waiting for state change or requests from the
-peer.
+peer.  That the peer sent a nodeHello_v1 indicates the connection is
+node-to-node and not client-to-node.
 
 The connecting peer then should make the following requests:
 
@@ -101,7 +102,8 @@ have the same state and be in sync.
 
 After validation of the hello messages, the listening node then enters the
 normal connection event handler, waiting for state change or requests from the
-client.
+client.  That the peer sent a clientHello_v1 indicates the connection is
+client-to-node and not node-to-node.
 
 The connecting client should then make the following requests:
 
@@ -129,6 +131,7 @@ Semantics:
 * header may be altered as messages traverse from node to node
 * `msgId`, `msgType`, `src`, `dest`, `payload` and `signature` must not be modified
 * `msgId` must not be reused, ever
+* `msgType` indicates the payload message type, e.g. `nodeHello_v1`
 * `ttl` must be decremented for each hop
 * `dest` may be `*` to indicate broadcast messages
 * `sourceRoute`, if present, must be popped as the message traverses hop to hop
@@ -152,6 +155,11 @@ Semantics:
 
 Semantics: one hop, sent by listening node upon receiving a connection.  May
 also be sent from node to node upon connecting.
+
+After a listening node sends a `nodeHello_v1` upon connecting, it waits up to
+a configured time period (default 10 seconds) to receive a `nodeHello_v1` or
+`clientHello_v1` in response.  If a valid hello message is not received in
+that time period, the connection must be terminated.
 
 ```json
 {
