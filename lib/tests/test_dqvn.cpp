@@ -42,6 +42,7 @@
 #include "PublicIpAddress.h"
 #include "Qso.h"
 #include "Timestamp.h"
+#include "Util.h"
 
 // The other suites call into dqvn with fully qualified names; the
 // HashProfileSuite below uses the class heavily, so bring just that one name
@@ -2250,6 +2251,72 @@ public:
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(LogSuite);
+
+// ---------------------------------------------------------------------------
+// UtilSuite: random_alphanumeric() utility
+// ---------------------------------------------------------------------------
+
+class UtilSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(UtilSuite);
+    CPPUNIT_TEST(testRandomAlphanumericLength);
+    CPPUNIT_TEST(testRandomAlphanumericFirstCharIsLetter);
+    CPPUNIT_TEST(testRandomAlphanumericAllAlnum);
+    CPPUNIT_TEST(testRandomAlphanumericNonDeterministic);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testRandomAlphanumericLength();
+    void testRandomAlphanumericFirstCharIsLetter();
+    void testRandomAlphanumericAllAlnum();
+    void testRandomAlphanumericNonDeterministic();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(UtilSuite);
+
+void
+UtilSuite::testRandomAlphanumericLength()
+{
+    CPPUNIT_ASSERT_EQUAL(std::size_t(0), dqvn::random_alphanumeric(0).size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), dqvn::random_alphanumeric(1).size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(8), dqvn::random_alphanumeric(8).size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(16), dqvn::random_alphanumeric(16).size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(64), dqvn::random_alphanumeric(64).size());
+}
+
+void
+UtilSuite::testRandomAlphanumericFirstCharIsLetter()
+{
+    for (int i = 0; i < 1000; ++i) {
+        const std::string s = dqvn::random_alphanumeric(16);
+        CPPUNIT_ASSERT(s.size() == 16);
+        const char c = s[0];
+        CPPUNIT_ASSERT((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
+    }
+}
+
+void
+UtilSuite::testRandomAlphanumericAllAlnum()
+{
+    const std::string s = dqvn::random_alphanumeric(256);
+    CPPUNIT_ASSERT(s.size() == 256);
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        CPPUNIT_ASSERT((c >= 'a' && c <= 'z') ||
+                       (c >= 'A' && c <= 'Z') ||
+                       (c >= '0' && c <= '9'));
+    }
+}
+
+void
+UtilSuite::testRandomAlphanumericNonDeterministic()
+{
+    // Two consecutive calls should produce different results with overwhelming
+    // probability (collision odds for 16-char strings are 1/62^16).
+    const std::string a = dqvn::random_alphanumeric(16);
+    const std::string b = dqvn::random_alphanumeric(16);
+    CPPUNIT_ASSERT(a != b);
+}
 
 void
 LogSuite::testFileSinkSeverityFiltering()
