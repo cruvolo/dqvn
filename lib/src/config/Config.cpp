@@ -750,6 +750,12 @@ Config::save_identity(const std::string& path) const
     // falls outside the matched string.  If the field already has a value on
     // disk (from a prior run), find() returns npos and we skip it.
     //
+    // If `"key": null` is not found but the field has a value, the key may be
+    // absent entirely (e.g. a hand-edited config that removed it).  In that
+    // case find the parent object in the raw text and insert the field before
+    // its closing brace.  A leading comma is added when the object already
+    // contains fields.
+    //
     // Parent map and key pair, accessed only after the contains() guard.
     auto safe_val = [&](const char* parent, const char* key) -> const nlohmann::json* {
         const nlohmann::json& m = document_.at(parent);
@@ -758,12 +764,12 @@ Config::save_identity(const std::string& path) const
         return nullptr;
     };
 
-    struct Field { const char* key; const nlohmann::json* val; };
+    struct Field { const char* key; const char* parent; const nlohmann::json* val; };
     const Field fields[] = {
-        { "nodeId",       safe_val("node",   "nodeId") },
-        { "nodeKeyPair",  safe_val("node",   "nodeKeyPair") },
-        { "clientId",     safe_val("client", "clientId") },
-        { "clientKeyPair",safe_val("client", "clientKeyPair") },
+        { "nodeId",       "node",   safe_val("node",   "nodeId") },
+        { "nodeKeyPair",  "node",   safe_val("node",   "nodeKeyPair") },
+        { "clientId",     "client", safe_val("client", "clientId") },
+        { "clientKeyPair","client", safe_val("client", "clientKeyPair") },
     };
 
     for (const Field& f : fields) {
@@ -771,11 +777,61 @@ Config::save_identity(const std::string& path) const
             continue;
         const std::string pattern = std::string("\"") + f.key + "\": null";
         const std::string::size_type pos = text.find(pattern);
-        if (pos == std::string::npos)
-            continue;   // already set on disk from a prior run
-        const std::string replacement =
-            std::string("\"") + f.key + "\": " + f.val->dump();
-        text.replace(pos, pattern.size(), replacement);
+        if (pos != std::string::npos) {
+            const std::string replacement =
+                std::string("\"") + f.key + "\": " + f.val->dump();
+            text.replace(pos, pattern.size(), replacement);
+            modified = true;
+            continue;
+        }
+        // Field not found as null in the raw text -- it may be absent
+        // entirely.  Find the parent object and insert before its closing
+        // brace.  If the key already appears on disk (set by a prior run),
+        // this is a no-op.
+        const std::string key_check = std::string("\"") + f.key + "\":";
+        if (text.find(key_check) != std::string::npos)
+            continue;
+        const std::string parent_str = std::string("\"") + f.parent + "\":";
+        std::string::size_type pk = text.find(parent_str);
+        if (pk == std::string::npos)
+            continue;
+        pk += parent_str.size();
+        pk = text.find_first_not_of(" \t\n\r", pk);
+        if (pk == std::string::npos || text[pk] != '{')
+            continue;
+
+        // pk is at '{' -- find the matching '}' with brace/string awareness.
+        int depth = 1;
+        bool in_str = false;
+        bool esc = false;
+        std::string::size_type i = pk + 1;
+        for (; i < text.size() && depth > 0; ++i) {
+            if (esc) { esc = false; continue; }
+            if (text[i] == '\\') { esc = true; continue; }
+            if (text[i] == '"') { in_str = !in_str; continue; }
+            if (in_str) continue;
+            if (text[i] == '{') ++depth;
+            else if (text[i] == '}') --depth;
+        }
+        // i is one past the matching '}'
+        const std::string::size_type close_brace = i - 1;
+
+        // Check whether the object is empty (only whitespace between braces).
+        const std::string inner = text.substr(pk + 1, close_brace - pk - 1);
+        const bool empty = inner.find_first_not_of(" \t\n\r") == std::string::npos;
+
+        std::string insertion = std::string("\n    \"") + f.key + "\": " + f.val->dump();
+        if (empty) {
+            insertion += "\n";
+        } else {
+            // If the last non-whitespace character is not a comma (JSONC
+            // trailing comma), add one before the new field.
+            const auto last_nw = inner.find_last_not_of(" \t\n\r");
+            if (last_nw == std::string::npos || inner[last_nw] != ',')
+                insertion = "," + insertion;
+            insertion += "\n";
+        }
+        text.insert(close_brace, insertion);
         modified = true;
     }
 

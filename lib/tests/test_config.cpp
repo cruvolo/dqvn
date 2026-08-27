@@ -69,6 +69,7 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNodeIdentityGettersAndSetters);
     CPPUNIT_TEST(testClientIdentityGettersAndSetters);
     CPPUNIT_TEST(testSaveIdentityPreservesComments);
+    CPPUNIT_TEST(testSaveIdentityAddsMissingFields);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -92,6 +93,7 @@ public:
     void testNodeIdentityGettersAndSetters();
     void testClientIdentityGettersAndSetters();
     void testSaveIdentityPreservesComments();
+    void testSaveIdentityAddsMissingFields();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
@@ -568,5 +570,40 @@ ConfigSuite::testSaveIdentityPreservesComments()
     CPPUNIT_ASSERT(saved.find("\"irc.geekshed.net\"") != std::string::npos);
 
     // Comments survive.
+    CPPUNIT_ASSERT(saved.find("//") != std::string::npos);
+}
+
+void
+ConfigSuite::testSaveIdentityAddsMissingFields()
+{
+    // A config file that has the "node" and "client" objects but no identity
+    // fields at all.  save_identity() must insert them before the closing
+    // brace of the parent object.
+    const fs::path path = scratch_dir() / "config-no-id.jsonc";
+    write_text(path,
+        "{\n"
+        "    \"network\": \"test\",\n"
+        "    // user-removed identity fields\n"
+        "    \"node\": {\n"
+        "        \"comment\": \"test node\"\n"
+        "    },\n"
+        "    \"client\": {\n"
+        "    }\n"
+        "}\n");
+
+    dqvn::config::Config cfg(path.string());
+    cfg.set_node_id("n_test");
+    cfg.set_node_key_pair("test-node-key");
+    cfg.set_client_id("c_test");
+    cfg.set_client_key_pair("test-client-key");
+    cfg.save_identity(path.string());
+
+    const std::string saved = read_text(path);
+    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"n_test\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"nodeKeyPair\": \"test-node-key\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"clientId\": \"c_test\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"clientKeyPair\": \"test-client-key\"") != std::string::npos);
+
+    // Non-identity code comments survive.
     CPPUNIT_ASSERT(saved.find("//") != std::string::npos);
 }
