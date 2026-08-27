@@ -248,6 +248,8 @@ Log::init(const Config& config)
             boost::log::keywords::file_name = fc.path,
             boost::log::keywords::rotation_size = rotation_size,
             boost::log::keywords::auto_flush = fc.auto_flush);
+        // Append to the log file on each startup instead of overwriting.
+        backend->set_open_mode(std::ios_base::app);
 
         if (fc.max_files > 0) {
             // The file collector scans the log directory for rotated files
