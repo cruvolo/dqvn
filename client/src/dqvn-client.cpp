@@ -423,6 +423,23 @@ main(int argc, char* argv[])
         config.min_severity = dqvn::Severity::debug;
     Log::init(config);
 
+    // On first startup the client has no identity: clientId and clientKeyPair
+    // are null in the default configuration.  Generate a random alphanumeric ID
+    // and an Ed25519 signing keypair, persist them to the config file
+    // (preserving comments via save_identity()), and log what was generated.
+    // This runs after Log::init() so the log message goes to the configured
+    // log sink (stdout by default), not stderr.
+    if (cfg->client_id().empty()) {
+        const std::string id = "c" + dqvn::random_alphanumeric(15);
+        Log::info() << "generated new client identity: " << id;
+        const dqvn::crypto::Ed25519KeyPair keypair =
+            dqvn::crypto::Ed25519KeyPair::generate();
+        const std::string pem = keypair.private_key_pem();
+        cfg->set_client_id(id);
+        cfg->set_client_key_pair(pem);
+        cfg->save_identity(config_path);
+    }
+
     // Seed the peer cache from the configured network's peerDiscoveryDNS name
     // before IRC discovery: every A and AAAA address of the seed host becomes
     // a peer on the network's default node port, so the client begins with

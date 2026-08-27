@@ -24,6 +24,8 @@
 #include <PeerCache.h>
 #include <Platform.h>
 #include <PublicIpAddress.h>
+#include <Util.h>
+#include <crypto/Ed25519KeyPair.h>
 #include <libdqvn.h>
 
 #include "TcpServer.h"
@@ -343,6 +345,23 @@ main(int argc, char* argv[])
             dqvn::Platform::instance().daemonize();
 
         Log::init(config);
+
+        // On first startup the node has no identity: nodeId and nodeKeyPair are
+        // null in the default configuration.  Generate a random alphanumeric ID
+        // and an Ed25519 signing keypair, persist them to the config file
+        // (preserving comments via save_identity()), and log what was generated.
+        // This runs after Log::init() so the log message goes to the configured
+        // log sink (file or console), not stderr.
+        if (cfg.node_id().empty()) {
+            const std::string id = "n" + dqvn::random_alphanumeric(15);
+            Log::info() << "generated new node identity: " << id;
+            const dqvn::crypto::Ed25519KeyPair keypair =
+                dqvn::crypto::Ed25519KeyPair::generate();
+            const std::string pem = keypair.private_key_pem();
+            cfg.set_node_id(id);
+            cfg.set_node_key_pair(pem);
+            cfg.save_identity(config_path);
+        }
 
         // The daemon event loop: the TCP listener services incoming
         // connections asynchronously, and a signal_set stops the loop on
