@@ -1,8 +1,14 @@
 {
   "network": "test",    // which network profile to use, matched to the "name" key;
-  //"callsign": "N0CALL", // optional, used to populate some fields
+  //"callsign": "N0CALL", // optional, used to populate some fields like comment below
 
   "node": {
+    // node identity and key; null by default, to be populated on first time node startup
+    "nodeId": null,
+    "nodeKeyPair": null,
+
+    "comment": "Welcome to DQVN node operated by %%CALLSIGN%%; see qrz.com for contact info",
+
     // IP_ADDR_ANY means listen on all IPs; may otherwise specify the bind address here
     "listenAddr": "IP_ADDR_ANY",
     //"listenPort": 16240,  // use this to override the default port for the network
@@ -17,12 +23,36 @@
     //    Linux: $XDG_CONFIG_HOME/dqvn/  --OR--  $HOME/.config/dqvn/
     //    MacOS: $HOME/Library/Application Support/dqvn/
     //    Windows: %APPDATA%\dqvn\
-    "logDir": "%%CONFIGDIR%%/logs"
+    "logDir": "%%CONFIGDIR%%/logs",
+
+    "helloTimeout": 10,     // seconds - time to wait for a valid hello message
+    "idlePingInterval": 60, // seconds - listening node: send pings after 60 seconds of idle time
+    "idlePingTimeout": 90,  // seconds - connecting node: no valid pings seen during this time period?  then send a ping
+    "pongTimeout": 30,      // seconds - time to wait for a valid pong reply
+
+    "maxNodes": 30,         // maximum number of nodes to allow to be connected; TODO: tune this to a resonable default
+    "maxClients": 30,       // maximum number of clients to allow to be connected; TODO: tune this to a resonable default
+
+    "nodeConnectTimeout": 10,       // seconds - time to wait for a node to accept the TCP connection before moving on
+    "connectRetryBackoffMax": 300  // seconds - maximum interval between connection attempts for a particular node
   },
 
   "client": {
+    // client identity and key; null by default, to be populated on first time node startup
+    "clientId": null,
+    "clientKeyPair": null,
+
+    "comment": "DQVN client operated by %%CALLSIGN%%; see qrz.com for contact info",
+
     // Set the default port to connect to, overrides the network default
     //"assumePort": 16240
+
+    "helloTimeout": 10,      // seconds - time to wait for a valid hello message
+    "idlePingTimeout": 90,   // seconds - client: no valid pings seen during this time period?  then send a ping
+    "pongTimeout": 30,       // seconds - time to wait for a valid pong reply
+
+    "nodeConnectTimeout": 10,       // seconds - time to wait for a node to accept the TCP connection before moving on
+    "connectRetryBackoffMax": 300  // seconds - maximum interval between connection attempts for a particular node
   },
 
   "networks": [

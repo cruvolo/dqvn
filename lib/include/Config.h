@@ -152,6 +152,50 @@ namespace dqvn::config
         std::string node_log_dir() const;
         void set_node_log_dir(const std::string& dir);
 
+        // Timeout in seconds to wait for a valid hello message after a
+        // connection is established.  Defaults from config-default.jsonc.
+        int node_hello_timeout() const;
+        void set_node_hello_timeout(int seconds);
+
+        // Seconds of idle time before the listening node sends a ping.
+        int node_idle_ping_interval() const;
+        void set_node_idle_ping_interval(int seconds);
+
+        // Seconds without valid messages before the connecting node sends a
+        // ping (node perspective).
+        int node_idle_ping_timeout() const;
+        void set_node_idle_ping_timeout(int seconds);
+
+        // Seconds to wait for a pong reply after sending a ping.
+        int node_pong_timeout() const;
+        void set_node_pong_timeout(int seconds);
+
+        // Maximum number of concurrent connected peer nodes.
+        int node_max_nodes() const;
+        void set_node_max_nodes(int count);
+
+        // Maximum number of concurrent connected clients.
+        int node_max_clients() const;
+        void set_node_max_clients(int count);
+
+        // Seconds to wait for a remote node to accept a TCP connection before
+        // giving up on that attempt.
+        int node_connect_timeout() const;
+        void set_node_connect_timeout(int seconds);
+
+        // Maximum interval in seconds between connection retry attempts to a
+        // particular peer (exponential backoff ceiling).
+        int node_connect_retry_backoff_max() const;
+        void set_node_connect_retry_backoff_max(int seconds);
+
+        // Node comment, with %%CALLSIGN%% not yet expanded.
+        std::string node_comment_raw() const;
+        // Node comment with %%CALLSIGN%% replaced by the configured callsign,
+        // or the raw value when no callsign is configured.
+        std::string node_comment() const;
+        void set_node_comment(const std::string& comment);
+        void clear_node_comment();
+
         // --- client ---
 
         // Optional fixed port the client connects to, overriding the active
@@ -159,6 +203,37 @@ namespace dqvn::config
         std::optional<int> client_assume_port() const;
         void set_client_assume_port(int port);
         void clear_client_assume_port();
+
+        // Timeout in seconds to wait for a valid hello message after
+        // connecting to a node.
+        int client_hello_timeout() const;
+        void set_client_hello_timeout(int seconds);
+
+        // Seconds without valid messages before the client sends a ping.
+        int client_idle_ping_timeout() const;
+        void set_client_idle_ping_timeout(int seconds);
+
+        // Seconds to wait for a pong reply after sending a ping.
+        int client_pong_timeout() const;
+        void set_client_pong_timeout(int seconds);
+
+        // Seconds to wait for a node to accept the TCP connection before
+        // giving up on that attempt.
+        int client_connect_timeout() const;
+        void set_client_connect_timeout(int seconds);
+
+        // Maximum interval in seconds between connection retry attempts
+        // (exponential backoff ceiling).
+        int client_connect_retry_backoff_max() const;
+        void set_client_connect_retry_backoff_max(int seconds);
+
+        // Client comment, with %%CALLSIGN%% not yet expanded.
+        std::string client_comment_raw() const;
+        // Client comment with %%CALLSIGN%% replaced by the configured callsign,
+        // or the raw value when no callsign is configured.
+        std::string client_comment() const;
+        void set_client_comment(const std::string& comment);
+        void clear_client_comment();
 
         // --- networks ---
 
@@ -178,6 +253,11 @@ namespace dqvn::config
         // Verify the merged document satisfies the schema so every getter is
         // safe to call.  Throws std::runtime_error on the first violation.
         void validate() const;
+
+        // Replace every %%CALLSIGN%% placeholder in `value` with the configured
+        // callsign from `callsign()`, or leave the placeholder in place when no
+        // callsign is configured.
+        std::string resolve_callsign_placeholders(const std::string& value) const;
 
         nlohmann::json document_;
     };

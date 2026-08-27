@@ -64,6 +64,8 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testBadConfigThrows);
     CPPUNIT_TEST(testLogDirPlaceholderResolved);
     CPPUNIT_TEST(testAdvertiseAddrOptional);
+    CPPUNIT_TEST(testNodeCommentCallsignSubstitution);
+    CPPUNIT_TEST(testClientCommentCallsignSubstitution);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -82,6 +84,8 @@ public:
     void testBadConfigThrows();
     void testLogDirPlaceholderResolved();
     void testAdvertiseAddrOptional();
+    void testNodeCommentCallsignSubstitution();
+    void testClientCommentCallsignSubstitution();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
@@ -376,4 +380,81 @@ ConfigSuite::testLogDirPlaceholderResolved()
 
     cfg.set_node_log_dir("/var/log/dqvn");
     CPPUNIT_ASSERT_EQUAL(std::string("/var/log/dqvn"), cfg.node_log_dir());
+}
+
+// The default node comment carries a %%CALLSIGN%% placeholder.  When no callsign
+// is configured, the placeholder is preserved.  Setting a callsign replaces it.
+// Raw access returns the unexpanded text; clear removes the field.
+void
+ConfigSuite::testNodeCommentCallsignSubstitution()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    dqvn::config::Config cfg(path.string());
+
+    // Default comment with %%CALLSIGN%% and no callsign set: placeholder stays.
+    CPPUNIT_ASSERT(cfg.callsign().empty());
+    const std::string raw_default = cfg.node_comment_raw();
+    CPPUNIT_ASSERT(raw_default.find("%%CALLSIGN%%") != std::string::npos);
+    const std::string expanded = cfg.node_comment();
+    // Since callsign is empty, resolved() leaves the placeholder in place.
+    CPPUNIT_ASSERT_EQUAL(raw_default, expanded);
+
+    // Set a callsign: %%CALLSIGN%% is replaced.
+    cfg.set_callsign("K2CR");
+    const std::string with_cs = cfg.node_comment();
+    CPPUNIT_ASSERT(with_cs.find("K2CR") != std::string::npos);
+    CPPUNIT_ASSERT(with_cs.find("%%CALLSIGN%%") == std::string::npos);
+    // The raw getter still returns the unexpanded placeholder.
+    CPPUNIT_ASSERT(cfg.node_comment_raw().find("%%CALLSIGN%%") != std::string::npos);
+
+    // Set a custom comment without any placeholder: passes through unchanged.
+    cfg.set_node_comment("a static message");
+    CPPUNIT_ASSERT_EQUAL(std::string("a static message"), cfg.node_comment());
+    CPPUNIT_ASSERT_EQUAL(std::string("a static message"), cfg.node_comment_raw());
+
+    // Custom comment with placeholder and callsign set: substitution happens.
+    cfg.set_node_comment("contact %%CALLSIGN%% on QRZ");
+    CPPUNIT_ASSERT_EQUAL(std::string("contact K2CR on QRZ"), cfg.node_comment());
+    CPPUNIT_ASSERT_EQUAL(std::string("contact %%CALLSIGN%% on QRZ"), cfg.node_comment_raw());
+
+    // Clear the comment: falls back to the default (with %%CALLSIGN%% expanded).
+    cfg.clear_node_comment();
+    const std::string default_expanded = cfg.node_comment();
+    CPPUNIT_ASSERT(default_expanded.find("K2CR") != std::string::npos);
+    CPPUNIT_ASSERT(default_expanded.find("%%CALLSIGN%%") == std::string::npos);
+    CPPUNIT_ASSERT(cfg.node_comment_raw().find("%%CALLSIGN%%") != std::string::npos);
+}
+
+// The default client comment also carries a %%CALLSIGN%% placeholder, with the
+// same substitution rules as the node comment.
+void
+ConfigSuite::testClientCommentCallsignSubstitution()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    dqvn::config::Config cfg(path.string());
+
+    // Default comment with %%CALLSIGN%% and no callsign set: placeholder stays.
+    cfg.clear_callsign();
+    const std::string raw_default = cfg.client_comment_raw();
+    CPPUNIT_ASSERT(raw_default.find("%%CALLSIGN%%") != std::string::npos);
+    CPPUNIT_ASSERT_EQUAL(raw_default, cfg.client_comment());
+
+    // Set a callsign: %%CALLSIGN%% is replaced.
+    cfg.set_callsign("K2CR");
+    const std::string with_cs = cfg.client_comment();
+    CPPUNIT_ASSERT(with_cs.find("K2CR") != std::string::npos);
+    CPPUNIT_ASSERT(with_cs.find("%%CALLSIGN%%") == std::string::npos);
+    CPPUNIT_ASSERT(cfg.client_comment_raw().find("%%CALLSIGN%%") != std::string::npos);
+
+    // Custom comment passes through.
+    cfg.set_client_comment("client id: %%CALLSIGN%%");
+    CPPUNIT_ASSERT_EQUAL(std::string("client id: K2CR"), cfg.client_comment());
+    CPPUNIT_ASSERT_EQUAL(std::string("client id: %%CALLSIGN%%"), cfg.client_comment_raw());
+
+    // Clear the comment: falls back to the default (with %%CALLSIGN%% expanded).
+    cfg.clear_client_comment();
+    const std::string default_client_expanded = cfg.client_comment();
+    CPPUNIT_ASSERT(default_client_expanded.find("K2CR") != std::string::npos);
+    CPPUNIT_ASSERT(default_client_expanded.find("%%CALLSIGN%%") == std::string::npos);
+    CPPUNIT_ASSERT(cfg.client_comment_raw().find("%%CALLSIGN%%") != std::string::npos);
 }

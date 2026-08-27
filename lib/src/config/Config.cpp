@@ -228,6 +228,32 @@ Config::resolve_placeholders(const std::string& value)
     return result;
 }
 
+std::string
+Config::resolve_callsign_placeholders(const std::string& value) const
+{
+    static const char kPlaceholder[] = "%%CALLSIGN%%";
+    std::string result;
+    result.reserve(value.size());
+    std::size_t pos = 0;
+    while (pos < value.size()) {
+        const std::size_t found = value.find(kPlaceholder, pos);
+        if (found == std::string::npos) {
+            result.append(value, pos, std::string::npos);
+            break;
+        }
+        result.append(value, pos, found - pos);
+        const std::string cs = callsign();
+        if (cs.empty()) {
+            // No callsign configured; leave %%CALLSIGN%% in place.
+            result += kPlaceholder;
+        } else {
+            result += cs;
+        }
+        pos = found + sizeof(kPlaceholder) - 1;
+    }
+    return result;
+}
+
 Config::Config(const std::string& path)
 {
     load(path);
@@ -405,6 +431,138 @@ Config::set_node_log_dir(const std::string& dir)
     document_["node"]["logDir"] = dir;
 }
 
+int
+Config::node_hello_timeout() const
+{
+    return document_["node"].value(
+        "helloTimeout", default_document()["node"].value("helloTimeout", 10));
+}
+
+void
+Config::set_node_hello_timeout(int seconds)
+{
+    document_["node"]["helloTimeout"] = seconds;
+}
+
+int
+Config::node_idle_ping_interval() const
+{
+    return document_["node"].value(
+        "idlePingInterval", default_document()["node"].value("idlePingInterval", 60));
+}
+
+void
+Config::set_node_idle_ping_interval(int seconds)
+{
+    document_["node"]["idlePingInterval"] = seconds;
+}
+
+int
+Config::node_idle_ping_timeout() const
+{
+    return document_["node"].value(
+        "idlePingTimeout", default_document()["node"].value("idlePingTimeout", 90));
+}
+
+void
+Config::set_node_idle_ping_timeout(int seconds)
+{
+    document_["node"]["idlePingTimeout"] = seconds;
+}
+
+int
+Config::node_pong_timeout() const
+{
+    return document_["node"].value(
+        "pongTimeout", default_document()["node"].value("pongTimeout", 30));
+}
+
+void
+Config::set_node_pong_timeout(int seconds)
+{
+    document_["node"]["pongTimeout"] = seconds;
+}
+
+int
+Config::node_max_nodes() const
+{
+    return document_["node"].value(
+        "maxNodes", default_document()["node"].value("maxNodes", 30));
+}
+
+void
+Config::set_node_max_nodes(int count)
+{
+    document_["node"]["maxNodes"] = count;
+}
+
+int
+Config::node_max_clients() const
+{
+    return document_["node"].value(
+        "maxClients", default_document()["node"].value("maxClients", 30));
+}
+
+void
+Config::set_node_max_clients(int count)
+{
+    document_["node"]["maxClients"] = count;
+}
+
+int
+Config::node_connect_timeout() const
+{
+    return document_["node"].value(
+        "nodeConnectTimeout", default_document()["node"].value("nodeConnectTimeout", 10));
+}
+
+void
+Config::set_node_connect_timeout(int seconds)
+{
+    document_["node"]["nodeConnectTimeout"] = seconds;
+}
+
+int
+Config::node_connect_retry_backoff_max() const
+{
+    return document_["node"].value(
+        "connectRetryBackoffMax", default_document()["node"].value("connectRetryBackoffMax", 300));
+}
+
+void
+Config::set_node_connect_retry_backoff_max(int seconds)
+{
+    document_["node"]["connectRetryBackoffMax"] = seconds;
+}
+
+std::string
+Config::node_comment_raw() const
+{
+    return document_["node"].value(
+        "comment", default_document()["node"].value("comment", std::string()));
+}
+
+std::string
+Config::node_comment() const
+{
+    const std::string raw = node_comment_raw();
+    if (raw.empty())
+        return raw;
+    return resolve_callsign_placeholders(raw);
+}
+
+void
+Config::set_node_comment(const std::string& comment)
+{
+    document_["node"]["comment"] = comment;
+}
+
+void
+Config::clear_node_comment()
+{
+    document_["node"].erase("comment");
+}
+
 std::optional<int>
 Config::client_assume_port() const
 {
@@ -424,6 +582,99 @@ void
 Config::clear_client_assume_port()
 {
     document_["client"].erase("assumePort");
+}
+
+int
+Config::client_hello_timeout() const
+{
+    return document_["client"].value(
+        "helloTimeout", default_document()["client"].value("helloTimeout", 10));
+}
+
+void
+Config::set_client_hello_timeout(int seconds)
+{
+    document_["client"]["helloTimeout"] = seconds;
+}
+
+int
+Config::client_idle_ping_timeout() const
+{
+    return document_["client"].value(
+        "idlePingTimeout", default_document()["client"].value("idlePingTimeout", 90));
+}
+
+void
+Config::set_client_idle_ping_timeout(int seconds)
+{
+    document_["client"]["idlePingTimeout"] = seconds;
+}
+
+int
+Config::client_pong_timeout() const
+{
+    return document_["client"].value(
+        "pongTimeout", default_document()["client"].value("pongTimeout", 30));
+}
+
+void
+Config::set_client_pong_timeout(int seconds)
+{
+    document_["client"]["pongTimeout"] = seconds;
+}
+
+int
+Config::client_connect_timeout() const
+{
+    return document_["client"].value(
+        "nodeConnectTimeout", default_document()["client"].value("nodeConnectTimeout", 10));
+}
+
+void
+Config::set_client_connect_timeout(int seconds)
+{
+    document_["client"]["nodeConnectTimeout"] = seconds;
+}
+
+int
+Config::client_connect_retry_backoff_max() const
+{
+    return document_["client"].value(
+        "connectRetryBackoffMax", default_document()["client"].value("connectRetryBackoffMax", 300));
+}
+
+void
+Config::set_client_connect_retry_backoff_max(int seconds)
+{
+    document_["client"]["connectRetryBackoffMax"] = seconds;
+}
+
+std::string
+Config::client_comment_raw() const
+{
+    return document_["client"].value(
+        "comment", default_document()["client"].value("comment", std::string()));
+}
+
+std::string
+Config::client_comment() const
+{
+    const std::string raw = client_comment_raw();
+    if (raw.empty())
+        return raw;
+    return resolve_callsign_placeholders(raw);
+}
+
+void
+Config::set_client_comment(const std::string& comment)
+{
+    document_["client"]["comment"] = comment;
+}
+
+void
+Config::clear_client_comment()
+{
+    document_["client"].erase("comment");
 }
 
 std::vector<Network>
