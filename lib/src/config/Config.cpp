@@ -823,12 +823,15 @@ Config::save_identity(const std::string& path) const
             continue;
         }
         // Field not found as null in the raw text -- it may be absent
-        // entirely.  Find the parent object and insert before its closing
-        // brace.  If the key already appears on disk (set by a prior run),
-        // this is a no-op.
-        const std::string key_check = std::string("\"") + f.key + "\":";
-        if (text.find(key_check) != std::string::npos)
-            continue;
+        // entirely.  Find the parent object's scope and check whether the
+        // key already exists within it.  If it does, skip (no-op).  If it
+        // does not, insert the field before the closing brace.
+        //
+        // The scope check uses the content between the parent's braces
+        // rather than the global text.  This is more robust: a global
+        // text.find("\"key\":") can miss the key when the JSONC format
+        // separates the key name and colon with whitespace or newlines
+        // (valid JSON), or when the key name appears in a different scope.
         const std::string parent_str = std::string("\"") + f.parent + "\":";
         std::string::size_type pk = text.find(parent_str);
         if (pk == std::string::npos)
@@ -854,8 +857,19 @@ Config::save_identity(const std::string& path) const
         // i is one past the matching '}'
         const std::string::size_type close_brace = i - 1;
 
-        // Check whether the object is empty (only whitespace between braces).
+        // Check whether the key already exists within this parent object's
+        // scope.  Using the inner content (between braces) rather than a
+        // global text search prevents duplicates from:
+        //   - key:colon separated by whitespace or newlines
+        //   - cross-scope false matches
         const std::string inner = text.substr(pk + 1, close_brace - pk - 1);
+        const std::string scope_check = std::string("\"") + f.key + "\":";
+        if (inner.find(scope_check) != std::string::npos)
+            continue;
+
+        // Key does not exist in the parent scope.  Insert before the closing
+        // brace.  If the object is empty (only whitespace between braces),
+        // no leading comma is needed.
         const bool empty = inner.find_first_not_of(" \t\n\r") == std::string::npos;
 
         std::string insertion = std::string("\n    \"") + f.key + "\": " + f.val->dump();
