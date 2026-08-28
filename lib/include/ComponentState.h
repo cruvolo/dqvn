@@ -37,6 +37,7 @@ namespace dqvn
     // Whether the remote end of a connection is a DQVN validation node
     // or a DQVN client.
     enum class ConnectionType {
+        unknown,
         node,
         client
     };
