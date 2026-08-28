@@ -1,0 +1,93 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: GPLv3 only
+
+#ifndef DQVN_NODE_PEERCONNECTION_H
+#define DQVN_NODE_PEERCONNECTION_H
+
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/streambuf.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+
+#include <ComponentState.h>
+
+#include "NodeState.h"
+
+namespace dqvn::node
+{
+
+    // Per-connection async handler for a single peer connection.
+    //
+    // Implements the protocol handshake state machine:
+    //   disconnected -> connecting -> hello_wait -> established
+    //
+    // On accept the node sends a NodeHello (dest="*") and waits for the peer's
+    // hello response (nodeHello_v1 or clientHello_v1).  Any other message type
+    // in hello_wait is logged but ignored; a parse failure or oversized frame
+    // closes the connection immediately.
+    //
+    // Holds a shared_ptr to itself (enable_shared_from_this) so that async
+    // read/write handlers keep the object alive while I/O is pending.  When
+    // the connection closes the last shared_ptr drops and the object is
+    // destroyed.
+    class PeerConnection : public std::enable_shared_from_this<PeerConnection>
+    {
+    public:
+        // Construct a handler for an accepted socket.  `node` provides the
+        // local identity (id, keypair) for signing the NodeHello and the
+        // connection tracking list; `conn_idx` is the slot in node.connections()
+        // that this peer occupies.
+        PeerConnection(boost::asio::ip::tcp::socket socket,
+                       NodeState& node,
+                       size_t conn_idx);
+
+        ~PeerConnection();
+
+        // Begin the handshake: log the origin, send NodeHello (dest="*"),
+        // transition to hello_wait, and start reading responses.
+        void start();
+
+        // The human-readable origin string ("host:port") of the remote peer.
+        const std::string& origin() const { return origin_; }
+
+    private:
+        // Maximum accepted frame size.  A single DQVN message is well under
+        // 1 MiB; this limit prevents memory exhaustion from a slow-drip peer
+        // that never sends a newline.
+        static constexpr std::size_t kMaxFrameSize = 1 * 1024 * 1024;
+
+        // Start an async read for a newline-delimited line.
+        void do_read();
+
+        // Completion handler for do_read.
+        void on_read(const boost::system::error_code& ec, std::size_t n);
+
+        // Build and send a NodeHello message.
+        void send_hello();
+
+        // Close the connection and update the tracked state.
+        void close();
+
+        // Set the internal state and propagate to NodeState's tracked connection.
+        void set_state(ConnectionState s);
+
+        // Parse `line` as a JSON frame and dispatch according to the current
+        // handshake state.
+        void handle_frame(const std::string& line);
+
+        boost::asio::ip::tcp::socket socket_;
+        std::string origin_;
+        ConnectionState state_ = ConnectionState::disconnected;
+        NodeState& node_;
+        size_t conn_idx_;
+
+        boost::asio::streambuf read_buf_;
+        uint64_t total_bytes_ = 0;
+    };
+
+} // namespace dqvn::node
+
+#endif

@@ -4,6 +4,9 @@
 #include "TcpServer.h"
 
 #include <Log.h>
+#include <Message.h>
+
+#include "PeerConnection.h"
 
 #if defined(_WIN32)
 #include <winsock2.h>       // SO_EXCLUSIVEADDRUSE, SOL_SOCKET, SOCKET_ERROR
@@ -31,21 +34,6 @@ namespace node
 namespace
 {
 
-// Render an endpoint as "host:port" for logs, collapsing IPv4-mapped IPv6
-// addresses (::ffff:1.2.3.4) back to the plain IPv4 form so that a dual-stack
-// listener reports a v4 peer's true origin.
-std::string
-origin_string(const boost::asio::ip::tcp::endpoint& ep)
-{
-    const boost::asio::ip::address addr = ep.address();
-    std::string host;
-    if (addr.is_v6() && addr.to_v6().is_v4_mapped())
-        host = addr.to_v6().to_v4().to_string();
-    else
-        host = addr.to_string();
-    return host + ":" + std::to_string(ep.port());
-}
-
 // Render a bound listen address for the listener log, bracketing an IPv6
 // address ([::], [::1]) so the "host:port" reading is unambiguous; IPv4 and
 // the v6 wildcard render without brackets ("0.0.0.0", "127.0.0.1").
@@ -57,57 +45,6 @@ address_string(const boost::asio::ip::address& addr)
         return "[" + text + "]";
     return text;
 }
-
-// One accepted connection.  It holds a shared_ptr to itself for as long as the
-// socket is open, so it survives while asynchronous reads are pending and is
-// released (and destroyed) when the peer closes or the read fails.
-class Connection : public std::enable_shared_from_this<Connection>
-{
-public:
-    explicit Connection(boost::asio::ip::tcp::socket socket)
-        : socket_(std::move(socket))
-    {
-    }
-
-    void start()
-    {
-        boost::system::error_code ec;
-        const boost::asio::ip::tcp::endpoint remote = socket_.remote_endpoint(ec);
-        origin_ = ec ? std::string("unknown") : origin_string(remote);
-        Log::info() << "connection accepted from " << origin_;
-        do_read();
-    }
-
-private:
-    void do_read()
-    {
-        auto self = shared_from_this();
-        socket_.async_read_some(boost::asio::buffer(buffer_),
-            [this, self](const boost::system::error_code& ec, std::size_t n) {
-                if (ec) {
-                    if (ec == boost::asio::error::eof)
-                        Log::info() << "connection " << origin_
-                                    << " closed by peer";
-                    else
-                        Log::info() << "connection " << origin_
-                                    << " closed: " << ec.message();
-                    Log::debug() << "connection " << origin_ << ": received "
-                                 << total_bytes_ << " bytes total";
-                    return; // the last shared_ptr (self) drops on return
-                }
-                total_bytes_ += n;
-                // All inbound traffic is discarded for now.
-                Log::debug() << "connection " << origin_ << ": discarded " << n
-                             << " bytes (total " << total_bytes_ << ")";
-                do_read();
-            });
-    }
-
-    boost::asio::ip::tcp::socket socket_;
-    std::string origin_;
-    std::uintmax_t total_bytes_ = 0;
-    std::array<char, 4096> buffer_;
-};
 
 // Make the listener's bind exclusive so exactly one node owns the port: a
 // second dqvn-node must fail to bind, not silently share it.
@@ -144,9 +81,11 @@ make_bind_exclusive(boost::asio::ip::tcp::acceptor& acceptor,
 } // namespace
 
 TcpServer::TcpServer(boost::asio::io_context& io,
+                     NodeState& node,
                      const std::string& bind_addr,
                      uint16_t port)
     : acceptor_(io)
+    , node_(node)
     , port_(port)
 {
     if (bind_addr == "IP_ADDR_ANY") {
@@ -159,8 +98,6 @@ TcpServer::TcpServer(boost::asio::io_context& io,
             boost::asio::ip::tcp::v6(), port);
         acceptor_.open(v6_endpoint.protocol(), ec);
         if (!ec) {
-            // Make the bind exclusive: SO_REUSEADDR on POSIX,
-            // SO_EXCLUSIVEADDRUSE on Windows (see make_bind_exclusive()).
             make_bind_exclusive(acceptor_, ec);
             if (!ec) {
                 acceptor_.set_option(boost::asio::ip::v6_only(false), ec);
@@ -206,8 +143,6 @@ TcpServer::TcpServer(boost::asio::io_context& io,
     const boost::asio::ip::address addr = boost::asio::ip::make_address(bind_addr);
     boost::system::error_code ec;
     const boost::asio::ip::tcp::endpoint endpoint(addr, port);
-    // Each error context names the requested bind address, so a startup
-    // failure reports which interface could not be bound.
     acceptor_.open(endpoint.protocol(), ec);
     if (ec)
         throw boost::system::system_error(ec, "open tcp acceptor " + bind_addr);
@@ -215,8 +150,6 @@ TcpServer::TcpServer(boost::asio::io_context& io,
     if (ec)
         throw boost::system::system_error(ec, "make tcp acceptor bind exclusive " + bind_addr);
     if (addr.is_v6()) {
-        // A specific IPv6 address is not a wildcard listener, so it must not
-        // accept v4-mapped connections: no dual-stack on a specific bind.
         acceptor_.set_option(boost::asio::ip::v6_only(true), ec);
         if (ec)
             throw boost::system::system_error(ec, "set ipv6 v6_only " + bind_addr);
@@ -233,11 +166,6 @@ TcpServer::TcpServer(boost::asio::io_context& io,
 void
 TcpServer::start()
 {
-    // Report the bound address rather than the requested one: for the wildcard
-    // it is the family's any-address ([::] or 0.0.0.0), for a specific bind
-    // the configured address, both read from the actual local endpoint.  The
-    // listener is already bound and listening, so local_endpoint() cannot
-    // fail; if it somehow does, the throw propagates as a fatal startup error.
     const std::string addr =
         address_string(acceptor_.local_endpoint().address());
     Log::info() << "tcp listener listening on " << addr << " port " << port_
@@ -250,16 +178,25 @@ TcpServer::do_accept()
 {
     acceptor_.async_accept(
         [this](const boost::system::error_code& ec, boost::asio::ip::tcp::socket socket) {
-            if (!ec) {
-                std::make_shared<Connection>(std::move(socket))->start();
-            } else if (ec != boost::asio::error::operation_aborted) {
+            if (ec == boost::asio::error::operation_aborted) {
+                // Listener shut down as part of io_context stop; do not re-arm.
+                return;
+            }
+            if (ec) {
                 // A transient accept failure (e.g. an exhausted descriptor
                 // table) should not kill the listener; log it and keep going.
                 Log::warn() << "accept failed: " << ec.message();
-            }
-            // Re-arm unless the listener was aborted as part of shutdown.
-            if (ec != boost::asio::error::operation_aborted)
                 do_accept();
+                return;
+            }
+
+            // Allocate a connection slot in the node's tracking list, then
+            // create and start the PeerConnection handler.
+            const size_t conn_idx = node_.add_connection({});
+            auto conn = std::make_shared<PeerConnection>(std::move(socket),
+                                                         node_, conn_idx);
+            conn->start();
+            do_accept();
         });
 }
 

@@ -28,6 +28,7 @@
 #include <crypto/Ed25519KeyPair.h>
 #include <libdqvn.h>
 
+#include "NodeState.h"
 #include "TcpServer.h"
 
 namespace po = boost::program_options;
@@ -365,6 +366,22 @@ main(int argc, char* argv[])
             cfg.save_identity(config_path);
         }
 
+        // After identity generation the node has a stable id and keypair.
+        // Construct a NodeState that carries the identity through the rest
+        // of the daemon's lifetime.  The shared_ptr is declared before the
+        // io_context so the NodeState outlives the event loop and all async
+        // handlers that reference it.
+        const auto node_state =
+            std::make_shared<dqvn::node::NodeState>(cfg.node_id());
+        {
+            auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+                dqvn::crypto::Ed25519KeyPair::load_private_key_pem(
+                    cfg.node_key_pair()));
+            node_state->set_keypair(std::move(kp));
+            node_state->set_network(active->name);
+            node_state->set_comment(cfg.node_comment());
+        }
+
         // The daemon event loop: the TCP listener services incoming
         // connections asynchronously, and a signal_set stops the loop on
         // SIGINT/SIGTERM so the daemon shuts down cleanly.  io.run() blocks in
@@ -468,7 +485,37 @@ main(int argc, char* argv[])
         if (vm.count("listenAddr"))
             listen_addr = vm["listenAddr"].as<std::string>();
 
-        dqvn::node::TcpServer server(io, listen_addr, listen_port);
+        // The listening addresses the node advertises in NodeHello: when
+        // advertiseAddr is configured those pairs are used verbatim; otherwise
+        // the automatically detected public IP addresses are each paired with
+        // the port the node actually listens on.  These same identities drive
+        // IRC discovery below, so the two always agree.
+        {
+            std::vector<std::string> addrs;
+            if (!advertise_peers.empty()) {
+                for (const dqvn::Peer& peer : advertise_peers) {
+                    std::string s = peer.address.to_string();
+                    if (peer.address.is_v6())
+                        s = "[" + s + "]";
+                    s += ":" + std::to_string(peer.port);
+                    addrs.push_back(std::move(s));
+                }
+            } else {
+                try {
+                    const std::vector<std::string> ips =
+                        dqvn::Platform::instance().public_ip_addresses();
+                    for (const std::string& ip : ips) {
+                        addrs.push_back(ip + ":" + std::to_string(listen_port));
+                    }
+                } catch (const std::exception& e) {
+                    Log::warn() << "cannot determine public IP for listeningOn: "
+                                << e.what();
+                }
+            }
+            node_state->set_listening_on(addrs);
+        }
+
+        dqvn::node::TcpServer server(io, *node_state, listen_addr, listen_port);
         server.start();
         if (!no_discovery) {
             // Peer discovery advertises the node on the configured network's

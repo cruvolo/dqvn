@@ -6,14 +6,54 @@
 
 #include <ComponentState.h>
 
+#include <cstddef>
+#include <string>
+#include <vector>
+
 namespace dqvn::node
 {
 
+    // Node identity and connection tracking for a validation node.
+    // Inherits ComponentState (id, keypair, connections) and adds node-specific
+    // fields (user-agent string, listening addresses).
     class NodeState : public ComponentState
     {
     public:
         using ComponentState::ComponentState;
-        // TODO: node-specific fields (listenAddr, port, advertise addresses, etc.)
+
+        // User-agent reported in NodeHello messages.  Build-time constant:
+        // all nodes of this version use the same string; it does not change
+        // at runtime.
+        static constexpr const char* kUserAgent = "dqvn-node";
+
+        // Allocate a new slot in the connections list and return its index.
+        // During async operations PeerConnection holds the socket itself;
+        // the index is used to update the logical Connection state from the
+        // async handlers.
+        size_t add_connection(const ::dqvn::Connection& conn);
+
+        // Update the state of the tracked connection at `idx`.  Silently
+        // ignores an out-of-range index (may happen if remove_connection
+        // already ran and the slot was reclaimed -- safe to call from an
+        // async handler that fires after close).
+        void update_connection_state(size_t idx, ConnectionState s);
+
+        // Mark the connection at `idx` as closed.  For now the slot remains
+        // in the vector; slot reclamation comes with a later milestone.
+        void remove_connection(size_t idx);
+
+        // The addresses the node listens on, for the NodeHelloPayload.
+        const std::vector<std::string>& listening_on() const
+        {
+            return listening_on_;
+        }
+        void set_listening_on(const std::vector<std::string>& addrs)
+        {
+            listening_on_ = addrs;
+        }
+
+    private:
+        std::vector<std::string> listening_on_;
     };
 
 } // namespace dqvn::node

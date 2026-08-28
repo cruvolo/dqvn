@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <string>
 
+#include "NodeState.h"
+
 namespace dqvn
 {
 namespace node
@@ -22,15 +24,14 @@ namespace node
 // IPv6 socket with IPV6_V6ONLY cleared serves both families on a single
 // listener, with a fallback to an IPv4-only listener where IPv6 is
 // unavailable.  A specific bind address (e.g. "127.0.0.1" or "::1") binds only
-// that interface and family, with no dual-stack.  All inbound traffic is
-// discarded for now: every accepted connection is logged at info with its
-// origin, each chunk of data read is logged at debug with the connection and
-// the amount received, and the close is logged at info.
+// that interface and family, with no dual-stack.
 //
-// Connections are serviced by Boost.Asio's native reactor (epoll on Linux,
-// kqueue on macOS), which blocks in the kernel while the loop is idle instead
-// of consuming CPU.  The server owns no thread: it is driven by whatever
-// thread calls io_context::run() on the context it was constructed with.
+// On each accept a PeerConnection handler is created which sends NodeHello
+// and drives the per-connection state machine.  Connections are serviced by
+// Boost.Asio's native reactor (epoll on Linux, kqueue on macOS), which blocks
+// in the kernel while the loop is idle instead of consuming CPU.  The server
+// owns no thread: it is driven by whatever thread calls io_context::run() on
+// the context it was constructed with.
 class TcpServer
 {
 public:
@@ -41,10 +42,13 @@ public:
     // "IP_ADDR_ANY" (the default, the config-default.jsonc value) binds the
     // wildcard address for both families (IPv6 dual-stack, IPv4-only if IPv6
     // is not available); any other value is parsed as an IP address and binds
-    // only that interface and family.  Every failure path (unparseable
-    // address, open, bind, listen) throws boost::system::system_error, so a
-    // bind failure is fatal to the node.
+    // only that interface and family.  `node` provides the node's identity,
+    // keypair, and connection tracking -- it must outlive the io_context
+    // this server runs on.  Every failure path (unparseable address, open,
+    // bind, listen) throws boost::system::system_error, so a bind failure is
+    // fatal to the node.
     TcpServer(boost::asio::io_context& io,
+              NodeState& node,
               const std::string& bind_addr = "IP_ADDR_ANY",
               uint16_t port = kDefaultPort);
 
@@ -56,6 +60,7 @@ private:
     void do_accept();
 
     boost::asio::ip::tcp::acceptor acceptor_;
+    NodeState& node_;
     uint16_t port_ = 0;
     std::string family_note_;   // e.g. "ipv6 dual-stack" or "ipv4 only"
 };
