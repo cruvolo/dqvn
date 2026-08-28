@@ -160,6 +160,12 @@ class MessageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testBadFrame);
     CPPUNIT_TEST(testUnknownMsgType);
     CPPUNIT_TEST(testAllPayloadTypes);
+    CPPUNIT_TEST(testValidateIncomingValid);
+    CPPUNIT_TEST(testValidateIncomingBadSignature);
+    CPPUNIT_TEST(testValidateIncomingSrcEqualsDest);
+    CPPUNIT_TEST(testValidateIncomingTtlNonPositive);
+    CPPUNIT_TEST(testValidateIncomingPayloadInvalid);
+    CPPUNIT_TEST(testValidatePayloads);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -177,6 +183,12 @@ public:
     void testBadFrame();
     void testUnknownMsgType();
     void testAllPayloadTypes();
+    void testValidateIncomingValid();
+    void testValidateIncomingBadSignature();
+    void testValidateIncomingSrcEqualsDest();
+    void testValidateIncomingTtlNonPositive();
+    void testValidateIncomingPayloadInvalid();
+    void testValidatePayloads();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(MessageSuite);
@@ -622,5 +634,251 @@ MessageSuite::testAllPayloadTypes()
         CPPUNIT_ASSERT_EQUAL(std::string("node-1"), qp.signedBy[0].id);
         CPPUNIT_ASSERT_EQUAL(std::string("node-sig"), qp.signedBy[0].signature);
         CPPUNIT_ASSERT_EQUAL(std::string("node-pubkey"), qp.signedBy[0].publicKey);
+    }
+}
+
+void
+MessageSuite::testValidateIncomingValid()
+{
+    using namespace dqvn;
+
+    const ComponentState state = make_test_state("node-abc");
+
+    auto payload = std::make_unique<NodeHelloPayload>();
+    payload->id = "node-abc";
+    payload->userAgent = "dqvn/0.3.0";
+    payload->comment = "Hello from test";
+    payload->listeningOn = {"tcp://1.2.3.4:16230"};
+    payload->publicKey = state.keypair()->public_key_pem();
+
+    const Message msg(std::move(payload), state, "*");
+    const std::string wire = msg.serialize();
+    const Message parsed = Message::deserialize(wire);
+
+    // A well-formed message with a matching signature must pass validation.
+    CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair()));
+}
+
+void
+MessageSuite::testValidateIncomingBadSignature()
+{
+    using namespace dqvn;
+
+    const ComponentState state = make_test_state("node-signer");
+
+    auto payload = std::make_unique<PingPayload>();
+    payload->id = 1;
+    const Message msg(std::move(payload), state, "*");
+    const std::string wire = msg.serialize();
+
+    // Tamper the signature field: flip a byte in the base64 so the decoded
+    // signature is different but still valid base64 (no decode error).
+    nlohmann::json tampered = nlohmann::json::parse(wire);
+    tampered["signature"] = dqvn::Base64::encode_urlsafe({0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    const Message parsed = Message::deserialize(tampered.dump());
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair()), std::invalid_argument);
+}
+
+void
+MessageSuite::testValidateIncomingSrcEqualsDest()
+{
+    using namespace dqvn;
+
+    const ComponentState state = make_test_state("node-1");
+
+    auto payload = std::make_unique<PingPayload>();
+    payload->id = 1;
+    // Send to a specific destination that matches src: this is invalid.
+    const Message msg(std::move(payload), state, "node-1");
+    const std::string wire = msg.serialize();
+    const Message parsed = Message::deserialize(wire);
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair()), std::invalid_argument);
+}
+
+void
+MessageSuite::testValidateIncomingTtlNonPositive()
+{
+    using namespace dqvn;
+
+    const ComponentState state = make_test_state("node-1");
+
+    // Construct a valid message, then force ttl=0 in the wire frame.
+    auto payload = std::make_unique<PingPayload>();
+    payload->id = 1;
+    const Message msg(std::move(payload), state, "*");
+    const std::string wire = msg.serialize();
+
+    nlohmann::json tampered = nlohmann::json::parse(wire);
+    tampered["ttl"] = 0;
+    // Keep the same payload but change the signature to match the new frame:
+    // since we only changed ttl (which is not part of the signed payload JSON),
+    // the payload signature is still valid when we use the original key.
+    // However, the payload is the same so we don't need to change signature.
+    // Actually, we must recompute the signature because verify() checks the
+    // payload JSON, not the whole header.  The payload is unchanged, so the
+    // signature is still valid.
+    const Message parsed = Message::deserialize(tampered.dump());
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair()), std::invalid_argument);
+}
+
+void
+MessageSuite::testValidateIncomingPayloadInvalid()
+{
+    using namespace dqvn;
+
+    const ComponentState state = make_test_state("node-abc");
+
+    // A NodeHello with an empty id: from_json parses it ("" is a valid string),
+    // but validate() returns false because the id is required.
+    auto payload = std::make_unique<NodeHelloPayload>();
+    payload->id = "";
+    payload->userAgent = "dqvn/0.3.0";
+    payload->publicKey = state.keypair()->public_key_pem();
+    payload->listeningOn = {"tcp://1.2.3.4:16230"};
+
+    const Message msg(std::move(payload), state, "*");
+    const std::string wire = msg.serialize();
+    const Message parsed = Message::deserialize(wire);
+
+    // The signature is valid (it covers the empty-id payload), but the payload
+    // field validation must reject it.
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair()), std::invalid_argument);
+}
+
+void
+MessageSuite::testValidatePayloads()
+{
+    using namespace dqvn;
+
+    // NodeHelloPayload
+    {
+        NodeHelloPayload p;
+        p.id = "node-1";
+        p.userAgent = "ua";
+        p.listeningOn = {"tcp://1.2.3.4:16230"};
+        p.publicKey = "key";
+        CPPUNIT_ASSERT(p.validate());
+        p.id.clear();
+        CPPUNIT_ASSERT(!p.validate());
+    }
+
+    // ClientHelloPayload
+    {
+        ClientHelloPayload p;
+        p.id = "client-1";
+        p.publicKey = "key";
+        CPPUNIT_ASSERT(p.validate());
+        p.id.clear();
+        CPPUNIT_ASSERT(!p.validate());
+    }
+
+    // PingPayload
+    {
+        PingPayload p;
+        p.id = 42;
+        CPPUNIT_ASSERT(p.validate());
+    }
+
+    // PongPayload
+    {
+        PongPayload p;
+        p.id = 42;
+        CPPUNIT_ASSERT(p.validate());
+    }
+
+    // ErrorPayload
+    {
+        ErrorPayload p;
+        p.origin = "node-1";
+        p.errorNum = 500;
+        p.errorMsg = "Server error";
+        CPPUNIT_ASSERT(p.validate());
+        p.errorMsg.clear();
+        CPPUNIT_ASSERT(!p.validate());
+        p.errorMsg = "err";
+        p.errorNum = 0;
+        CPPUNIT_ASSERT(!p.validate());
+    }
+
+    // GoodbyePayload
+    {
+        GoodbyePayload p;
+        p.origin = "node-1";
+        p.reason = "bye";
+        CPPUNIT_ASSERT(p.validate());
+        p.origin.clear();
+        CPPUNIT_ASSERT(!p.validate());
+    }
+
+    // NodeDiscoveryReqPayload
+    {
+        NodeDiscoveryReqPayload p;
+        p.reqCount = 16;
+        CPPUNIT_ASSERT(p.validate());
+        p.reqCount = 0;
+        CPPUNIT_ASSERT(!p.validate());
+        p.reqCount = 257;
+        CPPUNIT_ASSERT(!p.validate());
+    }
+
+    // NodeDiscoveryRespPayload
+    {
+        NodeDiscoveryRespPayload p;
+        CPPUNIT_ASSERT(!p.validate());   // empty
+        NodeInfo n;
+        n.id = "node-2";
+        n.publicKey = "key";
+        p.nodes.push_back(n);
+        CPPUNIT_ASSERT(p.validate());
+        p.nodes[0].id.clear();
+        CPPUNIT_ASSERT(!p.validate());
+    }
+
+    // SubscribeReqPayload
+    {
+        SubscribeReqPayload p;
+        CPPUNIT_ASSERT(!p.validate());   // empty
+        p.callsigns.push_back("K1ABC");
+        CPPUNIT_ASSERT(p.validate());
+    }
+
+    // SubscribeRespPayload
+    {
+        SubscribeRespPayload p;
+        CPPUNIT_ASSERT(!p.validate());   // empty
+        p.callsigns.push_back("K1ABC");
+        CPPUNIT_ASSERT(p.validate());
+    }
+
+    // QsoPayload
+    {
+        QsoPayload p;
+        CPPUNIT_ASSERT(!p.validate());   // empty
+        HashedQsoVariant v;
+        v.matchHash = "hash";
+        v.payload = "payload";
+        v.keypart = "keypart";
+        p.hashedQsoVariants.push_back(v);
+        p.signature = "sig";
+        p.publicKey = "pubkey";
+        CPPUNIT_ASSERT(p.validate());
+        p.publicKey.clear();
+        CPPUNIT_ASSERT(!p.validate());
+    }
+
+    // QslPayload
+    {
+        QslPayload p;
+        CPPUNIT_ASSERT(!p.validate());   // empty/not an object
+        p.qsl = {{"matchDate", "2026-08-10"}};
+        CPPUNIT_ASSERT(!p.validate());   // no signedBy entries
+        SignedByEntry e;
+        e.id = "node-1";
+        e.signature = "sig";
+        e.publicKey = "key";
+        p.signedBy.push_back(e);
+        CPPUNIT_ASSERT(p.validate());
+        p.signedBy[0].id.clear();
+        CPPUNIT_ASSERT(!p.validate());
     }
 }

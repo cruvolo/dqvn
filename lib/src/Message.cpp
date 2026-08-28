@@ -159,6 +159,12 @@ NodeHelloPayload::from_json(const nlohmann::json& j)
         networkParams = *it;
 }
 
+bool
+NodeHelloPayload::validate() const
+{
+    return !id.empty() && !publicKey.empty() && !listeningOn.empty();
+}
+
 // ---------------------------------------------------------------------------
 // ClientHelloPayload
 // ---------------------------------------------------------------------------
@@ -187,6 +193,12 @@ ClientHelloPayload::from_json(const nlohmann::json& j)
     }
 }
 
+bool
+ClientHelloPayload::validate() const
+{
+    return !id.empty() && !publicKey.empty();
+}
+
 // ---------------------------------------------------------------------------
 // PingPayload / PongPayload
 // ---------------------------------------------------------------------------
@@ -209,6 +221,12 @@ PingPayload::from_json(const nlohmann::json& j)
     }
 }
 
+bool
+PingPayload::validate() const
+{
+    return true;
+}
+
 nlohmann::json
 PongPayload::to_json() const
 {
@@ -225,6 +243,12 @@ PongPayload::from_json(const nlohmann::json& j)
     } catch (const nlohmann::json::exception& e) {
         throw std::invalid_argument(std::string("pong_v1 payload: ") + e.what());
     }
+}
+
+bool
+PongPayload::validate() const
+{
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -253,6 +277,12 @@ ErrorPayload::from_json(const nlohmann::json& j)
     } catch (const nlohmann::json::exception& e) {
         throw std::invalid_argument(std::string("error_v1 payload: ") + e.what());
     }
+}
+
+bool
+ErrorPayload::validate() const
+{
+    return !origin.empty() && !errorMsg.empty() && errorNum != 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -284,6 +314,12 @@ GoodbyePayload::from_json(const nlohmann::json& j)
     }
 }
 
+bool
+GoodbyePayload::validate() const
+{
+    return !origin.empty();
+}
+
 // ---------------------------------------------------------------------------
 // NodeDiscoveryReqPayload
 // ---------------------------------------------------------------------------
@@ -300,6 +336,12 @@ void
 NodeDiscoveryReqPayload::from_json(const nlohmann::json& j)
 {
     reqCount = opt_int(j, "reqCount", 32);
+}
+
+bool
+NodeDiscoveryReqPayload::validate() const
+{
+    return reqCount >= 1 && reqCount <= 256;
 }
 
 // ---------------------------------------------------------------------------
@@ -361,6 +403,18 @@ NodeDiscoveryRespPayload::from_json(const nlohmann::json& j)
     }
 }
 
+bool
+NodeDiscoveryRespPayload::validate() const
+{
+    if (nodes.empty())
+        return false;
+    for (const NodeInfo& n : nodes) {
+        if (n.id.empty() || n.publicKey.empty())
+            return false;
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // SubscribeReqPayload / SubscribeRespPayload
 // ---------------------------------------------------------------------------
@@ -385,6 +439,12 @@ SubscribeReqPayload::from_json(const nlohmann::json& j)
     }
 }
 
+bool
+SubscribeReqPayload::validate() const
+{
+    return !callsigns.empty();
+}
+
 nlohmann::json
 SubscribeRespPayload::to_json() const
 {
@@ -401,6 +461,12 @@ SubscribeRespPayload::from_json(const nlohmann::json& j)
     } catch (const std::invalid_argument& e) {
         throw std::invalid_argument(std::string("subscribeResp_v1 payload: ") + e.what());
     }
+}
+
+bool
+SubscribeRespPayload::validate() const
+{
+    return !callsigns.empty();
 }
 
 // ---------------------------------------------------------------------------
@@ -464,6 +530,18 @@ QsoPayload::from_json(const nlohmann::json& j)
     }
 }
 
+bool
+QsoPayload::validate() const
+{
+    if (hashedQsoVariants.empty() || signature.empty() || publicKey.empty())
+        return false;
+    for (const HashedQsoVariant& v : hashedQsoVariants) {
+        if (v.matchHash.empty() || v.payload.empty() || v.keypart.empty())
+            return false;
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // SignedByEntry / QslPayload
 // ---------------------------------------------------------------------------
@@ -519,6 +597,23 @@ QslPayload::from_json(const nlohmann::json& j)
     } catch (const nlohmann::json::exception& e) {
         throw std::invalid_argument(std::string("qsl_v1 payload: ") + e.what());
     }
+}
+
+bool
+QslPayload::validate() const
+{
+    if (!qsl.is_object())
+        return false;
+    const auto it = qsl.find("matchDate");
+    if (it == qsl.end() || !it->is_string() || it->get<std::string>().empty())
+        return false;
+    if (signedBy.empty())
+        return false;
+    for (const SignedByEntry& e : signedBy) {
+        if (e.id.empty() || e.signature.empty() || e.publicKey.empty())
+            return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -676,6 +771,32 @@ Message::verify(const crypto::KeyPair& key) const
     const std::string payload_json = payload_->to_json().dump();
     const std::vector<uint8_t> sig_bytes = Base64::decode(header_.signature);
     return key.verify(sig_bytes, Bytes::from_string(payload_json));
+}
+
+void
+Message::validate_incoming(const crypto::KeyPair& src_key) const
+{
+    // The message must not be addressed to itself (loopback), unless the
+    // destination is the broadcast wildcard.
+    if (header_.dest != "*" && header_.src == header_.dest) {
+        throw std::invalid_argument("Message: src and dest are identical");
+    }
+
+    // A zero or negative TTL could not have been set by a well-behaved
+    // originator.
+    if (header_.ttl <= 0) {
+        throw std::invalid_argument("Message: ttl must be positive");
+    }
+
+    // The signature must match the claimed origin.
+    if (!verify(src_key)) {
+        throw std::invalid_argument("Message: signature does not match source key");
+    }
+
+    // The payload must be semantically well-formed.
+    if (!payload_->validate()) {
+        throw std::invalid_argument("Message: payload validation failed");
+    }
 }
 
 } // namespace dqvn
