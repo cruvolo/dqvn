@@ -398,7 +398,8 @@ PeerCache::set_peer_comment(const std::string& network, const Peer& peer,
 std::size_t
 add_irc_peers(PeerCache& cache, const std::string& network,
               const std::vector<std::string>& nicks, bool ignore_self,
-              const std::vector<Peer>& self_identities)
+              const std::vector<Peer>& self_identities,
+              const std::string& node_prefix)
 {
     // The host's own advertised identities, for the self-exclusion: the node's
     // advertiseAddr pairs, or its public addresses each paired with its
@@ -417,15 +418,13 @@ add_irc_peers(PeerCache& cache, const std::string& network,
     for (const std::string& nick : nicks) {
         // Ignore nicks that do not carry the discovery prefix; the channel
         // holds ordinary users too.
-        static constexpr char kPrefix[] = "__";
-        const std::string::size_type prefix_len = sizeof(kPrefix) - 1;
-        if (nick.size() < prefix_len ||
-            nick.compare(0, prefix_len, kPrefix) != 0)
+        if (node_prefix.empty() || nick.size() < node_prefix.size() ||
+            nick.compare(0, node_prefix.size(), node_prefix) != 0)
             continue;
 
         Peer peer;
         try {
-            peer = irc_peer_from_nick(nick);
+            peer = irc_peer_from_nick(nick, node_prefix);
         } catch (const std::invalid_argument& e) {
             Log::warn() << "peer discovery: ignoring malformed nick \"" << nick
                         << "\": " << e.what();

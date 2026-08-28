@@ -431,7 +431,7 @@ PeerCacheSuite::testAddIrcPeersDiscovers()
     };
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2),
                          dqvn::add_irc_peers(cache, "test", nicks,
-                                             false, {}));
+                                             false, {}, "__"));
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), cache.size());
     CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.9", 16230)));
     CPPUNIT_ASSERT(cache.contains("test", make_peer("2001:db8::1", 16230)));
@@ -457,7 +457,7 @@ PeerCacheSuite::testAddIrcPeersIgnoresPlainNicks()
     };
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2),
                          dqvn::add_irc_peers(cache, "test", nicks,
-                                             false, {}));
+                                             false, {}, "__"));
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), cache.size());
     CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.9", 16230)));
     CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.10", 16240)));
@@ -476,7 +476,7 @@ PeerCacheSuite::testAddIrcPeersSkipsMalformed()
     };
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
                          dqvn::add_irc_peers(cache, "test", nicks,
-                                             false, {}));
+                                             false, {}, "__"));
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), cache.size());
     CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.9", 16230)));
 }
@@ -503,7 +503,7 @@ PeerCacheSuite::testAddIrcPeersSkipsSelf()
         discovery_nick("203.0.113.8", 16231),         // same address, other port
     };
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2),
-                         dqvn::add_irc_peers(cache, "test", nicks, true, self));
+                         dqvn::add_irc_peers(cache, "test", nicks, true, self, "__"));
     CPPUNIT_ASSERT(!cache.contains("test", make_peer("203.0.113.8", listen_port)));
     CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.9", listen_port)));
     CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.8", 16231)));
@@ -515,7 +515,7 @@ PeerCacheSuite::testAddIrcPeersSkipsSelf()
     const std::vector<dqvn::Peer> mapped_self = {make_peer("::ffff:203.0.113.8", 16232)};
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
                          dqvn::add_irc_peers(cache, "test", mapped, true,
-                                             mapped_self));
+                                             mapped_self, "__"));
     CPPUNIT_ASSERT(!cache.contains("test", make_peer("203.0.113.8", 16232)));
 }
 
@@ -534,7 +534,7 @@ PeerCacheSuite::testAddIrcPeersKeepsSelfWhenNotIgnoring()
         discovery_nick("203.0.113.9", 16230),
     };
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2),
-                         dqvn::add_irc_peers(cache, "test", nicks, false, self));
+                         dqvn::add_irc_peers(cache, "test", nicks, false, self, "__"));
     CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.8", 16230)));
     CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.9", 16230)));
 }
@@ -559,7 +559,7 @@ PeerCacheSuite::testAddIrcPeersSelfIdentitiesPerPort()
         discovery_nick("203.0.113.9", 16230),   // different address
     };
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2),
-                         dqvn::add_irc_peers(cache, "test", nicks, true, self));
+                         dqvn::add_irc_peers(cache, "test", nicks, true, self, "__"));
     CPPUNIT_ASSERT(!cache.contains("test", make_peer("203.0.113.8", 16230)));
     CPPUNIT_ASSERT(!cache.contains("test", make_peer("203.0.113.8", 16240)));
     CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.8", 16231)));
@@ -574,7 +574,7 @@ PeerCacheSuite::testAddIrcPeersEmptyNicks()
     dqvn::PeerCache cache(path.string());
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
                          dqvn::add_irc_peers(cache, "test", {},
-                                             false, {}));
+                                             false, {}, "__"));
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), cache.size());
     CPPUNIT_ASSERT(!fs::exists(path));
 }
@@ -589,14 +589,14 @@ PeerCacheSuite::testAddIrcPeersDedups()
     const std::vector<std::string> nicks = {discovery_nick("203.0.113.9", 16230)};
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
                          dqvn::add_irc_peers(cache, "test", nicks,
-                                             false, {}));
+                                             false, {}, "__"));
     CPPUNIT_ASSERT(fs::exists(path));
     const fs::file_time_type mtime = fs::last_write_time(path);
     const std::string contents = read_text(path);
 
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
                          dqvn::add_irc_peers(cache, "test", nicks,
-                                             false, {}));
+                                             false, {}, "__"));
     CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }

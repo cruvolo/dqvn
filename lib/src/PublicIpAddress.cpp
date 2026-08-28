@@ -320,7 +320,8 @@ namespace dqvn
 
     IrcIdentity
     irc_identity_from_address(const boost::asio::ip::address& address,
-                              uint16_t port)
+                              uint16_t port,
+                              const std::string& prefix)
     {
         // The value base64url-encoded is the address bytes in network byte
         // order followed by the 16-bit port in network byte order: 6 bytes for
@@ -345,7 +346,7 @@ namespace dqvn
         const std::string full = Base64::encode_urlsafe(bytes);
 
         IrcIdentity identity;
-        identity.nick = "__" + full;
+        identity.nick = prefix + full;
         if (address.is_v4()) {
             // The username is the same address+port value as the nick body.
             identity.username = full;
@@ -360,22 +361,21 @@ namespace dqvn
     }
 
     Peer
-    irc_peer_from_nick(const std::string& nick)
+    irc_peer_from_nick(const std::string& nick,
+                       const std::string& prefix)
     {
-        static constexpr char kPrefix[] = "__";
-        const std::string::size_type prefix_len = sizeof(kPrefix) - 1;
-        if (nick.size() < prefix_len ||
-            nick.compare(0, prefix_len, kPrefix) != 0) {
+        if (prefix.empty() || nick.size() < prefix.size() ||
+            nick.compare(0, prefix.size(), prefix) != 0) {
             throw std::invalid_argument(
                 "irc_peer_from_nick: nick \"" + nick +
-                "\" has no \"" + kPrefix + "\" discovery prefix");
+                "\" has no \"" + prefix + "\" discovery prefix");
         }
 
         // The body is the same base64url string irc_identity_from_address
         // encoded.
         std::vector<uint8_t> bytes;
         try {
-            bytes = Base64::decode(nick.substr(prefix_len));
+            bytes = Base64::decode(nick.substr(prefix.size()));
         } catch (const std::invalid_argument& e) {
             throw std::invalid_argument("irc_peer_from_nick: nick \"" + nick +
                                         "\" is not valid base64url: " +

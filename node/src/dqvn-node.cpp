@@ -81,7 +81,8 @@ print_usage(std::ostream& os)
 // every discovery nick the channel advertises is added to `cache` under
 // `network`, except this node's own advertised identities (its own nicks are on
 // the channel too), so the node never caches itself.  The discovery server,
-// port, and channel come from the configured network profile's IRC settings.
+// port, channel, and `node_prefix` come from the configured network profile's
+// IRC settings.
 //
 // If the host's public addresses cannot be determined (and no advertiseAddr is
 // configured), the discovery clients are skipped with a warning: the node keeps
@@ -93,6 +94,7 @@ start_irc_discovery(boost::asio::io_context& io,
                     const std::string& server,
                     uint16_t server_port,
                     const std::string& channel,
+                    const std::string& node_prefix,
                     uint16_t listen_port,
                     const std::vector<dqvn::Peer>& advertise_peers)
 {
@@ -126,7 +128,7 @@ start_irc_discovery(boost::asio::io_context& io,
 
     for (const dqvn::Peer& self : self_peers) {
         const dqvn::IrcIdentity identity =
-            dqvn::irc_identity_from_address(self.address, self.port);
+            dqvn::irc_identity_from_address(self.address, self.port, node_prefix);
         dqvn::IrcClient::Config config;
         config.server = server;
         config.port = server_port;
@@ -146,14 +148,14 @@ start_irc_discovery(boost::asio::io_context& io,
         // skips this node's own identities (address AND advertised port), so
         // the node never caches itself.
         client->set_nicklist_callback(
-            [network, &cache, self_peers](
+            [network, &cache, self_peers, node_prefix](
                 const std::string&, const std::vector<std::string>& nicks) {
-                dqvn::add_irc_peers(cache, network, nicks, true, self_peers);
+                dqvn::add_irc_peers(cache, network, nicks, true, self_peers, node_prefix);
             });
         client->set_user_join_callback(
-            [network, &cache, self_peers](
+            [network, &cache, self_peers, node_prefix](
                 const std::string&, const std::string& nick) {
-                dqvn::add_irc_peers(cache, network, {nick}, true, self_peers);
+                dqvn::add_irc_peers(cache, network, {nick}, true, self_peers, node_prefix);
             });
 
         client->start();
@@ -480,7 +482,9 @@ main(int argc, char* argv[])
                 irc_clients = start_irc_discovery(
                     io, active->name, peer_cache, active->irc.server,
                     static_cast<uint16_t>(active->irc.server_port),
-                    active->irc.channel, listen_port, advertise_peers);
+                    active->irc.channel,
+                    active->irc.nick_node_prefix,
+                    listen_port, advertise_peers);
             } else {
                 Log::warn() << "network profile \"" << cfg.network()
                             << "\" has no usable IRC settings; peer discovery disabled";

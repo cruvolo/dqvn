@@ -219,7 +219,9 @@ test_submission_command(const po::variables_map& vm,
 void
 run_peer_discovery(const std::string& network, dqvn::PeerCache& cache,
                    const std::string& server, uint16_t server_port,
-                   const std::string& channel)
+                   const std::string& channel,
+                   const std::string& client_prefix,
+                   const std::string& node_prefix)
 {
     static constexpr std::chrono::seconds kDiscoveryTimeout(10);
 
@@ -227,7 +229,13 @@ run_peer_discovery(const std::string& network, dqvn::PeerCache& cache,
     dqvn::IrcClient::Config config;
     config.server = server;
     config.port = server_port;
-    config.nick = dqvn::random_alphanumeric(16);
+    if (!client_prefix.empty())
+        config.nick = client_prefix + dqvn::random_alphanumeric(
+            // Keep the total nick within IRC limits: prefix + rand(12) is
+            // safe for prefixes up to about 16 characters.
+            12);
+    else
+        config.nick = dqvn::random_alphanumeric(16);
     config.username = dqvn::random_alphanumeric(8);
     config.realname = config.nick;
     config.channel = channel;
@@ -240,8 +248,8 @@ run_peer_discovery(const std::string& network, dqvn::PeerCache& cache,
     // address and listening port) is a valid connection target, not itself.
     bool got_names = false;
     client.set_nicklist_callback(
-        [&](const std::string&, const std::vector<std::string>& nicks) {
-            dqvn::add_irc_peers(cache, network, nicks, false, {});
+        [&, node_prefix](const std::string&, const std::vector<std::string>& nicks) {
+            dqvn::add_irc_peers(cache, network, nicks, false, {}, node_prefix);
             got_names = true;
             client.quit("peer discovery complete");
         });
@@ -490,7 +498,9 @@ main(int argc, char* argv[])
                 run_peer_discovery(active->name, peer_cache,
                                    active->irc.server,
                                    static_cast<uint16_t>(active->irc.server_port),
-                                   active->irc.channel);
+                                   active->irc.channel,
+                                   active->irc.nick_client_prefix,
+                                   active->irc.nick_node_prefix);
             } catch (const std::exception& e) {
                 Log::warn() << "peer discovery failed: " << e.what();
             }

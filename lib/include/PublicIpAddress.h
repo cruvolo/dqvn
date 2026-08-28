@@ -72,19 +72,19 @@ namespace dqvn
     // irc_identity_from_address for the exact derivation.
     struct IrcIdentity
     {
-        std::string nick;       // "__<base64url(address bytes | port)>"
+        std::string nick;       // "<prefix><base64url(address bytes | port)>"
         std::string username;   // address+port (IPv4) or low 32 bits + port (IPv6)
     };
 
     // The IRC nick and username for a node at `address` listening on `port`.
-    // The nick is two underscores followed by the base64url encoding (RFC 4648
+    // The nick is `prefix` followed by the base64url encoding (RFC 4648
     // section 5, no padding, as in Base64::encode_urlsafe) of the address
     // bytes in network byte order -- 4 for IPv4, 16 for IPv6 -- appended with
     // the 16-bit port in network byte order.  The username is that same
     // base64url string for IPv4; for IPv6 it is the base64url of only the
     // least-significant 32 bits of the address plus the port, so the username
-    // stays short.  For example, the loopback addresses below (not public, but
-    // the encoding is the same) yield:
+    // stays short.  For example, with the default prefix "__", the loopback
+    // addresses below (not public, but the encoding is the same) yield:
     //
     //     127.0.0.1:16230  -> nick "__fwAAAT9m", username "fwAAAT9m"
     //     [::1]:16230       -> nick "__AAAAAAAAAAAAAAAAAAAAAT9m", username "AAAAAT9m"
@@ -95,14 +95,16 @@ namespace dqvn
     //
     // Throws std::invalid_argument if `address` is neither IPv4 nor IPv6.
     IrcIdentity irc_identity_from_address(const boost::asio::ip::address& address,
-                                          uint16_t port);
+                                          uint16_t port,
+                                          const std::string& prefix = "__");
 
     // Decode an IRC discovery nick (see irc_identity_from_address) back into
     // the address and port it advertises, as a dqvn::Peer.  `nick` must carry
-    // the "__" prefix, the remainder must be valid base64url, and the decoded
+    // `prefix`, the remainder must be valid base64url, and the decoded
     // bytes must be 6 (IPv4 + port) or 18 (IPv6 + port) in length.  Throws
     // std::invalid_argument if any of those conditions fails.
-    Peer irc_peer_from_nick(const std::string& nick);
+    Peer irc_peer_from_nick(const std::string& nick,
+                            const std::string& prefix = "__");
 
     // Parse an "address:port" pair as configured in node.advertiseAddr: a bare
     // IPv4 like "1.2.3.4:16230" or a bracketed IPv6 like "[2001::1]:16230".

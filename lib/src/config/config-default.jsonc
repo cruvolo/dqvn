@@ -58,14 +58,16 @@
   "networks": [
     {
       "name": "main",
-      "defaultNodePort": 16240,			  // the default port the node will listen on, the default port the client will connect on
+      "defaultNodePort": 16240,                   // the default port the node will listen on, the default port the client will connect on
       "peerDiscoveryDNS": "seeds-main.dqvn.org",  // to discover IP addresses that use the default port
       // if none of the above work, add these to the list:
       "fallbackSeeds": [ "159.203.162.152:16240", "74.102.130.61:16240", "[2001:470:1f07:152c::2]:16240", "[2604:a880:800:a1::10b5:2001]:16240" ],
-      "irc": {	// IRC information for peer discovery
+      "irc": {  // IRC information for peer discovery
         "server": "irc.oftc.net",
         "serverPort": 6667,
-        "channel": "#dqvn-peers-main"
+        "channel": "#dqvn-peers-main",
+        "nickNodePrefix": "dq__",
+        "nickClientPrefix": "dq_"
       },
       // the below must match the rest of the network, or else you will get no hash matches
       "bucketSize_min": 5,
@@ -87,7 +89,9 @@
       "irc": {
         "server": "irc.geekshed.net",
         "serverPort": 6667,
-        "channel": "#dqvn-peers-test"
+        "channel": "#dqvn-peers-test",
+        "nickNodePrefix": "dq__",
+        "nickClientPrefix": "dq_"
       },
       "bucketSize_min": 5,
       "numBuckets": 3,

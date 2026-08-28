@@ -124,9 +124,9 @@ namespace dqvn
     };
 
     // Add the peers encoded by a channel's IRC discovery nick list to `cache`
-    // under `network`.  A nick without the "__" discovery prefix is ignored
-    // (the channel holds ordinary users too) and a malformed discovery nick is
-    // skipped with a warning.  When `ignore_self` is true, a peer whose
+    // under `network`.  A nick without the `node_prefix` discovery prefix is
+    // ignored (the channel holds ordinary users too) and a malformed discovery
+    // nick is skipped with a warning.  When `ignore_self` is true, a peer whose
     // (address, port) matches one of `self_identities` -- the host's own
     // advertised identities, e.g. the node's advertiseAddr pairs or its public
     // addresses paired with its listening port -- is skipped: that is the
@@ -141,7 +141,8 @@ namespace dqvn
                               const std::string& network,
                               const std::vector<std::string>& nicks,
                               bool ignore_self,
-                              const std::vector<Peer>& self_identities);
+                              const std::vector<Peer>& self_identities,
+                              const std::string& node_prefix);
 
     // Seed `cache` under `network` with every IP address in `hostname`'s DNS
     // A and AAAA records (resolved via Platform::resolve_dns), each paired

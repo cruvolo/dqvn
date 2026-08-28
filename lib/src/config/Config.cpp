@@ -119,6 +119,44 @@ default_irc_server_port()
     return (*it)["serverPort"].get<int>();
 }
 
+// The default node nick prefix, from the default configured network's "irc"
+// object in config-default.jsonc.  Throws std::invalid_argument if the default
+// configuration does not provide one.
+std::string
+default_irc_nick_node_prefix()
+{
+    const nlohmann::json* network = default_configured_network();
+    if (!network)
+        throw std::invalid_argument(
+            "Config: default configuration has no configured network to source IRC defaults from");
+    const auto it = network->find("irc");
+    if (it == network->end() || !it->is_object() || !it->contains("nickNodePrefix")
+        || !(*it)["nickNodePrefix"].is_string()) {
+        throw std::invalid_argument(
+            "Config: default configuration's configured network defines no nick node prefix");
+    }
+    return (*it)["nickNodePrefix"].get<std::string>();
+}
+
+// The default client nick prefix, from the default configured network's "irc"
+// object in config-default.jsonc.  Throws std::invalid_argument if the default
+// configuration does not provide one.
+std::string
+default_irc_nick_client_prefix()
+{
+    const nlohmann::json* network = default_configured_network();
+    if (!network)
+        throw std::invalid_argument(
+            "Config: default configuration has no configured network to source IRC defaults from");
+    const auto it = network->find("irc");
+    if (it == network->end() || !it->is_object() || !it->contains("nickClientPrefix")
+        || !(*it)["nickClientPrefix"].is_string()) {
+        throw std::invalid_argument(
+            "Config: default configuration's configured network defines no nick client prefix");
+    }
+    return (*it)["nickClientPrefix"].get<std::string>();
+}
+
 // Read the entire file into a string.  Throws std::runtime_error on failure.
 std::string
 read_file(const std::string& path)
@@ -876,6 +914,10 @@ IrcSettings::to_json() const
     j["server"] = server;
     j["serverPort"] = server_port;
     j["channel"] = channel;
+    if (!nick_node_prefix.empty())
+        j["nickNodePrefix"] = nick_node_prefix;
+    if (!nick_client_prefix.empty())
+        j["nickClientPrefix"] = nick_client_prefix;
     return j;
 }
 
@@ -888,6 +930,8 @@ IrcSettings::from_json(const nlohmann::json& j)
     // config-default.jsonc, not from a hardcoded literal here.
     settings.server_port = j.value("serverPort", default_irc_server_port());
     settings.channel = j.at("channel").get<std::string>();
+    settings.nick_node_prefix = j.value("nickNodePrefix", default_irc_nick_node_prefix());
+    settings.nick_client_prefix = j.value("nickClientPrefix", default_irc_nick_client_prefix());
     if (settings.server.empty() || settings.channel.empty())
         throw std::invalid_argument("IrcSettings: \"server\" and \"channel\" must be non-empty");
     return settings;

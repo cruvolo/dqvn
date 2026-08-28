@@ -27,6 +27,8 @@ namespace dqvn::config
         std::string server;
         int server_port = 0;
         std::string channel;
+        std::string nick_node_prefix;    // nick prefix for node identities on the discovery channel
+        std::string nick_client_prefix;  // nick prefix for client identities on the discovery channel
 
         // JSON serialization of the settings.  Throws std::invalid_argument
         // for structurally invalid settings.

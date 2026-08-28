@@ -352,12 +352,15 @@ contains(const std::string& haystack, const std::string& needle)
 }
 
 // The IRC discovery nick a node at `address` on `port` registers, as the node
-// itself derives it; used to compute the expected nick for advertiseAddr tests.
+// The IRC discovery nick that advertises a node at `address` on `port`, as
+// irc_identity_from_address derives it for the discovery channel.  The prefix
+// matches the default config ("nickNodePrefix": "dq__") so the integration tests
+// agree with what the real node generates when it loads config-default.jsonc.
 std::string
 discovery_nick(const std::string& address, uint16_t port)
 {
     return dqvn::irc_identity_from_address(
-        boost::asio::ip::make_address(address), port).nick;
+        boost::asio::ip::make_address(address), port, "dq__").nick;
 }
 
 // A temporary directory, removed on destruction, used to point the node's
