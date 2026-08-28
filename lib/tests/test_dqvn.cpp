@@ -39,6 +39,7 @@
 #include "Config.h"
 #include "HashProfile.h"
 #include "Log.h"
+#include "Message.h"
 #include "Platform.h"
 #include "PublicIpAddress.h"
 #include "Qso.h"
@@ -2726,6 +2727,490 @@ ComponentStateSuite::testNetwork()
 
     cs.set_network("main");
     CPPUNIT_ASSERT_EQUAL(std::string("main"), cs.network());
+}
+
+// Tests for dqvn::Message and the payload classes: wire-format serialization,
+// deserialization, message-id generation, TTL assignment, and signing.
+class MessageSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(MessageSuite);
+    CPPUNIT_TEST(testHeaderRoundTrip);
+    CPPUNIT_TEST(testNodeHelloRoundTrip);
+    CPPUNIT_TEST(testClientHelloRoundTrip);
+    CPPUNIT_TEST(testPingPong);
+    CPPUNIT_TEST(testMsgIdFormat);
+    CPPUNIT_TEST(testMsgIdUniqueness);
+    CPPUNIT_TEST(testTtlOneHop);
+    CPPUNIT_TEST(testTtlBroadcast);
+    CPPUNIT_TEST(testTtlSourceRoute);
+    CPPUNIT_TEST(testSignAndVerify);
+    CPPUNIT_TEST(testTamperedPayloadFailsVerify);
+    CPPUNIT_TEST(testBadFrame);
+    CPPUNIT_TEST(testUnknownMsgType);
+    CPPUNIT_TEST(testAllPayloadTypes);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testHeaderRoundTrip();
+    void testNodeHelloRoundTrip();
+    void testClientHelloRoundTrip();
+    void testPingPong();
+    void testMsgIdFormat();
+    void testMsgIdUniqueness();
+    void testTtlOneHop();
+    void testTtlBroadcast();
+    void testTtlSourceRoute();
+    void testSignAndVerify();
+    void testTamperedPayloadFailsVerify();
+    void testBadFrame();
+    void testUnknownMsgType();
+    void testAllPayloadTypes();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(MessageSuite);
+
+// Build a ComponentState with a fresh Ed25519 keypair for signing tests.
+static dqvn::ComponentState
+make_test_state(const std::string& id)
+{
+    dqvn::ComponentState cs(id);
+    auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+        dqvn::crypto::Ed25519KeyPair::generate());
+    cs.set_keypair(kp);
+    return cs;
+}
+
+void
+MessageSuite::testHeaderRoundTrip()
+{
+    dqvn::MsgHeader h;
+    h.msgId = "test_12345_abc12345";
+    h.msgType = "ping_v1";
+    h.src = "node1";
+    h.dest = "node2";
+    h.sourceRoute = {"node1", "node2"};
+    h.seenBy = {"node1"};
+    h.ttl = 1;
+    h.payload = "e30=";    // base64 "{}"
+    h.signature = "c2ln";  // base64 "sig"
+
+    const nlohmann::json j = h.to_json();
+    const dqvn::MsgHeader back = dqvn::MsgHeader::from_json(j);
+
+    CPPUNIT_ASSERT_EQUAL(h.msgId, back.msgId);
+    CPPUNIT_ASSERT_EQUAL(h.msgType, back.msgType);
+    CPPUNIT_ASSERT_EQUAL(h.src, back.src);
+    CPPUNIT_ASSERT_EQUAL(h.dest, back.dest);
+    CPPUNIT_ASSERT(h.sourceRoute == back.sourceRoute);
+    CPPUNIT_ASSERT(h.seenBy == back.seenBy);
+    CPPUNIT_ASSERT_EQUAL(h.ttl, back.ttl);
+    CPPUNIT_ASSERT_EQUAL(h.payload, back.payload);
+    CPPUNIT_ASSERT_EQUAL(h.signature, back.signature);
+
+    // Optional arrays omitted from to_json() come back empty.
+    dqvn::MsgHeader plain;
+    const dqvn::MsgHeader plain_back = dqvn::MsgHeader::from_json(plain.to_json());
+    CPPUNIT_ASSERT(plain_back.sourceRoute.empty());
+    CPPUNIT_ASSERT(plain_back.seenBy.empty());
+}
+
+void
+MessageSuite::testNodeHelloRoundTrip()
+{
+    const dqvn::ComponentState state = make_test_state("node-abc");
+
+    auto payload = std::make_unique<dqvn::NodeHelloPayload>();
+    payload->id = "node-abc";
+    payload->userAgent = "dqvn/0.3.0";
+    payload->comment = "Hello from test";
+    payload->listeningOn = {"tcp://1.2.3.4:16230"};
+    payload->publicKey = state.keypair()->public_key_pem();
+    payload->networkParams = {{"bucketSize_min", 5}, {"numBuckets", 3}};
+
+    const dqvn::Message msg(std::move(payload), state, "*");
+    const std::string wire = msg.serialize();
+    const dqvn::Message parsed = dqvn::Message::deserialize(wire);
+
+    CPPUNIT_ASSERT_EQUAL(std::string("nodeHello_v1"), parsed.header().msgType);
+    CPPUNIT_ASSERT_EQUAL(state.id(), parsed.header().src);
+    CPPUNIT_ASSERT_EQUAL(std::string("*"), parsed.header().dest);
+    CPPUNIT_ASSERT(parsed.header().seenBy.size() == 1);
+    CPPUNIT_ASSERT_EQUAL(state.id(), parsed.header().seenBy[0]);
+
+    const auto& p = dynamic_cast<const dqvn::NodeHelloPayload&>(parsed.payload());
+    CPPUNIT_ASSERT_EQUAL(std::string("node-abc"), p.id);
+    CPPUNIT_ASSERT_EQUAL(std::string("dqvn/0.3.0"), p.userAgent);
+    CPPUNIT_ASSERT_EQUAL(std::string("Hello from test"), p.comment);
+    CPPUNIT_ASSERT(p.listeningOn.size() == 1);
+    CPPUNIT_ASSERT_EQUAL(std::string("tcp://1.2.3.4:16230"), p.listeningOn[0]);
+    CPPUNIT_ASSERT_EQUAL(state.keypair()->public_key_pem(), p.publicKey);
+    CPPUNIT_ASSERT(p.networkParams.is_object());
+    CPPUNIT_ASSERT_EQUAL(5, p.networkParams["bucketSize_min"].get<int>());
+    CPPUNIT_ASSERT_EQUAL(3, p.networkParams["numBuckets"].get<int>());
+}
+
+void
+MessageSuite::testClientHelloRoundTrip()
+{
+    const dqvn::ComponentState state = make_test_state("client-xyz");
+
+    auto payload = std::make_unique<dqvn::ClientHelloPayload>();
+    payload->id = "client-xyz";
+    payload->userAgent = "dqvn/0.3.0";
+    payload->comment = "Client test";
+    payload->publicKey = state.keypair()->public_key_pem();
+
+    const dqvn::Message msg(std::move(payload), state, "*");
+    const std::string wire = msg.serialize();
+    const dqvn::Message parsed = dqvn::Message::deserialize(wire);
+
+    CPPUNIT_ASSERT_EQUAL(std::string("clientHello_v1"), parsed.header().msgType);
+    CPPUNIT_ASSERT_EQUAL(state.id(), parsed.header().src);
+    const auto& p = dynamic_cast<const dqvn::ClientHelloPayload&>(parsed.payload());
+    CPPUNIT_ASSERT_EQUAL(std::string("client-xyz"), p.id);
+    CPPUNIT_ASSERT_EQUAL(std::string("dqvn/0.3.0"), p.userAgent);
+    CPPUNIT_ASSERT_EQUAL(std::string("Client test"), p.comment);
+}
+
+void
+MessageSuite::testPingPong()
+{
+    const dqvn::ComponentState state = make_test_state("node-1");
+
+    auto ping_payload = std::make_unique<dqvn::PingPayload>();
+    ping_payload->id = 42;
+    const dqvn::Message ping(std::move(ping_payload), state, "node-2");
+    const std::string ping_wire = ping.serialize();
+    const dqvn::Message parsed_ping = dqvn::Message::deserialize(ping_wire);
+    CPPUNIT_ASSERT_EQUAL(std::string("ping_v1"), parsed_ping.header().msgType);
+    CPPUNIT_ASSERT_EQUAL(std::string("node-2"), parsed_ping.header().dest);
+    const auto& pp = dynamic_cast<const dqvn::PingPayload&>(parsed_ping.payload());
+    CPPUNIT_ASSERT_EQUAL(uint64_t(42), pp.id);
+
+    auto pong_payload = std::make_unique<dqvn::PongPayload>();
+    pong_payload->id = 42;
+    const dqvn::Message pong(std::move(pong_payload), state, "node-1");
+    const std::string pong_wire = pong.serialize();
+    const dqvn::Message parsed_pong = dqvn::Message::deserialize(pong_wire);
+    CPPUNIT_ASSERT_EQUAL(std::string("pong_v1"), parsed_pong.header().msgType);
+    const auto& po = dynamic_cast<const dqvn::PongPayload&>(parsed_pong.payload());
+    CPPUNIT_ASSERT_EQUAL(uint64_t(42), po.id);
+}
+
+void
+MessageSuite::testMsgIdFormat()
+{
+    const dqvn::ComponentState state = make_test_state("node-42");
+
+    auto payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 1;
+    const dqvn::Message msg(std::move(payload), state, "*");
+
+    // Format: <originator>_<millis>_<random8>.  Millis is a variable-length
+    // digit string, so anchor on the fixed parts: the originator prefix and
+    // the 8-character random suffix after the final underscore.
+    const std::string& id = msg.header().msgId;
+    CPPUNIT_ASSERT(id.rfind("node-42_", 0) == 0);
+
+    const size_t last_underscore = id.rfind('_');
+    CPPUNIT_ASSERT(last_underscore != std::string::npos);
+    CPPUNIT_ASSERT(last_underscore > std::string("node-42_").size());
+
+    const std::string random_part = id.substr(last_underscore + 1);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(8), random_part.size());
+    for (char c : random_part) {
+        CPPUNIT_ASSERT((c >= 'a' && c <= 'z') ||
+                       (c >= 'A' && c <= 'Z') ||
+                       (c >= '0' && c <= '9'));
+    }
+}
+
+void
+MessageSuite::testMsgIdUniqueness()
+{
+    const dqvn::ComponentState state = make_test_state("node-1");
+    std::set<std::string> ids;
+
+    // 100 messages from one origin, then a batch from a second origin, must
+    // all have distinct ids (collision odds ~1/62^8 per pair).
+    for (int i = 0; i < 100; ++i) {
+        auto payload = std::make_unique<dqvn::PingPayload>();
+        payload->id = static_cast<uint64_t>(i);
+        const dqvn::Message msg(std::move(payload), state, "*");
+        CPPUNIT_ASSERT(ids.insert(msg.header().msgId).second);
+    }
+    const dqvn::ComponentState other = make_test_state("node-2");
+    for (int i = 0; i < 100; ++i) {
+        auto payload = std::make_unique<dqvn::PingPayload>();
+        payload->id = static_cast<uint64_t>(i);
+        const dqvn::Message msg(std::move(payload), other, "*");
+        CPPUNIT_ASSERT(ids.insert(msg.header().msgId).second);
+    }
+    CPPUNIT_ASSERT_EQUAL(std::size_t(200), ids.size());
+
+    // The originator id appears in every generated id.
+    for (const std::string& id : ids) {
+        CPPUNIT_ASSERT(id.rfind("node-1_", 0) == 0 || id.rfind("node-2_", 0) == 0);
+    }
+}
+
+void
+MessageSuite::testTtlOneHop()
+{
+    const dqvn::ComponentState state = make_test_state("node-1");
+
+    // PingPayload has one_hop semantics.
+    auto payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 1;
+    const dqvn::Message msg(std::move(payload), state, "*");
+    CPPUNIT_ASSERT_EQUAL(1, msg.header().ttl);
+}
+
+void
+MessageSuite::testTtlBroadcast()
+{
+    const dqvn::ComponentState state = make_test_state("node-1");
+
+    // QsoPayload has broadcast semantics.
+    auto payload = std::make_unique<dqvn::QsoPayload>();
+    const dqvn::Message msg(std::move(payload), state, "*");
+    CPPUNIT_ASSERT_EQUAL(30, msg.header().ttl);
+}
+
+void
+MessageSuite::testTtlSourceRoute()
+{
+    const dqvn::ComponentState state = make_test_state("node-1");
+
+    // ErrorPayload has source_route semantics; the TTL must come from the
+    // payload, not from the destination argument.
+    auto payload = std::make_unique<dqvn::ErrorPayload>();
+    payload->origin = "node-1";
+    payload->inResponseTo = "some-id";
+    payload->errorNum = 404;
+    payload->errorMsg = "Not found";
+    const dqvn::Message msg(std::move(payload), state, "*");
+    CPPUNIT_ASSERT_EQUAL(30, msg.header().ttl);
+}
+
+void
+MessageSuite::testSignAndVerify()
+{
+    const dqvn::ComponentState state = make_test_state("node-signer");
+
+    auto payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 1;
+    const dqvn::Message msg(std::move(payload), state, "*");
+
+    // The payload JSON string is signed before base64 encoding; verify()
+    // reconstructs the same JSON from the payload object and checks it.
+    CPPUNIT_ASSERT(msg.verify(*state.keypair()));
+
+    // A different key must fail verification rather than throw.
+    const auto wrong_key = dqvn::crypto::Ed25519KeyPair::generate();
+    CPPUNIT_ASSERT(!msg.verify(wrong_key));
+}
+
+void
+MessageSuite::testTamperedPayloadFailsVerify()
+{
+    const dqvn::ComponentState state = make_test_state("node-tamper");
+
+    auto payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 1;
+    const dqvn::Message msg(std::move(payload), state, "*");
+    const std::string wire = msg.serialize();
+
+    // Round-trips intact and verifies.
+    const dqvn::Message parsed = dqvn::Message::deserialize(wire);
+    CPPUNIT_ASSERT(parsed.verify(*state.keypair()));
+
+    // Flip a byte in the payload JSON (the base64 payload field holds
+    // "{\"id\":1}").  A different payload decodes to a different JSON string,
+    // so the signature no longer matches.
+    auto altered = dqvn::Message::deserialize(wire);
+    // Re-sign the same header fields except payload, mimicking a peer that
+    // rewrites an id field.  Since payload and signature are both in the
+    // header, mutate the raw frame's payload to a different id and re-verify
+    // against the original signature.
+    const std::string tampered_json = nlohmann::json::parse(wire).dump();
+    std::string payload_field = dqvn::Base64::encode_urlsafe(dqvn::Bytes::from_string("{\"id\":2}"));
+    // url-safe alphabet differs from std; re-encode with the padded alphabet
+    // the wire format uses.
+    payload_field = dqvn::Base64::encode_std_padded(dqvn::Bytes::from_string("{\"id\":2}"));
+    nlohmann::json tampered = nlohmann::json::parse(wire);
+    tampered["payload"] = payload_field;
+    const dqvn::Message tampered_msg = dqvn::Message::deserialize(tampered.dump());
+    CPPUNIT_ASSERT(!tampered_msg.verify(*state.keypair()));
+}
+
+void
+MessageSuite::testBadFrame()
+{
+    // Empty and non-JSON input is rejected.
+    CPPUNIT_ASSERT_THROW(dqvn::Message::deserialize(""), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Message::deserialize("not json"), std::invalid_argument);
+    // A JSON array is not a message.
+    CPPUNIT_ASSERT_THROW(dqvn::Message::deserialize("[]"), std::invalid_argument);
+    // An object missing the required header fields is rejected.
+    CPPUNIT_ASSERT_THROW(dqvn::Message::deserialize("{}"), std::invalid_argument);
+    // A header with an unknown msgType is rejected (see testUnknownMsgType).
+    // A header whose payload is not valid base64 is rejected.
+    const std::string bad_b64 =
+        R"({"msgId":"x","msgType":"ping_v1","src":"a","dest":"*","ttl":1,"payload":"!!!","signature":"x"})";
+    CPPUNIT_ASSERT_THROW(dqvn::Message::deserialize(bad_b64), std::invalid_argument);
+}
+
+void
+MessageSuite::testUnknownMsgType()
+{
+    const std::string frame =
+        R"({"msgId":"x","msgType":"bogus_v9","src":"a","dest":"*","ttl":1,"payload":"e30=","signature":"x"})";
+    CPPUNIT_ASSERT_THROW(dqvn::Message::deserialize(frame), std::invalid_argument);
+}
+
+void
+MessageSuite::testAllPayloadTypes()
+{
+    using namespace dqvn;
+    const ComponentState state = make_test_state("node-all");
+
+    {
+        // ErrorPayload
+        auto p = std::make_unique<ErrorPayload>();
+        p->origin = "node-1";
+        p->inResponseTo = "req-1";
+        p->errorNum = 500;
+        p->errorMsg = "Server error";
+        const Message msg(std::move(p), state, "node-2");
+        const Message parsed = Message::deserialize(msg.serialize());
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), parsed.header().msgType);
+        const auto& ep = dynamic_cast<const ErrorPayload&>(parsed.payload());
+        CPPUNIT_ASSERT_EQUAL(std::string("node-1"), ep.origin);
+        CPPUNIT_ASSERT_EQUAL(std::string("req-1"), ep.inResponseTo);
+        CPPUNIT_ASSERT_EQUAL(500, ep.errorNum);
+        CPPUNIT_ASSERT_EQUAL(std::string("Server error"), ep.errorMsg);
+    }
+
+    {
+        // GoodbyePayload
+        auto p = std::make_unique<GoodbyePayload>();
+        p->origin = "node-1";
+        p->reason = "Shutting down";
+        p->shouldReconnect = false;
+        const Message msg(std::move(p), state, "*");
+        const Message parsed = Message::deserialize(msg.serialize());
+        CPPUNIT_ASSERT_EQUAL(std::string("goodbye_v1"), parsed.header().msgType);
+        const auto& gp = dynamic_cast<const GoodbyePayload&>(parsed.payload());
+        CPPUNIT_ASSERT_EQUAL(std::string("node-1"), gp.origin);
+        CPPUNIT_ASSERT_EQUAL(std::string("Shutting down"), gp.reason);
+        CPPUNIT_ASSERT(!gp.shouldReconnect);
+        // shouldReconnect defaults to true when omitted.
+        const nlohmann::json no_reconnect = {{"origin", "node-1"}, {"reason", "bye"}};
+        GoodbyePayload dflt;
+        dflt.from_json(no_reconnect);
+        CPPUNIT_ASSERT(dflt.shouldReconnect);
+    }
+
+    {
+        // NodeDiscoveryReqPayload
+        auto p = std::make_unique<NodeDiscoveryReqPayload>();
+        p->reqCount = 16;
+        const Message msg(std::move(p), state, "*");
+        const Message parsed = Message::deserialize(msg.serialize());
+        CPPUNIT_ASSERT_EQUAL(std::string("nodeDiscoveryReq_v1"), parsed.header().msgType);
+        const auto& np = dynamic_cast<const NodeDiscoveryReqPayload&>(parsed.payload());
+        CPPUNIT_ASSERT_EQUAL(16, np.reqCount);
+    }
+
+    {
+        // NodeDiscoveryRespPayload
+        auto p = std::make_unique<NodeDiscoveryRespPayload>();
+        NodeInfo n;
+        n.id = "node-2";
+        n.userAgent = "dqvn/0.3.0";
+        n.comment = "Peer node";
+        n.listeningOn = {"tcp://5.6.7.8:16230"};
+        n.publicKey = "pubkey-data";
+        p->nodes.push_back(n);
+        const Message msg(std::move(p), state, "*");
+        const Message parsed = Message::deserialize(msg.serialize());
+        CPPUNIT_ASSERT_EQUAL(std::string("nodeDiscoveryResp_v1"), parsed.header().msgType);
+        const auto& np = dynamic_cast<const NodeDiscoveryRespPayload&>(parsed.payload());
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), np.nodes.size());
+        CPPUNIT_ASSERT_EQUAL(std::string("node-2"), np.nodes[0].id);
+        CPPUNIT_ASSERT_EQUAL(std::string("tcp://5.6.7.8:16230"), np.nodes[0].listeningOn[0]);
+    }
+
+    {
+        // SubscribeReqPayload
+        auto p = std::make_unique<SubscribeReqPayload>();
+        p->callsigns = {"K1ABC", "W2DEF"};
+        p->after = 1000;
+        const Message msg(std::move(p), state, "*");
+        const Message parsed = Message::deserialize(msg.serialize());
+        CPPUNIT_ASSERT_EQUAL(std::string("subscribeReq_v1"), parsed.header().msgType);
+        const auto& sp = dynamic_cast<const SubscribeReqPayload&>(parsed.payload());
+        CPPUNIT_ASSERT_EQUAL(std::size_t(2), sp.callsigns.size());
+        CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), sp.callsigns[0]);
+        CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), sp.callsigns[1]);
+        CPPUNIT_ASSERT_EQUAL(int64_t(1000), sp.after);
+    }
+
+    {
+        // SubscribeRespPayload
+        auto p = std::make_unique<SubscribeRespPayload>();
+        p->callsigns = {"K1ABC"};
+        const Message msg(std::move(p), state, "*");
+        const Message parsed = Message::deserialize(msg.serialize());
+        CPPUNIT_ASSERT_EQUAL(std::string("subscribeResp_v1"), parsed.header().msgType);
+        const auto& sp = dynamic_cast<const SubscribeRespPayload&>(parsed.payload());
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), sp.callsigns.size());
+        CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), sp.callsigns[0]);
+    }
+
+    {
+        // QsoPayload
+        auto p = std::make_unique<QsoPayload>();
+        HashedQsoVariant v;
+        v.matchHash = "abcdef123456";
+        v.version = 1;
+        v.payload = "base64payload";
+        v.keypart = "keyfragment";
+        p->hashedQsoVariants.push_back(v);
+        p->signature = "callsign-sig";
+        p->publicKey = "callsign-pubkey";
+        const Message msg(std::move(p), state, "*");
+        const Message parsed = Message::deserialize(msg.serialize());
+        CPPUNIT_ASSERT_EQUAL(std::string("qso_v1"), parsed.header().msgType);
+        const auto& qp = dynamic_cast<const QsoPayload&>(parsed.payload());
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), qp.hashedQsoVariants.size());
+        CPPUNIT_ASSERT_EQUAL(std::string("abcdef123456"), qp.hashedQsoVariants[0].matchHash);
+        CPPUNIT_ASSERT_EQUAL(1, qp.hashedQsoVariants[0].version);
+        CPPUNIT_ASSERT_EQUAL(std::string("callsign-sig"), qp.signature);
+        CPPUNIT_ASSERT_EQUAL(std::string("callsign-pubkey"), qp.publicKey);
+    }
+
+    {
+        // QslPayload
+        auto p = std::make_unique<QslPayload>();
+        p->qsl = {{"matchDate", "2026-08-10"}, {"call1", "K1ABC"}, {"call2", "W2DEF"}};
+        SignedByEntry e;
+        e.id = "node-1";
+        e.signature = "node-sig";
+        e.publicKey = "node-pubkey";
+        p->signedBy.push_back(e);
+        const Message msg(std::move(p), state, "*");
+        const Message parsed = Message::deserialize(msg.serialize());
+        CPPUNIT_ASSERT_EQUAL(std::string("qsl_v1"), parsed.header().msgType);
+        const auto& qp = dynamic_cast<const QslPayload&>(parsed.payload());
+        CPPUNIT_ASSERT(qp.qsl.is_object());
+        CPPUNIT_ASSERT_EQUAL(std::string("2026-08-10"), qp.qsl["matchDate"].get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), qp.signedBy.size());
+        CPPUNIT_ASSERT_EQUAL(std::string("node-1"), qp.signedBy[0].id);
+        CPPUNIT_ASSERT_EQUAL(std::string("node-sig"), qp.signedBy[0].signature);
+        CPPUNIT_ASSERT_EQUAL(std::string("node-pubkey"), qp.signedBy[0].publicKey);
+    }
 }
 
 // Prints one line per test as it completes: the test name plus its PASS/FAIL

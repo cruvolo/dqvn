@@ -1,0 +1,681 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+#include "Message.h"
+
+#include <chrono>
+#include <stdexcept>
+#include <utility>
+
+#include "Base64.h"
+#include "Bytes.h"
+#include "Util.h"
+
+namespace dqvn
+{
+
+// ---------------------------------------------------------------------------
+// MsgHeader
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+MsgHeader::to_json() const
+{
+    nlohmann::json j;
+    j["msgId"] = msgId;
+    j["msgType"] = msgType;
+    j["src"] = src;
+    j["dest"] = dest;
+    if (!sourceRoute.empty())
+        j["sourceRoute"] = sourceRoute;
+    if (!seenBy.empty())
+        j["seenBy"] = seenBy;
+    j["ttl"] = ttl;
+    j["payload"] = payload;
+    j["signature"] = signature;
+    return j;
+}
+
+MsgHeader
+MsgHeader::from_json(const nlohmann::json& j)
+{
+    MsgHeader h;
+    try {
+        h.msgId = j.at("msgId").get<std::string>();
+        h.msgType = j.at("msgType").get<std::string>();
+        h.src = j.at("src").get<std::string>();
+        h.dest = j.at("dest").get<std::string>();
+        h.ttl = j.at("ttl").get<int>();
+        h.payload = j.at("payload").get<std::string>();
+        h.signature = j.at("signature").get<std::string>();
+    } catch (const nlohmann::json::exception& e) {
+        throw std::invalid_argument(std::string("MsgHeader: ") + e.what());
+    }
+    if (j.contains("sourceRoute") && j["sourceRoute"].is_array())
+        h.sourceRoute = j["sourceRoute"].get<std::vector<std::string>>();
+    if (j.contains("seenBy") && j["seenBy"].is_array())
+        h.seenBy = j["seenBy"].get<std::vector<std::string>>();
+    return h;
+}
+
+// ---------------------------------------------------------------------------
+// Payload JSON helpers
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+// Field access that converts a missing or null value to "" / 0 / false.  The
+// protocol payloads are defined with every field present; these defaults make
+// from_json robust to hand-edited or omitted fields without throwing on every
+// little deviation.  Required structural fields (arrays, nested objects) still
+// validate below.
+
+std::string
+opt_string(const nlohmann::json& j, const char* key)
+{
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null())
+        return std::string();
+    if (!it->is_string())
+        throw std::invalid_argument(std::string("field \"") + key + "\" must be a string");
+    return it->get<std::string>();
+}
+
+bool
+opt_bool(const nlohmann::json& j, const char* key, bool dflt)
+{
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null())
+        return dflt;
+    if (!it->is_boolean())
+        throw std::invalid_argument(std::string("field \"") + key + "\" must be a boolean");
+    return it->get<bool>();
+}
+
+int
+opt_int(const nlohmann::json& j, const char* key, int dflt)
+{
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null())
+        return dflt;
+    if (!it->is_number_integer())
+        throw std::invalid_argument(std::string("field \"") + key + "\" must be an integer");
+    return it->get<int>();
+}
+
+std::vector<std::string>
+opt_string_array(const nlohmann::json& j, const char* key)
+{
+    std::vector<std::string> result;
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null())
+        return result;
+    if (!it->is_array())
+        throw std::invalid_argument(std::string("field \"") + key + "\" must be an array");
+    result.reserve(it->size());
+    for (const nlohmann::json& entry : *it) {
+        if (!entry.is_string())
+            throw std::invalid_argument(std::string("field \"") + key + "\" entries must be strings");
+        result.push_back(entry.get<std::string>());
+    }
+    return result;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// NodeHelloPayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+NodeHelloPayload::to_json() const
+{
+    nlohmann::json j;
+    j["id"] = id;
+    j["userAgent"] = userAgent;
+    j["comment"] = comment;
+    j["listeningOn"] = listeningOn;
+    j["publicKey"] = publicKey;
+    if (!networkParams.is_null())
+        j["networkParams"] = networkParams;
+    return j;
+}
+
+void
+NodeHelloPayload::from_json(const nlohmann::json& j)
+{
+    try {
+        id = j.at("id").get<std::string>();
+        userAgent = j.at("userAgent").get<std::string>();
+        comment = opt_string(j, "comment");
+        listeningOn = j.at("listeningOn").get<std::vector<std::string>>();
+        publicKey = j.at("publicKey").get<std::string>();
+    } catch (const nlohmann::json::exception& e) {
+        throw std::invalid_argument(std::string("nodeHello_v1 payload: ") + e.what());
+    }
+    const auto it = j.find("networkParams");
+    if (it != j.end() && !it->is_null())
+        networkParams = *it;
+}
+
+// ---------------------------------------------------------------------------
+// ClientHelloPayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+ClientHelloPayload::to_json() const
+{
+    nlohmann::json j;
+    j["id"] = id;
+    j["userAgent"] = userAgent;
+    j["comment"] = comment;
+    j["publicKey"] = publicKey;
+    return j;
+}
+
+void
+ClientHelloPayload::from_json(const nlohmann::json& j)
+{
+    try {
+        id = j.at("id").get<std::string>();
+        userAgent = j.at("userAgent").get<std::string>();
+        comment = opt_string(j, "comment");
+        publicKey = j.at("publicKey").get<std::string>();
+    } catch (const nlohmann::json::exception& e) {
+        throw std::invalid_argument(std::string("clientHello_v1 payload: ") + e.what());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PingPayload / PongPayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+PingPayload::to_json() const
+{
+    nlohmann::json j;
+    j["id"] = id;
+    return j;
+}
+
+void
+PingPayload::from_json(const nlohmann::json& j)
+{
+    try {
+        id = j.at("id").get<uint64_t>();
+    } catch (const nlohmann::json::exception& e) {
+        throw std::invalid_argument(std::string("ping_v1 payload: ") + e.what());
+    }
+}
+
+nlohmann::json
+PongPayload::to_json() const
+{
+    nlohmann::json j;
+    j["id"] = id;
+    return j;
+}
+
+void
+PongPayload::from_json(const nlohmann::json& j)
+{
+    try {
+        id = j.at("id").get<uint64_t>();
+    } catch (const nlohmann::json::exception& e) {
+        throw std::invalid_argument(std::string("pong_v1 payload: ") + e.what());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ErrorPayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+ErrorPayload::to_json() const
+{
+    nlohmann::json j;
+    j["origin"] = origin;
+    j["inResponseTo"] = inResponseTo;
+    j["errorNum"] = errorNum;
+    j["errorMsg"] = errorMsg;
+    return j;
+}
+
+void
+ErrorPayload::from_json(const nlohmann::json& j)
+{
+    try {
+        origin = j.at("origin").get<std::string>();
+        inResponseTo = j.at("inResponseTo").get<std::string>();
+        errorNum = j.at("errorNum").get<int>();
+        errorMsg = j.at("errorMsg").get<std::string>();
+    } catch (const nlohmann::json::exception& e) {
+        throw std::invalid_argument(std::string("error_v1 payload: ") + e.what());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GoodbyePayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+GoodbyePayload::to_json() const
+{
+    nlohmann::json j;
+    j["origin"] = origin;
+    if (!inResponseTo.empty())
+        j["inResponseTo"] = inResponseTo;
+    j["reason"] = reason;
+    j["shouldReconnect"] = shouldReconnect;
+    return j;
+}
+
+void
+GoodbyePayload::from_json(const nlohmann::json& j)
+{
+    try {
+        origin = j.at("origin").get<std::string>();
+        inResponseTo = opt_string(j, "inResponseTo");
+        reason = j.at("reason").get<std::string>();
+        shouldReconnect = opt_bool(j, "shouldReconnect", true);
+    } catch (const nlohmann::json::exception& e) {
+        throw std::invalid_argument(std::string("goodbye_v1 payload: ") + e.what());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// NodeDiscoveryReqPayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+NodeDiscoveryReqPayload::to_json() const
+{
+    nlohmann::json j;
+    j["reqCount"] = reqCount;
+    return j;
+}
+
+void
+NodeDiscoveryReqPayload::from_json(const nlohmann::json& j)
+{
+    reqCount = opt_int(j, "reqCount", 32);
+}
+
+// ---------------------------------------------------------------------------
+// NodeInfo / NodeDiscoveryRespPayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+NodeInfo::to_json() const
+{
+    nlohmann::json j;
+    j["id"] = id;
+    j["userAgent"] = userAgent;
+    j["comment"] = comment;
+    j["listeningOn"] = listeningOn;
+    j["publicKey"] = publicKey;
+    return j;
+}
+
+NodeInfo
+NodeInfo::from_json(const nlohmann::json& j)
+{
+    NodeInfo n;
+    try {
+        n.id = j.at("id").get<std::string>();
+        n.userAgent = j.at("userAgent").get<std::string>();
+        n.comment = opt_string(j, "comment");
+        n.listeningOn = j.at("listeningOn").get<std::vector<std::string>>();
+        n.publicKey = j.at("publicKey").get<std::string>();
+    } catch (const nlohmann::json::exception& e) {
+        throw std::invalid_argument(std::string("nodeDiscoveryResp_v1 node: ") + e.what());
+    }
+    return n;
+}
+
+nlohmann::json
+NodeDiscoveryRespPayload::to_json() const
+{
+    nlohmann::json j;
+    nlohmann::json arr = nlohmann::json::array();
+    for (const NodeInfo& n : nodes)
+        arr.push_back(n.to_json());
+    j["nodes"] = arr;
+    return j;
+}
+
+void
+NodeDiscoveryRespPayload::from_json(const nlohmann::json& j)
+{
+    try {
+        const nlohmann::json& arr = j.at("nodes");
+        if (!arr.is_array())
+            throw std::invalid_argument("nodeDiscoveryResp_v1 payload: \"nodes\" must be an array");
+        nodes.clear();
+        nodes.reserve(arr.size());
+        for (const nlohmann::json& entry : arr)
+            nodes.push_back(NodeInfo::from_json(entry));
+    } catch (const nlohmann::json::exception& e) {
+        throw std::invalid_argument(std::string("nodeDiscoveryResp_v1 payload: ") + e.what());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SubscribeReqPayload / SubscribeRespPayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+SubscribeReqPayload::to_json() const
+{
+    nlohmann::json j;
+    j["callsigns"] = callsigns;
+    j["after"] = after;
+    return j;
+}
+
+void
+SubscribeReqPayload::from_json(const nlohmann::json& j)
+{
+    try {
+        callsigns = opt_string_array(j, "callsigns");
+        after = opt_int(j, "after", 0);
+    } catch (const std::invalid_argument& e) {
+        throw std::invalid_argument(std::string("subscribeReq_v1 payload: ") + e.what());
+    }
+}
+
+nlohmann::json
+SubscribeRespPayload::to_json() const
+{
+    nlohmann::json j;
+    j["callsigns"] = callsigns;
+    return j;
+}
+
+void
+SubscribeRespPayload::from_json(const nlohmann::json& j)
+{
+    try {
+        callsigns = opt_string_array(j, "callsigns");
+    } catch (const std::invalid_argument& e) {
+        throw std::invalid_argument(std::string("subscribeResp_v1 payload: ") + e.what());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HashedQsoVariant / QsoPayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+HashedQsoVariant::to_json() const
+{
+    nlohmann::json j;
+    j["matchHash"] = matchHash;
+    j["version"] = version;
+    j["payload"] = payload;
+    j["keypart"] = keypart;
+    return j;
+}
+
+HashedQsoVariant
+HashedQsoVariant::from_json(const nlohmann::json& j)
+{
+    HashedQsoVariant v;
+    try {
+        v.matchHash = j.at("matchHash").get<std::string>();
+        v.version = opt_int(j, "version", 0);
+        v.payload = j.at("payload").get<std::string>();
+        v.keypart = j.at("keypart").get<std::string>();
+    } catch (const nlohmann::json::exception& e) {
+        throw std::invalid_argument(std::string("qso_v1 hashedQsoVariant: ") + e.what());
+    }
+    return v;
+}
+
+nlohmann::json
+QsoPayload::to_json() const
+{
+    nlohmann::json j;
+    nlohmann::json variants = nlohmann::json::array();
+    for (const HashedQsoVariant& v : hashedQsoVariants)
+        variants.push_back(v.to_json());
+    j["hashedQsoVariants"] = variants;
+    j["signature"] = signature;
+    j["publicKey"] = publicKey;
+    return j;
+}
+
+void
+QsoPayload::from_json(const nlohmann::json& j)
+{
+    try {
+        const nlohmann::json& arr = j.at("hashedQsoVariants");
+        if (!arr.is_array())
+            throw std::invalid_argument("qso_v1 payload: \"hashedQsoVariants\" must be an array");
+        hashedQsoVariants.clear();
+        hashedQsoVariants.reserve(arr.size());
+        for (const nlohmann::json& entry : arr)
+            hashedQsoVariants.push_back(HashedQsoVariant::from_json(entry));
+        signature = j.at("signature").get<std::string>();
+        publicKey = j.at("publicKey").get<std::string>();
+    } catch (const nlohmann::json::exception& e) {
+        throw std::invalid_argument(std::string("qso_v1 payload: ") + e.what());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SignedByEntry / QslPayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+SignedByEntry::to_json() const
+{
+    nlohmann::json j;
+    j["id"] = id;
+    j["signature"] = signature;
+    j["publicKey"] = publicKey;
+    return j;
+}
+
+SignedByEntry
+SignedByEntry::from_json(const nlohmann::json& j)
+{
+    SignedByEntry e;
+    try {
+        e.id = j.at("id").get<std::string>();
+        e.signature = j.at("signature").get<std::string>();
+        e.publicKey = j.at("publicKey").get<std::string>();
+    } catch (const nlohmann::json::exception& ex) {
+        throw std::invalid_argument(std::string("qsl_v1 signedBy entry: ") + ex.what());
+    }
+    return e;
+}
+
+nlohmann::json
+QslPayload::to_json() const
+{
+    nlohmann::json j;
+    j["qsl"] = qsl;
+    nlohmann::json arr = nlohmann::json::array();
+    for (const SignedByEntry& e : signedBy)
+        arr.push_back(e.to_json());
+    j["signedBy"] = arr;
+    return j;
+}
+
+void
+QslPayload::from_json(const nlohmann::json& j)
+{
+    try {
+        qsl = j.at("qsl");
+        const nlohmann::json& arr = j.at("signedBy");
+        if (!arr.is_array())
+            throw std::invalid_argument("qsl_v1 payload: \"signedBy\" must be an array");
+        signedBy.clear();
+        signedBy.reserve(arr.size());
+        for (const nlohmann::json& entry : arr)
+            signedBy.push_back(SignedByEntry::from_json(entry));
+    } catch (const nlohmann::json::exception& e) {
+        throw std::invalid_argument(std::string("qsl_v1 payload: ") + e.what());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Payload factory
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+// Create the concrete MsgPayload subclass for a wire-format msgType string.
+// Throws std::invalid_argument for an unknown message type.
+std::unique_ptr<MsgPayload>
+payload_factory(const std::string& msg_type)
+{
+    if (msg_type == "nodeHello_v1")
+        return std::make_unique<NodeHelloPayload>();
+    if (msg_type == "clientHello_v1")
+        return std::make_unique<ClientHelloPayload>();
+    if (msg_type == "ping_v1")
+        return std::make_unique<PingPayload>();
+    if (msg_type == "pong_v1")
+        return std::make_unique<PongPayload>();
+    if (msg_type == "error_v1")
+        return std::make_unique<ErrorPayload>();
+    if (msg_type == "goodbye_v1")
+        return std::make_unique<GoodbyePayload>();
+    if (msg_type == "nodeDiscoveryReq_v1")
+        return std::make_unique<NodeDiscoveryReqPayload>();
+    if (msg_type == "nodeDiscoveryResp_v1")
+        return std::make_unique<NodeDiscoveryRespPayload>();
+    if (msg_type == "subscribeReq_v1")
+        return std::make_unique<SubscribeReqPayload>();
+    if (msg_type == "subscribeResp_v1")
+        return std::make_unique<SubscribeRespPayload>();
+    if (msg_type == "qso_v1")
+        return std::make_unique<QsoPayload>();
+    if (msg_type == "qsl_v1")
+        return std::make_unique<QslPayload>();
+    throw std::invalid_argument(std::string("Message: unknown msgType \"") + msg_type + "\"");
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Message
+// ---------------------------------------------------------------------------
+
+Message::Message() = default;
+
+std::string
+Message::generate_msg_id(const std::string& originator_id)
+{
+    // <originator>_<millis>_<random>.  The originator ID guarantees the id is
+    // unique network-wide (two components never share an id); the millisecond
+    // timestamp plus a random alphanumeric suffix make reuse within one origin
+    // astronomically unlikely.  There is no cross-origin reuse either, since
+    // the originator ID is unique.
+    const auto now = std::chrono::system_clock::now();
+    const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            now.time_since_epoch())
+                            .count();
+    return originator_id + "_" + std::to_string(millis) + "_"
+           + random_alphanumeric(8);
+}
+
+Message::Message(std::unique_ptr<MsgPayload> payload,
+                 const ComponentState& state,
+                 std::string dest,
+                 std::vector<std::string> sourceRoute)
+    : payload_(std::move(payload))
+{
+    if (!payload_)
+        throw std::invalid_argument("Message: payload must not be null");
+
+    header_.msgId = generate_msg_id(state.id());
+    header_.msgType = payload_->msg_type();
+    header_.src = state.id();
+    header_.dest = std::move(dest);
+    header_.sourceRoute = std::move(sourceRoute);
+    header_.seenBy.push_back(state.id());
+
+    // One-hop messages terminate at the next peer; everything else floods or
+    // is source-routed, so it gets the full TTL budget.
+    const MessageSemantics s = payload_->semantics();
+    header_.ttl = (s == MessageSemantics::one_hop) ? 1 : 30;
+
+    // The payload is serialized to JSON, base64-encoded into header.payload,
+    // and the same JSON string is signed (before encoding) to produce
+    // header.signature.
+    const std::string payload_json = payload_->to_json().dump();
+    header_.payload = Base64::encode_urlsafe(Bytes::from_string(payload_json));
+
+    if (!state.keypair()) {
+        throw std::runtime_error("Message: cannot sign without a keypair");
+    }
+    const std::vector<uint8_t> signature =
+        state.keypair()->sign(Bytes::from_string(payload_json));
+    header_.signature = Base64::encode_urlsafe(signature);
+}
+
+Message
+Message::deserialize(const std::string& frame)
+{
+    // A single message is one compact JSON object; a trailing LF is tolerated.
+    nlohmann::json parsed;
+    try {
+        parsed = nlohmann::json::parse(frame);
+    } catch (const nlohmann::json::exception& e) {
+        throw std::invalid_argument(std::string("Message: cannot parse frame: ") + e.what());
+    }
+    if (!parsed.is_object())
+        throw std::invalid_argument("Message: frame must be a JSON object");
+
+    MsgHeader header = MsgHeader::from_json(parsed);
+
+    // Instantiate the payload subclass for this message type.
+    std::unique_ptr<MsgPayload> payload = payload_factory(header.msgType);
+
+    // Decode the base64 payload JSON and populate the payload object.
+    std::string payload_json;
+    try {
+        const std::vector<uint8_t> bytes = Base64::decode(header.payload);
+        payload_json = Bytes::to_string(bytes);
+    } catch (const std::invalid_argument&) {
+        throw std::invalid_argument("Message: payload is not valid base64");
+    }
+
+    nlohmann::json payload_doc;
+    try {
+        payload_doc = nlohmann::json::parse(payload_json);
+    } catch (const nlohmann::json::exception& e) {
+        throw std::invalid_argument(std::string("Message: payload is not valid JSON: ") + e.what());
+    }
+    payload->from_json(payload_doc);
+
+    Message msg;
+    msg.header_ = std::move(header);
+    msg.payload_ = std::move(payload);
+    return msg;
+}
+
+std::string
+Message::serialize() const
+{
+    return header_.to_json().dump() + "\n";
+}
+
+bool
+Message::verify(const crypto::KeyPair& key) const
+{
+    // Reconstruct the payload JSON exactly as the sender produced it before
+    // encoding: the compact dump of the payload object.  nlohmann::json emits
+    // keys in the same deterministic order on both ends, so the string matches
+    // the sender's payload JSON.
+    const std::string payload_json = payload_->to_json().dump();
+    const std::vector<uint8_t> sig_bytes = Base64::decode(header_.signature);
+    return key.verify(sig_bytes, Bytes::from_string(payload_json));
+}
+
+} // namespace dqvn
