@@ -1,0 +1,392 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+// Unit tests for dqvn::Log, the Boost.Log facade: severity filtering, the
+// optional ISO 8601 timestamps, the stdout/stderr console sink, and the
+// optional rotating file sink.
+
+#include <filesystem>
+#include <fstream>
+#include <regex>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "Log.h"
+#include "Platform.h"
+
+#include <cppunit/extensions/HelperMacros.h>
+
+// A throwaway directory for log-file tests under the system temp directory.
+static std::string
+temp_log_dir()
+{
+    return (std::filesystem::temp_directory_path() / "dqvn-log-test").string();
+}
+
+// Reads a whole file into a string; returns an empty string if it cannot be
+// opened (e.g. the file was never created).
+static std::string
+read_file(const std::string& path)
+{
+    std::ifstream in(path);
+    if (!in)
+        return std::string();
+    return std::string((std::istreambuf_iterator<char>(in)),
+                       std::istreambuf_iterator<char>());
+}
+
+// Redirects an ostream's buffer for the lifetime of the guard, restoring the
+// original on destruction (including when an assertion throws).
+class OstreamBufGuard
+{
+public:
+    OstreamBufGuard(std::ostream& os, std::streambuf* buf)
+        : os_(os), saved_(os.rdbuf(buf))
+    {
+    }
+
+    ~OstreamBufGuard()
+    {
+        os_.rdbuf(saved_);
+    }
+
+private:
+    std::ostream& os_;
+    std::streambuf* saved_;
+};
+
+// The LogSuite below uses dqvn::Log heavily, so bring just that one name into
+// scope.
+using dqvn::Log;
+
+// Tests for dqvn::Log, the Boost.Log facade: severity filtering, the optional
+// ISO 8601 timestamps, the stdout/stderr console sink, and the optional
+// rotating file sink.
+class LogSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(LogSuite);
+    CPPUNIT_TEST(testFileSinkSeverityFiltering);
+    CPPUNIT_TEST(testIsoTimestampsOn);
+    CPPUNIT_TEST(testIsoTimestampsOff);
+    CPPUNIT_TEST(testConsoleStdout);
+    CPPUNIT_TEST(testConsoleStderr);
+    CPPUNIT_TEST(testFileSinkNoRotation);
+    CPPUNIT_TEST(testFileSinkRotation);
+    CPPUNIT_TEST(testFileSinkMaxFiles);
+    CPPUNIT_TEST(testInvalidConfig);
+    CPPUNIT_TEST(testResetStopsLogging);
+    CPPUNIT_TEST(testBeforeInitLogsToStderr);
+    CPPUNIT_TEST(testStringMethods);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testFileSinkSeverityFiltering();
+    void testIsoTimestampsOn();
+    void testIsoTimestampsOff();
+    void testConsoleStdout();
+    void testConsoleStderr();
+    void testFileSinkNoRotation();
+    void testFileSinkRotation();
+    void testFileSinkMaxFiles();
+    void testInvalidConfig();
+    void testResetStopsLogging();
+    void testBeforeInitLogsToStderr();
+    void testStringMethods();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(LogSuite);
+
+void
+LogSuite::testFileSinkSeverityFiltering()
+{
+    std::filesystem::remove_all(temp_log_dir());
+    const std::string path = temp_log_dir() + "/filtered.log";
+
+    Log::Config config;
+    config.iso_timestamps = false;
+    config.min_severity = dqvn::Severity::warn;
+    Log::FileSinkConfig file;
+    file.path = path;
+    config.file = file;
+    Log::init(config);
+
+    Log::trace() << "trace dropped";
+    Log::debug() << "debug dropped";
+    Log::info() << "info dropped";
+    Log::warn() << "warning kept";
+    Log::error() << "error kept";
+    Log::fatal() << "fatal kept";
+
+    // Reset closes the backend so the file is fully flushed before reading.
+    Log::reset();
+    const std::string contents = read_file(path);
+
+    // Records below the minimum severity are dropped without being formatted.
+    CPPUNIT_ASSERT(contents.find("trace dropped") == std::string::npos);
+    CPPUNIT_ASSERT(contents.find("debug dropped") == std::string::npos);
+    CPPUNIT_ASSERT(contents.find("info dropped") == std::string::npos);
+    // Records at or above it carry their severity label.
+    CPPUNIT_ASSERT(contents.find("[warn] warning kept") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("[error] error kept") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("[fatal] fatal kept") != std::string::npos);
+}
+
+void
+LogSuite::testIsoTimestampsOn()
+{
+    std::filesystem::remove_all(temp_log_dir());
+    const std::string path = temp_log_dir() + "/stamped.log";
+
+    Log::Config config;
+    config.iso_timestamps = true;
+    Log::FileSinkConfig file;
+    file.path = path;
+    config.file = file;
+    Log::init(config);
+
+    Log::info() << "stamped record";
+    Log::reset();
+
+    // e.g. "2026-08-11T19:02:30.413150Z [info] stamped record"
+    const std::string contents = read_file(path);
+    const std::regex pattern(R"(^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6} \[info\] stamped record)");
+    CPPUNIT_ASSERT(std::regex_search(contents, pattern));
+}
+
+void
+LogSuite::testIsoTimestampsOff()
+{
+    std::filesystem::remove_all(temp_log_dir());
+    const std::string path = temp_log_dir() + "/plain.log";
+
+    Log::Config config;
+    config.iso_timestamps = false;
+    Log::FileSinkConfig file;
+    file.path = path;
+    config.file = file;
+    Log::init(config);
+
+    Log::info() << "plain record";
+    Log::reset();
+
+    // No timestamp: the line begins directly with the severity bracket.
+    const std::string contents = read_file(path);
+    CPPUNIT_ASSERT(contents.find("[info] plain record") == 0);
+}
+
+void
+LogSuite::testConsoleStdout()
+{
+    Log::Config config;
+    config.console = Log::Console::Stdout;
+    config.iso_timestamps = false;
+    Log::init(config);
+
+    std::stringbuf capture;
+    OstreamBufGuard guard(std::cout, &capture);
+    Log::info() << "to stdout";
+    CPPUNIT_ASSERT(capture.str().find("[info] to stdout") != std::string::npos);
+}
+
+void
+LogSuite::testConsoleStderr()
+{
+    Log::Config config;
+    config.console = Log::Console::Stderr;
+    config.iso_timestamps = false;
+    Log::init(config);
+
+    std::stringbuf capture;
+    OstreamBufGuard guard(std::cerr, &capture);
+    Log::info() << "to stderr";
+    CPPUNIT_ASSERT(capture.str().find("[info] to stderr") != std::string::npos);
+}
+
+void
+LogSuite::testFileSinkNoRotation()
+{
+    std::filesystem::remove_all(temp_log_dir());
+    const std::string path = temp_log_dir() + "/single.log";
+
+    Log::Config config;
+    config.iso_timestamps = false;
+    Log::FileSinkConfig file;
+    file.path = path;
+    file.rotation_size = 0;     // rotation disabled
+    config.file = file;
+    Log::init(config);
+
+    for (int i = 0; i < 50; ++i)
+        Log::info() << "record " << i;
+
+    Log::reset();
+
+    // With rotation disabled there is exactly one file and nothing was lost.
+    int count = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(temp_log_dir())) {
+        (void)entry;
+        ++count;
+    }
+    CPPUNIT_ASSERT_EQUAL(1, count);
+    const std::string contents = read_file(path);
+    CPPUNIT_ASSERT(contents.find("record 0") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("record 49") != std::string::npos);
+}
+
+void
+LogSuite::testFileSinkRotation()
+{
+    std::filesystem::remove_all(temp_log_dir());
+    std::filesystem::create_directories(temp_log_dir());
+
+    Log::Config config;
+    config.iso_timestamps = false;
+    Log::FileSinkConfig file;
+    file.path = temp_log_dir() + "/rot_%N.log";
+    file.rotation_size = 256;
+    config.file = file;
+    Log::init(config);
+
+    // Enough records to force several rotations.
+    for (int i = 0; i < 2000; ++i)
+        Log::info() << "rotation record " << i << " with padding to grow the file";
+
+    Log::reset();
+
+    // Rotation happened, and no record was lost across the rotated files.
+    int count = 0;
+    std::string all;
+    for (const auto& entry : std::filesystem::directory_iterator(temp_log_dir())) {
+        ++count;
+        all += read_file(entry.path().string());
+    }
+    CPPUNIT_ASSERT(count > 1);
+    CPPUNIT_ASSERT(all.find("rotation record 0") != std::string::npos);
+    CPPUNIT_ASSERT(all.find("rotation record 1999") != std::string::npos);
+}
+
+void
+LogSuite::testFileSinkMaxFiles()
+{
+    std::filesystem::remove_all(temp_log_dir());
+    std::filesystem::create_directories(temp_log_dir());
+
+    Log::Config config;
+    config.iso_timestamps = false;
+    Log::FileSinkConfig file;
+    file.path = temp_log_dir() + "/max_%N.log";
+    file.rotation_size = 256;
+    file.max_files = 2;
+    config.file = file;
+    Log::init(config);
+
+    for (int i = 0; i < 2000; ++i)
+        Log::info() << "maxfiles record " << i << " with padding to grow the file";
+
+    Log::reset();
+
+    // The collector prunes old rotated files: far fewer remain than the ~100
+    // this volume would otherwise produce, and the newest record survives.
+    int count = 0;
+    std::string all;
+    for (const auto& entry : std::filesystem::directory_iterator(temp_log_dir())) {
+        ++count;
+        all += read_file(entry.path().string());
+    }
+    CPPUNIT_ASSERT(count <= 3);
+    CPPUNIT_ASSERT(count >= 1);
+    CPPUNIT_ASSERT(all.find("maxfiles record 1999") != std::string::npos);
+}
+
+void
+LogSuite::testInvalidConfig()
+{
+    Log::Config config;
+    Log::FileSinkConfig file;
+    file.path = "";             // a file sink requires a non-empty path
+    config.file = file;
+    CPPUNIT_ASSERT_THROW(Log::init(config), std::invalid_argument);
+}
+
+void
+LogSuite::testResetStopsLogging()
+{
+    Log::Config config;
+    config.console = Log::Console::Stdout;
+    config.iso_timestamps = false;
+    Log::init(config);
+
+    // While configured, the record reaches the console...
+    std::stringbuf before;
+    {
+        OstreamBufGuard guard(std::cout, &before);
+        Log::info() << "before reset";
+    }
+    CPPUNIT_ASSERT(before.str().find("before reset") != std::string::npos);
+
+    // ...and reset() drops every configured sink, returning to the guard
+    // sink, which writes later records to standard error instead of the
+    // console.
+    Log::reset();
+    std::stringbuf after;
+    std::stringbuf after_err;
+    {
+        OstreamBufGuard guard_out(std::cout, &after);
+        OstreamBufGuard guard_err(std::cerr, &after_err);
+        Log::info() << "after reset";
+    }
+    CPPUNIT_ASSERT(after.str().empty());
+    CPPUNIT_ASSERT(after_err.str().find("after reset") != std::string::npos);
+}
+
+void
+LogSuite::testBeforeInitLogsToStderr()
+{
+    // No init() in this test; reset() first so no sink survives from an
+    // earlier test.  Logging before init() is safe: the guard sink writes the
+    // record to standard error at or above the pre-init floor, so it never
+    // reaches the console.
+    Log::reset();
+    std::stringbuf capture;
+    std::stringbuf capture_err;
+    {
+        OstreamBufGuard guard_out(std::cout, &capture);
+        OstreamBufGuard guard_err(std::cerr, &capture_err);
+        Log::info() << "nothing configured";
+    }
+    CPPUNIT_ASSERT(capture.str().empty());
+    CPPUNIT_ASSERT(capture_err.str().find("nothing configured") != std::string::npos);
+}
+
+void
+LogSuite::testStringMethods()
+{
+    std::filesystem::remove_all(temp_log_dir());
+    const std::string path = temp_log_dir() + "/string.log";
+
+    Log::Config config;
+    config.iso_timestamps = false;
+    config.min_severity = dqvn::Severity::trace;
+    Log::FileSinkConfig file;
+    file.path = path;
+    config.file = file;
+    Log::init(config);
+
+    // Every severity has a string form that logs the whole message.
+    Log::trace("string trace");
+    Log::debug("string debug");
+    Log::info("string info");
+    Log::warn("string warn");
+    Log::error("string error");
+    Log::fatal("string fatal");
+
+    Log::reset();
+    const std::string contents = read_file(path);
+    CPPUNIT_ASSERT(contents.find("[trace] string trace") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("[debug] string debug") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("[info] string info") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("[warn] string warn") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("[error] string error") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("[fatal] string fatal") != std::string::npos);
+}
