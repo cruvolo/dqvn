@@ -377,6 +377,14 @@ main(int argc, char* argv[])
             node_state->set_keypair(std::move(kp));
             node_state->set_network(active->name);
             node_state->set_comment(cfg.node_comment());
+            // Build the networkParams object for NodeHello from the active
+            // network profile.  Uses Network::to_json() to capture all fields:
+            // name, defaultNodePort, peerDiscoveryDNS, fallbackSeeds, irc,
+            // bucketSize_min, numBuckets, and hashProfiles -- matching the
+            // full definition in protocol.md.
+            {
+                node_state->set_network_params(active->to_json());
+            }
         }
 
         // The daemon event loop: the TCP listener services incoming

@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 namespace dqvn::node
 {
 
@@ -52,8 +54,22 @@ namespace dqvn::node
             listening_on_ = addrs;
         }
 
+        // The active network's hashing parameters used to build QSO match
+        // hashes, advertised in NodeHello so peers know what parameters to
+        // use.  Set once at startup from the active network profile; never
+        // changes while the node runs.
+        const nlohmann::json& network_params() const
+        {
+            return network_params_;
+        }
+        void set_network_params(const nlohmann::json& params)
+        {
+            network_params_ = params;
+        }
+
     private:
         std::vector<std::string> listening_on_;
+        nlohmann::json network_params_;
     };
 
 } // namespace dqvn::node

@@ -84,6 +84,10 @@ PeerConnection::send_hello()
     // The comment from the node configuration, e.g. operator info.
     payload->comment = node_.comment();
 
+    // The active network's hashing parameters so the peer can compute the
+    // same match hashes.
+    payload->networkParams = node_.network_params();
+
     // The public key is the PEM of the node's signing keypair, so the
     // peer can verify this node's messages.
     if (node_.keypair())

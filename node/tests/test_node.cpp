@@ -47,6 +47,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -55,6 +56,7 @@
 
 #include <boost/asio/ip/address.hpp>
 
+#include <Base64.h>
 #include <Message.h>
 #include <ComponentState.h>
 #include <crypto/Ed25519KeyPair.h>
@@ -642,8 +644,46 @@ public:
         }
     }
 
+    // Read one line-delimited frame (up to '\n') from the socket.  Returns
+    // the line without the trailing newline.  Throws on error or if the
+    // connection closes before a newline is received (used by test assertions
+    // that expect a complete frame).
+    // Read one line-delimited frame (up to '\n') from the socket.  Returns
+    // the line without the trailing newline.  Uses an internal buffer so
+    // excess data beyond the first newline is preserved across calls --
+    // important when recv() returns both the header and payload lines in
+    // a single read.  Throws if the connection closes or no data arrives
+    // within the poll timeout.
+    std::string recv_line()
+    {
+        // Search the existing buffer for a newline first.
+        for (;;) {
+            const std::size_t nl = recv_buf_.find('\n');
+            if (nl != std::string::npos) {
+                std::string line = recv_buf_.substr(0, nl);
+                recv_buf_.erase(0, nl + 1);
+                return line;
+            }
+            // No complete line in the buffer; read more data from the socket.
+            struct pollfd pfd;
+            pfd.fd = fd_;
+            pfd.events = POLLIN;
+            const int pret = ::poll(&pfd, 1, 3000);
+            if (pret < 0)
+                throw std::runtime_error("TcpClient: poll() failed");
+            if (pret == 0)
+                throw std::runtime_error("TcpClient: timeout waiting for newline");
+            char buf[4096];
+            const ssize_t n = ::recv(fd_, buf, sizeof(buf), 0);
+            if (n <= 0)
+                throw std::runtime_error("TcpClient: connection closed before newline");
+            recv_buf_.append(buf, static_cast<std::size_t>(n));
+        }
+    }
+
 private:
     int fd_ = -1;
+    std::string recv_buf_;       // Buffer for inter-recv_line overflow data.
 };
 
 // Whether the host has a usable IPv6 loopback, so the IPv6 connection test can
@@ -1689,6 +1729,7 @@ class PeerConnectionSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testLargeFrameClosesConnection);
     CPPUNIT_TEST(testDisconnectLogged);
     CPPUNIT_TEST(testMultipleConnections);
+    CPPUNIT_TEST(testNodeHelloNetworkParams);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1848,6 +1889,96 @@ public:
         }
         CPPUNIT_ASSERT_MESSAGE("expected two nodeHello_v1 sends",
                                hello_count >= 2);
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testNodeHelloNetworkParams()
+    {
+        // Connect to the node and capture the NodeHello frame it sends.
+        // Verify that the networkParams payload field contains all fields
+        // from the active network profile as defined in protocol.md.
+        // The wire format is a single line of compact JSON: the header
+        // object contains a base64-encoded "payload" field.
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+        TcpClient client(AF_INET, 16230);
+        CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
+        ::usleep(500 * 1000);
+
+        // Read the raw message from the socket.  The node writes the
+        // serialized Message as one line: compact JSON header with a
+        // base64-encoded "payload" field.  Read up to 64 KiB at once.
+        char raw[65536];
+        const std::size_t n = client.read_some(raw, sizeof(raw) - 1);
+        raw[n] = '\0';
+        CPPUNIT_ASSERT_MESSAGE("received data from node", n > 0);
+
+        // Parse the header JSON and extract the base64 payload field.
+        const nlohmann::json header = nlohmann::json::parse(raw);
+        CPPUNIT_ASSERT_EQUAL(std::string("nodeHello_v1"),
+                             header["msgType"].get<std::string>());
+        CPPUNIT_ASSERT(header.contains("payload"));
+        const std::string b64_payload = header["payload"].get<std::string>();
+        CPPUNIT_ASSERT_MESSAGE("payload should be non-empty",
+                               !b64_payload.empty());
+
+        // Decode and parse the payload JSON.
+        const auto decoded = dqvn::Base64::decode(b64_payload);
+        const std::string payload_str(
+            reinterpret_cast<const char*>(decoded.data()), decoded.size());
+        const nlohmann::json payload =
+            nlohmann::json::parse(payload_str);
+
+        // Verify the payload is a NodeHello (msgType is in the header,
+        // but the payload fields identify it too: it has networkParams).
+        CPPUNIT_ASSERT(payload.contains("networkParams"));
+        CPPUNIT_ASSERT(payload.contains("listeningOn"));
+        CPPUNIT_ASSERT(payload.contains("publicKey"));
+
+        // Extract and verify networkParams has all expected top-level
+        // fields from the Network profile.
+        const nlohmann::json& np = payload["networkParams"];
+        CPPUNIT_ASSERT(np.contains("name"));
+        CPPUNIT_ASSERT(np.contains("defaultNodePort"));
+        CPPUNIT_ASSERT(np.contains("peerDiscoveryDNS"));
+        CPPUNIT_ASSERT(np.contains("fallbackSeeds"));
+        CPPUNIT_ASSERT(np.contains("irc"));
+        CPPUNIT_ASSERT(np.contains("bucketSize_min"));
+        CPPUNIT_ASSERT(np.contains("numBuckets"));
+        CPPUNIT_ASSERT(np.contains("hashProfiles"));
+
+        // Verify field values match the built-in default "test" profile.
+        CPPUNIT_ASSERT_EQUAL(std::string("test"),
+                             np["name"].get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(16230, np["defaultNodePort"].get<int>());
+        CPPUNIT_ASSERT_EQUAL(5, np["bucketSize_min"].get<int>());
+        CPPUNIT_ASSERT_EQUAL(3, np["numBuckets"].get<int>());
+
+        // hashProfiles should be a non-empty array.
+        CPPUNIT_ASSERT(np["hashProfiles"].is_array());
+        CPPUNIT_ASSERT_MESSAGE("hashProfiles must not be empty",
+                               !np["hashProfiles"].empty());
+        // Each profile must have the expected subfields.
+        for (const auto& profile : np["hashProfiles"]) {
+            CPPUNIT_ASSERT(profile.contains("first_year"));
+            CPPUNIT_ASSERT(profile.contains("last_year"));
+            CPPUNIT_ASSERT(profile.contains("algorithm"));
+            CPPUNIT_ASSERT(profile.contains("params"));
+            const nlohmann::json& p = profile["params"];
+            CPPUNIT_ASSERT(p.contains("version"));
+            CPPUNIT_ASSERT(p.contains("iterations"));
+            CPPUNIT_ASSERT(p.contains("memory_mib"));
+            CPPUNIT_ASSERT(p.contains("parallelism"));
+            CPPUNIT_ASSERT(p.contains("salt"));
+        }
+
+        // The irc block should contain expected subfields.
+        const nlohmann::json& irc = np["irc"];
+        CPPUNIT_ASSERT(irc.contains("server"));
+        CPPUNIT_ASSERT(irc.contains("serverPort"));
+        CPPUNIT_ASSERT(irc.contains("channel"));
+
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 };
