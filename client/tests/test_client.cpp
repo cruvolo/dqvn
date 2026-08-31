@@ -899,7 +899,7 @@ public:
         CPPUNIT_ASSERT(contains(
             r.out, "peer discovered: 203.0.113.9:16231 (fallback seed)"));
         CPPUNIT_ASSERT(contains(
-            r.out, "peer discovered: 2001:db8::1:16241 (fallback seed)"));
+            r.out, "peer discovered: [2001:db8::1]:16241 (fallback seed)"));
         // The seeded peers are persisted to the isolated config-home peer
         // cache, each with its own port.
         std::ifstream in(home.path() + "/dqvn/peer-cache.json");

@@ -5,6 +5,7 @@
 
 #include <Log.h>
 #include <Message.h>
+#include <Util.h>
 
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/read_until.hpp>
@@ -62,7 +63,7 @@ PeerConnection::start()
             host = addr.to_v6().to_v4().to_string();
         else
             host = addr.to_string();
-        origin_ = host + ":" + std::to_string(remote.port());
+        origin_ = dqvn::format_address_port(host, remote.port());
     }
 
     Log::info() << "connection " << origin_ << ": accepted";

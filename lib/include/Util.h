@@ -5,6 +5,7 @@
 #define DQVN_UTIL_H
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 namespace dqvn
@@ -15,6 +16,12 @@ namespace dqvn
     // or a channel handle.  The remaining characters are alphanumeric (letters
     // and digits).  The value is not a secret, only a non-colliding handle.
     std::string random_alphanumeric(std::size_t length);
+
+    // Format an IP address string and port as "address:port".  When `address`
+    // contains a colon (i.e. it is an IPv6 literal) the address is bracketed
+    // per RFC 3986, producing "[address]:port", so the result is unambiguous
+    // for any IP version.
+    std::string format_address_port(const std::string& address, uint16_t port);
 }
 
 #endif

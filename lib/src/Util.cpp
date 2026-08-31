@@ -31,4 +31,14 @@ namespace dqvn
         }
         return s;
     }
+
+    std::string
+    format_address_port(const std::string& address, uint16_t port)
+    {
+        // IPv6 addresses contain colons and must be bracketed per RFC 3986 so
+        // the "address:port" representation is unambiguous.
+        if (address.find(':') != std::string::npos)
+            return "[" + address + "]:" + std::to_string(port);
+        return address + ":" + std::to_string(port);
+    }
 }

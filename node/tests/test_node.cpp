@@ -1056,7 +1056,7 @@ DiscoverySuite::testFallbackSeedsSeedPeerCache()
     CPPUNIT_ASSERT(proc.wait_for_output(
         "peer discovered: 203.0.113.9:16231 (fallback seed)", 3000));
     CPPUNIT_ASSERT(proc.wait_for_output(
-        "peer discovered: 2001:db8::1:16241 (fallback seed)", 3000));
+        "peer discovered: [2001:db8::1]:16241 (fallback seed)", 3000));
     CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
                                           "203.0.113.9", 3000));
     CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",

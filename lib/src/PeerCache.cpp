@@ -6,6 +6,7 @@
 #include "Log.h"
 #include "Platform.h"
 #include "PublicIpAddress.h"
+#include "Util.h"
 
 #include <boost/system/error_code.hpp>
 #include <nlohmann/json.hpp>
@@ -435,14 +436,14 @@ add_irc_peers(PeerCache& cache, const std::string& network,
         // identity (the node would just be recording itself).
         if (ignore_self && self.count(normalize(peer)) != 0) {
             Log::debug() << "peer discovery: skipping own identity "
-                         << peer.address.to_string() << ":" << peer.port;
+                         << format_address_port(peer.address.to_string(), peer.port);
             continue;
         }
 
         if (cache.add(network, peer))
             ++added;
-        Log::info() << "peer discovered: " << peer.address.to_string() << ":"
-                    << peer.port << " (nick " << nick << ")";
+        Log::info() << "peer discovered: " << format_address_port(peer.address.to_string(), peer.port)
+                    << " (nick " << nick << ")";
     }
     return added;
 }
@@ -470,8 +471,8 @@ add_dns_peers(PeerCache& cache, const std::string& network,
     for (const boost::asio::ip::address& address : addresses) {
         if (cache.add(network, Peer{address, port}))
             ++added;
-        Log::info() << "peer discovered: " << address.to_string() << ":"
-                    << port << " (dns " << hostname << ")";
+        Log::info() << "peer discovered: " << format_address_port(address.to_string(), port)
+                    << " (dns " << hostname << ")";
     }
     return added;
 }
@@ -495,8 +496,8 @@ add_fallback_seeds(PeerCache& cache, const std::string& network,
         }
         if (cache.add(network, *peer))
             ++added;
-        Log::info() << "peer discovered: " << peer->address.to_string() << ":"
-                    << peer->port << " (fallback seed)";
+        Log::info() << "peer discovered: " << format_address_port(peer->address.to_string(), peer->port)
+                    << " (fallback seed)";
     }
     return added;
 }

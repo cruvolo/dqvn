@@ -160,13 +160,10 @@ start_irc_discovery(boost::asio::io_context& io,
             });
 
         client->start();
-        // The log line shows the advertised identity: [address]:port for IPv6
-        // (the brackets a bare address.to_string() would drop), address:port
-        // for IPv4.
-        std::string display = self.address.to_string();
-        if (self.address.is_v6())
-            display = "[" + display + "]";
-        display += ":" + std::to_string(self.port);
+        // The log line shows the advertised identity in unambiguous
+        // address:port format (bracketed for IPv6).
+        std::string display = dqvn::format_address_port(
+            self.address.to_string(), self.port);
         Log::info() << "irc peer client for " << display << " as nick "
                     << identity.nick << " joining " << channel;
         clients.push_back(std::move(client));
@@ -494,18 +491,16 @@ main(int argc, char* argv[])
             std::vector<std::string> addrs;
             if (!advertise_peers.empty()) {
                 for (const dqvn::Peer& peer : advertise_peers) {
-                    std::string s = peer.address.to_string();
-                    if (peer.address.is_v6())
-                        s = "[" + s + "]";
-                    s += ":" + std::to_string(peer.port);
-                    addrs.push_back(std::move(s));
+                    addrs.push_back(
+                        dqvn::format_address_port(peer.address.to_string(), peer.port));
                 }
             } else {
                 try {
                     const std::vector<std::string> ips =
                         dqvn::Platform::instance().public_ip_addresses();
                     for (const std::string& ip : ips) {
-                        addrs.push_back(ip + ":" + std::to_string(listen_port));
+                        addrs.push_back(
+                            dqvn::format_address_port(ip, listen_port));
                     }
                 } catch (const std::exception& e) {
                     Log::warn() << "cannot determine public IP for listeningOn: "
