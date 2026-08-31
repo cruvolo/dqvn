@@ -161,6 +161,13 @@ a configured time period (default 10 seconds) to receive a `nodeHello_v1` or
 `clientHello_v1` in response.  If a valid hello message is not received in
 that time period, the connection must be terminated.
 
+Both the listening node and connecting component must validate networkParams.
+If there are incompatible differences in the network name, or that would
+affect the hash (bucketSize_min, numBuckets, non-additive hashProfiles
+differences), there should be an error and the connection should terminate.  If
+there are other differences to networkParams, the differences should be logged
+at "warn" levels and the connection should continue.
+
 ```json
 {
   "id": "<id>",
@@ -171,6 +178,15 @@ that time period, the connection must be terminated.
   "networkParams": {
     "name": "test",
     "defaultNodePort": 16230,
+    "peerDiscoveryDNS": "seeds-test.dqvn.org",
+    "fallbackSeeds": [ "159.203.162.152:16230", "74.102.130.61:16230", "[2001:470:1f07:152c::2]:16230", "[2604:a880:800:a1::10b5:2001]:16230" ],
+    "irc": {
+      "server": "irc.geekshed.net",
+      "serverPort": 6667,
+      "channel": "#dqvn-peers-test",
+      "nickNodePrefix": "dq__",
+      "nickClientPrefix": "dq_"
+    },
     "bucketSize_min": 5,
     "numBuckets": 3,
     "hashProfiles": [
@@ -178,13 +194,13 @@ that time period, the connection must be terminated.
         "first_year": 0,
         "last_year": 2026,
         "algorithm": "argon2id",
-        "params": { "version": "1.3", "iterations": 2, "mem_mib": 512, "parallelism": 4, "salt": "SALT_LTE_2026_OsF28YVFuHHpraRI" }
+        "params": { "version": "1.3", "iterations": 2, "memory_mib": 512, "parallelism": 4, "salt": "SALT_LTE_2026_OsF28YVFuHHpraRI" }
       },
       {
         "first_year": 2027,
         "last_year": 2027,
         "algorithm": "argon2id",
-        "params": { "version": "1.3", "iterations": 3, "mem_mib": 512, "parallelism": 4, "salt": "SALT_EQ_2027_oc1TA4DMVWazMjFV" }
+        "params": { "version": "1.3", "iterations": 3, "memory_mib": 512, "parallelism": 4, "salt": "SALT_EQ_2027_oc1TA4DMVWazMjFV" }
       },
       .. etc ..
     ]
