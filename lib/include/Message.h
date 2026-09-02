@@ -38,6 +38,9 @@ namespace dqvn
         std::string dest;
         std::vector<std::string> sourceRoute;
         std::vector<std::string> seenBy;
+        int64_t issuedAt = 0;    // unix timestamp (seconds), required
+        int64_t expiresAt = 0;   // unix timestamp (seconds), 0 = absent
+        std::string nonce;       // base64 of 16 random bytes, required
         int ttl = 0;
         std::string payload;     // base64-encoded payload JSON
         std::string signature;   // base64-encoded signature

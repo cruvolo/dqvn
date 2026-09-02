@@ -4,12 +4,16 @@
 #include "Message.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <stdexcept>
 #include <utility>
+
+#include <openssl/rand.h>
 
 #include "Base64.h"
 #include "Bytes.h"
 #include "Util.h"
+#include "crypto/Sha256.h"
 
 namespace dqvn
 {
@@ -30,6 +34,10 @@ MsgHeader::to_json() const
         j["sourceRoute"] = sourceRoute;
     if (!seenBy.empty())
         j["seenBy"] = seenBy;
+    j["issuedAt"] = issuedAt;
+    if (expiresAt > 0)
+        j["expiresAt"] = expiresAt;
+    j["nonce"] = nonce;
     j["ttl"] = ttl;
     j["payload"] = payload;
     j["signature"] = signature;
@@ -45,6 +53,8 @@ MsgHeader::from_json(const nlohmann::json& j)
         h.msgType = j.at("msgType").get<std::string>();
         h.src = j.at("src").get<std::string>();
         h.dest = j.at("dest").get<std::string>();
+        h.issuedAt = j.at("issuedAt").get<int64_t>();
+        h.nonce = j.at("nonce").get<std::string>();
         h.ttl = j.at("ttl").get<int>();
         h.payload = j.at("payload").get<std::string>();
         h.signature = j.at("signature").get<std::string>();
@@ -55,6 +65,8 @@ MsgHeader::from_json(const nlohmann::json& j)
         h.sourceRoute = j["sourceRoute"].get<std::vector<std::string>>();
     if (j.contains("seenBy") && j["seenBy"].is_array())
         h.seenBy = j["seenBy"].get<std::vector<std::string>>();
+    if (j.contains("expiresAt") && !j["expiresAt"].is_null())
+        h.expiresAt = j["expiresAt"].get<int64_t>();
     return h;
 }
 
@@ -695,22 +707,51 @@ Message::Message(std::unique_ptr<MsgPayload> payload,
     header_.sourceRoute = std::move(sourceRoute);
     header_.seenBy.push_back(state.id());
 
+    // Timestamps for the signature: issuedAt is the current unix epoch
+    // second; expiresAt defaults to 0 (absent).
+    const auto now = std::chrono::system_clock::now();
+    header_.issuedAt = std::chrono::duration_cast<std::chrono::seconds>(
+                           now.time_since_epoch())
+                           .count();
+    header_.expiresAt = 0;
+
+    // Nonce: 16 cryptographically random bytes, base64-urlsafe encoded.
+    {
+        std::vector<uint8_t> nonce_bytes(16);
+        if (RAND_bytes(nonce_bytes.data(), static_cast<int>(nonce_bytes.size())) != 1)
+            throw std::runtime_error("Message: RAND_bytes failed for nonce");
+        header_.nonce = Base64::encode_urlsafe(nonce_bytes);
+    }
+
     // One-hop messages terminate at the next peer; everything else floods or
     // is source-routed, so it gets the full TTL budget.
     const MessageSemantics s = payload_->semantics();
     header_.ttl = (s == MessageSemantics::one_hop) ? 1 : 30;
 
-    // The payload is serialized to JSON, base64-encoded into header.payload,
-    // and the same JSON string is signed (before encoding) to produce
-    // header.signature.
+    // The payload is serialized to JSON, base64-encoded into header.payload.
     const std::string payload_json = payload_->to_json().dump();
     header_.payload = Base64::encode_urlsafe(Bytes::from_string(payload_json));
+
+    // Compute SHA-256 hash of the payload JSON for inclusion in the
+    // signature input.
+    const std::vector<uint8_t> payload_hash =
+        crypto::Sha256::hash(Bytes::from_string(payload_json));
+    const std::string payload_hash_b64 = Base64::encode_urlsafe(payload_hash);
+
+    // Per protocol.md: the signature is computed over canonicalized fields
+    // msgId|msgType|src|dest|issuedAt|expiresAt|nonce|hash(payload).
+    const std::string sig_input =
+        header_.msgId + "|" + header_.msgType + "|" +
+        header_.src + "|" + header_.dest + "|" +
+        std::to_string(header_.issuedAt) + "|" +
+        std::to_string(header_.expiresAt) + "|" +
+        header_.nonce + "|" + payload_hash_b64;
 
     if (!state.keypair()) {
         throw std::runtime_error("Message: cannot sign without a keypair");
     }
     const std::vector<uint8_t> signature =
-        state.keypair()->sign(Bytes::from_string(payload_json));
+        state.keypair()->sign(Bytes::from_string(sig_input));
     header_.signature = Base64::encode_urlsafe(signature);
 }
 
@@ -764,13 +805,25 @@ Message::serialize() const
 bool
 Message::verify(const crypto::KeyPair& key) const
 {
-    // Reconstruct the payload JSON exactly as the sender produced it before
-    // encoding: the compact dump of the payload object.  nlohmann::json emits
-    // keys in the same deterministic order on both ends, so the string matches
-    // the sender's payload JSON.
+    // Reconstruct the signature input per protocol.md:
+    //   msgId|msgType|src|dest|issuedAt|expiresAt|nonce|hash(payload)
+    // where hash(payload) is the base64-encoded SHA-256 of the canonical
+    // payload JSON.  nlohmann::json emits keys in deterministic order, so
+    // to_json().dump() matches the sender's payload JSON.
     const std::string payload_json = payload_->to_json().dump();
+    const std::vector<uint8_t> payload_hash =
+        crypto::Sha256::hash(Bytes::from_string(payload_json));
+    const std::string payload_hash_b64 = Base64::encode_urlsafe(payload_hash);
+
+    const std::string sig_input =
+        header_.msgId + "|" + header_.msgType + "|" +
+        header_.src + "|" + header_.dest + "|" +
+        std::to_string(header_.issuedAt) + "|" +
+        std::to_string(header_.expiresAt) + "|" +
+        header_.nonce + "|" + payload_hash_b64;
+
     const std::vector<uint8_t> sig_bytes = Base64::decode(header_.signature);
-    return key.verify(sig_bytes, Bytes::from_string(payload_json));
+    return key.verify(sig_bytes, Bytes::from_string(sig_input));
 }
 
 void
@@ -786,6 +839,16 @@ Message::validate_incoming(const crypto::KeyPair& src_key) const
     // originator.
     if (header_.ttl <= 0) {
         throw std::invalid_argument("Message: ttl must be positive");
+    }
+
+    // issuedAt must be a positive unix timestamp.
+    if (header_.issuedAt <= 0) {
+        throw std::invalid_argument("Message: issuedAt must be a positive unix timestamp");
+    }
+
+    // nonce must be present (non-empty).
+    if (header_.nonce.empty()) {
+        throw std::invalid_argument("Message: nonce must not be empty");
     }
 
     // The signature must match the claimed origin.

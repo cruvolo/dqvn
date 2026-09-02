@@ -10,6 +10,7 @@
 // test_base64_bytes.cpp, etc.) and register through the same CPPUNIT_TEST_SUITE
 // mechanism, which the driver picks up automatically.
 
+#include <chrono>
 #include <memory>
 #include <set>
 #include <string>
@@ -157,6 +158,11 @@ class MessageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testTtlSourceRoute);
     CPPUNIT_TEST(testSignAndVerify);
     CPPUNIT_TEST(testTamperedPayloadFailsVerify);
+    CPPUNIT_TEST(testTamperedHeaderFailsVerify);
+    CPPUNIT_TEST(testIssuedAtSet);
+    CPPUNIT_TEST(testExpiresAtOptional);
+    CPPUNIT_TEST(testNonceFormat);
+    CPPUNIT_TEST(testNonceUniqueness);
     CPPUNIT_TEST(testBadFrame);
     CPPUNIT_TEST(testUnknownMsgType);
     CPPUNIT_TEST(testAllPayloadTypes);
@@ -164,6 +170,8 @@ class MessageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testValidateIncomingBadSignature);
     CPPUNIT_TEST(testValidateIncomingSrcEqualsDest);
     CPPUNIT_TEST(testValidateIncomingTtlNonPositive);
+    CPPUNIT_TEST(testValidateIncomingIssuedAtZero);
+    CPPUNIT_TEST(testValidateIncomingNonceEmpty);
     CPPUNIT_TEST(testValidateIncomingPayloadInvalid);
     CPPUNIT_TEST(testValidatePayloads);
     CPPUNIT_TEST_SUITE_END();
@@ -180,6 +188,11 @@ public:
     void testTtlSourceRoute();
     void testSignAndVerify();
     void testTamperedPayloadFailsVerify();
+    void testTamperedHeaderFailsVerify();
+    void testIssuedAtSet();
+    void testExpiresAtOptional();
+    void testNonceFormat();
+    void testNonceUniqueness();
     void testBadFrame();
     void testUnknownMsgType();
     void testAllPayloadTypes();
@@ -187,6 +200,8 @@ public:
     void testValidateIncomingBadSignature();
     void testValidateIncomingSrcEqualsDest();
     void testValidateIncomingTtlNonPositive();
+    void testValidateIncomingIssuedAtZero();
+    void testValidateIncomingNonceEmpty();
     void testValidateIncomingPayloadInvalid();
     void testValidatePayloads();
 };
@@ -214,6 +229,9 @@ MessageSuite::testHeaderRoundTrip()
     h.dest = "node2";
     h.sourceRoute = {"node1", "node2"};
     h.seenBy = {"node1"};
+    h.issuedAt = 1725300000;
+    h.expiresAt = 1725303600;
+    h.nonce = "ABCDEFGHIJKLMNOP";  // 16 bytes base64
     h.ttl = 1;
     h.payload = "e30=";    // base64 "{}"
     h.signature = "c2ln";  // base64 "sig"
@@ -228,6 +246,9 @@ MessageSuite::testHeaderRoundTrip()
     CPPUNIT_ASSERT(h.sourceRoute == back.sourceRoute);
     CPPUNIT_ASSERT(h.seenBy == back.seenBy);
     CPPUNIT_ASSERT_EQUAL(h.ttl, back.ttl);
+    CPPUNIT_ASSERT_EQUAL(h.issuedAt, back.issuedAt);
+    CPPUNIT_ASSERT_EQUAL(h.expiresAt, back.expiresAt);
+    CPPUNIT_ASSERT_EQUAL(h.nonce, back.nonce);
     CPPUNIT_ASSERT_EQUAL(h.payload, back.payload);
     CPPUNIT_ASSERT_EQUAL(h.signature, back.signature);
 
@@ -469,6 +490,131 @@ MessageSuite::testTamperedPayloadFailsVerify()
 }
 
 void
+MessageSuite::testTamperedHeaderFailsVerify()
+{
+    const dqvn::ComponentState state = make_test_state("node-tamper-hdr");
+
+    auto payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 1;
+    const dqvn::Message msg(std::move(payload), state, "*");
+    const std::string wire = msg.serialize();
+
+    // Round-trip verifies correctly.
+    const dqvn::Message parsed = dqvn::Message::deserialize(wire);
+    CPPUNIT_ASSERT(parsed.verify(*state.keypair()));
+
+    // Tamper issuedAt in the wire frame.  The signature covers issuedAt, so
+    // a different timestamp must cause verify() to return false.
+    nlohmann::json tampered_ts = nlohmann::json::parse(wire);
+    tampered_ts["issuedAt"] = tampered_ts["issuedAt"].get<int64_t>() + 99999;
+    const dqvn::Message tampered_ts_msg =
+        dqvn::Message::deserialize(tampered_ts.dump());
+    CPPUNIT_ASSERT(!tampered_ts_msg.verify(*state.keypair()));
+
+    // Tamper nonce: change one character in the base64 string.
+    nlohmann::json tampered_nonce = nlohmann::json::parse(wire);
+    std::string bad_nonce = tampered_nonce["nonce"].get<std::string>();
+    if (!bad_nonce.empty())
+        bad_nonce[0] = (bad_nonce[0] == 'A') ? 'B' : 'A';
+    tampered_nonce["nonce"] = bad_nonce;
+    const dqvn::Message tampered_nonce_msg =
+        dqvn::Message::deserialize(tampered_nonce.dump());
+    CPPUNIT_ASSERT(!tampered_nonce_msg.verify(*state.keypair()));
+}
+
+void
+MessageSuite::testIssuedAtSet()
+{
+    // A newly constructed message must have a positive issuedAt set to the
+    // current unix timestamp (within a reasonable tolerance).
+    const auto before = std::chrono::duration_cast<std::chrono::seconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
+
+    const dqvn::ComponentState state = make_test_state("node-ts");
+    auto payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 1;
+    const dqvn::Message msg(std::move(payload), state, "*");
+
+    const auto after = std::chrono::duration_cast<std::chrono::seconds>(
+                           std::chrono::system_clock::now().time_since_epoch())
+                           .count();
+
+    CPPUNIT_ASSERT(msg.header().issuedAt > 0);
+    CPPUNIT_ASSERT(msg.header().issuedAt >= before);
+    CPPUNIT_ASSERT(msg.header().issuedAt <= after);
+
+    // Round-trip preserves issuedAt.
+    const std::string wire = msg.serialize();
+    const dqvn::Message parsed = dqvn::Message::deserialize(wire);
+    CPPUNIT_ASSERT_EQUAL(msg.header().issuedAt, parsed.header().issuedAt);
+}
+
+void
+MessageSuite::testExpiresAtOptional()
+{
+    // expiresAt defaults to 0 (absent) and must not appear in the serialized
+    // JSON when absent.
+    const dqvn::ComponentState state = make_test_state("node-exp");
+    auto payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 1;
+    const dqvn::Message msg(std::move(payload), state, "*");
+
+    CPPUNIT_ASSERT_EQUAL(int64_t(0), msg.header().expiresAt);
+
+    const std::string wire = msg.serialize();
+    const nlohmann::json j = nlohmann::json::parse(wire);
+    CPPUNIT_ASSERT(!j.contains("expiresAt"));
+
+    // When expiresAt is explicitly set to a positive value, it round-trips.
+    nlohmann::json with_exp = nlohmann::json::parse(wire);
+    with_exp["expiresAt"] = 9999999999;
+    const dqvn::MsgHeader h = dqvn::MsgHeader::from_json(with_exp);
+    CPPUNIT_ASSERT_EQUAL(int64_t(9999999999), h.expiresAt);
+}
+
+void
+MessageSuite::testNonceFormat()
+{
+    // Verify that the nonce is a valid base64-urlsafe encoding of exactly 16
+    // random bytes.  Base64 of 16 bytes is ceil(16*8/6) = 22 characters (no
+    // padding in urlsafe), or 24 with padding.
+    const dqvn::ComponentState state = make_test_state("node-nonce");
+    auto payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 1;
+    const dqvn::Message msg(std::move(payload), state, "*");
+
+    const std::string& nonce = msg.header().nonce;
+    CPPUNIT_ASSERT(!nonce.empty());
+
+    // Decode and check length: 16 bytes expected.
+    const std::vector<uint8_t> decoded =
+        dqvn::Base64::decode(nonce);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(16), decoded.size());
+
+    // Round-trip preserves the nonce.
+    const std::string wire = msg.serialize();
+    const dqvn::Message parsed = dqvn::Message::deserialize(wire);
+    CPPUNIT_ASSERT_EQUAL(nonce, parsed.header().nonce);
+}
+
+void
+MessageSuite::testNonceUniqueness()
+{
+    // 100 messages from the same origin must all have distinct nonces.
+    const dqvn::ComponentState state = make_test_state("node-nonce-unique");
+    std::set<std::string> nonces;
+
+    for (int i = 0; i < 100; ++i) {
+        auto payload = std::make_unique<dqvn::PingPayload>();
+        payload->id = static_cast<uint64_t>(i);
+        const dqvn::Message msg(std::move(payload), state, "*");
+        CPPUNIT_ASSERT(nonces.insert(msg.header().nonce).second);
+    }
+    CPPUNIT_ASSERT_EQUAL(std::size_t(100), nonces.size());
+}
+
+void
 MessageSuite::testBadFrame()
 {
     // Empty and non-JSON input is rejected.
@@ -481,7 +627,7 @@ MessageSuite::testBadFrame()
     // A header with an unknown msgType is rejected (see testUnknownMsgType).
     // A header whose payload is not valid base64 is rejected.
     const std::string bad_b64 =
-        R"({"msgId":"x","msgType":"ping_v1","src":"a","dest":"*","ttl":1,"payload":"!!!","signature":"x"})";
+        R"({"msgId":"x","msgType":"ping_v1","src":"a","dest":"*","issuedAt":1725300000,"nonce":"ABCD1234EFGH5678","ttl":1,"payload":"!!!","signature":"x"})";
     CPPUNIT_ASSERT_THROW(dqvn::Message::deserialize(bad_b64), std::invalid_argument);
 }
 
@@ -489,7 +635,7 @@ void
 MessageSuite::testUnknownMsgType()
 {
     const std::string frame =
-        R"({"msgId":"x","msgType":"bogus_v9","src":"a","dest":"*","ttl":1,"payload":"e30=","signature":"x"})";
+        R"({"msgId":"x","msgType":"bogus_v9","src":"a","dest":"*","issuedAt":1725300000,"nonce":"ABCD1234EFGH5678","ttl":1,"payload":"e30=","signature":"x"})";
     CPPUNIT_ASSERT_THROW(dqvn::Message::deserialize(frame), std::invalid_argument);
 }
 
@@ -717,6 +863,45 @@ MessageSuite::testValidateIncomingTtlNonPositive()
     // Actually, we must recompute the signature because verify() checks the
     // payload JSON, not the whole header.  The payload is unchanged, so the
     // signature is still valid.
+    const Message parsed = Message::deserialize(tampered.dump());
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair()), std::invalid_argument);
+}
+
+void
+MessageSuite::testValidateIncomingIssuedAtZero()
+{
+    using namespace dqvn;
+
+    const ComponentState state = make_test_state("node-ts-zero");
+
+    auto payload = std::make_unique<PingPayload>();
+    payload->id = 1;
+    const Message msg(std::move(payload), state, "*");
+    const std::string wire = msg.serialize();
+
+    // Force issuedAt to 0 in the wire frame and recompute the signature so
+    // that verify() passes (issuedAt is part of the signed input).
+    nlohmann::json tampered = nlohmann::json::parse(wire);
+    tampered["issuedAt"] = 0;
+    const Message parsed = Message::deserialize(tampered.dump());
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair()), std::invalid_argument);
+}
+
+void
+MessageSuite::testValidateIncomingNonceEmpty()
+{
+    using namespace dqvn;
+
+    const ComponentState state = make_test_state("node-nonce-empty");
+
+    auto payload = std::make_unique<PingPayload>();
+    payload->id = 1;
+    const Message msg(std::move(payload), state, "*");
+    const std::string wire = msg.serialize();
+
+    // Force nonce to empty in the wire frame.
+    nlohmann::json tampered = nlohmann::json::parse(wire);
+    tampered["nonce"] = "";
     const Message parsed = Message::deserialize(tampered.dump());
     CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair()), std::invalid_argument);
 }

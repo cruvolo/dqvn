@@ -136,6 +136,18 @@ Semantics:
 * `dest` may be `*` to indicate broadcast messages
 * `sourceRoute`, if present, must be popped as the message traverses hop to hop
 * `seenBy` must be appended to as the message traverses the network
+* `issuedAt` is required and contains the unix timestamp of the message origination
+* `expiresAt` is optional and contains the unix timestamp when the message becomes invalid
+* `nonce` base64 of cyrptographically random sequence of 16 bytes, never to be reused
+* `signature` is required and is to be computed based on the following fields:
+  * msgId
+  * msgType
+  * src
+  * dest
+  * issuedAt
+  * expiresAt
+  * nonce
+  * hash(payload)
 
 ```json
 {
@@ -145,7 +157,10 @@ Semantics:
   "dest": "<id>",
   "sourceRoute": [ "<id1>", "<id2>", "<id_n>" ],
   "seenBy": [ "<id1>", "<id2>", "<id_n>" ],
+  "issuedAt": <unix time>,
+  "expiresAt": <unix time>,
   "ttl": <int>,
+  "nonce": "<string>",
   "payload": "<base64>",
   "signature": "<base64>"
 }
