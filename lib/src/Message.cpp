@@ -35,7 +35,7 @@ MsgHeader::to_json() const
     if (!seenBy.empty())
         j["seenBy"] = seenBy;
     j["issuedAt"] = issuedAt;
-    if (expiresAt > 0)
+    if (expiresAt != 0)
         j["expiresAt"] = expiresAt;
     j["nonce"] = nonce;
     j["ttl"] = ttl;
@@ -694,6 +694,7 @@ Message::generate_msg_id(const std::string& originator_id)
 Message::Message(std::unique_ptr<MsgPayload> payload,
                  const ComponentState& state,
                  std::string dest,
+                 int64_t expireTime,
                  std::vector<std::string> sourceRoute)
     : payload_(std::move(payload))
 {
@@ -713,7 +714,7 @@ Message::Message(std::unique_ptr<MsgPayload> payload,
     header_.issuedAt = std::chrono::duration_cast<std::chrono::seconds>(
                            now.time_since_epoch())
                            .count();
-    header_.expiresAt = 0;
+    header_.expiresAt = expireTime;
 
     // Nonce: 16 cryptographically random bytes, base64-urlsafe encoded.
     {
@@ -723,8 +724,8 @@ Message::Message(std::unique_ptr<MsgPayload> payload,
         header_.nonce = Base64::encode_urlsafe(nonce_bytes);
     }
 
-    // One-hop messages terminate at the next peer; everything else floods or
-    // is source-routed, so it gets the full TTL budget.
+    // One-hop messages terminate at the next peer; everything else broadcasts
+    // or is source-routed, so it gets the full TTL budget.
     const MessageSemantics s = payload_->semantics();
     header_.ttl = (s == MessageSemantics::one_hop) ? 1 : 30;
 
@@ -844,6 +845,12 @@ Message::validate_incoming(const crypto::KeyPair& src_key) const
     // issuedAt must be a positive unix timestamp.
     if (header_.issuedAt <= 0) {
         throw std::invalid_argument("Message: issuedAt must be a positive unix timestamp");
+    }
+
+    // if expiresAt is defined (non-zero), expiresAt must not be negative, and
+    // must be greater than issuedAt
+    if (header_.expiresAt != 0 && (header_.expiresAt < -1 || header_.expiresAt <= header_.issuedAt)) {
+        throw std::invalid_argument("Message: expiresAt must be non-negative and greater than issuedAt");
     }
 
     // nonce must be present (non-empty).

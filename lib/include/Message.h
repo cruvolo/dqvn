@@ -319,6 +319,7 @@ namespace dqvn
         Message(std::unique_ptr<MsgPayload> payload,
                 const ComponentState& state,
                 std::string dest = "*",
+                int64_t expireTime = 0,
                 std::vector<std::string> sourceRoute = {});
 
         // Parse a wire-format frame (compact JSON + optional trailing LF) and
