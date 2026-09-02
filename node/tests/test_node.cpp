@@ -61,6 +61,7 @@
 #include <ComponentState.h>
 #include <crypto/Ed25519KeyPair.h>
 #include <PublicIpAddress.h>
+#include <libdqvn.h>
 
 #include <nlohmann/json.hpp>
 
@@ -1700,13 +1701,13 @@ make_hello_frame(const std::string& msg_type)
     if (msg_type == "nodeHello_v1") {
         auto nh = std::make_unique<dqvn::NodeHelloPayload>();
         nh->id = "test-node-id";
-        nh->userAgent = "dqvn-test";
+        nh->userAgent = std::string("dqvn-test ") + dqvn::library_version();
         nh->publicKey = kp->public_key_pem();
         payload = std::move(nh);
     } else {
         auto ch = std::make_unique<dqvn::ClientHelloPayload>();
         ch->id = "test-client-id";
-        ch->userAgent = "dqvn-test";
+        ch->userAgent = std::string("dqvn-test ") + dqvn::library_version();
         ch->publicKey = kp->public_key_pem();
         payload = std::move(ch);
     }

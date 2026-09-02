@@ -5,6 +5,7 @@
 #define DQVN_NODE_NODESTATE_H
 
 #include <ComponentState.h>
+#include <libdqvn.h>
 
 #include <cstddef>
 #include <string>
@@ -26,7 +27,7 @@ namespace dqvn::node
         // User-agent reported in NodeHello messages.  Build-time constant:
         // all nodes of this version use the same string; it does not change
         // at runtime.
-        static constexpr const char* kUserAgent = "dqvn-node";
+        const std::string kUserAgent = std::string("dqvn-node ") + dqvn::library_version();
 
         // Allocate a new slot in the connections list and return its index.
         // During async operations PeerConnection holds the socket itself;

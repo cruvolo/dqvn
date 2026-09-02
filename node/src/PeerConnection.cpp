@@ -79,7 +79,7 @@ PeerConnection::send_hello()
     // Populate the NodeHello fields from the local node state.
     // The id is the node's own identity, shared across connections.
     payload->id = node_.id();
-    payload->userAgent = NodeState::kUserAgent;
+    payload->userAgent = node_.kUserAgent;
 
     // The comment from the node configuration, e.g. operator info.
     payload->comment = node_.comment();
