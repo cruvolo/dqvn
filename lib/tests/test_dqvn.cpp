@@ -161,6 +161,7 @@ class MessageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testTamperedHeaderFailsVerify);
     CPPUNIT_TEST(testIssuedAtSet);
     CPPUNIT_TEST(testExpiresAtOptional);
+    CPPUNIT_TEST(testExpiresAt);
     CPPUNIT_TEST(testNonceFormat);
     CPPUNIT_TEST(testNonceUniqueness);
     CPPUNIT_TEST(testBadFrame);
@@ -191,6 +192,7 @@ public:
     void testTamperedHeaderFailsVerify();
     void testIssuedAtSet();
     void testExpiresAtOptional();
+    void testExpiresAt();
     void testNonceFormat();
     void testNonceUniqueness();
     void testBadFrame();
@@ -571,6 +573,57 @@ MessageSuite::testExpiresAtOptional()
     with_exp["expiresAt"] = 9999999999;
     const dqvn::MsgHeader h = dqvn::MsgHeader::from_json(with_exp);
     CPPUNIT_ASSERT_EQUAL(int64_t(9999999999), h.expiresAt);
+}
+
+void
+MessageSuite::testExpiresAt()
+{
+    const dqvn::ComponentState state = make_test_state("node-exp");
+
+    const auto now = std::chrono::system_clock::now();
+    int64_t time = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+
+    CPPUNIT_ASSERT(state.keypair() != nullptr);
+    CPPUNIT_ASSERT(state.keypair()->public_key_pem() != "");
+
+    // valid expiresAt
+    auto payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 1;
+    const dqvn::Message msg1(std::move(payload), state, "*", time + 30);
+    const std::string wire1 = msg1.serialize();
+    nlohmann::json j1 = nlohmann::json::parse(wire1);
+    dqvn::Message m1 = dqvn::Message::deserialize(wire1);
+    CPPUNIT_ASSERT_GREATER(m1.header().issuedAt, m1.header().expiresAt);
+    CPPUNIT_ASSERT_NO_THROW(m1.validate_incoming(*state.keypair()));
+
+
+    // invalid expiresAt, before issuedAt
+    payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 2;
+    const dqvn::Message msg2(std::move(payload), state, "*", time - 1);
+    const std::string wire2 = msg2.serialize();
+    dqvn::Message m2 = dqvn::Message::deserialize(wire2);
+    CPPUNIT_ASSERT(m2.header().expiresAt < m2.header().issuedAt);
+    CPPUNIT_ASSERT_THROW(m2.validate_incoming(*state.keypair()), std::invalid_argument);
+
+    // invalid expiresAt, equals issuedAt
+    payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 3;
+    const dqvn::Message msg3(std::move(payload), state, "*", time);
+    const std::string wire3 = msg3.serialize();
+    dqvn::Message m3 = dqvn::Message::deserialize(wire3);
+    CPPUNIT_ASSERT(m3.header().expiresAt == m3.header().issuedAt);
+    CPPUNIT_ASSERT_THROW(m3.validate_incoming(*state.keypair()), std::invalid_argument);
+
+    // invalid expiresAt, negative
+    payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 4;
+    const dqvn::Message msg4(std::move(payload), state, "*", -2000);
+    const std::string wire4 = msg4.serialize();
+    std::cout << "msg4: " << wire4 << std::endl;
+    dqvn::Message m4 = dqvn::Message::deserialize(wire4);
+    CPPUNIT_ASSERT(m4.header().expiresAt < 0);
+    CPPUNIT_ASSERT_THROW(m4.validate_incoming(*state.keypair()), std::invalid_argument);
 }
 
 void
