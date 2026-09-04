@@ -49,6 +49,7 @@ close(STAMP);
 $dirty = "dirty" if $dirty;
 $dirty = "clean" if not $dirty;
 
+print STDOUT "// generated file. do not commit. do not edit.\n";
 print STDOUT "#define DQVN_${compprefix}_VER_VERSION \"$version\"\n";
 print STDOUT "#define DQVN_${compprefix}_VER_BRANCH \"$branch\"\n";
 print STDOUT "#define DQVN_${compprefix}_VER_TRACKING \"$tracking\"\n";
