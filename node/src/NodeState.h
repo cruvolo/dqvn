@@ -29,7 +29,7 @@ namespace dqvn::node
         // User-agent reported in NodeHello messages.  Build-time constant:
         // all nodes of this version use the same string; it does not change
         // at runtime.
-        const std::string kUserAgent = std::string(DQVN_NODE_VER_COMPONENT) + " " + DQVN_NODE_VER_VERSION;
+        static constexpr const char* kUserAgent =  DQVN_NODE_VER_COMPONENT " " DQVN_NODE_VER_VERSION;
 
         // Allocate a new slot in the connections list and return its index.
         // During async operations PeerConnection holds the socket itself;
