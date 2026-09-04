@@ -20,6 +20,12 @@ CPPFLAGS += $(LIB_BOOST_PROGRAM_OPTIONS_DEFS)
 # list any subdirectories to be traversed here
 #SUBDIRS =
 
+DERIVEDFILES=node_version.h
+
+node_version.h: $(TOPDIR)/$(OUTDIR)/stamp
+	$(TOPDIR)/tools/version.pl $(BUILD) NODE dqvn-node $(TOPDIR)/$(OUTDIR)/stamp > $@
+
+
 # C or C++ program
 #
 EXES = dqvn-node$E

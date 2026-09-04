@@ -7,6 +7,7 @@
 default: all
 all:
 	$(MAKE) outdirs
+	$(MAKE) stamp
 	$(MAKE)	derived
 	$(MAKE)	depend
 	$(MAKE) libs
@@ -16,6 +17,7 @@ all:
 #preparation
 prep:
 	$(MAKE) outdirs
+	$(MAKE) stamp
 	$(MAKE)	derived
 	$(MAKE)	depend
 
@@ -169,6 +171,24 @@ objs: $(OBJFILES)
 .PHONY: tags
 tags:
 	cd $(TOPDIR) ; $(CTAGS) -R -f $@
+
+#
+# build stamp, used for version stamps
+#
+# $(VERSION) comes from makefiles/version.mk
+#
+STAMPFILE=$(TOPDIR)/$(OUTDIR)/stamp
+stamp:
+ifeq ($(PWD),$(TOPDIR))
+	$(MKDIRALL) $(TOPDIR)/$(OUTDIR)
+	$(TOPDIR)/tools/stamp.pl "$(VERSION)" $(STAMPFILE)
+endif
+
+restamp:
+	$(MKDIRALL) $(TOPDIR)/$(OUTDIR)
+	-rm -f $(STAMPFILE)
+	$(TOPDIR)/tools/stamp.pl "$(VERSION)" $(STAMPFILE)
+
 
 #
 # derived files

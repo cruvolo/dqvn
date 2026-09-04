@@ -28,6 +28,7 @@
 #include <crypto/Ed25519KeyPair.h>
 #include <libdqvn.h>
 
+#include "node_version.h"
 #include "NodeState.h"
 #include "TcpServer.h"
 
@@ -197,7 +198,9 @@ main(int argc, char* argv[])
         return EXIT_SUCCESS;
     }
     if (vm.count("version")) {
-        std::cout << "dqvn-node " << dqvn::library_version() << "\n";
+        std::cout << DQVN_NODE_VER_COMPONENT << " " << DQVN_NODE_VER_VERSION << "\n";
+        std::cout << DQVN_NODE_BUILD << "\n";
+        std::cout << dqvn::library_build() << "\n";
         return EXIT_SUCCESS;
     }
 

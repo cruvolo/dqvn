@@ -10,8 +10,10 @@
 
 namespace dqvn
 {
-    // Human-readable library version, bumped manually on release.
-    const char *library_version();
+    // Human-readable library version string, created by the build
+    const char* library_version();
+    const char* library_build();
+    const char* library_name();
 }
 
 #endif

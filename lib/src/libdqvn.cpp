@@ -2,12 +2,25 @@
 // License: LGPLv3 only
 
 #include "libdqvn.h"
+#include "libdqvn_version.h"
 
 namespace dqvn
 {
-    const char *
+    const char*
     library_version()
     {
-        return "0.3.0";
+        return DQVN_LIB_VER_VERSION;
+    }
+
+    const char*
+    library_build()
+    {
+        return DQVN_LIB_BUILD;
+    }
+
+    const char*
+    library_name()
+    {
+        return DQVN_LIB_VER_COMPONENT;
     }
 }

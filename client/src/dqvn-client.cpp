@@ -28,6 +28,8 @@
 #include <Log.h>
 #include <nlohmann/json.hpp>
 
+#include "client_version.h"
+
 namespace po = boost::program_options;
 
 using dqvn::Log;
@@ -87,7 +89,9 @@ print_usage(std::ostream& os)
 int
 version_command()
 {
-    std::cout << "dqvn-client " << dqvn::library_version() << "\n";
+    std::cout << DQVN_CLIENT_VER_COMPONENT << " " << DQVN_CLIENT_VER_VERSION << "\n";
+    std::cout << DQVN_CLIENT_BUILD << "\n";
+    std::cout << dqvn::library_build() << "\n";
     return EXIT_SUCCESS;
 }
 

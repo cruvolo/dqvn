@@ -13,5 +13,6 @@ BUILD ?= debug
 OUTDIR:=out/$(BUILD)-$(OS)
 ORIGOUTDIR:=$(OUTDIR)
 
+include $(TOPDIR)/makefiles/version.mk
 include $(TOPDIR)/makefiles/$(OS).mk
 

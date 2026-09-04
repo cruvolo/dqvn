@@ -178,7 +178,7 @@ IrcClient::IrcClient(boost::asio::io_context& io, const Config& config)
         config_.realname.find('\r') != std::string::npos)
         throw std::invalid_argument("IrcClient: realname must not contain CR or LF");
     if (config_.version_string.empty())
-        config_.version_string = library_version();
+        config_.version_string = std::string(library_name()) + " " + library_version();
     if (config_.username.empty())
         config_.username = config_.nick;
     if (config_.realname.empty())
