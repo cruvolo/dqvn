@@ -38,7 +38,8 @@ libdqvn_CXXFILES_wsl = WindowsPlatform.cpp
 
 libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	libdqvn.cpp Base64.cpp Bytes.cpp ComponentState.cpp HashProfile.cpp \
-	IrcClient.cpp Log.cpp Message.cpp PeerCache.cpp Platform.cpp \
+	IrcClient.cpp Log.cpp Message.cpp OutboundConnectionManager.cpp \
+		PeerCache.cpp Platform.cpp \
 	ProtocolErrors.cpp PublicIpAddress.cpp Qso.cpp Timestamp.cpp Util.cpp
 
 libdqvn_OBJS = $(libdqvn_CFILES:.c=$O) $(libdqvn_CXXFILES:.cpp=$O)

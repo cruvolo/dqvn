@@ -1,0 +1,521 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+#include "OutboundConnectionManager.h"
+
+#include <Base64.h>
+#include <Bytes.h>
+#include <Log.h>
+#include <Message.h>
+#include <Util.h>
+
+#include <crypto/Ed25519KeyPair.h>
+
+#include <boost/asio/buffer.hpp>
+#include <boost/asio/connect.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/read_until.hpp>
+#include <boost/asio/streambuf.hpp>
+#include <boost/asio/write.hpp>
+#include <boost/system/error_code.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <ctime>
+#include <istream>
+#include <memory>
+#include <string>
+#include <utility>
+
+#include <nlohmann/json.hpp>
+
+namespace dqvn
+{
+
+// ---------------------------------------------------------------------------
+// PeerSelection
+// ---------------------------------------------------------------------------
+
+/*static*/ std::optional<std::pair<Peer, PeerInfo>>
+PeerSelection::select(const std::map<Peer, PeerInfo>& candidates)
+{
+    if (candidates.empty())
+        return std::nullopt;
+
+    // Separate into never-attempted and previously-attempted groups.
+    std::vector<std::pair<Peer, PeerInfo>> never_tried;
+    std::vector<std::pair<Peer, PeerInfo>> previously_tried;
+    never_tried.reserve(candidates.size());
+    previously_tried.reserve(candidates.size());
+
+    for (const auto& entry : candidates) {
+        if (entry.second.connectAttemptCount == 0)
+            never_tried.push_back(entry);
+        else
+            previously_tried.push_back(entry);
+    }
+
+    if (!never_tried.empty()) {
+        // Among never-attempted peers pick the first by deterministic address
+        // comparison.  The order within the map is stable across calls, so
+        // the first entry suffices.
+        return never_tried.front();
+    }
+
+    // All peers have been tried at least once.  Pick the one with the oldest
+    // lastAttempt (longest since the last try).
+    auto it = std::min_element(
+        previously_tried.begin(), previously_tried.end(),
+        [](const std::pair<Peer, PeerInfo>& a,
+           const std::pair<Peer, PeerInfo>& b) {
+            if (a.second.lastAttempt != b.second.lastAttempt)
+                return a.second.lastAttempt < b.second.lastAttempt;
+            // Tie-break by address comparison.
+            return a.first < b.first;
+        });
+
+    return *it;
+}
+
+// ---------------------------------------------------------------------------
+// OutboundConnectionManager
+// ---------------------------------------------------------------------------
+
+OutboundConnectionManager::OutboundConnectionManager(
+    boost::asio::io_context& io,
+    PeerCache& cache,
+    const std::string& network)
+    : io_(io)
+    , cache_(cache)
+    , network_(network)
+    , socket_(io)
+    , hello_timer_(io)
+{
+}
+
+void
+OutboundConnectionManager::start(const ComponentState& state,
+                                  ConnectionType type,
+                                  const std::string& userAgent,
+                                  int maxClockSkew,
+                                  int helloTimeout,
+                                  ConnectHandler handler)
+{
+    if (running_) {
+        Log::warn() << "outbound connection manager: start() called while running";
+        return;
+    }
+
+    state_ = &state;
+    type_ = type;
+    userAgent_ = userAgent;
+    maxClockSkew_ = maxClockSkew;
+    helloTimeout_ = helloTimeout;
+    handler_ = std::move(handler);
+    running_ = true;
+    stopped_ = false;
+
+    Log::info() << "outbound connection manager: starting; type="
+                << (type_ == ConnectionType::node ? "node" : "client")
+                << " network=\"" << network_ << "\""
+                << " timeout=" << helloTimeout_ << "s"
+                << " clockSkew=" << maxClockSkew_ << "s";
+
+    try_next();
+}
+
+void
+OutboundConnectionManager::stop()
+{
+    if (!running_)
+        return;
+
+    Log::info() << "outbound connection manager: stopping";
+    stopped_ = true;
+    running_ = false;
+
+    cancel_hello_timer();
+
+    boost::system::error_code ec;
+    socket_.close(ec);
+
+    // Clear the handler so it is never invoked after stop().
+    handler_ = nullptr;
+}
+
+void
+OutboundConnectionManager::try_next()
+{
+    if (stopped_)
+        return;
+
+    // Select the next peer from the cache.
+    const std::map<Peer, PeerInfo> candidates =
+        cache_.peers_with_info(network_);
+
+    current_candidate_ = PeerSelection::select(candidates);
+    if (!current_candidate_) {
+        // No candidates at all.
+        fail_attempt("no peers to try");
+        return;
+    }
+
+    const Peer& peer = current_candidate_->first;
+    const std::string addr_str = peer.address.to_string();
+
+    Log::info() << "outbound connection manager: attempting "
+                << dqvn::format_address_port(addr_str, peer.port);
+
+    // Record the attempt in the cache.
+    cache_.record_attempt(network_, peer);
+
+    // Resolve the peer address.
+    const boost::asio::ip::tcp::endpoint endpoint(peer.address, peer.port);
+
+    // Open the socket for the correct protocol family.
+    boost::system::error_code ec;
+    socket_.open(endpoint.protocol(), ec);
+    if (ec) {
+        Log::warn() << "outbound connection manager: open failed for "
+                    << dqvn::format_address_port(addr_str, peer.port)
+                    << ": " << ec.message();
+        fail_attempt("socket open failed: " + ec.message());
+        return;
+    }
+
+    auto self = shared_from_this();
+    socket_.async_connect(endpoint,
+        [this, self](const boost::system::error_code& ec) {
+            on_connect(ec);
+        });
+}
+
+void
+OutboundConnectionManager::on_connect(const boost::system::error_code& ec)
+{
+    if (stopped_)
+        return;
+
+    if (ec) {
+        Log::info() << "outbound connection manager: connect failed for "
+                    << dqvn::format_address_port(
+                           current_candidate_->first.address.to_string(),
+                           current_candidate_->first.port)
+                    << ": " << ec.message();
+        fail_attempt("connect failed: " + ec.message());
+        return;
+    }
+
+    Log::debug() << "outbound connection manager: TCP connected, reading hello";
+
+    // TCP connection is up; read the peer's hello first.
+    read_message();
+}
+
+void
+OutboundConnectionManager::send_hello()
+{
+    if (stopped_)
+        return;
+
+    Log::debug() << "outbound connection manager: building hello (userAgent=\""
+                 << userAgent_ << "\")";
+
+    std::unique_ptr<MsgPayload> payload;
+
+    if (type_ == ConnectionType::node) {
+        auto nh = std::make_unique<NodeHelloPayload>();
+        nh->id = state_->id();
+        nh->userAgent = userAgent_;
+        nh->comment = state_->comment();
+        if (state_->keypair())
+            nh->publicKey = state_->keypair()->public_key_pem();
+        payload = std::move(nh);
+    } else {
+        auto ch = std::make_unique<ClientHelloPayload>();
+        ch->id = state_->id();
+        ch->userAgent = userAgent_;
+        ch->comment = state_->comment();
+        if (state_->keypair())
+            ch->publicKey = state_->keypair()->public_key_pem();
+        payload = std::move(ch);
+    }
+
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    Message msg(std::move(payload), *state_, "*", now + 30);
+    const std::string wire = msg.serialize();
+
+    Log::debug() << "outbound connection manager: "
+                 << (type_ == ConnectionType::node ? "nodeHello_v1" : "clientHello_v1")
+                 << " sent to " << remote_id_;
+
+    auto self = shared_from_this();
+    boost::asio::async_write(
+        socket_, boost::asio::buffer(wire),
+        [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
+            on_hello_written(ec, 0);
+        });
+}
+
+void
+OutboundConnectionManager::on_hello_written(const boost::system::error_code& ec,
+                                             std::size_t /*n*/)
+{
+    if (stopped_)
+        return;
+
+    if (ec) {
+        Log::warn() << "outbound connection manager: write hello failed: "
+                    << ec.message();
+        fail_attempt("write hello failed: " + ec.message());
+        return;
+    }
+
+    Log::debug() << "outbound connection manager: hello written, handshake complete for "
+                 << remote_id_;
+
+    // Our hello sent and peer's hello validated; connection is established.
+    succeed(remote_id_);
+}
+
+void
+OutboundConnectionManager::read_message()
+{
+    if (stopped_)
+        return;
+
+    // Start the hello-receipt timer.
+    if (helloTimeout_ > 0) {
+        auto self = shared_from_this();
+        hello_timer_.expires_after(
+            std::chrono::seconds(helloTimeout_));
+        hello_timer_.async_wait(
+            [this, self](const boost::system::error_code& ec) {
+                if (!ec && !stopped_) {
+                    Log::warn() << "outbound connection manager: hello timeout";
+                    fail_attempt("hello timeout");
+                }
+            });
+    }
+
+    // Guard against buffer bloat.
+    if (read_buf_.size() >= kMaxFrameSize) {
+        cancel_hello_timer();
+        fail_attempt("message exceeds max frame size");
+        return;
+    }
+
+    auto self = shared_from_this();
+    boost::asio::async_read_until(
+        socket_, read_buf_, '\n',
+        [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
+            on_message_read(ec, 0);
+        });
+}
+
+void
+OutboundConnectionManager::on_message_read(const boost::system::error_code& ec,
+                                            std::size_t /*n*/)
+{
+    if (stopped_)
+        return;
+
+    // Cancel the hello timer -- we got a message.
+    cancel_hello_timer();
+
+    if (ec) {
+        Log::warn() << "outbound connection manager: read hello failed: "
+                    << ec.message();
+        fail_attempt("read hello failed: " + ec.message());
+        return;
+    }
+
+    // Extract the line from the streambuf.
+    std::istream is(&read_buf_);
+    std::string line;
+    if (!std::getline(is, line)) {
+        fail_attempt("empty hello message");
+        return;
+    }
+
+    // Strip trailing CR.
+    if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+
+    Log::debug() << "outbound connection manager: raw hello ("
+                 << line.size() << " bytes)";
+
+    // Parse and validate the peer's hello message.
+    try {
+        remote_id_ = parse_hello_response(line);
+    } catch (const std::exception& e) {
+        Log::warn() << "outbound connection manager: bad hello: "
+                    << e.what();
+        fail_attempt("bad hello: " + std::string(e.what()));
+        return;
+    }
+
+    Log::debug() << "outbound connection manager: peer hello validated, id="
+                 << remote_id_;
+
+    // Peer's hello is valid; now send our own hello.
+    send_hello();
+}
+
+std::string
+OutboundConnectionManager::parse_hello_response(const std::string& line)
+{
+    // Parse the incoming Message frame.
+    const Message msg = Message::deserialize(line);
+    const std::string& msg_type = msg.header().msgType;
+
+    // Accept both nodeHello_v1 and clientHello_v1.
+    if (msg_type != "nodeHello_v1" && msg_type != "clientHello_v1") {
+        throw std::invalid_argument(
+            "expected hello, got " + msg_type);
+    }
+
+    // Decode the payload.
+    const std::string payload_json_str = [&]() {
+        const std::vector<uint8_t> bytes = Base64::decode(msg.header().payload);
+        return Bytes::to_string(bytes);
+    }();
+
+    const nlohmann::json payload = nlohmann::json::parse(payload_json_str);
+    const std::string remote_id = payload.at("id").get<std::string>();
+
+    Log::debug() << "outbound connection manager: hello from " << remote_id;
+
+    // Extract the peer's public key from the payload.  All hellos are signed,
+    // so a public key must be present.
+    const std::string pubkey_pem = [&]() -> std::string {
+        if (!payload.contains("publicKey") || payload["publicKey"].is_null())
+            return std::string();
+        return payload["publicKey"].get<std::string>();
+    }();
+
+    if (pubkey_pem.empty()) {
+        throw std::invalid_argument(
+            "hello from " + remote_id + " has no publicKey");
+    }
+
+    // Validate the message (signature, timestamps, payload semantics).
+    try {
+        const crypto::Ed25519KeyPair peer_key =
+            crypto::Ed25519KeyPair::load_public_key_pem(pubkey_pem);
+        msg.validate_incoming(peer_key, maxClockSkew_);
+    } catch (const std::exception& e) {
+        throw std::invalid_argument(
+            "hello validation failed for " + remote_id + ": " + e.what());
+    }
+
+    // Check the peer's identity against the cache.  If the cache already
+    // knows this peer's id or public key, they must match what we received.
+    // If the cache does not yet have them, store them.
+    if (current_candidate_) {
+        const PeerInfo& cached = current_candidate_->second;
+        const Peer& peer = current_candidate_->first;
+
+        if (!cached.id.empty() && cached.id != remote_id) {
+            throw std::invalid_argument(
+                "peer identity mismatch for "
+                + dqvn::format_address_port(peer.address.to_string(), peer.port)
+                + ": cache has id \"" + cached.id
+                + "\", hello says \"" + remote_id + "\"");
+        }
+
+        if (!cached.pubkey.empty() && cached.pubkey != pubkey_pem) {
+            throw std::invalid_argument(
+                "peer public key mismatch for "
+                + dqvn::format_address_port(peer.address.to_string(), peer.port)
+                + ": cache key differs from hello");
+        }
+
+        // Store any newly discovered identity information in the cache.
+        if (cached.id.empty()) {
+            Log::debug() << "outbound connection manager: setting peer id "
+                         << remote_id << " for "
+                         << dqvn::format_address_port(
+                                peer.address.to_string(), peer.port);
+            cache_.set_peer_id(network_, peer, remote_id);
+        }
+        if (cached.pubkey.empty()) {
+            Log::debug() << "outbound connection manager: setting peer public key for "
+                         << remote_id;
+            cache_.set_peer_pubkey(network_, peer, pubkey_pem);
+        }
+    }
+
+    return remote_id;
+}
+
+void
+OutboundConnectionManager::cancel_hello_timer()
+{
+    boost::system::error_code ec;
+    hello_timer_.cancel(ec);
+}
+
+void
+OutboundConnectionManager::fail_attempt(const std::string& reason)
+{
+    Log::info() << "outbound connection manager: "
+                << (current_candidate_
+                        ? dqvn::format_address_port(
+                              current_candidate_->first.address.to_string(),
+                              current_candidate_->first.port)
+                        : std::string())
+                << " attempt failed: " << reason;
+
+    // TODO: send error response, goodbye
+
+    cancel_hello_timer();
+
+    // Close the current socket.
+    boost::system::error_code ec;
+    socket_.close(ec);
+
+    current_candidate_.reset();
+    remote_id_.clear();
+
+    if (stopped_)
+        return;
+
+    // Try the next peer from the cache.
+    try_next();
+}
+
+void
+OutboundConnectionManager::succeed(const std::string& remote_id)
+{
+    if (stopped_)
+        return;
+
+    cancel_hello_timer();
+
+    if (!current_candidate_) {
+        Log::error() << "outbound connection manager: succeed() with no candidate";
+        fail_attempt("internal error");
+        return;
+    }
+
+    const Peer& peer = current_candidate_->first;
+    Log::info() << "outbound connection manager: connected to "
+                << dqvn::format_address_port(peer.address.to_string(), peer.port)
+                << " (id=" << remote_id << ")";
+
+    // Record the successful connection in the cache.
+    cache_.record_connect(network_, peer);
+
+    running_ = false;
+
+    // Hand the socket to the caller.
+    auto handler = std::move(handler_);
+    if (handler)
+        handler(std::move(socket_), remote_id, std::string());
+}
+
+} // namespace dqvn

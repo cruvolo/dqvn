@@ -1,0 +1,190 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+#ifndef DQVN_OUTBOUNDCONNECTIONMANAGER_H
+#define DQVN_OUTBOUNDCONNECTIONMANAGER_H
+
+#include "ComponentState.h"
+#include "PeerCache.h"
+
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/streambuf.hpp>
+
+#include <cstddef>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace dqvn
+{
+
+// ---------------------------------------------------------------------------
+// PeerSelection
+// ---------------------------------------------------------------------------
+// Stateless peer-picking logic that selects which peer to attempt an outbound
+// connection to next.  Biased toward never-attempted peers (connectAttemptCount
+// = 0) to discover new nodes.  Among previously-attempted peers the oldest
+// lastAttempt is chosen next (round-robin across failed attempts).
+
+class PeerSelection
+{
+public:
+    // Select the best candidate peer from `candidates`.  Returns the peer and
+    // its info when at least one candidate exists; returns nullopt when the
+    // map is empty or every candidate has been exhausted (no valid peer found).
+    //
+    // Selection order (first wins):
+    //   1. Peers with connectAttemptCount == 0 (never attempted), preferring
+    //      those whose address sorts earliest (deterministic tie-break).
+    //   2. Peers with the oldest lastAttempt (longest since last try).
+    //   3. Ties are broken by address comparison.
+    static std::optional<std::pair<Peer, PeerInfo>>
+    select(const std::map<Peer, PeerInfo>& candidates);
+};
+
+// ---------------------------------------------------------------------------
+// OutboundConnectionManager
+// ---------------------------------------------------------------------------
+// Async outbound connection manager for node and client components.
+//
+// Selects a peer from the PeerCache (biased toward untried peers), opens a TCP
+// connection, reads the peer's hello message and validates it against the peer
+// cache identity, then sends the appropriate hello message (nodeHello_v1 for
+// node connections, clientHello_v1 for client connections), and finally hands
+// the established socket to the caller via a callback.
+//
+// On connection failure the manager records the attempt, selects the next peer
+// from the cache, and retries.  When the cache is exhausted the callback is
+// invoked with an empty socket and a descriptive error.
+//
+// The manager lives as a shared_ptr so it survives the async operation chain.
+// When a connection is successfully established the manager stops retrying and
+// hands control to the caller.  The caller may call stop() to cancel an in-
+// progress attempt (e.g. during shutdown).
+
+class OutboundConnectionManager
+    : public std::enable_shared_from_this<OutboundConnectionManager>
+{
+public:
+    // Callback invoked when a connection succeeds or the peer cache is
+    // exhausted.  On success `socket` is open and connected and `remote_id`
+    // carries the id field from the peer's hello response; on failure
+    // `socket` is default-constructed (not open) and `error_msg` describes
+    // why (e.g. "no peers to try", "all connection attempts failed").
+    //
+    // The caller takes ownership of `socket` on success; the manager stops
+    // retrying after a successful callback.
+    using ConnectHandler = std::function<void(
+        boost::asio::ip::tcp::socket socket,
+        std::string remote_id,
+        std::string error_msg)>;
+
+    // Construct a manager that will operate on `io` and read peers from
+    // `cache` under `network`.  No connection attempts are made until
+    // start() is called.
+    OutboundConnectionManager(boost::asio::io_context& io,
+                              PeerCache& cache,
+                              const std::string& network);
+
+    // Begin attempting outbound connections.  The manager selects peers from
+    // the cache, opens TCP connections, and performs the hello handshake on
+    // behalf of `state` (which provides the local identity, keypair, comment).
+    //
+    // `type` selects which hello variant to send (nodeHello_v1 or
+    // clientHello_v1).  `userAgent` is the value sent in the hello payload
+    // (the caller reads it from its own identity, e.g. NodeState::kUserAgent).
+    // `maxClockSkew` is the maximum allowed clock skew in seconds when
+    // validating the peer's hello timestamp.  `helloTimeout` is the maximum
+    // time in seconds to wait for the peer's hello after the TCP connection
+    // is established.
+    //
+    // When a connection is established (or the cache is exhausted),
+    // `handler` is called exactly once.
+    //
+    // Must not be called while already running.
+    void start(const ComponentState& state,
+               ConnectionType type,
+               const std::string& userAgent,
+               int maxClockSkew,
+               int helloTimeout,
+               ConnectHandler handler);
+
+    // Cancel any in-progress attempt.  The handler will NOT be called.
+    // Safe to call from any thread (posts through the io_context).
+    void stop();
+
+    // True when between start() and a successful or exhausted callback.
+    bool running() const { return running_; }
+
+private:
+    // Pick the next peer and begin a TCP connect.
+    void try_next();
+
+    // Completion handler for async_connect.
+    void on_connect(const boost::system::error_code& ec);
+
+    // After the peer's hello is validated, send our hello message.
+    void send_hello();
+
+    // Completion handler for hello async_write.
+    void on_hello_written(const boost::system::error_code& ec,
+                          std::size_t n);
+
+    // Read a message from the peer (the hello).
+    void read_message();
+
+    // Completion handler for the async_read_until.
+    void on_message_read(const boost::system::error_code& ec,
+                         std::size_t n);
+
+    // Parse the peer's hello message and extract the remote id.
+    // Validates the message (signature, timestamps, etc.) and checks the
+    // peer's identity against the cache.  Returns the remote id on success;
+    // throws on parse, validation, or identity-mismatch failure.
+    std::string parse_hello_response(const std::string& line);
+
+    // Cancel the hello timer if it is armed.
+    void cancel_hello_timer();
+
+    // Fail the current attempt: close socket, record in cache, try next.
+    void fail_attempt(const std::string& reason);
+
+    // Succeed: record the connect in cache, invoke the handler, stop.
+    void succeed(const std::string& remote_id);
+
+    boost::asio::io_context& io_;
+    PeerCache& cache_;
+    std::string network_;
+
+    // Immutable after start(); set once by start() before any async work.
+    const ComponentState* state_ = nullptr;
+    ConnectionType type_ = ConnectionType::unknown;
+    ConnectHandler handler_;
+    std::string userAgent_;
+    int maxClockSkew_ = 0;
+    int helloTimeout_ = 0;
+
+    bool running_ = false;
+    bool stopped_ = false;
+
+    // Current attempt state
+    boost::asio::ip::tcp::socket socket_;
+    boost::asio::steady_timer hello_timer_;
+    boost::asio::streambuf read_buf_;
+    std::optional<std::pair<Peer, PeerInfo>> current_candidate_;
+
+    // Maximum frame size for reading the hello message.
+    static constexpr std::size_t kMaxFrameSize = 1 * 1024 * 1024;
+
+    // Remote peer id extracted from the validated hello, stored between
+    // on_message_read() and on_hello_written() (where succeed() is called).
+    std::string remote_id_;
+};
+
+} // namespace dqvn
+
+#endif // DQVN_OUTBOUNDCONNECTIONMANAGER_H
