@@ -726,9 +726,6 @@ main(int argc, char* argv[])
         cfg->save_identity(config_path);
     }
 
-    if (active && !vm.count("no-discovery"))
-        run_peer_discovery(peer_cache, *active);
-
     if (command == "test-connection")
         return test_connection_command(vm, peer_cache, *cfg, active);
 
