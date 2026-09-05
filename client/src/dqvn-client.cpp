@@ -52,7 +52,7 @@ global_options()
         ("version", "print version information and exit")
         ("debug", "enable debug-level logging")
         ("quiet", "only log warnings and above")
-        ("no-discovery", "disable peer discovery: no IRC channel join, no DNS seeding, no fallback seeds")
+        ("no-discovery", "disable peer discovery: no IRC channel join, no DNS seeding, no fallback seeds; use peers in the cache")
         ("config", po::value<std::string>(),
          "path to the configuration file (default: config.jsonc in the platform config directory)");
     return desc;
@@ -159,7 +159,7 @@ test_submission_command(const po::variables_map& vm,
     };
     for (const char* name : required_options) {
         if (!vm.count(name)) {
-            std::cerr << "error: missing required option --" << name << "\n";
+            Log::fatal() << "error: missing required option --" << name;
             return EXIT_FAILURE;
         }
     }
@@ -213,7 +213,7 @@ test_submission_command(const po::variables_map& vm,
         std::cout << submission.dump(2) << "\n";
         return EXIT_SUCCESS;
     } catch (const std::exception& e) {
-        std::cerr << "error: " << e.what() << "\n";
+        Log::fatal() << "error: " << e.what();
         return EXIT_FAILURE;
     }
 }
@@ -481,7 +481,7 @@ test_connection_command(const po::variables_map& vm,
     // 2. Connect to a peer
     // -----------------------------------------------------------------------
     if (!active) {
-        std::cerr << "error: no active network profile\n";
+        Log::fatal() << "error: no active network profile";
         return EXIT_FAILURE;
     }
 
@@ -490,12 +490,10 @@ test_connection_command(const po::variables_map& vm,
         const std::map<dqvn::Peer, dqvn::PeerInfo> all =
             peer_cache.peers_with_info(active->name);
         if (all.empty()) {
-            std::cerr << "error: no peers in cache for network \""
-                      << active->name << "\"\n";
+            Log::fatal() << "error: no peers in cache for network \"" << active->name << "\"";
             return EXIT_FAILURE;
         }
-        Log::info() << "test-connection: " << all.size()
-                    << " peers in cache";
+        Log::info() << "test-connection: " << all.size() << " peers in cache";
     }
 
     // Build the client's ComponentState from the config identity.
@@ -571,7 +569,7 @@ main(int argc, char* argv[])
                   vm);
         po::notify(vm);
     } catch (const po::error& e) {
-        std::cerr << "error: " << e.what() << "\n";
+        Log::fatal() << "error: " << e.what();
         print_usage(std::cerr);
         return EXIT_FAILURE;
     }
@@ -589,7 +587,7 @@ main(int argc, char* argv[])
         return version_command();
 
     if (!vm.count("command")) {
-        std::cerr << "error: no command specified\n";
+        Log::fatal() << "error: no command specified";
         print_usage(std::cerr);
         return EXIT_FAILURE;
     }
@@ -624,8 +622,8 @@ main(int argc, char* argv[])
             (command == "test-submission" && allowed_ts.count(key)) ||
             (command == "test-connection" && allowed_tc.count(key));
         if (!valid) {
-            std::cerr << "error: option --" << key << " is not valid for the \""
-                      << command << "\" command\n";
+            Log::fatal() << "error: option --" << key << " is not valid for the \""
+                      << command << "\" command";
             return EXIT_FAILURE;
         }
     }
@@ -635,7 +633,7 @@ main(int argc, char* argv[])
     // network.
     if (command != "version" && command != "test-submission"
         && command != "test-connection") {
-        std::cerr << "error: unknown command \"" << command << "\"\n";
+        Log::fatal() << "error: unknown command \"" << command << "\"";
         print_usage(std::cerr);
         return EXIT_FAILURE;
     }
@@ -663,7 +661,7 @@ main(int argc, char* argv[])
     try {
         cfg.emplace(config_path);
     } catch (const std::exception& e) {
-        std::cerr << "error: " << e.what() << "\n";
+        Log::fatal() << "error: " << e.what();
         return EXIT_FAILURE;
     }
 
