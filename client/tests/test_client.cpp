@@ -542,8 +542,8 @@ public:
             "--keyfile", "/nonexistent",
         });
         CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
-        CPPUNIT_ASSERT(contains(r.err, "missing required option --theircall"));
-        CPPUNIT_ASSERT(r.out.empty());
+        CPPUNIT_ASSERT(contains(r.out, "[fatal] error:"));
+        CPPUNIT_ASSERT(contains(r.out, "missing required option --theircall"));
     }
 
     void testWrongCommandOption()
@@ -577,7 +577,8 @@ public:
             "--keyfile", key.path(),
         });
         CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
-        CPPUNIT_ASSERT(contains(r.err, "not valid JSON"));
+        CPPUNIT_ASSERT(contains(r.out, "[fatal] error:"));
+        CPPUNIT_ASSERT(contains(r.out, "not valid JSON"));
     }
 
     void testMissingKeyFile()
@@ -593,7 +594,8 @@ public:
             "--keyfile", "/nonexistent/key.bin",
         });
         CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
-        CPPUNIT_ASSERT(contains(r.err, "cannot open key file"));
+        CPPUNIT_ASSERT(contains(r.out, "[fatal] error:"));
+        CPPUNIT_ASSERT(contains(r.out, "cannot open key file"));
     }
 
     void testWrongSizeKeyFile()
@@ -611,7 +613,8 @@ public:
             "--keyfile", key.path(),
         });
         CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
-        CPPUNIT_ASSERT(contains(r.err, "must be 32 bytes"));
+        CPPUNIT_ASSERT(contains(r.out, "[fatal] error:"));
+        CPPUNIT_ASSERT(contains(r.out, "must be 32 bytes"));
     }
 };
 
@@ -1106,8 +1109,9 @@ ConfigSubmissionSuite::testEmptyHashProfilesFatal()
         "--keyfile", key.path(),
     });
     CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
-    CPPUNIT_ASSERT(contains(r.err, "hash profile"));
-    CPPUNIT_ASSERT(r.out.empty());
+    CPPUNIT_ASSERT(contains(r.out, "[fatal] error:"));
+    CPPUNIT_ASSERT(contains(r.out, "hash profile"));
+    CPPUNIT_ASSERT(r.err.empty());
 }
 
 void
@@ -1126,8 +1130,9 @@ ConfigSubmissionSuite::testMissingNetworkProfileFatal()
         "--keyfile", key.path(),
     });
     CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
-    CPPUNIT_ASSERT(contains(r.err, "network profile"));
-    CPPUNIT_ASSERT(r.out.empty());
+    CPPUNIT_ASSERT(contains(r.out, "[fatal] error:"));
+    CPPUNIT_ASSERT(contains(r.out, "network profile"));
+    CPPUNIT_ASSERT(r.err.empty());
 }
 
 CPPUNIT_TEST_SUITE_REGISTRATION(UsageSuite);
