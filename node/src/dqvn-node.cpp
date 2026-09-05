@@ -532,7 +532,9 @@ main(int argc, char* argv[])
             node_state->set_listening_on(addrs);
         }
 
-        dqvn::node::TcpServer server(io, *node_state, listen_addr, listen_port);
+        dqvn::node::TcpServer server(io, *node_state,
+                                cfg.node_hello_timeout(),
+                                listen_addr, listen_port);
         server.start();
         if (!no_discovery) {
             // Peer discovery advertises the node on the configured network's

@@ -5,6 +5,7 @@
 #define DQVN_NODE_PEERCONNECTION_H
 
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/asio/streambuf.hpp>
 
 #include <cstddef>
@@ -42,7 +43,8 @@ namespace dqvn::node
         // that this peer occupies.
         PeerConnection(boost::asio::ip::tcp::socket socket,
                        NodeState& node,
-                       size_t conn_idx);
+                       size_t conn_idx,
+                       int hello_timeout);
 
         ~PeerConnection();
 
@@ -83,7 +85,9 @@ namespace dqvn::node
         ConnectionState state_ = ConnectionState::disconnected;
         NodeState& node_;
         size_t conn_idx_;
+        int hello_timeout_ = 10;
 
+        boost::asio::steady_timer hello_timer_;
         boost::asio::streambuf read_buf_;
         uint64_t total_bytes_ = 0;
     };

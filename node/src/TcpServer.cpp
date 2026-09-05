@@ -82,10 +82,12 @@ make_bind_exclusive(boost::asio::ip::tcp::acceptor& acceptor,
 
 TcpServer::TcpServer(boost::asio::io_context& io,
                      NodeState& node,
+                     int hello_timeout,
                      const std::string& bind_addr,
                      uint16_t port)
     : acceptor_(io)
     , node_(node)
+    , hello_timeout_(hello_timeout)
     , port_(port)
 {
     if (bind_addr == "IP_ADDR_ANY") {
@@ -194,7 +196,8 @@ TcpServer::do_accept()
             // create and start the PeerConnection handler.
             const size_t conn_idx = node_.add_connection({});
             auto conn = std::make_shared<PeerConnection>(std::move(socket),
-                                                         node_, conn_idx);
+                                                         node_, conn_idx,
+                                                         hello_timeout_);
             conn->start();
             do_accept();
         });

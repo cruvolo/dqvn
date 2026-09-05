@@ -26,18 +26,24 @@ namespace dqvn::node
 
 PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
                                NodeState& node,
-                               size_t conn_idx)
+                               size_t conn_idx,
+                               int hello_timeout)
     : socket_(std::move(socket))
     , node_(node)
     , conn_idx_(conn_idx)
+    , hello_timeout_(hello_timeout)
+    , hello_timer_(socket_.get_executor())
 {
 }
 
 PeerConnection::~PeerConnection()
 {
+    // Cancel the hello timer so its handler does not fire after destruction.
+    boost::system::error_code ec;
+    hello_timer_.cancel(ec);
+
     // If the connection is still open when destroyed, close the socket
     // (e.g. the object was owned by a local that went out of scope).
-    boost::system::error_code ec;
     socket_.close(ec);
 }
 
@@ -104,6 +110,22 @@ PeerConnection::send_hello()
 
     Log::info() << "connection " << origin_ << ": sending nodeHello_v1";
     set_state(ConnectionState::hello_wait);
+
+    // Arm the hello-receipt timer: if the peer does not send a valid
+    // nodeHello_v1 or clientHello_v1 before this fires, the connection
+    // is closed.
+    if (hello_timeout_ > 0) {
+        auto self = shared_from_this();
+        hello_timer_.expires_after(std::chrono::seconds(hello_timeout_));
+        hello_timer_.async_wait(
+            [this, self](const boost::system::error_code& ec) {
+                if (!ec && state_ == ConnectionState::hello_wait) {
+                    Log::info() << "connection " << origin_
+                                << ": hello timeout";
+                    close();
+                }
+            });
+    }
 
     auto self = shared_from_this();
     boost::asio::async_write(
@@ -224,6 +246,10 @@ PeerConnection::handle_frame(const std::string& line)
         // Only a hello response transitions us to established.  Accept both
         // nodeHello and clientHello so the node works with either peer type.
         if (msg_type == "nodeHello_v1" || msg_type == "clientHello_v1") {
+            // Cancel the hello timer -- we got a valid hello.
+            boost::system::error_code timer_ec;
+            hello_timer_.cancel(timer_ec);
+
             Log::info() << "connection " << origin_
                         << ": hello_wait -> established (" << msg_type << ")";
             set_state(ConnectionState::established);
@@ -245,6 +271,10 @@ PeerConnection::close()
 {
     if (state_ == ConnectionState::closed)
         return;
+
+    // Cancel the hello timer so it does not fire after close.
+    boost::system::error_code timer_ec;
+    hello_timer_.cancel(timer_ec);
 
     Log::info() << "connection " << origin_ << ": closed";
     set_state(ConnectionState::closed);
