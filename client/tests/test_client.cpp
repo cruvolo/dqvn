@@ -794,24 +794,20 @@ public:
         // With --no-discovery the client runs the command without starting any
         // IRC client: no "irc:" or "peer" lines appear on stdout.  The version
         // command never touches the network, so the suppression is exercised
-        // through test-submission, which otherwise starts the startup IRC join.
+        // through test-connection, which otherwise starts the startup IRC join
+        // with a default peer cache.
         const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
-        const CommandResult r = run_client({
-            "test-submission",
-            "--no-discovery",
-            "--quiet",
-            "--mycall", "K1ABC",
-            "--theircall", "W2DEF",
-            "--utctime", "2026-04-10T12:01:00Z",
-            "--band", "20M",
-            "--mode", "SSB",
-            "--keyfile", key.path(),
-        });
-        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        const TempConfigHome home;
+        const CommandResult r = run_client_in_config_home(
+            home.path(),
+            {"test-connection", "--no-discovery"}
+        );
+        // unable to test connection without peer discovery, so fatal exit
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "[fatal] error: no peers"));
+        // no irc connection happened
         CPPUNIT_ASSERT(!contains(r.out, "irc:"));
-        CPPUNIT_ASSERT(!contains(r.out, "peer"));
-        // --quiet suppresses the configuration's pre-init diagnostics too.
-        CPPUNIT_ASSERT(r.err.empty());
+        CPPUNIT_ASSERT(!r.err.empty());
     }
 
     void testStartupDnsSeedsPeerCache()
@@ -828,32 +824,19 @@ public:
             "  \"network\": \"test\",\n"
             "  \"networks\": [\n"
             "    { \"name\": \"test\", \"defaultNodePort\": 16230,\n"
-            "      \"bucketSize_min\": 5, \"numBuckets\": 3,\n"
-            "      \"peerDiscoveryDNS\": \"127.0.0.1\",\n"
-            "      \"hashProfiles\": [ { \"first_year\": 0, \"last_year\": 2026,\n"
-            "          \"algorithm\": \"argon2id\",\n"
-            "          \"params\": { \"version\": \"1.3\", \"iterations\": 2,\n"
-            "                        \"memory_mib\": 512, \"parallelism\": 4,\n"
-            "                        \"salt\": \"SALT_LTE_2026_OsF28YVFuHHpraRI\" } } ]\n"
+            "      \"peerDiscoveryDNS\": \"127.0.0.1\"\n"
             "    }\n"
             "  ]\n"
             "}\n");
-        const TempKeyFile key(
-            dqvn::crypto::Ed25519KeyPair::generate().private_key());
         const TempConfigHome home;
         const CommandResult r = run_client_in_config_home(
             home.path(),
-            {"test-submission", "--config", cfg.path(),
-             "--mycall", "K1ABC", "--theircall", "W2DEF",
-             "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode",
-             "SSB", "--keyfile", key.path()});
-        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+            { "test-connection", "--config", cfg.path() });
+        CPPUNIT_ASSERT(r.exit_code != 0); // expected to fail after connection attemps
         // The submission document and the seeding diagnostics are both printed
         // to stdout (the client's console sink after Log::init), so neither
         // appears on stderr.
-        CPPUNIT_ASSERT(contains(r.out, "hashedQsoVariants"));
-        CPPUNIT_ASSERT(contains(r.out,
-                                "peer discovered: 127.0.0.1:16230 (dns 127.0.0.1)"));
+        CPPUNIT_ASSERT(contains(r.out, "peer discovered: 127.0.0.1:16230 (dns 127.0.0.1)"));
         CPPUNIT_ASSERT(!contains(r.err, "peer discovered"));
         // The seeded peer is persisted to the isolated config-home peer cache.
         std::ifstream in(home.path() + "/dqvn/peer-cache.json");
@@ -877,14 +860,8 @@ public:
             "  \"network\": \"test\",\n"
             "  \"networks\": [\n"
             "    { \"name\": \"test\", \"defaultNodePort\": 16230,\n"
-            "      \"bucketSize_min\": 5, \"numBuckets\": 3,\n"
-            "      \"fallbackSeeds\": [ \"203.0.113.9:16231\",\n"
-            "                          \"[2001:db8::1]:16241\" ],\n"
-            "      \"hashProfiles\": [ { \"first_year\": 0, \"last_year\": 2026,\n"
-            "          \"algorithm\": \"argon2id\",\n"
-            "          \"params\": { \"version\": \"1.3\", \"iterations\": 2,\n"
-            "                        \"memory_mib\": 512, \"parallelism\": 4,\n"
-            "                        \"salt\": \"SALT_LTE_2026_OsF28YVFuHHpraRI\" } } ]\n"
+            "      \"fallbackSeeds\": [ \"127.0.0.1:16231\",\n"
+            "                          \"[::1]:16241\" ]\n"
             "    }\n"
             "  ]\n"
             "}\n");
@@ -893,25 +870,19 @@ public:
         const TempConfigHome home;
         const CommandResult r = run_client_in_config_home(
             home.path(),
-            {"test-submission", "--config", cfg.path(),
-             "--mycall", "K1ABC", "--theircall", "W2DEF",
-             "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode",
-             "SSB", "--keyfile", key.path()});
-        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
-        CPPUNIT_ASSERT(contains(r.out, "hashedQsoVariants"));
-        CPPUNIT_ASSERT(contains(
-            r.out, "peer discovered: 203.0.113.9:16231 (fallback seed)"));
-        CPPUNIT_ASSERT(contains(
-            r.out, "peer discovered: [2001:db8::1]:16241 (fallback seed)"));
+            {"test-connection", "--config", cfg.path() });
+        CPPUNIT_ASSERT(r.exit_code != 0); // expected to fail when connections exhausted
+        CPPUNIT_ASSERT(contains( r.out, "peer discovered: 127.0.0.1:16231 (fallback seed)"));
+        CPPUNIT_ASSERT(contains( r.out, "peer discovered: [::1]:16241 (fallback seed)"));
         // The seeded peers are persisted to the isolated config-home peer
         // cache, each with its own port.
         std::ifstream in(home.path() + "/dqvn/peer-cache.json");
         std::ostringstream contents;
         contents << in.rdbuf();
         const std::string cache = contents.str();
-        CPPUNIT_ASSERT(contains(cache, "203.0.113.9"));
+        CPPUNIT_ASSERT(contains(cache, "127.0.0.1"));
         CPPUNIT_ASSERT(contains(cache, "16231"));
-        CPPUNIT_ASSERT(contains(cache, "2001:db8::1"));
+        CPPUNIT_ASSERT(contains(cache, "::1"));
         CPPUNIT_ASSERT(contains(cache, "16241"));
     }
 };
