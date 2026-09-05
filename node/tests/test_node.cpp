@@ -1729,6 +1729,7 @@ class PeerConnectionSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testBadJsonClosesConnection);
     CPPUNIT_TEST(testLargeFrameClosesConnection);
     CPPUNIT_TEST(testDisconnectLogged);
+    CPPUNIT_TEST(testHelloTimeout);
     CPPUNIT_TEST(testMultipleConnections);
     CPPUNIT_TEST(testNodeHelloNetworkParams);
     CPPUNIT_TEST_SUITE_END();
@@ -1854,6 +1855,35 @@ public:
         }
         // The TcpClient destructor closes the socket.
         CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testHelloTimeout()
+    {
+        // Connect to the node but do not send a valid hello response.  With
+        // a short helloTimeout (2s) the hello timer should fire and close
+        // the connection within seconds.
+        TempConfigHome home;
+        const std::string config_path = home.path() + "/hello-timeout-config.jsonc";
+        write_file(config_path,
+                   "{ \"node\": { \"helloTimeout\": 2 } }\n");
+        NodeProcess proc = spawn_node(
+            {"--config", config_path, "--foreground",
+             "--logstderr", "--debug", "--no-discovery"});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+        TcpClient client(AF_INET, 16230);
+        CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
+
+        // Consume the node's NodeHello so the TCP receive window does not
+        // back-pressure the node's writes.
+        char discard[8192];
+        ::usleep(200 * 1000);
+        client.read_some(discard, sizeof(discard));
+
+        // With helloTimeout=2, the node should log "hello timeout" and close
+        // within about 2-3 seconds.
+        CPPUNIT_ASSERT(proc.wait_for_output("hello timeout", 4000));
+        CPPUNIT_ASSERT(proc.wait_for_output("closed", 2000));
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 
