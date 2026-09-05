@@ -113,6 +113,20 @@ class PeerCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testLoadOldFormatBackwardCompat);
     CPPUNIT_TEST(testRecordAttemptCreatesPeer);
     CPPUNIT_TEST(testPeersWithInfo);
+    CPPUNIT_TEST(testAddIdentity);
+    CPPUNIT_TEST(testAddIdentityEmptyId);
+    CPPUNIT_TEST(testAddIdentityDuplicate);
+    CPPUNIT_TEST(testIdentityPerNetworkIsolation);
+    CPPUNIT_TEST(testIdentityPersistsAndReloads);
+    CPPUNIT_TEST(testIdentityJsonFormat);
+    CPPUNIT_TEST(testRemoveIdentity);
+    CPPUNIT_TEST(testIdentityDoesNotAppearInPeers);
+    CPPUNIT_TEST(testSizeIncludesIdentities);
+    CPPUNIT_TEST(testLoadIdentityOnlyFile);
+    CPPUNIT_TEST(testAddressPeerWithIdLookup);
+    CPPUNIT_TEST(testAddressPeerWithIdInIdentities);
+    CPPUNIT_TEST(testAddressPeerWithIdRemoveCleansIndex);
+    CPPUNIT_TEST(testAddressPeerWithIdPersistsAndReloads);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -158,6 +172,20 @@ public:
     void testLoadOldFormatBackwardCompat();
     void testRecordAttemptCreatesPeer();
     void testPeersWithInfo();
+    void testAddIdentity();
+    void testAddIdentityEmptyId();
+    void testAddIdentityDuplicate();
+    void testIdentityPerNetworkIsolation();
+    void testIdentityPersistsAndReloads();
+    void testIdentityJsonFormat();
+    void testRemoveIdentity();
+    void testIdentityDoesNotAppearInPeers();
+    void testSizeIncludesIdentities();
+    void testLoadIdentityOnlyFile();
+    void testAddressPeerWithIdLookup();
+    void testAddressPeerWithIdInIdentities();
+    void testAddressPeerWithIdRemoveCleansIndex();
+    void testAddressPeerWithIdPersistsAndReloads();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(PeerCacheSuite);
@@ -405,8 +433,8 @@ PeerCacheSuite::testJsonFormat()
     CPPUNIT_ASSERT(doc["main"][0]["comment"].is_null());
     CPPUNIT_ASSERT(doc["main"][0]["lastAttempt"].is_null());
     CPPUNIT_ASSERT(doc["main"][0]["lastConnect"].is_null());
-    CPPUNIT_ASSERT(doc["main"][0]["connectAttemptCount"].is_null());
-    CPPUNIT_ASSERT(doc["main"][0]["connectSuccessCount"].is_null());
+    CPPUNIT_ASSERT_EQUAL(0, doc["main"][0]["connectAttemptCount"].get<int>());
+    CPPUNIT_ASSERT_EQUAL(0, doc["main"][0]["connectSuccessCount"].get<int>());
     CPPUNIT_ASSERT_EQUAL(std::string("2001:470:1f07:152c::2"),
                          doc["test"][0]["address"].get<std::string>());
     CPPUNIT_ASSERT_EQUAL(16230, doc["test"][0]["port"].get<int>());
@@ -987,4 +1015,263 @@ PeerCacheSuite::testPeersWithInfo()
     it = with_info.find(p2);
     CPPUNIT_ASSERT(it != with_info.end());
     CPPUNIT_ASSERT(it->second.comment.empty());
+}
+
+// add_identity stores an id+pubkey+comment record with no address or port.
+void
+PeerCacheSuite::testAddIdentity()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT(cache.add_identity("test", "node-uuid-1",
+                                      "pem-data-here",
+                                      "known via NodeHello"));
+    CPPUNIT_ASSERT(cache.has_identity("test", "node-uuid-1"));
+    const std::optional<dqvn::PeerInfo> info =
+        cache.identity_info("test", "node-uuid-1");
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("node-uuid-1"), info->id);
+    CPPUNIT_ASSERT_EQUAL(std::string("pem-data-here"), info->pubkey);
+    CPPUNIT_ASSERT_EQUAL(std::string("known via NodeHello"), info->comment);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(0), info->lastAttempt);
+}
+
+// An empty id is rejected (no insertion, no write).
+void
+PeerCacheSuite::testAddIdentityEmptyId()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT(!cache.add_identity("test", ""));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), cache.size());
+    CPPUNIT_ASSERT(!fs::exists(path));
+}
+
+// Adding the same identity twice is a no-op (no state change, no write).
+void
+PeerCacheSuite::testAddIdentityDuplicate()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT(cache.add_identity("test", "dup-id"));
+    CPPUNIT_ASSERT(fs::exists(path));
+    const fs::file_time_type mtime = fs::last_write_time(path);
+    const std::string contents = read_text(path);
+
+    CPPUNIT_ASSERT(!cache.add_identity("test", "dup-id"));
+    CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
+    CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
+}
+
+// Identities in different networks are isolated.
+void
+PeerCacheSuite::testIdentityPerNetworkIsolation()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT(cache.add_identity("main", "id-a"));
+    CPPUNIT_ASSERT(cache.add_identity("test", "id-a"));
+    CPPUNIT_ASSERT(cache.has_identity("main", "id-a"));
+    CPPUNIT_ASSERT(cache.has_identity("test", "id-a"));
+    CPPUNIT_ASSERT(!cache.has_identity("nosuch", "id-a"));
+}
+
+// Identities survive a save and reload.
+void
+PeerCacheSuite::testIdentityPersistsAndReloads()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    {
+        dqvn::PeerCache cache(path.string());
+        CPPUNIT_ASSERT(cache.add_identity("test", "id-1", "key-abc", "hello"));
+    }
+    dqvn::PeerCache reloaded(path.string());
+    CPPUNIT_ASSERT(reloaded.has_identity("test", "id-1"));
+    const std::optional<dqvn::PeerInfo> info =
+        reloaded.identity_info("test", "id-1");
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("id-1"), info->id);
+    CPPUNIT_ASSERT_EQUAL(std::string("key-abc"), info->pubkey);
+    CPPUNIT_ASSERT_EQUAL(std::string("hello"), info->comment);
+}
+
+// Identity-only entries serialize with address:null and port:null.
+void
+PeerCacheSuite::testIdentityJsonFormat()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    cache.add_identity("main", "node-xyz", "pubkey-data");
+
+    const nlohmann::json doc = nlohmann::json::parse(read_text(path));
+    CPPUNIT_ASSERT(doc.is_object());
+    CPPUNIT_ASSERT(doc.contains("main"));
+    const auto& entry = doc["main"][0];
+    CPPUNIT_ASSERT(entry["address"].is_null());
+    CPPUNIT_ASSERT(entry["port"].is_null());
+    CPPUNIT_ASSERT_EQUAL(std::string("node-xyz"),
+                         entry["id"].get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("pubkey-data"),
+                         entry["pubkey"].get<std::string>());
+    CPPUNIT_ASSERT(entry["comment"].is_null());
+    CPPUNIT_ASSERT(entry["lastAttempt"].is_null());
+    CPPUNIT_ASSERT_EQUAL(0, entry["connectAttemptCount"].get<int>());
+    CPPUNIT_ASSERT_EQUAL(0, entry["connectSuccessCount"].get<int>());
+}
+
+// remove_identity drops the record and persists.
+void
+PeerCacheSuite::testRemoveIdentity()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT(cache.add_identity("test", "to-go"));
+    CPPUNIT_ASSERT(cache.has_identity("test", "to-go"));
+
+    CPPUNIT_ASSERT(cache.remove_identity("test", "to-go"));
+    CPPUNIT_ASSERT(!cache.has_identity("test", "to-go"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), cache.size());
+
+    // Removing an absent identity changes nothing.
+    const fs::file_time_type mtime = fs::last_write_time(path);
+    CPPUNIT_ASSERT(!cache.remove_identity("test", "no-such"));
+    // Second remove writes nothing (size is 0, no state change).
+    CPPUNIT_ASSERT(mtime == fs::last_write_time(path) ||
+                   !fs::exists(path));
+}
+
+// Identity-only records do not appear in peers() or peers_with_info().
+void
+PeerCacheSuite::testIdentityDoesNotAppearInPeers()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    cache.add_identity("test", "id-only");
+    cache.add("test", "10.0.0.1", 16230);
+
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), cache.peers("test").size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
+                          cache.peers_with_info("test").size());
+}
+
+// size() counts both peer and identity entries.
+void
+PeerCacheSuite::testSizeIncludesIdentities()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), cache.size());
+    cache.add("test", "10.0.0.1", 16230);
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), cache.size());
+    cache.add_identity("test", "id-only");
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), cache.size());
+}
+
+// A cache file with only identity entries loads correctly (no address/port
+// on any entry).
+void
+PeerCacheSuite::testLoadIdentityOnlyFile()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    write_text(path,
+        "{\n"
+        "  \"main\": [\n"
+        "    {\n"
+        "      \"address\": null,\n"
+        "      \"port\": null,\n"
+        "      \"id\": \"id-a\",\n"
+        "      \"pubkey\": \"key-a\",\n"
+        "      \"comment\": \"no address yet\"\n"
+        "    }\n"
+        "  ]\n"
+        "}\n");
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), cache.size());
+    CPPUNIT_ASSERT(cache.has_identity("main", "id-a"));
+    CPPUNIT_ASSERT(!cache.has_identity("main", "no-such"));
+    const std::optional<dqvn::PeerInfo> info =
+        cache.identity_info("main", "id-a");
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("id-a"), info->id);
+    CPPUNIT_ASSERT_EQUAL(std::string("key-a"), info->pubkey);
+    CPPUNIT_ASSERT_EQUAL(std::string("no address yet"), info->comment);
+    // No address-keyed peer exists.
+    CPPUNIT_ASSERT(cache.peers("main").empty());
+}
+
+// An address-keyed peer whose id is set can be looked up by identity too.
+void
+PeerCacheSuite::testAddressPeerWithIdLookup()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer peer = make_peer("10.0.0.1", 16230);
+    cache.add("test", peer);
+    CPPUNIT_ASSERT(!cache.has_identity("test", "my-id"));
+    CPPUNIT_ASSERT(!cache.identity_info("test", "my-id").has_value());
+
+    cache.set_peer_id("test", peer, "my-id");
+    CPPUNIT_ASSERT(cache.has_identity("test", "my-id"));
+    const std::optional<dqvn::PeerInfo> info =
+        cache.identity_info("test", "my-id");
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("my-id"), info->id);
+}
+
+// identities() includes address-keyed peers that have non-empty ids.
+void
+PeerCacheSuite::testAddressPeerWithIdInIdentities()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer p1 = make_peer("10.0.0.1", 16230);
+    const dqvn::Peer p2 = make_peer("10.0.0.2", 16230);
+    cache.add("test", p1);
+    cache.add("test", p2);
+    cache.set_peer_id("test", p1, "id-a");
+    // p2 has no id set, so only id-a appears.
+    const std::map<std::string, dqvn::PeerInfo> ids =
+        cache.identities("test");
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), ids.size());
+    CPPUNIT_ASSERT(ids.find("id-a") != ids.end());
+    CPPUNIT_ASSERT(ids.find("no-such") == ids.end());
+}
+
+// Removing a peer that had an id clears it from identity lookups too.
+void
+PeerCacheSuite::testAddressPeerWithIdRemoveCleansIndex()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer peer = make_peer("10.0.0.1", 16230);
+    cache.add("test", peer);
+    cache.set_peer_id("test", peer, "gone");
+    CPPUNIT_ASSERT(cache.has_identity("test", "gone"));
+
+    cache.remove("test", peer);
+    CPPUNIT_ASSERT(!cache.has_identity("test", "gone"));
+    CPPUNIT_ASSERT(!cache.identity_info("test", "gone").has_value());
+    CPPUNIT_ASSERT(cache.identities("test").empty());
+}
+
+// Saving and reloading an address-keyed peer with an id preserves
+// identity-by-id lookup.
+void
+PeerCacheSuite::testAddressPeerWithIdPersistsAndReloads()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    {
+        dqvn::PeerCache cache(path.string());
+        const dqvn::Peer peer = make_peer("10.0.0.1", 16230);
+        cache.add("test", peer);
+        cache.set_peer_id("test", peer, "persistent-id");
+    }
+    dqvn::PeerCache reloaded(path.string());
+    CPPUNIT_ASSERT(reloaded.has_identity("test", "persistent-id"));
+    const std::optional<dqvn::PeerInfo> info =
+        reloaded.identity_info("test", "persistent-id");
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("persistent-id"), info->id);
+    // The address-keyed entry is still there too.
+    CPPUNIT_ASSERT(reloaded.contains("test", make_peer("10.0.0.1", 16230)));
 }

@@ -116,11 +116,49 @@ namespace dqvn
         // change; public so callers can force a save (e.g. at shutdown).
         void save() const;
 
+        // Add an identity-only record (no address/port known yet) to
+        // `network`'s set.  `id` must not be empty.  Returns true and writes
+        // the cache to disk when the identity is new; returns false and writes
+        // nothing when it is already present (deduplicated by id).
+        bool add_identity(const std::string& network, const std::string& id,
+                          const std::string& pubkey = "",
+                          const std::string& comment = "");
+
+        // True when an identity with `id` is cached for `network`.
+        bool has_identity(const std::string& network,
+                          const std::string& id) const;
+
+        // Return the PeerInfo for identity `id` in `network`, or nullopt.
+        std::optional<PeerInfo> identity_info(const std::string& network,
+                                              const std::string& id) const;
+
+        // All identity-only records cached for `network`, keyed by id.
+        std::map<std::string, PeerInfo>
+        identities(const std::string& network) const;
+
+        // Remove the identity `id` from `network`.  Returns true and writes
+        // the cache to disk when the identity was present; returns false and
+        // writes nothing when it was not.  A network whose identity set
+        // empties is dropped.
+        bool remove_identity(const std::string& network,
+                             const std::string& id);
+
     private:
         void load();
 
         std::string path_;
         std::map<std::string, std::map<Peer, PeerInfo>> peers_;
+        // Identity-only records keyed by (network, node id).  These nodes are
+        // known (id, pubkey, comment) but have no reachable address yet --
+        // the NodeHello had an empty listeningOn field.  They serialize into
+        // the same JSON array as peer entries (with "address": null,
+        // "port": null).
+        std::map<std::string, std::map<std::string, PeerInfo>> identities_;
+        // Reverse index: (network, id) -> Peer for address-keyed entries that
+        // have a non-empty id set.  Allows identity lookups (has_identity,
+        // identity_info) to find address-keyed peers by id as well.  Populated
+        // during load() and whenever set_peer_id() assigns a non-empty id.
+        std::map<std::string, std::map<std::string, Peer>> id_to_peer_;
     };
 
     // Add the peers encoded by a channel's IRC discovery nick list to `cache`

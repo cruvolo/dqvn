@@ -118,13 +118,12 @@ nlohmann::json
 peer_entry_to_json(const Peer& peer, const PeerInfo& info)
 {
     nlohmann::json j = peer_to_json(peer);
-    // Connectivity counters are always serialized -- even as null -- so the
-    // on-disk format is self-describing: every field is present for each peer,
-    // and old-format files (missing these keys) load with defaults.
+    // Connectivity timestamps are null when never-attempted; count fields
+    // default to 0 rather than null so consumers always see an integer.
     j["lastAttempt"] = info.lastAttempt != 0 ? nlohmann::json(info.lastAttempt) : nullptr;
     j["lastConnect"] = info.lastConnect != 0 ? nlohmann::json(info.lastConnect) : nullptr;
-    j["connectAttemptCount"] = info.connectAttemptCount != 0 ? nlohmann::json(info.connectAttemptCount) : nullptr;
-    j["connectSuccessCount"] = info.connectSuccessCount != 0 ? nlohmann::json(info.connectSuccessCount) : nullptr;
+    j["connectAttemptCount"] = info.connectAttemptCount;
+    j["connectSuccessCount"] = info.connectSuccessCount;
     // Identity fields are always serialized -- even as null -- so the on-disk
     // format is self-describing: a reader sees "id": null for a peer whose
     // identity hasn't been learned yet, distinct from an old-format file where
@@ -132,6 +131,49 @@ peer_entry_to_json(const Peer& peer, const PeerInfo& info)
     j["id"] = info.id.empty() ? nullptr : nlohmann::json(info.id);
     j["pubkey"] = info.pubkey.empty() ? nullptr : nlohmann::json(info.pubkey);
     j["comment"] = info.comment.empty() ? nullptr : nlohmann::json(info.comment);
+    return j;
+}
+
+// Deserialize an identity-only entry (no address/port).  The entry must
+// carry a non-null "id".  Absent fields default to zero/empty.  Throws
+// std::invalid_argument when "id" is missing or null.
+PeerInfo
+identity_entry_from_json(const nlohmann::json& j)
+{
+    if (!j.contains("id") || j["id"].is_null())
+        throw std::invalid_argument("PeerCache: identity entry missing \"id\"");
+    PeerInfo info;
+    info.id = j["id"].get<std::string>();
+    if (j.contains("pubkey") && !j["pubkey"].is_null())
+        info.pubkey = j["pubkey"].get<std::string>();
+    if (j.contains("comment") && !j["comment"].is_null())
+        info.comment = j["comment"].get<std::string>();
+    if (j.contains("lastAttempt") && !j["lastAttempt"].is_null())
+        info.lastAttempt = j["lastAttempt"].get<int64_t>();
+    if (j.contains("lastConnect") && !j["lastConnect"].is_null())
+        info.lastConnect = j["lastConnect"].get<int64_t>();
+    if (j.contains("connectAttemptCount") && !j["connectAttemptCount"].is_null())
+        info.connectAttemptCount = j["connectAttemptCount"].get<int>();
+    if (j.contains("connectSuccessCount") && !j["connectSuccessCount"].is_null())
+        info.connectSuccessCount = j["connectSuccessCount"].get<int>();
+    return info;
+}
+
+// Serialize an identity-only entry.  address and port are always null; the
+// info fields use the same null-when-empty convention as peer_entry_to_json.
+nlohmann::json
+identity_entry_to_json(const PeerInfo& info)
+{
+    nlohmann::json j = nlohmann::json::object();
+    j["address"] = nullptr;
+    j["port"] = nullptr;
+    j["id"] = info.id.empty() ? nullptr : nlohmann::json(info.id);
+    j["pubkey"] = info.pubkey.empty() ? nullptr : nlohmann::json(info.pubkey);
+    j["comment"] = info.comment.empty() ? nullptr : nlohmann::json(info.comment);
+    j["lastAttempt"] = info.lastAttempt != 0 ? nlohmann::json(info.lastAttempt) : nullptr;
+    j["lastConnect"] = info.lastConnect != 0 ? nlohmann::json(info.lastConnect) : nullptr;
+    j["connectAttemptCount"] = info.connectAttemptCount;
+    j["connectSuccessCount"] = info.connectSuccessCount;
     return j;
 }
 
@@ -206,16 +248,51 @@ PeerCache::load()
             continue;
         }
         std::map<Peer, PeerInfo> network_peers;
+        std::map<std::string, PeerInfo> network_identities;
+        std::map<std::string, Peer> network_id_map;
         for (const auto& entry : it.value()) {
-            try {
-                const auto parsed = peer_entry_from_json(entry);
-                network_peers.insert({normalize(parsed.first), parsed.second});
-            } catch (const std::exception& e) {
-                Log::warn() << "PeerCache: skipping invalid peer in " << path_
-                            << ": " << e.what();
+            if (!entry.is_object()) {
+                Log::warn() << "PeerCache: skipping non-object entry in " << path_;
+                continue;
             }
+            // An entry with a non-null "address" is an address-keyed peer;
+            // one with a non-null "id" and no address is an identity record.
+            // Old-format files (address+port only) still hit the peer path
+            // because they always have address/port.
+            if (entry.contains("address") && !entry["address"].is_null()) {
+                try {
+                    const auto parsed = peer_entry_from_json(entry);
+                    const Peer key = normalize(parsed.first);
+                    network_peers.insert({key, parsed.second});
+                    // If this address-keyed entry also carries an id, index it.
+                    if (!parsed.second.id.empty())
+                        network_id_map[parsed.second.id] = key;
+                    continue;
+                } catch (const std::exception& e) {
+                    Log::warn() << "PeerCache: skipping invalid peer in " << path_
+                                << ": " << e.what();
+                    continue;
+                }
+            }
+            // No address: try identity entry.
+            if (entry.contains("id") && !entry["id"].is_null()) {
+                try {
+                    const auto info = identity_entry_from_json(entry);
+                    network_identities.insert({info.id, info});
+                } catch (const std::exception& e) {
+                    Log::warn() << "PeerCache: skipping invalid identity entry in "
+                                << path_ << ": " << e.what();
+                }
+                continue;
+            }
+            // Entry has neither an address nor an id: skip.
+            Log::warn() << "PeerCache: skipping entry with neither address nor id in "
+                        << path_;
         }
         peers_[it.key()] = std::move(network_peers);
+        identities_[it.key()] = std::move(network_identities);
+        if (!network_id_map.empty())
+            id_to_peer_[it.key()] = std::move(network_id_map);
     }
 }
 
@@ -245,6 +322,8 @@ PeerCache::size() const
 {
     std::size_t total = 0;
     for (const auto& entry : peers_)
+        total += entry.second.size();
+    for (const auto& entry : identities_)
         total += entry.second.size();
     return total;
 }
@@ -281,8 +360,22 @@ PeerCache::remove(const std::string& network, const Peer& peer)
     const auto it = peers_.find(network);
     if (it == peers_.end())
         return false;
-    if (it->second.erase(normalize(peer)) == 0)
+    const Peer key = normalize(peer);
+    const auto pit = it->second.find(key);
+    if (pit == it->second.end())
         return false;
+
+    // Clean up the reverse index if this peer had an id.
+    if (!pit->second.id.empty()) {
+        auto ri = id_to_peer_.find(network);
+        if (ri != id_to_peer_.end()) {
+            ri->second.erase(pit->second.id);
+            if (ri->second.empty())
+                id_to_peer_.erase(ri);
+        }
+    }
+
+    it->second.erase(pit);
     if (it->second.empty())
         peers_.erase(it);
     save();
@@ -292,12 +385,32 @@ PeerCache::remove(const std::string& network, const Peer& peer)
 void
 PeerCache::save() const
 {
+    // Collect all network keys from both peers and identities.
+    std::set<std::string> networks;
+    for (const auto& entry : peers_)
+        networks.insert(entry.first);
+    for (const auto& entry : identities_)
+        networks.insert(entry.first);
+
     nlohmann::json doc = nlohmann::json::object();
-    for (const auto& entry : peers_) {
+    for (const std::string& network : networks) {
         nlohmann::json arr = nlohmann::json::array();
-        for (const auto& peer_entry : entry.second)
-            arr.push_back(peer_entry_to_json(peer_entry.first, peer_entry.second));
-        doc[entry.first] = std::move(arr);
+
+        // Address-keyed peer entries.
+        const auto pit = peers_.find(network);
+        if (pit != peers_.end()) {
+            for (const auto& peer_entry : pit->second)
+                arr.push_back(peer_entry_to_json(peer_entry.first, peer_entry.second));
+        }
+
+        // Identity-only entries (no address/port).
+        const auto iit = identities_.find(network);
+        if (iit != identities_.end()) {
+            for (const auto& id_entry : iit->second)
+                arr.push_back(identity_entry_to_json(id_entry.second));
+        }
+
+        doc[network] = std::move(arr);
     }
     Log::debug() << "PeerCache: saving " << size() << " peers to " << path_;
     write_file(path_, doc.dump(2) + "\n");
@@ -359,13 +472,30 @@ PeerCache::record_connect(const std::string& network, const Peer& peer)
 
 void
 PeerCache::set_peer_id(const std::string& network, const Peer& peer,
-                       const std::string& id)
+                        const std::string& id)
 {
     const Peer key = normalize(peer);
     auto& inner = peers_[network];
     auto it = inner.find(key);
     if (it == inner.end())
         it = inner.insert({key, PeerInfo{}}).first;
+
+    // Update the reverse index.
+    auto& id_map = id_to_peer_[network];
+    if (it->second.id.empty() && !id.empty()) {
+        // New non-empty id: index it.
+        id_map[id] = key;
+    } else if (!it->second.id.empty() && id.empty()) {
+        // Clearing id: remove from index.
+        id_map.erase(it->second.id);
+        if (id_map.empty())
+            id_to_peer_.erase(network);
+    } else if (!it->second.id.empty() && id != it->second.id) {
+        // Changing from one non-empty id to another.
+        id_map.erase(it->second.id);
+        id_map[id] = key;
+    }
+
     it->second.id = id;
     save();
 }
@@ -394,6 +524,105 @@ PeerCache::set_peer_comment(const std::string& network, const Peer& peer,
         it = inner.insert({key, PeerInfo{}}).first;
     it->second.comment = comment;
     save();
+}
+
+bool
+PeerCache::add_identity(const std::string& network, const std::string& id,
+                         const std::string& pubkey,
+                         const std::string& comment)
+{
+    if (id.empty())
+        return false;
+    auto& inner = identities_[network];
+    const auto result = inner.insert({id, PeerInfo{}});
+    if (!result.second)
+        return false;  // already cached: no state change, no write
+    result.first->second.id = id;
+    result.first->second.pubkey = pubkey;
+    result.first->second.comment = comment;
+    save();
+    return true;
+}
+
+bool
+PeerCache::has_identity(const std::string& network,
+                         const std::string& id) const
+{
+    // Check identity-only records first.
+    const auto it = identities_.find(network);
+    if (it != identities_.end() && it->second.count(id) != 0)
+        return true;
+    // Then check the reverse index for address-keyed peers with this id.
+    const auto ri = id_to_peer_.find(network);
+    return ri != id_to_peer_.end() && ri->second.count(id) != 0;
+}
+
+std::optional<PeerInfo>
+PeerCache::identity_info(const std::string& network,
+                          const std::string& id) const
+{
+    // Check identity-only records first.
+    const auto net_it = identities_.find(network);
+    if (net_it != identities_.end()) {
+        const auto id_it = net_it->second.find(id);
+        if (id_it != net_it->second.end())
+            return id_it->second;
+    }
+    // Then check address-keyed peers via the reverse index.
+    const auto ri = id_to_peer_.find(network);
+    if (ri != id_to_peer_.end()) {
+        const auto peer_it = ri->second.find(id);
+        if (peer_it != ri->second.end()) {
+            const auto pit = peers_.find(network);
+            if (pit != peers_.end()) {
+                const auto entry = pit->second.find(normalize(peer_it->second));
+                if (entry != pit->second.end())
+                    return entry->second;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::map<std::string, PeerInfo>
+PeerCache::identities(const std::string& network) const
+{
+    std::map<std::string, PeerInfo> result;
+
+    // Identity-only records.
+    const auto it = identities_.find(network);
+    if (it != identities_.end())
+        result = it->second;
+
+    // Address-keyed peers with non-empty ids.
+    const auto ri = id_to_peer_.find(network);
+    if (ri != id_to_peer_.end()) {
+        const auto pit = peers_.find(network);
+        if (pit != peers_.end()) {
+            for (const auto& id_entry : ri->second) {
+                const auto entry = pit->second.find(normalize(id_entry.second));
+                if (entry != pit->second.end())
+                    result[id_entry.first] = entry->second;
+            }
+        }
+    }
+
+    return result;
+}
+
+bool
+PeerCache::remove_identity(const std::string& network,
+                            const std::string& id)
+{
+    const auto it = identities_.find(network);
+    if (it == identities_.end())
+        return false;
+    if (it->second.erase(id) == 0)
+        return false;
+    if (it->second.empty())
+        identities_.erase(it);
+    save();
+    return true;
 }
 
 std::size_t
