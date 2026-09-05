@@ -159,6 +159,11 @@ namespace dqvn::config
         int node_hello_timeout() const;
         void set_node_hello_timeout(int seconds);
 
+        // Maximum retries for outbound connections to a single peer before
+        // the connection manager moves on.  Defaults from config-default.jsonc.
+        int node_max_retries() const;
+        void set_node_max_retries(int retries);
+
         // Seconds of idle time before the listening node sends a ping.
         int node_idle_ping_interval() const;
         void set_node_idle_ping_interval(int seconds);
@@ -213,6 +218,11 @@ namespace dqvn::config
         // connecting to a node.
         int client_hello_timeout() const;
         void set_client_hello_timeout(int seconds);
+
+        // Maximum retries for outbound connections to a single peer before
+        // the connection manager moves on.  Defaults from config-default.jsonc.
+        int client_max_retries() const;
+        void set_client_max_retries(int retries);
 
         // Seconds without valid messages before the client sends a ping.
         int client_idle_ping_timeout() const;

@@ -25,6 +25,8 @@
     //    Windows: %APPDATA%\dqvn\
     "logDir": "%%CONFIGDIR%%/logs",
 
+    "maxRetries": 3,        // tries - number of times to attempt to connect to a remote host before giving up
+
     "helloTimeout": 10,     // seconds - time to wait for a valid hello message
     "idlePingInterval": 60, // seconds - listening node: send pings after 60 seconds of idle time
     "idlePingTimeout": 90,  // seconds - connecting node: no valid pings seen during this time period?  then send a ping
@@ -44,6 +46,8 @@
 
     // Set the default port to connect to, overrides the network default
     //"assumePort": 16240
+
+    "maxRetries": 3,        // tries - number of times to attempt to connect to a remote host before giving up
 
     "helloTimeout": 10,     // seconds - time to wait for a valid hello message
     "idlePingTimeout": 90,  // seconds - client: no valid pings seen during this time period?  then send a ping

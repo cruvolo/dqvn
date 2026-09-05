@@ -483,6 +483,19 @@ Config::set_node_hello_timeout(int seconds)
 }
 
 int
+Config::node_max_retries() const
+{
+    return document_["node"].value(
+        "maxRetries", default_document()["node"].value("maxRetries", 3));
+}
+
+void
+Config::set_node_max_retries(int retries)
+{
+    document_["node"]["maxRetries"] = retries;
+}
+
+int
 Config::node_idle_ping_interval() const
 {
     return document_["node"].value(
@@ -650,6 +663,19 @@ void
 Config::set_client_hello_timeout(int seconds)
 {
     document_["client"]["helloTimeout"] = seconds;
+}
+
+int
+Config::client_max_retries() const
+{
+    return document_["client"].value(
+        "maxRetries", default_document()["client"].value("maxRetries", 3));
+}
+
+void
+Config::set_client_max_retries(int retries)
+{
+    document_["client"]["maxRetries"] = retries;
 }
 
 int

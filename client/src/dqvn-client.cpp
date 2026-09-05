@@ -517,7 +517,7 @@ test_connection_command(const po::variables_map& vm,
     auto mgr = std::make_shared<dqvn::OutboundConnectionManager>(
         io, peer_cache, active->name);
 
-    const uint32_t max_retries = 3;
+    const uint32_t max_retries = static_cast<uint32_t>(cfg.client_max_retries());
     const int max_clock_skew = cfg.client_max_clock_skew();
     const int hello_timeout = cfg.client_hello_timeout();
     const std::string user_agent = "dqvn-client-test-connection";
