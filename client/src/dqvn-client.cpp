@@ -18,7 +18,9 @@
 #include <vector>
 
 #include <Config.h>
+#include <ComponentState.h>
 #include <IrcClient.h>
+#include <OutboundConnectionManager.h>
 #include <PeerCache.h>
 #include <PublicIpAddress.h>
 #include <Qso.h>
@@ -80,6 +82,7 @@ print_usage(std::ostream& os)
        << global_options() << "\n"
           "Commands:\n"
           "  version          print version information\n"
+          "  test-connection  connect to a peer from the cache\n"
           "  test-submission  build a QSO submission and print it as JSON\n";
 }
 
@@ -215,13 +218,17 @@ test_submission_command(const po::variables_map& vm,
     }
 }
 
+// ---------------------------------------------------------------------------
+// Per-method peer discovery helpers
+// ---------------------------------------------------------------------------
+
 // Join the IRC peer-discovery channel, add the nodes found there to `cache`
 // under `network`, then disconnect and return so the caller can continue with
 // the command.  The server, port, and channel come from the configured network
 // profile's IRC settings.  Discovery is best-effort: an unreachable server is
 // given up on after a timeout rather than allowed to hang the client.
 void
-run_peer_discovery(const std::string& network, dqvn::PeerCache& cache,
+discovery_irc_join(const std::string& network, dqvn::PeerCache& cache,
                    const std::string& server, uint16_t server_port,
                    const std::string& channel,
                    const std::string& client_prefix,
@@ -287,6 +294,256 @@ run_peer_discovery(const std::string& network, dqvn::PeerCache& cache,
     io.run();
 }
 
+// Seed the peer cache from the configured network's peerDiscoveryDNS name:
+// every A and AAAA address of the seed host becomes a peer on the network's
+// default node port.  This runs before IRC discovery so the client begins
+// with bootstrapped peers even before the IRC channel is reached.
+// Best-effort: a not-yet-created seed name or an unreachable resolver only
+// warns (add_dns_peers logs it), and a disk-write failure while seeding
+// warns too rather than failing the command.
+void
+discovery_dns_seed(dqvn::PeerCache& cache,
+                    const dqvn::config::Network& network)
+{
+    if (network.peer_discovery_dns.empty())
+        return;
+    try {
+        dqvn::add_dns_peers(cache, network.name, network.peer_discovery_dns,
+                            static_cast<uint16_t>(network.default_node_port));
+    } catch (const std::exception& e) {
+        Log::warn() << "peer discovery dns: seeding failed: " << e.what();
+    }
+}
+
+// Seed the peer cache from the configured network's fallbackSeeds entries:
+// static "address:port" bootstrap peers that carry their own port (unlike DNS
+// seeding which places each host on the network's default node port).
+// Best-effort: a malformed seed only warns (add_fallback_seeds logs it), and
+// a disk-write failure while seeding warns too rather than failing.
+void
+discovery_fallback_seed(dqvn::PeerCache& cache,
+                         const dqvn::config::Network& network)
+{
+    if (network.fallback_seeds.empty())
+        return;
+    try {
+        dqvn::add_fallback_seeds(cache, network.name,
+                                 network.fallback_seeds);
+    } catch (const std::exception& e) {
+        Log::warn() << "peer discovery fallback: seeding failed: " << e.what();
+    }
+}
+
+// Join the configured network profile's IRC channel, log the nodes found
+// there, then disconnect.  Best-effort: a failure must not stop the caller
+// from proceeding.
+void
+discovery_irc(dqvn::PeerCache& cache,
+               const dqvn::config::Network& network)
+{
+    // A profile with no IRC block has an empty server and channel, which
+    // IrcClient's constructor would reject; skip discovery instead.
+    if (network.irc.server_port < 1 || network.irc.server_port > 65535
+        || network.irc.server.empty() || network.irc.channel.empty()) {
+        Log::warn() << "network profile \"" << network.name
+                    << "\" has no usable IRC settings; peer discovery skipped";
+        return;
+    }
+    try {
+        discovery_irc_join(network.name, cache,
+                           network.irc.server,
+                           static_cast<uint16_t>(network.irc.server_port),
+                           network.irc.channel,
+                           network.irc.nick_client_prefix,
+                           network.irc.nick_node_prefix);
+    } catch (const std::exception& e) {
+        Log::warn() << "peer discovery failed: " << e.what();
+    }
+}
+
+// Run all three peer discovery methods (DNS, fallback seeds, IRC) to prime
+// the peer cache.  Each method is best-effort: a failure in one does not
+// stop the others from running.  Callers that need to gate discovery on
+// their own conditions (--no-discovery, cache state, etc.) do so before
+// calling this function.
+void
+run_peer_discovery(dqvn::PeerCache& cache,
+                    const dqvn::config::Network& network)
+{
+    // Seed the peer cache from the configured network's peerDiscoveryDNS name
+    // before IRC discovery: every A and AAAA address of the seed host becomes
+    // a peer on the network's default node port, so the client begins with
+    // bootstrapped peers even before the IRC channel is reached.  Best-effort
+    // and gated by the caller: a not-yet-created seed name or an unreachable
+    // resolver only warns, and a disk-write failure warns too rather than
+    // failing the command.
+    discovery_dns_seed(cache, network);
+
+    // The configured network's fallbackSeeds entries are static "address:port"
+    // bootstrap peers, seeded alongside the DNS seeding above.  Unlike DNS
+    // seeding each entry carries its own port, so the peer is added exactly as
+    // configured rather than on the network's default node port.  Like the
+    // other discovery sources this is best-effort: a malformed seed only
+    // warns, and a disk-write failure warns too rather than failing.
+    discovery_fallback_seed(cache, network);
+
+    // Startup peer discovery: join the configured network profile's IRC
+    // channel, log the nodes found there, then disconnect and run the
+    // command.  Best-effort; a failure must not stop the client from
+    // proceeding.
+    discovery_irc(cache, network);
+}
+
+// ---------------------------------------------------------------------------
+// "test-connection" command
+// ---------------------------------------------------------------------------
+
+// The options accepted by the "test-connection" command.
+po::options_description
+test_connection_options()
+{
+    po::options_description desc("test-connection options");
+    desc.add_options()
+        ("discovery",
+         "always run peer discovery, even if the cache has successful connections");
+    return desc;
+}
+
+void
+print_test_connection_usage(std::ostream& os)
+{
+    os << "Usage: dqvn-client test-connection [options]\n"
+          "\n"
+          "Connect to a peer from the peer cache.  If no peer has been\n"
+          "successfully connected before (or --discovery is given), run\n"
+          "DNS seeding, fallback seeding, and IRC peer discovery first.\n"
+          "\n"
+       << test_connection_options()
+       << "  --help               print this help message and exit\n";
+}
+
+// The option keys the "test-connection" command accepts.
+std::set<std::string>
+test_connection_option_names()
+{
+    std::set<std::string> names;
+    const po::options_description desc = test_connection_options();
+    for (const auto& opt : desc.options())
+        names.insert(opt->long_name());
+    return names;
+}
+
+// The "test-connection" command: check the peer cache for a successful
+// connection; if none exists (or --discovery is given), run all three peer
+// discovery sources (DNS, fallback seeds, IRC) to prime the cache, then use
+// OutboundConnectionManager to connect to a peer.
+int
+test_connection_command(const po::variables_map& vm,
+                         dqvn::PeerCache& peer_cache,
+                         const dqvn::config::Config& cfg,
+                         const std::optional<dqvn::config::Network>& active)
+{
+    // -----------------------------------------------------------------------
+    // 1. Peer discovery (if needed)
+    // -----------------------------------------------------------------------
+    const bool force_discovery = vm.count("discovery") > 0;
+    const bool discovery_disabled = vm.count("no-discovery") > 0;
+
+    if (force_discovery && discovery_disabled) {
+        Log::fatal() << "cannot use --no-discovery and --discovery options together";
+        return EXIT_FAILURE;
+    }
+
+    // Check whether any peer has a successful connection.
+    bool has_success = false;
+    if (active) {
+        const std::map<dqvn::Peer, dqvn::PeerInfo> all =
+            peer_cache.peers_with_info(active->name);
+        for (const auto& entry : all) {
+            if (entry.second.connectSuccessCount > 0) {
+                has_success = true;
+                break;
+            }
+        }
+    }
+
+    if (force_discovery || (!has_success && active)) {
+        if (force_discovery)
+            Log::info() << "test-connection: --discovery set, forcing peer discovery";
+        else
+            Log::info() << "test-connection: no successful connections found, "
+                        << "running peer discovery";
+
+        run_peer_discovery(peer_cache, *active);
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. Connect to a peer
+    // -----------------------------------------------------------------------
+    if (!active) {
+        std::cerr << "error: no active network profile\n";
+        return EXIT_FAILURE;
+    }
+
+    // Ensure there is at least one peer to try.
+    {
+        const std::map<dqvn::Peer, dqvn::PeerInfo> all =
+            peer_cache.peers_with_info(active->name);
+        if (all.empty()) {
+            std::cerr << "error: no peers in cache for network \""
+                      << active->name << "\"\n";
+            return EXIT_FAILURE;
+        }
+        Log::info() << "test-connection: " << all.size()
+                    << " peers in cache";
+    }
+
+    // Build the client's ComponentState from the config identity.
+    dqvn::ComponentState client_state(cfg.client_id());
+    client_state.set_network(active->name);
+    if (!cfg.client_key_pair().empty()) {
+        try {
+            auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+                dqvn::crypto::Ed25519KeyPair::load_private_key_pem(
+                    cfg.client_key_pair()));
+            client_state.set_keypair(std::move(kp));
+        } catch (const std::exception& e) {
+            Log::warn() << "test-connection: failed to load client keypair: "
+                        << e.what();
+        }
+    }
+
+    // Create an io_context and run the outbound connection manager.
+    boost::asio::io_context io;
+
+    auto mgr = std::make_shared<dqvn::OutboundConnectionManager>(
+        io, peer_cache, active->name);
+
+    const int max_clock_skew = cfg.client_max_clock_skew();
+    const int hello_timeout = cfg.client_hello_timeout();
+    const std::string user_agent = "dqvn-client-test-connection";
+
+    bool connected = false;
+    mgr->start(client_state, dqvn::ConnectionType::client,
+               user_agent, max_clock_skew, hello_timeout,
+               [&](boost::asio::ip::tcp::socket /*socket*/,
+                   std::string remote_id,
+                   std::string error_msg) {
+                   if (!error_msg.empty()) {
+                       Log::info() << "test-connection: failed: " << error_msg;
+                   } else {
+                       Log::info() << "test-connection: connected to " << remote_id;
+                       connected = true;
+                       // Socket is closed when it goes out of scope.
+                   }
+               });
+
+    // Run until the manager completes (success or exhaustion).
+    io.run();
+
+    return connected ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
 } // namespace
 
 int
@@ -300,6 +557,7 @@ main(int argc, char* argv[])
     // belongs to a different command after dispatch.
     po::options_description opts = command_line_options();
     opts.add(test_submission_options());
+    opts.add(test_connection_options());
 
     po::positional_options_description pos;
     pos.add("command", 1);
@@ -342,7 +600,9 @@ main(int argc, char* argv[])
     // commands that take none).  --help is a global option, so it is parsed no
     // matter where it appears on the line and is routed to the command here.
     if (vm.count("help")) {
-        if (command == "test-submission")
+        if (command == "test-connection")
+            print_test_connection_usage(std::cout);
+        else if (command == "test-submission")
             print_test_submission_usage(std::cout);
         else
             print_usage(std::cout);
@@ -352,14 +612,18 @@ main(int argc, char* argv[])
     // Reject an option that belongs to a different command: version accepts no
     // options, and a test-submission option passed to another command is a
     // mistake rather than something to silently ignore.
-    const std::set<std::string> allowed = test_submission_option_names();
+    const std::set<std::string> allowed_ts = test_submission_option_names();
+    const std::set<std::string> allowed_tc = test_connection_option_names();
     for (const auto& entry : vm) {
         const std::string& key = entry.first;
         if (key == "command" || key == "help" || key == "version"
             || key == "debug" || key == "quiet" || key == "no-discovery"
             || key == "config")
             continue;
-        if (command != "test-submission" || !allowed.count(key)) {
+        const bool valid =
+            (command == "test-submission" && allowed_ts.count(key)) ||
+            (command == "test-connection" && allowed_tc.count(key));
+        if (!valid) {
             std::cerr << "error: option --" << key << " is not valid for the \""
                       << command << "\" command\n";
             return EXIT_FAILURE;
@@ -369,7 +633,8 @@ main(int argc, char* argv[])
     // Reject an unknown command before peer discovery runs, so a typo fails
     // fast instead of first spending up to the discovery timeout on the
     // network.
-    if (command != "version" && command != "test-submission") {
+    if (command != "version" && command != "test-submission"
+        && command != "test-connection") {
         std::cerr << "error: unknown command \"" << command << "\"\n";
         print_usage(std::cerr);
         return EXIT_FAILURE;
@@ -463,67 +728,11 @@ main(int argc, char* argv[])
         cfg->save_identity(config_path);
     }
 
-    // Seed the peer cache from the configured network's peerDiscoveryDNS name
-    // before IRC discovery: every A and AAAA address of the seed host becomes
-    // a peer on the network's default node port, so the client begins with
-    // bootstrapped peers even before the IRC channel is reached.  Like the
-    // node's seeding and the IRC discovery logs below, this runs after
-    // Log::init, so its diagnostics go to the normal console sink with the
-    // rest of the client's logs.  It is best-effort and gated by
-    // --no-discovery: a not-yet-created seed name or an unreachable resolver
-    // only warns (add_dns_peers logs it), and a disk-write failure while
-    // seeding warns too rather than failing the command.
-    if (active && !vm.count("no-discovery") && !active->peer_discovery_dns.empty()) {
-        try {
-            dqvn::add_dns_peers(
-                peer_cache, active->name, active->peer_discovery_dns,
-                static_cast<uint16_t>(active->default_node_port));
-        } catch (const std::exception& e) {
-            Log::warn() << "peer discovery dns: seeding failed: " << e.what();
-        }
-    }
+    if (active && !vm.count("no-discovery"))
+        run_peer_discovery(peer_cache, *active);
 
-    // The configured network's fallbackSeeds entries are static "address:port"
-    // bootstrap peers, seeded alongside the DNS seeding above.  Unlike DNS
-    // seeding each entry carries its own port, so the peer is added exactly as
-    // configured rather than on the network's default node port.  Like the
-    // other discovery sources this is best-effort and gated by --no-discovery:
-    // a malformed seed only warns (add_fallback_seeds logs it), and a
-    // disk-write failure while seeding warns too rather than failing the
-    // command.
-    if (active && !vm.count("no-discovery") && !active->fallback_seeds.empty()) {
-        try {
-            dqvn::add_fallback_seeds(peer_cache, active->name,
-                                     active->fallback_seeds);
-        } catch (const std::exception& e) {
-            Log::warn() << "peer discovery fallback: seeding failed: " << e.what();
-        }
-    }
-
-    // Startup peer discovery: join the configured network profile's IRC
-    // channel, log the nodes found there, then disconnect and run the command.
-    // Discovery is best-effort; a failure must not stop the client from
-    // proceeding.
-    if (!vm.count("no-discovery")) {
-        // A profile with no IRC block has an empty server and channel, which
-        // IrcClient's constructor would reject; skip discovery instead.
-        if (active && active->irc.server_port >= 1 && active->irc.server_port <= 65535
-            && !active->irc.server.empty() && !active->irc.channel.empty()) {
-            try {
-                run_peer_discovery(active->name, peer_cache,
-                                   active->irc.server,
-                                   static_cast<uint16_t>(active->irc.server_port),
-                                   active->irc.channel,
-                                   active->irc.nick_client_prefix,
-                                   active->irc.nick_node_prefix);
-            } catch (const std::exception& e) {
-                Log::warn() << "peer discovery failed: " << e.what();
-            }
-        } else {
-            Log::warn() << "network profile \"" << cfg->network()
-                        << "\" has no usable IRC settings; peer discovery skipped";
-        }
-    }
+    if (command == "test-connection")
+        return test_connection_command(vm, peer_cache, *cfg, active);
 
     return test_submission_command(vm, *cfg);
 }
