@@ -402,6 +402,17 @@ main(int argc, char* argv[])
         return EXIT_FAILURE;
     }
 
+    // Validate max_clock_skew: a zero or negative value would silently
+    // disable clock skew enforcement on every incoming message, which is
+    // a fatal misconfiguration.
+    {
+        const int skew = cfg->client_max_clock_skew();
+        if (skew <= 0)
+            throw std::runtime_error(
+                "client.maxClockSkew must be a positive number of seconds (got "
+                + std::to_string(skew) + ")");
+    }
+
     // Resolve the active network profile up front: it drives peer discovery
     // and the peer cache's per-network set.  A configured network name that
     // matches no profile leaves it empty, and discovery (best-effort) warns

@@ -828,7 +828,8 @@ Message::verify(const crypto::KeyPair& key) const
 }
 
 void
-Message::validate_incoming(const crypto::KeyPair& src_key) const
+Message::validate_incoming(const crypto::KeyPair& src_key,
+                            int max_clock_skew) const
 {
     // The message must not be addressed to itself (loopback), unless the
     // destination is the broadcast wildcard.
@@ -851,6 +852,19 @@ Message::validate_incoming(const crypto::KeyPair& src_key) const
     // must be greater than issuedAt
     if (header_.expiresAt != 0 && (header_.expiresAt < -1 || header_.expiresAt <= header_.issuedAt)) {
         throw std::invalid_argument("Message: expiresAt must be non-negative and greater than issuedAt");
+    }
+
+    // Check that |now - issuedAt| does not exceed the max_clock_skew limit.
+    // This prevents messages from the distant future or the far past (clock
+    // skew or replay attacks).
+    const auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+    const int64_t diff = std::abs(now_sec - header_.issuedAt);
+    if (diff > static_cast<int64_t>(max_clock_skew)) {
+        throw std::invalid_argument(
+            "Message: clock skew exceeds " + std::to_string(max_clock_skew)
+            + " seconds (diff=" + std::to_string(diff) + ")");
     }
 
     // nonce must be present (non-empty).

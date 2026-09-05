@@ -340,9 +340,12 @@ namespace dqvn
 
         // Validate the header and payload of a deserialized incoming message.
         // Checks that src != dest (when dest is not "*"), ttl > 0, verify()
-        // passes for `src_key`, and payload_->validate() is true.  Throws
+        // passes for `src_key`, and payload_->validate() is true.  The
+        // absolute difference between the current wall clock and issuedAt
+        // must not exceed `max_clock_skew` seconds.  Throws
         // std::invalid_argument on the first check that fails.
-        void validate_incoming(const crypto::KeyPair& src_key) const;
+        void validate_incoming(const crypto::KeyPair& src_key,
+                               int max_clock_skew) const;
 
         const MsgHeader& header() const { return header_; }
         const MsgPayload& payload() const { return *payload_; }

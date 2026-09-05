@@ -172,6 +172,11 @@ namespace dqvn::config
         int node_pong_timeout() const;
         void set_node_pong_timeout(int seconds);
 
+        // Maximum clock skew in seconds for incoming messages from peers.
+        // A message with |now - issuedAt| exceeding this value is rejected.
+        int node_max_clock_skew() const;
+        void set_node_max_clock_skew(int seconds);
+
         // Maximum number of concurrent connected peer nodes.
         int node_max_nodes() const;
         void set_node_max_nodes(int count);
@@ -226,6 +231,11 @@ namespace dqvn::config
         // Seconds to wait for a pong reply after sending a ping.
         int client_pong_timeout() const;
         void set_client_pong_timeout(int seconds);
+
+        // Maximum clock skew in seconds for incoming messages from nodes.
+        // A message with |now - issuedAt| exceeding this value is rejected.
+        int client_max_clock_skew() const;
+        void set_client_max_clock_skew(int seconds);
 
         // Seconds to wait for a node to accept the TCP connection before
         // giving up on that attempt.

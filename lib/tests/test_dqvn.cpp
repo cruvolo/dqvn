@@ -23,6 +23,7 @@
 #include "Qso.h"
 
 #include "crypto/Ed25519KeyPair.h"
+#include "crypto/Sha256.h"
 
 #include <nlohmann/json.hpp>
 #include <boost/asio/ip/address.hpp>
@@ -173,6 +174,8 @@ class MessageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testValidateIncomingTtlNonPositive);
     CPPUNIT_TEST(testValidateIncomingIssuedAtZero);
     CPPUNIT_TEST(testValidateIncomingNonceEmpty);
+    CPPUNIT_TEST(testValidateIncomingClockSkewWithinLimit);
+    CPPUNIT_TEST(testValidateIncomingClockSkewExceeded);
     CPPUNIT_TEST(testValidateIncomingPayloadInvalid);
     CPPUNIT_TEST(testValidatePayloads);
     CPPUNIT_TEST_SUITE_END();
@@ -204,6 +207,8 @@ public:
     void testValidateIncomingTtlNonPositive();
     void testValidateIncomingIssuedAtZero();
     void testValidateIncomingNonceEmpty();
+    void testValidateIncomingClockSkewWithinLimit();
+    void testValidateIncomingClockSkewExceeded();
     void testValidateIncomingPayloadInvalid();
     void testValidatePayloads();
 };
@@ -594,7 +599,7 @@ MessageSuite::testExpiresAt()
     nlohmann::json j1 = nlohmann::json::parse(wire1);
     dqvn::Message m1 = dqvn::Message::deserialize(wire1);
     CPPUNIT_ASSERT_GREATER(m1.header().issuedAt, m1.header().expiresAt);
-    CPPUNIT_ASSERT_NO_THROW(m1.validate_incoming(*state.keypair()));
+    CPPUNIT_ASSERT_NO_THROW(m1.validate_incoming(*state.keypair(), 3600));
 
 
     // invalid expiresAt, before issuedAt
@@ -604,7 +609,7 @@ MessageSuite::testExpiresAt()
     const std::string wire2 = msg2.serialize();
     dqvn::Message m2 = dqvn::Message::deserialize(wire2);
     CPPUNIT_ASSERT(m2.header().expiresAt < m2.header().issuedAt);
-    CPPUNIT_ASSERT_THROW(m2.validate_incoming(*state.keypair()), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(m2.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
 
     // invalid expiresAt, equals issuedAt
     payload = std::make_unique<dqvn::PingPayload>();
@@ -613,7 +618,7 @@ MessageSuite::testExpiresAt()
     const std::string wire3 = msg3.serialize();
     dqvn::Message m3 = dqvn::Message::deserialize(wire3);
     CPPUNIT_ASSERT(m3.header().expiresAt == m3.header().issuedAt);
-    CPPUNIT_ASSERT_THROW(m3.validate_incoming(*state.keypair()), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(m3.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
 
     // invalid expiresAt, negative
     payload = std::make_unique<dqvn::PingPayload>();
@@ -623,7 +628,7 @@ MessageSuite::testExpiresAt()
     std::cout << "msg4: " << wire4 << std::endl;
     dqvn::Message m4 = dqvn::Message::deserialize(wire4);
     CPPUNIT_ASSERT(m4.header().expiresAt < 0);
-    CPPUNIT_ASSERT_THROW(m4.validate_incoming(*state.keypair()), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(m4.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
 }
 
 void
@@ -855,7 +860,7 @@ MessageSuite::testValidateIncomingValid()
     const Message parsed = Message::deserialize(wire);
 
     // A well-formed message with a matching signature must pass validation.
-    CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair()));
+    CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), 3600));
 }
 
 void
@@ -875,7 +880,7 @@ MessageSuite::testValidateIncomingBadSignature()
     nlohmann::json tampered = nlohmann::json::parse(wire);
     tampered["signature"] = dqvn::Base64::encode_urlsafe({0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
     const Message parsed = Message::deserialize(tampered.dump());
-    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair()), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
 }
 
 void
@@ -891,7 +896,7 @@ MessageSuite::testValidateIncomingSrcEqualsDest()
     const Message msg(std::move(payload), state, "node-1");
     const std::string wire = msg.serialize();
     const Message parsed = Message::deserialize(wire);
-    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair()), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
 }
 
 void
@@ -917,7 +922,7 @@ MessageSuite::testValidateIncomingTtlNonPositive()
     // payload JSON, not the whole header.  The payload is unchanged, so the
     // signature is still valid.
     const Message parsed = Message::deserialize(tampered.dump());
-    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair()), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
 }
 
 void
@@ -937,7 +942,7 @@ MessageSuite::testValidateIncomingIssuedAtZero()
     nlohmann::json tampered = nlohmann::json::parse(wire);
     tampered["issuedAt"] = 0;
     const Message parsed = Message::deserialize(tampered.dump());
-    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair()), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
 }
 
 void
@@ -956,7 +961,67 @@ MessageSuite::testValidateIncomingNonceEmpty()
     nlohmann::json tampered = nlohmann::json::parse(wire);
     tampered["nonce"] = "";
     const Message parsed = Message::deserialize(tampered.dump());
-    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair()), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
+}
+
+void
+MessageSuite::testValidateIncomingClockSkewWithinLimit()
+{
+    using namespace dqvn;
+    const ComponentState state = make_test_state("node-skew-ok");
+    auto payload = std::make_unique<PingPayload>();
+    payload->id = 1;
+    const Message msg(std::move(payload), state, "*");
+
+    // A message created just now with a generous skew limit passes.
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_incoming(*state.keypair(), 3600));
+}
+
+void
+MessageSuite::testValidateIncomingClockSkewExceeded()
+{
+    // Manually construct a wire frame whose issuedAt is far in the past and
+    // sign it correctly, then validate with a small skew limit.
+    using namespace dqvn;
+
+    const ComponentState state = make_test_state("node-skew-old");
+    const std::string payload_json = R"({"id":1})";
+    const std::string payload_b64 =
+        Base64::encode_urlsafe(Bytes::from_string(payload_json));
+
+    const int64_t old_issued = 1000000000;    // roughly 2001-09-09
+    const std::string nonce = "ABCDEFGHIJKLMNOP"; // 16 random bytes, base64
+
+    // Hash the payload to include in the signature.
+    const std::vector<uint8_t> ph =
+        crypto::Sha256::hash(Bytes::from_string(payload_json));
+    const std::string ph_b64 = Base64::encode_urlsafe(ph);
+
+    // Build the canonical signing input.
+    const std::string sig_input =
+        std::string("test_skew_msg|ping_v1|") + state.id() + "|*|"
+        + std::to_string(old_issued) + "|0|" + nonce + "|" + ph_b64;
+
+    const std::vector<uint8_t> sig =
+        state.keypair()->sign(Bytes::from_string(sig_input));
+    const std::string sig_b64 = Base64::encode_urlsafe(sig);
+
+    nlohmann::json frame;
+    frame["msgId"] = "test_skew_msg";
+    frame["msgType"] = "ping_v1";
+    frame["src"] = state.id();
+    frame["dest"] = "*";
+    frame["issuedAt"] = old_issued;
+    frame["nonce"] = nonce;
+    frame["ttl"] = 1;
+    frame["payload"] = payload_b64;
+    frame["signature"] = sig_b64;
+
+    const Message parsed = Message::deserialize(frame.dump());
+
+    // With max_clock_skew=60, a message from 2001 must be rejected.
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), 60),
+                         std::invalid_argument);
 }
 
 void
@@ -980,7 +1045,7 @@ MessageSuite::testValidateIncomingPayloadInvalid()
 
     // The signature is valid (it covers the empty-id payload), but the payload
     // field validation must reject it.
-    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair()), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
 }
 
 void

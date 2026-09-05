@@ -70,6 +70,8 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testClientIdentityGettersAndSetters);
     CPPUNIT_TEST(testSaveIdentityPreservesComments);
     CPPUNIT_TEST(testSaveIdentityAddsMissingFields);
+    CPPUNIT_TEST(testNodeMaxClockSkew);
+    CPPUNIT_TEST(testClientMaxClockSkew);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -94,6 +96,8 @@ public:
     void testClientIdentityGettersAndSetters();
     void testSaveIdentityPreservesComments();
     void testSaveIdentityAddsMissingFields();
+    void testNodeMaxClockSkew();
+    void testClientMaxClockSkew();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
@@ -606,4 +610,36 @@ ConfigSuite::testSaveIdentityAddsMissingFields()
 
     // Non-identity code comments survive.
     CPPUNIT_ASSERT(saved.find("//") != std::string::npos);
+}
+
+void
+ConfigSuite::testNodeMaxClockSkew()
+{
+    // The default value from config-default.jsonc must be present.
+    dqvn::config::Config cfg(scratch_dir() / "config.jsonc");
+    CPPUNIT_ASSERT_EQUAL(60, cfg.node_max_clock_skew());
+
+    // Setter and round-trip.
+    cfg.set_node_max_clock_skew(120);
+    CPPUNIT_ASSERT_EQUAL(120, cfg.node_max_clock_skew());
+
+    cfg.save(scratch_dir() / "config.jsonc");
+    dqvn::config::Config loaded(scratch_dir() / "config.jsonc");
+    CPPUNIT_ASSERT_EQUAL(120, loaded.node_max_clock_skew());
+}
+
+void
+ConfigSuite::testClientMaxClockSkew()
+{
+    // The default value from config-default.jsonc must be present.
+    dqvn::config::Config cfg(scratch_dir() / "config.jsonc");
+    CPPUNIT_ASSERT_EQUAL(60, cfg.client_max_clock_skew());
+
+    // Setter and round-trip.
+    cfg.set_client_max_clock_skew(90);
+    CPPUNIT_ASSERT_EQUAL(90, cfg.client_max_clock_skew());
+
+    cfg.save(scratch_dir() / "config.jsonc");
+    dqvn::config::Config loaded(scratch_dir() / "config.jsonc");
+    CPPUNIT_ASSERT_EQUAL(90, loaded.client_max_clock_skew());
 }

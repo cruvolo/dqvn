@@ -522,6 +522,19 @@ Config::set_node_pong_timeout(int seconds)
 }
 
 int
+Config::node_max_clock_skew() const
+{
+    return document_["node"].value(
+        "maxClockSkew", default_document()["node"].value("maxClockSkew", 60));
+}
+
+void
+Config::set_node_max_clock_skew(int seconds)
+{
+    document_["node"]["maxClockSkew"] = seconds;
+}
+
+int
 Config::node_max_nodes() const
 {
     return document_["node"].value(
@@ -689,6 +702,19 @@ void
 Config::set_client_pong_timeout(int seconds)
 {
     document_["client"]["pongTimeout"] = seconds;
+}
+
+int
+Config::client_max_clock_skew() const
+{
+    return document_["client"].value(
+        "maxClockSkew", default_document()["client"].value("maxClockSkew", 60));
+}
+
+void
+Config::set_client_max_clock_skew(int seconds)
+{
+    document_["client"]["maxClockSkew"] = seconds;
 }
 
 int
