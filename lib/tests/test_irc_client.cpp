@@ -349,7 +349,7 @@ IrcClientSuite::testConnectRegisterJoin()
         got_nicks = nicks;
     });
     client.start();
-    pump(io, std::chrono::seconds(2));
+    pump(io, std::chrono::seconds(1));
 
     CPPUNIT_ASSERT(client.connected());
     CPPUNIT_ASSERT(count_prefix(server->received, "NICK tester") == 1);
@@ -384,7 +384,7 @@ IrcClientSuite::testPingVariants()
     cfg.nick = "tester";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(2));
+    pump(io, std::chrono::seconds(1));
 
     CPPUNIT_ASSERT(contains(server->received, "PONG"));
     CPPUNIT_ASSERT(contains(server->received, "PONG :second-token"));
@@ -411,7 +411,7 @@ IrcClientSuite::testPingPong()
     cfg.nick = "tester";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(2));
+    pump(io, std::chrono::seconds(1));
 
     CPPUNIT_ASSERT(contains(server->received, "PONG :deadbeef"));
 
@@ -441,7 +441,7 @@ IrcClientSuite::testNickList()
         got_nicks = nicks;
     });
     client.start();
-    pump(io, std::chrono::seconds(2));
+    pump(io, std::chrono::seconds(1));
 
     CPPUNIT_ASSERT(got_nicks == std::vector<std::string>({"alice", "bob", "carol"}));
 
@@ -477,7 +477,7 @@ IrcClientSuite::testUserJoin()
         join_nick = nick;
     });
     client.start();
-    pump(io, std::chrono::seconds(2));
+    pump(io, std::chrono::seconds(1));
 
     CPPUNIT_ASSERT(join_fired);
     CPPUNIT_ASSERT_EQUAL(std::string("#test"), join_channel);
@@ -506,7 +506,7 @@ IrcClientSuite::testCtcpVersion()
     cfg.version_string = "test-irc-1.0";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(2));
+    pump(io, std::chrono::seconds(1));
 
     CPPUNIT_ASSERT(contains(server->received, "NOTICE bob :\001VERSION test-irc-1.0\001"));
 
@@ -532,7 +532,7 @@ IrcClientSuite::testCtcpPing()
     cfg.nick = "tester";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(2));
+    pump(io, std::chrono::seconds(1));
 
     // The client must echo the CTCP PING token unchanged.
     CPPUNIT_ASSERT(contains(server->received, "NOTICE bob :\001PING 1234567890\001"));
@@ -561,7 +561,7 @@ IrcClientSuite::testKickRejoin()
     cfg.kick_rejoin_delay = std::chrono::milliseconds(100);
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(2));
+    pump(io, std::chrono::seconds(1));
 
     // Initial auto-join plus the rejoin after the kick.
     CPPUNIT_ASSERT(count_prefix(server->received, "JOIN #test") >= 2);
@@ -584,13 +584,13 @@ IrcClientSuite::testUserMode()
     cfg.user_modes = "+i";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(2));
+    pump(io, std::chrono::seconds(1));
 
     CPPUNIT_ASSERT(contains(server->received, "MODE tester +i"));
 
     // The set_user_mode() method sends the same command on demand.
     client.set_user_mode("+w");
-    pump(io, std::chrono::milliseconds(500));
+    pump(io, std::chrono::milliseconds(250));
     CPPUNIT_ASSERT(contains(server->received, "MODE tester +w"));
 
     client.stop();
@@ -620,7 +620,7 @@ IrcClientSuite::testDisconnectReconnect()
             server->close_connection();
     });
 
-    pump(io, std::chrono::seconds(3));
+    pump(io, std::chrono::milliseconds(1500));
 
     CPPUNIT_ASSERT(count_prefix(server->received, "NICK tester") >= 2);
     CPPUNIT_ASSERT(client.connected());
@@ -670,7 +670,7 @@ IrcClientSuite::testNickFallbackReclaimOnQuit()
             server->send(":tester!user@host QUIT :Ping timeout: 120 seconds");
     });
 
-    pump(io, std::chrono::seconds(2));
+    pump(io, std::chrono::seconds(1));
 
     // Registration NICK, then one reclaim NICK triggered by the ghost QUIT.
     // Plus since this is a substring of the fallback nick, need to add one.
@@ -720,7 +720,7 @@ IrcClientSuite::testNickFallbackReclaimPolling()
     cfg.nick_reclaim_delay = std::chrono::milliseconds(100);
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(2));
+    pump(io, std::chrono::seconds(1));
 
     // Registration NICK plus the polling reclaim NICKs.
     CPPUNIT_ASSERT(count_prefix(server->received, "NICK tester") >= 2);
@@ -775,7 +775,7 @@ IrcClientSuite::testNickFallbackReconnectPrefersOriginal()
         }
     });
 
-    pump(io, std::chrono::seconds(3));
+    pump(io, std::chrono::milliseconds(1500));
 
     // One NICK tester on each connection, and the client is back on the
     // preferred nick.
@@ -831,7 +831,7 @@ IrcClientSuite::testMultipleInstances()
 
     client_a.start();
     client_b.start();
-    pump(io, std::chrono::seconds(3));
+    pump(io, std::chrono::milliseconds(1500));
 
     CPPUNIT_ASSERT(a_ready);
     CPPUNIT_ASSERT(b_ready);
@@ -877,7 +877,7 @@ IrcClientSuite::testMessagesIgnored()
         any_callback_fired = true;
     });
     client.start();
-    pump(io, std::chrono::seconds(2));
+    pump(io, std::chrono::seconds(1));
 
     CPPUNIT_ASSERT(client.connected());
     CPPUNIT_ASSERT(contains(server->received, "PONG :still-alive"));
@@ -919,7 +919,7 @@ IrcClientSuite::testIsupportNicklenTooLong()
     cfg.nick = "tester"; // 6 characters, longer than the advertised NICKLEN=4
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(2));
+    pump(io, std::chrono::seconds(1));
     client.stop();
 
     dqvn::Log::reset();
@@ -963,7 +963,7 @@ IrcClientSuite::testIsupportNicklenFits()
     cfg.nick = "tester"; // 6 characters, within NICKLEN=12
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(2));
+    pump(io, std::chrono::seconds(1));
     client.stop();
 
     dqvn::Log::reset();
