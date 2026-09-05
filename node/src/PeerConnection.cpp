@@ -98,7 +98,8 @@ PeerConnection::send_hello()
 
     // Build the wire-format message.  The ComponentState (NodeState is-a
     // ComponentState) provides the src id, seenBy, and signing key.
-    Message msg(std::move(payload), node_, "*");
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    Message msg(std::move(payload), node_, "*", now + 30);
     const std::string wire = msg.serialize();
 
     Log::info() << "connection " << origin_ << ": sending nodeHello_v1";
