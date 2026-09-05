@@ -118,20 +118,20 @@ nlohmann::json
 peer_entry_to_json(const Peer& peer, const PeerInfo& info)
 {
     nlohmann::json j = peer_to_json(peer);
-    if (info.lastAttempt != 0)
-        j["lastAttempt"] = info.lastAttempt;
-    if (info.lastConnect != 0)
-        j["lastConnect"] = info.lastConnect;
-    if (info.connectAttemptCount != 0)
-        j["connectAttemptCount"] = info.connectAttemptCount;
-    if (info.connectSuccessCount != 0)
-        j["connectSuccessCount"] = info.connectSuccessCount;
-    if (!info.id.empty())
-        j["id"] = info.id;
-    if (!info.pubkey.empty())
-        j["pubkey"] = info.pubkey;
-    if (!info.comment.empty())
-        j["comment"] = info.comment;
+    // Connectivity counters are always serialized -- even as null -- so the
+    // on-disk format is self-describing: every field is present for each peer,
+    // and old-format files (missing these keys) load with defaults.
+    j["lastAttempt"] = info.lastAttempt != 0 ? nlohmann::json(info.lastAttempt) : nullptr;
+    j["lastConnect"] = info.lastConnect != 0 ? nlohmann::json(info.lastConnect) : nullptr;
+    j["connectAttemptCount"] = info.connectAttemptCount != 0 ? nlohmann::json(info.connectAttemptCount) : nullptr;
+    j["connectSuccessCount"] = info.connectSuccessCount != 0 ? nlohmann::json(info.connectSuccessCount) : nullptr;
+    // Identity fields are always serialized -- even as null -- so the on-disk
+    // format is self-describing: a reader sees "id": null for a peer whose
+    // identity hasn't been learned yet, distinct from an old-format file where
+    // the key is absent entirely.
+    j["id"] = info.id.empty() ? nullptr : nlohmann::json(info.id);
+    j["pubkey"] = info.pubkey.empty() ? nullptr : nlohmann::json(info.pubkey);
+    j["comment"] = info.comment.empty() ? nullptr : nlohmann::json(info.comment);
     return j;
 }
 
