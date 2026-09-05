@@ -39,12 +39,17 @@ namespace dqvn
 // ---------------------------------------------------------------------------
 
 /*static*/ std::optional<std::pair<Peer, PeerInfo>>
-PeerSelection::select(const std::map<Peer, PeerInfo>& candidates)
+PeerSelection::select(const std::map<Peer, PeerInfo>& candidates,
+                      std::map<Peer, uint32_t>& retryMap,
+                      uint32_t maxRetries)
 {
-    if (candidates.empty())
+    if (candidates.empty()) {
+        Log::error("No connection peer candidates found.");
         return std::nullopt;
+    }
 
     // Separate into never-attempted and previously-attempted groups.
+    // Only add to the vectors if the retries are not exceed.
     std::vector<std::pair<Peer, PeerInfo>> never_tried;
     std::vector<std::pair<Peer, PeerInfo>> previously_tried;
     never_tried.reserve(candidates.size());
@@ -53,7 +58,7 @@ PeerSelection::select(const std::map<Peer, PeerInfo>& candidates)
     for (const auto& entry : candidates) {
         if (entry.second.connectAttemptCount == 0)
             never_tried.push_back(entry);
-        else
+        else if (retryMap[entry.first] < maxRetries)
             previously_tried.push_back(entry);
     }
 
@@ -62,6 +67,12 @@ PeerSelection::select(const std::map<Peer, PeerInfo>& candidates)
         // comparison.  The order within the map is stable across calls, so
         // the first entry suffices.
         return never_tried.front();
+    }
+
+    // no other valid candidates?
+    if (previously_tried.empty()) {
+        Log::error("No valid connection peer candidates.");
+        return std::nullopt;
     }
 
     // All peers have been tried at least once.  Pick the one with the oldest
@@ -99,6 +110,7 @@ void
 OutboundConnectionManager::start(const ComponentState& state,
                                   ConnectionType type,
                                   const std::string& userAgent,
+                                  int maxRetries,
                                   int maxClockSkew,
                                   int helloTimeout,
                                   ConnectHandler handler)
@@ -111,6 +123,7 @@ OutboundConnectionManager::start(const ComponentState& state,
     state_ = &state;
     type_ = type;
     userAgent_ = userAgent;
+    maxRetries_ = maxRetries;
     maxClockSkew_ = maxClockSkew;
     helloTimeout_ = helloTimeout;
     handler_ = std::move(handler);
@@ -121,6 +134,7 @@ OutboundConnectionManager::start(const ComponentState& state,
                 << (type_ == ConnectionType::node ? "node" : "client")
                 << " network=\"" << network_ << "\""
                 << " timeout=" << helloTimeout_ << "s"
+                << " maxRetries=" << maxRetries_
                 << " clockSkew=" << maxClockSkew_ << "s";
 
     try_next();
@@ -155,21 +169,27 @@ OutboundConnectionManager::try_next()
     const std::map<Peer, PeerInfo> candidates =
         cache_.peers_with_info(network_);
 
-    current_candidate_ = PeerSelection::select(candidates);
+    current_candidate_ = PeerSelection::select(candidates, kRetryCount, maxRetries_);
     if (!current_candidate_) {
         // No candidates at all.
-        fail_attempt("no peers to try");
-        return;
+        throw std::runtime_error("no peers to try");
     }
 
     const Peer& peer = current_candidate_->first;
     const std::string addr_str = peer.address.to_string();
 
+    if (kRetryCount.find(peer) == kRetryCount.end()) {
+        kRetryCount[peer] = 0;
+    } else if (kRetryCount[peer] >= maxRetries_) {
+        fail_attempt(std::string("exceeded allowed retries (") + std::to_string(maxRetries_) + ") for peer " + addr_str);
+    }
+
     Log::info() << "outbound connection manager: attempting "
                 << dqvn::format_address_port(addr_str, peer.port);
 
-    // Record the attempt in the cache.
+    // Record the attempt in the cache and in kRetryCount
     cache_.record_attempt(network_, peer);
+    kRetryCount[peer]++;
 
     // Resolve the peer address.
     const boost::asio::ip::tcp::endpoint endpoint(peer.address, peer.port);

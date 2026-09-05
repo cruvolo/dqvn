@@ -43,7 +43,9 @@ public:
     //   2. Peers with the oldest lastAttempt (longest since last try).
     //   3. Ties are broken by address comparison.
     static std::optional<std::pair<Peer, PeerInfo>>
-    select(const std::map<Peer, PeerInfo>& candidates);
+    select(const std::map<Peer, PeerInfo>& candidates,
+           std::map<Peer, uint32_t>& retryMap,
+           uint32_t maxRetries);
 };
 
 // ---------------------------------------------------------------------------
@@ -109,6 +111,7 @@ public:
     void start(const ComponentState& state,
                ConnectionType type,
                const std::string& userAgent,
+               int maxRetries,
                int maxClockSkew,
                int helloTimeout,
                ConnectHandler handler);
@@ -165,6 +168,7 @@ private:
     ConnectionType type_ = ConnectionType::unknown;
     ConnectHandler handler_;
     std::string userAgent_;
+    uint32_t maxRetries_ = 3;
     int maxClockSkew_ = 0;
     int helloTimeout_ = 0;
 
@@ -176,6 +180,9 @@ private:
     boost::asio::steady_timer hello_timer_;
     boost::asio::streambuf read_buf_;
     std::optional<std::pair<Peer, PeerInfo>> current_candidate_;
+
+    // track number of retries
+    std::map<Peer, uint32_t> kRetryCount;
 
     // Maximum frame size for reading the hello message.
     static constexpr std::size_t kMaxFrameSize = 1 * 1024 * 1024;

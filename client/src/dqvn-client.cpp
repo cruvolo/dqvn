@@ -517,13 +517,18 @@ test_connection_command(const po::variables_map& vm,
     auto mgr = std::make_shared<dqvn::OutboundConnectionManager>(
         io, peer_cache, active->name);
 
+    const uint32_t max_retries = 3;
     const int max_clock_skew = cfg.client_max_clock_skew();
     const int hello_timeout = cfg.client_hello_timeout();
     const std::string user_agent = "dqvn-client-test-connection";
 
     bool connected = false;
-    mgr->start(client_state, dqvn::ConnectionType::client,
-               user_agent, max_clock_skew, hello_timeout,
+    mgr->start(client_state,
+               dqvn::ConnectionType::client,
+               user_agent,
+               max_retries,
+               max_clock_skew,
+               hello_timeout,
                [&](boost::asio::ip::tcp::socket /*socket*/,
                    std::string remote_id,
                    std::string error_msg) {
