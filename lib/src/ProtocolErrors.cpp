@@ -1,0 +1,50 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+#include "ProtocolErrors.h"
+
+#include <unordered_map>
+
+namespace dqvn
+{
+
+std::string
+protocol_error_message(int err)
+{
+    // Map of error numbers to canonical English descriptions.
+    // Parameterization (replacing %1, %2, etc.) is the caller's
+    // responsibility.
+    static const std::unordered_map<int, std::string> messages = {
+        // Frame / content errors
+        {ERR_UNKNOWN_MSG_TYPE,      "Unknown message type"},
+        {ERR_BAD_PAYLOAD_ENCODING,  "Payload is not valid base64"},
+        {ERR_BAD_PAYLOAD_JSON,      "Decoded payload is not valid JSON"},
+        {ERR_MISSING_HEADER_FIELD,  "Required header field is missing"},
+
+        // Message validation errors
+        {ERR_SRC_DEST_LOOPBACK,     "Source and destination are identical"},
+        {ERR_TTL_INVALID,           "TTL must be positive"},
+        {ERR_ISSUEDAT_INVALID,      "issuedAt must be a positive Unix timestamp"},
+        {ERR_EXPIRESAT_INVALID,     "expiresAt must be non-negative and greater than issuedAt"},
+        {ERR_CLOCK_SKEW_EXCEEDED,   "Clock skew exceeds maximum"},
+        {ERR_MESSAGE_EXPIRED,       "Message has expired"},
+        {ERR_NONCE_MISSING,         "nonce field is empty"},
+        {ERR_SIGNATURE_MISMATCH,    "Signature does not match source key"},
+        {ERR_PAYLOAD_INVALID,       "Payload semantic validation failed"},
+
+        // Protocol-level semantic errors
+        {ERR_NETWORK_MISMATCH,      "Network parameters differ from local configuration"},
+        {ERR_HELLO_TIMEOUT,         "No valid hello received within timeout"},
+
+        // Internal / resource errors
+        {ERR_INTERNAL,              "Internal server error"},
+        {ERR_RATE_LIMITED,          "Rate limited; too many requests"},
+    };
+
+    const auto it = messages.find(err);
+    if (it != messages.end())
+        return it->second;
+    return std::string();
+}
+
+} // namespace dqvn

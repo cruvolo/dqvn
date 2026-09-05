@@ -1,0 +1,77 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+// Protocol error numbers for error_v1 payloads, and the canonical English
+// error messages associated with each number.
+//
+// Per protocol.md, a framing violation (line too long, not valid JSON, extra
+// garbage) is a connection-level fault: close without response.  These error
+// numbers are for *semantic* errors on well-formed messages that have a
+// parseable msgId -- the error is sent back as an error_v1 response to the
+// originator.
+//
+// Every error number is > 0; 0 is reserved for "no error" / unset.
+
+#ifndef DQVN_PROTOCOLERRORS_H
+#define DQVN_PROTOCOLERRORS_H
+
+#include <string>
+
+namespace dqvn
+{
+
+// Protocol error numbers.
+enum ProtocolError : int {
+    // --- Frame / content errors (1-19) ---
+    // The message frame is structurally valid JSON but its content is
+    // incorrect: an unknown msgType, bad base64 in the payload field, or
+    // missing required header fields.
+
+    ERR_UNKNOWN_MSG_TYPE = 1,         // msgType is not a known protocol type
+    ERR_BAD_PAYLOAD_ENCODING = 2,     // payload field is not valid base64
+    ERR_BAD_PAYLOAD_JSON = 3,         // decoded payload is not valid JSON
+    ERR_MISSING_HEADER_FIELD = 4,     // a required header field is absent
+
+    // --- Message validation errors (20-39) ---
+    // The message passes framing checks but fails validation of its header
+    // fields: routing, timestamps, cryptographic integrity, or payload
+    // semantics.
+
+    ERR_SRC_DEST_LOOPBACK = 20,       // src and dest are identical for non-*
+    ERR_TTL_INVALID = 21,             // TTL is zero or negative
+    ERR_ISSUEDAT_INVALID = 22,        // issuedAt is not a positive timestamp
+    ERR_EXPIRESAT_INVALID = 23,       // expiresAt is negative or <= issuedAt
+    ERR_CLOCK_SKEW_EXCEEDED = 24,     // |now - issuedAt| > max_clock_skew
+    ERR_MESSAGE_EXPIRED = 25,         // message has expired (expiresAt < now)
+    ERR_NONCE_MISSING = 26,           // nonce field is empty or absent
+    ERR_SIGNATURE_MISMATCH = 27,      // signature does not match source key
+    ERR_PAYLOAD_INVALID = 28,         // payload semantic validation failed
+
+    // --- Protocol-level semantic errors (40-59) ---
+    // Higher-level protocol negotiation errors that occur when two peers
+    // cannot agree on network parameters, protocol versions, etc.
+
+    ERR_NETWORK_MISMATCH = 40,        // networkParams incompatible differences
+    ERR_HELLO_TIMEOUT = 41,           // no valid hello received within timeout
+
+    // --- Internal / resource errors (60-79) ---
+    // The recipient encountered an internal condition (not the sender's
+    // fault) that prevents processing the message.
+
+    ERR_INTERNAL = 60,                // unspecified internal error
+    ERR_RATE_LIMITED = 61,            // too many requests / rate limited
+};
+
+// Return the canonical English error message for `err`.  The message is a
+// static string suitable for use as the errorMsg field in an error_v1
+// payload.  Returns an empty string when `err` is not a known protocol error
+// constant.
+//
+// Callers that need a parameterized message (e.g. "clock skew exceeds 60
+// seconds (diff=12345)") should format the string themselves using the
+// error number and the relevant runtime values.
+std::string protocol_error_message(int err);
+
+} // namespace dqvn
+
+#endif // DQVN_PROTOCOLERRORS_H
