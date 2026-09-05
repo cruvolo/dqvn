@@ -1,8 +1,10 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
 
-// Protocol error numbers for error_v1 payloads, and the canonical English
-// error messages associated with each number.
+// Protocol error numbers for error_v1 payloads, the canonical English
+// error messages associated with each number, and a ProtocolException class
+// that pairs an error number with a human-readable detail message for
+// local debugging.
 //
 // Per protocol.md, a framing violation (line too long, not valid JSON, extra
 // garbage) is a connection-level fault: close without response.  These error
@@ -15,12 +17,16 @@
 #ifndef DQVN_PROTOCOLERRORS_H
 #define DQVN_PROTOCOLERRORS_H
 
+#include <stdexcept>
 #include <string>
 
 namespace dqvn
 {
 
-// Protocol error numbers.
+// ---------------------------------------------------------------------------
+// Protocol error numbers
+// ---------------------------------------------------------------------------
+
 enum ProtocolError : int {
     // --- Frame / content errors (1-19) ---
     // The message frame is structurally valid JSON but its content is
@@ -62,6 +68,48 @@ enum ProtocolError : int {
     ERR_RATE_LIMITED = 61,            // too many requests / rate limited
 };
 
+// ---------------------------------------------------------------------------
+// ProtocolException
+// ---------------------------------------------------------------------------
+// Exception thrown when a protocol-level operation (message deserialization,
+// validation, or payload parsing) fails.  Pairs a ProtocolError constant with
+// a human-readable detail string that includes the specific field, value, or
+// context that caused the failure.
+//
+// The what() string is formatted as:
+//   "[{error_num}] {canonical_message}: {detail}"
+// or, when detail is empty:
+//   "[{error_num}] {canonical_message}"
+//
+// This inherits std::invalid_argument so existing catch blocks that handle
+// protocol errors via that type continue to work, while code that needs the
+// specific error number can catch by reference to ProtocolException and call
+// error() or error_num().
+
+class ProtocolException : public std::invalid_argument
+{
+public:
+    // Construct a protocol exception.  The `what()` string is built from
+    // the canonical message for `err` (via protocol_error_message()) plus
+    // the optional `detail`, so callers do not need to prefix the detail
+    // with the error number or canonical message.
+    ProtocolException(ProtocolError err, const std::string& detail = "");
+
+    // The ProtocolError constant that identifies this error.
+    ProtocolError error() const { return err_; }
+
+    // The numeric value of the ProtocolError, suitable for use as errorNum
+    // in an error_v1 payload.
+    int error_num() const { return static_cast<int>(err_); }
+
+private:
+    ProtocolError err_;
+};
+
+// ---------------------------------------------------------------------------
+// Protocol error messages
+// ---------------------------------------------------------------------------
+
 // Return the canonical English error message for `err`.  The message is a
 // static string suitable for use as the errorMsg field in an error_v1
 // payload.  Returns an empty string when `err` is not a known protocol error
@@ -69,7 +117,8 @@ enum ProtocolError : int {
 //
 // Callers that need a parameterized message (e.g. "clock skew exceeds 60
 // seconds (diff=12345)") should format the string themselves using the
-// error number and the relevant runtime values.
+// error number and the relevant runtime values, or use ProtocolException
+// which composes the canonical message with a detail string automatically.
 std::string protocol_error_message(int err);
 
 } // namespace dqvn

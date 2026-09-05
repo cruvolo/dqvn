@@ -3,10 +3,34 @@
 
 #include "ProtocolErrors.h"
 
+#include <sstream>
 #include <unordered_map>
 
 namespace dqvn
 {
+
+// ---------------------------------------------------------------------------
+// ProtocolException
+// ---------------------------------------------------------------------------
+
+ProtocolException::ProtocolException(ProtocolError err, const std::string& detail)
+    : std::invalid_argument([&]() -> std::string {
+          // Build the what() string as "[N] canonical: detail".
+          const std::string canonical = protocol_error_message(
+              static_cast<int>(err));
+          if (detail.empty())
+              return "[" + std::to_string(static_cast<int>(err)) + "] "
+                     + canonical;
+          return "[" + std::to_string(static_cast<int>(err)) + "] "
+                 + canonical + ": " + detail;
+      }())
+    , err_(err)
+{
+}
+
+// ---------------------------------------------------------------------------
+// Protocol error messages
+// ---------------------------------------------------------------------------
 
 std::string
 protocol_error_message(int err)

@@ -12,6 +12,7 @@
 
 #include "Base64.h"
 #include "Bytes.h"
+#include "ProtocolErrors.h"
 #include "Util.h"
 #include "crypto/Sha256.h"
 
@@ -59,7 +60,7 @@ MsgHeader::from_json(const nlohmann::json& j)
         h.payload = j.at("payload").get<std::string>();
         h.signature = j.at("signature").get<std::string>();
     } catch (const nlohmann::json::exception& e) {
-        throw std::invalid_argument(std::string("MsgHeader: ") + e.what());
+        throw ProtocolException(ERR_MISSING_HEADER_FIELD, e.what());
     }
     if (j.contains("sourceRoute") && j["sourceRoute"].is_array())
         h.sourceRoute = j["sourceRoute"].get<std::vector<std::string>>();
@@ -164,7 +165,7 @@ NodeHelloPayload::from_json(const nlohmann::json& j)
         listeningOn = j.at("listeningOn").get<std::vector<std::string>>();
         publicKey = j.at("publicKey").get<std::string>();
     } catch (const nlohmann::json::exception& e) {
-        throw std::invalid_argument(std::string("nodeHello_v1 payload: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("nodeHello_v1 payload: ") + e.what());
     }
     const auto it = j.find("networkParams");
     if (it != j.end() && !it->is_null())
@@ -201,7 +202,7 @@ ClientHelloPayload::from_json(const nlohmann::json& j)
         comment = opt_string(j, "comment");
         publicKey = j.at("publicKey").get<std::string>();
     } catch (const nlohmann::json::exception& e) {
-        throw std::invalid_argument(std::string("clientHello_v1 payload: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("clientHello_v1 payload: ") + e.what());
     }
 }
 
@@ -229,7 +230,7 @@ PingPayload::from_json(const nlohmann::json& j)
     try {
         id = j.at("id").get<uint64_t>();
     } catch (const nlohmann::json::exception& e) {
-        throw std::invalid_argument(std::string("ping_v1 payload: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("ping_v1 payload: ") + e.what());
     }
 }
 
@@ -253,7 +254,7 @@ PongPayload::from_json(const nlohmann::json& j)
     try {
         id = j.at("id").get<uint64_t>();
     } catch (const nlohmann::json::exception& e) {
-        throw std::invalid_argument(std::string("pong_v1 payload: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("pong_v1 payload: ") + e.what());
     }
 }
 
@@ -287,7 +288,7 @@ ErrorPayload::from_json(const nlohmann::json& j)
         errorNum = j.at("errorNum").get<int>();
         errorMsg = j.at("errorMsg").get<std::string>();
     } catch (const nlohmann::json::exception& e) {
-        throw std::invalid_argument(std::string("error_v1 payload: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("error_v1 payload: ") + e.what());
     }
 }
 
@@ -322,7 +323,7 @@ GoodbyePayload::from_json(const nlohmann::json& j)
         reason = j.at("reason").get<std::string>();
         shouldReconnect = opt_bool(j, "shouldReconnect", true);
     } catch (const nlohmann::json::exception& e) {
-        throw std::invalid_argument(std::string("goodbye_v1 payload: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("goodbye_v1 payload: ") + e.what());
     }
 }
 
@@ -383,7 +384,7 @@ NodeInfo::from_json(const nlohmann::json& j)
         n.listeningOn = j.at("listeningOn").get<std::vector<std::string>>();
         n.publicKey = j.at("publicKey").get<std::string>();
     } catch (const nlohmann::json::exception& e) {
-        throw std::invalid_argument(std::string("nodeDiscoveryResp_v1 node: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("nodeDiscoveryResp_v1 node: ") + e.what());
     }
     return n;
 }
@@ -405,13 +406,13 @@ NodeDiscoveryRespPayload::from_json(const nlohmann::json& j)
     try {
         const nlohmann::json& arr = j.at("nodes");
         if (!arr.is_array())
-            throw std::invalid_argument("nodeDiscoveryResp_v1 payload: \"nodes\" must be an array");
+            throw ProtocolException(ERR_BAD_PAYLOAD_JSON, "nodeDiscoveryResp_v1 payload: \"nodes\" must be an array");
         nodes.clear();
         nodes.reserve(arr.size());
         for (const nlohmann::json& entry : arr)
             nodes.push_back(NodeInfo::from_json(entry));
     } catch (const nlohmann::json::exception& e) {
-        throw std::invalid_argument(std::string("nodeDiscoveryResp_v1 payload: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("nodeDiscoveryResp_v1 payload: ") + e.what());
     }
 }
 
@@ -447,7 +448,7 @@ SubscribeReqPayload::from_json(const nlohmann::json& j)
         callsigns = opt_string_array(j, "callsigns");
         after = opt_int(j, "after", 0);
     } catch (const std::invalid_argument& e) {
-        throw std::invalid_argument(std::string("subscribeReq_v1 payload: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("subscribeReq_v1 payload: ") + e.what());
     }
 }
 
@@ -471,7 +472,7 @@ SubscribeRespPayload::from_json(const nlohmann::json& j)
     try {
         callsigns = opt_string_array(j, "callsigns");
     } catch (const std::invalid_argument& e) {
-        throw std::invalid_argument(std::string("subscribeResp_v1 payload: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("subscribeResp_v1 payload: ") + e.what());
     }
 }
 
@@ -506,7 +507,7 @@ HashedQsoVariant::from_json(const nlohmann::json& j)
         v.payload = j.at("payload").get<std::string>();
         v.keypart = j.at("keypart").get<std::string>();
     } catch (const nlohmann::json::exception& e) {
-        throw std::invalid_argument(std::string("qso_v1 hashedQsoVariant: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("qso_v1 hashedQsoVariant: ") + e.what());
     }
     return v;
 }
@@ -530,7 +531,7 @@ QsoPayload::from_json(const nlohmann::json& j)
     try {
         const nlohmann::json& arr = j.at("hashedQsoVariants");
         if (!arr.is_array())
-            throw std::invalid_argument("qso_v1 payload: \"hashedQsoVariants\" must be an array");
+            throw ProtocolException(ERR_BAD_PAYLOAD_JSON, "qso_v1 payload: \"hashedQsoVariants\" must be an array");
         hashedQsoVariants.clear();
         hashedQsoVariants.reserve(arr.size());
         for (const nlohmann::json& entry : arr)
@@ -538,7 +539,7 @@ QsoPayload::from_json(const nlohmann::json& j)
         signature = j.at("signature").get<std::string>();
         publicKey = j.at("publicKey").get<std::string>();
     } catch (const nlohmann::json::exception& e) {
-        throw std::invalid_argument(std::string("qso_v1 payload: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("qso_v1 payload: ") + e.what());
     }
 }
 
@@ -577,7 +578,7 @@ SignedByEntry::from_json(const nlohmann::json& j)
         e.signature = j.at("signature").get<std::string>();
         e.publicKey = j.at("publicKey").get<std::string>();
     } catch (const nlohmann::json::exception& ex) {
-        throw std::invalid_argument(std::string("qsl_v1 signedBy entry: ") + ex.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("qsl_v1 signedBy entry: ") + ex.what());
     }
     return e;
 }
@@ -601,13 +602,13 @@ QslPayload::from_json(const nlohmann::json& j)
         qsl = j.at("qsl");
         const nlohmann::json& arr = j.at("signedBy");
         if (!arr.is_array())
-            throw std::invalid_argument("qsl_v1 payload: \"signedBy\" must be an array");
+            throw ProtocolException(ERR_BAD_PAYLOAD_JSON, "qsl_v1 payload: \"signedBy\" must be an array");
         signedBy.clear();
         signedBy.reserve(arr.size());
         for (const nlohmann::json& entry : arr)
             signedBy.push_back(SignedByEntry::from_json(entry));
     } catch (const nlohmann::json::exception& e) {
-        throw std::invalid_argument(std::string("qsl_v1 payload: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("qsl_v1 payload: ") + e.what());
     }
 }
 
@@ -664,7 +665,7 @@ payload_factory(const std::string& msg_type)
         return std::make_unique<QsoPayload>();
     if (msg_type == "qsl_v1")
         return std::make_unique<QslPayload>();
-    throw std::invalid_argument(std::string("Message: unknown msgType \"") + msg_type + "\"");
+    throw ProtocolException(ERR_UNKNOWN_MSG_TYPE, std::string("unknown msgType \"") + msg_type + "\"");
 }
 
 } // namespace
