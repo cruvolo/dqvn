@@ -398,10 +398,15 @@ PeerCacheSuite::testJsonFormat()
     CPPUNIT_ASSERT_EQUAL(std::string("159.203.162.152"),
                          doc["main"][0]["address"].get<std::string>());
     CPPUNIT_ASSERT_EQUAL(16240, doc["main"][0]["port"].get<int>());
-    // Identity fields are always serialized, null when unknown.
+    // Identity and connectivity fields are always serialized, null when
+    // unknown or zero.
     CPPUNIT_ASSERT(doc["main"][0]["id"].is_null());
     CPPUNIT_ASSERT(doc["main"][0]["pubkey"].is_null());
     CPPUNIT_ASSERT(doc["main"][0]["comment"].is_null());
+    CPPUNIT_ASSERT(doc["main"][0]["lastAttempt"].is_null());
+    CPPUNIT_ASSERT(doc["main"][0]["lastConnect"].is_null());
+    CPPUNIT_ASSERT(doc["main"][0]["connectAttemptCount"].is_null());
+    CPPUNIT_ASSERT(doc["main"][0]["connectSuccessCount"].is_null());
     CPPUNIT_ASSERT_EQUAL(std::string("2001:470:1f07:152c::2"),
                          doc["test"][0]["address"].get<std::string>());
     CPPUNIT_ASSERT_EQUAL(16230, doc["test"][0]["port"].get<int>());
