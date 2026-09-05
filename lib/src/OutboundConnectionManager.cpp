@@ -98,8 +98,7 @@ OutboundConnectionManager::OutboundConnectionManager(
     boost::asio::io_context& io,
     PeerCache& cache,
     const std::string& network)
-    : io_(io)
-    , cache_(cache)
+    : cache_(cache)
     , network_(network)
     , socket_(io)
     , hello_timer_(io)

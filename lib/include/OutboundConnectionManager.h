@@ -163,7 +163,6 @@ private:
     // Succeed: record the connect in cache, invoke the handler, stop.
     void succeed(const std::string& remote_id);
 
-    boost::asio::io_context& io_;
     PeerCache& cache_;
     std::string network_;
 

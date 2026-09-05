@@ -149,7 +149,6 @@ require_clean_text(const std::string& value, const char* what)
 
 IrcClient::IrcClient(boost::asio::io_context& io, const Config& config)
     : config_(config)
-    , io_(io)
     , socket_(io)
     , resolver_(io)
     , timer_(io)

@@ -100,8 +100,7 @@ class MockIrcServer : public std::enable_shared_from_this<MockIrcServer>
 {
 public:
     explicit MockIrcServer(boost::asio::io_context& io)
-        : io_(io)
-        , acceptor_(io)
+        :  acceptor_(io)
     {
         boost::system::error_code ec;
         const boost::asio::ip::tcp::endpoint ep(
@@ -203,7 +202,6 @@ private:
             });
     }
 
-    boost::asio::io_context& io_;
     boost::asio::ip::tcp::acceptor acceptor_;
     std::shared_ptr<boost::asio::ip::tcp::socket> socket_;
     std::array<char, 4096> chunk_{};

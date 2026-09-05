@@ -184,7 +184,6 @@ namespace dqvn
         void schedule_nick_reclaim();
 
         Config config_;
-        boost::asio::io_context& io_;
         boost::asio::ip::tcp::socket socket_;
         boost::asio::ip::tcp::resolver resolver_;
         boost::asio::steady_timer timer_;         // reconnect / rejoin / join retry
