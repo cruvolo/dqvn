@@ -25,6 +25,7 @@
     //    Windows: %APPDATA%\dqvn\
     "logDir": "%%CONFIGDIR%%/logs",
 
+    "tcpTimeout": 5,        // seconds - time to wait for a tcp connection to be established
     "maxRetries": 3,        // tries - number of times to attempt to connect to a remote host before giving up
 
     "helloTimeout": 10,     // seconds - time to wait for a valid hello message
@@ -47,6 +48,7 @@
     // Set the default port to connect to, overrides the network default
     //"assumePort": 16240
 
+    "tcpTimeout": 5,        // seconds - time to wait for a tcp connection to be established
     "maxRetries": 3,        // tries - number of times to attempt to connect to a remote host before giving up
 
     "helloTimeout": 10,     // seconds - time to wait for a valid hello message

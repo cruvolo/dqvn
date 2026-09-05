@@ -518,6 +518,7 @@ test_connection_command(const po::variables_map& vm,
         io, peer_cache, active->name);
 
     const uint32_t max_retries = static_cast<uint32_t>(cfg.client_max_retries());
+    const int tcp_timeout = cfg.client_tcp_timeout();
     const int max_clock_skew = cfg.client_max_clock_skew();
     const int hello_timeout = cfg.client_hello_timeout();
     const std::string user_agent = "dqvn-client-test-connection";
@@ -527,6 +528,7 @@ test_connection_command(const po::variables_map& vm,
                dqvn::ConnectionType::client,
                user_agent,
                max_retries,
+               tcp_timeout,
                max_clock_skew,
                hello_timeout,
                [&](boost::asio::ip::tcp::socket /*socket*/,

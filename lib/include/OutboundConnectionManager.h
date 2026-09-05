@@ -112,6 +112,7 @@ public:
                ConnectionType type,
                const std::string& userAgent,
                int maxRetries,
+               int tcpTimeout,
                int maxClockSkew,
                int helloTimeout,
                ConnectHandler handler);
@@ -153,6 +154,9 @@ private:
     // Cancel the hello timer if it is armed.
     void cancel_hello_timer();
 
+    // Cancel the TCP connect timer if it is armed.
+    void cancel_tcp_timer();
+
     // Fail the current attempt: close socket, record in cache, try next.
     void fail_attempt(const std::string& reason);
 
@@ -169,6 +173,7 @@ private:
     ConnectHandler handler_;
     std::string userAgent_;
     uint32_t maxRetries_ = 3;
+    int tcpTimeout_ = 0;
     int maxClockSkew_ = 0;
     int helloTimeout_ = 0;
 
@@ -178,6 +183,7 @@ private:
     // Current attempt state
     boost::asio::ip::tcp::socket socket_;
     boost::asio::steady_timer hello_timer_;
+    boost::asio::steady_timer tcp_timer_;
     boost::asio::streambuf read_buf_;
     std::optional<std::pair<Peer, PeerInfo>> current_candidate_;
 

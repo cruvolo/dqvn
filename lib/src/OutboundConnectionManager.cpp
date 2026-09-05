@@ -103,6 +103,7 @@ OutboundConnectionManager::OutboundConnectionManager(
     , network_(network)
     , socket_(io)
     , hello_timer_(io)
+    , tcp_timer_(io)
 {
 }
 
@@ -111,6 +112,7 @@ OutboundConnectionManager::start(const ComponentState& state,
                                   ConnectionType type,
                                   const std::string& userAgent,
                                   int maxRetries,
+                                  int tcpTimeout,
                                   int maxClockSkew,
                                   int helloTimeout,
                                   ConnectHandler handler)
@@ -124,6 +126,7 @@ OutboundConnectionManager::start(const ComponentState& state,
     type_ = type;
     userAgent_ = userAgent;
     maxRetries_ = maxRetries;
+    tcpTimeout_ = tcpTimeout;
     maxClockSkew_ = maxClockSkew;
     helloTimeout_ = helloTimeout;
     handler_ = std::move(handler);
@@ -133,6 +136,7 @@ OutboundConnectionManager::start(const ComponentState& state,
     Log::info() << "outbound connection manager: starting; type="
                 << (type_ == ConnectionType::node ? "node" : "client")
                 << " network=\"" << network_ << "\""
+                << " tcpTimeout=" << tcpTimeout_ << "s"
                 << " timeout=" << helloTimeout_ << "s"
                 << " maxRetries=" << maxRetries_
                 << " clockSkew=" << maxClockSkew_ << "s";
@@ -150,6 +154,7 @@ OutboundConnectionManager::stop()
     stopped_ = true;
     running_ = false;
 
+    cancel_tcp_timer();
     cancel_hello_timer();
 
     boost::system::error_code ec;
@@ -203,6 +208,23 @@ OutboundConnectionManager::try_next()
                     << ": " << ec.message();
         fail_attempt("socket open failed: " + ec.message());
         return;
+    }
+
+    // Arm the TCP connect timer.
+    if (tcpTimeout_ > 0) {
+        auto self = shared_from_this();
+        tcp_timer_.expires_after(std::chrono::seconds(tcpTimeout_));
+        tcp_timer_.async_wait(
+            [this, self](const boost::system::error_code& ec) {
+                if (!ec && !stopped_) {
+                    Log::warn() << "outbound connection manager: TCP connect timeout";
+                    // Close the socket so the pending async_connect completes
+                    // with an error; on_connect() will call fail_attempt()
+                    // where current_candidate_ is still valid.
+                    boost::system::error_code close_ec;
+                    socket_.close(close_ec);
+                }
+            });
     }
 
     auto self = shared_from_this();
@@ -477,6 +499,13 @@ OutboundConnectionManager::cancel_hello_timer()
 {
     boost::system::error_code ec;
     hello_timer_.cancel(ec);
+}
+
+void
+OutboundConnectionManager::cancel_tcp_timer()
+{
+    boost::system::error_code ec;
+    tcp_timer_.cancel(ec);
 }
 
 void

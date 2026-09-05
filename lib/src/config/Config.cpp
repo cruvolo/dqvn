@@ -496,6 +496,19 @@ Config::set_node_max_retries(int retries)
 }
 
 int
+Config::node_tcp_timeout() const
+{
+    return document_["node"].value(
+        "tcpTimeout", default_document()["node"].value("tcpTimeout", 5));
+}
+
+void
+Config::set_node_tcp_timeout(int seconds)
+{
+    document_["node"]["tcpTimeout"] = seconds;
+}
+
+int
 Config::node_idle_ping_interval() const
 {
     return document_["node"].value(
@@ -676,6 +689,19 @@ void
 Config::set_client_max_retries(int retries)
 {
     document_["client"]["maxRetries"] = retries;
+}
+
+int
+Config::client_tcp_timeout() const
+{
+    return document_["client"].value(
+        "tcpTimeout", default_document()["client"].value("tcpTimeout", 5));
+}
+
+void
+Config::set_client_tcp_timeout(int seconds)
+{
+    document_["client"]["tcpTimeout"] = seconds;
 }
 
 int
