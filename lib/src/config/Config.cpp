@@ -560,32 +560,6 @@ Config::set_node_max_clients(int count)
     document_["node"]["maxClients"] = count;
 }
 
-int
-Config::node_connect_timeout() const
-{
-    return document_["node"].value(
-        "nodeConnectTimeout", default_document()["node"].value("nodeConnectTimeout", 10));
-}
-
-void
-Config::set_node_connect_timeout(int seconds)
-{
-    document_["node"]["nodeConnectTimeout"] = seconds;
-}
-
-int
-Config::node_connect_retry_backoff_max() const
-{
-    return document_["node"].value(
-        "connectRetryBackoffMax", default_document()["node"].value("connectRetryBackoffMax", 300));
-}
-
-void
-Config::set_node_connect_retry_backoff_max(int seconds)
-{
-    document_["node"]["connectRetryBackoffMax"] = seconds;
-}
-
 std::string
 Config::node_comment_raw() const
 {
@@ -715,32 +689,6 @@ void
 Config::set_client_max_clock_skew(int seconds)
 {
     document_["client"]["maxClockSkew"] = seconds;
-}
-
-int
-Config::client_connect_timeout() const
-{
-    return document_["client"].value(
-        "nodeConnectTimeout", default_document()["client"].value("nodeConnectTimeout", 10));
-}
-
-void
-Config::set_client_connect_timeout(int seconds)
-{
-    document_["client"]["nodeConnectTimeout"] = seconds;
-}
-
-int
-Config::client_connect_retry_backoff_max() const
-{
-    return document_["client"].value(
-        "connectRetryBackoffMax", default_document()["client"].value("connectRetryBackoffMax", 300));
-}
-
-void
-Config::set_client_connect_retry_backoff_max(int seconds)
-{
-    document_["client"]["connectRetryBackoffMax"] = seconds;
 }
 
 std::string

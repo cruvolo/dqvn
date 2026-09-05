@@ -185,16 +185,6 @@ namespace dqvn::config
         int node_max_clients() const;
         void set_node_max_clients(int count);
 
-        // Seconds to wait for a remote node to accept a TCP connection before
-        // giving up on that attempt.
-        int node_connect_timeout() const;
-        void set_node_connect_timeout(int seconds);
-
-        // Maximum interval in seconds between connection retry attempts to a
-        // particular peer (exponential backoff ceiling).
-        int node_connect_retry_backoff_max() const;
-        void set_node_connect_retry_backoff_max(int seconds);
-
         // Node comment, with %%CALLSIGN%% not yet expanded.
         std::string node_comment_raw() const;
         // Node comment with %%CALLSIGN%% replaced by the configured callsign,
@@ -241,11 +231,6 @@ namespace dqvn::config
         // giving up on that attempt.
         int client_connect_timeout() const;
         void set_client_connect_timeout(int seconds);
-
-        // Maximum interval in seconds between connection retry attempts
-        // (exponential backoff ceiling).
-        int client_connect_retry_backoff_max() const;
-        void set_client_connect_retry_backoff_max(int seconds);
 
         // Client comment, with %%CALLSIGN%% not yet expanded.
         std::string client_comment_raw() const;

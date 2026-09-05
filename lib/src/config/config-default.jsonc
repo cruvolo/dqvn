@@ -32,10 +32,7 @@
     "maxClockSkew": 60,     // seconds - maximum clock skew to accept
 
     "maxNodes": 30,         // maximum number of nodes to allow to be connected; TODO: tune this to a resonable default
-    "maxClients": 30,       // maximum number of clients to allow to be connected; TODO: tune this to a resonable default
-
-    "nodeConnectTimeout": 10,       // seconds - time to wait for a node to accept the TCP connection before moving on
-    "connectRetryBackoffMax": 300   // seconds - maximum interval between connection attempts for a particular node
+    "maxClients": 30        // maximum number of clients to allow to be connected; TODO: tune this to a resonable default
   },
 
   "client": {
@@ -51,10 +48,7 @@
     "helloTimeout": 10,     // seconds - time to wait for a valid hello message
     "idlePingTimeout": 90,  // seconds - client: no valid pings seen during this time period?  then send a ping
     "pongTimeout": 30,      // seconds - time to wait for a valid pong reply
-    "maxClockSkew": 60,     // seconds - maximum clock skew to accept
-
-    "nodeConnectTimeout": 10,       // seconds - time to wait for a node to accept the TCP connection before moving on
-    "connectRetryBackoffMax": 300   // seconds - maximum interval between connection attempts for a particular node
+    "maxClockSkew": 60      // seconds - maximum clock skew to accept
   },
 
   "networks": [
