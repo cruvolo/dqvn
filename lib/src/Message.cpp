@@ -700,7 +700,7 @@ Message::Message(std::unique_ptr<MsgPayload> payload,
     : payload_(std::move(payload))
 {
     if (!payload_)
-        throw std::invalid_argument("Message: payload must not be null");
+        throw ProtocolException(ERR_INTERNAL, "payload must not be null");
 
     header_.msgId = generate_msg_id(state.id());
     header_.msgType = payload_->msg_type();
@@ -765,10 +765,10 @@ Message::deserialize(const std::string& frame)
     try {
         parsed = nlohmann::json::parse(frame);
     } catch (const nlohmann::json::exception& e) {
-        throw std::invalid_argument(std::string("Message: cannot parse frame: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("cannot parse frame: ") + e.what());
     }
     if (!parsed.is_object())
-        throw std::invalid_argument("Message: frame must be a JSON object");
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, "frame must be a JSON object");
 
     MsgHeader header = MsgHeader::from_json(parsed);
 
@@ -781,14 +781,14 @@ Message::deserialize(const std::string& frame)
         const std::vector<uint8_t> bytes = Base64::decode(header.payload);
         payload_json = Bytes::to_string(bytes);
     } catch (const std::invalid_argument&) {
-        throw std::invalid_argument("Message: payload is not valid base64");
+        throw ProtocolException(ERR_BAD_PAYLOAD_ENCODING, "payload is not valid base64");
     }
 
     nlohmann::json payload_doc;
     try {
         payload_doc = nlohmann::json::parse(payload_json);
     } catch (const nlohmann::json::exception& e) {
-        throw std::invalid_argument(std::string("Message: payload is not valid JSON: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("payload is not valid JSON: ") + e.what());
     }
     payload->from_json(payload_doc);
 
@@ -835,24 +835,24 @@ Message::validate_incoming(const crypto::KeyPair& src_key,
     // The message must not be addressed to itself (loopback), unless the
     // destination is the broadcast wildcard.
     if (header_.dest != "*" && header_.src == header_.dest) {
-        throw std::invalid_argument("Message: src and dest are identical");
+        throw ProtocolException(ERR_SRC_DEST_LOOPBACK, "src and dest are identical");
     }
 
     // A zero or negative TTL could not have been set by a well-behaved
     // originator.
     if (header_.ttl <= 0) {
-        throw std::invalid_argument("Message: ttl must be positive");
+        throw ProtocolException(ERR_TTL_INVALID, "ttl must be positive");
     }
 
     // issuedAt must be a positive unix timestamp.
     if (header_.issuedAt <= 0) {
-        throw std::invalid_argument("Message: issuedAt must be a positive unix timestamp");
+        throw ProtocolException(ERR_ISSUEDAT_INVALID, "issuedAt must be a positive unix timestamp");
     }
 
     // if expiresAt is defined (non-zero), expiresAt must not be negative, and
     // must be greater than issuedAt
     if (header_.expiresAt != 0 && (header_.expiresAt < -1 || header_.expiresAt <= header_.issuedAt)) {
-        throw std::invalid_argument("Message: expiresAt must be non-negative and greater than issuedAt");
+        throw ProtocolException(ERR_EXPIRESAT_INVALID, "expiresAt must be non-negative and greater than issuedAt");
     }
 
     // Check that |now - issuedAt| does not exceed the max_clock_skew limit.
@@ -863,31 +863,33 @@ Message::validate_incoming(const crypto::KeyPair& src_key,
                              .count();
     const int64_t diff = std::abs(now_sec - header_.issuedAt);
     if (diff > static_cast<int64_t>(max_clock_skew)) {
-        throw std::invalid_argument(
-            "Message: clock skew exceeds " + std::to_string(max_clock_skew)
+        throw ProtocolException(
+            ERR_CLOCK_SKEW_EXCEEDED,
+            "clock skew exceeds " + std::to_string(max_clock_skew)
             + " seconds (diff=" + std::to_string(diff) + ")");
     }
 
     // allowing for clock skew, is the message expired?
     if (header_.expiresAt != 0 && header_.expiresAt + max_clock_skew < now_sec) {
-        throw std::invalid_argument(
-            "Message: expired at " + std::to_string(header_.expiresAt)
+        throw ProtocolException(
+            ERR_MESSAGE_EXPIRED,
+            "expired at " + std::to_string(header_.expiresAt)
             + " seconds (diff=" + std::to_string(diff) + ")");
     }
 
     // nonce must be present (non-empty).
     if (header_.nonce.empty()) {
-        throw std::invalid_argument("Message: nonce must not be empty");
+        throw ProtocolException(ERR_NONCE_MISSING, "nonce must not be empty");
     }
 
     // The signature must match the claimed origin.
     if (!verify(src_key)) {
-        throw std::invalid_argument("Message: signature does not match source key");
+        throw ProtocolException(ERR_SIGNATURE_MISMATCH, "signature does not match source key");
     }
 
     // The payload must be semantically well-formed.
     if (!payload_->validate()) {
-        throw std::invalid_argument("Message: payload validation failed");
+        throw ProtocolException(ERR_PAYLOAD_INVALID, "payload validation failed");
     }
 }
 
