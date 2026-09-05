@@ -982,9 +982,9 @@ See [protocol.md](protocol.md).
 
  * Formalize message framing, headers, transport
  * Formalize connection message sequence between client and node
- * Propagate node network to clients
  * Connection authentication/handshake
  * Node handles connection messages, responds
+ * Propagate node network to clients
  * Client periodically requests a list of node peers
  * Node provides client a peer list of nodes to connect to
  * Client caches list of nodes from IRC and from node peers, to be used for
