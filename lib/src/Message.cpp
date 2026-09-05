@@ -867,6 +867,13 @@ Message::validate_incoming(const crypto::KeyPair& src_key,
             + " seconds (diff=" + std::to_string(diff) + ")");
     }
 
+    // allowing for clock skew, is the message expired?
+    if (header_.expiresAt != 0 && header_.expiresAt + max_clock_skew < now_sec) {
+        throw std::invalid_argument(
+            "Message: expired at " + std::to_string(header_.expiresAt)
+            + " seconds (diff=" + std::to_string(diff) + ")");
+    }
+
     // nonce must be present (non-empty).
     if (header_.nonce.empty()) {
         throw std::invalid_argument("Message: nonce must not be empty");

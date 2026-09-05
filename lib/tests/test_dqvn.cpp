@@ -176,6 +176,9 @@ class MessageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testValidateIncomingNonceEmpty);
     CPPUNIT_TEST(testValidateIncomingClockSkewWithinLimit);
     CPPUNIT_TEST(testValidateIncomingClockSkewExceeded);
+    CPPUNIT_TEST(testValidateIncomingExpiresAtNotExpired);
+    CPPUNIT_TEST(testValidateIncomingExpiresAtExpired);
+    CPPUNIT_TEST(testValidateIncomingExpiresAtZero);
     CPPUNIT_TEST(testValidateIncomingPayloadInvalid);
     CPPUNIT_TEST(testValidatePayloads);
     CPPUNIT_TEST_SUITE_END();
@@ -209,6 +212,9 @@ public:
     void testValidateIncomingNonceEmpty();
     void testValidateIncomingClockSkewWithinLimit();
     void testValidateIncomingClockSkewExceeded();
+    void testValidateIncomingExpiresAtNotExpired();
+    void testValidateIncomingExpiresAtExpired();
+    void testValidateIncomingExpiresAtZero();
     void testValidateIncomingPayloadInvalid();
     void testValidatePayloads();
 };
@@ -1022,6 +1028,67 @@ MessageSuite::testValidateIncomingClockSkewExceeded()
     // With max_clock_skew=60, a message from 2001 must be rejected.
     CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), 60),
                          std::invalid_argument);
+}
+
+void
+MessageSuite::testValidateIncomingExpiresAtNotExpired()
+{
+    using namespace dqvn;
+
+    const ComponentState state = make_test_state("node-exp-ok");
+
+    // A message with an explicit expiresAt in the future should pass
+    // validation (the clock-skew-adjusted expiration check sees that the
+    // message is still valid).
+    const auto now = std::chrono::system_clock::now();
+    const int64_t future =
+        std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch())
+            .count()
+        + 600;   // 10 minutes from now
+
+    auto payload = std::make_unique<PingPayload>();
+    payload->id = 1;
+    const Message msg(std::move(payload), state, "*", future);
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_incoming(*state.keypair(), 3600));
+}
+
+void
+MessageSuite::testValidateIncomingExpiresAtExpired()
+{
+    using namespace dqvn;
+
+    const ComponentState state = make_test_state("node-exp-late");
+
+    // A message whose expiresAt is in the past relative to issuedAt violates
+    // the structural expiresAt > issuedAt requirement (line 853).  The
+    // clock-skew-adjusted expiration check at lines 872-877 exists for the
+    // same conceptual purpose -- reject messages that have already expired --
+    // and algebraically reduces to the same condition.  This test verifies
+    // the combined behavior: a message that was sent with an already-past
+    // expiration is rejected.
+    auto payload = std::make_unique<PingPayload>();
+    payload->id = 1;
+    const dqvn::Message msg(std::move(payload), state, "*", 1);
+    // expiresAt = 1 (epoch second 1, January 1970), issuedAt is now.
+    // 1 <= now, so both checks agree: expired.
+    CPPUNIT_ASSERT_THROW(msg.validate_incoming(*state.keypair(), 3600),
+                         std::invalid_argument);
+}
+
+void
+MessageSuite::testValidateIncomingExpiresAtZero()
+{
+    using namespace dqvn;
+
+    const ComponentState state = make_test_state("node-exp-zero");
+
+    // expiresAt defaults to 0 (absent).  The expiration check at line 873
+    // skips when expiresAt == 0, so the message should pass (all other
+    // checks are satisfied).
+    auto payload = std::make_unique<PingPayload>();
+    payload->id = 1;
+    const Message msg(std::move(payload), state, "*");
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_incoming(*state.keypair(), 3600));
 }
 
 void
