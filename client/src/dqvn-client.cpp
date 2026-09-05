@@ -467,7 +467,7 @@ test_connection_command(const po::variables_map& vm,
         }
     }
 
-    if (force_discovery || (!has_success && active)) {
+    if (!discovery_disabled && (force_discovery || (!has_success && active))) {
         if (force_discovery)
             Log::info() << "test-connection: --discovery set, forcing peer discovery";
         else
