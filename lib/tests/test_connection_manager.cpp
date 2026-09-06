@@ -7,6 +7,10 @@
 // These tests exercise the outbound connection manager's timeout behavior by
 // connecting to a local TCP listener that accepts but never sends a hello.
 // The manager's hello timer fires, the attempt fails, and retries are exhausted.
+//
+// testTcpTimeoutCancelledOnConnect verifies that the TCP connect timer is
+// cancelled once the TCP connection is established -- without the fix the
+// timer remains armed and closes the connection before the hello arrives.
 
 #include <chrono>
 #include <filesystem>
@@ -18,11 +22,14 @@
 
 #include <OutboundConnectionManager.h>
 #include <Log.h>
+#include <Message.h>
 
 #include <crypto/Ed25519KeyPair.h>
 
+#include <boost/asio/buffer.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/write.hpp>
 
 #include <cppunit/extensions/HelperMacros.h>
 
@@ -35,10 +42,12 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(OutboundConnectionManagerSuite);
     CPPUNIT_TEST(testOutboundHelloTimeout);
+    CPPUNIT_TEST(testTcpTimeoutCancelledOnConnect);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testOutboundHelloTimeout();
+    void testTcpTimeoutCancelledOnConnect();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectionManagerSuite);
@@ -150,5 +159,119 @@ OutboundConnectionManagerSuite::testOutboundHelloTimeout()
     server_thread.join();
 
     // Clean up the temp directory.
+    fs::remove_all(tmp_dir);
+}
+
+void
+OutboundConnectionManagerSuite::testTcpTimeoutCancelledOnConnect()
+{
+    using namespace dqvn;
+
+    // Create a TCP listener that accepts a connection and sends a valid
+    // node hello.  The OCM connects with a short TCP timeout and a long
+    // hello timeout.  Without the bugfix the TCP timer remains armed after
+    // connect, fires, and closes the socket before the hello arrives.
+    boost::asio::io_context server_io;
+    boost::asio::ip::tcp::acceptor acceptor(server_io);
+    boost::asio::ip::tcp::endpoint listen_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    acceptor.open(listen_ep.protocol());
+    acceptor.bind(listen_ep);
+    acceptor.listen(1);
+
+    const uint16_t listen_port = acceptor.local_endpoint().port();
+
+    // Server keypair and state for building a signed hello.
+    auto server_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState server_state("peer-node-id");
+    server_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
+
+    // Run the accept in a background thread: accept, build a valid
+    // NodeHello_v1, and send it over the socket.
+    std::thread server_thread(
+        [&acceptor, &server_state, listen_port, &server_io]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(server_io);
+            acceptor.accept(sock, ec);
+            if (ec)
+                return;
+
+            auto payload = std::make_unique<NodeHelloPayload>();
+            payload->id = server_state.id();
+            payload->userAgent = "test-server";
+            payload->listeningOn.push_back(
+                "127.0.0.1:" + std::to_string(listen_port));
+            if (server_state.keypair())
+                payload->publicKey = server_state.keypair()->public_key_pem();
+
+            const auto now = std::chrono::duration_cast<
+                std::chrono::seconds>(
+                    std::chrono::system_clock::now()
+                        .time_since_epoch()).count();
+            Message msg(std::move(payload), server_state, "*", now + 30);
+            const std::string wire = msg.serialize();
+
+            boost::asio::write(sock, boost::asio::buffer(wire), ec);
+        });
+
+    // Give the server thread a moment to start listening.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    // Scratch PeerCache in a temp directory.
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-tcp-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    const std::string cache_path = (tmp_dir / "peers.json").string();
+
+    PeerCache cache(cache_path);
+    const Peer peer{boost::asio::ip::make_address("127.0.0.1"),
+                    listen_port};
+    cache.add("test", peer);
+
+    // Client keypair and state.
+    auto client_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(client_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    bool handler_called = false;
+    std::string handler_error;
+
+    // Start with a short TCP timeout (1s) and a long hello timeout (10s).
+    // If the TCP timer is not cancelled on connect, it fires at 1s and
+    // kills the connection before the hello arrives.  With the fix the
+    // connection should succeed promptly.
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-tcp-test",
+               0,       // maxRetries (no retries -- expect first-try success)
+               1,       // tcpTimeout (1 second)
+               60,      // maxClockSkew
+               10,      // helloTimeout (10s, should never fire)
+               [&](boost::asio::ip::tcp::socket /*socket*/,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   handler_called = true;
+                   handler_error = std::move(error);
+               });
+
+    // Run the io_context.  The connection should succeed.
+    io.run();
+
+    // Verify the handler was called and reported success.
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called",
+                           handler_called);
+    CPPUNIT_ASSERT_MESSAGE("handler error should be empty",
+                           handler_error.empty());
+
+    // Clean up.
+    mgr->stop();
+    acceptor.close();
+    server_thread.join();
     fs::remove_all(tmp_dir);
 }

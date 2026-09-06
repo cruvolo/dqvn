@@ -251,7 +251,10 @@ OutboundConnectionManager::on_connect(const boost::system::error_code& ec)
 
     Log::debug() << "outbound connection manager: TCP connected, reading hello";
 
-    // TCP connection is up; read the peer's hello first.
+    // TCP is up; cancel the TCP connect timer -- it is no longer needed.
+    cancel_tcp_timer();
+
+    // Read the peer's hello first.
     read_message();
 }
 
@@ -522,6 +525,8 @@ OutboundConnectionManager::fail_attempt(const std::string& reason)
 
     cancel_hello_timer();
 
+    cancel_tcp_timer();
+
     // Close the current socket.
     boost::system::error_code ec;
     socket_.close(ec);
@@ -542,6 +547,7 @@ OutboundConnectionManager::succeed(const std::string& remote_id)
     if (stopped_)
         return;
 
+    cancel_tcp_timer();
     cancel_hello_timer();
 
     if (!current_candidate_) {
