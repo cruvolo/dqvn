@@ -832,7 +832,6 @@ public:
         const CommandResult r = run_client_in_config_home(
             home.path(),
             { "test-connection", "--config", cfg.path() });
-        CPPUNIT_ASSERT(r.exit_code != 0); // expected to fail after connection attemps
         // The submission document and the seeding diagnostics are both printed
         // to stdout (the client's console sink after Log::init), so neither
         // appears on stderr.

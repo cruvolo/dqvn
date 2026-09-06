@@ -16,7 +16,7 @@
 // (a malformed value is rejected on stderr), and the rejection of unknown
 // options, stray positional arguments, and invalid option combinations).
 // The node now
-// runs a persistent TCP listener (port 16230, see TcpServer::kDefaultPort),
+// runs a persistent TCP listener on a dynamically selected port,
 // so the node never exits on its own after startup: the tests that spawn a
 // live node terminate it with SIGTERM (which the node's signal handler turns
 // into a clean shutdown), and the connection tests poke the listener over
@@ -708,7 +708,33 @@ ipv6_loopback_available()
     return available;
 }
 
+// Pick a random port from the test-usable ranges 1025-15999, 17000-32767.
+// Skips privileged ports (<1025), the standard ephemeral range (16000-16999),
+// and ports 16000-16999 entirely so test ports never overlap with short-lived
+// system-allocated sockets.
+uint16_t
+pick_test_port()
+{
+    static constexpr uint16_t kRange1Start = 1025,  kRange1End   = 15999;
+    static constexpr uint16_t kRange2Start = 17000, kRange2End   = 32767;
+    static constexpr uint16_t kTotal =
+        (kRange1End - kRange1Start + 1) +
+        (kRange2End - kRange2Start + 1);
+    std::srand(static_cast<unsigned>(std::time(nullptr)));
+    const uint16_t r = static_cast<uint16_t>(std::rand() % kTotal);
+    if (r <= kRange1End - kRange1Start)
+        return static_cast<uint16_t>(kRange1Start + r);
+    else
+        return static_cast<uint16_t>(kRange2Start +
+                                     (r - (kRange1End - kRange1Start + 1)));
+}
+
 } // namespace
+
+// Shared listen port for all tests in this suite process.  Initialized by
+// main() so every test binds the same port, avoiding conflicts with a
+// running node on the default port (16230).
+static uint16_t kTestPort = 0;
 
 // Suite for the top-level command-line surface: usage text and version output.
 class UsageSuite : public CppUnit::TestFixture
@@ -808,7 +834,9 @@ public:
         // pre-init diagnostics on standard error.
         TempConfigHome home;
         NodeProcess proc =
-            spawn_node_with_config_home({"--foreground", "--no-discovery"}, home.path());
+            spawn_node_with_config_home({"--foreground", "--no-discovery",
+                              "--listenPort", std::to_string(kTestPort)},
+                             home.path());
         const std::string log_path =
             home.path() + "/dqvn/logs/dqvn-node.log";
         CPPUNIT_ASSERT_MESSAGE("node did not write its log file",
@@ -828,7 +856,8 @@ public:
 
     void testForegroundLogstderr()
     {
-        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--no-discovery"});
+        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
         CPPUNIT_ASSERT(proc.wait_for_output("dqvn-node starting", 3000));
         // The logged pid is the node process's own, which in foreground mode
         // is the child this test spawned.
@@ -839,7 +868,8 @@ public:
 
     void testForegroundLogstdout()
     {
-        NodeProcess proc = spawn_node({"--foreground", "--logstdout", "--no-discovery"});
+        NodeProcess proc = spawn_node({"--foreground", "--logstdout", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
         CPPUNIT_ASSERT(proc.wait_for_output("dqvn-node starting", 3000));
         CPPUNIT_ASSERT_EQUAL(proc.pid(), pid_from_log(proc.out()));
         // The node's own logs all go to stdout; the only stderr output is the
@@ -851,7 +881,8 @@ public:
 
     void testDebugLowersLogFloor()
     {
-        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
+        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
         CPPUNIT_ASSERT(proc.wait_for_output("[debug]", 3000));
         CPPUNIT_ASSERT(contains(proc.err(), "node debug logging enabled"));
         CPPUNIT_ASSERT_EQUAL(proc.pid(), pid_from_log(proc.err()));
@@ -861,7 +892,8 @@ public:
 
     void testQuietSuppressesInfo()
     {
-        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--quiet", "--no-discovery"});
+        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--quiet", "--no-discovery",
+                    "--listenPort", std::to_string(kTestPort)});
         // Quiet mode should produce no console output at all; give the node a
         // moment to start and stay silent.  The process must still be alive
         // (it runs the event loop), proving it did not crash on the config.
@@ -875,7 +907,8 @@ public:
     void testQuietWinsWhenBothGiven()
     {
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--quiet", "--debug", "--no-discovery"});
+            spawn_node({"--foreground", "--logstderr", "--quiet", "--debug", "--no-discovery",
+                    "--listenPort", std::to_string(kTestPort)});
         CPPUNIT_ASSERT(!proc.wait_for_output("dqvn-node", 500));
         CPPUNIT_ASSERT(proc.out().empty());
         CPPUNIT_ASSERT(proc.err().empty());
@@ -884,12 +917,11 @@ public:
     }
 };
 
-// Suite for the node's TCP listener (port 16230): the node accepts IPv4 and
+// Suite for the node's TCP listener (on a dynamically selected port): the node
 // IPv6 connections, logs each connection and disconnection at info with the
 // peer's origin, and discards all inbound data (logging the amount received at
 // debug).  These tests connect to the live foreground node and check its
-// console log.  The connection tests must reference the same port the node
-// binds, dqvn::node::TcpServer::kDefaultPort.
+// console log.  The connection tests use the same port the node binds.
 class TcpSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(TcpSuite);
@@ -904,10 +936,11 @@ public:
     void testIpv4ConnectionLogged()
     {
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230",
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
                                             3000));
-        TcpClient client(AF_INET, 16230);
+        TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
                                             3000));
         client.close();
@@ -923,10 +956,11 @@ public:
             return;
         }
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230",
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
                                             3000));
-        TcpClient client(AF_INET6, 16230);
+        TcpClient client(AF_INET6, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
                                             3000));
         client.close();
@@ -937,10 +971,11 @@ public:
     void testDataDiscardedAndCounted()
     {
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230",
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
                                             3000));
-        TcpClient client(AF_INET, 16230);
+        TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
                                             3000));
         // With the protocol-aware reader (async_read_until)", data
@@ -954,10 +989,11 @@ public:
 
     void testDisconnectLogged()
     {
-        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230",
+        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
                                             3000));
-        TcpClient client(AF_INET, 16230);
+        TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
                                             3000));
         client.close();
@@ -972,11 +1008,13 @@ public:
         // refuses two active listeners on the same address:port, and
         // SO_EXCLUSIVEADDRUSE on Windows).  Wait for the first listener to be
         // up before spawning the second, so the failure is deterministic.
-        NodeProcess first = spawn_node({"--foreground", "--logstderr", "--no-discovery"});
-        CPPUNIT_ASSERT(first.wait_for_output(" port 16230",
+        NodeProcess first = spawn_node({"--foreground", "--logstderr", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(first.wait_for_output(" port " + std::to_string(kTestPort),
                                              3000));
         const CommandResult second =
-            run_node({"--foreground", "--logstderr", "--no-discovery"});
+            run_node({"--foreground", "--logstderr", "--no-discovery",
+                      "--listenPort", std::to_string(kTestPort)});
         CPPUNIT_ASSERT_EQUAL(1, second.exit_code);
         CPPUNIT_ASSERT(contains(second.err, "bind"));
         CPPUNIT_ASSERT(contains(second.err, "Address already in use"));
@@ -1023,8 +1061,9 @@ DiscoverySuite::testNoDiscoverySuppressesPeers()
     // With --no-discovery the node starts its TCP listener but no IRC peer
     // clients: no "irc peer client" line ever appears.
     NodeProcess proc = spawn_node(
-        {"--foreground", "--logstderr", "--debug", "--no-discovery"});
-    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230",
+        {"--foreground", "--logstderr", "--debug", "--no-discovery",
+         "--listenPort", std::to_string(kTestPort)});
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
                                         3000));
     CPPUNIT_ASSERT(!proc.wait_for_output("irc peer client", 500));
     CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
@@ -1037,8 +1076,9 @@ DiscoverySuite::testDiscoveryAttemptsPeers()
     // public addresses cannot be determined, the node warns that discovery is
     // disabled instead; either outcome proves the discovery path ran without
     // crashing the node.
-    NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--debug"});
-    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230",
+    NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--debug",
+            "--listenPort", std::to_string(kTestPort)});
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
                                         3000));
     CPPUNIT_ASSERT(proc.wait_for_output("irc peer client", 8000) ||
                    proc.wait_for_output("irc peer discovery disabled", 8000));
@@ -1063,9 +1103,10 @@ DiscoverySuite::testStartupDnsSeedsPeerCache()
                "  ]\n"
                "}\n");
     NodeProcess proc = spawn_node_with_config_home(
-        {"--config", config_path, "--foreground", "--logstderr", "--debug"},
+        {"--config", config_path, "--foreground", "--logstderr", "--debug",
+                        "--listenPort", std::to_string(kTestPort)},
         home.path());
-    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
     CPPUNIT_ASSERT(proc.wait_for_output(
         "peer discovered: 127.0.0.1:16230 (dns 127.0.0.1)", 3000));
     CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
@@ -1091,9 +1132,10 @@ DiscoverySuite::testFallbackSeedsSeedPeerCache()
                "  ]\n"
                "}\n");
     NodeProcess proc = spawn_node_with_config_home(
-        {"--config", config_path, "--foreground", "--logstderr", "--debug"},
+        {"--config", config_path, "--foreground", "--logstderr", "--debug",
+                        "--listenPort", std::to_string(kTestPort)},
         home.path());
-    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
     CPPUNIT_ASSERT(proc.wait_for_output(
         "peer discovered: 203.0.113.9:16231 (fallback seed)", 3000));
     CPPUNIT_ASSERT(proc.wait_for_output(
@@ -1123,9 +1165,10 @@ DiscoverySuite::testFallbackSeedMalformedSkipped()
                "  ]\n"
                "}\n");
     NodeProcess proc = spawn_node_with_config_home(
-        {"--config", config_path, "--foreground", "--logstderr", "--debug"},
+        {"--config", config_path, "--foreground", "--logstderr", "--debug",
+                        "--listenPort", std::to_string(kTestPort)},
         home.path());
-    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
     CPPUNIT_ASSERT(proc.wait_for_output(
         "peer discovery fallback: skipping malformed seed \"203.0.113.10\"",
         3000));
@@ -1153,9 +1196,9 @@ DiscoverySuite::testNoDiscoverySuppressesFallbackSeeds()
                "}\n");
     NodeProcess proc = spawn_node_with_config_home(
         {"--config", config_path, "--foreground", "--logstderr", "--debug",
-         "--no-discovery"},
+         "--no-discovery", "--listenPort", std::to_string(kTestPort)},
         home.path());
-    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
     CPPUNIT_ASSERT(!proc.wait_for_output("peer discovered", 500));
     // No seeding ran, so no peer-cache file was written.
     CPPUNIT_ASSERT(!std::filesystem::exists(home.path() + "/dqvn/peer-cache.json"));
@@ -1185,9 +1228,10 @@ DiscoverySuite::testAdvertiseAddrOverridesPublicIps()
                "  ]\n"
                "}\n");
     NodeProcess proc = spawn_node_with_config_home(
-        {"--config", config_path, "--foreground", "--logstderr", "--debug"},
+        {"--config", config_path, "--foreground", "--logstderr", "--debug",
+                        "--listenPort", std::to_string(kTestPort)},
         home.path());
-    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
     const std::string expected =
         "irc peer client for 203.0.113.9:16230 as nick " +
         discovery_nick("203.0.113.9", 16230) + " joining #dqvn-peers-test";
@@ -1215,9 +1259,10 @@ DiscoverySuite::testAdvertiseAddrV6WithOwnPort()
                "  ]\n"
                "}\n");
     NodeProcess proc = spawn_node_with_config_home(
-        {"--config", config_path, "--foreground", "--logstderr", "--debug"},
+        {"--config", config_path, "--foreground", "--logstderr", "--debug",
+                        "--listenPort", std::to_string(kTestPort)},
         home.path());
-    CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
     const std::string expected_v4 =
         "irc peer client for 203.0.113.9:16230 as nick " +
         discovery_nick("203.0.113.9", 16230) + " joining #dqvn-peers-test";
@@ -1363,7 +1408,9 @@ ConfigSuite::testDefaultConfigCreated()
     // before it starts logging.
     TempConfigHome home;
     NodeProcess proc = spawn_node_with_config_home(
-        {"--foreground", "--logstderr", "--no-discovery"}, home.path());
+        {"--foreground", "--logstderr", "--no-discovery",
+         "--listenPort", std::to_string(kTestPort)},
+        home.path());
     CPPUNIT_ASSERT(proc.wait_for_output("dqvn-node starting", 3000));
     const std::string config_path = home.path() + "/dqvn/config.jsonc";
     CPPUNIT_ASSERT_MESSAGE("node did not create its default configuration file",
@@ -1395,9 +1442,10 @@ ConfigSuite::testCustomConfigListenAddr()
     write_file(config_path,
                "{ \"network\": \"test\", \"node\": { \"listenAddr\": \"127.0.0.1\" } }\n");
     NodeProcess proc = spawn_node({"--config", config_path, "--foreground",
-                                   "--logstderr", "--no-discovery"});
-    CPPUNIT_ASSERT(proc.wait_for_output("127.0.0.1 port 16230", 3000));
-    TcpClient client(AF_INET, 16230);
+                                   "--logstderr", "--no-discovery",
+                                   "--listenPort", std::to_string(kTestPort)});
+    CPPUNIT_ASSERT(proc.wait_for_output("127.0.0.1 port " + std::to_string(kTestPort), 3000));
+    TcpClient client(AF_INET, kTestPort);
     CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
                                         3000));
     client.close();
@@ -1492,7 +1540,7 @@ BindSuite::testBindPortOverridesDefault()
     NodeProcess proc = spawn_node(
         {"--foreground", "--logstderr", "--no-discovery", "--listenPort", "16241"});
     CPPUNIT_ASSERT(proc.wait_for_output(" port 16241", 3000));
-    CPPUNIT_ASSERT(!proc.wait_for_output(" port 16230", 500));
+    CPPUNIT_ASSERT(!proc.wait_for_output(" port " + std::to_string(kTestPort), 500));
     CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
 }
 
@@ -1523,8 +1571,9 @@ BindSuite::testBindAddrOverridesConfig()
                "{ \"network\": \"test\", \"node\": { \"listenAddr\": \"8.8.8.8\" } }\n");
     NodeProcess proc = spawn_node({"--config", config_path, "--foreground",
                                    "--logstderr", "--no-discovery",
-                                   "--listenAddr", "127.0.0.1"});
-    CPPUNIT_ASSERT(proc.wait_for_output("127.0.0.1 port 16230", 3000));
+                                   "--listenAddr", "127.0.0.1",
+                                   "--listenPort", std::to_string(kTestPort)});
+    CPPUNIT_ASSERT(proc.wait_for_output("127.0.0.1 port " + std::to_string(kTestPort), 3000));
     CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
 }
 
@@ -1616,7 +1665,9 @@ IdentitySuite::testNodeIdentityAutoGenerated()
     // via save_identity().
     TempConfigHome home;
     NodeProcess proc = spawn_node_with_config_home(
-        {"--foreground", "--logstderr", "--debug", "--no-discovery"}, home.path());
+        {"--foreground", "--logstderr", "--debug", "--no-discovery",
+         "--listenPort", std::to_string(kTestPort)},
+        home.path());
     CPPUNIT_ASSERT(proc.wait_for_output("generated new node identity", 3000));
     const std::string config_path = home.path() + "/dqvn/config.jsonc";
     CPPUNIT_ASSERT(wait_for_file_contains(config_path, "\"nodeId\": \"", 2000));
@@ -1644,7 +1695,9 @@ IdentitySuite::testNodeIdentityPersistsAcrossRestarts()
     // First run: generates identity
     {
         NodeProcess proc = spawn_node_with_config_home(
-            {"--foreground", "--logstderr", "--debug", "--no-discovery"}, home.path());
+            {"--foreground", "--logstderr", "--debug", "--no-discovery",
+             "--listenPort", std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output("generated new node identity", 3000));
         const std::string config_path = home.path() + "/dqvn/config.jsonc";
         CPPUNIT_ASSERT(wait_for_file_contains(config_path, "\"nodeId\": \"", 2000));
@@ -1653,8 +1706,10 @@ IdentitySuite::testNodeIdentityPersistsAcrossRestarts()
     // Second run: identity already exists, no generation expected
     {
         NodeProcess proc = spawn_node_with_config_home(
-            {"--foreground", "--logstderr", "--debug", "--no-discovery"}, home.path());
-        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+            {"--foreground", "--logstderr", "--debug", "--no-discovery",
+             "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         // With an existing identity the node must NOT regenerate one.
         CPPUNIT_ASSERT(!proc.wait_for_output("generated new node identity", 500));
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
@@ -1668,7 +1723,9 @@ IdentitySuite::testNodeIdentityPrefix()
     // 15 alphanumeric characters.
     TempConfigHome home;
     NodeProcess proc = spawn_node_with_config_home(
-        {"--foreground", "--logstderr", "--debug", "--no-discovery"}, home.path());
+        {"--foreground", "--logstderr", "--debug", "--no-discovery",
+         "--listenPort", std::to_string(kTestPort)},
+        home.path());
     CPPUNIT_ASSERT(proc.wait_for_output("generated new node identity", 3000));
     const std::string config_path = home.path() + "/dqvn/config.jsonc";
     CPPUNIT_ASSERT(wait_for_file_contains(config_path, "\"nodeId\": \"", 2000));
@@ -1739,9 +1796,10 @@ public:
     {
         // Connecting triggers the node to log "sending nodeHello_v1".
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
-        TcpClient client(AF_INET, 16230);
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
@@ -1751,9 +1809,10 @@ public:
         // After sending NodeHello the connection transitions to hello_wait,
         // which is logged by the state machine alongside the send log.
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
-        TcpClient client(AF_INET, 16230);
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
@@ -1764,9 +1823,10 @@ public:
         // After the node sends NodeHello and transitions to hello_wait,
         // sending a valid nodeHello_v1 back transitions to established.
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
-        TcpClient client(AF_INET, 16230);
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
 
         // Wait briefly for the node to finish writing and start reading,
@@ -1787,9 +1847,10 @@ public:
     {
         // A clientHello_v1 response also transitions hello_wait to established.
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
-        TcpClient client(AF_INET, 16230);
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
 
         char discard[8192];
@@ -1808,9 +1869,10 @@ public:
         // Garbage data without a valid message frame is detected in
         // hello_wait and the connection is closed.
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
-        TcpClient client(AF_INET, 16230);
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
         ::usleep(200 * 1000);
 
@@ -1828,9 +1890,10 @@ public:
         // data after a newline; this test exercises the simpler bad-parse
         // path for an oversized single line.)
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
-        TcpClient client(AF_INET, 16230);
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
         ::usleep(200 * 1000);
 
@@ -1847,10 +1910,11 @@ public:
         // Closing the client side while the node is in hello_wait should be
         // detected and logged as "closed".
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         {
-            TcpClient client(AF_INET, 16230);
+            TcpClient client(AF_INET, kTestPort);
             CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
         }
         // The TcpClient destructor closes the socket.
@@ -1869,9 +1933,10 @@ public:
                    "{ \"node\": { \"helloTimeout\": 2 } }\n");
         NodeProcess proc = spawn_node(
             {"--config", config_path, "--foreground",
-             "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
-        TcpClient client(AF_INET, 16230);
+             "--logstderr", "--debug", "--no-discovery",
+             "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
 
         // Consume the node's NodeHello so the TCP receive window does not
@@ -1891,11 +1956,12 @@ public:
     {
         // Two concurrent connections both receive NodeHello.
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
-        TcpClient client1(AF_INET, 16230);
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+        TcpClient client1(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
-        TcpClient client2(AF_INET, 16230);
+        TcpClient client2(AF_INET, kTestPort);
 
         // Send a harmless line to client2 that will appear in the node's
         // log when it tries to process the frame, proving client2's receive
@@ -1931,9 +1997,10 @@ public:
         // The wire format is a single line of compact JSON: the header
         // object contains a base64-encoded "payload" field.
         NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery"});
-        CPPUNIT_ASSERT(proc.wait_for_output(" port 16230", 3000));
-        TcpClient client(AF_INET, 16230);
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
         ::usleep(500 * 1000);
 
@@ -2059,6 +2126,8 @@ private:
 int
 main()
 {
+    kTestPort = pick_test_port();
+
     CppUnit::Test* suite =
         CppUnit::TestFactoryRegistry::getRegistry().makeTest();
 
