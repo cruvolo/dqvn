@@ -47,20 +47,6 @@ write_file(const std::string& path, const std::string& text)
         throw std::runtime_error("PeerCache: failed to write " + path);
 }
 
-// Read the entire file into a string.  Throws std::runtime_error on failure.
-std::string
-read_file(const std::string& path)
-{
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
-        throw std::runtime_error("PeerCache: cannot open " + path + " for reading");
-    std::ostringstream contents;
-    contents << in.rdbuf();
-    if (in.bad())
-        throw std::runtime_error("PeerCache: failed to read " + path);
-    return contents.str();
-}
-
 // One JSON peer entry to a dqvn::Peer.  Throws nlohmann::json::exception
 // (missing key, wrong type) or boost::system::system_error (unparseable
 // address) on invalid input; callers catch and skip the entry.
@@ -228,7 +214,7 @@ PeerCache::load()
 
     nlohmann::json doc;
     try {
-        doc = nlohmann::json::parse(read_file(path_));
+        doc = nlohmann::json::parse(dqvn::read_file(path_));
     } catch (const std::exception& e) {
         Log::warn() << "PeerCache: cannot parse " << path_ << ": " << e.what()
                     << "; starting with an empty peer cache";
