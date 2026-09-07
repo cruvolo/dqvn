@@ -146,6 +146,13 @@ namespace dqvn
     private:
         void load();
 
+        // Look up or create the PeerInfo for `peer` in `network`.  Returns a
+        // mutable reference so callers can update fields inline.  Shared by
+        // set_peer_id(), set_peer_pubkey(), set_peer_comment(),
+        // record_attempt(), and record_connect() to eliminate duplicated
+        // lookup-or-insert boilerplate.
+        PeerInfo& peer_info_ref(const std::string& network, const Peer& peer);
+
         std::string path_;
         std::map<std::string, std::map<Peer, PeerInfo>> peers_;
         // Identity-only records keyed by (network, node id).  These nodes are
@@ -215,6 +222,18 @@ namespace dqvn
     std::size_t add_fallback_seeds(PeerCache& cache,
                                    const std::string& network,
                                    const std::vector<std::string>& seeds);
+
+    // Convenience: run DNS seeding (when `dns_hostname` is non-empty) and
+    // fallback seeding (when `fallback_seeds` is non-empty) in a single call,
+    // both best-effort and error-safe.  Each underlying function handles its
+    // own errors (unreachable resolver, malformed seed -- logged as a warning,
+    // never thrown), so callers need no try/catch.  Returns the total number
+    // of peers newly added by both methods.
+    std::size_t seed_peers(PeerCache& cache,
+                           const std::string& network,
+                           const std::string& dns_hostname,
+                           uint16_t dns_port,
+                           const std::vector<std::string>& fallback_seeds);
 }
 
 #endif

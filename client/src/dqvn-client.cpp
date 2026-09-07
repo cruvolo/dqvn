@@ -294,46 +294,6 @@ discovery_irc_join(const std::string& network, dqvn::PeerCache& cache,
     io.run();
 }
 
-// Seed the peer cache from the configured network's peerDiscoveryDNS name:
-// every A and AAAA address of the seed host becomes a peer on the network's
-// default node port.  This runs before IRC discovery so the client begins
-// with bootstrapped peers even before the IRC channel is reached.
-// Best-effort: a not-yet-created seed name or an unreachable resolver only
-// warns (add_dns_peers logs it), and a disk-write failure while seeding
-// warns too rather than failing the command.
-void
-discovery_dns_seed(dqvn::PeerCache& cache,
-                    const dqvn::config::Network& network)
-{
-    if (network.peer_discovery_dns.empty())
-        return;
-    try {
-        dqvn::add_dns_peers(cache, network.name, network.peer_discovery_dns,
-                            static_cast<uint16_t>(network.default_node_port));
-    } catch (const std::exception& e) {
-        Log::warn() << "peer discovery dns: seeding failed: " << e.what();
-    }
-}
-
-// Seed the peer cache from the configured network's fallbackSeeds entries:
-// static "address:port" bootstrap peers that carry their own port (unlike DNS
-// seeding which places each host on the network's default node port).
-// Best-effort: a malformed seed only warns (add_fallback_seeds logs it), and
-// a disk-write failure while seeding warns too rather than failing.
-void
-discovery_fallback_seed(dqvn::PeerCache& cache,
-                         const dqvn::config::Network& network)
-{
-    if (network.fallback_seeds.empty())
-        return;
-    try {
-        dqvn::add_fallback_seeds(cache, network.name,
-                                 network.fallback_seeds);
-    } catch (const std::exception& e) {
-        Log::warn() << "peer discovery fallback: seeding failed: " << e.what();
-    }
-}
-
 // Join the configured network profile's IRC channel, log the nodes found
 // there, then disconnect.  Best-effort: a failure must not stop the caller
 // from proceeding.
@@ -370,22 +330,12 @@ void
 run_peer_discovery(dqvn::PeerCache& cache,
                     const dqvn::config::Network& network)
 {
-    // Seed the peer cache from the configured network's peerDiscoveryDNS name
-    // before IRC discovery: every A and AAAA address of the seed host becomes
-    // a peer on the network's default node port, so the client begins with
-    // bootstrapped peers even before the IRC channel is reached.  Best-effort
-    // and gated by the caller: a not-yet-created seed name or an unreachable
-    // resolver only warns, and a disk-write failure warns too rather than
-    // failing the command.
-    discovery_dns_seed(cache, network);
-
-    // The configured network's fallbackSeeds entries are static "address:port"
-    // bootstrap peers, seeded alongside the DNS seeding above.  Unlike DNS
-    // seeding each entry carries its own port, so the peer is added exactly as
-    // configured rather than on the network's default node port.  Like the
-    // other discovery sources this is best-effort: a malformed seed only
-    // warns, and a disk-write failure warns too rather than failing.
-    discovery_fallback_seed(cache, network);
+    // Seed from DNS and fallback seeds first (best-effort, already
+    // handles empty config and all errors internally).
+    dqvn::seed_peers(cache, network.name,
+                     network.peer_discovery_dns,
+                     static_cast<uint16_t>(network.default_node_port),
+                     network.fallback_seeds);
 
     // Startup peer discovery: join the configured network profile's IRC
     // channel, log the nodes found there, then disconnect and run the

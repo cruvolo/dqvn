@@ -427,13 +427,7 @@ PeerCache::peer_info(const std::string& network, const Peer& peer) const
 void
 PeerCache::record_attempt(const std::string& network, const Peer& peer)
 {
-    const Peer key = normalize(peer);
-    auto& inner = peers_[network];
-    auto it = inner.find(key);
-    if (it == inner.end()) {
-        it = inner.insert({key, PeerInfo{}}).first;
-    }
-    PeerInfo& info = it->second;
+    PeerInfo& info = peer_info_ref(network, peer);
     info.lastAttempt = static_cast<int64_t>(std::time(nullptr));
     ++info.connectAttemptCount;
     save();
@@ -442,13 +436,7 @@ PeerCache::record_attempt(const std::string& network, const Peer& peer)
 void
 PeerCache::record_connect(const std::string& network, const Peer& peer)
 {
-    const Peer key = normalize(peer);
-    auto& inner = peers_[network];
-    auto it = inner.find(key);
-    if (it == inner.end()) {
-        it = inner.insert({key, PeerInfo{}}).first;
-    }
-    PeerInfo& info = it->second;
+    PeerInfo& info = peer_info_ref(network, peer);
     const int64_t now = static_cast<int64_t>(std::time(nullptr));
     info.lastAttempt = now;
     info.lastConnect = now;
@@ -456,33 +444,43 @@ PeerCache::record_connect(const std::string& network, const Peer& peer)
     save();
 }
 
-void
-PeerCache::set_peer_id(const std::string& network, const Peer& peer,
-                        const std::string& id)
+PeerInfo&
+PeerCache::peer_info_ref(const std::string& network, const Peer& peer)
 {
     const Peer key = normalize(peer);
     auto& inner = peers_[network];
     auto it = inner.find(key);
     if (it == inner.end())
         it = inner.insert({key, PeerInfo{}}).first;
+    return it->second;
+}
 
-    // Update the reverse index.
+void
+PeerCache::set_peer_id(const std::string& network, const Peer& peer,
+                        const std::string& id)
+{
+    PeerInfo& peer_info = peer_info_ref(network, peer);
+
+    // Update the reverse index.  The normalized peer key acts as the index
+    // value so identity lookups (has_identity, identity_info) can find
+    // address-keyed entries by id.
+    const Peer key = normalize(peer);
     auto& id_map = id_to_peer_[network];
-    if (it->second.id.empty() && !id.empty()) {
+    if (peer_info.id.empty() && !id.empty()) {
         // New non-empty id: index it.
         id_map[id] = key;
-    } else if (!it->second.id.empty() && id.empty()) {
+    } else if (!peer_info.id.empty() && id.empty()) {
         // Clearing id: remove from index.
-        id_map.erase(it->second.id);
+        id_map.erase(peer_info.id);
         if (id_map.empty())
             id_to_peer_.erase(network);
-    } else if (!it->second.id.empty() && id != it->second.id) {
+    } else if (!peer_info.id.empty() && id != peer_info.id) {
         // Changing from one non-empty id to another.
-        id_map.erase(it->second.id);
+        id_map.erase(peer_info.id);
         id_map[id] = key;
     }
 
-    it->second.id = id;
+    peer_info.id = id;
     save();
 }
 
@@ -490,12 +488,7 @@ void
 PeerCache::set_peer_pubkey(const std::string& network, const Peer& peer,
                            const std::string& pubkey)
 {
-    const Peer key = normalize(peer);
-    auto& inner = peers_[network];
-    auto it = inner.find(key);
-    if (it == inner.end())
-        it = inner.insert({key, PeerInfo{}}).first;
-    it->second.pubkey = pubkey;
+    peer_info_ref(network, peer).pubkey = pubkey;
     save();
 }
 
@@ -503,12 +496,7 @@ void
 PeerCache::set_peer_comment(const std::string& network, const Peer& peer,
                             const std::string& comment)
 {
-    const Peer key = normalize(peer);
-    auto& inner = peers_[network];
-    auto it = inner.find(key);
-    if (it == inner.end())
-        it = inner.insert({key, PeerInfo{}}).first;
-    it->second.comment = comment;
+    peer_info_ref(network, peer).comment = comment;
     save();
 }
 
@@ -715,6 +703,19 @@ add_fallback_seeds(PeerCache& cache, const std::string& network,
                     << " (fallback seed)";
     }
     return added;
+}
+
+std::size_t
+seed_peers(PeerCache& cache, const std::string& network,
+           const std::string& dns_hostname, uint16_t dns_port,
+           const std::vector<std::string>& fallback_seeds)
+{
+    std::size_t total = 0;
+    if (!dns_hostname.empty())
+        total += add_dns_peers(cache, network, dns_hostname, dns_port);
+    if (!fallback_seeds.empty())
+        total += add_fallback_seeds(cache, network, fallback_seeds);
+    return total;
 }
 
 } // namespace dqvn
