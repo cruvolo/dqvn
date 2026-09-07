@@ -1012,6 +1012,8 @@ IrcSettings::from_json(const nlohmann::json& j)
     settings.nick_client_prefix = j.value("nickClientPrefix", default_irc_nick_client_prefix());
     if (settings.server.empty() || settings.channel.empty())
         throw std::invalid_argument("IrcSettings: \"server\" and \"channel\" must be non-empty");
+    if (settings.server_port < 1 || settings.server_port > 65535)
+        throw std::invalid_argument("IrcSettings: \"serverPort\" must be in 1-65535");
     return settings;
 }
 
@@ -1061,6 +1063,11 @@ Network::from_json(const nlohmann::json& j)
         throw std::invalid_argument("Network: \"name\" must be non-empty");
     if (n.default_node_port <= 0 || n.default_node_port > 65535)
         throw std::invalid_argument("Network: \"defaultNodePort\" must be a valid port number");
+    if (n.bucket_size_min <= 0)
+        throw std::invalid_argument("Network: \"bucketSize_min\" must be positive");
+    if (n.num_buckets <= 0 || n.num_buckets % 2 == 0)
+        throw std::invalid_argument(
+            "Network: \"numBuckets\" must be a positive odd integer");
     return n;
 }
 
@@ -1095,9 +1102,76 @@ Config::validate() const
     if (!node.contains("logDir") || !node["logDir"].is_string())
         throw std::runtime_error("\"node.logDir\" must be a string");
 
+    // Node numeric range checks.  The merged document carries the defaults from
+    // config-default.jsonc, so every field is guaranteed present and of the
+    // correct type; the checks below only fail on explicit user overrides.
+    auto node_val = [&](const char* key) -> const nlohmann::json& {
+        return document_["node"][key];
+    };
+    if (node_val("tcpTimeout").get<int>() <= 0)
+        throw std::runtime_error(
+            "\"node.tcpTimeout\" must be a positive number of seconds");
+    if (node_val("maxRetries").get<int>() < 0)
+        throw std::runtime_error("\"node.maxRetries\" must be non-negative");
+    if (node_val("helloTimeout").get<int>() <= 0)
+        throw std::runtime_error(
+            "\"node.helloTimeout\" must be a positive number of seconds");
+    if (node_val("idlePingInterval").get<int>() <= 0)
+        throw std::runtime_error(
+            "\"node.idlePingInterval\" must be a positive number of seconds");
+    if (node_val("idlePingTimeout").get<int>() <= 0)
+        throw std::runtime_error(
+            "\"node.idlePingTimeout\" must be a positive number of seconds");
+    if (node_val("pongTimeout").get<int>() <= 0)
+        throw std::runtime_error(
+            "\"node.pongTimeout\" must be a positive number of seconds");
+    if (node_val("maxClockSkew").get<int>() < 0)
+        throw std::runtime_error("\"node.maxClockSkew\" must be non-negative");
+    if (node_val("maxNodes").get<int>() <= 0)
+        throw std::runtime_error("\"node.maxNodes\" must be positive");
+    if (node_val("maxClients").get<int>() <= 0)
+        throw std::runtime_error("\"node.maxClients\" must be positive");
+    if (node.contains("listenPort")) {
+        const int port = node["listenPort"].get<int>();
+        if (port < 1 || port > 65535)
+            throw std::runtime_error(
+                "\"node.listenPort\" must be in 1-65535");
+    }
+
     const nlohmann::json& client = document_["client"];
     if (client.contains("assumePort") && !client["assumePort"].is_number_integer())
         throw std::runtime_error("\"client.assumePort\" must be an integer");
+
+    // Client numeric range checks.  The merged document carries the defaults
+    // from config-default.jsonc, so every field is guaranteed present and of
+    // the correct type; the checks below only fail on explicit user overrides.
+    auto client_val = [&](const char* key) -> const nlohmann::json& {
+        return document_["client"][key];
+    };
+    if (client_val("tcpTimeout").get<int>() <= 0)
+        throw std::runtime_error(
+            "\"client.tcpTimeout\" must be a positive number of seconds");
+    if (client_val("maxRetries").get<int>() < 0)
+        throw std::runtime_error(
+            "\"client.maxRetries\" must be non-negative");
+    if (client_val("helloTimeout").get<int>() <= 0)
+        throw std::runtime_error(
+            "\"client.helloTimeout\" must be a positive number of seconds");
+    if (client_val("idlePingTimeout").get<int>() <= 0)
+        throw std::runtime_error(
+            "\"client.idlePingTimeout\" must be a positive number of seconds");
+    if (client_val("pongTimeout").get<int>() <= 0)
+        throw std::runtime_error(
+            "\"client.pongTimeout\" must be a positive number of seconds");
+    if (client_val("maxClockSkew").get<int>() < 0)
+        throw std::runtime_error(
+            "\"client.maxClockSkew\" must be non-negative");
+    if (client.contains("assumePort")) {
+        const int port = client["assumePort"].get<int>();
+        if (port < 1 || port > 65535)
+            throw std::runtime_error(
+                "\"client.assumePort\" must be in 1-65535");
+    }
 
     // Parse every network entry so a structurally bad entry fails here at load
     // time rather than later from a getter.

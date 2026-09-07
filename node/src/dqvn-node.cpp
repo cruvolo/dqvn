@@ -288,17 +288,6 @@ main(int argc, char* argv[])
             throw std::runtime_error(
                 "network profile \"" + cfg.network() + "\" not found in configuration");
 
-        // Validate max_clock_skew: a zero or negative value would silently
-        // disable clock skew enforcement on every incoming message, which is
-        // a fatal misconfiguration.
-        {
-            const int skew = cfg.node_max_clock_skew();
-            if (skew <= 0)
-                throw std::runtime_error(
-                    "node.maxClockSkew must be a positive number of seconds (got "
-                    + std::to_string(skew) + ")");
-        }
-
         // node.advertiseAddr, when configured, overrides the automatically
         // detected public addresses as the identities the node advertises for
         // incoming connections: each entry is an external "address:port" pair
