@@ -485,7 +485,7 @@ test_connection_command(const po::variables_map& vm,
         return EXIT_FAILURE;
     }
 
-    // Ensure there is at least one peer to try.
+    // There must be at least one peer to try.
     {
         const std::map<dqvn::Peer, dqvn::PeerInfo> all =
             peer_cache.peers_with_info(active->name);
@@ -722,16 +722,8 @@ main(int argc, char* argv[])
     // (preserving comments via save_identity()), and log what was generated.
     // This runs after Log::init() so the log message goes to the configured
     // log sink (stdout by default), not stderr.
-    if (cfg->client_id().empty()) {
-        const std::string id = "c" + dqvn::random_alphanumeric(15);
-        Log::info() << "generated new client identity: " << id;
-        const dqvn::crypto::Ed25519KeyPair keypair =
-            dqvn::crypto::Ed25519KeyPair::generate();
-        const std::string pem = keypair.private_key_pem();
-        cfg->set_client_id(id);
-        cfg->set_client_key_pair(pem);
-        cfg->save_identity(config_path);
-    }
+    if (cfg->client_id().empty())
+        cfg->generate_client_identity(config_path);
 
     if (command == "test-connection")
         return test_connection_command(vm, peer_cache, *cfg, active);

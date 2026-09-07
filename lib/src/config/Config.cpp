@@ -3,6 +3,8 @@
 
 #include "Config.h"
 
+#include "Util.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -15,6 +17,8 @@
 #include "DefaultConfig.h"
 #include "Log.h"
 #include "Platform.h"
+
+#include "crypto/Ed25519KeyPair.h"
 
 using dqvn::Log;
 
@@ -799,6 +803,40 @@ void
 Config::set_client_key_pair(const std::string& pem)
 {
     document_["client"]["clientKeyPair"] = pem;
+}
+
+std::string
+Config::generate_id(const char* prefix)
+{
+    return std::string(prefix) + dqvn::random_alphanumeric(15);
+}
+
+void
+Config::generate_node_identity(const std::string& path)
+{
+    // On first startup the node has no identity: generate a random
+    // alphanumeric ID and an Ed25519 signing keypair, persist them to the
+    // config file (preserving comments via save_identity()), and log what
+    // was generated.  The caller must have initialized Log first.
+    const std::string id = generate_id("n");
+    Log::info() << "generated new node identity: " << id;
+    const crypto::Ed25519KeyPair keypair = crypto::Ed25519KeyPair::generate();
+    const std::string pem = keypair.private_key_pem();
+    set_node_id(id);
+    set_node_key_pair(pem);
+    save_identity(path);
+}
+
+void
+Config::generate_client_identity(const std::string& path)
+{
+    const std::string id = generate_id("c");
+    Log::info() << "generated new client identity: " << id;
+    const crypto::Ed25519KeyPair keypair = crypto::Ed25519KeyPair::generate();
+    const std::string pem = keypair.private_key_pem();
+    set_client_id(id);
+    set_client_key_pair(pem);
+    save_identity(path);
 }
 
 void

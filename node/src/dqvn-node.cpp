@@ -366,16 +366,8 @@ main(int argc, char* argv[])
         // (preserving comments via save_identity()), and log what was generated.
         // This runs after Log::init() so the log message goes to the configured
         // log sink (file or console), not stderr.
-        if (cfg.node_id().empty()) {
-            const std::string id = "n" + dqvn::random_alphanumeric(15);
-            Log::info() << "generated new node identity: " << id;
-            const dqvn::crypto::Ed25519KeyPair keypair =
-                dqvn::crypto::Ed25519KeyPair::generate();
-            const std::string pem = keypair.private_key_pem();
-            cfg.set_node_id(id);
-            cfg.set_node_key_pair(pem);
-            cfg.save_identity(config_path);
-        }
+        if (cfg.node_id().empty())
+            cfg.generate_node_identity(config_path);
 
         // After identity generation the node has a stable id and keypair.
         // Construct a NodeState that carries the identity through the rest

@@ -282,6 +282,18 @@ namespace dqvn::config
         // configuration directory.
         static std::string resolve_placeholders(const std::string& value);
 
+        // generate a new id string, with the given single character prefix
+        std::string generate_id(const char* prefix);
+
+        // If nodeId is empty, generate a fresh node identity (random alphanumeric
+        // ID with "n" prefix + Ed25519 keypair) and persist via save_identity().
+        // Requires Log to be initialized before calling.  Throws on file errors.
+        void generate_node_identity(const std::string& path = config_path());
+
+        // Same as generate_node_identity() but generates a client identity ("c"
+        // prefix) and uses the clientId/clientKeyPair fields.
+        void generate_client_identity(const std::string& path = config_path());
+
         // Save the four runtime-generated identity fields (nodeId, nodeKeyPair,
         // clientId, clientKeyPair) to the config file, preserving all comments
         // and formatting via text-level replacement for just these keys.  The
