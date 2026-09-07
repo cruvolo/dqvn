@@ -368,7 +368,7 @@ IrcClientSuite::testPingVariants()
     boost::asio::io_context io;
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
-    server->on_line = [server](const std::string& line) {
+    server->on_line = [server = server.get()](const std::string& line) {
         if (line.rfind("NICK ", 0) != 0)
             return;
         server->send(":irc.test 001 tester :Welcome");
@@ -396,7 +396,7 @@ IrcClientSuite::testPingPong()
     boost::asio::io_context io;
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
-    server->on_line = [server](const std::string& line) {
+    server->on_line = [server = server.get()](const std::string& line) {
         if (line.rfind("NICK ", 0) != 0)
             return;
         server->send(":irc.test 001 tester :Welcome");
@@ -452,7 +452,7 @@ IrcClientSuite::testUserJoin()
     boost::asio::io_context io;
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
-    server->on_line = [server](const std::string& line) {
+    server->on_line = [server = server.get()](const std::string& line) {
         if (line.rfind("NICK ", 0) != 0)
             return;
         server->send(":irc.test 001 tester :Welcome");
@@ -490,7 +490,7 @@ IrcClientSuite::testCtcpVersion()
     boost::asio::io_context io;
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
-    server->on_line = [server](const std::string& line) {
+    server->on_line = [server = server.get()](const std::string& line) {
         if (line.rfind("NICK ", 0) != 0)
             return;
         server->send(":irc.test 001 tester :Welcome");
@@ -517,7 +517,7 @@ IrcClientSuite::testCtcpPing()
     boost::asio::io_context io;
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
-    server->on_line = [server](const std::string& line) {
+    server->on_line = [server = server.get()](const std::string& line) {
         if (line.rfind("NICK ", 0) != 0)
             return;
         server->send(":irc.test 001 tester :Welcome");
@@ -544,7 +544,7 @@ IrcClientSuite::testKickRejoin()
     boost::asio::io_context io;
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
-    server->on_line = [server](const std::string& line) {
+    server->on_line = [server = server.get()](const std::string& line) {
         if (line.rfind("NICK ", 0) != 0)
             return;
         server->send(":irc.test 001 tester :Welcome");
@@ -639,7 +639,7 @@ IrcClientSuite::testNickFallbackReclaimOnQuit()
     server->start();
 
     bool fell_back = false;
-    server->on_line = [server, &fell_back](const std::string& line) {
+    server->on_line = [server = server.get(), &fell_back](const std::string& line) {
         if (line.rfind("NICK ", 0) != 0)
             return;
         const std::string nick = line.substr(5);
@@ -692,7 +692,7 @@ IrcClientSuite::testNickFallbackReclaimPolling()
 
     bool fell_back = false;
     int polls = 0;
-    server->on_line = [server, &fell_back, &polls](const std::string& line) {
+    server->on_line = [server = server.get(), &fell_back, &polls](const std::string& line) {
         if (line.rfind("NICK ", 0) != 0)
             return;
         const std::string nick = line.substr(5);
@@ -740,7 +740,7 @@ IrcClientSuite::testNickFallbackReconnectPrefersOriginal()
     server->start();
 
     bool conn2 = false;
-    server->on_line = [server, &conn2](const std::string& line) {
+    server->on_line = [server = server.get(), &conn2](const std::string& line) {
         if (line.rfind("NICK ", 0) != 0)
             return;
         const std::string nick = line.substr(5);
@@ -849,7 +849,7 @@ IrcClientSuite::testMessagesIgnored()
     boost::asio::io_context io;
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
-    server->on_line = [server](const std::string& line) {
+    server->on_line = [server = server.get()](const std::string& line) {
         if (line.rfind("NICK ", 0) != 0)
             return;
         server->send(":irc.test 001 tester :Welcome");
@@ -904,7 +904,7 @@ IrcClientSuite::testIsupportNicklenTooLong()
     boost::asio::io_context io;
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
-    server->on_line = [server](const std::string& line) {
+    server->on_line = [server = server.get()](const std::string& line) {
         if (line.rfind("NICK ", 0) != 0)
             return;
         server->send(":irc.test 001 tester :Welcome");
@@ -948,7 +948,7 @@ IrcClientSuite::testIsupportNicklenFits()
     boost::asio::io_context io;
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
-    server->on_line = [server](const std::string& line) {
+    server->on_line = [server = server.get()](const std::string& line) {
         if (line.rfind("NICK ", 0) != 0)
             return;
         server->send(":irc.test 001 tester :Welcome");
