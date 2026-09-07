@@ -22,6 +22,10 @@ namespace dqvn
     // per RFC 3986, producing "[address]:port", so the result is unambiguous
     // for any IP version.
     std::string format_address_port(const std::string& address, uint16_t port);
+
+    // Read the complete contents of a file at `path` into a string.  Throws
+    // std::runtime_error if the file cannot be opened or read.
+    std::string read_file(const std::string& path);
 }
 
 #endif

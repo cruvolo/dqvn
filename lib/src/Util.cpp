@@ -3,7 +3,9 @@
 
 #include "Util.h"
 
+#include <fstream>
 #include <random>
+#include <sstream>
 #include <string>
 
 namespace dqvn
@@ -40,5 +42,18 @@ namespace dqvn
         if (address.find(':') != std::string::npos)
             return "[" + address + "]:" + std::to_string(port);
         return address + ":" + std::to_string(port);
+    }
+
+    std::string
+    read_file(const std::string& path)
+    {
+        std::ifstream in(path, std::ios::binary);
+        if (!in)
+            throw std::runtime_error("Util::read_file: cannot open " + path + " for reading");
+        std::ostringstream contents;
+        contents << in.rdbuf();
+        if (in.bad())
+            throw std::runtime_error("Util::read_file: failed to read " + path);
+        return contents.str();
     }
 }
