@@ -3,16 +3,13 @@
 
 #include "crypto/RsaKeyPair.h"
 
-#include <openssl/bio.h>
+#include "Util.h"
+
 #include <openssl/crypto.h>
-#include <openssl/err.h>
 #include <openssl/evp.h>
-#include <openssl/pem.h>
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
 
-#include <climits>
-#include <fstream>
 #include <iterator>
 #include <stdexcept>
 #include <string>
@@ -26,22 +23,6 @@ namespace dqvn::crypto
         constexpr int kMinRsaBits = 1024;
         constexpr int kMaxRsaBits = 4096;
 
-        std::string
-        openssl_error(const char* what)
-        {
-            return std::string(what) + ": " + ERR_error_string(ERR_get_error(), nullptr);
-        }
-
-        std::string
-        read_file(const std::string& path)
-        {
-            std::ifstream in(path, std::ios::binary);
-            if (!in)
-                throw std::runtime_error("crypto::RsaKeyPair: cannot open key file: " + path);
-            return std::string((std::istreambuf_iterator<char>(in)),
-                               std::istreambuf_iterator<char>());
-        }
-
         // DER-encode an EVP_PKEY: the traditional (PKCS#1) RSAPrivateKey form
         // for a private key, as i2d_PrivateKey() emits, and a
         // SubjectPublicKeyInfo for a public key.
@@ -53,7 +34,7 @@ namespace dqvn::crypto
             if (len <= 0) {
                 if (der != nullptr)
                     OPENSSL_free(der);
-                throw std::runtime_error(openssl_error(
+                throw std::runtime_error(KeyPair::KeyPair::openssl_error(
                     "crypto::RsaKeyPair: DER encode failed"));
             }
             std::vector<uint8_t> out(der, der + len);
@@ -68,7 +49,7 @@ namespace dqvn::crypto
             const unsigned char* p = der.data();
             EVP_PKEY* pkey = d2i_AutoPrivateKey(nullptr, &p, static_cast<long>(der.size()));
             if (pkey == nullptr)
-                throw std::runtime_error(openssl_error(
+                throw std::runtime_error(KeyPair::KeyPair::openssl_error(
                     "crypto::RsaKeyPair: d2i_AutoPrivateKey failed"));
             return pkey;
         }
@@ -80,7 +61,7 @@ namespace dqvn::crypto
             const unsigned char* p = der.data();
             EVP_PKEY* pkey = d2i_PUBKEY(nullptr, &p, static_cast<long>(der.size()));
             if (pkey == nullptr)
-                throw std::runtime_error(openssl_error(
+                throw std::runtime_error(KeyPair::KeyPair::openssl_error(
                     "crypto::RsaKeyPair: d2i_PUBKEY failed"));
             return pkey;
         }
@@ -113,7 +94,7 @@ namespace dqvn::crypto
             private_present_ = true;
             const int nbits = EVP_PKEY_bits(pkey);
             if (nbits <= 0)
-                throw std::runtime_error(openssl_error(
+                throw std::runtime_error(KeyPair::openssl_error(
                     "crypto::RsaKeyPair: EVP_PKEY_bits failed"));
             bits_ = static_cast<unsigned int>(nbits);
             EVP_PKEY_free(pkey);
@@ -139,7 +120,7 @@ namespace dqvn::crypto
                     "crypto::RsaKeyPair: DER is not an RSA public key");
             const int nbits = EVP_PKEY_bits(pkey);
             if (nbits <= 0)
-                throw std::runtime_error(openssl_error(
+                throw std::runtime_error(KeyPair::openssl_error(
                     "crypto::RsaKeyPair: EVP_PKEY_bits failed"));
             bits = static_cast<unsigned int>(nbits);
             EVP_PKEY_free(pkey);
@@ -162,19 +143,19 @@ namespace dqvn::crypto
 
         EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
         if (ctx == nullptr)
-            throw std::runtime_error(openssl_error(
+            throw std::runtime_error(KeyPair::openssl_error(
                 "crypto::RsaKeyPair: EVP_PKEY_CTX_new_id failed"));
 
         EVP_PKEY* pkey = nullptr;
         try {
             if (EVP_PKEY_keygen_init(ctx) <= 0)
-                throw std::runtime_error(openssl_error(
+                throw std::runtime_error(KeyPair::openssl_error(
                     "crypto::RsaKeyPair: EVP_PKEY_keygen_init failed"));
             if (EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, bits) <= 0)
-                throw std::runtime_error(openssl_error(
+                throw std::runtime_error(KeyPair::openssl_error(
                     "crypto::RsaKeyPair: EVP_PKEY_CTX_set_rsa_keygen_bits failed"));
             if (EVP_PKEY_keygen(ctx, &pkey) <= 0)
-                throw std::runtime_error(openssl_error(
+                throw std::runtime_error(KeyPair::openssl_error(
                     "crypto::RsaKeyPair: EVP_PKEY_keygen failed"));
 
             std::vector<uint8_t> priv = der_encode(pkey, true);
@@ -302,34 +283,16 @@ namespace dqvn::crypto
     RsaKeyPair
     RsaKeyPair::load_private_key_pem(const std::string& pem)
     {
-        // BIO_new_mem_buf() takes an int length: a PEM larger than INT_MAX
-        // would truncate, or (once the cast goes negative) be treated as a
-        // NUL-terminated string and read past the end.  PEM keys are a few
-        // hundred bytes, so reject anything that large outright.
-        if (pem.size() > static_cast<size_t>(INT_MAX))
-            throw std::invalid_argument("crypto::RsaKeyPair: PEM is too large");
-        BIO* bio = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
-        if (bio == nullptr)
-            throw std::runtime_error(openssl_error(
-                "crypto::RsaKeyPair: BIO_new_mem_buf failed"));
-
-        EVP_PKEY* pkey = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
-        BIO_free(bio);
-        if (pkey == nullptr)
-            throw std::runtime_error(openssl_error(
-                "crypto::RsaKeyPair: PEM_read_bio_PrivateKey failed"));
-
+        EVP_PKEY* pkey = KeyPair::pem_read_private_key(pem, EVP_PKEY_RSA);
         try {
-            if (EVP_PKEY_id(pkey) != EVP_PKEY_RSA)
-                throw std::invalid_argument(
-                    "crypto::RsaKeyPair: PEM is not an RSA private key");
-
             std::vector<uint8_t> priv = der_encode(pkey, true);
             std::vector<uint8_t> pub = der_encode(pkey, false);
             const int nbits = EVP_PKEY_bits(pkey);
-            if (nbits <= 0)
-                throw std::runtime_error(openssl_error(
+            if (nbits <= 0) {
+                EVP_PKEY_free(pkey);
+                throw std::runtime_error(KeyPair::openssl_error(
                     "crypto::RsaKeyPair: EVP_PKEY_bits failed"));
+            }
             const unsigned int bits = static_cast<unsigned int>(nbits);
             EVP_PKEY_free(pkey);
             pkey = nullptr;
@@ -352,36 +315,21 @@ namespace dqvn::crypto
     RsaKeyPair
     RsaKeyPair::load_private_key_pem_file(const std::string& path)
     {
-        return load_private_key_pem(read_file(path));
+        return load_private_key_pem(dqvn::read_file(path));
     }
 
     RsaKeyPair
     RsaKeyPair::load_public_key_pem(const std::string& pem)
     {
-        // See load_private_key_pem(): BIO_new_mem_buf() takes an int length.
-        if (pem.size() > static_cast<size_t>(INT_MAX))
-            throw std::invalid_argument("crypto::RsaKeyPair: PEM is too large");
-        BIO* bio = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
-        if (bio == nullptr)
-            throw std::runtime_error(openssl_error(
-                "crypto::RsaKeyPair: BIO_new_mem_buf failed"));
-
-        EVP_PKEY* pkey = PEM_read_bio_PUBKEY(bio, nullptr, nullptr, nullptr);
-        BIO_free(bio);
-        if (pkey == nullptr)
-            throw std::runtime_error(openssl_error(
-                "crypto::RsaKeyPair: PEM_read_bio_PUBKEY failed"));
-
+        EVP_PKEY* pkey = KeyPair::pem_read_public_key(pem, EVP_PKEY_RSA);
         try {
-            if (EVP_PKEY_id(pkey) != EVP_PKEY_RSA)
-                throw std::invalid_argument(
-                    "crypto::RsaKeyPair: PEM is not an RSA public key");
-
             std::vector<uint8_t> pub = der_encode(pkey, false);
             const int nbits = EVP_PKEY_bits(pkey);
-            if (nbits <= 0)
-                throw std::runtime_error(openssl_error(
+            if (nbits <= 0) {
+                EVP_PKEY_free(pkey);
+                throw std::runtime_error(KeyPair::openssl_error(
                     "crypto::RsaKeyPair: EVP_PKEY_bits failed"));
+            }
             const unsigned int bits = static_cast<unsigned int>(nbits);
             EVP_PKEY_free(pkey);
             pkey = nullptr;
@@ -404,6 +352,6 @@ namespace dqvn::crypto
     RsaKeyPair
     RsaKeyPair::load_public_key_pem_file(const std::string& path)
     {
-        return load_public_key_pem(read_file(path));
+        return load_public_key_pem(dqvn::read_file(path));
     }
 }

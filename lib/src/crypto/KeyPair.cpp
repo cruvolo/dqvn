@@ -8,22 +8,78 @@
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 
+#include <climits>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace dqvn::crypto
 {
-    namespace
+    // -- shared helpers -------------------------------------------------------
+
+    std::string
+    KeyPair::openssl_error(const char* what)
     {
-        // libcrypto failure message: the operation name plus the OpenSSL error
-        // stack, matching the POC's ERR_error_string()/ERR_get_error() idiom.
-        std::string
-        openssl_error(const char* what)
-        {
-            return std::string(what) + ": " + ERR_error_string(ERR_get_error(), nullptr);
-        }
+        return std::string(what) + ": " + ERR_error_string(ERR_get_error(), nullptr);
     }
+
+    // -- PEM reading ----------------------------------------------------------
+
+    EVP_PKEY*
+    KeyPair::pem_read_private_key(const std::string& pem, int expected_pkey_id)
+    {
+        // BIO_new_mem_buf() takes an int length: a PEM larger than INT_MAX
+        // would truncate, or (once the cast goes negative) be treated as a
+        // NUL-terminated string and read past the end.  PEM keys are a few
+        // hundred bytes, so reject anything that large outright.
+        if (pem.size() > static_cast<size_t>(INT_MAX))
+            throw std::invalid_argument(
+                "crypto::KeyPair: PEM is too large");
+        BIO* bio = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
+        if (bio == nullptr)
+            throw std::runtime_error(openssl_error(
+                "crypto::KeyPair: BIO_new_mem_buf failed"));
+
+        EVP_PKEY* pkey = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
+        BIO_free(bio);
+        if (pkey == nullptr)
+            throw std::runtime_error(openssl_error(
+                "crypto::KeyPair: PEM_read_bio_PrivateKey failed"));
+
+        if (EVP_PKEY_id(pkey) != expected_pkey_id) {
+            EVP_PKEY_free(pkey);
+            throw std::invalid_argument(
+                "crypto::KeyPair: PEM is not a private key of the expected type");
+        }
+        return pkey;
+    }
+
+    EVP_PKEY*
+    KeyPair::pem_read_public_key(const std::string& pem, int expected_pkey_id)
+    {
+        if (pem.size() > static_cast<size_t>(INT_MAX))
+            throw std::invalid_argument(
+                "crypto::KeyPair: PEM is too large");
+        BIO* bio = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
+        if (bio == nullptr)
+            throw std::runtime_error(openssl_error(
+                "crypto::KeyPair: BIO_new_mem_buf failed"));
+
+        EVP_PKEY* pkey = PEM_read_bio_PUBKEY(bio, nullptr, nullptr, nullptr);
+        BIO_free(bio);
+        if (pkey == nullptr)
+            throw std::runtime_error(openssl_error(
+                "crypto::KeyPair: PEM_read_bio_PUBKEY failed"));
+
+        if (EVP_PKEY_id(pkey) != expected_pkey_id) {
+            EVP_PKEY_free(pkey);
+            throw std::invalid_argument(
+                "crypto::KeyPair: PEM is not a public key of the expected type");
+        }
+        return pkey;
+    }
+
+    // -- EVP sign / verify ----------------------------------------------------
 
     std::vector<uint8_t>
     KeyPair::evp_sign(EVP_PKEY* pkey, const std::vector<uint8_t>& data, const EVP_MD* md)

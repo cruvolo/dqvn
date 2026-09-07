@@ -3,13 +3,10 @@
 
 #include "crypto/Ed25519KeyPair.h"
 
-#include <openssl/bio.h>
-#include <openssl/err.h>
-#include <openssl/evp.h>
-#include <openssl/pem.h>
+#include "Util.h"
 
-#include <climits>
-#include <fstream>
+#include <openssl/evp.h>
+
 #include <iterator>
 #include <stdexcept>
 #include <string>
@@ -22,24 +19,6 @@ namespace dqvn::crypto
     {
         constexpr size_t kRawKeyBytes = 32;
 
-        std::string
-        openssl_error(const char* what)
-        {
-            return std::string(what) + ": " + ERR_error_string(ERR_get_error(), nullptr);
-        }
-
-        // Read a whole file into a string.  The POC writes raw key files; the
-        // loaders here read PEM text.
-        std::string
-        read_file(const std::string& path)
-        {
-            std::ifstream in(path, std::ios::binary);
-            if (!in)
-                throw std::runtime_error("crypto::Ed25519KeyPair: cannot open key file: " + path);
-            return std::string((std::istreambuf_iterator<char>(in)),
-                               std::istreambuf_iterator<char>());
-        }
-
         // Extract the raw (32-byte) private or public key from an Ed25519
         // EVP_PKEY, as the POC's generate_keypair() does.
         std::vector<uint8_t>
@@ -49,14 +28,14 @@ namespace dqvn::crypto
             int r = is_private ? EVP_PKEY_get_raw_private_key(pkey, nullptr, &len)
                                : EVP_PKEY_get_raw_public_key(pkey, nullptr, &len);
             if (r <= 0)
-                throw std::runtime_error(openssl_error(
+                throw std::runtime_error(KeyPair::KeyPair::openssl_error(
                     "crypto::Ed25519KeyPair: query raw key length failed"));
 
             std::vector<uint8_t> key(len);
             r = is_private ? EVP_PKEY_get_raw_private_key(pkey, key.data(), &len)
                            : EVP_PKEY_get_raw_public_key(pkey, key.data(), &len);
             if (r <= 0)
-                throw std::runtime_error(openssl_error(
+                throw std::runtime_error(KeyPair::KeyPair::openssl_error(
                     "crypto::Ed25519KeyPair: extract raw key failed"));
             key.resize(len);
             return key;
@@ -83,7 +62,7 @@ namespace dqvn::crypto
         EVP_PKEY* pkey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr,
                                                       private_key.data(), private_key.size());
         if (pkey == nullptr)
-            throw std::runtime_error(openssl_error(
+            throw std::runtime_error(KeyPair::openssl_error(
                 "crypto::Ed25519KeyPair: EVP_PKEY_new_raw_private_key failed"));
 
         try {
@@ -117,16 +96,16 @@ namespace dqvn::crypto
         // Port of POC generate_keypair().
         EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_ED25519, nullptr);
         if (ctx == nullptr)
-            throw std::runtime_error(openssl_error(
+            throw std::runtime_error(KeyPair::openssl_error(
                 "crypto::Ed25519KeyPair: EVP_PKEY_CTX_new_id failed"));
 
         EVP_PKEY* pkey = nullptr;
         try {
             if (EVP_PKEY_keygen_init(ctx) <= 0)
-                throw std::runtime_error(openssl_error(
+                throw std::runtime_error(KeyPair::openssl_error(
                     "crypto::Ed25519KeyPair: EVP_PKEY_keygen_init failed"));
             if (EVP_PKEY_keygen(ctx, &pkey) <= 0)
-                throw std::runtime_error(openssl_error(
+                throw std::runtime_error(KeyPair::openssl_error(
                     "crypto::Ed25519KeyPair: EVP_PKEY_keygen failed"));
 
             std::vector<uint8_t> priv = raw_key(pkey, true);
@@ -185,7 +164,7 @@ namespace dqvn::crypto
         EVP_PKEY* pkey = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr,
                                                      public_bytes_.data(), public_bytes_.size());
         if (pkey == nullptr)
-            throw std::runtime_error(openssl_error(
+            throw std::runtime_error(KeyPair::openssl_error(
                 "crypto::Ed25519KeyPair::public_key_pem: EVP_PKEY_new_raw_public_key failed"));
 
         try {
@@ -210,7 +189,7 @@ namespace dqvn::crypto
         EVP_PKEY* pkey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr,
                                                        private_bytes_.data(), private_bytes_.size());
         if (pkey == nullptr)
-            throw std::runtime_error(openssl_error(
+            throw std::runtime_error(KeyPair::openssl_error(
                 "crypto::Ed25519KeyPair::private_key_pem: EVP_PKEY_new_raw_private_key failed"));
 
         try {
@@ -235,7 +214,7 @@ namespace dqvn::crypto
         EVP_PKEY* pkey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr,
                                                       private_bytes_.data(), private_bytes_.size());
         if (pkey == nullptr)
-            throw std::runtime_error(openssl_error(
+            throw std::runtime_error(KeyPair::openssl_error(
                 "crypto::Ed25519KeyPair::sign: EVP_PKEY_new_raw_private_key failed"));
 
         try {
@@ -257,7 +236,7 @@ namespace dqvn::crypto
         EVP_PKEY* pkey = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr,
                                                      public_bytes_.data(), public_bytes_.size());
         if (pkey == nullptr)
-            throw std::runtime_error(openssl_error(
+            throw std::runtime_error(KeyPair::openssl_error(
                 "crypto::Ed25519KeyPair::verify: EVP_PKEY_new_raw_public_key failed"));
 
         try {
@@ -275,28 +254,8 @@ namespace dqvn::crypto
     Ed25519KeyPair
     Ed25519KeyPair::load_private_key_pem(const std::string& pem)
     {
-        // BIO_new_mem_buf() takes an int length: a PEM larger than INT_MAX
-        // would truncate, or (once the cast goes negative) be treated as a
-        // NUL-terminated string and read past the end.  PEM keys are a few
-        // hundred bytes, so reject anything that large outright.
-        if (pem.size() > static_cast<size_t>(INT_MAX))
-            throw std::invalid_argument("crypto::Ed25519KeyPair: PEM is too large");
-        BIO* bio = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
-        if (bio == nullptr)
-            throw std::runtime_error(openssl_error(
-                "crypto::Ed25519KeyPair: BIO_new_mem_buf failed"));
-
-        EVP_PKEY* pkey = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
-        BIO_free(bio);
-        if (pkey == nullptr)
-            throw std::runtime_error(openssl_error(
-                "crypto::Ed25519KeyPair: PEM_read_bio_PrivateKey failed"));
-
+        EVP_PKEY* pkey = KeyPair::pem_read_private_key(pem, EVP_PKEY_ED25519);
         try {
-            if (EVP_PKEY_id(pkey) != EVP_PKEY_ED25519)
-                throw std::invalid_argument(
-                    "crypto::Ed25519KeyPair: PEM is not an Ed25519 private key");
-
             std::vector<uint8_t> priv = raw_key(pkey, true);
             std::vector<uint8_t> pub = raw_key(pkey, false);
             EVP_PKEY_free(pkey);
@@ -320,31 +279,14 @@ namespace dqvn::crypto
     Ed25519KeyPair
     Ed25519KeyPair::load_private_key_pem_file(const std::string& path)
     {
-        return load_private_key_pem(read_file(path));
+        return load_private_key_pem(dqvn::read_file(path));
     }
 
     Ed25519KeyPair
     Ed25519KeyPair::load_public_key_pem(const std::string& pem)
     {
-        // See load_private_key_pem(): BIO_new_mem_buf() takes an int length.
-        if (pem.size() > static_cast<size_t>(INT_MAX))
-            throw std::invalid_argument("crypto::Ed25519KeyPair: PEM is too large");
-        BIO* bio = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
-        if (bio == nullptr)
-            throw std::runtime_error(openssl_error(
-                "crypto::Ed25519KeyPair: BIO_new_mem_buf failed"));
-
-        EVP_PKEY* pkey = PEM_read_bio_PUBKEY(bio, nullptr, nullptr, nullptr);
-        BIO_free(bio);
-        if (pkey == nullptr)
-            throw std::runtime_error(openssl_error(
-                "crypto::Ed25519KeyPair: PEM_read_bio_PUBKEY failed"));
-
+        EVP_PKEY* pkey = KeyPair::pem_read_public_key(pem, EVP_PKEY_ED25519);
         try {
-            if (EVP_PKEY_id(pkey) != EVP_PKEY_ED25519)
-                throw std::invalid_argument(
-                    "crypto::Ed25519KeyPair: PEM is not an Ed25519 public key");
-
             std::vector<uint8_t> pub = raw_key(pkey, false);
             EVP_PKEY_free(pkey);
             pkey = nullptr;
@@ -367,6 +309,6 @@ namespace dqvn::crypto
     Ed25519KeyPair
     Ed25519KeyPair::load_public_key_pem_file(const std::string& path)
     {
-        return load_public_key_pem(read_file(path));
+        return load_public_key_pem(dqvn::read_file(path));
     }
 }

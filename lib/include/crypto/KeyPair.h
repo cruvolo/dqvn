@@ -74,6 +74,26 @@ namespace dqvn::crypto
         virtual bool verify(const std::vector<uint8_t>& signature,
                             const std::vector<uint8_t>& data) const = 0;
 
+        // --- shared low-level helpers (public; usable from subclass
+        //     anonymous-namespace helpers and external code) ----------------
+
+        // Format an OpenSSL error string with the operation name, matching
+        // the POC's ERR_error_string()/ERR_get_error() idiom.
+        static std::string openssl_error(const char* what);
+
+        // Parse a PEM string as a private key, verify its algorithm matches
+        // `expected_pkey_id`, and return the EVP_PKEY.  The caller takes
+        // ownership (must free with EVP_PKEY_free).  Throws
+        // std::invalid_argument if the PEM holds a different algorithm and
+        // std::runtime_error on any other libcrypto failure.
+        static EVP_PKEY* pem_read_private_key(const std::string& pem,
+                                              int expected_pkey_id);
+
+        // Same as pem_read_private_key() but reads a public-key PEM via
+        // PEM_read_bio_PUBKEY().
+        static EVP_PKEY* pem_read_public_key(const std::string& pem,
+                                             int expected_pkey_id);
+
     protected:
         // One-shot EVP sign/verify, shared by the subclasses.  `md` is the
         // digest for hashed schemes (RSA passes EVP_sha256()); Ed25519 signs
