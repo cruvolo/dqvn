@@ -446,6 +446,13 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
             "hello from " + remote_id + " has no publicKey");
     }
 
+    // Extract the peer's descriptive comment, which is optional.
+    const std::string remote_comment = [&]() -> std::string {
+        if (!payload.contains("comment") || payload["comment"].is_null())
+            return std::string();
+        return payload["comment"].get<std::string>();
+    }();
+
     // Validate the message (signature, timestamps, payload semantics).
     try {
         const crypto::Ed25519KeyPair peer_key =
@@ -490,6 +497,15 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
             Log::debug() << "outbound connection manager: setting peer public key for "
                          << remote_id;
             cache_.set_peer_pubkey(network_, peer, pubkey_pem);
+        }
+
+        // Update the peer's descriptive comment when the hello carries one
+        // that differs from what is already cached.  Always overwrite so a
+        // changed comment propagates.
+        if (!remote_comment.empty() && remote_comment != cached.comment) {
+            Log::debug() << "outbound connection manager: setting peer comment for "
+                         << remote_id << ": \"" << remote_comment << "\"";
+            cache_.set_peer_comment(network_, peer, remote_comment);
         }
     }
 
