@@ -5,11 +5,11 @@
 #define DQVN_LOG_H
 
 #include <boost/log/core/record.hpp>
-#include <boost/log/sources/record_ostream.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <sstream>
 #include <string>
 
 namespace dqvn
@@ -107,7 +107,7 @@ namespace dqvn
             Stream& operator<<(const T& value)
             {
                 if (m_rec)
-                    m_ostr << value;
+                    m_oss << value;
                 return *this;
             }
 
@@ -118,7 +118,7 @@ namespace dqvn
             explicit Stream(boost::log::record&& rec);
 
             boost::log::record m_rec;
-            boost::log::record_ostream m_ostr;
+            std::ostringstream m_oss;
             unsigned int m_exceptions;
         };
 

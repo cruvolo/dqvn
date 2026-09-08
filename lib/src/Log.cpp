@@ -6,8 +6,10 @@
 #include <boost/core/null_deleter.hpp>
 #include <boost/core/uncaught_exceptions.hpp>
 #include <boost/log/attributes/clock.hpp>
+#include <boost/log/attributes/constant.hpp>
 #include <boost/log/attributes/value_extraction.hpp>
 #include <boost/log/core/core.hpp>
+#include <boost/log/detail/default_attribute_names.hpp>
 #include <boost/log/expressions.hpp>
 #include <boost/log/expressions/formatters/date_time.hpp>
 #include <boost/log/sinks/sync_frontend.hpp>
@@ -147,21 +149,25 @@ Log::Stream::Stream(boost::log::record&& rec)
     : m_rec(std::move(rec))
     , m_exceptions(boost::core::uncaught_exceptions())
 {
-    // An empty record (open_record returned no record because the severity is
-    // below every sink's filter) leaves the stream detached: operator<< is a
-    // no-op and the destructor pushes nothing.
-    if (m_rec)
-        m_ostr.attach_record(m_rec);
 }
 
 Log::Stream::~Stream()
 {
-    // Commit the record exactly like boost::log::aux::record_pump does: flush
-    // the composed message into the record, then push it to the core.  The
-    // uncaught-exception check drops a partial record when the streaming
-    // expression itself throws, so unwinding never logs half a message.
+    // Commit the record: set the composed message as the "Message" attribute
+    // and push the record to the core.  The uncaught-exception check drops a
+    // partial record when the streaming expression itself throws, so unwinding
+    // never logs half a message.
+    //
+    // A plain std::ostringstream is used instead of boost::log::record_ostream
+    // to avoid a UBSan false positive in older Boost.Log versions: the
+    // record_ostream internally downcasts a streambuf pointer through the class
+    // hierarchy, which -fsanitize=undefined flags even though the cast is
+    // correct.
     if (m_rec && m_exceptions == boost::core::uncaught_exceptions()) {
-        m_ostr.get_record();
+        const std::string msg = m_oss.str();
+        m_rec.attribute_values().insert(
+            boost::log::aux::default_attribute_names::message(),
+            boost::log::attributes::constant<std::string>(msg).get_value());
         logger().push_record(std::move(m_rec));
     }
 }
