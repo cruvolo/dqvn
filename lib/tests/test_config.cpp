@@ -79,6 +79,10 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testClientAssumePortOutOfRange);
     CPPUNIT_TEST(testNetworkBucketSizeMinZero);
     CPPUNIT_TEST(testNetworkNumBucketsEven);
+    CPPUNIT_TEST(testNodePeerDiscoveryInterval);
+    CPPUNIT_TEST(testClientPeerDiscoveryInterval);
+    CPPUNIT_TEST(testNodePeerDiscoveryIntervalZero);
+    CPPUNIT_TEST(testClientPeerDiscoveryIntervalZero);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -112,6 +116,10 @@ public:
     void testClientAssumePortOutOfRange();
     void testNetworkBucketSizeMinZero();
     void testNetworkNumBucketsEven();
+    void testNodePeerDiscoveryInterval();
+    void testClientPeerDiscoveryInterval();
+    void testNodePeerDiscoveryIntervalZero();
+    void testClientPeerDiscoveryIntervalZero();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
@@ -728,6 +736,58 @@ ConfigSuite::testNetworkNumBucketsEven()
         "{ \"network\": \"test\", \"networks\": ["
         "  { \"name\": \"test\", \"defaultNodePort\": 16230,"
         "    \"numBuckets\": 4 } ] }");
+    CPPUNIT_ASSERT_THROW(
+        dqvn::config::Config(path.string()), std::runtime_error);
+}
+
+void
+ConfigSuite::testNodePeerDiscoveryInterval()
+{
+    // The default value from config-default.jsonc must be present.
+    dqvn::config::Config cfg(scratch_dir() / "config.jsonc");
+    CPPUNIT_ASSERT_EQUAL(300, cfg.node_peer_discovery_interval());
+
+    // Setter and round-trip.
+    cfg.set_node_peer_discovery_interval(600);
+    CPPUNIT_ASSERT_EQUAL(600, cfg.node_peer_discovery_interval());
+
+    cfg.save(scratch_dir() / "config.jsonc");
+    dqvn::config::Config loaded(scratch_dir() / "config.jsonc");
+    CPPUNIT_ASSERT_EQUAL(600, loaded.node_peer_discovery_interval());
+}
+
+void
+ConfigSuite::testClientPeerDiscoveryInterval()
+{
+    // The default value from config-default.jsonc must be present.
+    dqvn::config::Config cfg(scratch_dir() / "config.jsonc");
+    CPPUNIT_ASSERT_EQUAL(300, cfg.client_peer_discovery_interval());
+
+    // Setter and round-trip.
+    cfg.set_client_peer_discovery_interval(450);
+    CPPUNIT_ASSERT_EQUAL(450, cfg.client_peer_discovery_interval());
+
+    cfg.save(scratch_dir() / "config.jsonc");
+    dqvn::config::Config loaded(scratch_dir() / "config.jsonc");
+    CPPUNIT_ASSERT_EQUAL(450, loaded.client_peer_discovery_interval());
+}
+
+void
+ConfigSuite::testNodePeerDiscoveryIntervalZero()
+{
+    const fs::path path = scratch_dir() / "bad-pdi.jsonc";
+    write_text(path,
+        "{ \"network\": \"test\", \"node\": { \"peerDiscoveryInterval\": 0 } }");
+    CPPUNIT_ASSERT_THROW(
+        dqvn::config::Config(path.string()), std::runtime_error);
+}
+
+void
+ConfigSuite::testClientPeerDiscoveryIntervalZero()
+{
+    const fs::path path = scratch_dir() / "bad-client-pdi.jsonc";
+    write_text(path,
+        "{ \"network\": \"test\", \"client\": { \"peerDiscoveryInterval\": 0 } }");
     CPPUNIT_ASSERT_THROW(
         dqvn::config::Config(path.string()), std::runtime_error);
 }

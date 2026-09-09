@@ -8,6 +8,7 @@
 #include "PeerCache.h"
 #include "crypto/KeyPair.h"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -44,12 +45,21 @@ namespace dqvn
 
     // One active or pending TCP connection.  References the remote peer,
     // optional metadata from the peer cache, whether the remote is a node
-    // or client, and the current protocol handshake state.
+    // or client, and the current protocol handshake state.  Discovery
+    // timestamps track the exchange of nodeDiscoveryReq/Resp messages.
     struct Connection {
         Peer peer;
         std::optional<PeerInfo> peer_info;
         ConnectionType type = ConnectionType::node;
         ConnectionState state = ConnectionState::disconnected;
+
+        // Unix timestamp when nodeDiscoveryReq was sent over this connection
+        // (or 0 if it has not been sent).
+        int64_t discovery_req_sent_at = 0;
+
+        // Unix timestamp when nodeDiscoveryResp was received on this
+        // connection (or 0 if it has not been received).
+        int64_t discovery_resp_received_at = 0;
     };
 
     // Base class holding identity, keypair, and connection collection for

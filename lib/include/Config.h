@@ -195,6 +195,10 @@ namespace dqvn::config
         int node_max_clients() const;
         void set_node_max_clients(int count);
 
+        // Seconds between node discovery requests on node-to-node connections.
+        int node_peer_discovery_interval() const;
+        void set_node_peer_discovery_interval(int seconds);
+
         // Node comment, with %%CALLSIGN%% not yet expanded.
         std::string node_comment_raw() const;
         // Node comment with %%CALLSIGN%% replaced by the configured callsign,
@@ -241,6 +245,10 @@ namespace dqvn::config
         // Seconds to wait for a pong reply after sending a ping.
         int client_pong_timeout() const;
         void set_client_pong_timeout(int seconds);
+
+        // Seconds between node discovery requests on client-to-node connections.
+        int client_peer_discovery_interval() const;
+        void set_client_peer_discovery_interval(int seconds);
 
         // Maximum clock skew in seconds for incoming messages from nodes.
         // A message with |now - issuedAt| exceeding this value is rejected.

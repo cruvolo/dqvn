@@ -11,6 +11,7 @@
 // mechanism, which the driver picks up automatically.
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <set>
 #include <string>
@@ -118,6 +119,9 @@ ComponentStateSuite::testConnectionDefaults()
     CPPUNIT_ASSERT(conn.state == dqvn::ConnectionState::disconnected);
     // peer_info defaults to empty
     CPPUNIT_ASSERT(!conn.peer_info.has_value());
+    // Discovery timestamps default to 0 (not sent/received)
+    CPPUNIT_ASSERT_EQUAL(int64_t(0), conn.discovery_req_sent_at);
+    CPPUNIT_ASSERT_EQUAL(int64_t(0), conn.discovery_resp_received_at);
 }
 
 void

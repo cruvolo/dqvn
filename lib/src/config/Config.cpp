@@ -590,6 +590,20 @@ Config::set_node_max_clients(int count)
     document_["node"]["maxClients"] = count;
 }
 
+int
+Config::node_peer_discovery_interval() const
+{
+    return document_["node"].value(
+        "peerDiscoveryInterval",
+        default_document()["node"].value("peerDiscoveryInterval", 300));
+}
+
+void
+Config::set_node_peer_discovery_interval(int seconds)
+{
+    document_["node"]["peerDiscoveryInterval"] = seconds;
+}
+
 std::string
 Config::node_comment_raw() const
 {
@@ -732,6 +746,20 @@ void
 Config::set_client_pong_timeout(int seconds)
 {
     document_["client"]["pongTimeout"] = seconds;
+}
+
+int
+Config::client_peer_discovery_interval() const
+{
+    return document_["client"].value(
+        "peerDiscoveryInterval",
+        default_document()["client"].value("peerDiscoveryInterval", 300));
+}
+
+void
+Config::set_client_peer_discovery_interval(int seconds)
+{
+    document_["client"]["peerDiscoveryInterval"] = seconds;
 }
 
 int
@@ -1131,6 +1159,9 @@ Config::validate() const
         throw std::runtime_error("\"node.maxNodes\" must be positive");
     if (node_val("maxClients").get<int>() <= 0)
         throw std::runtime_error("\"node.maxClients\" must be positive");
+    if (node_val("peerDiscoveryInterval").get<int>() <= 0)
+        throw std::runtime_error(
+            "\"node.peerDiscoveryInterval\" must be a positive number of seconds");
     if (node.contains("listenPort")) {
         const int port = node["listenPort"].get<int>();
         if (port < 1 || port > 65535)
@@ -1166,6 +1197,9 @@ Config::validate() const
     if (client_val("maxClockSkew").get<int>() < 0)
         throw std::runtime_error(
             "\"client.maxClockSkew\" must be non-negative");
+    if (client_val("peerDiscoveryInterval").get<int>() <= 0)
+        throw std::runtime_error(
+            "\"client.peerDiscoveryInterval\" must be a positive number of seconds");
     if (client.contains("assumePort")) {
         const int port = client["assumePort"].get<int>();
         if (port < 1 || port > 65535)
