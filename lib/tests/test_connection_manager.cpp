@@ -15,10 +15,17 @@
 #include <chrono>
 #include <filesystem>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <boost/core/null_deleter.hpp>
+#include <boost/log/core/core.hpp>
+#include <boost/log/expressions.hpp>
+#include <boost/log/sinks/sync_frontend.hpp>
+#include <boost/log/sinks/text_ostream_backend.hpp>
 
 #include <OutboundConnectionManager.h>
 #include <Log.h>
@@ -43,11 +50,13 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(OutboundConnectionManagerSuite);
     CPPUNIT_TEST(testOutboundHelloTimeout);
     CPPUNIT_TEST(testTcpTimeoutCancelledOnConnect);
+    CPPUNIT_TEST(testConnectionStateTransitions);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testOutboundHelloTimeout();
     void testTcpTimeoutCancelledOnConnect();
+    void testConnectionStateTransitions();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectionManagerSuite);
@@ -268,6 +277,147 @@ OutboundConnectionManagerSuite::testTcpTimeoutCancelledOnConnect()
                            handler_called);
     CPPUNIT_ASSERT_MESSAGE("handler error should be empty",
                            handler_error.empty());
+
+    // Clean up.
+    mgr->stop();
+    acceptor.close();
+    server_thread.join();
+    fs::remove_all(tmp_dir);
+}
+
+void
+OutboundConnectionManagerSuite::testConnectionStateTransitions()
+{
+    using namespace dqvn;
+
+    // Set up a TCP listener that accepts a connection and sends a valid
+    // node hello, exactly like testTcpTimeoutCancelledOnConnect.
+    boost::asio::io_context server_io;
+    boost::asio::ip::tcp::acceptor acceptor(server_io);
+    boost::asio::ip::tcp::endpoint listen_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    acceptor.open(listen_ep.protocol());
+    acceptor.bind(listen_ep);
+    acceptor.listen(1);
+
+    const uint16_t listen_port = acceptor.local_endpoint().port();
+
+    auto server_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState server_state("peer-node-id");
+    server_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
+
+    std::thread server_thread(
+        [&acceptor, &server_state, listen_port, &server_io]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(server_io);
+            acceptor.accept(sock, ec);
+            if (ec)
+                return;
+
+            auto payload = std::make_unique<NodeHelloPayload>();
+            payload->id = server_state.id();
+            payload->userAgent = "test-server";
+            payload->listeningOn.push_back(
+                "127.0.0.1:" + std::to_string(listen_port));
+            if (server_state.keypair())
+                payload->publicKey = server_state.keypair()->public_key_pem();
+
+            const auto now = std::chrono::duration_cast<
+                std::chrono::seconds>(
+                    std::chrono::system_clock::now()
+                        .time_since_epoch()).count();
+            Message msg(std::move(payload), server_state, "*", now + 30);
+            const std::string wire = msg.serialize();
+
+            boost::asio::write(sock, boost::asio::buffer(wire), ec);
+        });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-state-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    const std::string cache_path = (tmp_dir / "peers.json").string();
+
+    PeerCache cache(cache_path);
+    const Peer peer{boost::asio::ip::make_address("127.0.0.1"),
+                    listen_port};
+    cache.add("test", peer);
+
+    auto client_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(client_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    bool handler_called = false;
+    std::string handler_error;
+
+    // Set up a log capture sink that accepts debug+ messages so we can
+    // verify state transition log lines from set_current_state().
+    std::ostringstream log_buf;
+    auto capture_sink = boost::make_shared<
+        boost::log::sinks::synchronous_sink<
+            boost::log::sinks::text_ostream_backend>>();
+    capture_sink->locked_backend()->add_stream(
+        boost::shared_ptr<std::ostream>(&log_buf, boost::null_deleter()));
+    capture_sink->set_filter(
+        boost::log::expressions::attr<Severity>("Severity") >= Severity::debug);
+    boost::log::core::get()->add_sink(capture_sink);
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-state-test",
+               0,       // maxRetries (no retries -- expect first-try success)
+               1,       // tcpTimeout (1 second)
+               60,      // maxClockSkew
+               10,      // helloTimeout (10s, should never fire)
+               [&](boost::asio::ip::tcp::socket /*socket*/,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   handler_called = true;
+                   handler_error = std::move(error);
+               });
+
+    io.run();
+
+    boost::log::core::get()->remove_sink(capture_sink);
+
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called",
+                           handler_called);
+    CPPUNIT_ASSERT_MESSAGE("handler error should be empty",
+                           handler_error.empty());
+
+    // Verify the connection state machine reached the final state.
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("should have exactly 1 connection entry",
+                                 std::size_t(1), state.connections().size());
+    const Connection& conn = state.connections()[0];
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("final state should be established",
+                                 ConnectionState::established, conn.state);
+
+    // Verify the debug log shows all four state transitions in order.
+    const std::string log_text = log_buf.str();
+    const std::string port_str = std::to_string(listen_port);
+
+    CPPUNIT_ASSERT_MESSAGE("missing disconnected state transition",
+        log_text.find("connection state: 127.0.0.1:" + port_str
+                       + " -> 0 (new)") != std::string::npos);
+
+    CPPUNIT_ASSERT_MESSAGE("missing connecting state transition",
+        log_text.find("connection state: 127.0.0.1:" + port_str
+                       + " 0 -> 1") != std::string::npos);
+
+    CPPUNIT_ASSERT_MESSAGE("missing hello_wait state transition",
+        log_text.find("connection state: 127.0.0.1:" + port_str
+                       + " 1 -> 2") != std::string::npos);
+
+    CPPUNIT_ASSERT_MESSAGE("missing established state transition",
+        log_text.find("connection state: 127.0.0.1:" + port_str
+                       + " 2 -> 3") != std::string::npos);
 
     // Clean up.
     mgr->stop();

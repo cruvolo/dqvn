@@ -107,7 +107,7 @@ OutboundConnectionManager::OutboundConnectionManager(
 }
 
 void
-OutboundConnectionManager::start(const ComponentState& state,
+OutboundConnectionManager::start(ComponentState& state,
                                   ConnectionType type,
                                   const std::string& userAgent,
                                   int maxRetries,
@@ -195,6 +195,11 @@ OutboundConnectionManager::try_next()
     cache_.record_attempt(network_, peer);
     kRetryCount[peer]++;
 
+    // Create or update the Connection entry as 'disconnected' before the
+    // TCP socket is opened so callers see this peer in the connections()
+    // vector throughout the handshake lifecycle.
+    set_current_state(ConnectionState::disconnected);
+
     // Resolve the peer address.
     const boost::asio::ip::tcp::endpoint endpoint(peer.address, peer.port);
 
@@ -208,6 +213,8 @@ OutboundConnectionManager::try_next()
         fail_attempt("socket open failed: " + ec.message());
         return;
     }
+
+    set_current_state(ConnectionState::connecting);
 
     // Arm the TCP connect timer.
     if (tcpTimeout_ > 0) {
@@ -253,6 +260,9 @@ OutboundConnectionManager::on_connect(const boost::system::error_code& ec)
 
     // TCP is up; cancel the TCP connect timer -- it is no longer needed.
     cancel_tcp_timer();
+
+    // Connection established at TCP level; now waiting for the peer's hello.
+    set_current_state(ConnectionState::hello_wait);
 
     // Read the peer's hello first.
     read_message();
@@ -322,6 +332,7 @@ OutboundConnectionManager::on_hello_written(const boost::system::error_code& ec,
                  << remote_id_;
 
     // Our hello sent and peer's hello validated; connection is established.
+    set_current_state(ConnectionState::established);
     succeed(remote_id_);
 }
 
@@ -555,6 +566,36 @@ OutboundConnectionManager::fail_attempt(const std::string& reason)
 
     // Try the next peer from the cache.
     try_next();
+}
+
+void
+OutboundConnectionManager::set_current_state(ConnectionState s)
+{
+    if (!state_ || !current_candidate_)
+        return;
+
+    const Peer& peer = current_candidate_->first;
+    std::vector<Connection>& conns = state_->connections();
+    auto it = std::find_if(conns.begin(), conns.end(),
+        [&](const Connection& c) { return c.peer == peer; });
+    if (it == conns.end()) {
+        Connection conn;
+        conn.peer = peer;
+        conn.type = type_;
+        conn.state = s;
+        conns.push_back(std::move(conn));
+        Log::debug() << "connection state: "
+                     << dqvn::format_address_port(peer.address.to_string(),
+                                                  peer.port)
+                     << " -> " << static_cast<int>(s) << " (new)";
+    } else {
+        Log::debug() << "connection state: "
+                     << dqvn::format_address_port(peer.address.to_string(),
+                                                  peer.port)
+                     << " " << static_cast<int>(it->state)
+                     << " -> " << static_cast<int>(s);
+        it->state = s;
+    }
 }
 
 void

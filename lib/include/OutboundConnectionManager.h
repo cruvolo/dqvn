@@ -94,7 +94,9 @@ public:
 
     // Begin attempting outbound connections.  The manager selects peers from
     // the cache, opens TCP connections, and performs the hello handshake on
-    // behalf of `state` (which provides the local identity, keypair, comment).
+    // behalf of `state` (which provides the local identity, keypair, comment,
+    // and a connections vector whose ConnectionState is updated as the
+    // handshake progresses).
     //
     // `type` selects which hello variant to send (nodeHello_v1 or
     // clientHello_v1).  `userAgent` is the value sent in the hello payload
@@ -108,7 +110,7 @@ public:
     // `handler` is called exactly once.
     //
     // Must not be called while already running.
-    void start(const ComponentState& state,
+    void start(ComponentState& state,
                ConnectionType type,
                const std::string& userAgent,
                int maxRetries,
@@ -151,6 +153,11 @@ private:
     // throws on parse, validation, or identity-mismatch failure.
     std::string parse_hello_response(const std::string& line);
 
+    // Update the ConnectionState for the current candidate peer in the
+    // caller's ComponentState connections vector.  Creates a Connection entry
+    // if none exists yet for this peer.
+    void set_current_state(ConnectionState s);
+
     // Cancel the hello timer if it is armed.
     void cancel_hello_timer();
 
@@ -166,8 +173,9 @@ private:
     PeerCache& cache_;
     std::string network_;
 
-    // Immutable after start(); set once by start() before any async work.
-    const ComponentState* state_ = nullptr;
+    // Set once by start() before any async work; mutable so the manager can
+    // update connection state on the caller's ComponentState.
+    ComponentState* state_ = nullptr;
     ConnectionType type_ = ConnectionType::unknown;
     ConnectHandler handler_;
     std::string userAgent_;
