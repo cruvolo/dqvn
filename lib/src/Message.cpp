@@ -365,11 +365,15 @@ nlohmann::json
 NodeInfo::to_json() const
 {
     nlohmann::json j;
-    j["id"] = id;
-    j["userAgent"] = userAgent;
-    j["comment"] = comment;
     j["listeningOn"] = listeningOn;
-    j["publicKey"] = publicKey;
+    if (!id.empty())
+        j["id"] = id;
+    if (!userAgent.empty())
+        j["userAgent"] = userAgent;
+    if (!comment.empty())
+        j["comment"] = comment;
+    if (!publicKey.empty())
+        j["publicKey"] = publicKey;
     return j;
 }
 
@@ -378,11 +382,11 @@ NodeInfo::from_json(const nlohmann::json& j)
 {
     NodeInfo n;
     try {
-        n.id = j.at("id").get<std::string>();
-        n.userAgent = j.at("userAgent").get<std::string>();
+        n.id = opt_string(j, "id");
+        n.userAgent = opt_string(j, "userAgent");
         n.comment = opt_string(j, "comment");
         n.listeningOn = j.at("listeningOn").get<std::vector<std::string>>();
-        n.publicKey = j.at("publicKey").get<std::string>();
+        n.publicKey = opt_string(j, "publicKey");
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("nodeDiscoveryResp_v1 node: ") + e.what());
     }
