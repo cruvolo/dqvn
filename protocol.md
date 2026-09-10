@@ -133,7 +133,7 @@ Semantics:
 * `msgId` must not be reused, ever
 * `msgType` indicates the payload message type, e.g. `nodeHello_v1`
 * `ttl` must be decremented for each hop
-* `dest` may be `*` to indicate broadcast messages
+* `dest` may be `*` to indicate broadcast messages or initial hello to unknown connection
 * `sourceRoute`, if present, must be popped as the message traverses hop to hop
 * `seenBy` must be appended to as the message traverses the network
 * `issuedAt` is required and contains the unix timestamp of the message origination
