@@ -54,6 +54,7 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testTcpTimeoutCancelledOnConnect);
     CPPUNIT_TEST(testConnectionStateTransitions);
     CPPUNIT_TEST(testPeerDiscoveryTimer);
+    CPPUNIT_TEST(testDiscoveryRespMergedIntoCache);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -61,6 +62,7 @@ public:
     void testTcpTimeoutCancelledOnConnect();
     void testConnectionStateTransitions();
     void testPeerDiscoveryTimer();
+    void testDiscoveryRespMergedIntoCache();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectionManagerSuite);
@@ -583,5 +585,198 @@ OutboundConnectionManagerSuite::testPeerDiscoveryTimer()
     mgr->stop();
     acceptor.close();
     server_thread.join();
+    fs::remove_all(tmp_dir);
+}
+
+void
+OutboundConnectionManagerSuite::testDiscoveryRespMergedIntoCache()
+{
+    using namespace dqvn;
+
+    // Set up a TCP listener that accepts one connection, sends a valid node
+    // hello, reads the client hello, and then sends a nodeDiscoveryResp_v1
+    // containing test peers.  The OCM's established read loop processes the
+    // response and merges the peers into the PeerCache.
+    boost::asio::io_context server_io;
+    boost::asio::ip::tcp::acceptor acceptor(server_io);
+    boost::asio::ip::tcp::endpoint listen_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    acceptor.open(listen_ep.protocol());
+    acceptor.bind(listen_ep);
+    acceptor.listen(1);
+
+    const uint16_t listen_port = acceptor.local_endpoint().port();
+
+    auto server_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState server_state("peer-node-id");
+    server_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
+
+    std::thread server_thread(
+        [&acceptor, &server_state, listen_port, &server_io]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(server_io);
+            acceptor.accept(sock, ec);
+            if (ec)
+                return;
+
+            // Send a valid NodeHello.
+            {
+                auto payload = std::make_unique<NodeHelloPayload>();
+                payload->id = server_state.id();
+                payload->userAgent = "test-server";
+                payload->listeningOn.push_back(
+                    "127.0.0.1:" + std::to_string(listen_port));
+                if (server_state.keypair())
+                    payload->publicKey =
+                        server_state.keypair()->public_key_pem();
+
+                const auto now = std::chrono::duration_cast<
+                    std::chrono::seconds>(
+                        std::chrono::system_clock::now()
+                            .time_since_epoch()).count();
+                Message msg(std::move(payload), server_state, "*", now + 30);
+                const std::string wire = msg.serialize();
+                boost::asio::write(sock, boost::asio::buffer(wire), ec);
+            }
+
+            // Read the client hello response (required before the OCM
+            // transitions to established and starts the read loop).
+            {
+                boost::asio::streambuf buf;
+                boost::asio::read_until(sock, buf, '\n', ec);
+                if (ec)
+                    return;
+            }
+
+            // Build and send a nodeDiscoveryResp_v1.
+            {
+                auto resp = std::make_unique<NodeDiscoveryRespPayload>();
+
+                // Peer 1: addressable node with all identity fields.
+                NodeInfo n1;
+                n1.id = "peer-one-id";
+                n1.userAgent = "peer-one-agent";
+                n1.comment = "peer one comment";
+                n1.publicKey =
+                    crypto::Ed25519KeyPair::generate().public_key_pem();
+                n1.listeningOn.push_back("127.0.0.1:9999");
+
+                // Peer 2: identity-only (no listeningOn).
+                NodeInfo n2;
+                n2.id = "peer-two-id";
+                n2.userAgent = "peer-two-agent";
+                n2.comment = "peer two comment";
+                n2.publicKey =
+                    crypto::Ed25519KeyPair::generate().public_key_pem();
+                // listeningOn intentionally left empty.
+
+                // Peer 3: duplicate of peer 1 (same address) -- should not
+                // be added a second time.
+                NodeInfo n3;
+                n3.id = "peer-one-id";
+                n3.userAgent = "peer-one-agent-v2";
+                n3.comment = "peer one updated";
+                n3.publicKey =
+                    crypto::Ed25519KeyPair::generate().public_key_pem();
+                n3.listeningOn.push_back("127.0.0.1:9999");
+
+                resp->nodes.push_back(n1);
+                resp->nodes.push_back(n2);
+                resp->nodes.push_back(n3);
+
+                const auto now = std::chrono::duration_cast<
+                    std::chrono::seconds>(
+                        std::chrono::system_clock::now()
+                            .time_since_epoch()).count();
+                Message msg(std::move(resp), server_state,
+                            "test-client-id", now + 30);
+                const std::string wire = msg.serialize();
+                boost::asio::write(sock, boost::asio::buffer(wire), ec);
+            }
+        });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-merge-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    const std::string cache_path = (tmp_dir / "peers.json").string();
+
+    PeerCache cache(cache_path);
+    const Peer server_peer{boost::asio::ip::make_address("127.0.0.1"),
+                            listen_port};
+    cache.add("test", server_peer);
+
+    auto client_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(client_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    bool handler_called = false;
+    std::string handler_error;
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-merge-test",
+               0,       // maxRetries (expect first-try success)
+               1,       // tcpTimeout (1 second)
+               60,      // maxClockSkew
+               10,      // helloTimeout (10s, should never fire)
+               0,       // peerDiscoveryInterval (0 = disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   handler_called = true;
+                   handler_error = std::move(error);
+               });
+
+    io.run();
+
+    // Wait for the server thread to finish (socket close signals the OCM
+    // read loop to stop, allowing io.run() to return).
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called",
+                           handler_called);
+    CPPUNIT_ASSERT_MESSAGE("handler error should be empty",
+                           handler_error.empty());
+
+    // Verify Peer 1 was added to the cache with all identity fields.
+    const Peer peer1{boost::asio::ip::make_address("127.0.0.1"), 9999};
+    auto info1 = cache.peer_info("test", peer1);
+    CPPUNIT_ASSERT_MESSAGE("peer1 should be in address cache",
+                           info1.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("peer-one-id"), info1->id);
+    CPPUNIT_ASSERT_EQUAL(std::string("peer-one-agent"), info1->userAgent);
+    CPPUNIT_ASSERT_EQUAL(std::string("peer one comment"), info1->comment);
+    CPPUNIT_ASSERT_MESSAGE("peer1 pubkey should be non-empty",
+                           !info1->pubkey.empty());
+
+    // Verify Peer 2 (identity-only) was added.
+    CPPUNIT_ASSERT_MESSAGE("peer2 identity should be in cache",
+                           cache.has_identity("test", "peer-two-id"));
+    auto info2 = cache.identity_info("test", "peer-two-id");
+    CPPUNIT_ASSERT_MESSAGE("peer2 identity info should exist",
+                           info2.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("peer-two-agent"), info2->userAgent);
+    CPPUNIT_ASSERT_EQUAL(std::string("peer two comment"), info2->comment);
+    CPPUNIT_ASSERT_MESSAGE("peer2 pubkey should be non-empty",
+                           !info2->pubkey.empty());
+
+    // Verify the server peer is still in the cache (not disturbed by the
+    // merge of discovery response peers).
+    const Peer server_peer_check{
+        boost::asio::ip::make_address("127.0.0.1"), listen_port};
+    CPPUNIT_ASSERT_MESSAGE("server peer should still be in cache",
+                           cache.contains("test", server_peer_check));
+
+    // Clean up.
+    mgr->stop();
+    acceptor.close();
     fs::remove_all(tmp_dir);
 }

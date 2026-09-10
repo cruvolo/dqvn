@@ -22,6 +22,9 @@
 namespace dqvn
 {
 
+// Forward declarations.
+class Message;
+
 // ---------------------------------------------------------------------------
 // PeerSelection
 // ---------------------------------------------------------------------------
@@ -162,6 +165,11 @@ private:
     // Dispatch an established-state message by type, logging unhandled types
     // at debug level.
     void dispatch_established(const std::string& line);
+
+    // Handle a nodeDiscoveryResp_v1 message: decode the payload and merge peer
+    // information into the PeerCache (addressable peers and identity-only
+    // records).
+    void handle_nodeDiscoveryResp(const Message& msg);
 
     // Parse the peer's hello message and extract the remote id.
     // Validates the message (signature, timestamps, etc.) and checks the

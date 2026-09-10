@@ -9,6 +9,8 @@
 #include <Message.h>
 #include <Util.h>
 
+#include <PublicIpAddress.h>
+
 #include <crypto/Ed25519KeyPair.h>
 
 #include <boost/asio/buffer.hpp>
@@ -553,8 +555,7 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
         const std::string& msg_type = msg.header().msgType;
 
         if (msg_type == "nodeDiscoveryResp_v1") {
-            Log::debug() << "outbound connection manager: received nodeDiscoveryResp_v1";
-            // TODO: integrate discovered peers into the PeerCache.
+            handle_nodeDiscoveryResp(msg);
         } else {
             Log::debug() << "outbound connection manager: unhandled msgType "
                          << msg_type << " in established, ignoring";
@@ -563,6 +564,67 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
         Log::warn() << "outbound connection manager: bad frame in established: "
                      << e.what();
     }
+}
+
+void
+OutboundConnectionManager::handle_nodeDiscoveryResp(const Message& msg)
+{
+    Log::debug() << "outbound connection manager: received nodeDiscoveryResp_v1";
+
+    // Decode and parse the payload.
+    const std::string payload_json_str = [&]() {
+        const std::vector<uint8_t> bytes = Base64::decode(msg.header().payload);
+        return Bytes::to_string(bytes);
+    }();
+
+    NodeDiscoveryRespPayload resp;
+    resp.from_json(nlohmann::json::parse(payload_json_str));
+
+    int added = 0;
+    for (const NodeInfo& node : resp.nodes) {
+        if (node.listeningOn.empty()) {
+            // No address known; store as identity-only if we have an id.
+            if (!node.id.empty()) {
+                if (cache_.add_identity(network_, node.id,
+                                        node.publicKey,
+                                        node.userAgent,
+                                        node.comment))
+                    ++added;
+            }
+            continue;
+        }
+
+        // Parse each listening address and add the peer.
+        for (const std::string& addr_str : node.listeningOn) {
+            const std::optional<Peer> parsed = parse_advertise_addr(addr_str);
+            if (!parsed) {
+                Log::warn() << "outbound connection manager: "
+                            << "discovery resp has unparseable address \""
+                            << addr_str << "\", skipping";
+                continue;
+            }
+            const Peer peer = *parsed;
+
+            // Add to cache if new.
+            if (!cache_.add(network_, peer))
+                continue;
+
+            // Set identity fields from the discovery response.
+            if (!node.id.empty())
+                cache_.set_peer_id(network_, peer, node.id);
+            if (!node.publicKey.empty())
+                cache_.set_peer_pubkey(network_, peer, node.publicKey);
+            if (!node.userAgent.empty())
+                cache_.set_peer_userAgent(network_, peer, node.userAgent);
+            if (!node.comment.empty())
+                cache_.set_peer_comment(network_, peer, node.comment);
+
+            ++added;
+        }
+    }
+
+    Log::debug() << "outbound connection manager: "
+                 << added << " new peers from nodeDiscoveryResp";
 }
 
 std::string
