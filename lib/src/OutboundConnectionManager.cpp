@@ -326,7 +326,7 @@ OutboundConnectionManager::send_hello()
 
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
-    Message msg(std::move(payload), *state_, "*", now + 30);
+    Message msg(std::move(payload), *state_, remote_id_, now + 30);
     const std::string wire = msg.serialize();
 
     // Trace-log the outgoing hello header and payload.
@@ -644,7 +644,7 @@ OutboundConnectionManager::on_discovery_timer(const boost::system::error_code& e
         auto payload = std::make_unique<NodeDiscoveryReqPayload>();
         payload->reqCount = 32;
 
-        Message msg(std::move(payload), *state_, "*", now + 30);
+        Message msg(std::move(payload), *state_, remote_id_, now + 30);
         const std::string wire = msg.serialize();
 
         // Trace-log the outgoing discovery request header and payload.
