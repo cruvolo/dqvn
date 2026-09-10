@@ -1839,7 +1839,7 @@ public:
         const std::string reply = make_hello_frame("nodeHello_v1");
         client.send_line(reply);
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "hello_wait -> established (nodeHello_v1)", 3000));
+            "hello_wait -> established (nodeHello_v1, id=test-client-id)", 3000));
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 
@@ -1860,7 +1860,7 @@ public:
         const std::string reply = make_hello_frame("clientHello_v1");
         client.send_line(reply);
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "hello_wait -> established (clientHello_v1)", 3000));
+            "hello_wait -> established (clientHello_v1, id=test-client-id)", 3000));
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 
@@ -1974,7 +1974,7 @@ public:
 
         // Drain for a bit to let both connections' hello sends appear.
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "hello_wait -> established (clientHello_v1)", 3000));
+            "hello_wait -> established (clientHello_v1, id=test-client-id)", 3000));
 
         // Count "sending nodeHello_v1" occurrences across both stdout and
         // stderr (with --logstderr all node output goes to stderr).

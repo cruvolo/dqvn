@@ -82,11 +82,13 @@ make_bind_exclusive(boost::asio::ip::tcp::acceptor& acceptor,
 
 TcpServer::TcpServer(boost::asio::io_context& io,
                      NodeState& node,
+                     dqvn::PeerCache& cache,
                      int hello_timeout,
                      const std::string& bind_addr,
                      uint16_t port)
     : acceptor_(io)
     , node_(node)
+    , peer_cache_(cache)
     , hello_timeout_(hello_timeout)
     , port_(port)
 {
@@ -196,7 +198,8 @@ TcpServer::do_accept()
             // create and start the PeerConnection handler.
             const size_t conn_idx = node_.add_connection({});
             auto conn = std::make_shared<PeerConnection>(std::move(socket),
-                                                         node_, conn_idx,
+                                                         node_, peer_cache_,
+                                                         conn_idx,
                                                          hello_timeout_);
             conn->start();
             do_accept();

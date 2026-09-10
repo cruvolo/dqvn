@@ -14,6 +14,8 @@
 #include <string>
 
 #include <ComponentState.h>
+#include <Message.h>
+#include <PeerCache.h>
 
 #include "NodeState.h"
 
@@ -43,6 +45,7 @@ namespace dqvn::node
         // that this peer occupies.
         PeerConnection(boost::asio::ip::tcp::socket socket,
                        NodeState& node,
+                       dqvn::PeerCache& cache,
                        size_t conn_idx,
                        int hello_timeout);
 
@@ -80,10 +83,17 @@ namespace dqvn::node
         // handshake state.
         void handle_frame(const std::string& line);
 
+        // Handle an incoming nodeDiscoveryReq_v1: build a nodeDiscoveryResp_v1
+        // with up to reqCount peers from the cache, sorted by last successful
+        // connection (most recent first), excluding the requesting peer.
+        void handle_discovery_req(const Message& msg);
+
         boost::asio::ip::tcp::socket socket_;
         std::string origin_;
+        std::string remote_id_;   // peer's node id, captured from hello
         ConnectionState state_ = ConnectionState::disconnected;
         NodeState& node_;
+        dqvn::PeerCache& peer_cache_;
         size_t conn_idx_;
         int hello_timeout_ = 10;
 

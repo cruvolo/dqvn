@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <string>
 
+#include <PeerCache.h>
+
 #include "NodeState.h"
 
 namespace dqvn
@@ -49,6 +51,7 @@ public:
     // fatal to the node.
     TcpServer(boost::asio::io_context& io,
               NodeState& node,
+              dqvn::PeerCache& cache,
               int hello_timeout,
               const std::string& bind_addr = "IP_ADDR_ANY",
               uint16_t port = kDefaultPort);
@@ -62,6 +65,7 @@ private:
 
     boost::asio::ip::tcp::acceptor acceptor_;
     NodeState& node_;
+    dqvn::PeerCache& peer_cache_;
     int hello_timeout_ = 10;
     uint16_t port_ = 0;
     std::string family_note_;   // e.g. "ipv6 dual-stack" or "ipv4 only"

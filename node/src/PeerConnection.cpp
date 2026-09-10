@@ -5,6 +5,7 @@
 
 #include <Log.h>
 #include <Message.h>
+#include <PeerCache.h>
 #include <Util.h>
 
 #include <boost/asio/buffer.hpp>
@@ -12,6 +13,8 @@
 #include <boost/asio/write.hpp>
 #include <boost/system/error_code.hpp>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <istream>
 #include <memory>
@@ -26,10 +29,12 @@ namespace dqvn::node
 
 PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
                                NodeState& node,
+                               dqvn::PeerCache& cache,
                                size_t conn_idx,
                                int hello_timeout)
     : socket_(std::move(socket))
     , node_(node)
+    , peer_cache_(cache)
     , conn_idx_(conn_idx)
     , hello_timeout_(hello_timeout)
     , hello_timer_(socket_.get_executor())
@@ -253,8 +258,14 @@ PeerConnection::handle_frame(const std::string& line)
             boost::system::error_code timer_ec;
             hello_timer_.cancel(timer_ec);
 
+            // Capture the peer's node id from the hello's src field so
+            // subsequent messages (e.g. nodeDiscoveryReq) can be dispatched
+            // with the peer identity known.
+            remote_id_ = parsed->header().src;
+
             Log::info() << "connection " << origin_
-                        << ": hello_wait -> established (" << msg_type << ")";
+                        << ": hello_wait -> established (" << msg_type
+                        << ", id=" << remote_id_ << ")";
             set_state(ConnectionState::established);
         } else {
             // Any other message type in hello_wait is unexpected but not
@@ -263,10 +274,142 @@ PeerConnection::handle_frame(const std::string& line)
                         << ": unexpected msgType " << msg_type
                         << " in hello_wait, ignoring";
         }
+    } else if (state_ == ConnectionState::established) {
+        // Dispatch messages received in the established state.
+        if (msg_type == "nodeDiscoveryReq_v1") {
+            handle_discovery_req(*parsed);
+        } else {
+            Log::debug() << "connection " << origin_
+                         << ": unhandled msgType " << msg_type
+                         << " in established, ignoring";
+        }
     }
-    // For future states (established, etc.) the message would be dispatched
-    // to a handler here.  This task only covers the handshake, so we do
-    // not process messages in established yet.
+}
+
+void
+PeerConnection::handle_discovery_req(const Message& msg)
+{
+    // Extract the requested count from the payload.
+    const auto& req_payload =
+        static_cast<const NodeDiscoveryReqPayload&>(msg.payload());
+    const int req_count = req_payload.reqCount;
+    if (req_count <= 0)
+        return;
+
+    Log::debug() << "connection " << origin_
+                 << ": handling nodeDiscoveryReq (count=" << req_count << ")";
+
+    // Get all cached peers for the current network.
+    const std::map<Peer, PeerInfo> all_peers =
+        peer_cache_.peers_with_info(node_.network());
+
+    // Consolidate entries by id: peers sharing the same id (the same node
+    // reachable on multiple addresses) are merged into a single NodeInfo
+    // with multiple listeningOn entries.  Anonymous peers (no id) are kept
+    // as separate entries.
+    struct Consolidated {
+        NodeInfo node_info;
+        int64_t lastConnect = 0;
+    };
+    std::map<std::string, Consolidated> consolidated;
+
+    for (const auto& entry : all_peers) {
+        const Peer& peer = entry.first;
+        const PeerInfo& info = entry.second;
+
+        // Skip the requesting peer itself.
+        if (!remote_id_.empty() && info.id == remote_id_)
+            continue;
+
+        if (info.id.empty()) {
+            // Anonymous peer: create a separate entry keyed by address:port
+            // so the same (id-less) peer on multiple ports stays distinct.
+            const std::string anon_key =
+                dqvn::format_address_port(peer.address.to_string(),
+                                          peer.port);
+            Consolidated& c = consolidated[anon_key];
+            c.node_info.comment = info.comment;
+            c.node_info.id.clear();
+            c.node_info.publicKey = info.pubkey;
+            c.node_info.listeningOn.push_back(anon_key);
+            if (info.lastConnect > c.lastConnect)
+                c.lastConnect = info.lastConnect;
+            continue;
+        }
+
+        auto [it, inserted] = consolidated.try_emplace(info.id);
+        Consolidated& c = it->second;
+        if (inserted) {
+            c.node_info.id = info.id;
+            c.node_info.comment = info.comment;
+            c.node_info.publicKey = info.pubkey;
+        }
+        // Append the listening address (may be a duplicate if the same
+        // address:port is cached; the protocol consumer handles dedup).
+        c.node_info.listeningOn.push_back(
+            dqvn::format_address_port(peer.address.to_string(),
+                                      peer.port));
+        // Track the best lastConnect across all entries for this id.
+        if (info.lastConnect > c.lastConnect)
+            c.lastConnect = info.lastConnect;
+    }
+
+    // Sort by lastConnect descending (most recently connected first).
+    // Peers that have never connected (lastConnect == 0) sort to the end.
+    std::vector<std::pair<int64_t, std::string>> sorted;
+    sorted.reserve(consolidated.size());
+    for (const auto& kv : consolidated)
+        sorted.emplace_back(kv.second.lastConnect, kv.first);
+    std::sort(sorted.begin(), sorted.end(),
+        [](const auto& a, const auto& b) {
+            if (a.first != b.first)
+                return a.first > b.first;
+            return a.second < b.second;
+        });
+
+    // Take only the requested number.
+    const std::size_t count = std::min(
+        static_cast<std::size_t>(req_count), sorted.size());
+    if (count == 0) {
+        Log::debug() << "connection " << origin_
+                     << ": no peers to return in nodeDiscoveryResp";
+        // Still send a response with an empty nodes list.
+    }
+
+    // Build the response payload.
+    auto resp = std::make_unique<NodeDiscoveryRespPayload>();
+    resp->nodes.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const Consolidated& c = consolidated[sorted[i].second];
+        resp->nodes.push_back(c.node_info);
+    }
+
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    Message response(std::move(resp), node_,
+                     msg.header().src, now + 30);
+    const std::string wire = response.serialize();
+
+    // Trace-log the outgoing response.
+    dqvn::trace_outgoing(origin_, response);
+
+    auto self = shared_from_this();
+    boost::asio::async_write(
+        socket_, boost::asio::buffer(wire),
+        [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
+            if (ec) {
+                Log::warn() << "connection " << origin_
+                            << ": write discovery response failed: "
+                            << ec.message();
+            }
+        });
+
+    // Update the discovery response timestamp in the connection tracking.
+    node_.update_connection_discovery_resp(conn_idx_, now);
+
+    Log::debug() << "connection " << origin_
+                 << ": sent nodeDiscoveryResp with " << count << " peers";
 }
 
 void

@@ -43,6 +43,10 @@ namespace dqvn::node
         // async handler that fires after close).
         void update_connection_state(size_t idx, ConnectionState s);
 
+        // Update the discovery_resp_received_at timestamp on the connection
+        // at `idx`.  Silently ignores an out-of-range index.
+        void update_connection_discovery_resp(size_t idx, int64_t ts);
+
         // Mark the connection at `idx` as closed.  For now the slot remains
         // in the vector; slot reclamation comes with a later milestone.
         void remove_connection(size_t idx);

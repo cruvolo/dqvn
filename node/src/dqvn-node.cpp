@@ -493,7 +493,7 @@ main(int argc, char* argv[])
             node_state->set_listening_on(addrs);
         }
 
-        dqvn::node::TcpServer server(io, *node_state,
+        dqvn::node::TcpServer server(io, *node_state, peer_cache,
                                 cfg.node_hello_timeout(),
                                 listen_addr, listen_port);
         server.start();

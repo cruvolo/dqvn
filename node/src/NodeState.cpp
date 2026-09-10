@@ -35,4 +35,11 @@ NodeState::remove_connection(size_t idx)
     // later milestone that manages connection lifecycle more actively.
 }
 
+void
+NodeState::update_connection_discovery_resp(size_t idx, int64_t ts)
+{
+    if (idx < connections_.size())
+        connections_[idx].discovery_resp_received_at = ts;
+}
+
 } // namespace dqvn::node
