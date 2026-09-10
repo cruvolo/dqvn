@@ -10,7 +10,10 @@ all:
 
 #preparation
 prep:
-	$(MAKE) outdirs stamp derived depend
+	$(MAKE) outdirs
+	$(MAKE) stamp
+	$(MAKE) derived
+	$(MAKE) depend
 
 
 # recurse to subdirectories
