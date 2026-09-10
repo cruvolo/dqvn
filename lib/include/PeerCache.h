@@ -28,6 +28,7 @@ namespace dqvn
         int connectSuccessCount = 0;
         std::string id;                   // peer identity string
         std::string pubkey;               // PEM-encoded public key
+        std::string userAgent;            // user agent string from hello
         std::string comment;              // freeform comment
     };
 
@@ -109,6 +110,8 @@ namespace dqvn
                          const std::string& id);
         void set_peer_pubkey(const std::string& network, const Peer& peer,
                              const std::string& pubkey);
+        void set_peer_userAgent(const std::string& network, const Peer& peer,
+                                const std::string& userAgent);
         void set_peer_comment(const std::string& network, const Peer& peer,
                               const std::string& comment);
 
@@ -122,6 +125,7 @@ namespace dqvn
         // nothing when it is already present (deduplicated by id).
         bool add_identity(const std::string& network, const std::string& id,
                           const std::string& pubkey = "",
+                          const std::string& userAgent = "",
                           const std::string& comment = "");
 
         // True when an identity with `id` is cached for `network`.

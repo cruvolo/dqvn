@@ -85,6 +85,8 @@ peer_entry_from_json(const nlohmann::json& j)
         info.pubkey = j["pubkey"].get<std::string>();
     if (j.contains("comment") && !j["comment"].is_null())
         info.comment = j["comment"].get<std::string>();
+    if (j.contains("userAgent") && !j["userAgent"].is_null())
+        info.userAgent = j["userAgent"].get<std::string>();
     return {peer, info};
 }
 
@@ -117,6 +119,7 @@ peer_entry_to_json(const Peer& peer, const PeerInfo& info)
     j["id"] = info.id.empty() ? nullptr : nlohmann::json(info.id);
     j["pubkey"] = info.pubkey.empty() ? nullptr : nlohmann::json(info.pubkey);
     j["comment"] = info.comment.empty() ? nullptr : nlohmann::json(info.comment);
+    j["userAgent"] = info.userAgent.empty() ? nullptr : nlohmann::json(info.userAgent);
     return j;
 }
 
@@ -134,6 +137,8 @@ identity_entry_from_json(const nlohmann::json& j)
         info.pubkey = j["pubkey"].get<std::string>();
     if (j.contains("comment") && !j["comment"].is_null())
         info.comment = j["comment"].get<std::string>();
+    if (j.contains("userAgent") && !j["userAgent"].is_null())
+        info.userAgent = j["userAgent"].get<std::string>();
     if (j.contains("lastAttempt") && !j["lastAttempt"].is_null())
         info.lastAttempt = j["lastAttempt"].get<int64_t>();
     if (j.contains("lastConnect") && !j["lastConnect"].is_null())
@@ -156,6 +161,7 @@ identity_entry_to_json(const PeerInfo& info)
     j["id"] = info.id.empty() ? nullptr : nlohmann::json(info.id);
     j["pubkey"] = info.pubkey.empty() ? nullptr : nlohmann::json(info.pubkey);
     j["comment"] = info.comment.empty() ? nullptr : nlohmann::json(info.comment);
+    j["userAgent"] = info.userAgent.empty() ? nullptr : nlohmann::json(info.userAgent);
     j["lastAttempt"] = info.lastAttempt != 0 ? nlohmann::json(info.lastAttempt) : nullptr;
     j["lastConnect"] = info.lastConnect != 0 ? nlohmann::json(info.lastConnect) : nullptr;
     j["connectAttemptCount"] = info.connectAttemptCount;
@@ -500,9 +506,18 @@ PeerCache::set_peer_comment(const std::string& network, const Peer& peer,
     save();
 }
 
+void
+PeerCache::set_peer_userAgent(const std::string& network, const Peer& peer,
+                              const std::string& userAgent)
+{
+    peer_info_ref(network, peer).userAgent = userAgent;
+    save();
+}
+
 bool
 PeerCache::add_identity(const std::string& network, const std::string& id,
                          const std::string& pubkey,
+                         const std::string& userAgent,
                          const std::string& comment)
 {
     if (id.empty())
@@ -513,6 +528,7 @@ PeerCache::add_identity(const std::string& network, const std::string& id,
         return false;  // already cached: no state change, no write
     result.first->second.id = id;
     result.first->second.pubkey = pubkey;
+    result.first->second.userAgent = userAgent;
     result.first->second.comment = comment;
     save();
     return true;

@@ -118,6 +118,8 @@ class PeerCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testAddIdentityDuplicate);
     CPPUNIT_TEST(testIdentityPerNetworkIsolation);
     CPPUNIT_TEST(testIdentityPersistsAndReloads);
+    CPPUNIT_TEST(testIdentityUserAgentPersists);
+    CPPUNIT_TEST(testAddressPeerUserAgentPersists);
     CPPUNIT_TEST(testIdentityJsonFormat);
     CPPUNIT_TEST(testRemoveIdentity);
     CPPUNIT_TEST(testIdentityDoesNotAppearInPeers);
@@ -177,6 +179,8 @@ public:
     void testAddIdentityDuplicate();
     void testIdentityPerNetworkIsolation();
     void testIdentityPersistsAndReloads();
+    void testIdentityUserAgentPersists();
+    void testAddressPeerUserAgentPersists();
     void testIdentityJsonFormat();
     void testRemoveIdentity();
     void testIdentityDoesNotAppearInPeers();
@@ -906,6 +910,7 @@ PeerCacheSuite::testSetPeerIdentity()
     cache.set_peer_id("test", peer, "abc-123");
     cache.set_peer_pubkey("test", peer, "-----BEGIN PUBLIC KEY-----\nABCD\n-----END PUBLIC KEY-----");
     cache.set_peer_comment("test", peer, "a reliable peer");
+    cache.set_peer_userAgent("test", peer, "dqvn-client/1.0");
 
     const std::optional<dqvn::PeerInfo> info = cache.peer_info("test", peer);
     CPPUNIT_ASSERT(info.has_value());
@@ -913,6 +918,7 @@ PeerCacheSuite::testSetPeerIdentity()
     CPPUNIT_ASSERT_EQUAL(std::string("-----BEGIN PUBLIC KEY-----\nABCD\n-----END PUBLIC KEY-----"),
                          info->pubkey);
     CPPUNIT_ASSERT_EQUAL(std::string("a reliable peer"), info->comment);
+    CPPUNIT_ASSERT_EQUAL(std::string("dqvn-client/1.0"), info->userAgent);
 }
 
 // All new PeerInfo fields survive a save and reload of the cache file, and the
@@ -928,6 +934,7 @@ PeerCacheSuite::testNewFieldsPersistAndReload()
         cache.set_peer_id("test", peer, "peer-uuid");
         cache.set_peer_pubkey("test", peer, "pem-data");
         cache.set_peer_comment("test", peer, "hello");
+        cache.set_peer_userAgent("test", peer, "dqvn-node/1.0");
         cache.record_attempt("test", peer);
         cache.record_connect("test", peer);
     }
@@ -945,6 +952,7 @@ PeerCacheSuite::testNewFieldsPersistAndReload()
     CPPUNIT_ASSERT_EQUAL(std::string("peer-uuid"), info->id);
     CPPUNIT_ASSERT_EQUAL(std::string("pem-data"), info->pubkey);
     CPPUNIT_ASSERT_EQUAL(std::string("hello"), info->comment);
+    CPPUNIT_ASSERT_EQUAL(std::string("dqvn-node/1.0"), info->userAgent);
 }
 
 // An old-format cache file (address+port only) loads without error, and every
@@ -1004,6 +1012,7 @@ PeerCacheSuite::testPeersWithInfo()
     cache.add("test", p1);
     cache.add("test", p2);
     cache.set_peer_comment("test", p1, "first");
+    cache.set_peer_userAgent("test", p1, "agent-one");
 
     const std::map<dqvn::Peer, dqvn::PeerInfo> with_info =
         cache.peers_with_info("test");
@@ -1011,10 +1020,12 @@ PeerCacheSuite::testPeersWithInfo()
     auto it = with_info.find(p1);
     CPPUNIT_ASSERT(it != with_info.end());
     CPPUNIT_ASSERT_EQUAL(std::string("first"), it->second.comment);
+    CPPUNIT_ASSERT_EQUAL(std::string("agent-one"), it->second.userAgent);
 
     it = with_info.find(p2);
     CPPUNIT_ASSERT(it != with_info.end());
     CPPUNIT_ASSERT(it->second.comment.empty());
+    CPPUNIT_ASSERT(it->second.userAgent.empty());
 }
 
 // add_identity stores an id+pubkey+comment record with no address or port.
@@ -1025,6 +1036,7 @@ PeerCacheSuite::testAddIdentity()
     dqvn::PeerCache cache(path.string());
     CPPUNIT_ASSERT(cache.add_identity("test", "node-uuid-1",
                                       "pem-data-here",
+                                      "",
                                       "known via NodeHello"));
     CPPUNIT_ASSERT(cache.has_identity("test", "node-uuid-1"));
     const std::optional<dqvn::PeerInfo> info =
@@ -1076,6 +1088,44 @@ PeerCacheSuite::testIdentityPerNetworkIsolation()
     CPPUNIT_ASSERT(!cache.has_identity("nosuch", "id-a"));
 }
 
+// Identity entries carry userAgent through add_identity.
+void
+PeerCacheSuite::testIdentityUserAgentPersists()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT(cache.add_identity("test", "agent-id",
+                                      "pubkey-value",
+                                      "agent-string",
+                                      "comment-value"));
+    const std::optional<dqvn::PeerInfo> info =
+        cache.identity_info("test", "agent-id");
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("agent-string"), info->userAgent);
+    CPPUNIT_ASSERT_EQUAL(std::string("comment-value"), info->comment);
+}
+
+// Address-keyed peers carry userAgent through save and reload.
+void
+PeerCacheSuite::testAddressPeerUserAgentPersists()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    {
+        dqvn::PeerCache cache(path.string());
+        const dqvn::Peer peer = make_peer("10.0.0.2", 16230);
+        cache.add("test", peer);
+        cache.set_peer_userAgent("test", peer, "dqvn-node/2.0");
+        cache.set_peer_comment("test", peer, "my comment");
+    }
+    dqvn::PeerCache reloaded(path.string());
+    const dqvn::Peer peer = make_peer("10.0.0.2", 16230);
+    const std::optional<dqvn::PeerInfo> info =
+        reloaded.peer_info("test", peer);
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("dqvn-node/2.0"), info->userAgent);
+    CPPUNIT_ASSERT_EQUAL(std::string("my comment"), info->comment);
+}
+
 // Identities survive a save and reload.
 void
 PeerCacheSuite::testIdentityPersistsAndReloads()
@@ -1083,7 +1133,7 @@ PeerCacheSuite::testIdentityPersistsAndReloads()
     const fs::path path = scratch_dir() / "peer-cache.json";
     {
         dqvn::PeerCache cache(path.string());
-        CPPUNIT_ASSERT(cache.add_identity("test", "id-1", "key-abc", "hello"));
+        CPPUNIT_ASSERT(cache.add_identity("test", "id-1", "key-abc", "agent-v1", "hello"));
     }
     dqvn::PeerCache reloaded(path.string());
     CPPUNIT_ASSERT(reloaded.has_identity("test", "id-1"));
@@ -1092,6 +1142,7 @@ PeerCacheSuite::testIdentityPersistsAndReloads()
     CPPUNIT_ASSERT(info.has_value());
     CPPUNIT_ASSERT_EQUAL(std::string("id-1"), info->id);
     CPPUNIT_ASSERT_EQUAL(std::string("key-abc"), info->pubkey);
+    CPPUNIT_ASSERT_EQUAL(std::string("agent-v1"), info->userAgent);
     CPPUNIT_ASSERT_EQUAL(std::string("hello"), info->comment);
 }
 
@@ -1114,6 +1165,7 @@ PeerCacheSuite::testIdentityJsonFormat()
     CPPUNIT_ASSERT_EQUAL(std::string("pubkey-data"),
                          entry["pubkey"].get<std::string>());
     CPPUNIT_ASSERT(entry["comment"].is_null());
+    CPPUNIT_ASSERT(entry["userAgent"].is_null());
     CPPUNIT_ASSERT(entry["lastAttempt"].is_null());
     CPPUNIT_ASSERT_EQUAL(0, entry["connectAttemptCount"].get<int>());
     CPPUNIT_ASSERT_EQUAL(0, entry["connectSuccessCount"].get<int>());

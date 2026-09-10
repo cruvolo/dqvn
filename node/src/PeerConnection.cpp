@@ -329,6 +329,7 @@ PeerConnection::handle_discovery_req(const Message& msg)
                                           peer.port);
             Consolidated& c = consolidated[anon_key];
             c.node_info.comment = info.comment;
+            c.node_info.userAgent = info.userAgent;
             c.node_info.id.clear();
             c.node_info.publicKey = info.pubkey;
             c.node_info.listeningOn.push_back(anon_key);
@@ -341,6 +342,7 @@ PeerConnection::handle_discovery_req(const Message& msg)
         Consolidated& c = it->second;
         if (inserted) {
             c.node_info.id = info.id;
+            c.node_info.userAgent = info.userAgent;
             c.node_info.comment = info.comment;
             c.node_info.publicKey = info.pubkey;
         }

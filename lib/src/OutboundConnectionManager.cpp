@@ -602,11 +602,17 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
             "hello from " + remote_id + " has no publicKey");
     }
 
-    // Extract the peer's descriptive comment, which is optional.
+    // Extract the peer's descriptive comment and user agent, both optional.
     const std::string remote_comment = [&]() -> std::string {
         if (!payload.contains("comment") || payload["comment"].is_null())
             return std::string();
         return payload["comment"].get<std::string>();
+    }();
+
+    const std::string remote_userAgent = [&]() -> std::string {
+        if (!payload.contains("userAgent") || payload["userAgent"].is_null())
+            return std::string();
+        return payload["userAgent"].get<std::string>();
     }();
 
     // Validate the message (signature, timestamps, payload semantics).
@@ -662,6 +668,15 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
             Log::debug() << "outbound connection manager: setting peer comment for "
                          << remote_id << ": \"" << remote_comment << "\"";
             cache_.set_peer_comment(network_, peer, remote_comment);
+        }
+
+        // Update the peer's user agent when the hello carries one that differs
+        // from what is already cached.  Always overwrite so a changed userAgent
+        // propagates.
+        if (!remote_userAgent.empty() && remote_userAgent != cached.userAgent) {
+            Log::debug() << "outbound connection manager: setting peer userAgent for "
+                         << remote_id << ": \"" << remote_userAgent << "\"";
+            cache_.set_peer_userAgent(network_, peer, remote_userAgent);
         }
     }
 
