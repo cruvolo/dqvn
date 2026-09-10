@@ -6,7 +6,8 @@
 
 default: all
 all:
-	$(MAKE) prep libs exes tests
+	$(MAKE) prep
+	$(MAKE) libs exes tests
 
 #preparation
 prep:
