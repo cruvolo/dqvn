@@ -26,6 +26,21 @@ namespace dqvn
     // Read the complete contents of a file at `path` into a string.  Throws
     // std::runtime_error if the file cannot be opened or read.
     std::string read_file(const std::string& path);
+
+    // Trace an incoming message from a peer.  Pretty-prints the message
+    // header (without the base64 payload field) and the decoded payload
+    // JSON at trace level.  `peer` is a human-readable peer identifier
+    // such as "127.0.0.1:12345" or "[::1]:16230 (peer-id)".
+    void trace_incoming(const std::string& peer, const class Message& msg);
+
+    // Overload for when only the raw wire-format frame string is available
+    // (e.g. before deserialization).  Parses the frame as JSON, base64-
+    // decodes the payload field, and formats for trace-level logging.
+    void trace_incoming(const std::string& peer, const std::string& raw_frame);
+
+    // Trace an outgoing message to a peer.  Same formatting as
+    // trace_incoming but labeled "Outgoing".
+    void trace_outgoing(const std::string& peer, const Message& msg);
 }
 
 #endif

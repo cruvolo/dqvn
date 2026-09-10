@@ -108,6 +108,8 @@ PeerConnection::send_hello()
     Message msg(std::move(payload), node_, "*", now + 30);
     const std::string wire = msg.serialize();
 
+    dqvn::trace_outgoing(origin_, msg);
+
     Log::info() << "connection " << origin_ << ": sending nodeHello_v1";
     set_state(ConnectionState::hello_wait);
 
@@ -239,7 +241,8 @@ PeerConnection::handle_frame(const std::string& line)
         return;
     }
 
-    // The parse succeeded.  Check msgType and transition state.
+    dqvn::trace_incoming(origin_, *parsed);
+
     const std::string& msg_type = parsed->header().msgType;
 
     if (state_ == ConnectionState::hello_wait) {

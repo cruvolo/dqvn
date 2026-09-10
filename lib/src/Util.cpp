@@ -3,6 +3,13 @@
 
 #include "Util.h"
 
+#include <Base64.h>
+#include <Bytes.h>
+#include <Log.h>
+#include <Message.h>
+
+#include <nlohmann/json.hpp>
+
 #include <fstream>
 #include <random>
 #include <sstream>
@@ -55,5 +62,54 @@ namespace dqvn
         if (in.bad())
             throw std::runtime_error("Util::read_file: failed to read " + path);
         return contents.str();
+    }
+
+    // ---------------------------------------------------------------------------
+    // Trace-level message logging
+    // ---------------------------------------------------------------------------
+
+    void
+    trace_incoming(const std::string& peer, const Message& msg)
+    {
+        nlohmann::json hdr = msg.header().to_json();
+        hdr.erase("payload");
+        Log::trace("Incoming message from " + peer + ":\n"
+                   + hdr.dump(4) + "\nPayload:\n"
+                   + msg.payload().to_json().dump(4));
+    }
+
+    void
+    trace_incoming(const std::string& peer, const std::string& raw_frame)
+    {
+        try {
+            nlohmann::json frame = nlohmann::json::parse(raw_frame);
+            nlohmann::json hdr = frame;
+            hdr.erase("payload");
+            std::string payload_pretty = "{}";
+            const std::string b64 = frame.value("payload", "");
+            if (!b64.empty()) {
+                const std::vector<uint8_t> raw =
+                    Base64::decode(b64);
+                payload_pretty =
+                    nlohmann::json::parse(Bytes::to_string(raw))
+                        .dump(4);
+            }
+            Log::trace("Incoming message from " + peer + ":\n"
+                       + hdr.dump(4) + "\nPayload:\n"
+                       + payload_pretty);
+        } catch (...) {
+            Log::trace("Incoming message from " + peer
+                       + ": <parse error on raw frame>");
+        }
+    }
+
+    void
+    trace_outgoing(const std::string& peer, const Message& msg)
+    {
+        nlohmann::json hdr = msg.header().to_json();
+        hdr.erase("payload");
+        Log::trace("Outgoing message to " + peer + ":\n"
+                   + hdr.dump(4) + "\nPayload:\n"
+                   + msg.payload().to_json().dump(4));
     }
 }

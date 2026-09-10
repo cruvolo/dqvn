@@ -329,6 +329,14 @@ OutboundConnectionManager::send_hello()
     Message msg(std::move(payload), *state_, "*", now + 30);
     const std::string wire = msg.serialize();
 
+    // Trace-log the outgoing hello header and payload.
+    {
+        const Peer& peer = current_candidate_->first;
+        const std::string peer_str =
+            dqvn::format_address_port(peer.address.to_string(), peer.port);
+        dqvn::trace_outgoing(peer_str + " (" + remote_id_ + ")", msg);
+    }
+
     Log::debug() << "outbound connection manager: "
                  << (type_ == ConnectionType::node ? "nodeHello_v1" : "clientHello_v1")
                  << " sent to " << remote_id_;
@@ -442,6 +450,16 @@ OutboundConnectionManager::on_message_read(const boost::system::error_code& ec,
 
     // Parse and validate the peer's hello message.
     try {
+        // Trace-log the incoming message header and decoded payload.
+        {
+            const std::string peer_str = current_candidate_
+                ? dqvn::format_address_port(
+                      current_candidate_->first.address.to_string(),
+                      current_candidate_->first.port)
+                : std::string();
+            dqvn::trace_incoming(peer_str, line);
+        }
+
         remote_id_ = parse_hello_response(line);
     } catch (const std::exception& e) {
         Log::warn() << "outbound connection manager: bad hello: "
@@ -628,6 +646,14 @@ OutboundConnectionManager::on_discovery_timer(const boost::system::error_code& e
 
         Message msg(std::move(payload), *state_, "*", now + 30);
         const std::string wire = msg.serialize();
+
+        // Trace-log the outgoing discovery request header and payload.
+        {
+            const std::string peer_str =
+                dqvn::format_address_port(peer.address.to_string(),
+                                           peer.port);
+            dqvn::trace_outgoing(peer_str + " (" + remote_id_ + ")", msg);
+        }
 
         it->discovery_req_sent_at = now;
 

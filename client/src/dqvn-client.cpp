@@ -50,6 +50,7 @@ global_options()
     desc.add_options()
         ("help,h", "print this help message and exit")
         ("version", "print version information and exit")
+        ("trace", "enable trace-level logging (most verbose)")
         ("debug", "enable debug-level logging")
         ("quiet", "only log warnings and above")
         ("no-discovery", "disable peer discovery: no IRC channel join, no DNS seeding, no fallback seeds; use peers in the cache")
@@ -573,8 +574,8 @@ main(int argc, char* argv[])
     for (const auto& entry : vm) {
         const std::string& key = entry.first;
         if (key == "command" || key == "help" || key == "version"
-            || key == "debug" || key == "quiet" || key == "no-discovery"
-            || key == "config")
+            || key == "trace" || key == "debug" || key == "quiet"
+            || key == "no-discovery" || key == "config")
             continue;
         const bool valid =
             (command == "test-submission" && allowed_ts.count(key)) ||
@@ -645,15 +646,17 @@ main(int argc, char* argv[])
     }
 
     // Restore the default logging setup: records at info level and above go to
-    // standard output.  The global --debug and --quiet options move the floor
-    // down to debug or up to warn respectively.  When both are given, --quiet
-    // wins: the more restrictive level is the safer default.
+    // standard output.  The global --trace, --debug, and --quiet options move
+    // the floor down to trace, debug, or up to warn respectively.  When
+    // multiple are given, the more restrictive level wins.
     Log::Config config;
     config.console = Log::Console::Stdout;
     if (vm.count("quiet"))
         config.min_severity = dqvn::Severity::warn;
     else if (vm.count("debug"))
         config.min_severity = dqvn::Severity::debug;
+    else if (vm.count("trace"))
+        config.min_severity = dqvn::Severity::trace;
     Log::init(config);
 
     // On first startup the client has no identity: clientId and clientKeyPair

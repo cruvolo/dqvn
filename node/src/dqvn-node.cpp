@@ -49,6 +49,7 @@ options()
     desc.add_options()
         ("help,h", "print this help message and exit")
         ("version", "print version information and exit")
+        ("trace", "enable trace-level logging (most verbose)")
         ("debug", "enable debug-level logging")
         ("quiet", "only log warnings and above")
         ("foreground", "run in the foreground instead of daemonizing")
@@ -321,9 +322,9 @@ main(int argc, char* argv[])
         }
 
         // By default the node logs to a file; --logstderr/--logstdout (which
-        // force --foreground) reroute the log to the console instead.  --debug
-        // lowers the floor to debug level, --quiet raises it to warn; when
-        // both are given the more restrictive (quiet) wins, as in dqvn-client.
+        // force --foreground) reroute the log to the console instead.  --trace
+        // lowers the floor to trace level, --debug to debug; --quiet raises it
+        // to warn.  When multiple are given the more restrictive wins.
         // The file's parent directory comes from the configuration, so it is
         // absolute even after daemonize() changes the working directory to "/".
         Log::Config config;
@@ -331,6 +332,8 @@ main(int argc, char* argv[])
             config.min_severity = dqvn::Severity::warn;
         else if (vm.count("debug"))
             config.min_severity = dqvn::Severity::debug;
+        else if (vm.count("trace"))
+            config.min_severity = dqvn::Severity::trace;
         if (log_stderr)
             config.console = Log::Console::Stderr;
         else if (log_stdout)
