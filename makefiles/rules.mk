@@ -6,20 +6,11 @@
 
 default: all
 all:
-	$(MAKE) outdirs
-	$(MAKE) stamp
-	$(MAKE)	derived
-	$(MAKE)	depend
-	$(MAKE) libs
-	$(MAKE) exes
-	$(MAKE) tests
+	$(MAKE) prep libs exes tests
 
 #preparation
 prep:
-	$(MAKE) outdirs
-	$(MAKE) stamp
-	$(MAKE)	derived
-	$(MAKE)	depend
+	$(MAKE) outdirs stamp derived depend
 
 
 # recurse to subdirectories
