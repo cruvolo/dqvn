@@ -73,15 +73,18 @@ class OutboundConnectionManager
 {
 public:
     // Callback invoked when a connection succeeds or the peer cache is
-    // exhausted.  On success `socket` is open and connected and `remote_id`
-    // carries the id field from the peer's hello response; on failure
-    // `socket` is default-constructed (not open) and `error_msg` describes
+    // exhausted.  On success `socket` is a shared socket for ongoing
+    // communication (the manager also holds a reference for periodic
+    // discovery messages), `remote_id` carries the id field from the
+    // peer's hello response, and `error_msg` is empty.  On failure
+    // `socket` is null, `remote_id` is empty, and `error_msg` describes
     // why (e.g. "no peers to try", "all connection attempts failed").
     //
-    // The caller takes ownership of `socket` on success; the manager stops
-    // retrying after a successful callback.
+    // The caller and manager share ownership of the socket; the caller
+    // may read from and write to it independently.  The manager retains
+    // a reference to send periodic discovery messages.
     using ConnectHandler = std::function<void(
-        boost::asio::ip::tcp::socket socket,
+        std::shared_ptr<boost::asio::ip::tcp::socket> socket,
         std::string remote_id,
         std::string error_msg)>;
 
@@ -117,6 +120,7 @@ public:
                int tcpTimeout,
                int maxClockSkew,
                int helloTimeout,
+               int peerDiscoveryInterval,
                ConnectHandler handler);
 
     // Cancel any in-progress attempt.  The handler will NOT be called.
@@ -164,6 +168,22 @@ private:
     // Cancel the TCP connect timer if it is armed.
     void cancel_tcp_timer();
 
+    // Cancel the discovery timer if it is armed.
+    void cancel_discovery_timer();
+
+    // Start the periodic peer discovery timer.  Called after the connection
+    // is established.  On each tick sends a nodeDiscoveryReq_v1 message to
+    // the peer and re-arms the timer.  The timer is async (no busy-wait).
+    void start_discovery_timer();
+
+    // Completion handler for the discovery timer.  Checks whether a
+    // discovery request is due and, if so, builds and sends it.
+    void on_discovery_timer(const boost::system::error_code& ec);
+
+    // Completion handler for the async_write of the discovery request.
+    void on_discovery_written(const boost::system::error_code& ec,
+                               std::size_t n);
+
     // Fail the current attempt: close socket, record in cache, try next.
     void fail_attempt(const std::string& reason);
 
@@ -172,6 +192,9 @@ private:
 
     PeerCache& cache_;
     std::string network_;
+
+    // io_context for re-creating the socket on retry.
+    boost::asio::io_context& io_;
 
     // Set once by start() before any async work; mutable so the manager can
     // update connection state on the caller's ComponentState.
@@ -188,11 +211,15 @@ private:
     bool stopped_ = false;
 
     // Current attempt state
-    boost::asio::ip::tcp::socket socket_;
+    std::shared_ptr<boost::asio::ip::tcp::socket> socket_;
     boost::asio::steady_timer hello_timer_;
     boost::asio::steady_timer tcp_timer_;
+    boost::asio::steady_timer discovery_timer_;
     boost::asio::streambuf read_buf_;
     std::optional<std::pair<Peer, PeerInfo>> current_candidate_;
+
+    // Seconds between peer discovery requests; 0 means disabled.
+    int peerDiscoveryInterval_ = 0;
 
     // track number of retries
     std::map<Peer, uint32_t> kRetryCount;

@@ -100,9 +100,11 @@ OutboundConnectionManager::OutboundConnectionManager(
     const std::string& network)
     : cache_(cache)
     , network_(network)
-    , socket_(io)
+    , io_(io)
+    , socket_(std::make_shared<boost::asio::ip::tcp::socket>(io))
     , hello_timer_(io)
     , tcp_timer_(io)
+    , discovery_timer_(io)
 {
 }
 
@@ -114,6 +116,7 @@ OutboundConnectionManager::start(ComponentState& state,
                                   int tcpTimeout,
                                   int maxClockSkew,
                                   int helloTimeout,
+                                  int peerDiscoveryInterval,
                                   ConnectHandler handler)
 {
     if (running_) {
@@ -128,6 +131,7 @@ OutboundConnectionManager::start(ComponentState& state,
     tcpTimeout_ = tcpTimeout;
     maxClockSkew_ = maxClockSkew;
     helloTimeout_ = helloTimeout;
+    peerDiscoveryInterval_ = peerDiscoveryInterval;
     handler_ = std::move(handler);
     running_ = true;
     stopped_ = false;
@@ -138,7 +142,8 @@ OutboundConnectionManager::start(ComponentState& state,
                 << " tcpTimeout=" << tcpTimeout_ << "s"
                 << " timeout=" << helloTimeout_ << "s"
                 << " maxRetries=" << maxRetries_
-                << " clockSkew=" << maxClockSkew_ << "s";
+                << " clockSkew=" << maxClockSkew_ << "s"
+                << " discoveryInterval=" << peerDiscoveryInterval_ << "s";
 
     try_next();
 }
@@ -146,6 +151,19 @@ OutboundConnectionManager::start(ComponentState& state,
 void
 OutboundConnectionManager::stop()
 {
+    // Post-succeed: only the discovery timer may still be active.
+    if (!running_ && !stopped_) {
+        stopped_ = true;
+        cancel_discovery_timer();
+        boost::system::error_code ec;
+        if (socket_) {
+            socket_->close(ec);
+            socket_.reset();
+        }
+        handler_ = nullptr;
+        return;
+    }
+
     if (!running_)
         return;
 
@@ -155,9 +173,13 @@ OutboundConnectionManager::stop()
 
     cancel_tcp_timer();
     cancel_hello_timer();
+    cancel_discovery_timer();
 
     boost::system::error_code ec;
-    socket_.close(ec);
+    if (socket_) {
+        socket_->close(ec);
+        socket_.reset();
+    }
 
     // Clear the handler so it is never invoked after stop().
     handler_ = nullptr;
@@ -168,6 +190,11 @@ OutboundConnectionManager::try_next()
 {
     if (stopped_)
         return;
+
+    // Re-create the socket if it was reset after a failed attempt.
+    if (!socket_) {
+        socket_ = std::make_shared<boost::asio::ip::tcp::socket>(io_);
+    }
 
     // Select the next peer from the cache.
     const std::map<Peer, PeerInfo> candidates =
@@ -205,7 +232,7 @@ OutboundConnectionManager::try_next()
 
     // Open the socket for the correct protocol family.
     boost::system::error_code ec;
-    socket_.open(endpoint.protocol(), ec);
+    socket_->open(endpoint.protocol(), ec);
     if (ec) {
         Log::warn() << "outbound connection manager: open failed for "
                     << dqvn::format_address_port(addr_str, peer.port)
@@ -228,13 +255,13 @@ OutboundConnectionManager::try_next()
                     // with an error; on_connect() will call fail_attempt()
                     // where current_candidate_ is still valid.
                     boost::system::error_code close_ec;
-                    socket_.close(close_ec);
+                    socket_->close(close_ec);
                 }
             });
     }
 
     auto self = shared_from_this();
-    socket_.async_connect(endpoint,
+    socket_->async_connect(endpoint,
         [this, self](const boost::system::error_code& ec) {
             on_connect(ec);
         });
@@ -308,7 +335,7 @@ OutboundConnectionManager::send_hello()
 
     auto self = shared_from_this();
     boost::asio::async_write(
-        socket_, boost::asio::buffer(wire),
+        *socket_, boost::asio::buffer(wire),
         [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
             on_hello_written(ec, 0);
         });
@@ -333,6 +360,16 @@ OutboundConnectionManager::on_hello_written(const boost::system::error_code& ec,
 
     // Our hello sent and peer's hello validated; connection is established.
     set_current_state(ConnectionState::established);
+
+    // Start the periodic discovery timer if configured.  Fire the first
+    // check immediately (discovery_req_sent_at is 0, so a request will be
+    // sent right away), then the timer keeps the interval.
+    if (peerDiscoveryInterval_ > 0) {
+        Log::debug() << "outbound connection manager: arming discovery timer (interval="
+                     << peerDiscoveryInterval_ << "s)";
+        on_discovery_timer(boost::system::error_code());
+    }
+
     succeed(remote_id_);
 }
 
@@ -365,7 +402,7 @@ OutboundConnectionManager::read_message()
 
     auto self = shared_from_this();
     boost::asio::async_read_until(
-        socket_, read_buf_, '\n',
+        *socket_, read_buf_, '\n',
         [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
             on_message_read(ec, 0);
         });
@@ -538,6 +575,87 @@ OutboundConnectionManager::cancel_tcp_timer()
 }
 
 void
+OutboundConnectionManager::cancel_discovery_timer()
+{
+    boost::system::error_code ec;
+    discovery_timer_.cancel(ec);
+}
+
+void
+OutboundConnectionManager::start_discovery_timer()
+{
+    if (stopped_ || peerDiscoveryInterval_ <= 0)
+        return;
+
+    auto self = shared_from_this();
+    discovery_timer_.expires_after(
+        std::chrono::seconds(peerDiscoveryInterval_));
+    discovery_timer_.async_wait(
+        [this, self](const boost::system::error_code& ec) {
+            on_discovery_timer(ec);
+        });
+}
+
+void
+OutboundConnectionManager::on_discovery_timer(const boost::system::error_code& ec)
+{
+    if (ec || stopped_)
+        return;
+
+    // Find the current peer's Connection entry to check the timestamp.
+    if (!state_ || !current_candidate_)
+        return;
+
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    const Peer& peer = current_candidate_->first;
+    std::vector<Connection>& conns = state_->connections();
+    auto it = std::find_if(conns.begin(), conns.end(),
+        [&](const Connection& c) { return c.peer == peer; });
+
+    if (it == conns.end()) {
+        // Peer no longer tracked; stop the timer.
+        return;
+    }
+
+    if (now - it->discovery_req_sent_at >= peerDiscoveryInterval_) {
+        Log::debug() << "outbound connection manager: sending nodeDiscoveryReq";
+
+        // Build and send the discovery request message.
+        auto payload = std::make_unique<NodeDiscoveryReqPayload>();
+        payload->reqCount = 32;
+
+        Message msg(std::move(payload), *state_, "*", now + 30);
+        const std::string wire = msg.serialize();
+
+        it->discovery_req_sent_at = now;
+
+        auto self = shared_from_this();
+        boost::asio::async_write(
+            *socket_, boost::asio::buffer(wire),
+            [this, self](const boost::system::error_code& ec,
+                         std::size_t /*n*/) {
+                on_discovery_written(ec, 0);
+            });
+    }
+
+    // Re-arm the timer for the next interval.
+    start_discovery_timer();
+}
+
+void
+OutboundConnectionManager::on_discovery_written(const boost::system::error_code& ec,
+                                                 std::size_t /*n*/)
+{
+    if (ec && ec != boost::asio::error::operation_aborted) {
+        Log::warn() << "outbound connection manager: write discovery request failed: "
+                    << ec.message();
+        cancel_discovery_timer();
+    }
+}
+
+void
 OutboundConnectionManager::fail_attempt(const std::string& reason)
 {
     Log::info() << "outbound connection manager: "
@@ -554,9 +672,16 @@ OutboundConnectionManager::fail_attempt(const std::string& reason)
 
     cancel_tcp_timer();
 
-    // Close the current socket.
+    cancel_discovery_timer();
+
+    // Close the current socket and release our reference.  The caller may
+    // still hold a shared_ptr in their handler; that reference will be the
+    // last one to close the socket when they are done.
     boost::system::error_code ec;
-    socket_.close(ec);
+    if (socket_) {
+        socket_->close(ec);
+        socket_.reset();
+    }
 
     current_candidate_.reset();
     remote_id_.clear();
@@ -623,10 +748,12 @@ OutboundConnectionManager::succeed(const std::string& remote_id)
 
     running_ = false;
 
-    // Hand the socket to the caller.
+    // Hand the shared socket to the caller.  The manager keeps its own
+    // shared_ptr for the discovery timer; the caller may read from and
+    // write to the socket independently.
     auto handler = std::move(handler_);
     if (handler)
-        handler(std::move(socket_), remote_id, std::string());
+        handler(socket_, remote_id, std::string());
 }
 
 } // namespace dqvn

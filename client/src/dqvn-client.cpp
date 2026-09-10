@@ -471,6 +471,7 @@ test_connection_command(const po::variables_map& vm,
     const int tcp_timeout = cfg.client_tcp_timeout();
     const int max_clock_skew = cfg.client_max_clock_skew();
     const int hello_timeout = cfg.client_hello_timeout();
+    const int discovery_interval = cfg.client_peer_discovery_interval();
     const std::string user_agent = "dqvn-client-test-connection";
 
     bool connected = false;
@@ -481,7 +482,8 @@ test_connection_command(const po::variables_map& vm,
                tcp_timeout,
                max_clock_skew,
                hello_timeout,
-               [&](boost::asio::ip::tcp::socket /*socket*/,
+               discovery_interval,
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
                    std::string remote_id,
                    std::string error_msg) {
                    if (!error_msg.empty()) {
@@ -489,7 +491,6 @@ test_connection_command(const po::variables_map& vm,
                    } else {
                        Log::info() << "test-connection: connected to " << remote_id;
                        connected = true;
-                       // Socket is closed when it goes out of scope.
                    }
                });
 

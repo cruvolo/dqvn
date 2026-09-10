@@ -12,6 +12,7 @@
 // cancelled once the TCP connection is established -- without the fix the
 // timer remains armed and closes the connection before the hello arrives.
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -36,6 +37,7 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/read_until.hpp>
 #include <boost/asio/write.hpp>
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -51,12 +53,14 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testOutboundHelloTimeout);
     CPPUNIT_TEST(testTcpTimeoutCancelledOnConnect);
     CPPUNIT_TEST(testConnectionStateTransitions);
+    CPPUNIT_TEST(testPeerDiscoveryTimer);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testOutboundHelloTimeout();
     void testTcpTimeoutCancelledOnConnect();
     void testConnectionStateTransitions();
+    void testPeerDiscoveryTimer();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectionManagerSuite);
@@ -136,7 +140,8 @@ OutboundConnectionManagerSuite::testOutboundHelloTimeout()
                0,       // tcpTimeout (no TCP timeout -- the listener is ready)
                60,      // maxClockSkew
                1,       // helloTimeout (1 second)
-               [&](boost::asio::ip::tcp::socket /*socket*/,
+               0,       // peerDiscoveryInterval (0 = disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
                    std::string /*remote_id*/,
                    std::string /*error*/) {
                    handler_called = true;
@@ -262,7 +267,8 @@ OutboundConnectionManagerSuite::testTcpTimeoutCancelledOnConnect()
                1,       // tcpTimeout (1 second)
                60,      // maxClockSkew
                10,      // helloTimeout (10s, should never fire)
-               [&](boost::asio::ip::tcp::socket /*socket*/,
+               0,       // peerDiscoveryInterval (0 = disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
                    std::string /*remote_id*/,
                    std::string error) {
                    handler_called = true;
@@ -376,7 +382,8 @@ OutboundConnectionManagerSuite::testConnectionStateTransitions()
                1,       // tcpTimeout (1 second)
                60,      // maxClockSkew
                10,      // helloTimeout (10s, should never fire)
-               [&](boost::asio::ip::tcp::socket /*socket*/,
+               0,       // peerDiscoveryInterval (0 = disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
                    std::string /*remote_id*/,
                    std::string error) {
                    handler_called = true;
@@ -418,6 +425,159 @@ OutboundConnectionManagerSuite::testConnectionStateTransitions()
     CPPUNIT_ASSERT_MESSAGE("missing established state transition",
         log_text.find("connection state: 127.0.0.1:" + port_str
                        + " 2 -> 3") != std::string::npos);
+
+    // Clean up.
+    mgr->stop();
+    acceptor.close();
+    server_thread.join();
+    fs::remove_all(tmp_dir);
+}
+
+void
+OutboundConnectionManagerSuite::testPeerDiscoveryTimer()
+{
+    using namespace dqvn;
+
+    // Set up a TCP listener that accepts a connection, sends a valid node
+    // hello, reads the client hello, and then waits for a nodeDiscoveryReq.
+    // The discovery request should arrive within the peerDiscoveryInterval.
+    boost::asio::io_context server_io;
+    boost::asio::ip::tcp::acceptor acceptor(server_io);
+    boost::asio::ip::tcp::endpoint listen_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    acceptor.open(listen_ep.protocol());
+    acceptor.bind(listen_ep);
+    acceptor.listen(1);
+
+    const uint16_t listen_port = acceptor.local_endpoint().port();
+
+    auto server_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState server_state("peer-node-id");
+    server_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
+
+    std::atomic<bool> discovery_received(false);
+
+    std::thread server_thread(
+        [&acceptor, &server_state, listen_port, &server_io,
+         &discovery_received]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(server_io);
+            acceptor.accept(sock, ec);
+            if (ec)
+                return;
+
+            // Send a valid NodeHello.
+            {
+                auto payload = std::make_unique<NodeHelloPayload>();
+                payload->id = server_state.id();
+                payload->userAgent = "test-server";
+                payload->listeningOn.push_back(
+                    "127.0.0.1:" + std::to_string(listen_port));
+                if (server_state.keypair())
+                    payload->publicKey =
+                        server_state.keypair()->public_key_pem();
+
+                const auto now = std::chrono::duration_cast<
+                    std::chrono::seconds>(
+                        std::chrono::system_clock::now()
+                            .time_since_epoch()).count();
+                Message msg(std::move(payload), server_state, "*", now + 30);
+                const std::string wire = msg.serialize();
+                boost::asio::write(sock, boost::asio::buffer(wire), ec);
+            }
+
+            // Read the client hello response (ignore it).
+            boost::asio::streambuf buf;
+            boost::asio::read_until(sock, buf, '\n', ec);
+            if (ec)
+                return;
+
+            // Spin-wait for the discovery request with short sleeps.
+            // The discovery timer fires after peerDiscoveryInterval=1s,
+            // so the request should arrive within ~2s (handshake + timer).
+            boost::asio::streambuf disc_buf;
+            for (int attempt = 0; attempt < 50; ++attempt) {
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(100));
+                boost::system::error_code read_ec;
+                boost::asio::read_until(
+                    sock, disc_buf, '\n', read_ec);
+                if (read_ec)
+                    break;
+
+                std::istream is(&disc_buf);
+                std::string line;
+                std::getline(is, line);
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+
+                try {
+                    const Message msg = Message::deserialize(line);
+                    if (msg.header().msgType == "nodeDiscoveryReq_v1") {
+                        discovery_received.store(true);
+                        return;
+                    }
+                } catch (...) {
+                    // Not a valid message; keep waiting.
+                }
+            }
+        });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-disc-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    const std::string cache_path = (tmp_dir / "peers.json").string();
+
+    PeerCache cache(cache_path);
+    const Peer peer{boost::asio::ip::make_address("127.0.0.1"),
+                    listen_port};
+    cache.add("test", peer);
+
+    auto client_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(client_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    bool handler_called = false;
+    std::string handler_error;
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-disc-test",
+               0,       // maxRetries (expect first-try success)
+               1,       // tcpTimeout (1 second)
+               60,      // maxClockSkew
+               10,      // helloTimeout (10s, should never fire)
+               1,       // peerDiscoveryInterval (1 second)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   handler_called = true;
+                   handler_error = std::move(error);
+               });
+
+    io.run();
+
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called",
+                           handler_called);
+    CPPUNIT_ASSERT_MESSAGE("handler error should be empty",
+                           handler_error.empty());
+    CPPUNIT_ASSERT_MESSAGE(
+        "peer discovery request was not received within timeout",
+        discovery_received.load());
+
+    // Verify discovery_req_sent_at was updated in the Connection entry.
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), state.connections().size());
+    const Connection& conn = state.connections()[0];
+    CPPUNIT_ASSERT_MESSAGE("discovery_req_sent_at should be non-zero",
+                           conn.discovery_req_sent_at != 0);
 
     // Clean up.
     mgr->stop();
