@@ -378,6 +378,10 @@ OutboundConnectionManager::on_hello_written(const boost::system::error_code& ec,
         on_discovery_timer(boost::system::error_code());
     }
 
+    // Start the continuous read loop for established-state messages so that
+    // responses (e.g. nodeDiscoveryResp_v1) are received and trace-logged.
+    start_established_read();
+
     succeed(remote_id_);
 }
 
@@ -473,6 +477,92 @@ OutboundConnectionManager::on_message_read(const boost::system::error_code& ec,
 
     // Peer's hello is valid; now send our own hello.
     send_hello();
+}
+
+void
+OutboundConnectionManager::start_established_read()
+{
+    if (stopped_)
+        return;
+
+    // Guard against buffer bloat.
+    if (read_buf_.size() >= kMaxFrameSize) {
+        Log::warn() << "outbound connection manager: established frame exceeds "
+                     << kMaxFrameSize << " bytes";
+        cancel_discovery_timer();
+        return;
+    }
+
+    auto self = shared_from_this();
+    boost::asio::async_read_until(
+        *socket_, read_buf_, '\n',
+        [this, self](const boost::system::error_code& ec, std::size_t n) {
+            on_established_read(ec, n);
+        });
+}
+
+void
+OutboundConnectionManager::on_established_read(const boost::system::error_code& ec,
+                                                std::size_t /*n*/)
+{
+    if (stopped_)
+        return;
+
+    if (ec) {
+        Log::info() << "outbound connection manager: established read end: "
+                     << ec.message();
+        cancel_discovery_timer();
+        return;
+    }
+
+    // Extract the line from the streambuf.
+    std::istream is(&read_buf_);
+    std::string line;
+    if (!std::getline(is, line)) {
+        start_established_read();
+        return;
+    }
+
+    // Strip trailing CR.
+    if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+
+    // Trace-log the incoming message.
+    {
+        const std::string peer_str = current_candidate_
+            ? dqvn::format_address_port(
+                  current_candidate_->first.address.to_string(),
+                  current_candidate_->first.port)
+            : std::string();
+        dqvn::trace_incoming(peer_str, line);
+    }
+
+    // Dispatch by type.
+    dispatch_established(line);
+
+    // Re-arm for the next message.
+    start_established_read();
+}
+
+void
+OutboundConnectionManager::dispatch_established(const std::string& line)
+{
+    // Deserialize the message and dispatch by type.
+    try {
+        const Message msg = Message::deserialize(line);
+        const std::string& msg_type = msg.header().msgType;
+
+        if (msg_type == "nodeDiscoveryResp_v1") {
+            Log::debug() << "outbound connection manager: received nodeDiscoveryResp_v1";
+            // TODO: integrate discovered peers into the PeerCache.
+        } else {
+            Log::debug() << "outbound connection manager: unhandled msgType "
+                         << msg_type << " in established, ignoring";
+        }
+    } catch (const std::exception& e) {
+        Log::warn() << "outbound connection manager: bad frame in established: "
+                     << e.what();
+    }
 }
 
 std::string

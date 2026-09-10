@@ -147,9 +147,21 @@ private:
     // Read a message from the peer (the hello).
     void read_message();
 
-    // Completion handler for the async_read_until.
+    // Completion handler for the async_read_until (hello read).
     void on_message_read(const boost::system::error_code& ec,
                          std::size_t n);
+
+    // Read loop for established-state messages (after the hello handshake).
+    // Continuously reads and dispatches incoming frames.
+    void start_established_read();
+
+    // Completion handler for the established read loop.
+    void on_established_read(const boost::system::error_code& ec,
+                             std::size_t n);
+
+    // Dispatch an established-state message by type, logging unhandled types
+    // at debug level.
+    void dispatch_established(const std::string& line);
 
     // Parse the peer's hello message and extract the remote id.
     // Validates the message (signature, timestamps, etc.) and checks the
