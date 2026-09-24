@@ -939,6 +939,8 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testMalformedJsonSendsErrorV1);
     CPPUNIT_TEST(testMissingHeaderSendsErrorV1);
     CPPUNIT_TEST(testUnknownMsgTypeSendsErrorV1);
+    CPPUNIT_TEST(testBadPayloadEncodingSendsErrorV1);
+    CPPUNIT_TEST(testUnknownMsgTypeInDeserializeSendsErrorV1);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1176,6 +1178,113 @@ public:
         CPPUNIT_ASSERT_EQUAL(1, payload.at("errorNum").get<int>());
         CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
                                 "unrecognized message type"));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testBadPayloadEncodingSendsErrorV1()
+    {
+        // Send valid JSON with all required header fields but invalid
+        // base64 in the "payload" field.  The deserializer catches the
+        // Base64 decode failure and throws ERR_BAD_PAYLOAD_ENCODING (2).
+        // Since no message was fully parsed, inResponseTo must be null.
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
+                                            3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
+                                            3000));
+
+        // Drain the node's greeting hello_v1.
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+        // Send a valid clientHello_v1 to transition to established.
+        client.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+        // Send a message with all required header fields but an invalid
+        // base64 payload.  msgType must be one that payload_factory knows
+        // so the error is caught at Base64 decode, not at payload_factory.
+        client.send_line(
+            "{\"msgId\":\"t1\",\"msgType\":\"ping_v1\",\"src\":\"x\","
+            "\"dest\":\"*\",\"issuedAt\":1000,\"nonce\":\"AAAA\",\"ttl\":1,"
+            "\"payload\":\"!!!bad-base64!!!\",\"signature\":\"AAAA\"}");
+
+        // Read the error_v1 response header, decode the payload.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+
+        CPPUNIT_ASSERT(payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(2, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
+                                "Payload is not valid base64"));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testUnknownMsgTypeInDeserializeSendsErrorV1()
+    {
+        // Send a JSON frame whose msgType is not in the payload_factory
+        // switch (bogus_v1).  Since the msgType is unknown, deserialize
+        // throws ERR_UNKNOWN_MSG_TYPE before the payload is decoded, so
+        // no msgId is available and inResponseTo must be null.  This is
+        // distinct from testUnknownMsgTypeSendsErrorV1, where a known
+        // msgType (ping_v1) passes deserialize and the error is sent
+        // from the established dispatch else branch WITH the parsed msgId.
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
+                                            3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
+                                            3000));
+
+        // Drain the node's greeting hello_v1.
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+        // Send a valid clientHello_v1 to transition to established.
+        client.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+        // Send a message whose msgType is not in payload_factory.  All
+        // required header fields are present so the header is parsed;
+        // the failure occurs at payload_factory("bogus_v1").
+        client.send_line(
+            "{\"msgId\":\"t1\",\"msgType\":\"bogus_v1\",\"src\":\"x\","
+            "\"dest\":\"*\",\"issuedAt\":1000,\"nonce\":\"AAAA\",\"ttl\":1,"
+            "\"payload\":\"e30=\",\"signature\":\"AAAA\"}");
+
+        // Read the error_v1 response header, decode the payload.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+
+        // inResponseTo must be null because deserialize never produced
+        // a fully-parsed Message whose msgId we could reference.
+        CPPUNIT_ASSERT(payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(1, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
+                                "Unknown message type"));
 
         client.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
