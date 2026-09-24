@@ -13,9 +13,10 @@
 [ ] clarify versioned QSOs with updated award data -- need to keep all
     previous, and verify signatures match the pubkey for original and all later
     versions
-[ ] document de-duplication on accidental QSO resubmission (only payload will differ, signature should match unless key was lost)
-[ ] envelope metadata to prevent submission replay attacks?
-[ ] envelope metadata to prevent modification in flight
+[ ] document de-duplication on accidental QSO resubmission (only payload will
+    differ, signature should match unless key was lost)
+[x] envelope metadata to prevent modification in flight
+[x] envelope metadata to prevent replay attack
 [x] license decision - GPLv3/LGPL?  BSD 2 clause?
 [x] update readme to note that post-match, public keys will correspond to a
     known callsign.  this reduces search space.  examine implications.  Allow
