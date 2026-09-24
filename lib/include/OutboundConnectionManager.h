@@ -256,6 +256,10 @@ private:
     // Remote peer id extracted from the validated hello, stored between
     // on_message_read() and on_hello_written() (where succeed() is called).
     std::string remote_id_;
+
+    // Remote peer's public key PEM captured during hello validation, used
+    // to validate incoming messages in dispatch_established.
+    std::string remote_pubkey_pem_;
 };
 
 } // namespace dqvn

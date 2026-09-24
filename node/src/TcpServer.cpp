@@ -84,12 +84,14 @@ TcpServer::TcpServer(boost::asio::io_context& io,
                      NodeState& node,
                      dqvn::PeerCache& cache,
                      int hello_timeout,
+                     int max_clock_skew,
                      const std::string& bind_addr,
                      uint16_t port)
     : acceptor_(io)
     , node_(node)
     , peer_cache_(cache)
     , hello_timeout_(hello_timeout)
+    , max_clock_skew_(max_clock_skew)
     , port_(port)
 {
     if (bind_addr == "IP_ADDR_ANY") {
@@ -200,7 +202,8 @@ TcpServer::do_accept()
             auto conn = std::make_shared<PeerConnection>(std::move(socket),
                                                          node_, peer_cache_,
                                                          conn_idx,
-                                                         hello_timeout_);
+                                                         hello_timeout_,
+                                                         max_clock_skew_);
             conn->start();
             do_accept();
         });

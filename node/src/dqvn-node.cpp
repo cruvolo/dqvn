@@ -495,6 +495,7 @@ main(int argc, char* argv[])
 
         dqvn::node::TcpServer server(io, *node_state, peer_cache,
                                 cfg.node_hello_timeout(),
+                                cfg.node_max_clock_skew(),
                                 listen_addr, listen_port);
         server.start();
         if (!no_discovery) {

@@ -47,7 +47,8 @@ namespace dqvn::node
                        NodeState& node,
                        dqvn::PeerCache& cache,
                        size_t conn_idx,
-                       int hello_timeout);
+                       int hello_timeout,
+                       int max_clock_skew);
 
         ~PeerConnection();
 
@@ -97,6 +98,8 @@ namespace dqvn::node
         boost::asio::ip::tcp::socket socket_;
         std::string origin_;
         std::string remote_id_;   // peer's node id, captured from hello
+        std::string remote_pubkey_pem_;  // peer's public key PEM, from hello
+        int max_clock_skew_ = 60;        // from config (default 60s)
         ConnectionState state_ = ConnectionState::disconnected;
         NodeState& node_;
         dqvn::PeerCache& peer_cache_;

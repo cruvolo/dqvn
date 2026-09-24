@@ -53,6 +53,7 @@ public:
               NodeState& node,
               dqvn::PeerCache& cache,
               int hello_timeout,
+              int max_clock_skew,
               const std::string& bind_addr = "IP_ADDR_ANY",
               uint16_t port = kDefaultPort);
 
@@ -67,6 +68,7 @@ private:
     NodeState& node_;
     dqvn::PeerCache& peer_cache_;
     int hello_timeout_ = 10;
+    int max_clock_skew_ = 60;
     uint16_t port_ = 0;
     std::string family_note_;   // e.g. "ipv6 dual-stack" or "ipv4 only"
 };

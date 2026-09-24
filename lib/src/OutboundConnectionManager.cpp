@@ -589,6 +589,37 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
 
     const std::string& msg_type = msg->header().msgType;
 
+    // Validate the incoming message using the peer's public key stored
+    // during the hello handshake.  In established state the key must be
+    // present; if it is missing, send an internal error rather than
+    // silently skipping validation.
+    if (remote_pubkey_pem_.empty()) {
+        Log::error() << "outbound connection manager: "
+                     << "no peer public key available in established state";
+        send_error_v1(msg->header().msgId,
+                      ERR_INTERNAL,
+                      "no peer public key available");
+        return;
+    }
+    try {
+        const crypto::Ed25519KeyPair peer_key =
+            crypto::Ed25519KeyPair::load_public_key_pem(
+                remote_pubkey_pem_);
+        msg->validate_incoming(peer_key, maxClockSkew_);
+    } catch (const ProtocolException& e) {
+        Log::warn() << "outbound connection manager: "
+                    << "message validation failed: " << e.what();
+        send_error_v1(msg->header().msgId,
+                      e.error_num(), e.what());
+        return;
+    } catch (const std::exception& e) {
+        Log::warn() << "outbound connection manager: "
+                    << "message validation error: " << e.what();
+        send_error_v1(msg->header().msgId,
+                      ERR_INTERNAL, e.what());
+        return;
+    }
+
     if (msg_type == "nodeDiscoveryResp_v1") {
         try {
             handle_nodeDiscoveryResp(*msg);
@@ -755,6 +786,9 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
         const crypto::Ed25519KeyPair peer_key =
             crypto::Ed25519KeyPair::load_public_key_pem(pubkey_pem);
         msg.validate_incoming(peer_key, maxClockSkew_);
+        // Store the peer's public key for use by dispatch_established when
+        // validating incoming messages after the handshake is complete.
+        remote_pubkey_pem_ = pubkey_pem;
     } catch (const std::exception& e) {
         throw std::invalid_argument(
             "hello validation failed for " + remote_id + ": " + e.what());
@@ -951,6 +985,7 @@ OutboundConnectionManager::fail_attempt(const std::string& reason)
 
     current_candidate_.reset();
     remote_id_.clear();
+    remote_pubkey_pem_.clear();
 
     if (stopped_)
         return;

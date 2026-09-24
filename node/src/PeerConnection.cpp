@@ -8,6 +8,7 @@
 #include <PeerCache.h>
 #include <ProtocolErrors.h>
 #include <Util.h>
+#include <crypto/Ed25519KeyPair.h>
 
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/read_until.hpp>
@@ -32,8 +33,10 @@ PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
                                NodeState& node,
                                dqvn::PeerCache& cache,
                                size_t conn_idx,
-                               int hello_timeout)
+                               int hello_timeout,
+                               int max_clock_skew)
     : socket_(std::move(socket))
+    , max_clock_skew_(max_clock_skew)
     , node_(node)
     , peer_cache_(cache)
     , conn_idx_(conn_idx)
@@ -286,6 +289,19 @@ PeerConnection::handle_frame(const std::string& line)
             // with the peer identity known.
             remote_id_ = parsed->header().src;
 
+            // Capture the peer's public key from the hello payload so
+            // incoming messages can be validated (signature, timestamps,
+            // etc.) in the established state.
+            if (msg_type == "nodeHello_v1") {
+                const auto& hello =
+                    static_cast<const NodeHelloPayload&>(parsed->payload());
+                remote_pubkey_pem_ = hello.publicKey;
+            } else {
+                const auto& hello =
+                    static_cast<const ClientHelloPayload&>(parsed->payload());
+                remote_pubkey_pem_ = hello.publicKey;
+            }
+
             Log::info() << "connection " << origin_
                         << ": hello_wait -> established (" << msg_type
                         << ", id=" << remote_id_ << ")";
@@ -298,6 +314,41 @@ PeerConnection::handle_frame(const std::string& line)
                         << " in hello_wait, ignoring";
         }
     } else if (state_ == ConnectionState::established) {
+        // Validate the incoming message (signature, timestamps, TTL,
+        // nonce, payload semantics) using the peer's public key captured
+        // from the hello handshake.
+        // In established state the peer's public key must be present.
+        // If it is missing, send an internal error rather than silently
+        // skipping validation.
+        if (remote_pubkey_pem_.empty()) {
+            Log::error() << "connection " << origin_
+                         << ": no peer public key in established state";
+            send_error_v1(parsed->header().msgId,
+                          ERR_INTERNAL,
+                          "no peer public key available");
+            return;
+        }
+        try {
+            const crypto::Ed25519KeyPair peer_key =
+                crypto::Ed25519KeyPair::load_public_key_pem(
+                    remote_pubkey_pem_);
+            parsed->validate_incoming(peer_key, max_clock_skew_);
+        } catch (const ProtocolException& e) {
+            Log::warn() << "connection " << origin_
+                        << ": message validation failed: "
+                        << e.what();
+            send_error_v1(parsed->header().msgId,
+                          e.error_num(), e.what());
+            return;
+        } catch (const std::exception& e) {
+            Log::warn() << "connection " << origin_
+                        << ": message validation error: "
+                        << e.what();
+            send_error_v1(parsed->header().msgId,
+                          ERR_INTERNAL, e.what());
+            return;
+        }
+
         // Dispatch messages received in the established state.
         if (msg_type == "nodeDiscoveryReq_v1") {
             try {
