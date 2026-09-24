@@ -304,7 +304,8 @@ other problem.  Uses source routing.
 ## Goodbye `goodbye_v1` payload
 
 Semantics: one hop, sent to connections when disconnecting.  After receipt,
-either side may close the connection.
+either side may close the connection.  "shouldReconnect" may be set to 'true'
+when an *immediate* reconnection is warranted.
 
 ```json
 {
