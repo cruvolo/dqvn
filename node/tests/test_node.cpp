@@ -1107,7 +1107,11 @@ public:
         const nlohmann::json payload =
             nlohmann::json::parse(std::string(raw.begin(), raw.end()));
 
-        CPPUNIT_ASSERT(payload.at("inResponseTo").is_null());
+        // inResponseTo must be "t1" because the msgId was present in the
+        // JSON frame and is extractable even though header validation failed.
+        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(std::string("t1"),
+                             payload.at("inResponseTo").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(4, payload.at("errorNum").get<int>());
         CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
                                 "Required header field is missing"));
@@ -1225,7 +1229,12 @@ public:
         const nlohmann::json payload =
             nlohmann::json::parse(std::string(raw.begin(), raw.end()));
 
-        CPPUNIT_ASSERT(payload.at("inResponseTo").is_null());
+        // inResponseTo must be "t1" because the msgId was present in the
+        // JSON frame and the header was fully parsed before Base64 decode
+        // failed, so it is extractable from the raw frame.
+        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(std::string("t1"),
+                             payload.at("inResponseTo").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(2, payload.at("errorNum").get<int>());
         CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
                                 "Payload is not valid base64"));
@@ -1279,9 +1288,12 @@ public:
         const nlohmann::json payload =
             nlohmann::json::parse(std::string(raw.begin(), raw.end()));
 
-        // inResponseTo must be null because deserialize never produced
-        // a fully-parsed Message whose msgId we could reference.
-        CPPUNIT_ASSERT(payload.at("inResponseTo").is_null());
+        // inResponseTo must be "t1" because the msgId was present in the
+        // JSON frame and the header parsed successfully before
+        // payload_factory rejected the unknown msgType.
+        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(std::string("t1"),
+                             payload.at("inResponseTo").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(1, payload.at("errorNum").get<int>());
         CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
                                 "Unknown message type"));

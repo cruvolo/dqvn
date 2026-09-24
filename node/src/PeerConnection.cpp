@@ -255,7 +255,16 @@ PeerConnection::handle_frame(const std::string& line)
             Log::warn() << "connection " << origin_
                         << ": bad frame from established: "
                         << e.what();
-            send_error_v1("", e.error_num(), e.what());
+            // The JSON was parseable (otherwise we'd be in the
+            // json_parse_error catch), so try to extract the msgId
+            // from the raw frame to give the peer a useful response.
+            std::string msg_id;
+            try {
+                const nlohmann::json j = nlohmann::json::parse(line);
+                if (j.contains("msgId") && j["msgId"].is_string())
+                    msg_id = j["msgId"].get<std::string>();
+            } catch (...) {}
+            send_error_v1(msg_id, e.error_num(), e.what());
         }
         return;
     }

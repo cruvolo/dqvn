@@ -550,21 +550,40 @@ OutboundConnectionManager::on_established_read(const boost::system::error_code& 
 void
 OutboundConnectionManager::dispatch_established(const std::string& line)
 {
-    // Deserialize the message.  If deserialization fails we have no msgId to
-    // respond with, but we still log the error and send an error_v1 (with null
-    // inResponseTo) before returning.
+    // Deserialize the message and dispatch by type.  When deserialization
+    // fails we may still be able to extract the msgId from the raw JSON
+    // frame, which we then use as inResponseTo so the peer can correlate
+    // the error to the offending message.
     std::unique_ptr<Message> msg;
     try {
         msg = std::make_unique<Message>(Message::deserialize(line));
     } catch (const ProtocolException& e) {
         Log::warn() << "outbound connection manager: bad frame in established: "
                      << e.what();
-        send_error_v1("", e.error_num(), e.what());
+        // Try to extract msgId from the raw JSON.  A ProtocolException
+        // means the JSON was parseable (the error is semantic, not
+        // syntactic), so msgId should be available.
+        std::string msg_id;
+        try {
+            const nlohmann::json j = nlohmann::json::parse(line);
+            if (j.contains("msgId") && j["msgId"].is_string())
+                msg_id = j["msgId"].get<std::string>();
+        } catch (...) {}
+        send_error_v1(msg_id, e.error_num(), e.what());
         return;
     } catch (const std::exception& e) {
         Log::warn() << "outbound connection manager: bad frame in established: "
                      << e.what();
-        send_error_v1("", ERR_INTERNAL, e.what());
+        // For a generic exception (e.g. an unexpected std::runtime_error
+        // from a lower layer) the JSON may or may not be parseable; try
+        // to extract msgId either way.
+        std::string msg_id;
+        try {
+            const nlohmann::json j = nlohmann::json::parse(line);
+            if (j.contains("msgId") && j["msgId"].is_string())
+                msg_id = j["msgId"].get<std::string>();
+        } catch (...) {}
+        send_error_v1(msg_id, ERR_INTERNAL, e.what());
         return;
     }
 
