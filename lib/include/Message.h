@@ -156,7 +156,7 @@ namespace dqvn
         bool validate() const override;
 
         std::string origin;
-        std::string inResponseTo;
+        std::string inResponseTo;   // optional, empty when absent (framing/decode errors)
         int errorNum = 0;
         std::string errorMsg;
     };

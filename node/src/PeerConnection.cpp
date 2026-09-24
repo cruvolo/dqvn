@@ -6,6 +6,7 @@
 #include <Log.h>
 #include <Message.h>
 #include <PeerCache.h>
+#include <ProtocolErrors.h>
 #include <Util.h>
 
 #include <boost/asio/buffer.hpp>
@@ -234,14 +235,27 @@ PeerConnection::handle_frame(const std::string& line)
                         << "json parse error at byte " << e.byte
                         << ": " << e.what();
             close();
+        } else {
+            Log::warn() << "connection " << origin_
+                        << ": bad frame from established: "
+                        << "json parse error at byte " << e.byte
+                        << ": " << e.what();
+            send_error_v1("", ERR_BAD_PAYLOAD_JSON,
+                          "bad frame: json parse error at byte "
+                          + std::to_string(e.byte) + ": " + e.what());
         }
         return;
-    } catch (const std::invalid_argument& e) {
+    } catch (const dqvn::ProtocolException& e) {
         if (state_ == ConnectionState::hello_wait) {
             Log::warn() << "connection " << origin_
                         << ": bad frame from hello_wait: "
-                        << "message parse error: " << e.what();
+                        << e.what();
             close();
+        } else {
+            Log::warn() << "connection " << origin_
+                        << ": bad frame from established: "
+                        << e.what();
+            send_error_v1("", e.error_num(), e.what());
         }
         return;
     }
@@ -277,11 +291,24 @@ PeerConnection::handle_frame(const std::string& line)
     } else if (state_ == ConnectionState::established) {
         // Dispatch messages received in the established state.
         if (msg_type == "nodeDiscoveryReq_v1") {
-            handle_discovery_req(*parsed);
+            try {
+                handle_discovery_req(*parsed);
+            } catch (const std::exception& e) {
+                Log::warn() << "connection " << origin_
+                            << ": error handling " << msg_type << ": "
+                            << e.what();
+                send_error_v1(parsed->header().msgId,
+                              ERR_PAYLOAD_INVALID,
+                              "error handling " + msg_type + ": "
+                              + e.what());
+            }
         } else {
             Log::debug() << "connection " << origin_
                          << ": unhandled msgType " << msg_type
-                         << " in established, ignoring";
+                         << " in established, sending error_v1";
+            send_error_v1(parsed->header().msgId,
+                          ERR_UNKNOWN_MSG_TYPE,
+                          "unrecognized message type: " + msg_type);
         }
     }
 }
@@ -412,6 +439,38 @@ PeerConnection::handle_discovery_req(const Message& msg)
 
     Log::debug() << "connection " << origin_
                  << ": sent nodeDiscoveryResp with " << count << " peers";
+}
+
+void
+PeerConnection::send_error_v1(const std::string& in_response_to,
+                               int error_num,
+                               const std::string& error_msg)
+{
+    auto payload = std::make_unique<ErrorPayload>();
+    payload->origin = node_.id();
+    payload->inResponseTo = in_response_to;
+    payload->errorNum = error_num;
+    payload->errorMsg = error_msg;
+
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    Message msg(std::move(payload), node_, remote_id_, now + 30);
+    const std::string wire = msg.serialize();
+
+    Log::info() << "connection " << origin_
+                << ": sending error_v1 (err=" << error_num << " \""
+                << error_msg << "\") in response to " << in_response_to;
+
+    auto self = shared_from_this();
+    boost::system::error_code ec;
+    boost::asio::async_write(
+        socket_, boost::asio::buffer(wire),
+        [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
+            if (ec) {
+                Log::warn() << "connection " << origin_
+                            << ": write error_v1 failed: " << ec.message();
+            }
+        });
 }
 
 void

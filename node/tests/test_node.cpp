@@ -918,6 +918,12 @@ public:
 };
 
 // Suite for the node's TCP listener (on a dynamically selected port): the node
+
+// Forward declaration for the hello-frame builder.  Defined after the test
+// suites so the full Message API is available at definition time.
+std::string make_hello_frame(const std::string& msg_type);
+
+// Suite for the node's TCP listener (on a dynamically selected port): the node
 // IPv6 connections, logs each connection and disconnection at info with the
 // peer's origin, and discards all inbound data (logging the amount received at
 // debug).  These tests connect to the live foreground node and check its
@@ -930,6 +936,9 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testDataDiscardedAndCounted);
     CPPUNIT_TEST(testDisconnectLogged);
     CPPUNIT_TEST(testSecondNodeCannotBindSamePort);
+    CPPUNIT_TEST(testMalformedJsonSendsErrorV1);
+    CPPUNIT_TEST(testMissingHeaderSendsErrorV1);
+    CPPUNIT_TEST(testUnknownMsgTypeSendsErrorV1);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1019,6 +1028,157 @@ public:
         CPPUNIT_ASSERT(contains(second.err, "bind"));
         CPPUNIT_ASSERT(contains(second.err, "Address already in use"));
         CPPUNIT_ASSERT_EQUAL(0, first.terminate(2000));
+    }
+
+    void testMalformedJsonSendsErrorV1()
+    {
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
+                                            3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
+                                            3000));
+
+        // Drain the node's greeting hello_v1.
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+        // Send a valid clientHello_v1 to transition to established.
+        client.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+        // Send a malformed JSON frame (not valid JSON).
+        client.send_line("{invalid");
+
+        // Read the error_v1 response header, decode the payload.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+
+        CPPUNIT_ASSERT(payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(3, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
+                                "Decoded payload is not valid JSON"));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testMissingHeaderSendsErrorV1()
+    {
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
+                                            3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
+                                            3000));
+
+        // Drain the node's greeting hello_v1.
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+        // Send a valid clientHello_v1 to transition to established.
+        client.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+        // Send a valid JSON object that is missing required header fields.
+        client.send_line("{\"msgId\":\"t1\",\"msgType\":\"ping_v1\"}");
+
+        // Read the error_v1 response header, decode the payload.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+
+        CPPUNIT_ASSERT(payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(4, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
+                                "Required header field is missing"));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testUnknownMsgTypeSendsErrorV1()
+    {
+        // Send a valid, properly signed message with a msgType that passes
+        // payload_factory but is not handled by PeerConnection's established
+        // dispatch (anything other than nodeDiscoveryReq_v1).  The node should
+        // respond with error_v1 / ERR_UNKNOWN_MSG_TYPE and inResponseTo set
+        // to the sent message's msgId.
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
+                                            3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
+                                            3000));
+
+        // Drain the node's greeting hello_v1.
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+        // Send a valid clientHello_v1 to transition to established.
+        client.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+        // Build a properly signed ping_v1 message.  ping_v1 passes
+        // payload_factory but is not handled by the established dispatch
+        // in PeerConnection, so it should trigger an error_v1 response
+        // with ERR_UNKNOWN_MSG_TYPE and inResponseTo pointing at the
+        // original msgId.
+        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(kp);
+
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 42;
+        dqvn::Message msg(std::move(ping), state);
+        const std::string wire = msg.serialize();
+        const std::string sent_msg_id = msg.header().msgId;
+
+        // Send the ping_v1 frame (serialize already appends '\n').
+        client.send_all(wire);
+
+        // Read the error_v1 response header, decode the payload.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+
+        // inResponseTo must be the msgId we sent (not null), since the
+        // message was parseable and the msgId was available in the header.
+        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(sent_msg_id,
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(1, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
+                                "unrecognized message type"));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 };
 
@@ -2079,6 +2239,7 @@ public:
 
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
+
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(PeerConnectionSuite);

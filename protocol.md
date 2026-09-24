@@ -61,14 +61,15 @@ line that exceeds the maximum without a terminating LF is a framing violation,
 as are a line that is not valid UTF-8 JSON, a line that is not a JSON object,
 and a line with anything before or after the single JSON value.
 
-A framing violation means the connection is dead: stop reading, close the
-connection, and send no response (there is no parseable msgId to respond to).
-Do not attempt to resynchronize on the same connection.  Reconnecting is cheap
-for a legitimate peer, which only hits this on a rare mid-message TCP reset;
-for a broken or hostile peer, the dropped connection is exactly the desired
-outcome.  Semantic errors on well-formed messages (unknown msgType, bad base64,
-network mismatch, and so on) are handled one layer up with error_v1 and are not
-framing violations.
+A framing violation means the connection is likely dead: stop reading, close the
+connection.  A framing or decode error (no parseable msgId) SHOULD still send an
+error_v1 response with inResponseTo set to null/empty before closing, to give the
+peer diagnostic information.  Do not attempt to resynchronize on the same
+connection.  Reconnecting is cheap for a legitimate peer, which only hits this on
+a rare mid-message TCP reset; for a broken or hostile peer, the dropped connection
+is exactly the desired outcome.  Semantic errors on well-formed messages (unknown
+msgType, bad base64, network mismatch, and so on) are handled one layer up with
+error_v1 and are not framing violations.
 
 A peer that opens a connection and never completes a frame (or never sends the
 hello) should additionally be reaped by a connection-level timeout, so
@@ -271,7 +272,7 @@ other problem.  Uses source routing.
 ```json
 {
   "origin": "<id>",
-  "inResponseTo": "<msgId>",
+  "inResponseTo": "<msgId>",   /* optional -- null/empty on framing or decode errors with no msgId */
   "errorNum": <num>,
   "errorMsg": "Error description",
 }

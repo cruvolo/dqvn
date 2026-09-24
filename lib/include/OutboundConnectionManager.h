@@ -171,6 +171,12 @@ private:
     // records).
     void handle_nodeDiscoveryResp(const Message& msg);
 
+    // Send an error_v1 message to the connected peer.  `in_response_to` is the
+    // msgId of the message that triggered the error.  Logs at info level.
+    void send_error_v1(const std::string& in_response_to,
+                       int error_num,
+                       const std::string& error_msg);
+
     // Parse the peer's hello message and extract the remote id.
     // Validates the message (signature, timestamps, etc.) and checks the
     // peer's identity against the cache.  Returns the remote id on success;

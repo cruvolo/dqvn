@@ -7,10 +7,11 @@
 // local debugging.
 //
 // Per protocol.md, a framing violation (line too long, not valid JSON, extra
-// garbage) is a connection-level fault: close without response.  These error
-// numbers are for *semantic* errors on well-formed messages that have a
-// parseable msgId -- the error is sent back as an error_v1 response to the
-// originator.
+// garbage) is a connection-level fault: close the connection.  If the error
+// prevents parsing a msgId, send an error_v1 with inResponseTo empty/null
+// before closing.  These error numbers are for both framing/decode errors and
+// *semantic* errors on well-formed messages that have a parseable msgId --
+// the error is sent back as an error_v1 response to the originator.
 //
 // Every error number is > 0; 0 is reserved for "no error" / unset.
 

@@ -88,6 +88,12 @@ namespace dqvn::node
         // connection (most recent first), excluding the requesting peer.
         void handle_discovery_req(const Message& msg);
 
+        // Send an error_v1 message back to the peer.  `in_response_to` is the
+        // msgId of the message that triggered the error.  Logs at info level.
+        void send_error_v1(const std::string& in_response_to,
+                           int error_num,
+                           const std::string& error_msg);
+
         boost::asio::ip::tcp::socket socket_;
         std::string origin_;
         std::string remote_id_;   // peer's node id, captured from hello

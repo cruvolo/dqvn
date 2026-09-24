@@ -7,6 +7,7 @@
 #include <Bytes.h>
 #include <Log.h>
 #include <Message.h>
+#include <ProtocolErrors.h>
 #include <Util.h>
 
 #include <PublicIpAddress.h>
@@ -549,20 +550,40 @@ OutboundConnectionManager::on_established_read(const boost::system::error_code& 
 void
 OutboundConnectionManager::dispatch_established(const std::string& line)
 {
-    // Deserialize the message and dispatch by type.
+    // Deserialize the message.  If deserialization fails we have no msgId to
+    // respond with, but we still log the error and send an error_v1 (with null
+    // inResponseTo) before returning.
+    std::unique_ptr<Message> msg;
     try {
-        const Message msg = Message::deserialize(line);
-        const std::string& msg_type = msg.header().msgType;
-
-        if (msg_type == "nodeDiscoveryResp_v1") {
-            handle_nodeDiscoveryResp(msg);
-        } else {
-            Log::debug() << "outbound connection manager: unhandled msgType "
-                         << msg_type << " in established, ignoring";
-        }
+        msg = std::make_unique<Message>(Message::deserialize(line));
+    } catch (const ProtocolException& e) {
+        Log::warn() << "outbound connection manager: bad frame in established: "
+                     << e.what();
+        send_error_v1("", e.error_num(), e.what());
+        return;
     } catch (const std::exception& e) {
         Log::warn() << "outbound connection manager: bad frame in established: "
                      << e.what();
+        send_error_v1("", ERR_INTERNAL, e.what());
+        return;
+    }
+
+    const std::string& msg_type = msg->header().msgType;
+
+    if (msg_type == "nodeDiscoveryResp_v1") {
+        try {
+            handle_nodeDiscoveryResp(*msg);
+        } catch (const std::exception& e) {
+            Log::warn() << "outbound connection manager: error handling "
+                         << msg_type << ": " << e.what();
+            send_error_v1(msg->header().msgId,
+                          ERR_PAYLOAD_INVALID,
+                          "error handling " + msg_type + ": " + e.what());
+        }
+    } else {
+        send_error_v1(msg->header().msgId,
+                      ERR_UNKNOWN_MSG_TYPE,
+                      "unrecognized message type: " + msg_type);
     }
 }
 
@@ -625,6 +646,39 @@ OutboundConnectionManager::handle_nodeDiscoveryResp(const Message& msg)
 
     Log::debug() << "outbound connection manager: "
                  << added << " new peers from nodeDiscoveryResp";
+}
+
+void
+OutboundConnectionManager::send_error_v1(const std::string& in_response_to,
+                                          int error_num,
+                                          const std::string& error_msg)
+{
+    auto payload = std::make_unique<ErrorPayload>();
+    payload->origin = state_->id();
+    payload->inResponseTo = in_response_to;
+    payload->errorNum = error_num;
+    payload->errorMsg = error_msg;
+
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    Message msg(std::move(payload), *state_, remote_id_, now + 30);
+    const std::string wire = msg.serialize();
+
+    Log::info() << "outbound connection manager: sending error_v1 (err="
+                << error_num << " \"" << error_msg
+                << "\") in response to " << in_response_to;
+
+    auto self = shared_from_this();
+    boost::system::error_code ec;
+    boost::asio::async_write(
+        *socket_, boost::asio::buffer(wire),
+        [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
+            if (ec) {
+                Log::warn() << "outbound connection manager: "
+                            << "write error_v1 failed: " << ec.message();
+            }
+        });
+
 }
 
 std::string

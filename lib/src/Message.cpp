@@ -273,7 +273,10 @@ ErrorPayload::to_json() const
 {
     nlohmann::json j;
     j["origin"] = origin;
-    j["inResponseTo"] = inResponseTo;
+    if (!inResponseTo.empty())
+        j["inResponseTo"] = inResponseTo;
+    else
+        j["inResponseTo"] = nlohmann::json(nullptr);
     j["errorNum"] = errorNum;
     j["errorMsg"] = errorMsg;
     return j;
@@ -284,7 +287,7 @@ ErrorPayload::from_json(const nlohmann::json& j)
 {
     try {
         origin = j.at("origin").get<std::string>();
-        inResponseTo = j.at("inResponseTo").get<std::string>();
+        inResponseTo = opt_string(j, "inResponseTo");
         errorNum = j.at("errorNum").get<int>();
         errorMsg = j.at("errorMsg").get<std::string>();
     } catch (const nlohmann::json::exception& e) {
