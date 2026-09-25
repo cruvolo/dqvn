@@ -11,10 +11,11 @@
 // reproduction and exits with code 1.
 //
 // Usage:
-//   dqvn-fuzzer <duration_seconds> <host:port>
+//   dqvn-fuzzer [--seed <n>] <duration_seconds> <host:port>
 //
 // Example:
 //   dqvn-fuzzer 60 127.0.0.1:16230
+//   dqvn-fuzzer --seed 12345 60 127.0.0.1:16230
 //
 // Build:
 //   Linked against libdqvn for Message/crypto classes used to construct
@@ -1682,24 +1683,44 @@ test_frame_violations(const ParsedTarget& target)
 int
 main(int argc, char** argv)
 {
-    if (argc != 3) {
-        std::cerr << "Usage: dqvn-fuzzer <duration_seconds> <host:port>\n";
+    // Parse optional --seed argument.
+    unsigned int seed = 0;
+    bool seed_provided = false;
+    int arg_idx = 1;
+
+    if (argc >= 3 && std::string("--seed") == argv[1]) {
+        if (argc < 5) {
+            std::cerr << "Usage: dqvn-fuzzer [--seed <n>] <duration_seconds> <host:port>\n";
+            std::cerr << "Example: dqvn-fuzzer 60 127.0.0.1:16230\n";
+            std::cerr << "         dqvn-fuzzer --seed 12345 60 127.0.0.1:16230\n";
+            return 1;
+        }
+        seed = static_cast<unsigned int>(std::stoul(argv[2]));
+        seed_provided = true;
+        arg_idx = 3;
+    }
+
+    if (argc != arg_idx + 2) {
+        std::cerr << "Usage: dqvn-fuzzer [--seed <n>] <duration_seconds> <host:port>\n";
         std::cerr << "Example: dqvn-fuzzer 60 127.0.0.1:16230\n";
+        std::cerr << "         dqvn-fuzzer --seed 12345 60 127.0.0.1:16230\n";
         return 1;
     }
 
-    const int duration_sec = std::stoi(argv[1]);
+    const int duration_sec = std::stoi(argv[arg_idx]);
     if (duration_sec <= 0) {
         std::cerr << "duration must be positive\n";
         return 1;
     }
 
-    const ParsedTarget target = parse_target(argv[2]);
+    const ParsedTarget target = parse_target(argv[arg_idx + 1]);
 
-    // Seed the RNG and print the seed for reproducibility.
-    const unsigned int seed = static_cast<unsigned int>(
-        std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count());
+    // Seed the RNG.  Use the provided seed or generate one from the clock.
+    if (!seed_provided) {
+        seed = static_cast<unsigned int>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count());
+    }
     rng = std::mt19937(seed);
     std::cerr << "seed=" << seed << " target="
               << target.host << ":" << target.port
@@ -1779,8 +1800,9 @@ main(int argc, char** argv)
             // Node is dead or test failed -- print full details.
             std::cerr << "\nFAILURE after " << total << " tests\n";
             std::cerr << "seed=" << seed
-                      << " (reproduce: dqvn-fuzzer " << duration_sec
-                      << " " << argv[2] << ")\n";
+                      << " (reproduce: dqvn-fuzzer --seed " << seed
+                      << " " << duration_sec
+                      << " " << argv[arg_idx + 1] << ")\n";
             std::cerr << "\n--- Last Test Details ---\n";
             std::cerr << "  category:    " << result.category << "\n";
             std::cerr << "  description: " << result.description << "\n";
