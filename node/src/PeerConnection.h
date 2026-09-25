@@ -38,6 +38,7 @@ namespace dqvn::node
     // destroyed.
     class PeerConnection : public std::enable_shared_from_this<PeerConnection>
     {
+        friend class TcpServer;
     public:
         // Construct a handler for an accepted socket.  `node` provides the
         // local identity (id, keypair) for signing the NodeHello and the
@@ -94,6 +95,25 @@ namespace dqvn::node
         void send_error_v1(const std::string& in_response_to,
                            int error_num,
                            const std::string& error_msg);
+
+        // Send error_v1 and goodbye_v1 sequentially (both synchronous) and
+        // then close the connection.  This avoids the race between async_write
+        // and a subsequent synchronous write when both are issued from the
+        // same handler.
+        void send_error_and_goodbye_and_close(
+            const std::string& in_response_to,
+            int error_num,
+            const std::string& error_msg,
+            const std::string& goodbye_reason,
+            bool shouldReconnect);
+
+        // Send a goodbye_v1 message and then close the connection.
+        // `reason` is a human-readable explanation.  `shouldReconnect` tells
+        // the peer whether to attempt reconnection.  When `in_response_to` is
+        // non-empty, it indicates which incoming message triggered the goodbye.
+        void send_goodbye_and_close(const std::string& reason,
+                                    bool shouldReconnect,
+                                    const std::string& in_response_to = "");
 
         boost::asio::ip::tcp::socket socket_;
         std::string origin_;

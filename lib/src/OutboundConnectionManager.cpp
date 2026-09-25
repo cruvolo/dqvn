@@ -158,10 +158,15 @@ OutboundConnectionManager::stop()
     if (!running_ && !stopped_) {
         stopped_ = true;
         cancel_discovery_timer();
-        boost::system::error_code ec;
-        if (socket_) {
-            socket_->close(ec);
-            socket_.reset();
+        if (!remote_id_.empty() && socket_) {
+            send_goodbye_and_close("manager stopped",
+                                   true);
+        } else {
+            boost::system::error_code ec;
+            if (socket_) {
+                socket_->close(ec);
+                socket_.reset();
+            }
         }
         handler_ = nullptr;
         return;
@@ -178,10 +183,14 @@ OutboundConnectionManager::stop()
     cancel_hello_timer();
     cancel_discovery_timer();
 
-    boost::system::error_code ec;
-    if (socket_) {
-        socket_->close(ec);
-        socket_.reset();
+    if (!remote_id_.empty() && socket_) {
+        send_goodbye_and_close("manager stopped", false);
+    } else {
+        boost::system::error_code ec;
+        if (socket_) {
+            socket_->close(ec);
+            socket_.reset();
+        }
     }
 
     // Clear the handler so it is never invoked after stop().
@@ -543,6 +552,10 @@ OutboundConnectionManager::on_established_read(const boost::system::error_code& 
     // Dispatch by type.
     dispatch_established(line);
 
+    // Do not re-arm the read if we are closing (goodbye_v1 in flight).
+    if (closing_)
+        return;
+
     // Re-arm for the next message.
     start_established_read();
 }
@@ -570,6 +583,7 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
                 msg_id = j["msgId"].get<std::string>();
         } catch (...) {}
         send_error_v1(msg_id, e.error_num(), e.what());
+        send_goodbye_and_close("bad frame: protocol error", true, msg_id);
         return;
     } catch (const std::exception& e) {
         Log::warn() << "outbound connection manager: bad frame in established: "
@@ -584,6 +598,7 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
                 msg_id = j["msgId"].get<std::string>();
         } catch (...) {}
         send_error_v1(msg_id, ERR_INTERNAL, e.what());
+        send_goodbye_and_close("bad frame: internal error", true, msg_id);
         return;
     }
 
@@ -599,6 +614,8 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
         send_error_v1(msg->header().msgId,
                       ERR_INTERNAL,
                       "no peer public key available");
+        send_goodbye_and_close("no peer public key", true,
+                               msg->header().msgId);
         return;
     }
     try {
@@ -611,12 +628,18 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
                     << "message validation failed: " << e.what();
         send_error_v1(msg->header().msgId,
                       e.error_num(), e.what());
+        send_goodbye_and_close(
+            "message validation failed: " + std::string(e.what()),
+            true, msg->header().msgId);
         return;
     } catch (const std::exception& e) {
         Log::warn() << "outbound connection manager: "
                     << "message validation error: " << e.what();
         send_error_v1(msg->header().msgId,
                       ERR_INTERNAL, e.what());
+        send_goodbye_and_close("message validation error: "
+                               + std::string(e.what()),
+                               true, msg->header().msgId);
         return;
     }
 
@@ -729,6 +752,53 @@ OutboundConnectionManager::send_error_v1(const std::string& in_response_to,
             }
         });
 
+}
+
+void
+OutboundConnectionManager::send_goodbye_and_close(
+    const std::string& reason,
+    bool shouldReconnect,
+    const std::string& in_response_to)
+{
+    Log::info() << "outbound connection manager: sending goodbye_v1"
+                << " (shouldReconnect=" << (shouldReconnect ? "true" : "false")
+                << ", reason=\"" << reason << "\")"
+                << (in_response_to.empty()
+                        ? "" : " in response to " + in_response_to);
+
+    auto payload = std::make_unique<GoodbyePayload>();
+    payload->origin = state_->id();
+    payload->inResponseTo = in_response_to;
+    payload->reason = reason;
+    payload->shouldReconnect = shouldReconnect;
+
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    Message msg(std::move(payload), *state_, remote_id_, now + 30);
+    const std::string wire = msg.serialize();
+
+    closing_ = true;
+
+    // Write the goodbye synchronously so the data reaches the wire before
+    // the socket is closed.  Since we are in a dispatch handler and about
+    // to close the connection, a blocking write is acceptable.
+    {
+        boost::system::error_code sync_ec;
+        boost::asio::write(*socket_, boost::asio::buffer(wire), sync_ec);
+        if (sync_ec) {
+            Log::debug() << "outbound connection manager: "
+                        << "goodbye_v1 write failed: "
+                        << sync_ec.message();
+        }
+    }
+
+    // Close the socket after the write completes (or fails).
+    cancel_discovery_timer();
+    boost::system::error_code close_ec;
+    if (socket_) {
+        socket_->close(close_ec);
+        socket_.reset();
+    }
 }
 
 std::string
@@ -965,8 +1035,6 @@ OutboundConnectionManager::fail_attempt(const std::string& reason)
                               current_candidate_->first.port)
                         : std::string())
                 << " attempt failed: " << reason;
-
-    // TODO: send error response, goodbye
 
     cancel_hello_timer();
 

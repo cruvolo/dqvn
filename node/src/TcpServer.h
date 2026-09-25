@@ -8,7 +8,9 @@
 #include <boost/asio/ip/tcp.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include <PeerCache.h>
 
@@ -18,6 +20,8 @@ namespace dqvn
 {
 namespace node
 {
+
+class PeerConnection;
 
 // Asynchronous TCP connection handler for the node daemon.
 //
@@ -61,6 +65,14 @@ public:
     // until io_context::run() returns on the context it was given.
     void start();
 
+    // Close all tracked connections gracefully: send a goodbye_v1 to each
+    // and close the underlying socket.  This is called during signal-driven
+    // shutdown before io_context::stop() so each peer receives a notification.
+    // `reason` is the disconnection explanation (e.g. "node shutting down
+    // (signal SIGTERM)").  `shouldReconnect` indicates whether peers should
+    // attempt to reconnect.
+    void close_all(const std::string& reason, bool shouldReconnect);
+
 private:
     void do_accept();
 
@@ -71,6 +83,12 @@ private:
     int max_clock_skew_ = 60;
     uint16_t port_ = 0;
     std::string family_note_;   // e.g. "ipv6 dual-stack" or "ipv4 only"
+
+    // Weak references to all active PeerConnection objects.  Each entry is
+    // registered when the connection is accepted and removed (via
+    // prune_stale_connections_) when the connection closes and its shared_ptr
+    // is destroyed.
+    std::vector<std::weak_ptr<PeerConnection>> connections_;
 };
 
 } // namespace node

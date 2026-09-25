@@ -177,6 +177,15 @@ private:
                        int error_num,
                        const std::string& error_msg);
 
+    // Send a goodbye_v1 message (async) and then close the socket.  The goodbye
+    // is best-effort: the write handler closes the socket regardless of outcome.
+    // `reason` is a human-readable explanation.  `shouldReconnect` tells the
+    // peer whether to attempt reconnection.  `in_response_to` indicates which
+    // incoming message the goodbye correlates to (empty when none).
+    void send_goodbye_and_close(const std::string& reason,
+                                bool shouldReconnect,
+                                const std::string& in_response_to = "");
+
     // Parse the peer's hello message and extract the remote id.
     // Validates the message (signature, timestamps, etc.) and checks the
     // peer's identity against the cache.  Returns the remote id on success;
@@ -235,6 +244,7 @@ private:
 
     bool running_ = false;
     bool stopped_ = false;
+    bool closing_ = false;
 
     // Current attempt state
     std::shared_ptr<boost::asio::ip::tcp::socket> socket_;

@@ -951,6 +951,8 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNonceMissingSendsErrorV1);
     CPPUNIT_TEST(testSignatureMismatchSendsErrorV1);
     CPPUNIT_TEST(testPayloadInvalidSendsErrorV1);
+    CPPUNIT_TEST(testFramingErrorSendsGoodbyeV1);
+    CPPUNIT_TEST(testSignalShutdownSendsGoodbyeV1);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1712,6 +1714,106 @@ public:
         CPPUNIT_ASSERT_EQUAL(28, payload.at("errorNum").get<int>());
         client.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testFramingErrorSendsGoodbyeV1()
+    {
+        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Send a malformed JSON frame.  After error_v1, the server should
+        // send goodbye_v1 before closing the connection.
+        client.send_line("{invalid");
+
+        // Read the error_v1 response and verify it.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw1 =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json err_payload =
+            nlohmann::json::parse(std::string(raw1.begin(), raw1.end()));
+        CPPUNIT_ASSERT(err_payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(3, err_payload.at("errorNum").get<int>());
+
+        // Read the goodbye_v1 response and verify it.
+        response = client.recv_line();
+        hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("goodbye_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw2 =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json goodbye_payload =
+            nlohmann::json::parse(std::string(raw2.begin(), raw2.end()));
+        CPPUNIT_ASSERT(!goodbye_payload.at("origin").get<std::string>().empty());
+        CPPUNIT_ASSERT(!goodbye_payload.at("reason").get<std::string>().empty());
+        CPPUNIT_ASSERT_EQUAL(true,
+                             goodbye_payload.at("shouldReconnect").get<bool>());
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testSignalShutdownSendsGoodbyeV1()
+    {
+        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Send SIGTERM directly to the node process.  The server's signal
+        // handler sends goodbye_v1 on each active connection (with
+        // shouldReconnect=false, reason including "SIGTERM"), then stops.
+        // The goodbye data is queued to the kernel TCP stack before
+        // io_context::stop() so the client receives it.
+        ::kill(static_cast<pid_t>(proc.pid()), SIGTERM);
+
+        // Read the goodbye_v1 response.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("goodbye_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(!payload.at("origin").get<std::string>().empty());
+        CPPUNIT_ASSERT(contains(payload.at("reason").get<std::string>(),
+                                "SIGTERM"));
+        CPPUNIT_ASSERT_EQUAL(false,
+                             payload.at("shouldReconnect").get<bool>());
+
+        client.close();
+        // The node is shutting down from our SIGTERM; wait for it to exit
+        // cleanly on its own rather than sending another SIGTERM.
+        CPPUNIT_ASSERT_EQUAL(0, proc.wait_exit(5000));
     }
 };
 

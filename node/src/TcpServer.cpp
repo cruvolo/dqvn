@@ -26,6 +26,8 @@
 #include <string>
 #include <utility>
 
+#include <algorithm>
+
 namespace dqvn
 {
 namespace node
@@ -180,6 +182,17 @@ TcpServer::start()
 }
 
 void
+TcpServer::close_all(const std::string& reason, bool shouldReconnect)
+{
+    for (auto& weak : connections_) {
+        if (auto conn = weak.lock()) {
+            conn->send_goodbye_and_close(reason, shouldReconnect);
+        }
+    }
+    connections_.clear();
+}
+
+void
 TcpServer::do_accept()
 {
     acceptor_.async_accept(
@@ -204,6 +217,17 @@ TcpServer::do_accept()
                                                          conn_idx,
                                                          hello_timeout_,
                                                          max_clock_skew_);
+
+            // Register the connection for graceful shutdown.  Expired
+            // weak_ptrs from previous closed connections are pruned inline.
+            connections_.erase(
+                std::remove_if(connections_.begin(), connections_.end(),
+                               [](const std::weak_ptr<PeerConnection>& w) {
+                                   return w.expired();
+                               }),
+                connections_.end());
+            connections_.push_back(conn);
+
             conn->start();
             do_accept();
         });

@@ -399,17 +399,27 @@ main(int argc, char* argv[])
         // Owned here so the IRC peer clients live for the life of io_context;
         // they are destroyed (closing their sockets) after io.run() returns.
         std::vector<std::unique_ptr<dqvn::IrcClient>> irc_clients;
+        // The TcpServer is created later (after peer_cache and listen
+        // addresses are resolved); the signal handler uses a pointer so it
+        // can send goodbye_v1 on all connections during shutdown.
+        dqvn::node::TcpServer* server_ptr = nullptr;
         boost::asio::signal_set signals(io, SIGINT, SIGTERM);
         signals.async_wait(
-            [&io, &irc_clients](const boost::system::error_code& ec, int signum) {
+            [&io, &irc_clients, &server_ptr](const boost::system::error_code& ec, int signum) {
                 if (ec)
                     return;
+                const std::string sig_name =
+                    (signum == SIGINT ? "SIGINT" : "SIGTERM");
                 Log::info() << "received signal " << signum
-                            << " (" << (signum == SIGINT ? "SIGINT" : "SIGTERM")
-                            << "); shutting down";
-                // Send QUIT on each peer client, then stop the loop.
+                            << " (" << sig_name << "); shutting down";
+                // Send QUIT on each IRC client, then goodbye_v1 on each TCP
+                // connection with shouldReconnect=false, then stop the loop.
                 for (const auto& client : irc_clients)
                     client->quit("node shutting down");
+                if (server_ptr)
+                    server_ptr->close_all(
+                        "node shutting down (signal " + sig_name + ")",
+                        false);
                 io.stop();
             });
 
@@ -497,6 +507,7 @@ main(int argc, char* argv[])
                                 cfg.node_hello_timeout(),
                                 cfg.node_max_clock_skew(),
                                 listen_addr, listen_port);
+        server_ptr = &server;
         server.start();
         if (!no_discovery) {
             // Peer discovery advertises the node on the configured network's

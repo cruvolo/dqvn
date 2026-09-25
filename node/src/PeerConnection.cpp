@@ -207,6 +207,11 @@ PeerConnection::on_read(const boost::system::error_code& ec, std::size_t n)
 
     handle_frame(line);
 
+    // Do not re-arm the read when the connection is closed.  A goodbye_v1
+    // may have been sent synchronously and the socket torn down.
+    if (state_ == ConnectionState::closed)
+        return;
+
     // Re-arm the reader for the next frame.  The streambuf still holds any
     // data beyond the first newline (e.g. multiple frames in one TCP read),
     // so the next async_read_until may complete immediately.
@@ -243,9 +248,13 @@ PeerConnection::handle_frame(const std::string& line)
                         << ": bad frame from established: "
                         << "json parse error at byte " << e.byte
                         << ": " << e.what();
-            send_error_v1("", ERR_BAD_PAYLOAD_JSON,
-                          "bad frame: json parse error at byte "
-                          + std::to_string(e.byte) + ": " + e.what());
+            send_error_and_goodbye_and_close(
+                "",
+                ERR_BAD_PAYLOAD_JSON,
+                "bad frame: json parse error at byte "
+                + std::to_string(e.byte) + ": " + e.what(),
+                "bad frame: json parse error",
+                true);
         }
         return;
     } catch (const dqvn::ProtocolException& e) {
@@ -267,7 +276,12 @@ PeerConnection::handle_frame(const std::string& line)
                 if (j.contains("msgId") && j["msgId"].is_string())
                     msg_id = j["msgId"].get<std::string>();
             } catch (...) {}
-            send_error_v1(msg_id, e.error_num(), e.what());
+            send_error_and_goodbye_and_close(
+                msg_id,
+                e.error_num(),
+                e.what(),
+                "bad frame: protocol error",
+                true);
         }
         return;
     }
@@ -531,6 +545,92 @@ PeerConnection::send_error_v1(const std::string& in_response_to,
                             << ": write error_v1 failed: " << ec.message();
             }
         });
+}
+
+void
+PeerConnection::send_error_and_goodbye_and_close(
+    const std::string& in_response_to,
+    int error_num,
+    const std::string& error_msg,
+    const std::string& goodbye_reason,
+    bool shouldReconnect)
+{
+    if (state_ == ConnectionState::closing ||
+        state_ == ConnectionState::closed)
+        return;
+
+    // Write the error_v1 synchronously so both messages arrive in order
+    // before the connection is torn down.
+    {
+        auto payload = std::make_unique<ErrorPayload>();
+        payload->origin = node_.id();
+        payload->inResponseTo = in_response_to;
+        payload->errorNum = error_num;
+        payload->errorMsg = error_msg;
+
+        const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        Message msg(std::move(payload), node_, remote_id_, now + 30);
+        const std::string wire = msg.serialize();
+
+        Log::info() << "connection " << origin_
+                    << ": sending error_v1 (err=" << error_num << " \""
+                    << error_msg << "\") in response to " << in_response_to;
+
+        boost::system::error_code sync_ec;
+        boost::asio::write(socket_, boost::asio::buffer(wire), sync_ec);
+        if (sync_ec) {
+            Log::warn() << "connection " << origin_
+                        << ": write error_v1 failed: " << sync_ec.message();
+        }
+    }
+
+    send_goodbye_and_close(goodbye_reason, shouldReconnect, in_response_to);
+}
+
+void
+PeerConnection::send_goodbye_and_close(const std::string& reason,
+                                        bool shouldReconnect,
+                                        const std::string& in_response_to)
+{
+    if (state_ == ConnectionState::closing ||
+        state_ == ConnectionState::closed)
+        return;
+
+    set_state(ConnectionState::closing);
+
+    Log::info() << "connection " << origin_
+                << ": sending goodbye_v1 (shouldReconnect="
+                << (shouldReconnect ? "true" : "false")
+                << ", reason=\"" << reason << "\")"
+                << (in_response_to.empty()
+                        ? "" : " in response to " + in_response_to);
+
+    auto payload = std::make_unique<GoodbyePayload>();
+    payload->origin = node_.id();
+    payload->inResponseTo = in_response_to;
+    payload->reason = reason;
+    payload->shouldReconnect = shouldReconnect;
+
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    Message msg(std::move(payload), node_, remote_id_, now + 30);
+    const std::string wire = msg.serialize();
+
+    // Write the goodbye synchronously so the data reaches the wire before
+    // the socket is closed.  Since we are in a handler (the read loop) and
+    // about to shut down the connection, a blocking write is acceptable.
+    {
+        boost::system::error_code sync_ec;
+        boost::asio::write(socket_, boost::asio::buffer(wire), sync_ec);
+        if (sync_ec) {
+            Log::debug() << "connection " << origin_
+                        << ": goodbye_v1 write failed: "
+                        << sync_ec.message();
+        }
+    }
+
+    close();
 }
 
 void
