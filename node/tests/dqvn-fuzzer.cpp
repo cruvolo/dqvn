@@ -810,9 +810,9 @@ test_almost_valid_hello(const ParsedTarget& target)
             break;
         }
         case 11: { // Valid structure but payload decodes to non-JSON
+            const std::string raw = rand_bytes(rand_int(1, 100));
             std::string b64 = dqvn::Base64::encode_urlsafe(
-                std::vector<uint8_t>(rand_bytes(rand_int(1, 100)).begin(),
-                                      rand_bytes(rand_int(1, 100)).end()));
+                std::vector<uint8_t>(raw.begin(), raw.end()));
             frame = "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
                     "\"msgType\":\"clientHello_v1\","
                     "\"src\":\"" + base_id + "\",\"dest\":\"*\","
