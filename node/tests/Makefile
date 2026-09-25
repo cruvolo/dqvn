@@ -26,5 +26,17 @@ dqvn-node-test_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT)
 dqvn-node-test_LDPATH = $(LIB_DQVN_LDPATH)
 dqvn-node-test: $(dqvn-node-test_OBJS)
 
+# Fuzzer: continuous randomized TCP fuzzer for the node.  Built alongside
+# the test binary but not run by `make test` (it requires CLI arguments).
+# Links against libdqvn for Message/crypto classes used to construct valid
+# DQVN frames during established-state tests.
+# Usage: dqvn-fuzzer <duration_seconds> <host:port>
+EXES += dqvn-fuzzer$E
+dqvn-fuzzer_CXXFILES = dqvn-fuzzer.cpp
+dqvn-fuzzer_OBJS = $(dqvn-fuzzer_CXXFILES:.cpp=$O)
+dqvn-fuzzer_LIBS = $(LIB_DQVN)
+dqvn-fuzzer_LDPATH = $(LIB_DQVN_LDPATH)
+dqvn-fuzzer: $(dqvn-fuzzer_OBJS)
+
 # include the main makefiles
 include $(TOPDIR)/makefiles/rules.mk
