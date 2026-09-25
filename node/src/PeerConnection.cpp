@@ -515,36 +515,92 @@ PeerConnection::handle_discovery_req(const Message& msg)
                  << ": sent nodeDiscoveryResp with " << count << " peers";
 }
 
+// Replace non-UTF-8 bytes with '?' so that JSON serialization (nlohmann's
+// dump(), which enforces valid UTF-8) does not throw when sending an error
+// message that includes part of a malformed frame.
+static std::string
+sanitize_utf8(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size(); ) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        // Single-byte sequence (0x00-0x7F).  Allow 0x09 (tab), 0x0A (LF),
+        // 0x0D (CR) during construction; they will be escaped by dump().
+        if (c <= 0x7F) {
+            out += s[i];
+            ++i;
+            continue;
+        }
+        // Multi-byte UTF-8: validate continuation bytes.
+        std::size_t need;
+        unsigned char min_val;
+        if ((c & 0xE0) == 0xC0) {
+            need = 2; min_val = 0xC2;  // 2-byte (starts at U+0080)
+        } else if ((c & 0xF0) == 0xE0) {
+            need = 3; min_val = 0xE0;  // 3-byte
+        } else if ((c & 0xF8) == 0xF0) {
+            need = 4; min_val = 0xF0;  // 4-byte
+        } else {
+            out += '?'; ++i;           // invalid lead byte
+            continue;
+        }
+        if (c < min_val || i + need > s.size()) {
+            out += '?'; ++i;
+            continue;
+        }
+        bool ok = true;
+        for (std::size_t j = 1; j < need; ++j) {
+            if ((static_cast<unsigned char>(s[i + j]) & 0xC0) != 0x80) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) {
+            out.append(s, i, need);
+            i += need;
+        } else {
+            out += '?';
+            ++i;
+        }
+    }
+    return out;
+}
+
 void
 PeerConnection::send_error_v1(const std::string& in_response_to,
                                int error_num,
                                const std::string& error_msg)
 {
-    auto payload = std::make_unique<ErrorPayload>();
-    payload->origin = node_.id();
-    payload->inResponseTo = in_response_to;
-    payload->errorNum = error_num;
-    payload->errorMsg = error_msg;
+    try {
+        auto payload = std::make_unique<ErrorPayload>();
+        payload->origin = node_.id();
+        payload->inResponseTo = in_response_to;
+        payload->errorNum = error_num;
+        payload->errorMsg = sanitize_utf8(error_msg);
 
-    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    Message msg(std::move(payload), node_, remote_id_, now + 30);
-    const std::string wire = msg.serialize();
+        const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        Message msg(std::move(payload), node_, remote_id_, now + 30);
+        const std::string wire = msg.serialize();
 
-    Log::info() << "connection " << origin_
-                << ": sending error_v1 (err=" << error_num << " \""
-                << error_msg << "\") in response to " << in_response_to;
+        Log::info() << "connection " << origin_
+                    << ": sending error_v1 (err=" << error_num << " \""
+                    << error_msg << "\") in response to " << in_response_to;
 
-    auto self = shared_from_this();
-    boost::system::error_code ec;
-    boost::asio::async_write(
-        socket_, boost::asio::buffer(wire),
-        [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
-            if (ec) {
-                Log::warn() << "connection " << origin_
-                            << ": write error_v1 failed: " << ec.message();
-            }
-        });
+        auto self = shared_from_this();
+        boost::asio::async_write(
+            socket_, boost::asio::buffer(wire),
+            [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
+                if (ec) {
+                    Log::warn() << "connection " << origin_
+                                << ": write error_v1 failed: " << ec.message();
+                }
+            });
+    } catch (const std::exception& e) {
+        Log::warn() << "connection " << origin_
+                    << ": failed to serialize error_v1: " << e.what();
+    }
 }
 
 void
@@ -560,13 +616,15 @@ PeerConnection::send_error_and_goodbye_and_close(
         return;
 
     // Write the error_v1 synchronously so both messages arrive in order
-    // before the connection is torn down.
-    {
+    // before the connection is torn down.  Wrap in try-catch because the
+    // error message may contain bytes from a malformed frame that survive
+    // sanitize_utf8 or slip through other fields.
+    try {
         auto payload = std::make_unique<ErrorPayload>();
         payload->origin = node_.id();
         payload->inResponseTo = in_response_to;
         payload->errorNum = error_num;
-        payload->errorMsg = error_msg;
+        payload->errorMsg = sanitize_utf8(error_msg);
 
         const auto now = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
@@ -583,6 +641,9 @@ PeerConnection::send_error_and_goodbye_and_close(
             Log::warn() << "connection " << origin_
                         << ": write error_v1 failed: " << sync_ec.message();
         }
+    } catch (const std::exception& e) {
+        Log::warn() << "connection " << origin_
+                    << ": failed to serialize error_v1: " << e.what();
     }
 
     send_goodbye_and_close(goodbye_reason, shouldReconnect, in_response_to);
@@ -606,28 +667,33 @@ PeerConnection::send_goodbye_and_close(const std::string& reason,
                 << (in_response_to.empty()
                         ? "" : " in response to " + in_response_to);
 
-    auto payload = std::make_unique<GoodbyePayload>();
-    payload->origin = node_.id();
-    payload->inResponseTo = in_response_to;
-    payload->reason = reason;
-    payload->shouldReconnect = shouldReconnect;
+    try {
+        auto payload = std::make_unique<GoodbyePayload>();
+        payload->origin = node_.id();
+        payload->inResponseTo = in_response_to;
+        payload->reason = reason;
+        payload->shouldReconnect = shouldReconnect;
 
-    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    Message msg(std::move(payload), node_, remote_id_, now + 30);
-    const std::string wire = msg.serialize();
+        const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        Message msg(std::move(payload), node_, remote_id_, now + 30);
+        const std::string wire = msg.serialize();
 
-    // Write the goodbye synchronously so the data reaches the wire before
-    // the socket is closed.  Since we are in a handler (the read loop) and
-    // about to shut down the connection, a blocking write is acceptable.
-    {
-        boost::system::error_code sync_ec;
-        boost::asio::write(socket_, boost::asio::buffer(wire), sync_ec);
-        if (sync_ec) {
-            Log::debug() << "connection " << origin_
-                        << ": goodbye_v1 write failed: "
-                        << sync_ec.message();
+        // Write the goodbye synchronously so the data reaches the wire before
+        // the socket is closed.  Since we are in a handler (the read loop) and
+        // about to shut down the connection, a blocking write is acceptable.
+        {
+            boost::system::error_code sync_ec;
+            boost::asio::write(socket_, boost::asio::buffer(wire), sync_ec);
+            if (sync_ec) {
+                Log::debug() << "connection " << origin_
+                            << ": goodbye_v1 write failed: "
+                            << sync_ec.message();
+            }
         }
+    } catch (const std::exception& e) {
+        Log::warn() << "connection " << origin_
+                    << ": failed to serialize goodbye_v1: " << e.what();
     }
 
     close();

@@ -949,6 +949,7 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testExpiresAtInvalidSendsErrorV1);
     CPPUNIT_TEST(testClockSkewExceededSendsErrorV1);
     CPPUNIT_TEST(testNonceMissingSendsErrorV1);
+    CPPUNIT_TEST(testNonUtf8FrameSendsErrorV1);
     CPPUNIT_TEST(testSignatureMismatchSendsErrorV1);
     CPPUNIT_TEST(testPayloadInvalidSendsErrorV1);
     CPPUNIT_TEST(testFramingErrorSendsGoodbyeV1);
@@ -1712,6 +1713,72 @@ public:
         CPPUNIT_ASSERT_EQUAL(sent_msg_id,
                              payload.at("inResponseTo").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(28, payload.at("errorNum").get<int>());
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testNonUtf8FrameSendsErrorV1()
+    {
+        // Non-UTF-8 bytes in an inbound JSON frame cause nlohmann's parse()
+        // to throw parse_error.  Before the sanitize_utf8 fix, the parser's
+        // what() (which may carry the raw non-UTF-8 byte in its "last read"
+        // context) was used directly in the ErrorPayload.errorMsg field, and
+        // nlohmann's dump() would throw "type_error.316: invalid UTF-8 byte"
+        // when serializing the error_v1 response -- silently dropping the
+        // connection without an error reaching the peer.
+        //
+        // This test verifies that the node sends a valid error_v1 (and then
+        // goodbye_v1) instead of crashing, and that the errorMsg field
+        // decodes as valid JSON.
+        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Send a JSON frame with non-UTF-8 bytes inside a string value.
+        // \xFF is an invalid UTF-8 lead byte; nlohmann rejects the frame
+        // with parse_error and includes the raw byte in e.what().
+        const std::string non_utf8_frame =
+            std::string("{\"msgId\":\"t1\",\"msgType\":\"") +
+            "\xFF\xFE" + "\"}";
+        client.send_line(non_utf8_frame);
+
+        // Read the error_v1 response header, decode the payload.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        // The core assertion: the base64-decoded payload must parse as
+        // valid JSON.  Before sanitize_utf8 this would throw because the
+        // errorMsg field contained invalid UTF-8 bytes from the parse
+        // error's what() message.
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(payload.contains("errorMsg"));
+        // errorNum=3 for ERR_BAD_PAYLOAD_JSON.
+        CPPUNIT_ASSERT_EQUAL(3, payload.at("errorNum").get<int>());
+
+        // Read the goodbye_v1 that follows the error_v1.
+        response = client.recv_line();
+        hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("goodbye_v1"),
+                             hdr.at("msgType").get<std::string>());
+
         client.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
