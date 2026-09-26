@@ -267,7 +267,10 @@ tcp_connect(const ParsedTarget& target)
 }
 
 // Send all bytes (with MSG_NOSIGNAL to avoid SIGPIPE on closed sockets).
-static void
+// Returns the number of bytes actually sent.  A short write due to EPIPE
+// or ECONNRESET is not an error: those just mean the peer closed the
+// connection (expected behavior for malformed input during fuzzing).
+static std::size_t
 send_all(int fd, const std::string& data)
 {
     std::size_t off = 0;
@@ -277,11 +280,14 @@ send_all(int fd, const std::string& data)
         if (n < 0) {
             if (errno == EINTR)
                 continue;
+            if (errno == EPIPE || errno == ECONNRESET)
+                break;
             throw std::runtime_error(std::string("send: ") +
                                      std::strerror(errno));
         }
         off += static_cast<std::size_t>(n);
     }
+    return off;
 }
 
 // Send data followed by '\n'.
