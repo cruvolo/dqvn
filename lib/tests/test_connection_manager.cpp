@@ -684,14 +684,14 @@ OutboundConnectionManagerSuite::testDiscoveryRespMergedIntoCache()
                     crypto::Ed25519KeyPair::generate().public_key_pem();
                 n1.listeningOn.push_back("127.0.0.1:9999");
 
-                // Peer 2: identity-only (no listeningOn).
+                // Peer 2: node with identity + address.
                 NodeInfo n2;
                 n2.id = "peer-two-id";
                 n2.userAgent = "peer-two-agent";
                 n2.comment = "peer two comment";
                 n2.publicKey =
                     crypto::Ed25519KeyPair::generate().public_key_pem();
-                // listeningOn intentionally left empty.
+                n2.listeningOn.push_back("127.0.0.1:9998");
 
                 // Peer 3: duplicate of peer 1 (same address) -- should not
                 // be added a second time.
@@ -782,7 +782,7 @@ OutboundConnectionManagerSuite::testDiscoveryRespMergedIntoCache()
     CPPUNIT_ASSERT_MESSAGE("peer1 pubkey should be non-empty",
                            !info1->pubkey.empty());
 
-    // Verify Peer 2 (identity-only) was added.
+    // Verify Peer 2 was added.
     CPPUNIT_ASSERT_MESSAGE("peer2 identity should be in cache",
                            cache.has_identity("test", "peer-two-id"));
     auto info2 = cache.identity_info("test", "peer-two-id");

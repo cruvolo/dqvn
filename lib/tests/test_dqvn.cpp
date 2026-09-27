@@ -1201,12 +1201,21 @@ MessageSuite::testValidatePayloads()
         CPPUNIT_ASSERT(!p.validate().empty());   // empty
         // node with listeningOn only (no id/publicKey) is valid
         NodeInfo n;
-        n.id = "node-2";
-        n.publicKey = "key";
+        n.listeningOn.push_back("tcp://5.6.7.8:16230");
         p.nodes.push_back(n);
-        CPPUNIT_ASSERT(p.validate());
-        p.nodes[0].id.clear();
-        CPPUNIT_ASSERT(!p.validate());
+        CPPUNIT_ASSERT(p.validate().empty());
+        // node with id must also have publicKey
+        NodeInfo n2;
+        n2.id = "node-2";
+        n2.listeningOn.push_back("tcp://5.6.7.8:16231");
+        p.nodes.push_back(n2);
+        CPPUNIT_ASSERT(!p.validate().empty());   // missing publicKey
+        n2.publicKey = "key";
+        p.nodes.back() = n2;
+        CPPUNIT_ASSERT(p.validate().empty());
+        // node with publicKey must also have id
+        p.nodes.back().id.clear();
+        CPPUNIT_ASSERT(!p.validate().empty());   // missing id
     }
 
     // SubscribeReqPayload
