@@ -194,7 +194,7 @@ PeerConnection::on_read(const boost::system::error_code& ec, std::size_t n)
     }
 
     total_bytes_ += n;
-    Log::debug() << "connection " << origin_ << ": received " << n
+    Log::trace() << "connection " << origin_ << ": received " << n
                  << " bytes (total " << total_bytes_ << ")";
 
     // Extract one complete line (delimited by '\n') from the streambuf.
