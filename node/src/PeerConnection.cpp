@@ -435,6 +435,17 @@ PeerConnection::handle_frame(const std::string& line)
                               "error handling " + msg_type + ": "
                               + e.what());
             }
+        } else if (msg_type == "goodbye_v1") {
+            const auto& gb =
+                static_cast<const GoodbyePayload&>(parsed->payload());
+            Log::info() << "connection " << origin_
+                        << ": received goodbye_v1 from " << remote_id_
+                        << " (origin=" << gb.origin
+                        << ", reason=\"" << gb.reason
+                        << "\", shouldReconnect="
+                        << (gb.shouldReconnect ? "true" : "false")
+                        << ")";
+            close();
         } else {
             Log::debug() << "connection " << origin_
                          << ": unhandled msgType " << msg_type

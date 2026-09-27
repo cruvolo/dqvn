@@ -690,6 +690,24 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
                                    msg->header().msgId);
             return;
         }
+    } else if (msg_type == "goodbye_v1") {
+        const auto& gb =
+            static_cast<const GoodbyePayload&>(msg->payload());
+        Log::info() << "outbound connection manager: "
+                    << "received goodbye_v1 from " << remote_id_
+                    << " (origin=" << gb.origin
+                    << ", reason=\"" << gb.reason
+                    << "\", shouldReconnect="
+                    << (gb.shouldReconnect ? "true" : "false")
+                    << ")";
+        closing_ = true;
+        cancel_keepalive_timer();
+        cancel_discovery_timer();
+        boost::system::error_code close_ec;
+        if (socket_) {
+            socket_->close(close_ec);
+            socket_.reset();
+        }
     } else {
         send_error_v1(msg->header().msgId,
                       ERR_UNKNOWN_MSG_TYPE,
