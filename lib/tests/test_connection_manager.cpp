@@ -221,6 +221,8 @@ OutboundConnectionManagerSuite::testTcpTimeoutCancelledOnConnect()
                 "127.0.0.1:" + std::to_string(listen_port));
             if (server_state.keypair())
                 payload->publicKey = server_state.keypair()->public_key_pem();
+            payload->networkParams = nlohmann::json::object();
+            payload->networkParams["name"] = "test";
 
             const auto now = std::chrono::duration_cast<
                 std::chrono::seconds>(
@@ -332,6 +334,8 @@ OutboundConnectionManagerSuite::testConnectionStateTransitions()
                 "127.0.0.1:" + std::to_string(listen_port));
             if (server_state.keypair())
                 payload->publicKey = server_state.keypair()->public_key_pem();
+            payload->networkParams = nlohmann::json::object();
+            payload->networkParams["name"] = "test";
 
             const auto now = std::chrono::duration_cast<
                 std::chrono::seconds>(
@@ -482,6 +486,8 @@ OutboundConnectionManagerSuite::testPeerDiscoveryTimer()
                 if (server_state.keypair())
                     payload->publicKey =
                         server_state.keypair()->public_key_pem();
+                payload->networkParams = nlohmann::json::object();
+                payload->networkParams["name"] = "test";
 
                 const auto now = std::chrono::duration_cast<
                     std::chrono::seconds>(
@@ -634,6 +640,8 @@ OutboundConnectionManagerSuite::testDiscoveryRespMergedIntoCache()
                 if (server_state.keypair())
                     payload->publicKey =
                         server_state.keypair()->public_key_pem();
+                payload->networkParams = nlohmann::json::object();
+                payload->networkParams["name"] = "test";
 
                 const auto now = std::chrono::duration_cast<
                     std::chrono::seconds>(
