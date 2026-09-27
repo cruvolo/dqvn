@@ -138,6 +138,7 @@ OutboundConnectionManagerSuite::testOutboundHelloTimeout()
     mgr->start(state,
                ConnectionType::client,
                "dqvn-ocm-test",
+               nlohmann::json::object(),
                2,       // maxRetries
                0,       // tcpTimeout (no TCP timeout -- the listener is ready)
                60,      // maxClockSkew
@@ -265,6 +266,7 @@ OutboundConnectionManagerSuite::testTcpTimeoutCancelledOnConnect()
     mgr->start(state,
                ConnectionType::client,
                "dqvn-ocm-tcp-test",
+               nlohmann::json::object(),
                0,       // maxRetries (no retries -- expect first-try success)
                1,       // tcpTimeout (1 second)
                60,      // maxClockSkew
@@ -380,6 +382,7 @@ OutboundConnectionManagerSuite::testConnectionStateTransitions()
     mgr->start(state,
                ConnectionType::client,
                "dqvn-ocm-state-test",
+               nlohmann::json::object(),
                0,       // maxRetries (no retries -- expect first-try success)
                1,       // tcpTimeout (1 second)
                60,      // maxClockSkew
@@ -553,6 +556,7 @@ OutboundConnectionManagerSuite::testPeerDiscoveryTimer()
     mgr->start(state,
                ConnectionType::client,
                "dqvn-ocm-disc-test",
+               nlohmann::json::object(),
                0,       // maxRetries (expect first-try success)
                1,       // tcpTimeout (1 second)
                60,      // maxClockSkew
@@ -723,6 +727,7 @@ OutboundConnectionManagerSuite::testDiscoveryRespMergedIntoCache()
     mgr->start(state,
                ConnectionType::client,
                "dqvn-ocm-merge-test",
+               nlohmann::json::object(),
                0,       // maxRetries (expect first-try success)
                1,       // tcpTimeout (1 second)
                60,      // maxClockSkew

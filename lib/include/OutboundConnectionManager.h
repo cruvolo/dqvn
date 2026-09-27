@@ -19,6 +19,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 namespace dqvn
 {
 
@@ -112,6 +114,12 @@ public:
     // time in seconds to wait for the peer's hello after the TCP connection
     // is established.
     //
+    // `networkParams` is the local network parameters JSON (the same content
+    // sent in a nodeHello_v1 networkParams field).  When a nodeHello_v1 is
+    // received from the peer its networkParams are validated against this
+    // object.  Pass an empty JSON object (or one with only a "name" field)
+    // to skip full parameter validation.
+    //
     // When a connection is established (or the cache is exhausted),
     // `handler` is called exactly once.
     //
@@ -119,6 +127,7 @@ public:
     void start(ComponentState& state,
                ConnectionType type,
                const std::string& userAgent,
+               const nlohmann::json& networkParams,
                int maxRetries,
                int tcpTimeout,
                int maxClockSkew,
@@ -227,6 +236,7 @@ private:
 
     PeerCache& cache_;
     std::string network_;
+    nlohmann::json network_params_;
 
     // io_context for re-creating the socket on retry.
     boost::asio::io_context& io_;

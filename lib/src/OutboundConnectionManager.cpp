@@ -115,6 +115,7 @@ void
 OutboundConnectionManager::start(ComponentState& state,
                                   ConnectionType type,
                                   const std::string& userAgent,
+                                  const nlohmann::json& networkParams,
                                   int maxRetries,
                                   int tcpTimeout,
                                   int maxClockSkew,
@@ -130,6 +131,7 @@ OutboundConnectionManager::start(ComponentState& state,
     state_ = &state;
     type_ = type;
     userAgent_ = userAgent;
+    network_params_ = networkParams;
     maxRetries_ = maxRetries;
     tcpTimeout_ = tcpTimeout;
     maxClockSkew_ = maxClockSkew;
@@ -721,6 +723,35 @@ OutboundConnectionManager::handle_nodeDiscoveryResp(const Message& msg)
                  << added << " new peers from nodeDiscoveryResp";
 }
 
+// ---------------------------------------------------------------------------
+// sanitize_utf8
+// ---------------------------------------------------------------------------
+// Replace any invalid UTF-8 byte sequence with '?' so the string is safe for
+// nlohmann::json::dump() (which throws on non-UTF-8 input).
+static std::string
+sanitize_utf8(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size(); ) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c <= 0x7F) { out += s[i]; ++i; continue; }
+        std::size_t need;
+        unsigned char min_val;
+        if ((c & 0xE0) == 0xC0) { need = 2; min_val = 0xC2; }
+        else if ((c & 0xF0) == 0xE0) { need = 3; min_val = 0xE0; }
+        else if ((c & 0xF8) == 0xF0) { need = 4; min_val = 0xF0; }
+        else { out += '?'; ++i; continue; }
+        if (c < min_val || i + need > s.size()) { out += '?'; ++i; continue; }
+        bool ok = true;
+        for (std::size_t j = 1; j < need; ++j)
+            if ((static_cast<unsigned char>(s[i + j]) & 0xC0) != 0x80) { ok = false; break; }
+        if (ok) { out.append(s, i, need); i += need; }
+        else { out += '?'; ++i; }
+    }
+    return out;
+}
+
 void
 OutboundConnectionManager::send_error_v1(const std::string& in_response_to,
                                           int error_num,
@@ -730,28 +761,33 @@ OutboundConnectionManager::send_error_v1(const std::string& in_response_to,
     payload->origin = state_->id();
     payload->inResponseTo = in_response_to;
     payload->errorNum = error_num;
-    payload->errorMsg = error_msg;
+    payload->errorMsg = sanitize_utf8(error_msg);
 
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
-    Message msg(std::move(payload), *state_, remote_id_, now + 30);
-    const std::string wire = msg.serialize();
 
-    Log::info() << "outbound connection manager: sending error_v1 (err="
-                << error_num << " \"" << error_msg
-                << "\") in response to " << in_response_to;
+    try {
+        Message msg(std::move(payload), *state_, remote_id_, now + 30);
+        const std::string wire = msg.serialize();
 
-    auto self = shared_from_this();
-    boost::system::error_code ec;
-    boost::asio::async_write(
-        *socket_, boost::asio::buffer(wire),
-        [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
-            if (ec) {
-                Log::warn() << "outbound connection manager: "
-                            << "write error_v1 failed: " << ec.message();
-            }
-        });
+        Log::info() << "outbound connection manager: sending error_v1 (err="
+                    << error_num << " \"" << sanitize_utf8(error_msg)
+                    << "\") in response to " << in_response_to;
 
+        auto self = shared_from_this();
+        boost::system::error_code ec;
+        boost::asio::async_write(
+            *socket_, boost::asio::buffer(wire),
+            [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
+                if (ec) {
+                    Log::warn() << "outbound connection manager: "
+                                << "write error_v1 failed: " << ec.message();
+                }
+            });
+    } catch (const std::exception& e) {
+        Log::error() << "outbound connection manager: "
+                     << "failed to send error_v1: " << e.what();
+    }
 }
 
 void
@@ -762,27 +798,28 @@ OutboundConnectionManager::send_goodbye_and_close(
 {
     Log::info() << "outbound connection manager: sending goodbye_v1"
                 << " (shouldReconnect=" << (shouldReconnect ? "true" : "false")
-                << ", reason=\"" << reason << "\")"
+                << ", reason=\"" << sanitize_utf8(reason) << "\")"
                 << (in_response_to.empty()
                         ? "" : " in response to " + in_response_to);
 
     auto payload = std::make_unique<GoodbyePayload>();
     payload->origin = state_->id();
     payload->inResponseTo = in_response_to;
-    payload->reason = reason;
+    payload->reason = sanitize_utf8(reason);
     payload->shouldReconnect = shouldReconnect;
 
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
-    Message msg(std::move(payload), *state_, remote_id_, now + 30);
-    const std::string wire = msg.serialize();
 
     closing_ = true;
 
-    // Write the goodbye synchronously so the data reaches the wire before
-    // the socket is closed.  Since we are in a dispatch handler and about
-    // to close the connection, a blocking write is acceptable.
-    {
+    try {
+        Message msg(std::move(payload), *state_, remote_id_, now + 30);
+        const std::string wire = msg.serialize();
+
+        // Write the goodbye synchronously so the data reaches the wire before
+        // the socket is closed.  Since we are in a dispatch handler and about
+        // to close the connection, a blocking write is acceptable.
         boost::system::error_code sync_ec;
         boost::asio::write(*socket_, boost::asio::buffer(wire), sync_ec);
         if (sync_ec) {
@@ -790,6 +827,9 @@ OutboundConnectionManager::send_goodbye_and_close(
                         << "goodbye_v1 write failed: "
                         << sync_ec.message();
         }
+    } catch (const std::exception& e) {
+        Log::error() << "outbound connection manager: "
+                     << "failed to serialize/send goodbye_v1: " << e.what();
     }
 
     // Close the socket after the write completes (or fails).
@@ -850,6 +890,167 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
             return std::string();
         return payload["userAgent"].get<std::string>();
     }();
+
+    // Network parameters validation (nodeHello_v1 only).  When the local
+    // network_params_ is populated (non-empty JSON) we validate name,
+    // bucketSize_min, numBuckets, and hashProfile year-range compatibility.
+    // When only the network name string is known we at least verify the
+    // name matches.  If nothing is configured no validation is possible.
+    if (msg_type == "nodeHello_v1") {
+        const nlohmann::json& peer_params = payload.at("networkParams");
+
+        // Helper: extract a string field or return "".
+        auto str_field = [](const nlohmann::json& j,
+                            const char* key) -> std::string {
+            const auto it = j.find(key);
+            if (it == j.end() || !it->is_string())
+                return std::string();
+            return it->get<std::string>();
+        };
+
+        // Helper: extract an int field or return 0.
+        auto int_field = [](const nlohmann::json& j,
+                            const char* key) -> int {
+            const auto it = j.find(key);
+            if (it == j.end() || !it->is_number_integer())
+                return 0;
+            return it->get<int>();
+        };
+
+        if (!network_params_.empty()) {
+            // -- Full parameter validation against local network_params_ --
+
+            // 1. Network name must match.
+            const std::string local_name = str_field(network_params_, "name");
+            const std::string peer_name = str_field(peer_params, "name");
+            if (local_name != peer_name) {
+                throw std::invalid_argument(
+                    "network name mismatch: local=\""
+                    + local_name + "\", peer=\"" + peer_name + "\"");
+            }
+
+            // 2. bucketSize_min must match.
+            const int local_bucket = int_field(network_params_,
+                                               "bucketSize_min");
+            const int peer_bucket = int_field(peer_params, "bucketSize_min");
+            if (local_bucket != peer_bucket) {
+                throw std::invalid_argument(
+                    "bucketSize_min mismatch: local="
+                    + std::to_string(local_bucket)
+                    + ", peer=" + std::to_string(peer_bucket));
+            }
+
+            // 3. numBuckets must match.
+            const int local_num = int_field(network_params_, "numBuckets");
+            const int peer_num = int_field(peer_params, "numBuckets");
+            if (local_num != peer_num) {
+                throw std::invalid_argument(
+                    "numBuckets mismatch: local="
+                    + std::to_string(local_num)
+                    + ", peer=" + std::to_string(peer_num));
+            }
+
+            // 4. hashProfiles: check year-range compatibility.
+            auto profiles_array = [](const nlohmann::json& j)
+                -> nlohmann::json {
+                const auto it = j.find("hashProfiles");
+                if (it == j.end() || !it->is_array())
+                    return nlohmann::json::array();
+                return *it;
+            };
+
+            const nlohmann::json local_profiles = profiles_array(
+                network_params_);
+            const nlohmann::json peer_profiles = profiles_array(peer_params);
+
+            // Determine our last configured year.
+            int local_last_year = 0;
+            for (const nlohmann::json& p : local_profiles) {
+                const int ly = int_field(p, "last_year");
+                if (ly > local_last_year)
+                    local_last_year = ly;
+            }
+
+            // Determine the peer's last configured year.
+            int peer_last_year = 0;
+            for (const nlohmann::json& pp : peer_profiles) {
+                const int ly = int_field(pp, "last_year");
+                if (ly > peer_last_year)
+                    peer_last_year = ly;
+            }
+
+            // If peer has additional years beyond ours, log a warning.
+            if (peer_last_year > local_last_year) {
+                Log::warn() << "outbound connection manager: "
+                            << "peer has additional hashProfiles "
+                            << "(peer last_year=" << peer_last_year
+                            << ", local last_year=" << local_last_year
+                            << "); continuing";
+            }
+
+            // For each of our profiles, find the overlapping peer profile
+            // and check algorithm + params match.
+            for (const nlohmann::json& lp : local_profiles) {
+                const int l_first = int_field(lp, "first_year");
+                const int l_last  = int_field(lp, "last_year");
+
+                for (const nlohmann::json& pp : peer_profiles) {
+                    const int p_first = int_field(pp, "first_year");
+                    const int p_last  = int_field(pp, "last_year");
+
+                    // Check if the year ranges overlap.
+                    if (l_first > p_last || p_first > l_last)
+                        continue;
+
+                    // Overlapping years: algorithm must match.
+                    const std::string local_algo = str_field(lp,
+                                                             "algorithm");
+                    const std::string peer_algo  = str_field(pp,
+                                                             "algorithm");
+                    if (local_algo != peer_algo) {
+                        throw std::invalid_argument(
+                            "hashProfile algorithm mismatch for years "
+                            + std::to_string(std::max(l_first, p_first))
+                            + "-"
+                            + std::to_string(std::min(l_last, p_last))
+                            + ": local=\"" + local_algo
+                            + "\", peer=\"" + peer_algo + "\"");
+                    }
+
+                    // Check params match.
+                    const nlohmann::json local_params = [&]() {
+                        const auto it = lp.find("params");
+                        if (it == lp.end() || !it->is_object())
+                            return nlohmann::json::object();
+                        return *it;
+                    }();
+                    const nlohmann::json peer_params_obj = [&]() {
+                        const auto it = pp.find("params");
+                        if (it == pp.end() || !it->is_object())
+                            return nlohmann::json::object();
+                        return *it;
+                    }();
+                    if (local_params != peer_params_obj) {
+                        throw std::invalid_argument(
+                            "hashProfile params mismatch for years "
+                            + std::to_string(std::max(l_first, p_first))
+                            + "-"
+                            + std::to_string(std::min(l_last, p_last))
+                            + ": local and peer params differ");
+                    }
+                }
+            }
+        } else if (!network_.empty()) {
+            // No full network parameters, but we have the network name
+            // string.  At minimum verify the name matches.
+            const std::string peer_name = str_field(peer_params, "name");
+            if (peer_name != network_) {
+                throw std::invalid_argument(
+                    "network name mismatch: local=\"" + network_
+                    + "\", peer=\"" + peer_name + "\"");
+            }
+        }
+    }
 
     // Validate the message (signature, timestamps, payload semantics).
     try {
