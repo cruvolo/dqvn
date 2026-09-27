@@ -41,6 +41,10 @@ namespace dqvn
     // Trace an outgoing message to a peer.  Same formatting as
     // trace_incoming but labeled "Outgoing".
     void trace_outgoing(const std::string& peer, const Message& msg);
+
+    // Replace any invalid UTF-8 byte sequence in `s` with '?' so the result
+    // is safe for nlohmann::json::dump() (which throws on non-UTF-8 input).
+    std::string sanitize_utf8(const std::string& s);
 }
 
 #endif

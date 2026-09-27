@@ -742,58 +742,6 @@ PeerConnection::validate_peer_network_params(const nlohmann::json& peer_params,
     return true;
 }
 
-// Replace non-UTF-8 bytes with '?' so that JSON serialization (nlohmann's
-// dump(), which enforces valid UTF-8) does not throw when sending an error
-// message that includes part of a malformed frame.
-static std::string
-sanitize_utf8(const std::string& s)
-{
-    std::string out;
-    out.reserve(s.size());
-    for (std::size_t i = 0; i < s.size(); ) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        // Single-byte sequence (0x00-0x7F).  Allow 0x09 (tab), 0x0A (LF),
-        // 0x0D (CR) during construction; they will be escaped by dump().
-        if (c <= 0x7F) {
-            out += s[i];
-            ++i;
-            continue;
-        }
-        // Multi-byte UTF-8: validate continuation bytes.
-        std::size_t need;
-        unsigned char min_val;
-        if ((c & 0xE0) == 0xC0) {
-            need = 2; min_val = 0xC2;  // 2-byte (starts at U+0080)
-        } else if ((c & 0xF0) == 0xE0) {
-            need = 3; min_val = 0xE0;  // 3-byte
-        } else if ((c & 0xF8) == 0xF0) {
-            need = 4; min_val = 0xF0;  // 4-byte
-        } else {
-            out += '?'; ++i;           // invalid lead byte
-            continue;
-        }
-        if (c < min_val || i + need > s.size()) {
-            out += '?'; ++i;
-            continue;
-        }
-        bool ok = true;
-        for (std::size_t j = 1; j < need; ++j) {
-            if ((static_cast<unsigned char>(s[i + j]) & 0xC0) != 0x80) {
-                ok = false;
-                break;
-            }
-        }
-        if (ok) {
-            out.append(s, i, need);
-            i += need;
-        } else {
-            out += '?';
-            ++i;
-        }
-    }
-    return out;
-}
-
 void
 PeerConnection::send_error_v1(const std::string& in_response_to,
                                int error_num,
@@ -804,7 +752,7 @@ PeerConnection::send_error_v1(const std::string& in_response_to,
         payload->origin = node_.id();
         payload->inResponseTo = in_response_to;
         payload->errorNum = error_num;
-        payload->errorMsg = sanitize_utf8(error_msg);
+        payload->errorMsg = dqvn::sanitize_utf8(error_msg);
 
         const auto now = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
@@ -851,7 +799,7 @@ PeerConnection::send_error_and_goodbye_and_close(
         payload->origin = node_.id();
         payload->inResponseTo = in_response_to;
         payload->errorNum = error_num;
-        payload->errorMsg = sanitize_utf8(error_msg);
+        payload->errorMsg = dqvn::sanitize_utf8(error_msg);
 
         const auto now = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();

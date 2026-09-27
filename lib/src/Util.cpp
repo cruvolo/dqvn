@@ -112,4 +112,31 @@ namespace dqvn
                    + hdr.dump(4) + "\nPayload:\n"
                    + msg.payload().to_json().dump(4));
     }
+
+    std::string
+    sanitize_utf8(const std::string& s)
+    {
+        std::string out;
+        out.reserve(s.size());
+        for (std::size_t i = 0; i < s.size(); ) {
+            const unsigned char c = static_cast<unsigned char>(s[i]);
+            if (c <= 0x7F) { out += s[i]; ++i; continue; }
+            std::size_t need;
+            unsigned char min_val;
+            if ((c & 0xE0) == 0xC0) { need = 2; min_val = 0xC2; }
+            else if ((c & 0xF0) == 0xE0) { need = 3; min_val = 0xE0; }
+            else if ((c & 0xF8) == 0xF0) { need = 4; min_val = 0xF0; }
+            else { out += '?'; ++i; continue; }
+            if (c < min_val || i + need > s.size()) {
+                out += '?'; ++i; continue;
+            }
+            bool ok = true;
+            for (std::size_t j = 1; j < need; ++j)
+                if ((static_cast<unsigned char>(s[i + j]) & 0xC0) != 0x80)
+                    { ok = false; break; }
+            if (ok) { out.append(s, i, need); i += need; }
+            else { out += '?'; ++i; }
+        }
+        return out;
+    }
 }
