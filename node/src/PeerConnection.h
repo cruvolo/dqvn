@@ -75,6 +75,15 @@ namespace dqvn::node
         // Build and send a NodeHello message.
         void send_hello();
 
+        // Validate that the peer's networkParams (from a nodeHello_v1) are
+        // compatible with our local configuration.  When the peer has additional
+        // hashProfiles beyond our last configured year, logs at info level.
+        // Returns true if compatible; false on a critical mismatch.
+        // On mismatch, sends error_v1 (ERR_NETWORK_MISMATCH) and goodbye_v1
+        // before closing the connection.
+        bool validate_peer_network_params(const nlohmann::json& peer_params,
+                                          const std::string& msg_id);
+
         // Close the connection and update the tracked state.
         void close();
 

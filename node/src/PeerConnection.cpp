@@ -310,6 +310,29 @@ PeerConnection::handle_frame(const std::string& line)
                 const auto& hello =
                     static_cast<const NodeHelloPayload&>(parsed->payload());
                 remote_pubkey_pem_ = hello.publicKey;
+
+                // networkParams is required in nodeHello_v1.  A peer that
+                // omits it (or sends null) cannot participate in the same
+                // network -- reject with ERR_NETWORK_MISMATCH.
+                if (hello.networkParams.is_null()
+                    || !hello.networkParams.is_object()
+                    || hello.networkParams.empty()) {
+                    Log::warn() << "connection " << origin_
+                                << ": peer nodeHello_v1 missing or empty "
+                                << "networkParams";
+                    send_error_and_goodbye_and_close(
+                        parsed->header().msgId,
+                        ERR_NETWORK_MISMATCH,
+                        "nodeHello_v1 missing or empty networkParams",
+                        "network mismatch: missing network parameters",
+                        false);
+                    return;
+                }
+
+                if (!validate_peer_network_params(hello.networkParams,
+                                                   parsed->header().msgId)) {
+                    return;
+                }
             } else {
                 const auto& hello =
                     static_cast<const ClientHelloPayload&>(parsed->payload());
@@ -513,6 +536,210 @@ PeerConnection::handle_discovery_req(const Message& msg)
 
     Log::debug() << "connection " << origin_
                  << ": sent nodeDiscoveryResp with " << count << " peers";
+}
+
+bool
+PeerConnection::validate_peer_network_params(const nlohmann::json& peer_params,
+                                              const std::string& msg_id)
+{
+    const nlohmann::json& local = node_.network_params();
+
+    // Helper: extract a string field or return "".
+    auto str_field = [](const nlohmann::json& j, const char* key) -> std::string {
+        const auto it = j.find(key);
+        if (it == j.end() || !it->is_string())
+            return std::string();
+        return it->get<std::string>();
+    };
+
+    // Helper: extract an int field or return 0.
+    auto int_field = [](const nlohmann::json& j, const char* key) -> int {
+        const auto it = j.find(key);
+        if (it == j.end() || !it->is_number_integer())
+            return 0;
+        return it->get<int>();
+    };
+
+    // 1. Network name must match.
+    const std::string local_name = str_field(local, "name");
+    const std::string peer_name = str_field(peer_params, "name");
+    if (local_name != peer_name) {
+        Log::warn() << "connection " << origin_
+                    << ": network name mismatch (local=\"" << local_name
+                    << "\", peer=\"" << peer_name << "\")";
+        send_error_and_goodbye_and_close(
+            msg_id, ERR_NETWORK_MISMATCH,
+            "network name mismatch: local=\"" + local_name
+            + "\", peer=\"" + peer_name + "\"",
+            "network mismatch: incompatible network parameters",
+            false);
+        return false;
+    }
+
+    // 2. bucketSize_min must match.
+    const int local_bucket = int_field(local, "bucketSize_min");
+    const int peer_bucket = int_field(peer_params, "bucketSize_min");
+    if (local_bucket != peer_bucket) {
+        Log::warn() << "connection " << origin_
+                    << ": bucketSize_min mismatch (local=" << local_bucket
+                    << ", peer=" << peer_bucket << ")";
+        send_error_and_goodbye_and_close(
+            msg_id, ERR_NETWORK_MISMATCH,
+            "bucketSize_min mismatch: local=" + std::to_string(local_bucket)
+            + ", peer=" + std::to_string(peer_bucket),
+            "network mismatch: incompatible network parameters",
+            false);
+        return false;
+    }
+
+    // 3. numBuckets must match.
+    const int local_num = int_field(local, "numBuckets");
+    const int peer_num = int_field(peer_params, "numBuckets");
+    if (local_num != peer_num) {
+        Log::warn() << "connection " << origin_
+                    << ": numBuckets mismatch (local=" << local_num
+                    << ", peer=" << peer_num << ")";
+        send_error_and_goodbye_and_close(
+            msg_id, ERR_NETWORK_MISMATCH,
+            "numBuckets mismatch: local=" + std::to_string(local_num)
+            + ", peer=" + std::to_string(peer_num),
+            "network mismatch: incompatible network parameters",
+            false);
+        return false;
+    }
+
+    // 4. hashProfiles comparison.
+    auto profiles_array = [](const nlohmann::json& j) -> nlohmann::json {
+        const auto it = j.find("hashProfiles");
+        if (it == j.end() || !it->is_array())
+            return nlohmann::json::array();
+        return *it;
+    };
+
+    const nlohmann::json local_profiles = profiles_array(local);
+    const nlohmann::json peer_profiles = profiles_array(peer_params);
+
+    // Determine our last configured year.
+    int local_last_year = 0;
+    for (const nlohmann::json& p : local_profiles) {
+        const int ly = int_field(p, "last_year");
+        if (ly > local_last_year)
+            local_last_year = ly;
+    }
+
+    // Determine the peer's last configured year.
+    int peer_last_year = 0;
+    for (const nlohmann::json& p : peer_profiles) {
+        const int ly = int_field(p, "last_year");
+        if (ly > peer_last_year)
+            peer_last_year = ly;
+    }
+
+    // If peer has additional years beyond our last, log at info.
+    if (peer_last_year > local_last_year) {
+        Log::info() << "connection " << origin_
+                    << ": peer has additional hashProfiles (peer last_year="
+                    << peer_last_year << ", local last_year="
+                    << local_last_year << "); continuing";
+    }
+
+    // For each of our profiles, find the overlapping peer profile and check
+    // algorithm + params match.
+    for (const nlohmann::json& lp : local_profiles) {
+        const int l_first = int_field(lp, "first_year");
+        const int l_last  = int_field(lp, "last_year");
+
+        // Find the peer profile whose year range overlaps this local profile.
+        for (const nlohmann::json& pp : peer_profiles) {
+            const int p_first = int_field(pp, "first_year");
+            const int p_last  = int_field(pp, "last_year");
+
+            // Check if the year ranges overlap.
+            if (l_first > p_last || p_first > l_last)
+                continue;   // no overlap
+
+            // Overlapping years: algorithm must match.
+            const std::string local_algo = str_field(lp, "algorithm");
+            const std::string peer_algo  = str_field(pp, "algorithm");
+            if (local_algo != peer_algo) {
+                Log::warn() << "connection " << origin_
+                            << ": hashProfile algorithm mismatch for years "
+                            << std::max(l_first, p_first) << "-"
+                            << std::min(l_last, p_last)
+                            << " (local=\"" << local_algo
+                            << "\", peer=\"" << peer_algo << "\")";
+                send_error_and_goodbye_and_close(
+                    msg_id, ERR_NETWORK_MISMATCH,
+                    "hashProfile algorithm mismatch for overlapping years "
+                    + std::to_string(std::max(l_first, p_first))
+                    + "-" + std::to_string(std::min(l_last, p_last))
+                    + ": local=\"" + local_algo
+                    + "\", peer=\"" + peer_algo + "\"",
+                    "network mismatch: incompatible hash parameters",
+                    false);
+                return false;
+            }
+
+            // Compare params sub-object.
+            const nlohmann::json local_params =
+                lp.value("params", nlohmann::json::object());
+            const nlohmann::json peer_params_obj =
+                pp.value("params", nlohmann::json::object());
+
+            // Flatten params into the profile so we can compare individual
+            // fields.  Check the fields that determine hash compatibility:
+            // version, iterations, memory_mib, parallelism, salt.
+            // The peer may use "mem_mib" as an alias for "memory_mib".
+            auto param_str = [](const nlohmann::json& p,
+                                const char* key) -> std::string {
+                const auto it = p.find(key);
+                if (it == p.end() || !it->is_string())
+                    return std::string();
+                return it->get<std::string>();
+            };
+            auto param_int = [](const nlohmann::json& p,
+                                const char* key) -> int {
+                const auto it = p.find(key);
+                if (it == p.end() || !it->is_number_integer())
+                    return 0;
+                return it->get<int>();
+            };
+
+            const std::string l_ver  = param_str(local_params, "version");
+            const std::string p_ver  = param_str(peer_params_obj, "version");
+            const int l_iter = param_int(local_params, "iterations");
+            const int p_iter = param_int(peer_params_obj, "iterations");
+
+            // memory_mib: accept "mem_mib" as alias on the peer side.
+            int l_mib = param_int(local_params, "memory_mib");
+            int p_mib = param_int(peer_params_obj, "memory_mib");
+            if (p_mib == 0)
+                p_mib = param_int(peer_params_obj, "mem_mib");
+
+            const int l_par = param_int(local_params, "parallelism");
+            const int p_par = param_int(peer_params_obj, "parallelism");
+            const std::string l_salt = param_str(local_params, "salt");
+            const std::string p_salt = param_str(peer_params_obj, "salt");
+
+            if (l_ver != p_ver || l_iter != p_iter || l_mib != p_mib
+                || l_par != p_par || l_salt != p_salt) {
+                Log::warn() << "connection " << origin_
+                            << ": hashProfile params mismatch for years "
+                            << std::max(l_first, p_first) << "-"
+                            << std::min(l_last, p_last);
+                send_error_and_goodbye_and_close(
+                    msg_id, ERR_NETWORK_MISMATCH,
+                    "hashProfile params mismatch for overlapping years "
+                    + std::to_string(std::max(l_first, p_first))
+                    + "-" + std::to_string(std::min(l_last, p_last)),
+                    "network mismatch: incompatible hash parameters",
+                    false);
+                return false;
+            }
+        }
+    }
+
+    return true;
 }
 
 // Replace non-UTF-8 bytes with '?' so that JSON serialization (nlohmann's

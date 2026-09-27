@@ -2625,6 +2625,42 @@ make_hello_frame(const std::string& msg_type,
         nh->id = "test-node-id";
         nh->userAgent = std::string("dqvn-test ") + dqvn::library_version();
         nh->publicKey = kp->public_key_pem();
+        nh->listeningOn.push_back("127.0.0.1:16230");
+        // Build a minimal but valid set of networkParams so the node's
+        // compatibility check passes (matches the default "test" network).
+        nlohmann::json np;
+        np["name"] = "test";
+        np["defaultNodePort"] = 16230;
+        np["peerDiscoveryDNS"] = "seeds-test.dqvn.org";
+        np["bucketSize_min"] = 5;
+        np["numBuckets"] = 3;
+        nlohmann::json profiles = nlohmann::json::array();
+        nlohmann::json p1;
+        p1["first_year"] = 0;
+        p1["last_year"] = 2026;
+        p1["algorithm"] = "argon2id";
+        nlohmann::json p1p;
+        p1p["version"] = "1.3";
+        p1p["iterations"] = 2;
+        p1p["memory_mib"] = 512;
+        p1p["parallelism"] = 4;
+        p1p["salt"] = "SALT_LTE_2026_OsF28YVFuHHpraRI";
+        p1["params"] = p1p;
+        profiles.push_back(p1);
+        nlohmann::json p2;
+        p2["first_year"] = 2027;
+        p2["last_year"] = 2027;
+        p2["algorithm"] = "argon2id";
+        nlohmann::json p2p;
+        p2p["version"] = "1.3";
+        p2p["iterations"] = 3;
+        p2p["memory_mib"] = 512;
+        p2p["parallelism"] = 4;
+        p2p["salt"] = "SALT_EQ_2027_oc1TA4DMVWazMjFV";
+        p2["params"] = p2p;
+        profiles.push_back(p2);
+        np["hashProfiles"] = profiles;
+        nh->networkParams = np;
         payload = std::move(nh);
     } else {
         auto ch = std::make_unique<dqvn::ClientHelloPayload>();
@@ -2638,9 +2674,66 @@ make_hello_frame(const std::string& msg_type,
     return msg.serialize();
 }
 
+// Build a valid wire-format nodeHello_v1 frame with specific networkParams.
+// Used by the network-compatibility tests to simulate peers with different
+// network configurations.  Returns the serialized compact JSON string without
+// a trailing newline.
+std::string
+make_node_hello_with_network(const nlohmann::json& network_params,
+                             std::shared_ptr<dqvn::crypto::Ed25519KeyPair> kp)
+{
+    if (!kp) {
+        kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+    }
+    dqvn::ComponentState state("test-node-id");
+    state.set_keypair(kp);
+
+    auto nh = std::make_unique<dqvn::NodeHelloPayload>();
+    nh->id = "test-node-id";
+    nh->userAgent = std::string("dqvn-test ") + dqvn::library_version();
+    nh->publicKey = kp->public_key_pem();
+    nh->listeningOn.push_back("127.0.0.1:16230");
+    nh->networkParams = network_params;
+
+    dqvn::Message msg(std::move(nh), state);
+    return msg.serialize();
+}
+
+// Read one line-delimited DQVN frame from `client`, parse the header, and
+// return the decoded payload JSON.  Used by tests that need to inspect
+// error_v1 or other response payloads.
+nlohmann::json
+recv_and_decode_payload(TcpClient& client)
+{
+    const std::string response = client.recv_line();
+    const nlohmann::json hdr = nlohmann::json::parse(response);
+    const std::vector<uint8_t> raw =
+        dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+    return nlohmann::json::parse(
+        std::string(reinterpret_cast<const char*>(raw.data()), raw.size()));
+}
+
+// Read an error_v1 response followed by a goodbye_v1 from `client` after
+// sending a frame that should trigger a network mismatch rejection.
+// Returns the error_v1 payload so the caller can inspect errorNum.
+nlohmann::json
+recv_error_and_goodbye(TcpClient& client)
+{
+    // Read the error_v1 response.
+    const nlohmann::json err_payload = recv_and_decode_payload(client);
+    // Read and validate the goodbye_v1 that follows.
+    const std::string goodbye_line = client.recv_line();
+    const nlohmann::json goodbye_hdr = nlohmann::json::parse(goodbye_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("goodbye_v1"),
+                         goodbye_hdr.at("msgType").get<std::string>());
+    return err_payload;
+}
+
 // Suite for the per-connection state machine: verifies that the node sends
 // NodeHello on accept, transitions through connecting->hello_wait->established,
-// rejects bad/oversize frames, and logs disconnects.
+// rejects bad/oversize frames, and logs disconnects.  Also validates network
+// parameter compatibility checking during hello exchange.
 class PeerConnectionSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(PeerConnectionSuite);
@@ -2654,6 +2747,12 @@ class PeerConnectionSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testHelloTimeout);
     CPPUNIT_TEST(testMultipleConnections);
     CPPUNIT_TEST(testNodeHelloNetworkParams);
+    CPPUNIT_TEST(testNetworkNameMismatchRejected);
+    CPPUNIT_TEST(testBucketSizeMismatchRejected);
+    CPPUNIT_TEST(testNumBucketsMismatchRejected);
+    CPPUNIT_TEST(testHashAlgoMismatchRejected);
+    CPPUNIT_TEST(testHashParamsMismatchRejected);
+    CPPUNIT_TEST(testExtraPeerProfilesAccepted);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -2942,6 +3041,197 @@ public:
         CPPUNIT_ASSERT(irc.contains("serverPort"));
         CPPUNIT_ASSERT(irc.contains("channel"));
 
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // Helper: build the default "test" network params JSON and return it.
+    // Allows the caller to override specific fields so each test only modifies
+    // what it needs.
+    nlohmann::json default_test_network_params()
+    {
+        nlohmann::json np;
+        np["name"] = "test";
+        np["defaultNodePort"] = 16230;
+        np["peerDiscoveryDNS"] = "seeds-test.dqvn.org";
+        np["bucketSize_min"] = 5;
+        np["numBuckets"] = 3;
+        nlohmann::json profiles = nlohmann::json::array();
+
+        nlohmann::json p1;
+        p1["first_year"] = 0;
+        p1["last_year"] = 2026;
+        p1["algorithm"] = "argon2id";
+        nlohmann::json p1_params;
+        p1_params["version"] = "1.3";
+        p1_params["iterations"] = 2;
+        p1_params["memory_mib"] = 512;
+        p1_params["parallelism"] = 4;
+        p1_params["salt"] = "SALT_LTE_2026_OsF28YVFuHHpraRI";
+        p1["params"] = p1_params;
+        profiles.push_back(p1);
+
+        nlohmann::json p2;
+        p2["first_year"] = 2027;
+        p2["last_year"] = 2027;
+        p2["algorithm"] = "argon2id";
+        nlohmann::json p2_params;
+        p2_params["version"] = "1.3";
+        p2_params["iterations"] = 3;
+        p2_params["memory_mib"] = 512;
+        p2_params["parallelism"] = 4;
+        p2_params["salt"] = "SALT_EQ_2027_oc1TA4DMVWazMjFV";
+        p2["params"] = p2_params;
+        profiles.push_back(p2);
+
+        np["hashProfiles"] = profiles;
+        return np;
+    }
+
+    // Connect to the node, drain its hello, send a nodeHello_v1 with custom
+    // networkParams, and return the client reference plus the error payload
+    // (or null if none is sent).  `client` and `proc` are out-parameters.
+    void connect_and_send_node_hello(
+        const nlohmann::json& network_params,
+        NodeProcess& proc, TcpClient& client)
+    {
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient c(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
+
+        // Drain the node's own nodeHello.
+        ::usleep(300 * 1000);
+        c.recv_line();
+
+        // Send our custom nodeHello_v1.
+        c.send_line(
+            make_node_hello_with_network(network_params, nullptr));
+        client = std::move(c);
+    }
+
+    // Shared setup for network mismatch tests: connect, drain hello, send a
+    // mismatched nodeHello, and verify error_v1 with errorNum=40 followed by
+    // goodbye_v1.  `network_params` is a modified version of the default.
+    void do_network_mismatch_test(const nlohmann::json& network_params,
+                                  const std::string& expected_log_fragment)
+    {
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
+
+        // Drain the node's own nodeHello.
+        ::usleep(300 * 1000);
+        client.recv_line();
+
+        // Send a nodeHello_v1 with mismatched network params.
+        client.send_line(
+            make_node_hello_with_network(network_params, nullptr));
+
+        // Verify the error_v1 response has errorNum=40 (ERR_NETWORK_MISMATCH).
+        nlohmann::json err_payload;
+        try {
+            err_payload = recv_error_and_goodbye(client);
+        } catch (const std::exception& e) {
+            CPPUNIT_FAIL(std::string("expected error_v1+goodbye_v1, got: ")
+                         + e.what());
+        }
+        CPPUNIT_ASSERT_EQUAL(40, err_payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT(contains(err_payload.at("errorMsg").get<std::string>(),
+                                expected_log_fragment));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testNetworkNameMismatchRejected()
+    {
+        nlohmann::json np = default_test_network_params();
+        np["name"] = "main";
+        do_network_mismatch_test(np, "network name mismatch");
+    }
+
+    void testBucketSizeMismatchRejected()
+    {
+        nlohmann::json np = default_test_network_params();
+        np["bucketSize_min"] = 10;
+        do_network_mismatch_test(np, "bucketSize_min mismatch");
+    }
+
+    void testNumBucketsMismatchRejected()
+    {
+        nlohmann::json np = default_test_network_params();
+        np["numBuckets"] = 5;
+        do_network_mismatch_test(np, "numBuckets mismatch");
+    }
+
+    void testHashAlgoMismatchRejected()
+    {
+        // Override the algorithm in the first profile (covers current year).
+        nlohmann::json np = default_test_network_params();
+        np["hashProfiles"][0]["algorithm"] = "sha256";
+        do_network_mismatch_test(np, "hashProfile algorithm mismatch");
+    }
+
+    void testHashParamsMismatchRejected()
+    {
+        // Override the iterations in the first profile.
+        nlohmann::json np = default_test_network_params();
+        np["hashProfiles"][0]["params"]["iterations"] = 99;
+        do_network_mismatch_test(np, "hashProfile params mismatch");
+    }
+
+    void testExtraPeerProfilesAccepted()
+    {
+        // Peer has a profile beyond our last configured year (2032).  This
+        // should be accepted with an info log and the connection should
+        // transition to established.
+        nlohmann::json np = default_test_network_params();
+        nlohmann::json extra;
+        extra["first_year"] = 2032;
+        extra["last_year"] = 2032;
+        extra["algorithm"] = "argon2id";
+        nlohmann::json extra_params;
+        extra_params["version"] = "1.3";
+        extra_params["iterations"] = 4;
+        extra_params["memory_mib"] = 1024;
+        extra_params["parallelism"] = 4;
+        extra_params["salt"] = "SALT_EQ_2032_FUTURE_SALT";
+        extra["params"] = extra_params;
+        np["hashProfiles"].push_back(extra);
+
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
+
+        // Drain the node's own nodeHello.
+        ::usleep(300 * 1000);
+        client.recv_line();
+
+        // Send our nodeHello_v1 with extra profiles.
+        client.send_line(
+            make_node_hello_with_network(np, nullptr));
+
+        // The node should log the extra-profles info and transition to
+        // established.  Wait for the established log message.
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Verify the info log about extra profiles appeared.
+        CPPUNIT_ASSERT(contains(proc.err(),
+                                "peer has additional hashProfiles"));
+
+        // No error should have been sent.
+        CPPUNIT_ASSERT(!contains(proc.err(), "error_v1"));
+
+        client.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 
