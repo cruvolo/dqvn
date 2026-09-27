@@ -55,6 +55,7 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testConnectionStateTransitions);
     CPPUNIT_TEST(testPeerDiscoveryTimer);
     CPPUNIT_TEST(testDiscoveryRespMergedIntoCache);
+    CPPUNIT_TEST(testOutboundPingPong);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -63,6 +64,7 @@ public:
     void testConnectionStateTransitions();
     void testPeerDiscoveryTimer();
     void testDiscoveryRespMergedIntoCache();
+    void testOutboundPingPong();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectionManagerSuite);
@@ -144,6 +146,8 @@ OutboundConnectionManagerSuite::testOutboundHelloTimeout()
                60,      // maxClockSkew
                1,       // helloTimeout (1 second)
                0,       // peerDiscoveryInterval (0 = disabled)
+               0,       // idlePingTimeout (0 = disabled)
+               0,       // pongTimeout (0 = disabled)
                [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
                    std::string /*remote_id*/,
                    std::string /*error*/) {
@@ -274,6 +278,8 @@ OutboundConnectionManagerSuite::testTcpTimeoutCancelledOnConnect()
                60,      // maxClockSkew
                10,      // helloTimeout (10s, should never fire)
                0,       // peerDiscoveryInterval (0 = disabled)
+               0,       // idlePingTimeout (0 = disabled)
+               0,       // pongTimeout (0 = disabled)
                [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
                    std::string /*remote_id*/,
                    std::string error) {
@@ -392,6 +398,8 @@ OutboundConnectionManagerSuite::testConnectionStateTransitions()
                60,      // maxClockSkew
                10,      // helloTimeout (10s, should never fire)
                0,       // peerDiscoveryInterval (0 = disabled)
+               0,       // idlePingTimeout (0 = disabled)
+               0,       // pongTimeout (0 = disabled)
                [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
                    std::string /*remote_id*/,
                    std::string error) {
@@ -568,6 +576,8 @@ OutboundConnectionManagerSuite::testPeerDiscoveryTimer()
                60,      // maxClockSkew
                10,      // helloTimeout (10s, should never fire)
                1,       // peerDiscoveryInterval (1 second)
+               0,       // idlePingTimeout (0 = disabled)
+               0,       // pongTimeout (0 = disabled)
                [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
                    std::string /*remote_id*/,
                    std::string error) {
@@ -741,6 +751,8 @@ OutboundConnectionManagerSuite::testDiscoveryRespMergedIntoCache()
                60,      // maxClockSkew
                10,      // helloTimeout (10s, should never fire)
                0,       // peerDiscoveryInterval (0 = disabled)
+               0,       // idlePingTimeout (0 = disabled)
+               0,       // pongTimeout (0 = disabled)
                [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
                    std::string /*remote_id*/,
                    std::string error) {
@@ -791,5 +803,170 @@ OutboundConnectionManagerSuite::testDiscoveryRespMergedIntoCache()
     // Clean up.
     mgr->stop();
     acceptor.close();
+    fs::remove_all(tmp_dir);
+}
+
+void
+OutboundConnectionManagerSuite::testOutboundPingPong()
+{
+    using namespace dqvn;
+
+    // Set up a TCP listener that accepts one connection, performs the hello
+    // exchange, sends a ping_v1, and verifies the pong_v1 response.
+    boost::asio::io_context server_io;
+    boost::asio::ip::tcp::acceptor acceptor(server_io);
+    boost::asio::ip::tcp::endpoint listen_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    acceptor.open(listen_ep.protocol());
+    acceptor.bind(listen_ep);
+    acceptor.listen(1);
+
+    const uint16_t listen_port = acceptor.local_endpoint().port();
+
+    // Server keypair for signing both the hello and the ping.
+    auto server_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState server_state("ping-server-id");
+    server_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
+
+    // Shared flag to confirm pong was received with the correct id.
+    std::atomic<bool> pong_ok(false);
+
+    std::thread server_thread(
+        [&acceptor, &server_state, listen_port, &pong_ok, &server_io]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(server_io);
+            acceptor.accept(sock, ec);
+            if (ec)
+                return;
+
+            // --- Send nodeHello_v1 ---
+            auto nh_payload = std::make_unique<NodeHelloPayload>();
+            nh_payload->id = server_state.id();
+            nh_payload->userAgent = "ping-pong-server";
+            nh_payload->listeningOn.push_back(
+                "127.0.0.1:" + std::to_string(listen_port));
+            if (server_state.keypair())
+                nh_payload->publicKey =
+                    server_state.keypair()->public_key_pem();
+            nh_payload->networkParams = nlohmann::json::object();
+            nh_payload->networkParams["name"] = "test";
+
+            {
+                const auto now = std::chrono::duration_cast<
+                    std::chrono::seconds>(
+                        std::chrono::system_clock::now()
+                            .time_since_epoch()).count();
+                Message msg(std::move(nh_payload), server_state,
+                            "*", now + 30);
+                boost::asio::write(sock, boost::asio::buffer(msg.serialize()),
+                                   ec);
+                if (ec) return;
+            }
+
+            // --- Drain OBCM's hello response ---
+            boost::asio::streambuf buf;
+            boost::asio::read_until(sock, buf, '\n', ec);
+            if (ec) return;
+
+            // Small pause to let OBCM enter established state.
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+            // --- Send ping_v1 with id=42 ---
+            {
+                const auto now = std::chrono::duration_cast<
+                    std::chrono::seconds>(
+                        std::chrono::system_clock::now()
+                            .time_since_epoch()).count();
+                auto ping = std::make_unique<PingPayload>();
+                ping->id = 42;
+                Message msg(std::move(ping), server_state,
+                            "*", now + 30);
+                boost::asio::write(sock, boost::asio::buffer(msg.serialize()),
+                                   ec);
+                if (ec) return;
+            }
+
+            // --- Read pong_v1 response ---
+            {
+                boost::asio::streambuf resp_buf;
+                boost::asio::read_until(sock, resp_buf, '\n', ec);
+                if (ec) return;
+
+                std::istream is(&resp_buf);
+                std::string line;
+                std::getline(is, line);
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+
+                try {
+                    const Message pong = Message::deserialize(line);
+                    if (pong.header().msgType == "pong_v1") {
+                        const auto& p =
+                            static_cast<const PongPayload&>(pong.payload());
+                        pong_ok.store(p.id == 42);
+                    }
+                } catch (...) {
+                    // pong_ok remains false
+                }
+            }
+        });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-ping-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    const std::string cache_path = (tmp_dir / "peers.json").string();
+
+    PeerCache cache(cache_path);
+    const Peer peer{boost::asio::ip::make_address("127.0.0.1"),
+                    listen_port};
+    cache.add("test", peer);
+
+    auto client_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(client_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    bool handler_called = false;
+    std::string handler_error;
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-ping-test",
+               nlohmann::json::object(),
+               0,       // maxRetries (expect first-try success)
+               1,       // tcpTimeout (1 second)
+               60,      // maxClockSkew
+               10,      // helloTimeout (10s, should never fire)
+               0,       // peerDiscoveryInterval (0 = disabled)
+               0,       // idlePingTimeout (0 = disabled)
+               0,       // pongTimeout (0 = disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   handler_called = true;
+                   handler_error = std::move(error);
+               });
+
+    io.run();
+
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called",
+                           handler_called);
+    CPPUNIT_ASSERT_MESSAGE("handler error should be empty",
+                           handler_error.empty());
+    CPPUNIT_ASSERT_MESSAGE(
+        "pong_v1 was not received (or id did not match)",
+        pong_ok.load());
+
+    // Clean up.
+    mgr->stop();
+    acceptor.close();
+    server_thread.join();
     fs::remove_all(tmp_dir);
 }

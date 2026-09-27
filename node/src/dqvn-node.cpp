@@ -506,6 +506,9 @@ main(int argc, char* argv[])
         dqvn::node::TcpServer server(io, *node_state, peer_cache,
                                 cfg.node_hello_timeout(),
                                 cfg.node_max_clock_skew(),
+                                cfg.node_idle_ping_interval(),
+                                cfg.node_idle_ping_timeout(),
+                                cfg.node_pong_timeout(),
                                 listen_addr, listen_port);
         server_ptr = &server;
         server.start();

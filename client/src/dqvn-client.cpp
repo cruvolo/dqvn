@@ -485,6 +485,8 @@ test_connection_command(const po::variables_map& vm,
                max_clock_skew,
                hello_timeout,
                discovery_interval,
+               cfg.client_idle_ping_timeout(),
+               cfg.client_pong_timeout(),
                [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
                    std::string remote_id,
                    std::string error_msg) {

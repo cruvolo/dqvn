@@ -34,7 +34,10 @@ PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
                                dqvn::PeerCache& cache,
                                size_t conn_idx,
                                int hello_timeout,
-                               int max_clock_skew)
+                               int max_clock_skew,
+                               int idle_ping_interval,
+                               int idle_ping_timeout,
+                               int pong_timeout)
     : socket_(std::move(socket))
     , max_clock_skew_(max_clock_skew)
     , node_(node)
@@ -42,14 +45,17 @@ PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
     , conn_idx_(conn_idx)
     , hello_timeout_(hello_timeout)
     , hello_timer_(socket_.get_executor())
+    , keepalive_timer_(socket_.get_executor())
+    , keepalive_(idle_ping_interval, idle_ping_timeout, pong_timeout)
 {
 }
 
 PeerConnection::~PeerConnection()
 {
-    // Cancel the hello timer so its handler does not fire after destruction.
+    // Cancel the timers so their handlers do not fire after destruction.
     boost::system::error_code ec;
     hello_timer_.cancel(ec);
+    keepalive_timer_.cancel(ec);
 
     // If the connection is still open when destroyed, close the socket
     // (e.g. the object was owned by a local that went out of scope).
@@ -343,6 +349,11 @@ PeerConnection::handle_frame(const std::string& line)
                         << ": hello_wait -> established (" << msg_type
                         << ", id=" << remote_id_ << ")";
             set_state(ConnectionState::established);
+
+            // Start the keepalive timer for the established connection.
+            // The timer fires periodically (every ~10s) and checks whether
+            // a ping should be sent or a pong has timed out.
+            start_keepalive_timer();
         } else {
             // Any other message type in hello_wait is unexpected but not
             // fatal at this stage -- log and continue waiting for a hello.
@@ -387,7 +398,32 @@ PeerConnection::handle_frame(const std::string& line)
         }
 
         // Dispatch messages received in the established state.
-        if (msg_type == "nodeDiscoveryReq_v1") {
+        // Every valid received message resets the keepalive idle timer.
+        const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        keepalive_.notify_received(now);
+
+        if (msg_type == "ping_v1") {
+            // Respond with pong_v1 carrying the same id.
+            const auto& ping =
+                static_cast<const PingPayload&>(parsed->payload());
+            keepalive_.on_ping_received(now, ping.id);
+
+            auto pong = std::make_unique<PongPayload>();
+            pong->id = ping.id;
+            Message resp(std::move(pong), node_, remote_id_, now + 30);
+            send_message(resp);
+        } else if (msg_type == "pong_v1") {
+            const auto& pong =
+                static_cast<const PongPayload&>(parsed->payload());
+            if (!keepalive_.on_pong_received(pong.id)) {
+                Log::warn() << "connection " << origin_
+                            << ": unexpected pong id " << pong.id
+                            << ", closing";
+                close();
+                return;
+            }
+        } else if (msg_type == "nodeDiscoveryReq_v1") {
             try {
                 handle_discovery_req(*parsed);
             } catch (const std::exception& e) {
@@ -875,6 +911,87 @@ PeerConnection::send_goodbye_and_close(const std::string& reason,
 }
 
 void
+PeerConnection::send_message(const Message& msg)
+{
+    const std::string wire = msg.serialize();
+    const std::string& msg_type = msg.header().msgType;
+
+    if (msg_type == "ping_v1") {
+        const auto& ping =
+            static_cast<const PingPayload&>(msg.payload());
+        Log::trace() << "connection " << origin_
+                     << ": sending ping id=" << ping.id;
+    } else if (msg_type == "pong_v1") {
+        const auto& pong =
+            static_cast<const PongPayload&>(msg.payload());
+        Log::trace() << "connection " << origin_
+                     << ": sending pong id=" << pong.id;
+    } else {
+        Log::debug() << "connection " << origin_
+                     << ": sending " << msg_type;
+    }
+
+    auto self = shared_from_this();
+    boost::system::error_code write_ec;
+    boost::asio::async_write(
+        socket_, boost::asio::buffer(wire),
+        [this, self](const boost::system::error_code& ec,
+                     std::size_t /*n*/) {
+            if (ec) {
+                Log::trace() << "connection " << origin_
+                             << ": send_message write failed: "
+                             << ec.message();
+            }
+        });
+}
+
+void
+PeerConnection::start_keepalive_timer()
+{
+    // Arm the keepalive timer to fire every 10 seconds.
+    boost::system::error_code ec;
+    keepalive_timer_.expires_after(std::chrono::seconds(10));
+    keepalive_timer_.async_wait(
+        [this, self = shared_from_this()](
+            const boost::system::error_code& ec) {
+            on_keepalive_timer(ec);
+        });
+}
+
+void
+PeerConnection::on_keepalive_timer(const boost::system::error_code& ec)
+{
+    if (ec || state_ != ConnectionState::established)
+        return;
+
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    // Check for pong timeout first -- if the peer hasn't responded to our
+    // ping within pong_timeout, the connection is stale.  Close without
+    // goodbye (per protocol spec).
+    if (keepalive_.is_pong_expired(now)) {
+        Log::warn() << "connection " << origin_
+                    << ": pong timeout, closing without goodbye";
+        close();
+        return;
+    }
+
+    // Check whether we need to send a ping (idle interval or idle timeout
+    // has elapsed).
+    const uint64_t ping_id = keepalive_.check_send_ping(now);
+    if (ping_id != 0) {
+        auto ping = std::make_unique<PingPayload>();
+        ping->id = ping_id;
+        Message msg(std::move(ping), node_, remote_id_, now + 30);
+        send_message(msg);
+    }
+
+    // Re-arm the timer for the next check.
+    start_keepalive_timer();
+}
+
+void
 PeerConnection::close()
 {
     if (state_ == ConnectionState::closed)
@@ -883,6 +1000,7 @@ PeerConnection::close()
     // Cancel the hello timer so it does not fire after close.
     boost::system::error_code timer_ec;
     hello_timer_.cancel(timer_ec);
+    keepalive_timer_.cancel(timer_ec);
 
     Log::info() << "connection " << origin_ << ": closed";
     set_state(ConnectionState::closed);

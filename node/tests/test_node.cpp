@@ -954,6 +954,7 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPayloadInvalidSendsErrorV1);
     CPPUNIT_TEST(testFramingErrorSendsGoodbyeV1);
     CPPUNIT_TEST(testSignalShutdownSendsGoodbyeV1);
+    CPPUNIT_TEST(testPingPong);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1164,21 +1165,21 @@ public:
         client.send_line(make_hello_frame("clientHello_v1", shared_kp));
         CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
 
-        // Build a properly signed ping_v1 message.  ping_v1 passes
-        // payload_factory but is not handled by the established dispatch
-        // in PeerConnection, so it should trigger an error_v1 response
-        // with ERR_UNKNOWN_MSG_TYPE and inResponseTo pointing at the
-        // original msgId.
+        // Build a properly signed subscribeReq_v1 message.  subscribeReq_v1
+        // passes payload_factory but is not handled by the established
+        // dispatch in PeerConnection, so it should trigger an error_v1
+        // response with ERR_UNKNOWN_MSG_TYPE and inResponseTo pointing at
+        // the original msgId.
         dqvn::ComponentState state("test-client-id");
         state.set_keypair(shared_kp);
 
-        auto ping = std::make_unique<dqvn::PingPayload>();
-        ping->id = 42;
-        dqvn::Message msg(std::move(ping), state);
+        auto sub = std::make_unique<dqvn::SubscribeReqPayload>();
+        sub->callsigns.push_back("K2CR");
+        dqvn::Message msg(std::move(sub), state);
         const std::string wire = msg.serialize();
         const std::string sent_msg_id = msg.header().msgId;
 
-        // Send the ping_v1 frame (serialize already appends '\n').
+        // Send the subscribeReq_v1 frame (serialize already appends '\n').
         client.send_all(wire);
 
         // Read the error_v1 response header, decode the payload.
@@ -1268,7 +1269,7 @@ public:
         // throws ERR_UNKNOWN_MSG_TYPE before the payload is decoded, so
         // no msgId is available and inResponseTo must be null.  This is
         // distinct from testUnknownMsgTypeSendsErrorV1, where a known
-        // msgType (ping_v1) passes deserialize and the error is sent
+        // msgType (subscribeReq_v1) passes deserialize and the error is sent
         // from the established dispatch else branch WITH the parsed msgId.
         NodeProcess proc =
             spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
@@ -1881,6 +1882,55 @@ public:
         // The node is shutting down from our SIGTERM; wait for it to exit
         // cleanly on its own rather than sending another SIGTERM.
         CPPUNIT_ASSERT_EQUAL(0, proc.wait_exit(5000));
+    }
+
+    void testPingPong()
+    {
+        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        // Drain the node's greeting nodeHello_v1.
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+        // Send a clientHello_v1 to transition to established.
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Build a signed ping_v1 message with id=42.
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 42;
+        dqvn::Message msg(std::move(ping), state);
+        const std::string sent_id = msg.header().msgId;
+        client.send_all(msg.serialize());
+
+        // Receive the pong_v1 response.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("pong_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        // Decode the payload and verify the id matches.
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(payload.contains("id"));
+        CPPUNIT_ASSERT_EQUAL(42, payload.at("id").get<int>());
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 };
 

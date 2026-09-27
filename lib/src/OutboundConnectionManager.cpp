@@ -108,6 +108,7 @@ OutboundConnectionManager::OutboundConnectionManager(
     , hello_timer_(io)
     , tcp_timer_(io)
     , discovery_timer_(io)
+    , keepalive_timer_(io)
 {
 }
 
@@ -121,6 +122,8 @@ OutboundConnectionManager::start(ComponentState& state,
                                   int maxClockSkew,
                                   int helloTimeout,
                                   int peerDiscoveryInterval,
+                                  int idlePingTimeout,
+                                  int pongTimeout,
                                   ConnectHandler handler)
 {
     if (running_) {
@@ -137,6 +140,9 @@ OutboundConnectionManager::start(ComponentState& state,
     maxClockSkew_ = maxClockSkew;
     helloTimeout_ = helloTimeout;
     peerDiscoveryInterval_ = peerDiscoveryInterval;
+    idlePingTimeout_ = idlePingTimeout;
+    pongTimeout_ = pongTimeout;
+    keepalive_ = dqvn::KeepaliveController(0, idlePingTimeout, pongTimeout);
     handler_ = std::move(handler);
     running_ = true;
     stopped_ = false;
@@ -184,6 +190,7 @@ OutboundConnectionManager::stop()
     cancel_tcp_timer();
     cancel_hello_timer();
     cancel_discovery_timer();
+    cancel_keepalive_timer();
 
     if (!remote_id_.empty() && socket_) {
         send_goodbye_and_close("manager stopped", false);
@@ -390,6 +397,13 @@ OutboundConnectionManager::on_hello_written(const boost::system::error_code& ec,
         Log::debug() << "outbound connection manager: arming discovery timer (interval="
                      << peerDiscoveryInterval_ << "s)";
         on_discovery_timer(boost::system::error_code());
+    }
+
+    // Start the keepalive timer.  IdlePingTimeout_ > 0 means the
+    // connecting side sends fallback pings; the timer fires every ~10s
+    // to check whether a ping is due or a pong has timed out.
+    if (idlePingTimeout_ > 0) {
+        on_keepalive_timer(boost::system::error_code());
     }
 
     // Start the continuous read loop for established-state messages so that
@@ -645,6 +659,11 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
         return;
     }
 
+    // A valid message from the peer resets the keepalive idle timer.
+    const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    keepalive_.notify_received(now);
+
     if (msg_type == "nodeDiscoveryResp_v1") {
         try {
             handle_nodeDiscoveryResp(*msg);
@@ -654,6 +673,22 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
             send_error_v1(msg->header().msgId,
                           ERR_PAYLOAD_INVALID,
                           "error handling " + msg_type + ": " + e.what());
+        }
+    } else if (msg_type == "ping_v1") {
+        const auto& ping = static_cast<const PingPayload&>(msg->payload());
+        keepalive_.on_ping_received(now, ping.id);
+        auto pong = std::make_unique<PongPayload>();
+        pong->id = ping.id;
+        Message resp(std::move(pong), *state_, remote_id_, now + 30);
+        send_message(resp);
+    } else if (msg_type == "pong_v1") {
+        const auto& pong = static_cast<const PongPayload&>(msg->payload());
+        if (!keepalive_.on_pong_received(pong.id)) {
+            Log::warn() << "outbound connection manager: "
+                        << "unexpected pong id " << pong.id << ", closing";
+            send_goodbye_and_close("unexpected pong id", true,
+                                   msg->header().msgId);
+            return;
         }
     } else {
         send_error_v1(msg->header().msgId,
@@ -805,11 +840,47 @@ OutboundConnectionManager::send_goodbye_and_close(
 
     // Close the socket after the write completes (or fails).
     cancel_discovery_timer();
+    cancel_keepalive_timer();
     boost::system::error_code close_ec;
     if (socket_) {
         socket_->close(close_ec);
         socket_.reset();
     }
+}
+
+void
+OutboundConnectionManager::send_message(const Message& msg)
+{
+    const std::string wire = msg.serialize();
+    const std::string& msg_type = msg.header().msgType;
+
+    if (msg_type == "ping_v1") {
+        const auto& ping =
+            static_cast<const PingPayload&>(msg.payload());
+        Log::trace() << "outbound connection manager: "
+                     << "sending ping id=" << ping.id;
+    } else if (msg_type == "pong_v1") {
+        const auto& pong =
+            static_cast<const PongPayload&>(msg.payload());
+        Log::trace() << "outbound connection manager: "
+                     << "sending pong id=" << pong.id;
+    } else {
+        Log::debug() << "outbound connection manager: "
+                     << "sending " << msg_type;
+    }
+
+    auto self = shared_from_this();
+    boost::system::error_code write_ec;
+    boost::asio::async_write(
+        *socket_, boost::asio::buffer(wire),
+        [this, self](const boost::system::error_code& ec,
+                     std::size_t /*n*/) {
+            if (ec) {
+                Log::trace() << "outbound connection manager: "
+                             << "send_message write failed: "
+                             << ec.message();
+            }
+        });
 }
 
 std::string
@@ -1198,6 +1269,65 @@ OutboundConnectionManager::on_discovery_written(const boost::system::error_code&
 }
 
 void
+OutboundConnectionManager::start_keepalive_timer()
+{
+    if (stopped_ || idlePingTimeout_ <= 0)
+        return;
+
+    auto self = shared_from_this();
+    keepalive_timer_.expires_after(std::chrono::seconds(10));
+    keepalive_timer_.async_wait(
+        [this, self](const boost::system::error_code& ec) {
+            on_keepalive_timer(ec);
+        });
+}
+
+void
+OutboundConnectionManager::on_keepalive_timer(const boost::system::error_code& ec)
+{
+    if (ec || stopped_)
+        return;
+
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    // Check for pong timeout first: if we are waiting for a pong and the
+    // timeout has elapsed, close the connection without goodbye.
+    if (keepalive_.is_pong_expired(now)) {
+        Log::warn() << "outbound connection manager: "
+                    << "pong timeout, closing connection";
+        cancel_discovery_timer();
+        cancel_keepalive_timer();
+        boost::system::error_code close_ec;
+        if (socket_) {
+            socket_->close(close_ec);
+            socket_.reset();
+        }
+        return;
+    }
+
+    // Check whether to send a ping.  The connecting side sends a fallback
+    // ping when idlePingTimeout_ seconds have elapsed since the last valid
+    // message from the peer.
+    if (const uint64_t ping_id = keepalive_.check_send_ping(now)) {
+        auto ping = std::make_unique<PingPayload>();
+        ping->id = ping_id;
+        Message msg(std::move(ping), *state_, remote_id_, now + 30);
+        send_message(msg);
+    }
+
+    // Re-arm the timer.
+    start_keepalive_timer();
+}
+
+void
+OutboundConnectionManager::cancel_keepalive_timer()
+{
+    boost::system::error_code ec;
+    keepalive_timer_.cancel(ec);
+}
+
+void
 OutboundConnectionManager::fail_attempt(const std::string& reason)
 {
     Log::info() << "outbound connection manager: "
@@ -1213,6 +1343,8 @@ OutboundConnectionManager::fail_attempt(const std::string& reason)
     cancel_tcp_timer();
 
     cancel_discovery_timer();
+
+    cancel_keepalive_timer();
 
     // Close the current socket and release our reference.  The caller may
     // still hold a shared_ptr in their handler; that reference will be the

@@ -52,12 +52,17 @@ public:
     // keypair, and connection tracking -- it must outlive the io_context
     // this server runs on.  Every failure path (unparseable address, open,
     // bind, listen) throws boost::system::system_error, so a bind failure is
-    // fatal to the node.
+    // fatal to the node.  `idle_ping_interval`, `idle_ping_timeout`, and
+    // `pong_timeout` configure the keepalive controller used by each
+    // PeerConnection (see KeepaliveController).
     TcpServer(boost::asio::io_context& io,
               NodeState& node,
               dqvn::PeerCache& cache,
               int hello_timeout,
               int max_clock_skew,
+              int idle_ping_interval,
+              int idle_ping_timeout,
+              int pong_timeout,
               const std::string& bind_addr = "IP_ADDR_ANY",
               uint16_t port = kDefaultPort);
 
@@ -81,6 +86,9 @@ private:
     dqvn::PeerCache& peer_cache_;
     int hello_timeout_ = 10;
     int max_clock_skew_ = 60;
+    int idle_ping_interval_ = 60;
+    int idle_ping_timeout_ = 90;
+    int pong_timeout_ = 30;
     uint16_t port_ = 0;
     std::string family_note_;   // e.g. "ipv6 dual-stack" or "ipv4 only"
 

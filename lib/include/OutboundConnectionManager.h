@@ -5,6 +5,7 @@
 #define DQVN_OUTBOUNDCONNECTIONMANAGER_H
 
 #include "ComponentState.h"
+#include "KeepaliveController.h"
 #include "PeerCache.h"
 
 #include <boost/asio/io_context.hpp>
@@ -120,6 +121,12 @@ public:
     // object.  Pass an empty JSON object (or one with only a "name" field)
     // to skip full parameter validation.
     //
+    // `idlePingTimeout` and `pongTimeout` configure the keepalive controller
+    // for outbound keepalive probes (see KeepaliveController).  The connecting
+    // side sends a ping when no valid message has been received for
+    // idlePingTimeout seconds, and closes the connection if no matching pong
+    // arrives within pongTimeout seconds.
+    //
     // When a connection is established (or the cache is exhausted),
     // `handler` is called exactly once.
     //
@@ -133,6 +140,8 @@ public:
                int maxClockSkew,
                int helloTimeout,
                int peerDiscoveryInterval,
+               int idlePingTimeout,
+               int pongTimeout,
                ConnectHandler handler);
 
     // Cancel any in-progress attempt.  The handler will NOT be called.
@@ -195,6 +204,11 @@ private:
                                 bool shouldReconnect,
                                 const std::string& in_response_to = "");
 
+    // Send a message over the established socket.  Logs at trace level
+    // for ping_v1 and pong_v1 (including the id field), and at debug
+    // level for any other message type.
+    void send_message(const Message& msg);
+
     // Parse the peer's hello message and extract the remote id.
     // Validates the message (signature, timestamps, etc.) and checks the
     // peer's identity against the cache.  Returns the remote id on success;
@@ -223,6 +237,16 @@ private:
     // Completion handler for the discovery timer.  Checks whether a
     // discovery request is due and, if so, builds and sends it.
     void on_discovery_timer(const boost::system::error_code& ec);
+
+    // Start the periodic keepalive timer.  Fires every ~10s to check
+    // whether a ping should be sent or a pong has timed out.
+    void start_keepalive_timer();
+
+    // Completion handler for the keepalive timer.
+    void on_keepalive_timer(const boost::system::error_code& ec);
+
+    // Cancel the keepalive timer if it is armed.
+    void cancel_keepalive_timer();
 
     // Completion handler for the async_write of the discovery request.
     void on_discovery_written(const boost::system::error_code& ec,
@@ -261,11 +285,17 @@ private:
     boost::asio::steady_timer hello_timer_;
     boost::asio::steady_timer tcp_timer_;
     boost::asio::steady_timer discovery_timer_;
+    boost::asio::steady_timer keepalive_timer_;
     boost::asio::streambuf read_buf_;
     std::optional<std::pair<Peer, PeerInfo>> current_candidate_;
 
     // Seconds between peer discovery requests; 0 means disabled.
     int peerDiscoveryInterval_ = 0;
+
+    // Keepalive configuration (see KeepaliveController).
+    dqvn::KeepaliveController keepalive_;
+    int idlePingTimeout_ = 0;
+    int pongTimeout_ = 0;
 
     // track number of retries
     std::map<Peer, uint32_t> kRetryCount;

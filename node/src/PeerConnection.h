@@ -14,6 +14,7 @@
 #include <string>
 
 #include <ComponentState.h>
+#include <KeepaliveController.h>
 #include <Message.h>
 #include <PeerCache.h>
 
@@ -49,7 +50,10 @@ namespace dqvn::node
                        dqvn::PeerCache& cache,
                        size_t conn_idx,
                        int hello_timeout,
-                       int max_clock_skew);
+                       int max_clock_skew,
+                       int idle_ping_interval,
+                       int idle_ping_timeout,
+                       int pong_timeout);
 
         ~PeerConnection();
 
@@ -99,6 +103,14 @@ namespace dqvn::node
         // connection (most recent first), excluding the requesting peer.
         void handle_discovery_req(const Message& msg);
 
+        // Start the periodic keepalive timer.  Fires every ~10s to check
+        // whether a ping should be sent or a pong has timed out.
+        void start_keepalive_timer();
+
+        // Completion handler for the keepalive timer.  Calls check_send_ping
+        // and is_pong_expired on the KeepaliveController and acts on them.
+        void on_keepalive_timer(const boost::system::error_code& ec);
+
         // Send an error_v1 message back to the peer.  `in_response_to` is the
         // msgId of the message that triggered the error.  Logs at info level.
         void send_error_v1(const std::string& in_response_to,
@@ -124,6 +136,11 @@ namespace dqvn::node
                                     bool shouldReconnect,
                                     const std::string& in_response_to = "");
 
+        // Send a message over the established socket.  Logs at trace level
+        // for ping_v1 and pong_v1 (including the id field), and at debug
+        // level for any other message type.
+        void send_message(const Message& msg);
+
         boost::asio::ip::tcp::socket socket_;
         std::string origin_;
         std::string remote_id_;   // peer's node id, captured from hello
@@ -136,7 +153,9 @@ namespace dqvn::node
         int hello_timeout_ = 10;
 
         boost::asio::steady_timer hello_timer_;
+        boost::asio::steady_timer keepalive_timer_;
         boost::asio::streambuf read_buf_;
+        dqvn::KeepaliveController keepalive_;
         uint64_t total_bytes_ = 0;
     };
 
