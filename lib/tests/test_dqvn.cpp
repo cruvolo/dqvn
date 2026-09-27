@@ -1131,9 +1131,9 @@ MessageSuite::testValidatePayloads()
         p.userAgent = "ua";
         p.listeningOn = {"tcp://1.2.3.4:16230"};
         p.publicKey = "key";
-        CPPUNIT_ASSERT(p.validate());
+        CPPUNIT_ASSERT(p.validate().empty());
         p.id.clear();
-        CPPUNIT_ASSERT(!p.validate());
+        CPPUNIT_ASSERT(!p.validate().empty());
     }
 
     // ClientHelloPayload
@@ -1141,23 +1141,23 @@ MessageSuite::testValidatePayloads()
         ClientHelloPayload p;
         p.id = "client-1";
         p.publicKey = "key";
-        CPPUNIT_ASSERT(p.validate());
+        CPPUNIT_ASSERT(p.validate().empty());
         p.id.clear();
-        CPPUNIT_ASSERT(!p.validate());
+        CPPUNIT_ASSERT(!p.validate().empty());
     }
 
     // PingPayload
     {
         PingPayload p;
         p.id = 42;
-        CPPUNIT_ASSERT(p.validate());
+        CPPUNIT_ASSERT(p.validate().empty());
     }
 
     // PongPayload
     {
         PongPayload p;
         p.id = 42;
-        CPPUNIT_ASSERT(p.validate());
+        CPPUNIT_ASSERT(p.validate().empty());
     }
 
     // ErrorPayload
@@ -1166,12 +1166,12 @@ MessageSuite::testValidatePayloads()
         p.origin = "node-1";
         p.errorNum = 500;
         p.errorMsg = "Server error";
-        CPPUNIT_ASSERT(p.validate());
+        CPPUNIT_ASSERT(p.validate().empty());
         p.errorMsg.clear();
-        CPPUNIT_ASSERT(!p.validate());
+        CPPUNIT_ASSERT(!p.validate().empty());
         p.errorMsg = "err";
         p.errorNum = 0;
-        CPPUNIT_ASSERT(!p.validate());
+        CPPUNIT_ASSERT(!p.validate().empty());
     }
 
     // GoodbyePayload
@@ -1179,26 +1179,27 @@ MessageSuite::testValidatePayloads()
         GoodbyePayload p;
         p.origin = "node-1";
         p.reason = "bye";
-        CPPUNIT_ASSERT(p.validate());
+        CPPUNIT_ASSERT(p.validate().empty());
         p.origin.clear();
-        CPPUNIT_ASSERT(!p.validate());
+        CPPUNIT_ASSERT(!p.validate().empty());
     }
 
     // NodeDiscoveryReqPayload
     {
         NodeDiscoveryReqPayload p;
         p.reqCount = 16;
-        CPPUNIT_ASSERT(p.validate());
+        CPPUNIT_ASSERT(p.validate().empty());
         p.reqCount = 0;
-        CPPUNIT_ASSERT(!p.validate());
+        CPPUNIT_ASSERT(!p.validate().empty());
         p.reqCount = 257;
-        CPPUNIT_ASSERT(!p.validate());
+        CPPUNIT_ASSERT(!p.validate().empty());
     }
 
     // NodeDiscoveryRespPayload
     {
         NodeDiscoveryRespPayload p;
-        CPPUNIT_ASSERT(!p.validate());   // empty
+        CPPUNIT_ASSERT(!p.validate().empty());   // empty
+        // node with listeningOn only (no id/publicKey) is valid
         NodeInfo n;
         n.id = "node-2";
         n.publicKey = "key";
@@ -1211,23 +1212,23 @@ MessageSuite::testValidatePayloads()
     // SubscribeReqPayload
     {
         SubscribeReqPayload p;
-        CPPUNIT_ASSERT(!p.validate());   // empty
+        CPPUNIT_ASSERT(!p.validate().empty());   // empty
         p.callsigns.push_back("K1ABC");
-        CPPUNIT_ASSERT(p.validate());
+        CPPUNIT_ASSERT(p.validate().empty());
     }
 
     // SubscribeRespPayload
     {
         SubscribeRespPayload p;
-        CPPUNIT_ASSERT(!p.validate());   // empty
+        CPPUNIT_ASSERT(!p.validate().empty());   // empty
         p.callsigns.push_back("K1ABC");
-        CPPUNIT_ASSERT(p.validate());
+        CPPUNIT_ASSERT(p.validate().empty());
     }
 
     // QsoPayload
     {
         QsoPayload p;
-        CPPUNIT_ASSERT(!p.validate());   // empty
+        CPPUNIT_ASSERT(!p.validate().empty());   // empty
         HashedQsoVariant v;
         v.matchHash = "hash";
         v.payload = "payload";
@@ -1235,24 +1236,24 @@ MessageSuite::testValidatePayloads()
         p.hashedQsoVariants.push_back(v);
         p.signature = "sig";
         p.publicKey = "pubkey";
-        CPPUNIT_ASSERT(p.validate());
+        CPPUNIT_ASSERT(p.validate().empty());
         p.publicKey.clear();
-        CPPUNIT_ASSERT(!p.validate());
+        CPPUNIT_ASSERT(!p.validate().empty());
     }
 
     // QslPayload
     {
         QslPayload p;
-        CPPUNIT_ASSERT(!p.validate());   // empty/not an object
+        CPPUNIT_ASSERT(!p.validate().empty());   // empty/not an object
         p.qsl = {{"matchDate", "2026-08-10"}};
-        CPPUNIT_ASSERT(!p.validate());   // no signedBy entries
+        CPPUNIT_ASSERT(!p.validate().empty());   // no signedBy entries
         SignedByEntry e;
         e.id = "node-1";
         e.signature = "sig";
         e.publicKey = "key";
         p.signedBy.push_back(e);
-        CPPUNIT_ASSERT(p.validate());
+        CPPUNIT_ASSERT(p.validate().empty());
         p.signedBy[0].id.clear();
-        CPPUNIT_ASSERT(!p.validate());
+        CPPUNIT_ASSERT(!p.validate().empty());
     }
 }

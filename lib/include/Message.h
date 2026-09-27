@@ -69,11 +69,9 @@ namespace dqvn
         virtual void from_json(const nlohmann::json& j) = 0;
 
         // Validate that the payload fields are semantically valid for this
-        // message type.  Returns true when the payload is well-formed, false
-        // when required fields are empty, counts are out of range, etc.  Does
-        // not throw; callers that need to surface a specific error string can
-        // inspect the payload fields themselves.
-        virtual bool validate() const = 0;
+        // message type.  Returns an empty string when the payload is well-formed,
+        // or a human-readable description of what is missing or invalid.
+        virtual std::string validate() const = 0;
     };
 
     // --- Concrete payload types, one per protocol message type ---
@@ -88,7 +86,7 @@ namespace dqvn
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
-        bool validate() const override;
+        std::string validate() const override;
 
         std::string id;
         std::string userAgent;
@@ -108,7 +106,7 @@ namespace dqvn
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
-        bool validate() const override;
+        std::string validate() const override;
 
         std::string id;
         std::string userAgent;
@@ -125,7 +123,7 @@ namespace dqvn
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
-        bool validate() const override;
+        std::string validate() const override;
 
         uint64_t id = 0;   // non-repeating ping identifier
     };
@@ -139,7 +137,7 @@ namespace dqvn
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
-        bool validate() const override;
+        std::string validate() const override;
 
         uint64_t id = 0;   // must match the ping id
     };
@@ -153,7 +151,7 @@ namespace dqvn
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
-        bool validate() const override;
+        std::string validate() const override;
 
         std::string origin;
         std::string inResponseTo;   // optional, empty when absent (framing/decode errors)
@@ -170,7 +168,7 @@ namespace dqvn
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
-        bool validate() const override;
+        std::string validate() const override;
 
         std::string origin;
         std::string inResponseTo;   // optional, empty when absent
@@ -187,7 +185,7 @@ namespace dqvn
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
-        bool validate() const override;
+        std::string validate() const override;
 
         int reqCount = 32;
     };
@@ -215,7 +213,7 @@ namespace dqvn
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
-        bool validate() const override;
+        std::string validate() const override;
 
         std::vector<NodeInfo> nodes;
     };
@@ -229,7 +227,7 @@ namespace dqvn
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
-        bool validate() const override;
+        std::string validate() const override;
 
         std::vector<std::string> callsigns;
         int64_t after = 0;   // unix timestamp, 0 = no filter
@@ -244,7 +242,7 @@ namespace dqvn
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
-        bool validate() const override;
+        std::string validate() const override;
 
         std::vector<std::string> callsigns;
     };
@@ -270,7 +268,7 @@ namespace dqvn
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
-        bool validate() const override;
+        std::string validate() const override;
 
         std::vector<HashedQsoVariant> hashedQsoVariants;
         std::string signature;   // callsign-level signature (not the message signature)
@@ -297,7 +295,7 @@ namespace dqvn
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
-        bool validate() const override;
+        std::string validate() const override;
 
         nlohmann::json qsl;                    // the full qsl object
         std::vector<SignedByEntry> signedBy;

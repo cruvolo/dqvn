@@ -172,10 +172,16 @@ NodeHelloPayload::from_json(const nlohmann::json& j)
         networkParams = *it;
 }
 
-bool
+std::string
 NodeHelloPayload::validate() const
 {
-    return !id.empty() && !publicKey.empty() && !listeningOn.empty();
+    if (id.empty())
+        return "nodeHello_v1: id is empty";
+    if (publicKey.empty())
+        return "nodeHello_v1: publicKey is empty";
+    if (listeningOn.empty())
+        return "nodeHello_v1: listeningOn is empty";
+    return "";
 }
 
 // ---------------------------------------------------------------------------
@@ -206,10 +212,14 @@ ClientHelloPayload::from_json(const nlohmann::json& j)
     }
 }
 
-bool
+std::string
 ClientHelloPayload::validate() const
 {
-    return !id.empty() && !publicKey.empty();
+    if (id.empty())
+        return "clientHello_v1: id is empty";
+    if (publicKey.empty())
+        return "clientHello_v1: publicKey is empty";
+    return "";
 }
 
 // ---------------------------------------------------------------------------
@@ -234,10 +244,10 @@ PingPayload::from_json(const nlohmann::json& j)
     }
 }
 
-bool
+std::string
 PingPayload::validate() const
 {
-    return true;
+    return "";
 }
 
 nlohmann::json
@@ -258,10 +268,10 @@ PongPayload::from_json(const nlohmann::json& j)
     }
 }
 
-bool
+std::string
 PongPayload::validate() const
 {
-    return true;
+    return "";
 }
 
 // ---------------------------------------------------------------------------
@@ -295,10 +305,16 @@ ErrorPayload::from_json(const nlohmann::json& j)
     }
 }
 
-bool
+std::string
 ErrorPayload::validate() const
 {
-    return !origin.empty() && !errorMsg.empty() && errorNum != 0;
+    if (origin.empty())
+        return "error_v1: origin is empty";
+    if (errorMsg.empty())
+        return "error_v1: errorMsg is empty";
+    if (errorNum == 0)
+        return "error_v1: errorNum must be non-zero";
+    return "";
 }
 
 // ---------------------------------------------------------------------------
@@ -330,10 +346,12 @@ GoodbyePayload::from_json(const nlohmann::json& j)
     }
 }
 
-bool
+std::string
 GoodbyePayload::validate() const
 {
-    return !origin.empty();
+    if (origin.empty())
+        return "goodbye_v1: origin is empty";
+    return "";
 }
 
 // ---------------------------------------------------------------------------
@@ -354,10 +372,14 @@ NodeDiscoveryReqPayload::from_json(const nlohmann::json& j)
     reqCount = opt_int(j, "reqCount", 32);
 }
 
-bool
+std::string
 NodeDiscoveryReqPayload::validate() const
 {
-    return reqCount >= 1 && reqCount <= 256;
+    if (reqCount < 1)
+        return "nodeDiscoveryReq_v1: reqCount must be >= 1";
+    if (reqCount > 256)
+        return "nodeDiscoveryReq_v1: reqCount must be <= 256";
+    return "";
 }
 
 // ---------------------------------------------------------------------------
@@ -423,16 +445,20 @@ NodeDiscoveryRespPayload::from_json(const nlohmann::json& j)
     }
 }
 
-bool
+std::string
 NodeDiscoveryRespPayload::validate() const
 {
     if (nodes.empty())
-        return false;
+        return "nodeDiscoveryResp_v1: nodes array is empty";
     for (const NodeInfo& n : nodes) {
-        if (n.id.empty() || n.publicKey.empty())
-            return false;
+        if (n.listeningOn.empty())
+            return "nodeDiscoveryResp_v1: node has no listeningOn addresses";
+        if (n.id.empty() && !n.publicKey.empty())
+            return "nodeDiscoveryResp_v1: node has publicKey but no id";
+        if (!n.id.empty() && n.publicKey.empty())
+            return "nodeDiscoveryResp_v1: node has id but no publicKey";
     }
-    return true;
+    return "";
 }
 
 // ---------------------------------------------------------------------------
@@ -459,10 +485,12 @@ SubscribeReqPayload::from_json(const nlohmann::json& j)
     }
 }
 
-bool
+std::string
 SubscribeReqPayload::validate() const
 {
-    return !callsigns.empty();
+    if (callsigns.empty())
+        return "subscribeReq_v1: callsigns array is empty";
+    return "";
 }
 
 nlohmann::json
@@ -483,10 +511,12 @@ SubscribeRespPayload::from_json(const nlohmann::json& j)
     }
 }
 
-bool
+std::string
 SubscribeRespPayload::validate() const
 {
-    return !callsigns.empty();
+    if (callsigns.empty())
+        return "subscribeResp_v1: callsigns array is empty";
+    return "";
 }
 
 // ---------------------------------------------------------------------------
@@ -550,16 +580,24 @@ QsoPayload::from_json(const nlohmann::json& j)
     }
 }
 
-bool
+std::string
 QsoPayload::validate() const
 {
-    if (hashedQsoVariants.empty() || signature.empty() || publicKey.empty())
-        return false;
+    if (hashedQsoVariants.empty())
+        return "qso_v1: hashedQsoVariants is empty";
+    if (signature.empty())
+        return "qso_v1: signature is empty";
+    if (publicKey.empty())
+        return "qso_v1: publicKey is empty";
     for (const HashedQsoVariant& v : hashedQsoVariants) {
-        if (v.matchHash.empty() || v.payload.empty() || v.keypart.empty())
-            return false;
+        if (v.matchHash.empty())
+            return "qso_v1: variant has empty matchHash";
+        if (v.payload.empty())
+            return "qso_v1: variant has empty payload";
+        if (v.keypart.empty())
+            return "qso_v1: variant has empty keypart";
     }
-    return true;
+    return "";
 }
 
 // ---------------------------------------------------------------------------
@@ -619,21 +657,25 @@ QslPayload::from_json(const nlohmann::json& j)
     }
 }
 
-bool
+std::string
 QslPayload::validate() const
 {
     if (!qsl.is_object())
-        return false;
+        return "qsl_v1: qsl is not a JSON object";
     const auto it = qsl.find("matchDate");
     if (it == qsl.end() || !it->is_string() || it->get<std::string>().empty())
-        return false;
+        return "qsl_v1: qsl.matchDate is missing or empty";
     if (signedBy.empty())
-        return false;
+        return "qsl_v1: signedBy array is empty";
     for (const SignedByEntry& e : signedBy) {
-        if (e.id.empty() || e.signature.empty() || e.publicKey.empty())
-            return false;
+        if (e.id.empty())
+            return "qsl_v1: signedBy entry has empty id";
+        if (e.signature.empty())
+            return "qsl_v1: signedBy entry has empty signature";
+        if (e.publicKey.empty())
+            return "qsl_v1: signedBy entry has empty publicKey";
     }
-    return true;
+    return "";
 }
 
 // ---------------------------------------------------------------------------
@@ -895,8 +937,9 @@ Message::validate_incoming(const crypto::KeyPair& src_key,
     }
 
     // The payload must be semantically well-formed.
-    if (!payload_->validate()) {
-        throw ProtocolException(ERR_PAYLOAD_INVALID, "payload validation failed");
+    const std::string verr = payload_->validate();
+    if (!verr.empty()) {
+        throw ProtocolException(ERR_PAYLOAD_INVALID, verr);
     }
 }
 
