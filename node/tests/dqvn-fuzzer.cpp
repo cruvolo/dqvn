@@ -404,7 +404,10 @@ enum FuzzCategory : int {
     CAT_CONNECTION_ABUSE = 7,
     CAT_MULTI_FRAME = 8,
     CAT_FRAME_VIOLATIONS = 9,
-    CAT_COUNT = 10
+    CAT_MALFORMED_BASE64 = 10,
+    CAT_UTF8_ENCODING    = 11,
+    CAT_FIELD_MUTATION   = 12,
+    CAT_COUNT            = 13
 };
 
 // Weighted category selection: prefer parser-exercising categories.
@@ -419,6 +422,9 @@ static const int kCategoryWeights[CAT_COUNT] = {
     1,  // CAT_CONNECTION_ABUSE
     2,  // CAT_MULTI_FRAME
     2,  // CAT_FRAME_VIOLATIONS
+    3,  // CAT_MALFORMED_BASE64
+    2,  // CAT_UTF8_ENCODING
+    3,  // CAT_FIELD_MUTATION
 };
 
 static int
@@ -1677,6 +1683,485 @@ test_frame_violations(const ParsedTarget& target)
 }
 
 // ---------------------------------------------------------------------------
+// Category 10: Malformed base64 encodings
+// ---------------------------------------------------------------------------
+static TestResult
+test_malformed_base64(const ParsedTarget& target)
+{
+    std::uniform_int_distribution<int> variant(0, 11);
+    const int v = variant(rng);
+
+    const std::string now = std::to_string(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+
+    std::vector<uint8_t> raw_nonce(16);
+    std::vector<uint8_t> raw_payload(16);
+    std::vector<uint8_t> raw_sig(32);
+    for (std::size_t i = 0; i < raw_nonce.size(); ++i)
+        raw_nonce[i] = rand_byte();
+    for (std::size_t i = 0; i < raw_payload.size(); ++i)
+        raw_payload[i] = rand_byte();
+    for (std::size_t i = 0; i < raw_sig.size(); ++i)
+        raw_sig[i] = rand_byte();
+
+    const std::string b64_nonce_std   = dqvn::Base64::encode_std_padded(raw_nonce);
+    const std::string b64_nonce_url   = dqvn::Base64::encode_urlsafe(raw_nonce);
+    const std::string b64_payload_std = dqvn::Base64::encode_std_padded(raw_payload);
+    const std::string b64_payload_url = dqvn::Base64::encode_urlsafe(raw_payload);
+    const std::string b64_sig_std     = dqvn::Base64::encode_std_padded(raw_sig);
+    const std::string b64_sig_url     = dqvn::Base64::encode_urlsafe(raw_sig);
+    const std::string base_id         = "fz-" + rand_alphanum(8);
+
+    std::string frame;
+    std::string desc;
+
+    switch (v) {
+        case 0: { // URL-safe vs standard
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce_url + "\","
+                    "\"payload\":\"" + b64_payload_url + "\","
+                    "\"signature\":\"" + b64_sig_std + "\"}";
+            desc = "URL-safe base64 for payload/nonce (expects standard)";
+            break;
+        }
+        case 1: { // Extra ==== padding on payload
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce_std + "\","
+                    "\"payload\":\"" + b64_payload_std + "===\""
+                    ",\"signature\":\"" + b64_sig_std + "\"}";
+            desc = "extra === padding on payload base64";
+            break;
+        }
+        case 2: { // Missing == padding on payload
+            std::string short_payload = b64_payload_std;
+            if (short_payload.size() >= 2
+                && short_payload.substr(short_payload.size() - 2) == "==")
+                short_payload = short_payload.substr(0, short_payload.size() - 2);
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce_std + "\","
+                    "\"payload\":\"" + short_payload + "\","
+                    "\"signature\":\"" + b64_sig_std + "\"}";
+            desc = "missing == padding on payload base64";
+            break;
+        }
+        case 3: { // Whitespace embedded in base64 payload
+            std::string spaced = b64_payload_std;
+            spaced.insert(spaced.size() / 2, "\n\t ");
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce_std + "\","
+                    "\"payload\":\"" + spaced + "\","
+                    "\"signature\":\"" + b64_sig_std + "\"}";
+            desc = "newlines and spaces embedded in payload base64";
+            break;
+        }
+        case 4: { // Invalid base64 chars in signature
+            std::string bad_sig = b64_sig_std;
+            if (bad_sig.size() > 4)
+                bad_sig.replace(bad_sig.size() / 2, 4, "!@#$");
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce_std + "\","
+                    "\"payload\":\"" + b64_payload_std + "\","
+                    "\"signature\":\"" + bad_sig + "\"}";
+            desc = "invalid base64 chars (!@#$) in signature field";
+            break;
+        }
+        case 5: { // Nonce with URL-unsafe characters (+/)
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce_std + "\","
+                    "\"payload\":\"" + b64_payload_url + "\","
+                    "\"signature\":\"" + b64_sig_url + "\"}";
+            desc = "nonce with +/ chars (standard base64 vs URL-safe)";
+            break;
+        }
+        case 6: { // Truncated base64 payload
+            std::string trunc = b64_payload_std;
+            if (trunc.size() > 4)
+                trunc = trunc.substr(0, trunc.size() - 4);
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce_std + "\","
+                    "\"payload\":\"" + trunc + "\","
+                    "\"signature\":\"" + b64_sig_std + "\"}";
+            desc = "truncated base64 payload (last 4 chars removed)";
+            break;
+        }
+        case 7: { // Padding in wrong position (mid-string '=')
+            std::string mispad = b64_payload_std;
+            if (mispad.size() > 8) {
+                mispad.insert(mispad.size() / 2, "=");
+            }
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce_std + "\","
+                    "\"payload\":\"" + mispad + "\","
+                    "\"signature\":\"" + b64_sig_std + "\"}";
+            desc = "base64 padding char '=' in middle of payload";
+            break;
+        }
+        case 8: { // Empty base64 vs base64-of-empty in signature
+            std::string sig_val = (rand_int(0, 1))
+                ? ""
+                : "e30=";
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce_std + "\","
+                    "\"payload\":\"" + b64_payload_std + "\","
+                    "\"signature\":\"" + sig_val + "\"}";
+            desc = "empty base64 vs e30= (base64-of-empty) for signature";
+            break;
+        }
+        case 9: { // Very short base64 (1-3 chars) for payload
+            std::string short_b64 = rand_base64(rand_int(1, 3));
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce_std + "\","
+                    "\"payload\":\"" + short_b64 + "\","
+                    "\"signature\":\"" + b64_sig_std + "\"}";
+            desc = "very short base64 (" + std::to_string(short_b64.size())
+                   + " chars) for payload";
+            break;
+        }
+        case 10: { // Mixed padding: URL-safe payload, standard nonce
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce_std + "\","
+                    "\"payload\":\"" + b64_payload_url + "\","
+                    "\"signature\":\"" + b64_sig_url + "\"}";
+            desc = "mixed padding: standard nonce, URL-safe payload/sig";
+            break;
+        }
+        case 11: { // Base64 with only padding chars
+            std::string pad_only = "====";
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + pad_only + "\","
+                    "\"payload\":\"" + pad_only + "\","
+                    "\"signature\":\"" + pad_only + "\"}";
+            desc = "base64 fields contain only padding chars ====";
+            break;
+        }
+    }
+
+    TestResult r;
+    r.category = "malformed_base64";
+    r.description = desc;
+    r.data_sent = escape_for_display(frame);
+
+    int fd = -1;
+    try {
+        fd = tcp_connect(target);
+        consume_node_hello(fd);
+        ::usleep(100 * 1000);
+        send_line(fd, frame);
+        std::string resp = drain_all(fd, 3000);
+        r.observed = escape_for_display(resp);
+        r.passed = true;
+    } catch (const std::exception& e) {
+        r.passed = false;
+        r.error_details = e.what();
+    }
+    safe_close(fd);
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+// Category 11: UTF-8 encoding edge cases
+// ---------------------------------------------------------------------------
+static TestResult
+test_utf8_encoding(const ParsedTarget& target)
+{
+    std::uniform_int_distribution<int> variant(0, 9);
+    const int v = variant(rng);
+
+    std::string frame;
+    std::string desc;
+
+    switch (v) {
+        case 0: { // Lone UTF-8 surrogate in msgId
+            frame = "{\"msgId\":\"\xED\xA0\x80\","
+                    "\"msgType\":\"nodeHello_v1\"}";
+            desc = "lone UTF-8 surrogate (U+D800) in msgId";
+            break;
+        }
+        case 1: { // Overlong 2-byte encoding of ASCII NUL
+            frame = "{\"msgId\":\"\xC0\x80\","
+                    "\"msgType\":\"nodeHello_v1\"}";
+            desc = "overlong 2-byte encoding of NUL in msgId";
+            break;
+        }
+        case 2: { // Overlong 3-byte encoding of ASCII NUL
+            frame = "{\"msgId\":\"\xE0\x80\x80\","
+                    "\"msgType\":\"nodeHello_v1\"}";
+            desc = "overlong 3-byte encoding of NUL in msgId";
+            break;
+        }
+        case 3: { // Truncated multi-byte (no continuation)
+            frame = "{\"msgId\":\"\xC0\","
+                    "\"msgType\":\"nodeHello_v1\"}";
+            desc = "truncated multi-byte start (0xC0 without continuation)";
+            break;
+        }
+        case 4: { // Invalid continuation byte without start
+            frame = "{\"msgId\":\"\x80\xBF\","
+                    "\"msgType\":\"nodeHello_v1\"}";
+            desc = "lone continuation bytes without start byte";
+            break;
+        }
+        case 5: { // UTF-8 BOM at start of msgId
+            frame = "{\"msgId\":\"\xEF\xBB\xBF" "msgId-value\","
+                    "\"msgType\":\"nodeHello_v1\"}";
+            desc = "UTF-8 BOM at start of msgId string";
+            break;
+        }
+        case 6: { // 0xFE / 0xFF invalid start bytes
+            frame = "{\"msgId\":\"\xFE\xFF" "invalid\","
+                    "\"msgType\":\"nodeHello_v1\"}";
+            desc = "invalid UTF-8 start bytes 0xFE 0xFF in msgId";
+            break;
+        }
+        case 7: { // UTF-16BE BOM in string
+            frame = "{\"msgId\":\"\xFE\xFF\x00\x61\","
+                    "\"msgType\":\"nodeHello_v1\"}";
+            desc = "UTF-16BE BOM in string (misidentified encoding)";
+            break;
+        }
+        case 8: { // Mixed valid and invalid UTF-8 sequences
+            frame = "{\"msgId\":\"valid-\xC0\x80" "-invalid-\xFE\xFF" "-end\","
+                    "\"msgType\":\"nodeHello_v1\"}";
+            desc = "mixed valid and invalid UTF-8 sequences";
+            break;
+        }
+        case 9: { // Maximal invalid sequences (repeating start bytes)
+            std::string raw;
+            raw.reserve(128);
+            raw += "{\"msgId\":\"";
+            for (int i = 0; i < 32; ++i)
+                raw += static_cast<char>(0xC0 + i);
+            raw += "\",\"msgType\":\"nodeHello_v1\"}";
+            frame = raw;
+            desc = "all 0xC0-0xDF start bytes as invalid sequences";
+            break;
+        }
+    }
+
+    TestResult r;
+    r.category = "utf8_encoding";
+    r.description = desc;
+    r.data_sent = escape_for_display(frame);
+
+    int fd = -1;
+    try {
+        fd = tcp_connect(target);
+        consume_node_hello(fd);
+        ::usleep(100 * 1000);
+        send_line(fd, frame);
+        std::string resp = drain_all(fd, 3000);
+        r.observed = escape_for_display(resp);
+        r.passed = true;
+    } catch (const std::exception& e) {
+        r.passed = false;
+        r.error_details = e.what();
+    }
+    safe_close(fd);
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+// Category 12: Field mutation from a valid NodeHello
+// ---------------------------------------------------------------------------
+static TestResult
+test_field_mutation(const ParsedTarget& target)
+{
+    std::uniform_int_distribution<int> variant(0, 9);
+    const int v = variant(rng);
+
+    const std::string now = std::to_string(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+
+    std::vector<uint8_t> raw_nonce(16);
+    std::vector<uint8_t> raw_sig(32);
+    for (std::size_t i = 0; i < raw_nonce.size(); ++i)
+        raw_nonce[i] = rand_byte();
+    for (std::size_t i = 0; i < raw_sig.size(); ++i)
+        raw_sig[i] = rand_byte();
+
+    const std::string b64_nonce = dqvn::Base64::encode_urlsafe(raw_nonce);
+    const std::string b64_sig   = dqvn::Base64::encode_urlsafe(raw_sig);
+    const std::string b64_empty = dqvn::Base64::encode_urlsafe(
+        std::vector<uint8_t>(0));
+    const std::string base_id   = "fz-" + rand_alphanum(8);
+
+    std::string frame;
+    std::string desc;
+
+    switch (v) {
+        case 0: { // Swap msgType and dest values
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"*\","
+                    "\"src\":\"" + base_id + "\","
+                    "\"dest\":\"nodeHello_v1\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce + "\","
+                    "\"payload\":\"" + b64_empty + "\","
+                    "\"signature\":\"" + b64_sig + "\"}";
+            desc = "msgType value swapped with dest";
+            break;
+        }
+        case 1: { // Nest issuedAt inside an object
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":{\"nested\":" + now + "},\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce + "\","
+                    "\"payload\":\"" + b64_empty + "\","
+                    "\"signature\":\"" + b64_sig + "\"}";
+            desc = "issuedAt wrapped in nested object";
+            break;
+        }
+        case 2: { // Array as ttl value
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":[10,20,30],"
+                    "\"nonce\":\"" + b64_nonce + "\","
+                    "\"payload\":\"" + b64_empty + "\","
+                    "\"signature\":\"" + b64_sig + "\"}";
+            desc = "array sent as ttl value";
+            break;
+        }
+        case 3: { // Duplicate msgId with different values
+            frame = "{\"msgId\":\"" + base_id + "-first\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"msgId\":\"" + base_id + "-second\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce + "\","
+                    "\"payload\":\"" + b64_empty + "\","
+                    "\"signature\":\"" + b64_sig + "\"}";
+            desc = "duplicate msgId fields with different values";
+            break;
+        }
+        case 4: { // Remove msgId entirely
+            frame = "{\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce + "\","
+                    "\"payload\":\"" + b64_empty + "\","
+                    "\"signature\":\"" + b64_sig + "\"}";
+            desc = "msgId field removed entirely";
+            break;
+        }
+        case 5: { // payload as empty object
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce + "\","
+                    "\"payload\":{},\"signature\":\"" + b64_sig + "\"}";
+            desc = "payload field as empty object {}";
+            break;
+        }
+        case 6: { // nonce as a number
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":12345,"
+                    "\"payload\":\"" + b64_empty + "\","
+                    "\"signature\":\"" + b64_sig + "\"}";
+            desc = "nonce replaced with a number";
+            break;
+        }
+        case 7: { // payload as JSON null
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce + "\","
+                    "\"payload\":null,\"signature\":\"" + b64_sig + "\"}";
+            desc = "payload field set to JSON null";
+            break;
+        }
+        case 8: { // Remove signature field
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce + "\","
+                    "\"payload\":\"" + b64_empty + "\"}";
+            desc = "signature field removed entirely";
+            break;
+        }
+        case 9: { // Add unknown deeply-nested field
+            frame = "{\"msgId\":\"" + base_id + "\","
+                    "\"msgType\":\"nodeHello_v1\","
+                    "\"src\":\"" + base_id + "\",\"dest\":\"*\","
+                    "\"issuedAt\":" + now + ",\"ttl\":10,"
+                    "\"nonce\":\"" + b64_nonce + "\","
+                    "\"payload\":\"" + b64_empty + "\","
+                    "\"signature\":\"" + b64_sig + "\","
+                    "\"extra\":{\"nested\":{\"deeply\":"
+                    "{\"field\":\"value\"}}}}";
+            desc = "unknown deeply-nested extra field";
+            break;
+        }
+    }
+
+    TestResult r;
+    r.category = "field_mutation";
+    r.description = desc;
+    r.data_sent = escape_for_display(frame);
+
+    int fd = -1;
+    try {
+        fd = tcp_connect(target);
+        consume_node_hello(fd);
+        ::usleep(100 * 1000);
+        send_line(fd, frame);
+        std::string resp = drain_all(fd, 3000);
+        r.observed = escape_for_display(resp);
+        r.passed = true;
+    } catch (const std::exception& e) {
+        r.passed = false;
+        r.error_details = e.what();
+    }
+    safe_close(fd);
+    return r;
+}
+
+// ---------------------------------------------------------------------------
 // Main fuzz loop
 // ---------------------------------------------------------------------------
 int
@@ -1785,6 +2270,15 @@ main(int argc, char** argv)
             case CAT_FRAME_VIOLATIONS:
                 result = test_frame_violations(target);
                 break;
+            case CAT_MALFORMED_BASE64:
+                result = test_malformed_base64(target);
+                break;
+            case CAT_UTF8_ENCODING:
+                result = test_utf8_encoding(target);
+                break;
+            case CAT_FIELD_MUTATION:
+                result = test_field_mutation(target);
+                break;
             default:
                 continue;
         }
@@ -1828,6 +2322,9 @@ main(int argc, char** argv)
                   << " C:" << category_counts[CAT_CONNECTION_ABUSE]
                   << " M:" << category_counts[CAT_MULTI_FRAME]
                   << " F:" << category_counts[CAT_FRAME_VIOLATIONS]
+                  << " M:" << category_counts[CAT_MALFORMED_BASE64]
+                  << " U:" << category_counts[CAT_UTF8_ENCODING]
+                  << " K:" << category_counts[CAT_FIELD_MUTATION]
                   << " )";
         std::cerr.flush();
     }
@@ -1869,6 +2366,15 @@ main(int argc, char** argv)
     std::cerr << "  frame_violations:    "
               << category_passes[CAT_FRAME_VIOLATIONS] << "/"
               << category_counts[CAT_FRAME_VIOLATIONS] << "\n";
+    std::cerr << "  malformed_base64:    "
+              << category_passes[CAT_MALFORMED_BASE64] << "/"
+              << category_counts[CAT_MALFORMED_BASE64] << "\n";
+    std::cerr << "  utf8_encoding:       "
+              << category_passes[CAT_UTF8_ENCODING] << "/"
+              << category_counts[CAT_UTF8_ENCODING] << "\n";
+    std::cerr << "  field_mutation:      "
+              << category_passes[CAT_FIELD_MUTATION] << "/"
+              << category_counts[CAT_FIELD_MUTATION] << "\n";
 
     return 0;
 }
