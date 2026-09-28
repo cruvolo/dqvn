@@ -121,7 +121,6 @@ PeerConnection::send_hello()
     // ComponentState) provides the src id, seenBy, and signing key.
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     Message msg(std::move(payload), node_, "*", now + 30);
-    dqvn::trace_outgoing(origin_, msg);
 
     Log::info() << "connection " << origin_ << ": sending nodeHello_v1";
     set_state(ConnectionState::hello_wait);
@@ -560,9 +559,6 @@ PeerConnection::handle_discovery_req(const Message& msg)
     Message response(std::move(resp), node_,
                      msg.header().src, now + 30);
 
-    // Trace-log the outgoing response.
-    dqvn::trace_outgoing(origin_, response);
-
     send_message(response);
 
     // Update the discovery response timestamp in the connection tracking.
@@ -908,6 +904,8 @@ PeerConnection::send_message(
         Log::debug() << "connection " << origin_
                      << ": sending " << msg_type;
     }
+
+    dqvn::trace_outgoing(origin_, msg);
 
     auto self = shared_from_this();
     boost::system::error_code write_ec;
