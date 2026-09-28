@@ -908,7 +908,6 @@ PeerConnection::send_message(
     dqvn::trace_outgoing(origin_, msg);
 
     auto self = shared_from_this();
-    boost::system::error_code write_ec;
 
     auto handle_result =
         [this, self, on_write](const boost::system::error_code& ec,
@@ -923,6 +922,7 @@ PeerConnection::send_message(
         };
 
     if (sync) {
+        boost::system::error_code write_ec;
         boost::asio::write(socket_, boost::asio::buffer(wire), write_ec);
         handle_result(write_ec, wire.size());
     } else {
@@ -936,7 +936,6 @@ void
 PeerConnection::start_keepalive_timer()
 {
     // Arm the keepalive timer to fire every 10 seconds.
-    boost::system::error_code ec;
     keepalive_timer_.expires_after(std::chrono::seconds(10));
     keepalive_timer_.async_wait(
         [this, self = shared_from_this()](

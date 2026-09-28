@@ -60,13 +60,6 @@
 static std::mt19937 rng;
 
 // ---------------------------------------------------------------------------
-// Per-test timeout (milliseconds).  If the node does not close or respond
-// within this window the connection is closed locally and the test is
-// counted as a pass (the node did not crash).
-// ---------------------------------------------------------------------------
-static constexpr int kPerTestTimeoutMs = 8000;
-
-// ---------------------------------------------------------------------------
 // Data types
 // ---------------------------------------------------------------------------
 

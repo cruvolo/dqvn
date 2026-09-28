@@ -869,10 +869,9 @@ OutboundConnectionManager::send_message(
     dqvn::trace_outgoing(peer_str + " (" + remote_id_ + ")", msg);
 
     auto self = shared_from_this();
-    boost::system::error_code write_ec;
 
     auto handle_result =
-        [this, self, on_write](const boost::system::error_code& ec,
+        [self, on_write](const boost::system::error_code& ec,
                                std::size_t n) {
             if (ec) {
                 Log::trace() << "outbound connection manager: "
@@ -884,6 +883,7 @@ OutboundConnectionManager::send_message(
         };
 
     if (sync) {
+        boost::system::error_code write_ec;
         boost::asio::write(*socket_, boost::asio::buffer(wire), write_ec);
         handle_result(write_ec, wire.size());
     } else {
