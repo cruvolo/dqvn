@@ -121,8 +121,6 @@ PeerConnection::send_hello()
     // ComponentState) provides the src id, seenBy, and signing key.
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     Message msg(std::move(payload), node_, "*", now + 30);
-    const std::string wire = msg.serialize();
-
     dqvn::trace_outgoing(origin_, msg);
 
     Log::info() << "connection " << origin_ << ": sending nodeHello_v1";
@@ -145,18 +143,17 @@ PeerConnection::send_hello()
     }
 
     auto self = shared_from_this();
-    boost::asio::async_write(
-        socket_, boost::asio::buffer(wire),
-        [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
-            if (ec) {
-                Log::info() << "connection " << origin_
-                            << ": write failed: " << ec.message();
-                close();
-                return;
-            }
-            // Write succeeded; start reading the peer's response.
-            do_read();
-        });
+    send_message(msg, [this, self](const boost::system::error_code& ec,
+                                   std::size_t /*n*/) {
+        if (ec) {
+            Log::info() << "connection " << origin_
+                        << ": write failed: " << ec.message();
+            close();
+            return;
+        }
+        // Write succeeded; start reading the peer's response.
+        do_read();
+    });
 }
 
 void
@@ -562,21 +559,11 @@ PeerConnection::handle_discovery_req(const Message& msg)
 
     Message response(std::move(resp), node_,
                      msg.header().src, now + 30);
-    const std::string wire = response.serialize();
 
     // Trace-log the outgoing response.
     dqvn::trace_outgoing(origin_, response);
 
-    auto self = shared_from_this();
-    boost::asio::async_write(
-        socket_, boost::asio::buffer(wire),
-        [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
-            if (ec) {
-                Log::warn() << "connection " << origin_
-                            << ": write discovery response failed: "
-                            << ec.message();
-            }
-        });
+    send_message(response);
 
     // Update the discovery response timestamp in the connection tracking.
     node_.update_connection_discovery_resp(conn_idx_, now);
@@ -804,21 +791,12 @@ PeerConnection::send_error_v1(const std::string& in_response_to,
         const auto now = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         Message msg(std::move(payload), node_, remote_id_, now + 30);
-        const std::string wire = msg.serialize();
 
         Log::info() << "connection " << origin_
                     << ": sending error_v1 (err=" << error_num << " \""
                     << error_msg << "\") in response to " << in_response_to;
 
-        auto self = shared_from_this();
-        boost::asio::async_write(
-            socket_, boost::asio::buffer(wire),
-            [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
-                if (ec) {
-                    Log::warn() << "connection " << origin_
-                                << ": write error_v1 failed: " << ec.message();
-                }
-            });
+        send_message(msg);
     } catch (const std::exception& e) {
         Log::warn() << "connection " << origin_
                     << ": failed to serialize error_v1: " << e.what();
@@ -851,18 +829,12 @@ PeerConnection::send_error_and_goodbye_and_close(
         const auto now = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         Message msg(std::move(payload), node_, remote_id_, now + 30);
-        const std::string wire = msg.serialize();
 
         Log::info() << "connection " << origin_
                     << ": sending error_v1 (err=" << error_num << " \""
                     << error_msg << "\") in response to " << in_response_to;
 
-        boost::system::error_code sync_ec;
-        boost::asio::write(socket_, boost::asio::buffer(wire), sync_ec);
-        if (sync_ec) {
-            Log::warn() << "connection " << origin_
-                        << ": write error_v1 failed: " << sync_ec.message();
-        }
+        send_message(msg, nullptr, true);
     } catch (const std::exception& e) {
         Log::warn() << "connection " << origin_
                     << ": failed to serialize error_v1: " << e.what();
@@ -899,20 +871,12 @@ PeerConnection::send_goodbye_and_close(const std::string& reason,
         const auto now = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         Message msg(std::move(payload), node_, remote_id_, now + 30);
-        const std::string wire = msg.serialize();
 
         // Write the goodbye synchronously so the data reaches the wire before
-        // the socket is closed.  Since we are in a handler (the read loop) and
-        // about to shut down the connection, a blocking write is acceptable.
-        {
-            boost::system::error_code sync_ec;
-            boost::asio::write(socket_, boost::asio::buffer(wire), sync_ec);
-            if (sync_ec) {
-                Log::debug() << "connection " << origin_
-                            << ": goodbye_v1 write failed: "
-                            << sync_ec.message();
-            }
-        }
+        // the socket is closed.  Since we are in a handler (the read loop)
+        // and about to shut down the connection, a blocking write is
+        // acceptable.
+        send_message(msg, nullptr, true);
     } catch (const std::exception& e) {
         Log::warn() << "connection " << origin_
                     << ": failed to serialize goodbye_v1: " << e.what();
@@ -922,7 +886,10 @@ PeerConnection::send_goodbye_and_close(const std::string& reason,
 }
 
 void
-PeerConnection::send_message(const Message& msg)
+PeerConnection::send_message(
+    const Message& msg,
+    std::function<void(const boost::system::error_code&, std::size_t)> on_write,
+    bool sync)
 {
     const std::string wire = msg.serialize();
     const std::string& msg_type = msg.header().msgType;
@@ -944,16 +911,27 @@ PeerConnection::send_message(const Message& msg)
 
     auto self = shared_from_this();
     boost::system::error_code write_ec;
-    boost::asio::async_write(
-        socket_, boost::asio::buffer(wire),
-        [this, self](const boost::system::error_code& ec,
-                     std::size_t /*n*/) {
+
+    auto handle_result =
+        [this, self, on_write](const boost::system::error_code& ec,
+                               std::size_t n) {
             if (ec) {
                 Log::trace() << "connection " << origin_
                              << ": send_message write failed: "
                              << ec.message();
             }
-        });
+            if (on_write)
+                on_write(ec, n);
+        };
+
+    if (sync) {
+        boost::asio::write(socket_, boost::asio::buffer(wire), write_ec);
+        handle_result(write_ec, wire.size());
+    } else {
+        boost::asio::async_write(
+            socket_, boost::asio::buffer(wire),
+            handle_result);
+    }
 }
 
 void

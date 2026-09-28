@@ -139,7 +139,10 @@ namespace dqvn::node
         // Send a message over the established socket.  Logs at trace level
         // for ping_v1 and pong_v1 (including the id field), and at debug
         // level for any other message type.
-        void send_message(const Message& msg);
+        void send_message(const Message& msg,
+            std::function<void(const boost::system::error_code&, std::size_t)> on_write
+                = nullptr,
+            bool sync = false);
 
         boost::asio::ip::tcp::socket socket_;
         std::string origin_;

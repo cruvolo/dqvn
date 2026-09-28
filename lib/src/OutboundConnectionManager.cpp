@@ -363,11 +363,10 @@ OutboundConnectionManager::send_hello()
                  << " sent to " << remote_id_;
 
     auto self = shared_from_this();
-    boost::asio::async_write(
-        *socket_, boost::asio::buffer(wire),
-        [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
-            on_hello_written(ec, 0);
-        });
+    send_message(msg, [this, self](const boost::system::error_code& ec,
+                                   std::size_t /*n*/) {
+        on_hello_written(ec, 0);
+    });
 }
 
 void
@@ -792,22 +791,12 @@ OutboundConnectionManager::send_error_v1(const std::string& in_response_to,
 
     try {
         Message msg(std::move(payload), *state_, remote_id_, now + 30);
-        const std::string wire = msg.serialize();
 
         Log::info() << "outbound connection manager: sending error_v1 (err="
                     << error_num << " \"" << sanitize_utf8(error_msg)
                     << "\") in response to " << in_response_to;
 
-        auto self = shared_from_this();
-        boost::system::error_code ec;
-        boost::asio::async_write(
-            *socket_, boost::asio::buffer(wire),
-            [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
-                if (ec) {
-                    Log::warn() << "outbound connection manager: "
-                                << "write error_v1 failed: " << ec.message();
-                }
-            });
+        send_message(msg);
     } catch (const std::exception& e) {
         Log::error() << "outbound connection manager: "
                      << "failed to send error_v1: " << e.what();
@@ -839,18 +828,11 @@ OutboundConnectionManager::send_goodbye_and_close(
 
     try {
         Message msg(std::move(payload), *state_, remote_id_, now + 30);
-        const std::string wire = msg.serialize();
 
-        // Write the goodbye synchronously so the data reaches the wire before
-        // the socket is closed.  Since we are in a dispatch handler and about
-        // to close the connection, a blocking write is acceptable.
-        boost::system::error_code sync_ec;
-        boost::asio::write(*socket_, boost::asio::buffer(wire), sync_ec);
-        if (sync_ec) {
-            Log::debug() << "outbound connection manager: "
-                        << "goodbye_v1 write failed: "
-                        << sync_ec.message();
-        }
+        // Send goodbye synchronously so the data reaches the wire before
+        // the socket is closed.  Since we are in a dispatch handler and
+        // about to close the connection, a blocking write is acceptable.
+        send_message(msg, nullptr, true);
     } catch (const std::exception& e) {
         Log::error() << "outbound connection manager: "
                      << "failed to serialize/send goodbye_v1: " << e.what();
@@ -867,7 +849,10 @@ OutboundConnectionManager::send_goodbye_and_close(
 }
 
 void
-OutboundConnectionManager::send_message(const Message& msg)
+OutboundConnectionManager::send_message(
+    const Message& msg,
+    std::function<void(const boost::system::error_code&, std::size_t)> on_write,
+    bool sync)
 {
     const std::string wire = msg.serialize();
     const std::string& msg_type = msg.header().msgType;
@@ -889,16 +874,27 @@ OutboundConnectionManager::send_message(const Message& msg)
 
     auto self = shared_from_this();
     boost::system::error_code write_ec;
-    boost::asio::async_write(
-        *socket_, boost::asio::buffer(wire),
-        [this, self](const boost::system::error_code& ec,
-                     std::size_t /*n*/) {
+
+    auto handle_result =
+        [this, self, on_write](const boost::system::error_code& ec,
+                               std::size_t n) {
             if (ec) {
                 Log::trace() << "outbound connection manager: "
                              << "send_message write failed: "
                              << ec.message();
             }
-        });
+            if (on_write)
+                on_write(ec, n);
+        };
+
+    if (sync) {
+        boost::asio::write(*socket_, boost::asio::buffer(wire), write_ec);
+        handle_result(write_ec, wire.size());
+    } else {
+        boost::asio::async_write(
+            *socket_, boost::asio::buffer(wire),
+            handle_result);
+    }
 }
 
 std::string
@@ -1250,7 +1246,6 @@ OutboundConnectionManager::on_discovery_timer(const boost::system::error_code& e
         payload->reqCount = 32;
 
         Message msg(std::move(payload), *state_, remote_id_, now + 30);
-        const std::string wire = msg.serialize();
 
         // Trace-log the outgoing discovery request header and payload.
         {
@@ -1263,12 +1258,10 @@ OutboundConnectionManager::on_discovery_timer(const boost::system::error_code& e
         it->discovery_req_sent_at = now;
 
         auto self = shared_from_this();
-        boost::asio::async_write(
-            *socket_, boost::asio::buffer(wire),
-            [this, self](const boost::system::error_code& ec,
-                         std::size_t /*n*/) {
-                on_discovery_written(ec, 0);
-            });
+        send_message(msg, [this, self](const boost::system::error_code& ec,
+                                       std::size_t /*n*/) {
+            on_discovery_written(ec, 0);
+        });
     }
 
     // Re-arm the timer for the next interval.
