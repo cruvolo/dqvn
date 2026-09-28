@@ -402,7 +402,7 @@ OutboundConnectionManager::on_hello_written(const boost::system::error_code& ec,
     // connecting side sends fallback pings; the timer fires every ~10s
     // to check whether a ping is due or a pong has timed out.
     if (idlePingTimeout_ > 0) {
-        on_keepalive_timer(boost::system::error_code());
+        start_keepalive_timer();
     }
 
     // Start the continuous read loop for established-state messages so that
