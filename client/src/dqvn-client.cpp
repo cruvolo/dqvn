@@ -13,6 +13,7 @@
 #include <iterator>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -54,6 +55,12 @@ global_options()
         ("debug", "enable debug-level logging")
         ("quiet", "only log warnings and above")
         ("no-discovery", "disable peer discovery: no IRC channel join, no DNS seeding, no fallback seeds; use peers in the cache")
+        ("subscribe", po::value<std::string>(),
+         "subscribe to one or more callsigns (comma-separated) with standard "
+         "glob variants: CALL, CALL/*, */CALL, */CALL/*")
+        ("subscribe-strict", po::value<std::string>(),
+         "subscribe to one or more exact callsigns (comma-separated) without "
+         "glob expansion")
         ("config", po::value<std::string>(),
          "path to the configuration file (default: config.jsonc in the platform config directory)");
     return desc;
@@ -578,7 +585,8 @@ main(int argc, char* argv[])
         const std::string& key = entry.first;
         if (key == "command" || key == "help" || key == "version"
             || key == "trace" || key == "debug" || key == "quiet"
-            || key == "no-discovery" || key == "config")
+            || key == "no-discovery" || key == "subscribe"
+            || key == "subscribe-strict" || key == "config")
             continue;
         const bool valid =
             (command == "test-submission" && allowed_ts.count(key)) ||
@@ -670,6 +678,67 @@ main(int argc, char* argv[])
     // log sink (stdout by default), not stderr.
     if (cfg->client_id().empty())
         cfg->generate_client_identity(config_path);
+
+    // ---------------------------------------------------------------------------
+    // Process --subscribe / --subscribe-strict: generate the callsign glob list,
+    // set client.subscribe in the config, and persist to the config file using
+    // text-level patching so comments and other values are preserved.
+    // ---------------------------------------------------------------------------
+    {
+        std::vector<std::string> subscribe_patterns;
+        bool have_subscribe = false;
+
+        if (vm.count("subscribe")) {
+            // Parse the comma-separated callsign list.
+            const std::string raw = vm["subscribe"].as<std::string>();
+            std::istringstream stream(raw);
+            std::string token;
+            while (std::getline(stream, token, ',')) {
+                // Trim whitespace around each token.
+                const std::string::size_type s =
+                    token.find_first_not_of(" \t");
+                const std::string::size_type e =
+                    token.find_last_not_of(" \t");
+                if (s != std::string::npos)
+                    token = token.substr(s, e - s + 1);
+                if (!token.empty()) {
+                    // Standard glob variants: exact, as wildcard right, as
+                    // wildcard left, as wildcard both sides.
+                    subscribe_patterns.push_back(token);
+                    subscribe_patterns.push_back(token + "/*");
+                    subscribe_patterns.push_back("*/" + token);
+                    subscribe_patterns.push_back("*/" + token + "/*");
+                }
+            }
+            have_subscribe = true;
+        } else if (vm.count("subscribe-strict")) {
+            // Parse the comma-separated callsign list, use as-is.
+            const std::string raw =
+                vm["subscribe-strict"].as<std::string>();
+            std::istringstream stream(raw);
+            std::string token;
+            while (std::getline(stream, token, ',')) {
+                const std::string::size_type s =
+                    token.find_first_not_of(" \t");
+                const std::string::size_type e =
+                    token.find_last_not_of(" \t");
+                if (s != std::string::npos)
+                    token = token.substr(s, e - s + 1);
+                if (!token.empty())
+                    subscribe_patterns.push_back(token);
+            }
+            have_subscribe = true;
+        }
+
+        if (have_subscribe) {
+            if (!subscribe_patterns.empty()) {
+                Log::info() << "setting client.subscribe: "
+                            << subscribe_patterns.size() << " pattern(s)";
+            }
+            cfg->set_client_subscribe(subscribe_patterns);
+            cfg->save_subscribe(config_path);
+        }
+    }
 
     if (command == "test-connection")
         return test_connection_command(vm, peer_cache, *cfg, active);

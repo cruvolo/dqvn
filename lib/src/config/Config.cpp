@@ -833,6 +833,153 @@ Config::set_client_key_pair(const std::string& pem)
     document_["client"]["clientKeyPair"] = pem;
 }
 
+std::vector<std::string>
+Config::client_subscribe() const
+{
+    const nlohmann::json& client = document_["client"];
+    if (!client.contains("subscribe") || client["subscribe"].is_null())
+        return {};
+    return client["subscribe"].get<std::vector<std::string>>();
+}
+
+void
+Config::set_client_subscribe(const std::vector<std::string>& callsigns)
+{
+    document_["client"]["subscribe"] = callsigns;
+}
+
+void
+Config::clear_client_subscribe()
+{
+    document_["client"].erase("subscribe");
+}
+
+void
+Config::save_subscribe(const std::string& path) const
+{
+    // Read the raw text so every comment and whitespace character is preserved.
+    std::string text = read_file(path);
+    bool modified = false;
+
+    const nlohmann::json& client = document_["client"];
+    if (!client.contains("subscribe") || client["subscribe"].is_null())
+        return;
+
+    const std::string key_name = "subscribe";
+    const std::string replacement =
+        "\"" + key_name + "\": " + client[key_name].dump();
+
+    // Case 1: Replace "subscribe": null with the new value.
+    const std::string null_pattern = "\"" + key_name + "\": null";
+    std::string::size_type pos = text.find(null_pattern);
+    if (pos != std::string::npos) {
+        text.replace(pos, null_pattern.size(), replacement);
+        modified = true;
+    } else {
+        // Case 2: "subscribe": null not found.  Look for the "client" parent
+        // object in the raw text, then search within its scope for an existing
+        // "subscribe": key to replace.
+        const std::string parent_str = "\"client\":";
+        std::string::size_type pk = text.find(parent_str);
+        if (pk != std::string::npos) {
+            pk += parent_str.size();
+            pk = text.find_first_not_of(" \t\n\r", pk);
+            if (pk != std::string::npos && text[pk] == '{') {
+                // Find the matching '}' for the client object with full brace,
+                // string, and escape-awareness.
+                int depth = 1;
+                bool in_str = false;
+                bool esc = false;
+                std::string::size_type close_brace = pk + 1;
+                for (; close_brace < text.size() && depth > 0; ++close_brace) {
+                    if (esc) { esc = false; continue; }
+                    if (text[close_brace] == '\\') { esc = true; continue; }
+                    if (text[close_brace] == '"') { in_str = !in_str; continue; }
+                    if (in_str) continue;
+                    if (text[close_brace] == '{') ++depth;
+                    else if (text[close_brace] == '}') --depth;
+                }
+                // close_brace is one past the matching '}'
+                const std::string::size_type close_brace_pos = close_brace - 1;
+
+                // Look for the existing "subscribe": key within the client scope.
+                const std::string inner = text.substr(pk + 1,
+                                                       close_brace_pos - pk - 1);
+                const std::string key_search = "\"" + key_name + "\":";
+                std::string::size_type key_at = inner.find(key_search);
+                if (key_at != std::string::npos) {
+                    // Found existing key.  Find the end of its value, then
+                    // replace from the key name through the value end.
+                    std::string::size_type val_start =
+                        key_at + key_search.size();
+                    val_start = inner.find_first_not_of(" \t\n\r", val_start);
+                    if (val_start != std::string::npos) {
+                        std::string::size_type val_end = val_start;
+                        if (inner.substr(val_start, 4) == "null") {
+                            val_end = val_start + 4;
+                        } else if (inner[val_start] == '[') {
+                            // Array: track bracket depth with string and
+                            // escape-awareness.
+                            int arr_depth = 1;
+                            bool arr_in_str = false;
+                            bool arr_esc = false;
+                            val_end = val_start + 1;
+                            for (; val_end < inner.size() && arr_depth > 0;
+                                 ++val_end) {
+                                if (arr_esc) { arr_esc = false; continue; }
+                                if (inner[val_end] == '\\')
+                                    { arr_esc = true; continue; }
+                                if (inner[val_end] == '"')
+                                    { arr_in_str = !arr_in_str; continue; }
+                                if (arr_in_str) continue;
+                                if (inner[val_end] == '[') ++arr_depth;
+                                else if (inner[val_end] == ']') --arr_depth;
+                            }
+                        }
+                        if (val_end > val_start) {
+                            // Replace the old "subscribe": <value> span
+                            // with the new replacement text.  key_at and
+                            // val_end are positions within `inner`, which is a
+                            // substring of text starting at pk+1.
+                            const std::string::size_type abs_start =
+                                pk + 1 + key_at;
+                            const std::string::size_type old_len =
+                                val_end - key_at;
+                            text.replace(abs_start, old_len, replacement);
+                            modified = true;
+                        }
+                    }
+                } else {
+                    // Case 3: "subscribe" key not found at all in the client
+                    // scope.  Insert before the closing brace with appropriate
+                    // comma handling.
+                    const std::string inner_trim =
+                        text.substr(pk + 1, close_brace_pos - pk - 1);
+                    const bool empty =
+                        inner_trim.find_first_not_of(" \t\n\r")
+                        == std::string::npos;
+                    std::string insertion = "\n    " + replacement;
+                    if (empty) {
+                        insertion += "\n";
+                    } else {
+                        const auto last_nw =
+                            inner_trim.find_last_not_of(" \t\n\r");
+                        if (last_nw == std::string::npos
+                            || inner_trim[last_nw] != ',')
+                            insertion = "," + insertion;
+                        insertion += "\n";
+                    }
+                    text.insert(close_brace_pos, insertion);
+                    modified = true;
+                }
+            }
+        }
+    }
+
+    if (modified)
+        write_file(path, text);
+}
+
 std::string
 Config::generate_id(const char* prefix)
 {
@@ -1205,6 +1352,18 @@ Config::validate() const
         if (port < 1 || port > 65535)
             throw std::runtime_error(
                 "\"client.assumePort\" must be in 1-65535");
+    }
+
+    // If present and non-null, subscribe must be an array of strings.
+    if (client.contains("subscribe") && !client["subscribe"].is_null()) {
+        if (!client["subscribe"].is_array())
+            throw std::runtime_error(
+                "\"client.subscribe\" must be an array");
+        for (const nlohmann::json& entry : client["subscribe"]) {
+            if (!entry.is_string())
+                throw std::runtime_error(
+                    "\"client.subscribe\" entries must be strings");
+        }
     }
 
     // Parse every network entry so a structurally bad entry fails here at load

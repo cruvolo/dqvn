@@ -276,6 +276,15 @@ namespace dqvn::config
         std::string client_key_pair() const;
         void set_client_key_pair(const std::string& pem);
 
+        // Client subscription patterns, an array of callsign glob patterns set
+        // via --subscribe or --subscribe-strict on the command line.  Empty when
+        // no subscriptions are configured.  Use save_subscribe() to persist
+        // without losing file comments.
+        std::vector<std::string> client_subscribe() const;
+        void set_client_subscribe(const std::vector<std::string>& callsigns);
+        void clear_client_subscribe();
+        void save_subscribe(const std::string& path = config_path()) const;
+
         // --- networks ---
 
         // All network profiles in the "networks" array.

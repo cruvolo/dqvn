@@ -56,7 +56,12 @@
     "idlePingTimeout": 90,  // seconds - client: no valid pings seen during this time period?  then send a ping
     "pongTimeout": 30,      // seconds - time to wait for a valid pong reply
     "maxClockSkew": 60,     // seconds - maximum clock skew to accept
-    "peerDiscoveryInterval": 300 // seconds - the time between node discovery requests on client-to-node connections
+    "peerDiscoveryInterval": 300, // seconds - the time between node discovery requests on client-to-node connections
+
+    // Client subscription patterns, set via --subscribe or --subscribe-strict on the
+    // command line.  Array of callsign glob patterns to subscribe to for QSL notices.
+    // e.g.: "subscribe": [ "W1AW", "W1AW/*" ]
+    "subscribe": null
   },
 
   "networks": [
