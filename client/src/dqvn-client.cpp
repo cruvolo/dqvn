@@ -686,11 +686,13 @@ main(int argc, char* argv[])
     // ---------------------------------------------------------------------------
     {
         std::vector<std::string> subscribe_patterns;
+        std::vector<std::string> original_callsigns;
         bool have_subscribe = false;
+        std::string raw;  // capture the raw input for logging
 
         if (vm.count("subscribe")) {
             // Parse the comma-separated callsign list.
-            const std::string raw = vm["subscribe"].as<std::string>();
+            raw = vm["subscribe"].as<std::string>();
             std::istringstream stream(raw);
             std::string token;
             while (std::getline(stream, token, ',')) {
@@ -702,6 +704,7 @@ main(int argc, char* argv[])
                 if (s != std::string::npos)
                     token = token.substr(s, e - s + 1);
                 if (!token.empty()) {
+                    original_callsigns.push_back(token);
                     // Standard glob variants: exact, as wildcard right, as
                     // wildcard left, as wildcard both sides.
                     subscribe_patterns.push_back(token);
@@ -713,8 +716,7 @@ main(int argc, char* argv[])
             have_subscribe = true;
         } else if (vm.count("subscribe-strict")) {
             // Parse the comma-separated callsign list, use as-is.
-            const std::string raw =
-                vm["subscribe-strict"].as<std::string>();
+            raw = vm["subscribe-strict"].as<std::string>();
             std::istringstream stream(raw);
             std::string token;
             while (std::getline(stream, token, ',')) {
@@ -724,14 +726,29 @@ main(int argc, char* argv[])
                     token.find_last_not_of(" \t");
                 if (s != std::string::npos)
                     token = token.substr(s, e - s + 1);
-                if (!token.empty())
+                if (!token.empty()) {
+                    original_callsigns.push_back(token);
                     subscribe_patterns.push_back(token);
+                }
             }
             have_subscribe = true;
         }
 
         if (have_subscribe) {
             if (!subscribe_patterns.empty()) {
+                // Log the option used and enumerate all callsigns.
+                if (vm.count("subscribe")) {
+                    Log::info() << "--subscribe: " << raw;
+                    for (const std::string& call : original_callsigns) {
+                        Log::info() << "  " << call << " -> "
+                            << call << ", " << call << "/*"
+                            << ", */" << call << ", */" << call << "/*";
+                    }
+                } else {
+                    Log::info() << "--subscribe-strict: " << raw;
+                    for (const std::string& call : original_callsigns)
+                        Log::info() << "  " << call;
+                }
                 Log::info() << "setting client.subscribe: "
                             << subscribe_patterns.size() << " pattern(s)";
             }
