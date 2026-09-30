@@ -520,7 +520,7 @@ test_connection_command(const po::variables_map& vm,
                                dqvn::Message msg(
                                    std::move(payload),
                                    client_state,
-                                   remote_id,
+                                   "*",
                                    now + 30);
 
                                mgr->send_message(msg);

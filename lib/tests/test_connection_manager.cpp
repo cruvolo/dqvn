@@ -1129,7 +1129,7 @@ OutboundConnectionManagerSuite::testSubscribeReqSentAfterHandshake()
                            std::chrono::system_clock::now()
                                .time_since_epoch()).count();
                    Message msg(std::move(payload), state,
-                               "test-server-id", now + 30);
+                               "*", now + 30);
                    mgr->send_message(msg, nullptr, true /* sync */);
                });
 

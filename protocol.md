@@ -355,8 +355,8 @@ Semantics: one hop, sent by node in response to Node discovery request.
 
 ## Client subscription request `subscribeReq_v1` payload
 
-Semantics: sent by client, one hop.  Indicates callsigns that the client wants
-to get new QSL messages for.
+Semantics: sent by client, broadcast.  Indicates callsigns that the client
+wants to get new QSL messages for.
 
 ```json
 {
@@ -375,8 +375,8 @@ sent.  This allows the client to synchronize QSL state.
 
 ## Subscription response `subscribeResp_v1` payload
 
-Semantics: sent by node to client, one hop.  Indicates callsigns that the node
-believes the client is currently subscribed to.
+Semantics: sent by node to client, multi hop source routed.  Indicates
+callsigns that the node believes the client is currently subscribed to.
 
 ```json
 {
