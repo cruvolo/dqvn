@@ -699,6 +699,9 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
             socket_->close(close_ec);
             socket_.reset();
         }
+    } else if (msg_type == "subscribeResp_v1") {
+        Log::info() << "outbound connection manager: received subscribeResp_v1";
+        // TODO: log and verify the list
     } else {
         send_error_v1(msg->header().msgId,
                       ERR_UNKNOWN_MSG_TYPE,

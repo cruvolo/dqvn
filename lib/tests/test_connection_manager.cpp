@@ -28,6 +28,8 @@
 #include <boost/log/sinks/sync_frontend.hpp>
 #include <boost/log/sinks/text_ostream_backend.hpp>
 
+#include <Base64.h>
+#include <Bytes.h>
 #include <OutboundConnectionManager.h>
 #include <Log.h>
 #include <Message.h>
@@ -56,6 +58,7 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPeerDiscoveryTimer);
     CPPUNIT_TEST(testDiscoveryRespMergedIntoCache);
     CPPUNIT_TEST(testOutboundPingPong);
+    CPPUNIT_TEST(testSubscribeReqSentAfterHandshake);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -65,6 +68,7 @@ public:
     void testPeerDiscoveryTimer();
     void testDiscoveryRespMergedIntoCache();
     void testOutboundPingPong();
+    void testSubscribeReqSentAfterHandshake();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectionManagerSuite);
@@ -963,6 +967,197 @@ OutboundConnectionManagerSuite::testOutboundPingPong()
     CPPUNIT_ASSERT_MESSAGE(
         "pong_v1 was not received (or id did not match)",
         pong_ok.load());
+
+    // Clean up.
+    mgr->stop();
+    acceptor.close();
+    server_thread.join();
+    fs::remove_all(tmp_dir);
+}
+
+void
+OutboundConnectionManagerSuite::testSubscribeReqSentAfterHandshake()
+{
+    using namespace dqvn;
+
+    // Set up a TCP listener / mock node that accepts one connection, sends a
+    // valid nodeHello_v1, reads the client hello, and then verifies that a
+    // subscribeReq_v1 arrives from the client after the handshake completes.
+    boost::asio::io_context server_io;
+    boost::asio::ip::tcp::acceptor acceptor(server_io);
+    boost::asio::ip::tcp::endpoint listen_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    acceptor.open(listen_ep.protocol());
+    acceptor.bind(listen_ep);
+    acceptor.listen(1);
+
+    const uint16_t listen_port = acceptor.local_endpoint().port();
+
+    auto server_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState server_state("test-server-id");
+    server_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
+
+    std::atomic<bool> subscribe_received(false);
+    std::string subscribe_payload_json;
+
+    std::thread server_thread(
+        [&acceptor, &server_state, listen_port, &server_io,
+         &subscribe_received, &subscribe_payload_json]()
+    {
+        boost::system::error_code ec;
+        boost::asio::ip::tcp::socket sock(server_io);
+        acceptor.accept(sock, ec);
+        if (ec)
+            return;
+
+        // --- Send nodeHello_v1 ---
+        {
+            auto payload = std::make_unique<NodeHelloPayload>();
+            payload->id = server_state.id();
+            payload->userAgent = "test-server";
+            payload->listeningOn.push_back(
+                "127.0.0.1:" + std::to_string(listen_port));
+            if (server_state.keypair())
+                payload->publicKey =
+                    server_state.keypair()->public_key_pem();
+            payload->networkParams = nlohmann::json::object();
+            payload->networkParams["name"] = "test";
+
+            const auto now = std::chrono::duration_cast<
+                std::chrono::seconds>(
+                    std::chrono::system_clock::now()
+                        .time_since_epoch()).count();
+            Message msg(std::move(payload), server_state, "*", now + 30);
+            boost::asio::write(sock, boost::asio::buffer(msg.serialize()),
+                               ec);
+            if (ec)
+                return;
+        }
+
+        // --- Drain the client hello response ---
+        {
+            boost::asio::streambuf buf;
+            boost::asio::read_until(sock, buf, '\n', ec);
+            if (ec)
+                return;
+        }
+
+        // --- Read and verify subscribeReq_v1 ---
+        {
+            boost::asio::streambuf sub_buf;
+            boost::asio::read_until(sock, sub_buf, '\n', ec);
+            if (ec)
+                return;
+
+            std::istream is(&sub_buf);
+            std::string line;
+            std::getline(is, line);
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+
+            try {
+                const Message msg = Message::deserialize(line);
+                if (msg.header().msgType == "subscribeReq_v1") {
+                    subscribe_payload_json = [&]() {
+                        const std::vector<uint8_t> bytes =
+                            Base64::decode(msg.header().payload);
+                        return Bytes::to_string(bytes);
+                    }();
+                    subscribe_received.store(true);
+                }
+            } catch (...) {
+                // subscribe_received remains false
+            }
+        }
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    // --- OCM setup ---
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-sub-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    const std::string cache_path = (tmp_dir / "peers.json").string();
+
+    PeerCache cache(cache_path);
+    const Peer peer{boost::asio::ip::make_address("127.0.0.1"),
+                    listen_port};
+    cache.add("test", peer);
+
+    auto client_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(client_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    bool handler_called = false;
+    std::string handler_error;
+
+    const std::vector<std::string> expected_callsigns = {"K2CR"};
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-sub-test",
+               nlohmann::json::object(),
+               0,       // maxRetries (expect first-try success)
+               1,       // tcpTimeout (1 second)
+               60,      // maxClockSkew
+               10,      // helloTimeout (10s, should never fire)
+               0,       // peerDiscoveryInterval (0 = disabled)
+               0,       // idlePingTimeout (0 = disabled)
+               0,       // pongTimeout (0 = disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   handler_called = true;
+                   handler_error = std::move(error);
+
+                   // Send subscribeReq_v1 synchronously after the handshake
+                   // completes, just as the client application would after
+                   // receiving a successful connection callback.
+                   auto payload =
+                       std::make_unique<SubscribeReqPayload>();
+                   payload->callsigns = expected_callsigns;
+                   payload->after = 0;
+
+                   const auto now = std::chrono::duration_cast<
+                       std::chrono::seconds>(
+                           std::chrono::system_clock::now()
+                               .time_since_epoch()).count();
+                   Message msg(std::move(payload), state,
+                               "test-server-id", now + 30);
+                   mgr->send_message(msg, nullptr, true /* sync */);
+               });
+
+    io.run();
+
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called",
+                           handler_called);
+    CPPUNIT_ASSERT_MESSAGE("handler error should be empty",
+                           handler_error.empty());
+    CPPUNIT_ASSERT_MESSAGE(
+        "subscribeReq_v1 was not received within timeout",
+        subscribe_received.load());
+
+    // Verify the payload content: expected callsigns and after=0.
+    const nlohmann::json sub_payload =
+        nlohmann::json::parse(subscribe_payload_json);
+    CPPUNIT_ASSERT(sub_payload.contains("callsigns"));
+    CPPUNIT_ASSERT(sub_payload["callsigns"].is_array());
+    CPPUNIT_ASSERT_EQUAL(expected_callsigns.size(),
+                          sub_payload["callsigns"].size());
+    CPPUNIT_ASSERT_EQUAL(
+        std::string("K2CR"),
+        sub_payload["callsigns"][0].get<std::string>());
+    CPPUNIT_ASSERT(sub_payload.contains("after"));
+    CPPUNIT_ASSERT(sub_payload["after"].is_number_integer());
+    CPPUNIT_ASSERT_EQUAL(
+        static_cast<int64_t>(0),
+        sub_payload["after"].get<int64_t>());
 
     // Clean up.
     mgr->stop();

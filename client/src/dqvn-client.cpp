@@ -21,6 +21,7 @@
 #include <Config.h>
 #include <ComponentState.h>
 #include <IrcClient.h>
+#include <Message.h>
 #include <OutboundConnectionManager.h>
 #include <PeerCache.h>
 #include <PublicIpAddress.h>
@@ -502,6 +503,34 @@ test_connection_command(const po::variables_map& vm,
                    } else {
                        Log::info() << "test-connection: connected to " << remote_id;
                        connected = true;
+
+                       const std::vector<std::string> subscribe_patterns = cfg.client_subscribe();
+                       if (!subscribe_patterns.empty()) {
+                           auto payload = std::make_unique<dqvn::SubscribeReqPayload>();
+                           payload->callsigns = subscribe_patterns;
+                           payload->after = 0;
+
+                           const auto now = std::chrono::duration_cast<
+                               std::chrono::seconds>(
+                               std::chrono::system_clock::now()
+                                   .time_since_epoch())
+                               .count();
+
+                           try {
+                               dqvn::Message msg(
+                                   std::move(payload),
+                                   client_state,
+                                   remote_id,
+                                   now + 30);
+
+                               mgr->send_message(msg);
+                               Log::info() << "test-connection: subscribeReq_v1 sent ("
+                                           << subscribe_patterns.size() << " pattern(s))";
+                           } catch (const std::exception& e) {
+                               Log::warn() << "test-connection: failed to send subscribeReq_v1: "
+                                           << e.what();
+                           }
+                       }
                    }
                });
 

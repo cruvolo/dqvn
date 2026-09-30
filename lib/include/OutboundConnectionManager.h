@@ -151,6 +151,14 @@ public:
     // True when between start() and a successful or exhausted callback.
     bool running() const { return running_; }
 
+    // Send a message over the established socket.  Logs at trace level
+    // for ping_v1 and pong_v1 (including the id field), and at debug
+    // level for any other message type.  When `sync` is true the write
+    // blocks (used when the socket will be closed immediately after).
+    void send_message(const Message& msg,
+        std::function<void(const boost::system::error_code&, std::size_t)> on_write = nullptr,
+        bool sync = false);
+
 private:
     // Pick the next peer and begin a TCP connect.
     void try_next();
@@ -203,14 +211,6 @@ private:
     void send_goodbye_and_close(const std::string& reason,
                                 bool shouldReconnect,
                                 const std::string& in_response_to = "");
-
-    // Send a message over the established socket.  Logs at trace level
-    // for ping_v1 and pong_v1 (including the id field), and at debug
-    // level for any other message type.
-    void send_message(const Message& msg,
-        std::function<void(const boost::system::error_code&, std::size_t)> on_write
-            = nullptr,
-        bool sync = false);
 
     // Parse the peer's hello message and extract the remote id.
     // Validates the message (signature, timestamps, etc.) and checks the
