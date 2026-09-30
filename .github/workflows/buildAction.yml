@@ -11,7 +11,7 @@ jobs:
       runs-on: ubuntu-24.04
       steps:
       - name: install dependencies
-        run: sudo apt install -y libboost-all-dev libssl-dev nlohmann-json3-dev libcppunit-dev libargon2-dev
+        run: sudo apt update && sudo apt install -y libboost-all-dev libssl-dev nlohmann-json3-dev libcppunit-dev libargon2-dev
       - name: checkout
         uses: actions/checkout@v6
       - name: make
