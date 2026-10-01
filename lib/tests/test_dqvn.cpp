@@ -22,6 +22,7 @@
 #include "ComponentState.h"
 #include "Message.h"
 #include "Qso.h"
+#include "Util.h"
 
 #include "crypto/Ed25519KeyPair.h"
 #include "crypto/Sha256.h"
@@ -544,18 +545,14 @@ MessageSuite::testIssuedAtSet()
 {
     // A newly constructed message must have a positive issuedAt set to the
     // current unix timestamp (within a reasonable tolerance).
-    const auto before = std::chrono::duration_cast<std::chrono::seconds>(
-                            std::chrono::system_clock::now().time_since_epoch())
-                            .count();
+    const int64_t before = dqvn::now();
 
     const dqvn::ComponentState state = make_test_state("node-ts");
     auto payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 1;
     const dqvn::Message msg(std::move(payload), state, "*");
 
-    const auto after = std::chrono::duration_cast<std::chrono::seconds>(
-                           std::chrono::system_clock::now().time_since_epoch())
-                           .count();
+    const int64_t after = dqvn::now();
 
     CPPUNIT_ASSERT(msg.header().issuedAt > 0);
     CPPUNIT_ASSERT(msg.header().issuedAt >= before);
@@ -595,8 +592,7 @@ MessageSuite::testExpiresAt()
 {
     const dqvn::ComponentState state = make_test_state("node-exp");
 
-    const auto now = std::chrono::system_clock::now();
-    int64_t time = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+    int64_t time = dqvn::now();
 
     CPPUNIT_ASSERT(state.keypair() != nullptr);
     CPPUNIT_ASSERT(state.keypair()->public_key_pem() != "");
@@ -1044,11 +1040,7 @@ MessageSuite::testValidateIncomingExpiresAtNotExpired()
     // A message with an explicit expiresAt in the future should pass
     // validation (the clock-skew-adjusted expiration check sees that the
     // message is still valid).
-    const auto now = std::chrono::system_clock::now();
-    const int64_t future =
-        std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch())
-            .count()
-        + 600;   // 10 minutes from now
+    const int64_t future = dqvn::now() + 600;   // 10 minutes from now
 
     auto payload = std::make_unique<PingPayload>();
     payload->id = 1;

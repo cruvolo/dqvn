@@ -510,11 +510,7 @@ test_connection_command(const po::variables_map& vm,
                            payload->callsigns = subscribe_patterns;
                            payload->after = 0;
 
-                           const auto now = std::chrono::duration_cast<
-                               std::chrono::seconds>(
-                               std::chrono::system_clock::now()
-                                   .time_since_epoch())
-                               .count();
+                           const auto now = dqvn::now();
 
                            try {
                                dqvn::Message msg(

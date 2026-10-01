@@ -50,6 +50,7 @@
 #include <Base64.h>
 #include <ComponentState.h>
 #include <Message.h>
+#include <Util.h>
 #include <crypto/Ed25519KeyPair.h>
 #include <libdqvn.h>
 
@@ -690,8 +691,7 @@ test_almost_valid_hello(const ParsedTarget& target)
 
     // Build a base hello-like message template, then mutate it.
     const std::string base_id = "fuzzer-" + rand_alphanum(8);
-    const std::string now = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count());
+    const std::string now = std::to_string(dqvn::now());
     const std::string nonce = dqvn::Base64::encode_urlsafe(
         std::vector<uint8_t>(16, 0));
 
@@ -894,8 +894,7 @@ test_established_attack(const ParsedTarget& target)
     std::uniform_int_distribution<int> variant(0, 14);
     const int v = variant(rng);
 
-    const std::string now = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count());
+    const std::string now = std::to_string(dqvn::now());
     std::string frame;
     std::string desc;
 
@@ -1059,9 +1058,7 @@ test_established_attack(const ParsedTarget& target)
             break;
         }
         case 10: { // Clock-skewed message (far in the past)
-            std::string past = std::to_string(
-                std::chrono::duration_cast<std::chrono::seconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count() - 3600);
+            std::string past = std::to_string(dqvn::now() - 3600);
             std::string nonce = dqvn::Base64::encode_urlsafe(
                 std::vector<uint8_t>(16, 0));
             frame = "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
@@ -1290,8 +1287,7 @@ test_protocol_edge(const ParsedTarget& target)
     std::string frame;
     std::string desc;
 
-    const std::string now = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count());
+    const std::string now = std::to_string(dqvn::now());
     const std::string nonce = dqvn::Base64::encode_urlsafe(
         std::vector<uint8_t>(16, 0));
     const std::string base_id = "fz-" + rand_alphanum(8);
@@ -1691,9 +1687,7 @@ test_malformed_base64(const ParsedTarget& target)
     std::uniform_int_distribution<int> variant(0, 11);
     const int v = variant(rng);
 
-    const std::string now = std::to_string(
-        std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count());
+    const std::string now = std::to_string(dqvn::now());
 
     std::vector<uint8_t> raw_nonce(16);
     std::vector<uint8_t> raw_payload(16);
@@ -2006,9 +2000,7 @@ test_field_mutation(const ParsedTarget& target)
     std::uniform_int_distribution<int> variant(0, 9);
     const int v = variant(rng);
 
-    const std::string now = std::to_string(
-        std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count());
+    const std::string now = std::to_string(dqvn::now());
 
     std::vector<uint8_t> raw_nonce(16);
     std::vector<uint8_t> raw_sig(32);

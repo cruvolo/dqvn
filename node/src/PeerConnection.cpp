@@ -119,7 +119,7 @@ PeerConnection::send_hello()
 
     // Build the wire-format message.  The ComponentState (NodeState is-a
     // ComponentState) provides the src id, seenBy, and signing key.
-    const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto now = dqvn::now();
     Message msg(std::move(payload), node_, "*", now + 30);
 
     Log::info() << "connection " << origin_ << ": sending nodeHello_v1";
@@ -395,8 +395,7 @@ PeerConnection::handle_frame(const std::string& line)
 
         // Dispatch messages received in the established state.
         // Every valid received message resets the keepalive idle timer.
-        const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
+        const int64_t now = dqvn::now();
         keepalive_.notify_received(now);
 
         if (msg_type == "ping_v1") {
@@ -553,8 +552,7 @@ PeerConnection::handle_discovery_req(const Message& msg)
         resp->nodes.push_back(c.node_info);
     }
 
-    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto now = dqvn::now();
 
     Message response(std::move(resp), node_,
                      msg.header().src, now + 30);
@@ -784,8 +782,7 @@ PeerConnection::send_error_v1(const std::string& in_response_to,
         payload->errorNum = error_num;
         payload->errorMsg = dqvn::sanitize_utf8(error_msg);
 
-        const auto now = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto now = dqvn::now();
         Message msg(std::move(payload), node_, remote_id_, now + 30);
 
         Log::info() << "connection " << origin_
@@ -822,8 +819,7 @@ PeerConnection::send_error_and_goodbye_and_close(
         payload->errorNum = error_num;
         payload->errorMsg = dqvn::sanitize_utf8(error_msg);
 
-        const auto now = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto now = dqvn::now();
         Message msg(std::move(payload), node_, remote_id_, now + 30);
 
         Log::info() << "connection " << origin_
@@ -864,8 +860,7 @@ PeerConnection::send_goodbye_and_close(const std::string& reason,
         payload->reason = reason;
         payload->shouldReconnect = shouldReconnect;
 
-        const auto now = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto now = dqvn::now();
         Message msg(std::move(payload), node_, remote_id_, now + 30);
 
         // Write the goodbye synchronously so the data reaches the wire before
@@ -950,8 +945,7 @@ PeerConnection::on_keepalive_timer(const boost::system::error_code& ec)
     if (ec || state_ != ConnectionState::established)
         return;
 
-    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto now = dqvn::now();
 
     // Check for pong timeout first -- if the peer hasn't responded to our
     // ping within pong_timeout, the connection is stale.  Close without

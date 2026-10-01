@@ -760,10 +760,7 @@ Message::Message(std::unique_ptr<MsgPayload> payload,
 
     // Timestamps for the signature: issuedAt is the current unix epoch
     // second; expiresAt defaults to 0 (absent).
-    const auto now = std::chrono::system_clock::now();
-    header_.issuedAt = std::chrono::duration_cast<std::chrono::seconds>(
-                           now.time_since_epoch())
-                           .count();
+    header_.issuedAt = dqvn::now();
     header_.expiresAt = expireTime;
 
     // Nonce: 16 cryptographically random bytes, base64-urlsafe encoded.
@@ -907,9 +904,7 @@ Message::validate_incoming(const crypto::KeyPair& src_key,
     // Check that |now - issuedAt| does not exceed the max_clock_skew limit.
     // This prevents messages from the distant future or the far past (clock
     // skew or replay attacks).
-    const auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
-                             std::chrono::system_clock::now().time_since_epoch())
-                             .count();
+    const int64_t now_sec = dqvn::now();
     const int64_t diff = std::abs(now_sec - header_.issuedAt);
     if (diff > static_cast<int64_t>(max_clock_skew)) {
         throw ProtocolException(

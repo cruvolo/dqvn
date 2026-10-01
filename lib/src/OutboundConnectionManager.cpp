@@ -345,8 +345,7 @@ OutboundConnectionManager::send_hello()
         payload = std::move(ch);
     }
 
-    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto now = dqvn::now();
     Message msg(std::move(payload), *state_, remote_id_, now + 30);
     const std::string wire = msg.serialize();
 
@@ -651,8 +650,7 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
     }
 
     // A valid message from the peer resets the keepalive idle timer.
-    const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    const int64_t now = dqvn::now();
     keepalive_.notify_received(now);
 
     if (msg_type == "nodeDiscoveryResp_v1") {
@@ -781,8 +779,7 @@ OutboundConnectionManager::send_error_v1(const std::string& in_response_to,
     payload->errorNum = error_num;
     payload->errorMsg = sanitize_utf8(error_msg);
 
-    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto now = dqvn::now();
 
     try {
         Message msg(std::move(payload), *state_, remote_id_, now + 30);
@@ -816,8 +813,7 @@ OutboundConnectionManager::send_goodbye_and_close(
     payload->reason = sanitize_utf8(reason);
     payload->shouldReconnect = shouldReconnect;
 
-    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto now = dqvn::now();
 
     closing_ = true;
 
@@ -1224,8 +1220,7 @@ OutboundConnectionManager::on_discovery_timer(const boost::system::error_code& e
     if (!state_ || !current_candidate_)
         return;
 
-    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto now = dqvn::now();
 
     const Peer& peer = current_candidate_->first;
     std::vector<Connection>& conns = state_->connections();
@@ -1290,8 +1285,7 @@ OutboundConnectionManager::on_keepalive_timer(const boost::system::error_code& e
     if (ec || stopped_)
         return;
 
-    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto now = dqvn::now();
 
     // Check for pong timeout first: if we are waiting for a pong and the
     // timeout has elapsed, close the connection without goodbye.

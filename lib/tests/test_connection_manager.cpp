@@ -30,6 +30,7 @@
 
 #include <Base64.h>
 #include <Bytes.h>
+#include <Util.h>
 #include <OutboundConnectionManager.h>
 #include <Log.h>
 #include <Message.h>
@@ -232,10 +233,7 @@ OutboundConnectionManagerSuite::testTcpTimeoutCancelledOnConnect()
             payload->networkParams = nlohmann::json::object();
             payload->networkParams["name"] = "test";
 
-            const auto now = std::chrono::duration_cast<
-                std::chrono::seconds>(
-                    std::chrono::system_clock::now()
-                        .time_since_epoch()).count();
+            const int64_t now = dqvn::now();
             Message msg(std::move(payload), server_state, "*", now + 30);
             const std::string wire = msg.serialize();
 
@@ -347,10 +345,7 @@ OutboundConnectionManagerSuite::testConnectionStateTransitions()
             payload->networkParams = nlohmann::json::object();
             payload->networkParams["name"] = "test";
 
-            const auto now = std::chrono::duration_cast<
-                std::chrono::seconds>(
-                    std::chrono::system_clock::now()
-                        .time_since_epoch()).count();
+            const int64_t now = dqvn::now();
             Message msg(std::move(payload), server_state, "*", now + 30);
             const std::string wire = msg.serialize();
 
@@ -501,10 +496,7 @@ OutboundConnectionManagerSuite::testPeerDiscoveryTimer()
                 payload->networkParams = nlohmann::json::object();
                 payload->networkParams["name"] = "test";
 
-                const auto now = std::chrono::duration_cast<
-                    std::chrono::seconds>(
-                        std::chrono::system_clock::now()
-                            .time_since_epoch()).count();
+                const int64_t now = dqvn::now();
                 Message msg(std::move(payload), server_state, "*", now + 30);
                 const std::string wire = msg.serialize();
                 boost::asio::write(sock, boost::asio::buffer(wire), ec);
@@ -657,10 +649,7 @@ OutboundConnectionManagerSuite::testDiscoveryRespMergedIntoCache()
                 payload->networkParams = nlohmann::json::object();
                 payload->networkParams["name"] = "test";
 
-                const auto now = std::chrono::duration_cast<
-                    std::chrono::seconds>(
-                        std::chrono::system_clock::now()
-                            .time_since_epoch()).count();
+                const int64_t now = dqvn::now();
                 Message msg(std::move(payload), server_state, "*", now + 30);
                 const std::string wire = msg.serialize();
                 boost::asio::write(sock, boost::asio::buffer(wire), ec);
@@ -711,10 +700,7 @@ OutboundConnectionManagerSuite::testDiscoveryRespMergedIntoCache()
                 resp->nodes.push_back(n2);
                 resp->nodes.push_back(n3);
 
-                const auto now = std::chrono::duration_cast<
-                    std::chrono::seconds>(
-                        std::chrono::system_clock::now()
-                            .time_since_epoch()).count();
+                const int64_t now = dqvn::now();
                 Message msg(std::move(resp), server_state,
                             "test-client-id", now + 30);
                 const std::string wire = msg.serialize();
@@ -857,10 +843,7 @@ OutboundConnectionManagerSuite::testOutboundPingPong()
             nh_payload->networkParams["name"] = "test";
 
             {
-                const auto now = std::chrono::duration_cast<
-                    std::chrono::seconds>(
-                        std::chrono::system_clock::now()
-                            .time_since_epoch()).count();
+                const int64_t now = dqvn::now();
                 Message msg(std::move(nh_payload), server_state,
                             "*", now + 30);
                 boost::asio::write(sock, boost::asio::buffer(msg.serialize()),
@@ -878,10 +861,7 @@ OutboundConnectionManagerSuite::testOutboundPingPong()
 
             // --- Send ping_v1 with id=42 ---
             {
-                const auto now = std::chrono::duration_cast<
-                    std::chrono::seconds>(
-                        std::chrono::system_clock::now()
-                            .time_since_epoch()).count();
+                const int64_t now = dqvn::now();
                 auto ping = std::make_unique<PingPayload>();
                 ping->id = 42;
                 Message msg(std::move(ping), server_state,
@@ -1024,10 +1004,7 @@ OutboundConnectionManagerSuite::testSubscribeReqSentAfterHandshake()
             payload->networkParams = nlohmann::json::object();
             payload->networkParams["name"] = "test";
 
-            const auto now = std::chrono::duration_cast<
-                std::chrono::seconds>(
-                    std::chrono::system_clock::now()
-                        .time_since_epoch()).count();
+            const int64_t now = dqvn::now();
             Message msg(std::move(payload), server_state, "*", now + 30);
             boost::asio::write(sock, boost::asio::buffer(msg.serialize()),
                                ec);
@@ -1124,10 +1101,7 @@ OutboundConnectionManagerSuite::testSubscribeReqSentAfterHandshake()
                    payload->callsigns = expected_callsigns;
                    payload->after = 0;
 
-                   const auto now = std::chrono::duration_cast<
-                       std::chrono::seconds>(
-                           std::chrono::system_clock::now()
-                               .time_since_epoch()).count();
+                   const int64_t now = dqvn::now();
                    Message msg(std::move(payload), state,
                                "*", now + 30);
                    mgr->send_message(msg, nullptr, true /* sync */);

@@ -10,6 +10,9 @@
 
 namespace dqvn
 {
+    // Current unix epoch time in seconds since 1970-01-01 00:00:00 UTC.
+    int64_t now();
+
     // A random alphanumeric string of `length` characters, seeded from
     // std::random_device.  The first character is always a letter (a-z, A-Z)
     // so the result is safe to use as an IRC nick prefix, a simple identifier,
