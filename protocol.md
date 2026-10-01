@@ -282,23 +282,23 @@ other problem.  Uses source routing.
 
 | Code | Name | Description |
 |------|------|-------------|
-| 1 | ERR_UNKNOWN_MSG_TYPE | msgType is not a known protocol type |
-| 2 | ERR_BAD_PAYLOAD_ENCODING | payload field is not valid base64 |
-| 3 | ERR_BAD_PAYLOAD_JSON | decoded payload is not valid JSON |
-| 4 | ERR_MISSING_HEADER_FIELD | a required header field is absent |
-| 20 | ERR_SRC_DEST_LOOPBACK | src and dest are identical for non-* |
-| 21 | ERR_TTL_INVALID | TTL is zero or negative |
-| 22 | ERR_ISSUEDAT_INVALID | issuedAt is not a positive timestamp |
-| 23 | ERR_EXPIRESAT_INVALID | expiresAt is negative or <= issuedAt |
-| 24 | ERR_CLOCK_SKEW_EXCEEDED | \|now - issuedAt\| > max_clock_skew |
-| 25 | ERR_MESSAGE_EXPIRED | message has expired |
-| 26 | ERR_NONCE_MISSING | nonce field is empty or absent |
-| 27 | ERR_SIGNATURE_MISMATCH | signature does not match source key |
-| 28 | ERR_PAYLOAD_INVALID | payload semantic validation failed |
-| 40 | ERR_NETWORK_MISMATCH | networkParams incompatible differences |
-| 41 | ERR_HELLO_TIMEOUT | no valid hello received within timeout |
-| 60 | ERR_INTERNAL | unspecified internal error |
-| 61 | ERR_RATE_LIMITED | too many requests / rate limited |
+|  1 | `ERR_UNKNOWN_MSG_TYPE`     | msgType is not a known protocol type |
+|  2 | `ERR_BAD_PAYLOAD_ENCODING` | payload field is not valid base64 |
+|  3 | `ERR_BAD_PAYLOAD_JSON`     | decoded payload is not valid JSON |
+|  4 | `ERR_MISSING_HEADER_FIELD` | a required header field is absent |
+| 20 | `ERR_SRC_DEST_LOOPBACK`    | src and dest are identical for non-* |
+| 21 | `ERR_TTL_INVALID`          | TTL is zero or negative |
+| 22 | `ERR_ISSUEDAT_INVALID`     | issuedAt is not a positive timestamp |
+| 23 | `ERR_EXPIRESAT_INVALID`    | expiresAt is negative or <= issuedAt |
+| 24 | `ERR_CLOCK_SKEW_EXCEEDED`  | `|now - issuedAt| > max_clock_skew` |
+| 25 | `ERR_MESSAGE_EXPIRED`      | message has expired |
+| 26 | `ERR_NONCE_MISSING`        | nonce field is empty or absent |
+| 27 | `ERR_SIGNATURE_MISMATCH`   | signature does not match source key |
+| 28 | `ERR_PAYLOAD_INVALID`      | payload semantic validation failed |
+| 40 | `ERR_NETWORK_MISMATCH`     | networkParams incompatible differences |
+| 41 | `ERR_HELLO_TIMEOUT`        | no valid hello received within timeout |
+| 60 | `ERR_INTERNAL`             | unspecified internal error |
+| 61 | `ERR_RATE_LIMITED`         | too many requests / rate limited |
 
 
 ## Goodbye `goodbye_v1` payload
