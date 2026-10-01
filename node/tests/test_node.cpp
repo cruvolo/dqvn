@@ -2005,13 +2005,15 @@ DiscoverySuite::testStartupDnsSeedsPeerCache()
     // seeding offline: the node seeds its peer cache from the configured seed
     // name, writing the peer (on the network's default node port) to the
     // config-home peer-cache file, and keeps serving TCP.  The config's test
-    // network has no IRC block, so only the DNS seeding runs.
+    // network has no IRC block, so only the DNS seeding runs.  The seed
+    // address (198.51.100.1) is from TEST-NET-2 (RFC 5737), reserved for
+    // documentation and unreachable, so no local process can interfere.
     TempConfigHome home;
     const std::string config_path = home.path() + "/dns-seed-config.jsonc";
     write_file(config_path,
                "{ \"network\": \"test\", \"networks\": [\n"
                "    { \"name\": \"test\", \"defaultNodePort\": 16230,\n"
-               "      \"peerDiscoveryDNS\": \"127.0.0.1\" }\n"
+               "      \"peerDiscoveryDNS\": \"198.51.100.1\" }\n"
                "  ]\n"
                "}\n");
     NodeProcess proc = spawn_node_with_config_home(
@@ -2020,9 +2022,9 @@ DiscoverySuite::testStartupDnsSeedsPeerCache()
         home.path());
     CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
     CPPUNIT_ASSERT(proc.wait_for_output(
-        "peer discovered: 127.0.0.1:16230 (dns 127.0.0.1)", 3000));
+        "peer discovered: 198.51.100.1:16230 (dns 198.51.100.1)", 3000));
     CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
-                                          "127.0.0.1", 3000));
+                                          "198.51.100.1", 3000));
     CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
 }
 

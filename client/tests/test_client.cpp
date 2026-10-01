@@ -818,12 +818,16 @@ public:
         // configured seed name and runs the command.  The config's test network
         // has no IRC block, so only the DNS seeding runs (no discovery
         // timeout).  The seeding runs after Log::init, so its diagnostics go to
-        // the normal console sink (stdout) like the IRC discovery logs.
+        // the normal console sink (stdout) like the IRC discovery logs.  The
+        // defaultNodePort is set to a port a running node does not use, so when
+        // the test-connection command tries the discovered peer it gets
+        // connection refused rather than a live connection that would keep
+        // io.run() from returning.
         const TempConfigFile cfg(
             "{\n"
             "  \"network\": \"test\",\n"
             "  \"networks\": [\n"
-            "    { \"name\": \"test\", \"defaultNodePort\": 16230,\n"
+            "    { \"name\": \"test\", \"defaultNodePort\": 16231,\n"
             "      \"peerDiscoveryDNS\": \"127.0.0.1\"\n"
             "    }\n"
             "  ]\n"
@@ -835,7 +839,7 @@ public:
         // The submission document and the seeding diagnostics are both printed
         // to stdout (the client's console sink after Log::init), so neither
         // appears on stderr.
-        CPPUNIT_ASSERT(contains(r.out, "peer discovered: 127.0.0.1:16230 (dns 127.0.0.1)"));
+        CPPUNIT_ASSERT(contains(r.out, "peer discovered: 127.0.0.1:16231 (dns 127.0.0.1)"));
         CPPUNIT_ASSERT(!contains(r.err, "peer discovered"));
         // The seeded peer is persisted to the isolated config-home peer cache.
         std::ifstream in(home.path() + "/dqvn/peer-cache.json");
@@ -843,7 +847,7 @@ public:
         contents << in.rdbuf();
         const std::string cache = contents.str();
         CPPUNIT_ASSERT(contains(cache, "127.0.0.1"));
-        CPPUNIT_ASSERT(contains(cache, "16230"));
+        CPPUNIT_ASSERT(contains(cache, "16231"));
     }
 
     void testStartupFallbackSeedsSeedPeerCache()
