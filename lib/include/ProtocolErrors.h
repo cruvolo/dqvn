@@ -61,7 +61,7 @@ enum ProtocolError : int {
     ERR_NETWORK_MISMATCH = 40,        // networkParams incompatible differences
     ERR_HELLO_TIMEOUT = 41,           // no valid hello received within timeout
     ERR_CLIENT_AUTH_FAIL = 42,        // client public key does not match stored TOFU identity
-    ERR_NODE_AUTH_FAIL = 43,          // node public key does not match stored TOFU identity (unimplemented)
+    ERR_NODE_AUTH_FAIL = 43,          // node public key does not match stored TOFU identity
 
     // --- Internal / resource errors (60-79) ---
     // The recipient encountered an internal condition (not the sender's

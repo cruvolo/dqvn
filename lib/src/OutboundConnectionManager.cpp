@@ -483,6 +483,12 @@ OutboundConnectionManager::on_message_read(const boost::system::error_code& ec,
         }
 
         remote_id_ = parse_hello_response(line);
+    } catch (const ProtocolException& e) {
+        if (e.error_num() == ERR_NODE_AUTH_FAIL) {
+            send_error_v1(std::string(), e.error_num(), e.what());
+        }
+        fail_attempt("bad hello: " + std::string(e.what()));
+        return;
     } catch (const std::exception& e) {
         Log::warn() << "outbound connection manager: bad hello: "
                     << e.what();
@@ -914,6 +920,11 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
     const nlohmann::json payload = nlohmann::json::parse(payload_json_str);
     const std::string remote_id = payload.at("id").get<std::string>();
 
+    // Set remote_id_ early so it's available for send_error_v1() if a
+    // ProtocolException is thrown later in this function (e.g. on pubkey
+    // mismatch).  fail_attempt() clears it on cleanup.
+    remote_id_ = remote_id;
+
     Log::debug() << "outbound connection manager: hello from " << remote_id;
 
     // Extract the peer's public key from the payload.  All hellos are signed,
@@ -1132,7 +1143,7 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
         }
 
         if (!cached.pubkey.empty() && cached.pubkey != pubkey_pem) {
-            throw std::invalid_argument(
+            throw ProtocolException(ERR_NODE_AUTH_FAIL,
                 "peer public key mismatch for "
                 + dqvn::format_address_port(peer.address.to_string(), peer.port)
                 + ": cache key differs from hello");

@@ -34,6 +34,7 @@
 #include <OutboundConnectionManager.h>
 #include <Log.h>
 #include <Message.h>
+#include <ProtocolErrors.h>
 
 #include <crypto/Ed25519KeyPair.h>
 
@@ -60,6 +61,7 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testDiscoveryRespMergedIntoCache);
     CPPUNIT_TEST(testOutboundPingPong);
     CPPUNIT_TEST(testSubscribeReqSentAfterHandshake);
+    CPPUNIT_TEST(testPubkeyMismatchSendsErrorV1);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -70,6 +72,7 @@ public:
     void testDiscoveryRespMergedIntoCache();
     void testOutboundPingPong();
     void testSubscribeReqSentAfterHandshake();
+    void testPubkeyMismatchSendsErrorV1();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectionManagerSuite);
@@ -1137,5 +1140,159 @@ OutboundConnectionManagerSuite::testSubscribeReqSentAfterHandshake()
     mgr->stop();
     acceptor.close();
     server_thread.join();
+    fs::remove_all(tmp_dir);
+}
+
+void
+OutboundConnectionManagerSuite::testPubkeyMismatchSendsErrorV1()
+{
+    using namespace dqvn;
+
+    // Create a TCP listener that accepts a connection, sends a valid
+    // nodeHello_v1 with key A, then reads the response to verify the
+    // peer sends an error_v1 with ERR_NODE_AUTH_FAIL because the cached
+    // public key (key B) does not match.
+    boost::asio::io_context server_io;
+    boost::asio::ip::tcp::acceptor acceptor(server_io);
+    boost::asio::ip::tcp::endpoint listen_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    acceptor.open(listen_ep.protocol());
+    acceptor.bind(listen_ep);
+    acceptor.listen(1);
+
+    const uint16_t listen_port = acceptor.local_endpoint().port();
+
+    // Generate two keypairs:
+    //   key A -- the server uses this to sign and publish the hello
+    //   key B -- stored in the PeerCache as the previously-seen key (TOFU)
+    auto server_kp = crypto::Ed25519KeyPair::generate();    // key A
+    auto wrong_kp  = crypto::Ed25519KeyPair::generate();    // key B
+
+    ComponentState server_state("test-peer-id");
+    server_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
+
+    std::atomic<bool> error_ok(false);
+
+    std::thread server_thread(
+        [&acceptor, &server_state, listen_port, &error_ok, &server_io]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(server_io);
+            acceptor.accept(sock, ec);
+            if (ec)
+                return;
+
+            // Build and send a valid nodeHello_v1 signed with key A.
+            auto payload = std::make_unique<NodeHelloPayload>();
+            payload->id = server_state.id();
+            payload->userAgent = "tofu-test-server";
+            payload->listeningOn.push_back(
+                "127.0.0.1:" + std::to_string(listen_port));
+            if (server_state.keypair())
+                payload->publicKey =
+                    server_state.keypair()->public_key_pem();
+            payload->networkParams = nlohmann::json::object();
+            payload->networkParams["name"] = "test";
+
+            {
+                const int64_t now = dqvn::now();
+                Message msg(std::move(payload), server_state,
+                            "*", now + 30);
+                boost::asio::write(
+                    sock, boost::asio::buffer(msg.serialize()), ec);
+            }
+
+            // Read the response.  The OCM should send an error_v1 with
+            // errorNum=43 (ERR_NODE_AUTH_FAIL) before disconnecting.
+            boost::asio::streambuf read_buf;
+            {
+                std::string line;
+                boost::asio::read_until(sock, read_buf, '\n', ec);
+                std::istream is(&read_buf);
+                std::getline(is, line);
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+
+                if (!line.empty()) {
+                    const Message resp = Message::deserialize(line);
+                    const std::string& msg_type = resp.header().msgType;
+                    if (msg_type == "error_v1") {
+                        const std::string json_str = [&]() {
+                            const std::vector<uint8_t> bytes =
+                                Base64::decode(resp.header().payload);
+                            return Bytes::to_string(bytes);
+                        }();
+                        const nlohmann::json j =
+                            nlohmann::json::parse(json_str);
+                        if (j.contains("errorNum")
+                            && j["errorNum"].is_number_integer()
+                            && j["errorNum"].get<int>()
+                               == ERR_NODE_AUTH_FAIL) {
+                            error_ok.store(true);
+                        }
+                    }
+                }
+            }
+        });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-tofu-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    const std::string cache_path = (tmp_dir / "peers.json").string();
+
+    PeerCache cache(cache_path);
+    const Peer peer{boost::asio::ip::make_address("127.0.0.1"),
+                    listen_port};
+    cache.add("test", peer);
+
+    // Pre-populate the cache with key B (different from the server's key A).
+    // On receiving the hello the TOFU check fires and sends error_v1.
+    cache.set_peer_pubkey("test", peer, wrong_kp.public_key_pem());
+
+    auto client_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(client_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    // maxRetries=0: on first failure the manager calls fail_attempt(),
+    // which calls try_next(), which finds no more peers and throws.
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-tofu-test",
+               nlohmann::json::object(),
+               0,       // maxRetries (no retries -- fail immediately)
+               1,       // tcpTimeout (1 second)
+               60,      // maxClockSkew
+               10,      // helloTimeout (10s, should never fire)
+               0,       // peerDiscoveryInterval (0 = disabled)
+               0,       // idlePingTimeout (0 = disabled)
+               0,       // pongTimeout (0 = disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+                   std::string /*remote_id*/,
+                   std::string /*error*/) { /* handler not expected */ });
+
+    try {
+        io.run();
+    } catch (const std::runtime_error& e) {
+        // Expected: "no peers to try" when the cache is exhausted after
+        // the TOFU mismatch triggers fail_attempt().
+        CPPUNIT_ASSERT(std::string(e.what()).find("no peers to try")
+                       != std::string::npos);
+    }
+
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE(
+        "error_v1 with ERR_NODE_AUTH_FAIL should have been received",
+        error_ok.load());
+
+    mgr->stop();
+    acceptor.close();
     fs::remove_all(tmp_dir);
 }
