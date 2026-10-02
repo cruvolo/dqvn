@@ -85,6 +85,7 @@ make_bind_exclusive(boost::asio::ip::tcp::acceptor& acceptor,
 TcpServer::TcpServer(boost::asio::io_context& io,
                      NodeState& node,
                      dqvn::PeerCache& cache,
+                     dqvn::ClientCache& client_cache,
                      int hello_timeout,
                      int max_clock_skew,
                      int idle_ping_interval,
@@ -95,6 +96,7 @@ TcpServer::TcpServer(boost::asio::io_context& io,
     : acceptor_(io)
     , node_(node)
     , peer_cache_(cache)
+    , client_cache_(client_cache)
     , hello_timeout_(hello_timeout)
     , max_clock_skew_(max_clock_skew)
     , idle_ping_interval_(idle_ping_interval)
@@ -220,6 +222,7 @@ TcpServer::do_accept()
             const size_t conn_idx = node_.add_connection({});
             auto conn = std::make_shared<PeerConnection>(std::move(socket),
                                                          node_, peer_cache_,
+                                                         client_cache_,
                                                          conn_idx,
                                                          hello_timeout_,
                                                          max_clock_skew_,

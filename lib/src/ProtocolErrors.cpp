@@ -59,6 +59,8 @@ protocol_error_message(int err)
         // Protocol-level semantic errors
         {ERR_NETWORK_MISMATCH,      "Network parameters differ from local configuration"},
         {ERR_HELLO_TIMEOUT,         "No valid hello received within timeout"},
+        {ERR_CLIENT_AUTH_FAIL,      "Client authentication failed: public key mismatch"},
+        {ERR_NODE_AUTH_FAIL,        "Node authentication failed: public key mismatch"},
 
         // Internal / resource errors
         {ERR_INTERNAL,              "Internal server error"},

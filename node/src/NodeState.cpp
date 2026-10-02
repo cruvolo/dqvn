@@ -42,4 +42,93 @@ NodeState::update_connection_discovery_resp(size_t idx, int64_t ts)
         connections_[idx].discovery_resp_received_at = ts;
 }
 
+// ---------------------------------------------------------------------------
+// Client subscription index
+// ---------------------------------------------------------------------------
+
+void
+NodeState::add_client_subscription(const std::string& client_id,
+                                    const std::string& glob)
+{
+    if (glob.empty())
+        return;
+    glob_to_clients_[glob].insert(client_id);
+    client_to_globs_[client_id].insert(glob);
+    Log::debug() << "node: added subscription " << glob << " for client "
+                 << client_id;
+}
+
+void
+NodeState::remove_all_client_subscriptions(const std::string& client_id)
+{
+    // Remove this client from every glob's client set, then drop the glob
+    // entry when its set empties.
+    const auto client_it = client_to_globs_.find(client_id);
+    if (client_it != client_to_globs_.end()) {
+        for (const std::string& glob : client_it->second) {
+            const auto glob_it = glob_to_clients_.find(glob);
+            if (glob_it != glob_to_clients_.end()) {
+                glob_it->second.erase(client_id);
+                if (glob_it->second.empty())
+                    glob_to_clients_.erase(glob_it);
+            }
+        }
+        client_to_globs_.erase(client_it);
+    }
+    Log::debug() << "node: removed all subscriptions for client "
+                 << client_id;
+}
+
+std::set<std::string>
+NodeState::clients_for_glob(const std::string& glob) const
+{
+    const auto it = glob_to_clients_.find(glob);
+    if (it == glob_to_clients_.end())
+        return std::set<std::string>();
+    return it->second;
+}
+
+// ---------------------------------------------------------------------------
+// Client runtime state lifecycle
+// ---------------------------------------------------------------------------
+
+void
+NodeState::add_client_runtime_state(const std::string& client_id)
+{
+    // Creating a second entry for the same client id is a no-op; the state
+    // may already exist if the client says clientHello more than once on the
+    // same connection, or between connections that share an id (the latter
+    // should not happen -- the connection-level state tracks per-connection
+    // identity -- but is handled gracefully).
+    if (client_runtime_states_.count(client_id)) {
+        Log::debug() << "node: client runtime state already exists for "
+                     << client_id << ", reusing";
+        return;
+    }
+    client_runtime_states_[client_id] = ClientRuntimeState{};
+    Log::debug() << "node: created runtime state for client " << client_id;
+}
+
+void
+NodeState::remove_client_runtime_state(const std::string& client_id)
+{
+    const auto it = client_runtime_states_.find(client_id);
+    if (it == client_runtime_states_.end()) {
+        Log::debug() << "node: no runtime state to remove for client "
+                     << client_id;
+        return;
+    }
+    client_runtime_states_.erase(it);
+    Log::debug() << "node: removed runtime state for client " << client_id;
+}
+
+NodeState::ClientRuntimeState*
+NodeState::client_runtime_state(const std::string& client_id)
+{
+    const auto it = client_runtime_states_.find(client_id);
+    if (it == client_runtime_states_.end())
+        return nullptr;
+    return &it->second;
+}
+
 } // namespace dqvn::node

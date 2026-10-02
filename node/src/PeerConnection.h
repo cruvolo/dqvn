@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 
+#include <ClientCache.h>
 #include <ComponentState.h>
 #include <KeepaliveController.h>
 #include <Message.h>
@@ -44,10 +45,12 @@ namespace dqvn::node
         // Construct a handler for an accepted socket.  `node` provides the
         // local identity (id, keypair) for signing the NodeHello and the
         // connection tracking list; `conn_idx` is the slot in node.connections()
-        // that this peer occupies.
+        // that this peer occupies.  `client_cache` provides the persisted TOFU
+        // client identity store.
         PeerConnection(boost::asio::ip::tcp::socket socket,
                        NodeState& node,
                        dqvn::PeerCache& cache,
+                       dqvn::ClientCache& client_cache,
                        size_t conn_idx,
                        int hello_timeout,
                        int max_clock_skew,
@@ -103,6 +106,11 @@ namespace dqvn::node
         // connection (most recent first), excluding the requesting peer.
         void handle_discovery_req(const Message& msg);
 
+        // Handle an incoming subscribeReq_v1: update the client's
+        // subscription patterns in the node's subscription index and send
+        // back a subscribeResp_v1 acknowledging the new subscription set.
+        void handle_subscribe_req(const Message& msg);
+
         // Start the periodic keepalive timer.  Fires every ~10s to check
         // whether a ping should be sent or a pong has timed out.
         void start_keepalive_timer();
@@ -152,6 +160,7 @@ namespace dqvn::node
         ConnectionState state_ = ConnectionState::disconnected;
         NodeState& node_;
         dqvn::PeerCache& peer_cache_;
+        dqvn::ClientCache& client_cache_;
         size_t conn_idx_;
         int hello_timeout_ = 10;
 

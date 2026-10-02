@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include <ClientCache.h>
 #include <PeerCache.h>
 
 #include "NodeState.h"
@@ -58,6 +59,7 @@ public:
     TcpServer(boost::asio::io_context& io,
               NodeState& node,
               dqvn::PeerCache& cache,
+              dqvn::ClientCache& client_cache,
               int hello_timeout,
               int max_clock_skew,
               int idle_ping_interval,
@@ -84,6 +86,7 @@ private:
     boost::asio::ip::tcp::acceptor acceptor_;
     NodeState& node_;
     dqvn::PeerCache& peer_cache_;
+    dqvn::ClientCache& client_cache_;
     int hello_timeout_ = 10;
     int max_clock_skew_ = 60;
     int idle_ping_interval_ = 60;

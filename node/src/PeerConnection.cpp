@@ -3,6 +3,7 @@
 
 #include "PeerConnection.h"
 
+#include <ClientCache.h>
 #include <Log.h>
 #include <Message.h>
 #include <PeerCache.h>
@@ -32,6 +33,7 @@ namespace dqvn::node
 PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
                                NodeState& node,
                                dqvn::PeerCache& cache,
+                               dqvn::ClientCache& client_cache,
                                size_t conn_idx,
                                int hello_timeout,
                                int max_clock_skew,
@@ -42,6 +44,7 @@ PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
     , max_clock_skew_(max_clock_skew)
     , node_(node)
     , peer_cache_(cache)
+    , client_cache_(client_cache)
     , conn_idx_(conn_idx)
     , hello_timeout_(hello_timeout)
     , hello_timer_(socket_.get_executor())
@@ -339,6 +342,56 @@ PeerConnection::handle_frame(const std::string& line)
                 const auto& hello =
                     static_cast<const ClientHelloPayload&>(parsed->payload());
                 remote_pubkey_pem_ = hello.publicKey;
+
+                // Mark this connection as a client connection.
+                node_.connections()[conn_idx_].type = ConnectionType::client;
+
+                // Create runtime state for this client immediately so it
+                // exists before any subscribeReq can arrive.
+                node_.add_client_runtime_state(remote_id_);
+
+                // TOFU check: look up this client's identity in the
+                // persisted cache.
+                const std::string network = node_.network();
+                const std::optional<ClientInfo> existing =
+                    client_cache_.client_info(network, remote_id_);
+                if (existing) {
+                    // Client known: verify pubkey matches (TOFU -- the
+                    // pubkey stored on first use is the only trusted one).
+                    if (existing->pubkey != remote_pubkey_pem_) {
+                        Log::error()
+                            << "connection " << origin_
+                            << ": TOFU violation for client " << remote_id_
+                            << " -- pubkey mismatch, rejecting";
+                        send_error_and_goodbye_and_close(
+                            parsed->header().msgId,
+                            ERR_CLIENT_AUTH_FAIL,
+                            "client authentication failed: "
+                            "public key mismatch",
+                            "TOFU violation: public key mismatch",
+                            false);
+                        return;
+                    }
+                    // Pubkey matches: update address and timestamp.
+                    // Extract the IP portion from origin_ ("host:port").
+                    const std::size_t colon = origin_.rfind(':');
+                    const std::string host = colon != std::string::npos
+                        ? origin_.substr(0, colon) : origin_;
+                    client_cache_.update_last_seen(network, remote_id_,
+                                                   host, dqvn::now());
+                } else {
+                    // First use: trust this pubkey and persist it.
+                    const std::size_t colon = origin_.rfind(':');
+                    const std::string host = colon != std::string::npos
+                        ? origin_.substr(0, colon) : origin_;
+                    ClientInfo ci{remote_id_, remote_pubkey_pem_,
+                                  host, dqvn::now()};
+                    client_cache_.add(network, ci);
+                    Log::info()
+                        << "connection " << origin_
+                        << ": first contact for client " << remote_id_
+                        << ", trusting pubkey";
+                }
             }
 
             Log::info() << "connection " << origin_
@@ -398,6 +451,13 @@ PeerConnection::handle_frame(const std::string& line)
         const int64_t now = dqvn::now();
         keepalive_.notify_received(now);
 
+        // Update the last-message timestamp for client connections.
+        if (node_.connections()[conn_idx_].type == ConnectionType::client
+            && !remote_id_.empty()) {
+            client_cache_.update_last_message(node_.network(),
+                                              remote_id_, now);
+        }
+
         if (msg_type == "ping_v1") {
             // Respond with pong_v1 carrying the same id.
             const auto& ping =
@@ -428,6 +488,18 @@ PeerConnection::handle_frame(const std::string& line)
                 send_error_v1(parsed->header().msgId,
                               ERR_PAYLOAD_INVALID,
                               "error handling " + msg_type + ": "
+                              + e.what());
+            }
+        } else if (msg_type == "subscribeReq_v1") {
+            try {
+                handle_subscribe_req(*parsed);
+            } catch (const std::exception& e) {
+                Log::warn() << "connection " << origin_
+                            << ": error handling subscribeReq_v1: "
+                            << e.what();
+                send_error_v1(parsed->header().msgId,
+                              ERR_PAYLOAD_INVALID,
+                              std::string("error handling subscribeReq_v1: ")
                               + e.what());
             }
         } else if (msg_type == "goodbye_v1") {
@@ -564,6 +636,48 @@ PeerConnection::handle_discovery_req(const Message& msg)
 
     Log::debug() << "connection " << origin_
                  << ": sent nodeDiscoveryResp with " << count << " peers";
+}
+
+void
+PeerConnection::handle_subscribe_req(const Message& msg)
+{
+    Log::debug() << "connection " << origin_
+                 << ": handling subscribeReq_v1 from " << remote_id_;
+
+    const auto& sub_req =
+        static_cast<const SubscribeReqPayload&>(msg.payload());
+    const int64_t now = dqvn::now();
+
+    // Replace the client's subscription set in the node's index: clear old
+    // subscriptions first, then add each new glob pattern.
+    node_.remove_all_client_subscriptions(remote_id_);
+
+    auto* rt = node_.client_runtime_state(remote_id_);
+    if (rt) {
+        rt->subscriptions = sub_req.callsigns;
+    } else {
+        Log::warn() << "connection " << origin_
+                    << ": no runtime state for client " << remote_id_;
+        // Create it defensively so the subscription is still tracked.
+        node_.add_client_runtime_state(remote_id_);
+        rt = node_.client_runtime_state(remote_id_);
+        if (rt)
+            rt->subscriptions = sub_req.callsigns;
+    }
+
+    for (const std::string& glob : sub_req.callsigns)
+        node_.add_client_subscription(remote_id_, glob);
+
+    // Send subscribeResp_v1 back with the confirmed subscription list.
+    auto resp = std::make_unique<SubscribeRespPayload>();
+    resp->callsigns = sub_req.callsigns;
+    Message response(std::move(resp), node_, remote_id_, now + 30);
+    send_message(response);
+
+    Log::info() << "connection " << origin_
+                << ": client " << remote_id_
+                << " subscribed to " << sub_req.callsigns.size()
+                << " patterns";
 }
 
 bool
@@ -983,6 +1097,16 @@ PeerConnection::close()
     keepalive_timer_.cancel(timer_ec);
 
     Log::info() << "connection " << origin_ << ": closed";
+
+    // If this was a client connection, clean up subscription tracking and
+    // runtime state.
+    if (conn_idx_ < node_.connections().size()
+        && node_.connections()[conn_idx_].type == ConnectionType::client
+        && !remote_id_.empty()) {
+        node_.remove_all_client_subscriptions(remote_id_);
+        node_.remove_client_runtime_state(remote_id_);
+    }
+
     set_state(ConnectionState::closed);
     node_.remove_connection(conn_idx_);
 

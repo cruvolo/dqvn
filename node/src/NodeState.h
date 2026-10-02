@@ -8,6 +8,8 @@
 #include <libdqvn.h>
 
 #include <cstddef>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -25,6 +27,14 @@ namespace dqvn::node
     {
     public:
         using ComponentState::ComponentState;
+
+        // In-memory runtime state for a connected client.  Created during
+        // clientHello processing and removed on disconnect.  Subscriptions
+        // are the glob patterns the client wants to receive QSL notices for.
+        struct ClientRuntimeState {
+            std::vector<std::string> subscriptions;
+            std::vector<std::string> route;   // source route for multi-hop responses
+        };
 
         // User-agent reported in NodeHello messages.  Build-time constant:
         // all nodes of this version use the same string; it does not change
@@ -74,9 +84,55 @@ namespace dqvn::node
             network_params_ = params;
         }
 
+        // --- Client subscription index ---
+        // Register a subscription glob for a client id.  That client will
+        // receive QSL notices whose callsign matches this glob.  Updates
+        // both the forward (glob -> set of client ids) and reverse (client
+        // id -> set of globs) indices.
+        void add_client_subscription(const std::string& client_id,
+                                     const std::string& glob);
+
+        // Remove all subscription entries for `client_id` from both indices.
+        // Called on subscribeReq (to replace the old subscription set) and
+        // on disconnect.
+        void remove_all_client_subscriptions(const std::string& client_id);
+
+        // The set of client ids that are subscribed to a given glob, or an
+        // empty set when no client is watching that pattern.
+        std::set<std::string> clients_for_glob(const std::string& glob) const;
+
+        // --- Client runtime state lifecycle ---
+        // Create a runtime state entry for a newly connected client.  Must
+        // be called during clientHello processing, before any subscribeReq
+        // can arrive.
+        void add_client_runtime_state(const std::string& client_id);
+
+        // Remove the runtime state entry for a disconnected client.  Caller
+        // should also call remove_all_client_subscriptions() beforehand.
+        void remove_client_runtime_state(const std::string& client_id);
+
+        // Look up the runtime state for a connected client.  Returns null
+        // when the client is not known (not connected or state was already
+        // removed).  The returned pointer is valid until the next call to
+        // remove_client_runtime_state or add_client_runtime_state for the
+        // same id.  May return null; caller must check.
+        ClientRuntimeState* client_runtime_state(const std::string& client_id);
+
     private:
         std::vector<std::string> listening_on_;
         nlohmann::json network_params_;
+
+        // Client subscription index.  glob_to_clients_ maps each subscription
+        // glob pattern to the set of client ids that should receive QSL
+        // notices for matching callsigns.  client_to_globs_ is the reverse
+        // map, enabling fast cleanup on disconnect without scanning the
+        // entire forward index.
+        std::map<std::string, std::set<std::string>> glob_to_clients_;
+        std::map<std::string, std::set<std::string>> client_to_globs_;
+
+        // Per-connected-client runtime state.  Entry exists from clientHello
+        // until disconnect.  Keyed by client id.
+        std::map<std::string, ClientRuntimeState> client_runtime_states_;
     };
 
 } // namespace dqvn::node

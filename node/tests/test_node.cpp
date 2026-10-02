@@ -58,6 +58,7 @@
 
 #include <Base64.h>
 #include <Message.h>
+#include <Platform.h>
 #include <ComponentState.h>
 #include <crypto/Ed25519KeyPair.h>
 #include <PublicIpAddress.h>
@@ -919,11 +920,13 @@ public:
 
 // Suite for the node's TCP listener (on a dynamically selected port): the node
 
-// Forward declaration for the hello-frame builder.  Defined after the test
-// suites so the full Message API is available at definition time.
+// Forward declarations for the hello-frame builder and test-keypair
+// accessor.  Defined after the test suites so the full Message API is
+// available at definition time.
 std::string make_hello_frame(
     const std::string& msg_type,
     std::shared_ptr<dqvn::crypto::Ed25519KeyPair> kp = nullptr);
+::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> test_keypair();
 
 // Suite for the node's TCP listener (on a dynamically selected port): the node
 // IPv6 connections, logs each connection and disconnection at info with the
@@ -940,7 +943,7 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSecondNodeCannotBindSamePort);
     CPPUNIT_TEST(testMalformedJsonSendsErrorV1);
     CPPUNIT_TEST(testMissingHeaderSendsErrorV1);
-    CPPUNIT_TEST(testUnknownMsgTypeSendsErrorV1);
+    CPPUNIT_TEST(testSubscribeReqResp);
     CPPUNIT_TEST(testBadPayloadEncodingSendsErrorV1);
     CPPUNIT_TEST(testUnknownMsgTypeInDeserializeSendsErrorV1);
     CPPUNIT_TEST(testSrcDestLoopbackSendsErrorV1);
@@ -1134,7 +1137,7 @@ public:
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 
-    void testUnknownMsgTypeSendsErrorV1()
+    void testSubscribeReqResp()
     {
         // Send a valid, properly signed message with a msgType that passes
         // payload_factory but is not handled by PeerConnection's established
@@ -1154,53 +1157,46 @@ public:
         std::string hello = client.recv_line();
         CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
 
-        // Generate a shared keypair used for both the hello and the
-        // subsequent test message, so the node's validate_incoming
-        // signature check (step 8) passes.
-        auto shared_kp =
-            std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-                dqvn::crypto::Ed25519KeyPair::generate());
+        // Use the shared test keypair so the TOFU check succeeds and the
+        // subsequent subscribeReq_v1 message is properly signed.
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> shared_kp
+            = test_keypair();
 
         // Send a valid clientHello_v1 to transition to established.
         client.send_line(make_hello_frame("clientHello_v1", shared_kp));
         CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
 
-        // Build a properly signed subscribeReq_v1 message.  subscribeReq_v1
-        // passes payload_factory but is not handled by the established
-        // dispatch in PeerConnection, so it should trigger an error_v1
-        // response with ERR_UNKNOWN_MSG_TYPE and inResponseTo pointing at
-        // the original msgId.
+        // Build a properly signed subscribeReq_v1 message and verify the
+        // node handles it by returning subscribeResp_v1 with the confirmed
+        // subscription list.
         dqvn::ComponentState state("test-client-id");
         state.set_keypair(shared_kp);
 
         auto sub = std::make_unique<dqvn::SubscribeReqPayload>();
         sub->callsigns.push_back("K2CR");
+        sub->after = 0;
         dqvn::Message msg(std::move(sub), state);
         const std::string wire = msg.serialize();
-        const std::string sent_msg_id = msg.header().msgId;
 
         // Send the subscribeReq_v1 frame (serialize already appends '\n').
         client.send_all(wire);
 
-        // Read the error_v1 response header, decode the payload.
+        // Read the subscribeResp_v1 response header, decode the payload.
         std::string response = client.recv_line();
         nlohmann::json hdr = nlohmann::json::parse(response);
-        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+        CPPUNIT_ASSERT_EQUAL(std::string("subscribeResp_v1"),
                              hdr.at("msgType").get<std::string>());
 
+        // Verify the subscription list is echoed back.
         const std::vector<uint8_t> raw =
             dqvn::Base64::decode(hdr.at("payload").get<std::string>());
         const nlohmann::json payload =
             nlohmann::json::parse(std::string(raw.begin(), raw.end()));
-
-        // inResponseTo must be the msgId we sent (not null), since the
-        // message was parseable and the msgId was available in the header.
-        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
-        CPPUNIT_ASSERT_EQUAL(sent_msg_id,
-                             payload.at("inResponseTo").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(1, payload.at("errorNum").get<int>());
-        CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
-                                "unrecognized message type"));
+        CPPUNIT_ASSERT(payload.contains("callsigns"));
+        CPPUNIT_ASSERT_EQUAL(static_cast<::std::size_t>(1),
+                             payload.at("callsigns").size());
+        CPPUNIT_ASSERT_EQUAL(std::string("K2CR"),
+                             payload.at("callsigns").at(0).get<std::string>());
 
         client.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
@@ -1268,7 +1264,7 @@ public:
         // switch (bogus_v1).  Since the msgType is unknown, deserialize
         // throws ERR_UNKNOWN_MSG_TYPE before the payload is decoded, so
         // no msgId is available and inResponseTo must be null.  This is
-        // distinct from testUnknownMsgTypeSendsErrorV1, where a known
+        // distinct from testSubscribeReqResp, where a known
         // msgType (subscribeReq_v1) passes deserialize and the error is sent
         // from the established dispatch else branch WITH the parsed msgId.
         NodeProcess proc =
@@ -1323,9 +1319,9 @@ public:
 
     void testSrcDestLoopbackSendsErrorV1()
     {
-        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
-        NodeProcess proc =
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
             spawn_node({"--foreground", "--logstderr", "--debug",
                         "--no-discovery",
                         "--listenPort", std::to_string(kTestPort)});
@@ -1373,9 +1369,9 @@ public:
 
     void testTtlNonPositiveSendsErrorV1()
     {
-        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
-        NodeProcess proc =
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
             spawn_node({"--foreground", "--logstderr", "--debug",
                         "--no-discovery",
                         "--listenPort", std::to_string(kTestPort)});
@@ -1421,9 +1417,9 @@ public:
 
     void testIssuedAtNonPositiveSendsErrorV1()
     {
-        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
-        NodeProcess proc =
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
             spawn_node({"--foreground", "--logstderr", "--debug",
                         "--no-discovery",
                         "--listenPort", std::to_string(kTestPort)});
@@ -1469,9 +1465,9 @@ public:
 
     void testExpiresAtInvalidSendsErrorV1()
     {
-        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
-        NodeProcess proc =
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
             spawn_node({"--foreground", "--logstderr", "--debug",
                         "--no-discovery",
                         "--listenPort", std::to_string(kTestPort)});
@@ -1517,9 +1513,9 @@ public:
 
     void testClockSkewExceededSendsErrorV1()
     {
-        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
-        NodeProcess proc =
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
             spawn_node({"--foreground", "--logstderr", "--debug",
                         "--no-discovery",
                         "--listenPort", std::to_string(kTestPort)});
@@ -1566,9 +1562,9 @@ public:
 
     void testNonceMissingSendsErrorV1()
     {
-        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
-        NodeProcess proc =
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
             spawn_node({"--foreground", "--logstderr", "--debug",
                         "--no-discovery",
                         "--listenPort", std::to_string(kTestPort)});
@@ -1614,12 +1610,12 @@ public:
 
     void testSignatureMismatchSendsErrorV1()
     {
-        // Use a shared keypair for the hello and a DIFFERENT keypair for
-        // the test message so the node's validate_incoming detects a
-        // signature mismatch (ERR_SIGNATURE_MISMATCH, 27).
-        auto hello_kp =
-            std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-                dqvn::crypto::Ed25519KeyPair::generate());
+        // Use the shared test keypair for the hello (so the TOFU check
+        // passes) and a DIFFERENT keypair for the test message so the
+        // node's validate_incoming detects a signature mismatch
+        // (ERR_SIGNATURE_MISMATCH, 27).
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> hello_kp
+            = test_keypair();
         auto msg_kp =
             std::make_shared<dqvn::crypto::Ed25519KeyPair>(
                 dqvn::crypto::Ed25519KeyPair::generate());
@@ -1671,9 +1667,9 @@ public:
     {
         // Use a shared keypair so signature validation passes; the error
         // is triggered by a payload that fails validate().
-        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
-        NodeProcess proc =
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
             spawn_node({"--foreground", "--logstderr", "--debug",
                         "--no-discovery",
                         "--listenPort", std::to_string(kTestPort)});
@@ -1731,9 +1727,9 @@ public:
         // This test verifies that the node sends a valid error_v1 (and then
         // goodbye_v1) instead of crashing, and that the errorMsg field
         // decodes as valid JSON.
-        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
-        NodeProcess proc =
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
             spawn_node({"--foreground", "--logstderr", "--debug",
                         "--no-discovery",
                         "--listenPort", std::to_string(kTestPort)});
@@ -1786,9 +1782,9 @@ public:
 
     void testFramingErrorSendsGoodbyeV1()
     {
-        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
-        NodeProcess proc =
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
             spawn_node({"--foreground", "--logstderr", "--debug",
                         "--no-discovery",
                         "--listenPort", std::to_string(kTestPort)});
@@ -1839,9 +1835,9 @@ public:
 
     void testSignalShutdownSendsGoodbyeV1()
     {
-        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
-        NodeProcess proc =
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
             spawn_node({"--foreground", "--logstderr", "--debug",
                         "--no-discovery",
                         "--listenPort", std::to_string(kTestPort)});
@@ -1886,9 +1882,9 @@ public:
 
     void testPingPong()
     {
-        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
-        NodeProcess proc =
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
             spawn_node({"--foreground", "--logstderr", "--debug",
                         "--no-discovery",
                         "--listenPort", std::to_string(kTestPort)});
@@ -2656,6 +2652,24 @@ IdentitySuite::testNodeIdentityPrefix()
 
 CPPUNIT_TEST_SUITE_REGISTRATION(IdentitySuite);
 
+// Shared test keypair used across all tests that need to authenticate with
+// the node under test.  The TOFU cache records this keypair on first use, and
+// every subsequent test presents the same identity, so the match succeeds.
+// The keypair is generated once per test-runner process.
+//
+// Tests that need a distinct keypair for signing after the handshake
+// (e.g. testSignatureMismatchSendsErrorV1) can request a separate keypair
+// while still using this one for the clientHello itself.
+::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair>
+test_keypair()
+{
+    static ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp;
+    if (!kp)
+        kp = ::std::make_shared<::dqvn::crypto::Ed25519KeyPair>(
+            ::dqvn::crypto::Ed25519KeyPair::generate());
+    return kp;
+}
+
 // Build a valid wire-format hello frame (nodeHello_v1 or clientHello_v1) that
 // a test client can send back to the node under test.  Returns the serialized
 // compact JSON string *without* a trailing newline -- the test uses send_line()
@@ -2664,10 +2678,8 @@ std::string
 make_hello_frame(const std::string& msg_type,
                  std::shared_ptr<dqvn::crypto::Ed25519KeyPair> kp)
 {
-    if (!kp) {
-        kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
-    }
+    if (!kp)
+        kp = test_keypair();
     dqvn::ComponentState state("test-client-id");
     state.set_keypair(kp);
 
@@ -2734,10 +2746,8 @@ std::string
 make_node_hello_with_network(const nlohmann::json& network_params,
                              std::shared_ptr<dqvn::crypto::Ed25519KeyPair> kp)
 {
-    if (!kp) {
-        kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::generate());
-    }
+    if (!kp)
+        kp = test_keypair();
     dqvn::ComponentState state("test-node-id");
     state.set_keypair(kp);
 
@@ -3291,6 +3301,227 @@ public:
 
 CPPUNIT_TEST_SUITE_REGISTRATION(PeerConnectionSuite);
 
+// ---------------------------------------------------------------------------
+// ClientCacheSuite: TOFU lifecycle and subscription cleanup tests
+// ---------------------------------------------------------------------------
+
+class ClientCacheSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ClientCacheSuite);
+    CPPUNIT_TEST(testFirstUseTrustsPubkey);
+    CPPUNIT_TEST(testReconnectSameKey);
+    CPPUNIT_TEST(testReconnectDifferentKey);
+    CPPUNIT_TEST(testSubscribeAndDisconnectCleansSubscriptions);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    // Verify that the node logs first-contact TOFU trust when a client
+    // connects with an unseen identity.
+    void testFirstUseTrustsPubkey()
+    {
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+        client.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // The first contact with this identity should log the trust decision.
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "first contact for client test-client-id, trusting pubkey",
+            2000));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // Connect with the same keypair twice: the first connection creates the
+    // TOFU entry (or reuses a cached one from a prior test), and the second
+    // connection should succeed without a TOFU violation.
+    void testReconnectSameKey()
+    {
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // First connection with the standard test keypair.
+        {
+            TcpClient client(AF_INET, kTestPort);
+            CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+            std::string hello = client.recv_line();
+            CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+            client.send_line(make_hello_frame("clientHello_v1"));
+            CPPUNIT_ASSERT(proc.wait_for_output(
+                "hello_wait -> established", 3000));
+        }
+        // Scope exit closes client; wait for the node to process the close.
+        ::usleep(300 * 1000);
+
+        // Second connection -- same identity, same keypair.
+        {
+            TcpClient client(AF_INET, kTestPort);
+            CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+            std::string hello = client.recv_line();
+            CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+            client.send_line(make_hello_frame("clientHello_v1"));
+            CPPUNIT_ASSERT(proc.wait_for_output(
+                "hello_wait -> established", 3000));
+        }
+
+        // No TOFU violation should have been logged.
+        CPPUNIT_ASSERT(!contains(proc.err(), "TOFU violation"));
+
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // Connect with the standard keypair (which succeeds), then connect a
+    // second time with a DIFFERENT keypair on the same client id.  The second
+    // connection must be rejected with ERR_CLIENT_AUTH_FAIL (42).
+    void testReconnectDifferentKey()
+    {
+        // Generate a keypair distinct from test_keypair().
+        const ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> wrong_kp
+            = ::std::make_shared<::dqvn::crypto::Ed25519KeyPair>(
+                ::dqvn::crypto::Ed25519KeyPair::generate());
+
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // First connection: succeeds with the test keypair (TOFU match).
+        {
+            TcpClient client(AF_INET, kTestPort);
+            CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+            std::string hello = client.recv_line();
+            CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+            client.send_line(make_hello_frame("clientHello_v1"));
+            CPPUNIT_ASSERT(proc.wait_for_output(
+                "hello_wait -> established", 3000));
+        }
+        ::usleep(300 * 1000);
+
+        // Second connection: send a clientHello signed with a different
+        // keypair.  The node must reject it with ERR_CLIENT_AUTH_FAIL (42).
+        {
+            TcpClient client(AF_INET, kTestPort);
+            CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+            std::string hello = client.recv_line();
+            CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+            client.send_line(
+                make_hello_frame("clientHello_v1", wrong_kp));
+
+            // Expect error_v1 with errorNum=42 (ERR_CLIENT_AUTH_FAIL).
+            std::string response = client.recv_line();
+            nlohmann::json hdr = nlohmann::json::parse(response);
+            CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                                 hdr.at("msgType").get<std::string>());
+
+            const ::std::vector<uint8_t> raw =
+                ::dqvn::Base64::decode(
+                    hdr.at("payload").get<std::string>());
+            const nlohmann::json payload =
+                nlohmann::json::parse(
+                    ::std::string(raw.begin(), raw.end()));
+            CPPUNIT_ASSERT_EQUAL(42,
+                                 payload.at("errorNum").get<int>());
+
+            // Expect goodbye_v1 after the error.
+            response = client.recv_line();
+            hdr = nlohmann::json::parse(response);
+            CPPUNIT_ASSERT_EQUAL(std::string("goodbye_v1"),
+                                 hdr.at("msgType").get<std::string>());
+        }
+
+        // Verify the TOFU violation was logged.  Use wait_for_output to
+        // drain the stderr pipe (proc.err() only returns data already
+        // drained).
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "TOFU violation for client", 3000));
+
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // Connect, subscribe, then disconnect.  Verify that the node cleans up
+    // the subscription index and runtime state on disconnect.
+    void testSubscribeAndDisconnectCleansSubscriptions()
+    {
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+        // Send clientHello to establish the connection.
+        const ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Build and send subscribeReq_v1.
+        ::dqvn::ComponentState state("test-client-id");
+        state.set_keypair(kp);
+
+        auto sub = ::std::make_unique<::dqvn::SubscribeReqPayload>();
+        sub->callsigns.push_back("K2CR");
+        sub->callsigns.push_back("K3CR/*");
+        sub->after = 0;
+        ::dqvn::Message msg(::std::move(sub), state);
+        client.send_all(msg.serialize());
+
+        // Receive subscribeResp_v1.
+        ::std::string response = client.recv_line();
+        ::nlohmann::json hdr = ::nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(::std::string("subscribeResp_v1"),
+                             hdr.at("msgType").get<::std::string>());
+
+        // Verify the subscription log appeared.
+        CPPUNIT_ASSERT(proc.wait_for_output("subscribed to 2 patterns",
+                                            2000));
+
+        // Close the connection and verify cleanup logs.
+        client.close();
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "removed all subscriptions for client test-client-id", 3000));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "removed runtime state for client test-client-id", 3000));
+
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(ClientCacheSuite);
+
 // Report each test's outcome on stdout as it runs: "PASS <name>" or
 // "FAIL <name>".  Detailed failure diagnostics are printed at the end by the
 // CompilerOutputter.  Mirrors the library's and client's test suites so they
@@ -3335,6 +3566,19 @@ int
 main()
 {
     kTestPort = pick_test_port();
+
+    // Remove any client-info.json left from a previous test run or manual
+    // testing.  The TOFU check on clientHello requires a clean slate: each
+    // run starts with no cached clients, and the stable test keypair (see
+    // make_hello_frame) keeps the local entry valid across all tests within
+    // this run.
+    {
+        const std::string path =
+            ::std::string(::dqvn::Platform::instance().config_directory())
+            + "/client-info.json";
+        ::std::error_code ec;
+        ::std::filesystem::remove(path, ec);
+    }
 
     CppUnit::Test* suite =
         CppUnit::TestFactoryRegistry::getRegistry().makeTest();

@@ -18,6 +18,7 @@
 #include <set>
 #include <vector>
 
+#include <ClientCache.h>
 #include <Config.h>
 #include <IrcClient.h>
 #include <Log.h>
@@ -442,6 +443,13 @@ main(int argc, char* argv[])
         Log::info() << "Loaded " << peer_cache.size() << " cached peers, "
                     << cached.size() << " for network \"" << active->name << "\"";
 
+        // Load the client identity cache for TOFU enforcement on client
+        // connections.  Separate from the peer cache so clients and peers
+        // carry independent identity stores.
+        dqvn::ClientCache client_cache;
+        Log::info() << "Loaded " << client_cache.size()
+                    << " cached clients for network \"" << active->name << "\"";
+
         // Seed the peer cache from DNS and fallback seeds before IRC
         // discovery.  Both are best-effort and gated by --no-discovery: DNS
         // and fallback errors are handled internally (logged as warnings,
@@ -503,7 +511,7 @@ main(int argc, char* argv[])
             node_state->set_listening_on(addrs);
         }
 
-        dqvn::node::TcpServer server(io, *node_state, peer_cache,
+        dqvn::node::TcpServer server(io, *node_state, peer_cache, client_cache,
                                 cfg.node_hello_timeout(),
                                 cfg.node_max_clock_skew(),
                                 cfg.node_idle_ping_interval(),
