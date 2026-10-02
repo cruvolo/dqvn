@@ -1,0 +1,113 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+#ifndef DQVN_CLIENTCACHE_H
+#define DQVN_CLIENTCACHE_H
+
+#include <cstdint>
+#include <optional>
+#include <map>
+#include <string>
+
+namespace dqvn
+{
+    // Persisted fields for one known client.  Stored in client-info.json and
+    // written on first contact (TOFU -- Trust On First Use).  Once pubkey is
+    // stored it is never changed; a client reconnecting with a different pubkey
+    // is a TOFU violation and the entry is left untouched.
+    struct ClientInfo {
+        std::string id;
+        std::string pubkey;          // PEM-encoded public key
+        std::string lastAddress;     // last seen IP address string
+        int64_t lastMessage = 0;     // unix timestamp of last message
+    };
+
+    // A persisted cache of known clients, keyed by network name so the
+    // "main" and "test" networks carry independent client sets.  The cache is
+    // stored on disk as one JSON document:
+    //
+    //   {
+    //     "main": [
+    //       { "id": "c_abc123", "pubkey": "-----BEGIN PUBLIC KEY-----\n...",
+    //         "lastAddress": "192.168.1.42", "lastMessage": 1700000000 }
+    //     ],
+    //     "test": [ ... ]
+    //   }
+    //
+    // TOFU semantics: once a client's public key is stored, it is never
+    // overwritten.  add() only inserts a *new* entry (first use) and returns
+    // false when the id already exists.  update_last_seen() modifies the
+    // address and timestamp on an existing entry after the caller has verified
+    // the pubkey matches.  A missing or corrupt file is handled gracefully:
+    // loading must never prevent the node from starting.
+    class ClientCache
+    {
+    public:
+        // Filename of the client cache, client-info.json in the platform
+        // configuration directory (dqvn::Platform::config_directory()).
+        static std::string cache_path();
+
+        // Load the cache from `path`, or from cache_path() if omitted.
+        explicit ClientCache(const std::string& path = cache_path());
+
+        // Look up a client by id in `network`.  Returns the ClientInfo when
+        // found, or nullopt when not known.
+        std::optional<ClientInfo> client_info(const std::string& network,
+                                              const std::string& id) const;
+
+        // True when the client `id` is cached for `network`.
+        bool has(const std::string& network, const std::string& id) const;
+
+        // Insert a new client entry for `network`.  Returns true and writes
+        // the cache to disk when the id is new; returns false and writes
+        // nothing when the id already exists (never overwrites pubkey -- this
+        // is the TOFU invariant).
+        bool add(const std::string& network, const ClientInfo& info);
+
+        // Update the lastAddress and lastMessage fields on an existing entry
+        // for `network` and `id`.  The caller must already have verified that
+        // the client's pubkey matches the stored value.  Does nothing when the
+        // id is not cached (logs a warning).  Persists the change.
+        void update_last_seen(const std::string& network,
+                              const std::string& id,
+                              const std::string& address,
+                              int64_t ts);
+
+        // Update only the lastMessage timestamp on an existing entry, without
+        // rewriting the address.  Does nothing when the id is not cached (logs
+        // a warning).  Persists the change.
+        void update_last_message(const std::string& network,
+                                 const std::string& id,
+                                 int64_t ts);
+
+        // Remove the client `id` from `network`.  Returns true and writes the
+        // cache to disk when the client was present; returns false and writes
+        // nothing when it was not.
+        bool remove(const std::string& network, const std::string& id);
+
+        // The total number of cached clients across all networks.
+        std::size_t size() const;
+
+        // Write the cache to disk.  Called automatically by add(),
+        // update_last_seen(), update_last_message(), and remove() on change;
+        // public so callers can force a save (e.g. at shutdown).
+        void save() const;
+
+    private:
+        void load();
+
+        // Look up or create a mutable reference to the ClientInfo for `id`
+        // in `network`.  Used only by update_last_seen() and
+        // update_last_message() when the entry is known to exist (caller
+        // verified the pubkey).
+        ClientInfo& client_info_ref(const std::string& network,
+                                    const std::string& id);
+
+        std::string path_;
+        // network -> id -> ClientInfo
+        std::map<std::string, std::map<std::string, ClientInfo>> clients_;
+    };
+
+} // namespace dqvn
+
+#endif
