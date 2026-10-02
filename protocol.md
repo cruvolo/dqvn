@@ -297,8 +297,8 @@ other problem.  Uses source routing.
 | 28 | `ERR_PAYLOAD_INVALID`      | payload semantic validation failed |
 | 40 | `ERR_NETWORK_MISMATCH`     | networkParams incompatible differences |
 | 41 | `ERR_HELLO_TIMEOUT`        | no valid hello received within timeout |
-| 42 | `ERR_CLIENT_AUTH_FAIL`    | client public key does not match stored TOFU identity |
-| 43 | `ERR_NODE_AUTH_FAIL`      | node public key does not match stored TOFU identity (unimplemented) |
+| 42 | `ERR_CLIENT_AUTH_FAIL`     | client public key does not match stored TOFU identity |
+| 43 | `ERR_NODE_AUTH_FAIL`       | node public key does not match stored TOFU identity |
 | 60 | `ERR_INTERNAL`             | unspecified internal error |
 | 61 | `ERR_RATE_LIMITED`         | too many requests / rate limited |
 
