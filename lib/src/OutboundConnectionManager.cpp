@@ -47,7 +47,10 @@ PeerSelection::select(const std::map<Peer, PeerInfo>& candidates,
                       uint32_t maxRetries)
 {
     if (candidates.empty()) {
-        Log::error("No connection peer candidates found.");
+        // An empty candidate set is a normal condition (e.g. no peers known
+        // yet), not an error.  The caller handles the nullopt result and
+        // reports the outcome at its own level.
+        Log::info("No connection peer candidates found.");
         return std::nullopt;
     }
 
@@ -72,9 +75,11 @@ PeerSelection::select(const std::map<Peer, PeerInfo>& candidates,
         return never_tried.front();
     }
 
-    // no other valid candidates?
+    // Every candidate has been attempted and has hit its retry limit.  This
+    // is the normal steady state once a peer cache has been worked over, not
+    // an error: the caller retries on its next selection tick.
     if (previously_tried.empty()) {
-        Log::error("No valid connection peer candidates.");
+        Log::info("No valid connection peer candidates.");
         return std::nullopt;
     }
 

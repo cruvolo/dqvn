@@ -475,6 +475,28 @@ write_file(const std::string& path, const std::string& contents)
         throw std::runtime_error("write_file: failed to write " + path);
 }
 
+// Write a self-contained configuration into `home` and return its path.  The
+// test network has no discovery sources (no peerDiscoveryDNS, fallbackSeeds,
+// or IRC block) and node.advertiseAddr is set, so the node starts with an
+// empty peer cache and never calls out to detect its public address.  The
+// console-logging tests use this with spawn_node_with_config_home so their
+// assertions on the node's startup output never depend on (or connect to) the
+// operator's real peer cache, whose outbound connection attempts log above
+// the --quiet floor.
+std::string
+write_quiet_logging_config(const TempConfigHome& home)
+{
+    const std::string config_path = home.path() + "/quiet-logging-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\",\n"
+               "  \"node\": { \"advertiseAddr\": [ \"203.0.113.9:16230\" ] },\n"
+               "  \"networks\": [\n"
+               "    { \"name\": \"test\", \"defaultNodePort\": 16230 }\n"
+               "  ]\n"
+               "}\n");
+    return config_path;
+}
+
 // Extract the process id from a startup log line like
 // "dqvn-node starting (pid 12345)", or -1 if the text carries none.
 long
@@ -893,11 +915,17 @@ public:
 
     void testQuietSuppressesInfo()
     {
-        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--quiet", "--no-discovery",
-                    "--listenPort", std::to_string(kTestPort)});
         // Quiet mode should produce no console output at all; give the node a
         // moment to start and stay silent.  The process must still be alive
         // (it runs the event loop), proving it did not crash on the config.
+        // A private config home with a seedless network keeps the node from
+        // dialing the operator's real peers (see write_quiet_logging_config).
+        TempConfigHome home;
+        const std::string config_path = write_quiet_logging_config(home);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--quiet",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(!proc.wait_for_output("dqvn-node", 500));
         CPPUNIT_ASSERT(proc.out().empty());
         CPPUNIT_ASSERT(proc.err().empty());
@@ -907,9 +935,15 @@ public:
 
     void testQuietWinsWhenBothGiven()
     {
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--quiet", "--debug", "--no-discovery",
-                    "--listenPort", std::to_string(kTestPort)});
+        // Same hermetic setup as testQuietSuppressesInfo: --quiet must win
+        // over --debug and stay silent, even though the node would otherwise
+        // dial the operator's cached peers at startup.
+        TempConfigHome home;
+        const std::string config_path = write_quiet_logging_config(home);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--quiet",
+             "--debug", "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(!proc.wait_for_output("dqvn-node", 500));
         CPPUNIT_ASSERT(proc.out().empty());
         CPPUNIT_ASSERT(proc.err().empty());
