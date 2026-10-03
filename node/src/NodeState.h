@@ -70,6 +70,13 @@ namespace dqvn::node
         std::size_t check_duplicate_node_id(const std::string& remote_id,
                                             std::size_t new_idx);
 
+        // Count the established connections of `type` (node or client).  The
+        // node's capacity checks use this at hello time: a new connection
+        // whose type already has the configured maximum number of established
+        // connections is rejected before it becomes established.  The count
+        // falls as connections close, so capacity is reclaimed on disconnect.
+        std::size_t count_established(ConnectionType type) const;
+
         // The addresses the node listens on, for the NodeHelloPayload.
         const std::vector<std::string>& listening_on() const
         {

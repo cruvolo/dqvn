@@ -39,7 +39,9 @@ PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
                                int max_clock_skew,
                                int idle_ping_interval,
                                int idle_ping_timeout,
-                               int pong_timeout)
+                               int pong_timeout,
+                               int max_nodes,
+                               int max_clients)
     : socket_(std::move(socket))
     , max_clock_skew_(max_clock_skew)
     , node_(node)
@@ -47,6 +49,8 @@ PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
     , client_cache_(client_cache)
     , conn_idx_(conn_idx)
     , hello_timeout_(hello_timeout)
+    , max_nodes_(max_nodes)
+    , max_clients_(max_clients)
     , hello_timer_(socket_.get_executor())
     , keepalive_timer_(socket_.get_executor())
     , keepalive_(idle_ping_interval, idle_ping_timeout, pong_timeout)
@@ -312,6 +316,16 @@ PeerConnection::handle_frame(const std::string& line)
             // incoming messages can be validated (signature, timestamps,
             // etc.) in the established state.
             if (msg_type == "nodeHello_v1") {
+                // The capacity gate runs here, once the hello has revealed the
+                // peer type -- the accept path cannot know it yet.  An
+                // over-capacity connection is rejected before any state is
+                // touched, leaving room for connections of the other type.
+                if (!has_capacity(ConnectionType::node, max_nodes_)) {
+                    reject_over_capacity(parsed->header().msgId,
+                                         ERR_TOO_MANY_NODES, "node");
+                    return;
+                }
+
                 const auto& hello =
                     static_cast<const NodeHelloPayload&>(parsed->payload());
                 remote_pubkey_pem_ = hello.publicKey;
@@ -339,6 +353,14 @@ PeerConnection::handle_frame(const std::string& line)
                     return;
                 }
             } else {
+                // Same capacity gate for clients: a node that is full of
+                // clients still accepts node connections, and vice versa.
+                if (!has_capacity(ConnectionType::client, max_clients_)) {
+                    reject_over_capacity(parsed->header().msgId,
+                                         ERR_TOO_MANY_CLIENTS, "client");
+                    return;
+                }
+
                 const auto& hello =
                     static_cast<const ClientHelloPayload&>(parsed->payload());
                 remote_pubkey_pem_ = hello.publicKey;
@@ -652,6 +674,39 @@ void
 PeerConnection::set_relay_callback(RelayCallback cb)
 {
     relay_callback_ = cb;
+}
+
+bool
+PeerConnection::has_capacity(ConnectionType type, int max_count) const
+{
+    // A non-positive limit means unlimited.
+    if (max_count <= 0)
+        return true;
+    return node_.count_established(type) < static_cast<std::size_t>(max_count);
+}
+
+void
+PeerConnection::reject_over_capacity(const std::string& msg_id,
+                                     int error_num,
+                                     const std::string& kind)
+{
+    Log::warn() << "connection " << origin_ << ": rejecting " << kind
+                << " connection: at maximum capacity ("
+                << node_.count_established(kind == "node"
+                                               ? ConnectionType::node
+                                               : ConnectionType::client)
+                << " established, max="
+                << (kind == "node" ? max_nodes_ : max_clients_) << ")";
+
+    // Both message types are sent with shouldReconnect=false: the node is
+    // healthy, just full for this connection type, and an immediate redial
+    // would only be rejected again.
+    send_error_and_goodbye_and_close(
+        msg_id,
+        error_num,
+        kind + " connection limit reached",
+        "over capacity: too many " + kind + " connections",
+        false);
 }
 
 void

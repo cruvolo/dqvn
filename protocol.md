@@ -299,6 +299,8 @@ other problem.  Uses source routing.
 | 41 | `ERR_HELLO_TIMEOUT`        | no valid hello received within timeout |
 | 42 | `ERR_CLIENT_AUTH_FAIL`     | client public key does not match stored TOFU identity |
 | 43 | `ERR_NODE_AUTH_FAIL`       | node public key does not match stored TOFU identity |
+| 44 | `ERR_TOO_MANY_NODES`       | node connection limit (`node.maxNodes`) reached |
+| 45 | `ERR_TOO_MANY_CLIENTS`     | client connection limit (`node.maxClients`) reached |
 | 60 | `ERR_INTERNAL`             | unspecified internal error |
 | 61 | `ERR_RATE_LIMITED`         | too many requests / rate limited |
 

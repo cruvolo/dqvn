@@ -522,6 +522,7 @@ main(int argc, char* argv[])
                                 cfg.node_idle_ping_timeout(),
                                 cfg.node_pong_timeout(),
                                 cfg.node_max_nodes(),
+                                cfg.node_max_clients(),
                                 listen_addr, listen_port);
         server_ptr = &server;
         server.start();

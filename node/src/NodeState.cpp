@@ -66,6 +66,17 @@ NodeState::check_duplicate_node_id(const std::string& remote_id,
     return static_cast<std::size_t>(-1);
 }
 
+std::size_t
+NodeState::count_established(ConnectionType type) const
+{
+    std::size_t count = 0;
+    for (const Connection& conn : connections_) {
+        if (conn.type == type && conn.state == ConnectionState::established)
+            ++count;
+    }
+    return count;
+}
+
 void
 NodeState::update_connection_discovery_resp(size_t idx, int64_t ts)
 {

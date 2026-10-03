@@ -55,10 +55,15 @@ public:
     // keypair, and connection tracking -- it must outlive the io_context
     // this server runs on.  Every failure path (unparseable address, open,
     // bind, listen) throws boost::system::system_error, so a bind failure is
-    // fatal to the node.  `max_nodes` limits the total number of established
-    // node connections (inbound + outbound); 0 means unlimited.  The remaining
-    // parameters configure the keepalive controller used by each PeerConnection
-    // (see KeepaliveController).
+    // fatal to the node.  `max_nodes` and `max_clients` limit the number of
+    // established node connections (inbound + outbound) and client
+    // connections respectively; 0 means unlimited.  The listener itself
+    // enforces neither: the peer's type is unknown until it sends a hello, so
+    // each PeerConnection applies the matching limit at hello time and
+    // answers an over-capacity peer with error_v1 (ERR_TOO_MANY_NODES /
+    // ERR_TOO_MANY_CLIENTS) and a goodbye_v1.  The remaining parameters
+    // configure the keepalive controller used by each PeerConnection (see
+    // KeepaliveController).
     TcpServer(boost::asio::io_context& io,
               NodeState& node,
               dqvn::PeerCache& cache,
@@ -69,6 +74,7 @@ public:
               int idle_ping_timeout,
               int pong_timeout,
               int max_nodes = 0,
+              int max_clients = 0,
               const std::string& bind_addr = "IP_ADDR_ANY",
               uint16_t port = kDefaultPort);
 
@@ -120,6 +126,7 @@ private:
     int idle_ping_timeout_ = 90;
     int pong_timeout_ = 30;
     int max_nodes_ = 0;
+    int max_clients_ = 0;
     uint16_t port_ = 0;
     std::string family_note_;   // e.g. "ipv6 dual-stack" or "ipv4 only"
 

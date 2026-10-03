@@ -62,6 +62,8 @@ enum ProtocolError : int {
     ERR_HELLO_TIMEOUT = 41,           // no valid hello received within timeout
     ERR_CLIENT_AUTH_FAIL = 42,        // client public key does not match stored TOFU identity
     ERR_NODE_AUTH_FAIL = 43,          // node public key does not match stored TOFU identity
+    ERR_TOO_MANY_NODES = 44,          // node connection limit (node.maxNodes) reached
+    ERR_TOO_MANY_CLIENTS = 45,        // client connection limit (node.maxClients) reached
 
     // --- Internal / resource errors (60-79) ---
     // The recipient encountered an internal condition (not the sender's

@@ -56,7 +56,9 @@ namespace dqvn::node
                        int max_clock_skew,
                        int idle_ping_interval,
                        int idle_ping_timeout,
-                       int pong_timeout);
+                       int pong_timeout,
+                       int max_nodes,
+                       int max_clients);
 
         ~PeerConnection();
 
@@ -101,6 +103,20 @@ namespace dqvn::node
 
         // Build and send a NodeHello message.
         void send_hello();
+
+        // True when a new connection of `type` is within the configured
+        // capacity: the number of already-established connections of that
+        // type is below `max_count`.  A `max_count` of 0 or less means
+        // unlimited.
+        bool has_capacity(ConnectionType type, int max_count) const;
+
+        // Reject an over-capacity connection: log a warning, send error_v1
+        // with `error_num` (ERR_TOO_MANY_NODES or ERR_TOO_MANY_CLIENTS) and a
+        // goodbye_v1 with shouldReconnect=false, then close.  `kind` is
+        // "node" or "client", used in the error and goodbye text.
+        void reject_over_capacity(const std::string& msg_id,
+                                  int error_num,
+                                  const std::string& kind);
 
         // Validate that the peer's networkParams (from a nodeHello_v1) are
         // compatible with our local configuration.  When the peer has additional
@@ -183,6 +199,8 @@ namespace dqvn::node
         dqvn::ClientCache& client_cache_;
         size_t conn_idx_;
         int hello_timeout_ = 10;
+        int max_nodes_ = 0;      // node.maxNodes; 0 == unlimited
+        int max_clients_ = 0;    // node.maxClients; 0 == unlimited
 
         boost::asio::steady_timer hello_timer_;
         boost::asio::steady_timer keepalive_timer_;

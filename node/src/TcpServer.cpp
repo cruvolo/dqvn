@@ -92,6 +92,7 @@ TcpServer::TcpServer(boost::asio::io_context& io,
                      int idle_ping_timeout,
                      int pong_timeout,
                      int max_nodes,
+                     int max_clients,
                      const std::string& bind_addr,
                      uint16_t port)
     : acceptor_(io)
@@ -104,6 +105,7 @@ TcpServer::TcpServer(boost::asio::io_context& io,
     , idle_ping_timeout_(idle_ping_timeout)
     , pong_timeout_(pong_timeout)
     , max_nodes_(max_nodes)
+    , max_clients_(max_clients)
     , port_(port)
 {
     if (bind_addr == "IP_ADDR_ANY") {
@@ -258,25 +260,13 @@ TcpServer::do_accept()
                 return;
             }
 
-            // Enforce max_nodes threshold for inbound node connections.
-            if (max_nodes_ > 0) {
-                int established_node_count = 0;
-                for (const Connection& c : node_.connections()) {
-                    if (c.type == ConnectionType::node
-                        && c.state == ConnectionState::established) {
-                        ++established_node_count;
-                    }
-                }
-                if (established_node_count >= max_nodes_) {
-                    Log::warn() << "rejecting inbound connection: "
-                                << "at maxNodes capacity ("
-                                << established_node_count << "/"
-                                << max_nodes_ << ")";
-                    boost::system::error_code close_ec;
-                    socket.close(close_ec);
-                    return;
-                }
-            }
+            // The per-type capacity limits (node.maxNodes / node.maxClients)
+            // are NOT enforced here: at accept time the peer's type is still
+            // unknown.  They are checked in PeerConnection once the hello
+            // reveals whether the peer is a node or a client, so a node that
+            // is full of one type keeps accepting the other.  Every accepted
+            // connection is handled, so the listener always re-arms below and
+            // a rejected peer never deafens it.
 
             // Allocate a connection slot in the node's tracking list, then
             // create and start the PeerConnection handler.
@@ -289,7 +279,9 @@ TcpServer::do_accept()
                                                          max_clock_skew_,
                                                          idle_ping_interval_,
                                                          idle_ping_timeout_,
-                                                         pong_timeout_);
+                                                         pong_timeout_,
+                                                         max_nodes_,
+                                                         max_clients_);
 
             // Pass the broadcast relay callback so the connection can forward
             // subscribeReq_v1 (and future broadcast messages) to other peers.

@@ -61,6 +61,8 @@ protocol_error_message(int err)
         {ERR_HELLO_TIMEOUT,         "No valid hello received within timeout"},
         {ERR_CLIENT_AUTH_FAIL,      "Client authentication failed: public key mismatch"},
         {ERR_NODE_AUTH_FAIL,        "Node authentication failed: public key mismatch"},
+        {ERR_TOO_MANY_NODES,        "Node connection limit reached"},
+        {ERR_TOO_MANY_CLIENTS,      "Client connection limit reached"},
 
         // Internal / resource errors
         {ERR_INTERNAL,              "Internal server error"},

@@ -497,6 +497,22 @@ write_quiet_logging_config(const TempConfigHome& home)
     return config_path;
 }
 
+// Write a config into `home` that inherits the built-in test network but caps
+// simultaneous node and client connections at `max_nodes` / `max_clients`, and
+// return its path.  Only the "node" object is patched, so the default "test"
+// network profile (and its hash params, which the hello frames must match) is
+// untouched.  The capacity tests use this with spawn_node_with_config_home.
+std::string
+write_capacity_config(const TempConfigHome& home, int max_nodes, int max_clients)
+{
+    const std::string config_path = home.path() + "/capacity-config.jsonc";
+    write_file(config_path,
+               "{ \"node\": { \"advertiseAddr\": [ \"203.0.113.9:16230\" ],\n"
+               "            \"maxNodes\": " + std::to_string(max_nodes) + ",\n"
+               "            \"maxClients\": " + std::to_string(max_clients) + " } }\n");
+    return config_path;
+}
+
 // Extract the process id from a startup log line like
 // "dqvn-node starting (pid 12345)", or -1 if the text carries none.
 long
@@ -2826,6 +2842,64 @@ recv_error_and_goodbye(TcpClient& client)
     return err_payload;
 }
 
+// Read an error_v1 response followed by a goodbye_v1 and return both decoded
+// payloads as (error, goodbye).  Used by the capacity tests, which assert on
+// the error number and on the goodbye's shouldReconnect flag.
+std::pair<nlohmann::json, nlohmann::json>
+recv_error_and_goodbye_payloads(TcpClient& client)
+{
+    const nlohmann::json err_payload = recv_and_decode_payload(client);
+
+    const std::string goodbye_line = client.recv_line();
+    const nlohmann::json goodbye_hdr = nlohmann::json::parse(goodbye_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("goodbye_v1"),
+                         goodbye_hdr.at("msgType").get<std::string>());
+    const std::vector<uint8_t> raw =
+        dqvn::Base64::decode(goodbye_hdr.at("payload").get<std::string>());
+    const nlohmann::json goodbye_payload = nlohmann::json::parse(
+        std::string(reinterpret_cast<const char*>(raw.data()), raw.size()));
+    return {err_payload, goodbye_payload};
+}
+
+// Drain the node's own nodeHello_v1 from an already-connected client, then
+// send a hello of `msg_type` back.  A brief pause lets the node's hello land
+// before the drain; recv_line() preserves any bytes past the first newline.
+void
+answer_hello(TcpClient& client, const std::string& msg_type)
+{
+    ::usleep(300 * 1000);
+    client.recv_line();
+    client.send_line(make_hello_frame(msg_type));
+}
+
+// Wait up to timeout_ms for the node's combined stdout+stderr to contain at
+// least `want` occurrences of `needle`.  NodeProcess only drains its pipes
+// while waiting for output, so this pumps it with short waits between checks.
+bool
+wait_for_output_count(NodeProcess& proc, const std::string& needle,
+                      std::size_t want, int timeout_ms)
+{
+    auto count_in = [&needle](const std::string& hay) {
+        std::size_t n = 0;
+        for (std::size_t pos = hay.find(needle); pos != std::string::npos;
+             pos = hay.find(needle, pos + needle.size())) {
+            ++n;
+        }
+        return n;
+    };
+    auto total = [&]() {
+        return count_in(proc.out()) + count_in(proc.err());
+    };
+
+    const int step_ms = 25;
+    for (int waited = 0; waited <= timeout_ms; waited += step_ms) {
+        if (total() >= want)
+            return true;
+        proc.wait_for_output(needle, step_ms);   // pumps the pipes
+    }
+    return total() >= want;
+}
+
 // Suite for the per-connection state machine: verifies that the node sends
 // NodeHello on accept, transitions through connecting->hello_wait->established,
 // rejects bad/oversize frames, and logs disconnects.  Also validates network
@@ -3334,6 +3408,204 @@ public:
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(PeerConnectionSuite);
+
+// ---------------------------------------------------------------------------
+// CapacitySuite: node.maxNodes / node.maxClients enforcement
+// ---------------------------------------------------------------------------
+// The listener accepts every TCP connection, because the peer's type is not
+// known until it sends a hello.  Each PeerConnection applies the per-type
+// limit once the hello identifies a node or a client, answering an
+// over-capacity peer with error_v1 (ERR_TOO_MANY_NODES / ERR_TOO_MANY_CLIENTS)
+// and a goodbye_v1 with shouldReconnect=false.  Connections of the other type
+// keep being accepted, and a disconnect frees capacity again.
+class CapacitySuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(CapacitySuite);
+    CPPUNIT_TEST(testNodeCapRejectsExtraNodeButAcceptsClient);
+    CPPUNIT_TEST(testClientCapRejectsExtraClientButAcceptsNode);
+    CPPUNIT_TEST(testNodeCapacityReclaimedAfterDisconnect);
+    CPPUNIT_TEST(testClientCapacityReclaimedAfterDisconnect);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testNodeCapRejectsExtraNodeButAcceptsClient()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_capacity_config(home, 1, 1);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--debug",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // The first node connection fills maxNodes=1.
+        TcpClient node1(AF_INET, kTestPort);
+        answer_hello(node1, "nodeHello_v1");
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established (nodeHello_v1", 3000));
+
+        // A second node connection is over capacity: error_v1 then goodbye_v1,
+        // and the goodbye must tell the peer not to reconnect.
+        TcpClient node2(AF_INET, kTestPort);
+        answer_hello(node2, "nodeHello_v1");
+        nlohmann::json err_payload;
+        nlohmann::json goodbye_payload;
+        try {
+            const auto both = recv_error_and_goodbye_payloads(node2);
+            err_payload = both.first;
+            goodbye_payload = both.second;
+        } catch (const std::exception& e) {
+            CPPUNIT_FAIL(std::string("expected error_v1+goodbye_v1, got: ")
+                         + e.what());
+        }
+        CPPUNIT_ASSERT_EQUAL(44, err_payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(false,
+                             goodbye_payload.at("shouldReconnect").get<bool>());
+
+        // A client connection is still accepted while the node limit is full.
+        TcpClient client1(AF_INET, kTestPort);
+        answer_hello(client1, "clientHello_v1");
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established (clientHello_v1", 3000));
+
+        node1.close();
+        node2.close();
+        client1.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testClientCapRejectsExtraClientButAcceptsNode()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_capacity_config(home, 1, 1);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--debug",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // The first client connection fills maxClients=1.
+        TcpClient client1(AF_INET, kTestPort);
+        answer_hello(client1, "clientHello_v1");
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established (clientHello_v1", 3000));
+
+        // A second client connection is over capacity.
+        TcpClient client2(AF_INET, kTestPort);
+        answer_hello(client2, "clientHello_v1");
+        nlohmann::json err_payload;
+        nlohmann::json goodbye_payload;
+        try {
+            const auto both = recv_error_and_goodbye_payloads(client2);
+            err_payload = both.first;
+            goodbye_payload = both.second;
+        } catch (const std::exception& e) {
+            CPPUNIT_FAIL(std::string("expected error_v1+goodbye_v1, got: ")
+                         + e.what());
+        }
+        CPPUNIT_ASSERT_EQUAL(45, err_payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(false,
+                             goodbye_payload.at("shouldReconnect").get<bool>());
+
+        // A node connection is still accepted while the client limit is full.
+        TcpClient node1(AF_INET, kTestPort);
+        answer_hello(node1, "nodeHello_v1");
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established (nodeHello_v1", 3000));
+
+        client1.close();
+        client2.close();
+        node1.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testNodeCapacityReclaimedAfterDisconnect()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_capacity_config(home, 1, 1);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--debug",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        const std::string established = "hello_wait -> established (nodeHello_v1";
+
+        // First node connection fills the single node slot.
+        TcpClient node1(AF_INET, kTestPort);
+        answer_hello(node1, "nodeHello_v1");
+        CPPUNIT_ASSERT(wait_for_output_count(proc, established, 1, 3000));
+
+        // Second node connection is rejected.
+        TcpClient node2(AF_INET, kTestPort);
+        answer_hello(node2, "nodeHello_v1");
+        const auto rejected = recv_error_and_goodbye_payloads(node2);
+        CPPUNIT_ASSERT_EQUAL(44, rejected.first.at("errorNum").get<int>());
+
+        // Disconnect the first node.  The node logs one close for the rejected
+        // connection and one for node1, so the second is the reclaimed slot.
+        node1.close();
+        CPPUNIT_ASSERT(wait_for_output_count(proc, ": closed", 2, 3000));
+
+        // A fresh node connection now fits: a second established transition.
+        TcpClient node3(AF_INET, kTestPort);
+        answer_hello(node3, "nodeHello_v1");
+        CPPUNIT_ASSERT_MESSAGE(
+            "node did not accept a new node connection after a disconnect",
+            wait_for_output_count(proc, established, 2, 3000));
+
+        node2.close();
+        node3.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testClientCapacityReclaimedAfterDisconnect()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_capacity_config(home, 1, 1);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--debug",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        const std::string established =
+            "hello_wait -> established (clientHello_v1";
+
+        // First client connection fills the single client slot.
+        TcpClient client1(AF_INET, kTestPort);
+        answer_hello(client1, "clientHello_v1");
+        CPPUNIT_ASSERT(wait_for_output_count(proc, established, 1, 3000));
+
+        // Second client connection is rejected.
+        TcpClient client2(AF_INET, kTestPort);
+        answer_hello(client2, "clientHello_v1");
+        const auto rejected = recv_error_and_goodbye_payloads(client2);
+        CPPUNIT_ASSERT_EQUAL(45, rejected.first.at("errorNum").get<int>());
+
+        // Disconnect the first client; the node logs both closes, freeing the
+        // slot (and cleaning up the client's subscription runtime state).
+        client1.close();
+        CPPUNIT_ASSERT(wait_for_output_count(proc, ": closed", 2, 3000));
+
+        // A fresh client connection now fits.
+        TcpClient client3(AF_INET, kTestPort);
+        answer_hello(client3, "clientHello_v1");
+        CPPUNIT_ASSERT_MESSAGE(
+            "node did not accept a new client connection after a disconnect",
+            wait_for_output_count(proc, established, 2, 3000));
+
+        client2.close();
+        client3.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(CapacitySuite);
 
 // ---------------------------------------------------------------------------
 // ClientCacheSuite: TOFU lifecycle and subscription cleanup tests
