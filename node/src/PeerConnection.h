@@ -69,6 +69,14 @@ namespace dqvn::node
         // The human-readable origin string ("host:port") of the remote peer.
         const std::string& origin() const { return origin_; }
 
+        // Gracefully tear this connection down: send goodbye_v1 with
+        // shouldReconnect=false, then close the socket.  Safe from any state
+        // and a no-op once the connection is closing or closed (the reason
+        // text is ignored in that case).  Used by duplicate-id resolution,
+        // through the NodeState teardown callback, to drop a connection whose
+        // slot was decided elsewhere.
+        void graceful_close(const std::string& reason);
+
         // Relay a validated message through this connection.  Delegates to
         // send_message() but assumes the caller has already validated the
         // message and that this connection is in `established` state.  Logs
@@ -103,6 +111,14 @@ namespace dqvn::node
 
         // Build and send a NodeHello message.
         void send_hello();
+
+        // Record this connection's remote identity in the tracked Connection
+        // slot: its type (node or client) and a PeerInfo carrying the remote
+        // id, public key, user agent, and comment.  The id makes duplicate
+        // node connections detectable across inbound and outbound connections.
+        void record_peer_identity(ConnectionType type,
+                                  const std::string& user_agent,
+                                  const std::string& comment);
 
         // True when a new connection of `type` is within the configured
         // capacity: the number of already-established connections of that

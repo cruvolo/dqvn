@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -45,6 +46,13 @@ NodeNodeConnectionManager::NodeNodeConnectionManager(
     , pong_timeout_(pong_timeout)
     , selection_timer_(io)
 {
+}
+
+NodeNodeConnectionManager::~NodeNodeConnectionManager()
+{
+    // stop() clears the NodeState teardown callbacks this manager registered,
+    // so none of them can outlive the object it captures.
+    stop();
 }
 
 void
@@ -86,11 +94,16 @@ NodeNodeConnectionManager::stop()
     boost::system::error_code ec;
     selection_timer_.cancel(ec);
 
-    // Stop each OCM, which sends goodbye_v1 and closes the socket.
+    // Stop each OCM, which sends goodbye_v1 and closes the socket.  Also drop
+    // each connection's NodeState teardown callback: it captures this manager,
+    // so it must not outlive it.
     for (const OutboundHandle& h : outbound_) {
         Log::debug() << "node-to-node connection manager: "
                      << "stopping outbound connection to "
                      << h.remote_id;
+        const std::size_t idx = node_.find_by_peer(h.peer);
+        if (idx != NodeState::npos)
+            node_.clear_connection_closer(idx);
         h.ocm->stop();
     }
     outbound_.clear();
@@ -289,94 +302,82 @@ NodeNodeConnectionManager::on_connection_result(
         return;
     }
 
+    // The peer the socket actually reaches: the outbound manager does its own
+    // peer selection, so its candidate -- not the peer this manager picked --
+    // is authoritative for identity attribution.
+    const std::optional<Peer> actual = ocm->current_peer();
+    const Peer effective_peer = actual ? *actual : peer;
+
     Log::info() << "node-to-node connection manager: "
                 << "established outbound connection to "
                 << dqvn::format_address_port(
-                       peer.address.to_string(), peer.port)
+                       effective_peer.address.to_string(), effective_peer.port)
                 << " (id=" << remote_id << ")";
 
     // Add the handle to our tracking list.
     OutboundHandle handle;
     handle.ocm = ocm;
     handle.remote_id = remote_id;
-    handle.peer = peer;
+    handle.peer = effective_peer;
     outbound_.push_back(std::move(handle));
 
-    // Check for duplicate id across all connections.  If this id is already
-    // connected (inbound or outbound), close the older connection.
-    std::string desc = dqvn::format_address_port(peer.address.to_string(),
-                                                  peer.port)
-                       + " (outbound)";
-    check_duplicate_id(remote_id, desc);
+    // Attach the remote id and a teardown callback to the tracked slot the
+    // outbound manager created, so duplicate-id resolution can find this
+    // connection and close it whether the decision is made here or by an
+    // inbound connection establishing with the same id.
+    const std::size_t idx = node_.find_by_peer(effective_peer);
+    if (idx == NodeState::npos) {
+        Log::warn() << "node-to-node connection manager: no tracked slot for "
+                    << dqvn::format_address_port(
+                           effective_peer.address.to_string(), effective_peer.port)
+                    << "; duplicate resolution cannot see this connection";
+        return;
+    }
+
+    Connection& slot = node_.connections()[idx];
+    slot.type = ConnectionType::node;
+    PeerInfo info;
+    info.id = remote_id;
+    slot.peer_info = std::move(info);
+
+    node_.set_connection_closer(
+        idx,
+        [this, ocm, effective_peer](const std::string& reason) {
+            close_outbound(ocm, effective_peer, reason);
+        });
+
+    // Resolve duplicates: any other established connection with this id
+    // (an inbound connection, or an older outbound one) is now the older one
+    // and is torn down; this newly established connection wins.
+    node_.close_duplicate_node_connections(remote_id, idx);
 }
 
-bool
-NodeNodeConnectionManager::check_duplicate_id(
-    const std::string& remote_id,
-    const std::string& our_handle_desc)
+void
+NodeNodeConnectionManager::close_outbound(
+    const std::shared_ptr<OutboundConnectionManager>& ocm,
+    const dqvn::Peer& peer,
+    const std::string& reason)
 {
-    if (remote_id.empty())
-        return false;
+    Log::info() << "node-to-node connection manager: closing outbound "
+                << "connection to "
+                << dqvn::format_address_port(peer.address.to_string(), peer.port)
+                << " (" << reason << ")";
 
-    Log::debug() << "node-to-node connection manager: "
-                 << "checking for duplicate id \"" << remote_id
-                 << "\" for " << our_handle_desc;
+    // Drop the handle first: send_to_all() must never reach a closing OCM.
+    outbound_.erase(
+        std::remove_if(outbound_.begin(), outbound_.end(),
+                       [&ocm](const OutboundHandle& h) { return h.ocm == ocm; }),
+        outbound_.end());
 
-    // Check all connections in NodeState for an established connection
-    // with the same remote_id, at a different index from our own.
-    std::vector<Connection>& conns = node_.connections();
-    for (std::size_t i = 0; i < conns.size(); ++i) {
-        if (conns[i].type != ConnectionType::node)
-            continue;
-        if (conns[i].state != ConnectionState::established)
-            continue;
-        if (!conns[i].peer_info)
-            continue;
-        if (conns[i].peer_info->id != remote_id)
-            continue;
+    // Close with shouldReconnect=false: the peer must not redial a connection
+    // we just decided to drop.
+    ocm->close_with_goodbye(reason, false);
 
-        // Found a duplicate established inbound connection.
-        // Close the older one: ours was just established, so the inbound
-        // one is older.  Mark the connection as closed in the state and
-        // log.
-        Log::info() << "node-to-node connection manager: "
-                    << "duplicate node id " << remote_id
-                    << " inbound connection at idx " << i
-                    << " is older, closing it";
-        conns[i].state = ConnectionState::closed;
-
-        // We cannot call PeerConnection::close() from here since we
-        // don't have a reference to the PeerConnection object.  The
-        // TcpServer's connection list has the weak ref.  Marking the
-        // state as closed is enough: the read loop will detect the
-        // closed state or the connection will time out.
-        // TODO: In a later milestone, add a TcpServer.close_connection()
-        // method that signals the PeerConnection directly.
-        return true;
-    }
-
-    // Also check our own outbound list for an older outbound handle
-    // with the same remote_id.
-    for (std::size_t i = 0; i < outbound_.size(); ++i) {
-        if (outbound_[i].remote_id != remote_id)
-            continue;
-
-        // If the outbound handle is at a smaller index than the one
-        // we just added (which is at the end), it is older.  But
-        // since on_connection_result just pushed the new handle, the
-        // older one has a smaller index.
-        if (i < outbound_.size() - 1) {
-            Log::info() << "node-to-node connection manager: "
-                        << "duplicate node id " << remote_id
-                        << " outbound connection at idx " << i
-                        << " is older, closing it";
-            outbound_[i].ocm->stop();
-            outbound_.erase(outbound_.begin() + i);
-            return true;
-        }
-    }
-
-    return false;
+    // Drive the tracked slot to `closed` (remove_connection also clears the
+    // teardown callback registration for this slot).
+    const std::size_t idx = node_.find_by_peer(peer);
+    if (idx != NodeState::npos)
+        node_.remove_connection(idx);
 }
 
 void

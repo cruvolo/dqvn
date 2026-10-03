@@ -97,13 +97,6 @@ public:
     void relay_to_all(const Message& msg,
                       const std::set<std::string>& exclude_ids);
 
-    // Register that the PeerConnection at `conn_idx` should be closed.
-    // Locks the weak reference, sends goodbye_v1 and closes the socket.
-    // Used by NodeState duplicate-node-id resolution to tear down the
-    // older connection.  Silently returns when the weak reference has
-    // already expired (the connection closed concurrently).
-    void close_connection_at_idx(std::size_t conn_idx);
-
     // Type for relaying broadcast messages to other peers.  The callback is
     // invoked from PeerConnection's established dispatch for messages that
     // the node should relay (subscribeReq_v1, etc.).

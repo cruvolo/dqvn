@@ -56,6 +56,10 @@ namespace dqvn::node
         NodeNodeConnectionManager& operator=(const NodeNodeConnectionManager&)
             = delete;
 
+        // Stops every tracked connection and clears their NodeState teardown
+        // callbacks, so no callback capturing this manager can outlive it.
+        ~NodeNodeConnectionManager();
+
         // Begin the peer-selection loop: immediately tries to fill outbound
         // connection slots, then re-checks on a periodic timer.
         void start();
@@ -94,11 +98,13 @@ namespace dqvn::node
             const dqvn::Peer& peer,
             std::shared_ptr<OutboundConnectionManager> ocm);
 
-        // Check whether `remote_id` is already connected (in any established
-        // inbound or outbound connection).  If so, close the older connection.
-        // Returns true when a duplicate older connection was found and closed.
-        bool check_duplicate_id(const std::string& remote_id,
-                                const std::string& our_handle_desc);
+        // Close one tracked outbound connection: send a goodbye_v1
+        // (shouldReconnect=false) through its manager, mark its NodeState slot
+        // closed, and drop the handle.  Invoked from the NodeState teardown
+        // callback when duplicate-id resolution picks this connection.
+        void close_outbound(const std::shared_ptr<OutboundConnectionManager>& ocm,
+                            const dqvn::Peer& peer,
+                            const std::string& reason);
 
         // Selection timer handler.  Re-fires select_and_connect() and re-arms.
         void on_selection_timer(const boost::system::error_code& ec);

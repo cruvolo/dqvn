@@ -8,6 +8,7 @@
 #include <libdqvn.h>
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -27,6 +28,10 @@ namespace dqvn::node
     {
     public:
         using ComponentState::ComponentState;
+
+        // Sentinel returned by the index-returning helpers (find_by_peer)
+        // when no tracked connection matches.
+        static constexpr std::size_t npos = static_cast<std::size_t>(-1);
 
         // In-memory runtime state for a connected client.  Created during
         // clientHello processing and removed on disconnect.  Subscriptions
@@ -61,14 +66,36 @@ namespace dqvn::node
         // in the vector; slot reclamation comes with a later milestone.
         void remove_connection(size_t idx);
 
-        // Check whether an established connection at an index other than
-        // `new_idx` shares the same `remote_id`.  If so, the older connection
-        // is closed (its state is set to `closed` so its read loop will tear
-        // it down asynchronously).  Returns the index of the older connection
-        // when a duplicate was found and closed, or `npos` when there is no
-        // collision.
-        std::size_t check_duplicate_node_id(const std::string& remote_id,
-                                            std::size_t new_idx);
+        // --- Connection teardown ---
+        // A connection's owner registers a teardown callback for its slot:
+        // TcpServer for an inbound PeerConnection, NodeNodeConnectionManager
+        // for an outbound connection.  NodeState invokes it when another part
+        // of the node has decided the connection must close (duplicate-id
+        // resolution), so the socket is torn down even though the decision was
+        // made elsewhere.  The callback must drive the slot to `closed`.
+        using ConnectionCloser = std::function<void(const std::string& reason)>;
+
+        // Register (or replace) the teardown callback for the slot at `idx`.
+        void set_connection_closer(std::size_t idx, ConnectionCloser closer);
+
+        // Drop the teardown callback for `idx`.  Called automatically by
+        // remove_connection(); owners may also call it directly.
+        void clear_connection_closer(std::size_t idx);
+
+        // Resolve a duplicate remote node id: every established node
+        // connection other than `new_idx` whose recorded `peer_info->id`
+        // matches `remote_id` (inbound or outbound) is transitioned to
+        // `closing` and torn down through its registered closer.  This runs
+        // when a node connection becomes established, so the newly established
+        // connection wins and the older one is dropped.  Returns the number of
+        // connections closed.
+        std::size_t close_duplicate_node_connections(const std::string& remote_id,
+                                                     std::size_t new_idx);
+
+        // Index of the tracked connection whose peer address is `peer`, used
+        // by the node-to-node manager to attach identity and a closer to the
+        // entry the outbound manager created.  Returns npos when none matches.
+        std::size_t find_by_peer(const Peer& peer) const;
 
         // Count the established connections of `type` (node or client).  The
         // node's capacity checks use this at hello time: a new connection
@@ -137,6 +164,10 @@ namespace dqvn::node
     private:
         std::vector<std::string> listening_on_;
         nlohmann::json network_params_;
+
+        // Teardown callbacks keyed by connection index, set by each
+        // connection's owner and invoked for duplicate-id resolution.
+        std::map<std::size_t, ConnectionCloser> closers_;
 
         // Client subscription index.  glob_to_clients_ maps each subscription
         // glob pattern to the set of client ids that should receive QSL

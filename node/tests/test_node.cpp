@@ -726,6 +726,144 @@ private:
     std::string recv_buf_;       // Buffer for inter-recv_line overflow data.
 };
 
+// An ephemeral loopback port that nothing is listening on, obtained by binding
+// a throwaway socket to port 0 and reading back the assignment.  Used to give
+// the fake peer a port distinct from kTestPort (pick_test_port() reseeds from
+// the clock, so two calls in the same second return the same value).
+uint16_t
+pick_free_port()
+{
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        throw std::runtime_error("pick_free_port: socket() failed");
+    sockaddr_in sa{};
+    sa.sin_family = AF_INET;
+    sa.sin_port = 0;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (::bind(fd, reinterpret_cast<const sockaddr*>(&sa), sizeof(sa)) != 0) {
+        const int e = errno;
+        ::close(fd);
+        throw std::runtime_error("pick_free_port: bind() failed: " +
+                                 std::string(std::strerror(e)));
+    }
+    socklen_t len = sizeof(sa);
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&sa), &len) != 0) {
+        ::close(fd);
+        throw std::runtime_error("pick_free_port: getsockname() failed");
+    }
+    const uint16_t port = ntohs(sa.sin_port);
+    ::close(fd);
+    return port;
+}
+
+// A single-connection listening socket that stands in for a peer node.  The
+// node under test is pointed at it through its peer cache, dials it, and the
+// test plays the far side of the hello exchange.
+class FakePeerServer
+{
+public:
+    explicit FakePeerServer(uint16_t port)
+    {
+        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (listen_fd_ < 0)
+            throw std::runtime_error("FakePeerServer: socket() failed");
+        const int one = 1;
+        ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        sockaddr_in sa{};
+        sa.sin_family = AF_INET;
+        sa.sin_port = htons(port);
+        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (::bind(listen_fd_, reinterpret_cast<const sockaddr*>(&sa),
+                   sizeof(sa)) != 0) {
+            const int e = errno;
+            ::close(listen_fd_);
+            listen_fd_ = -1;
+            throw std::runtime_error("FakePeerServer: bind() failed: " +
+                                     std::string(std::strerror(e)));
+        }
+        if (::listen(listen_fd_, 4) != 0) {
+            ::close(listen_fd_);
+            listen_fd_ = -1;
+            throw std::runtime_error("FakePeerServer: listen() failed");
+        }
+    }
+
+    ~FakePeerServer()
+    {
+        close();
+        if (listen_fd_ >= 0)
+            ::close(listen_fd_);
+    }
+
+    // Accept one connection, waiting up to timeout_ms.  Returns false on
+    // timeout.
+    bool accept_one(int timeout_ms)
+    {
+        struct pollfd pfd;
+        pfd.fd = listen_fd_;
+        pfd.events = POLLIN;
+        if (::poll(&pfd, 1, timeout_ms) <= 0)
+            return false;
+        conn_fd_ = ::accept(listen_fd_, nullptr, nullptr);
+        return conn_fd_ >= 0;
+    }
+
+    // Read one '\n'-terminated frame, waiting up to timeout_ms for data.
+    std::string recv_line(int timeout_ms)
+    {
+        for (;;) {
+            const std::size_t nl = recv_buf_.find('\n');
+            if (nl != std::string::npos) {
+                std::string line = recv_buf_.substr(0, nl);
+                recv_buf_.erase(0, nl + 1);
+                return line;
+            }
+            struct pollfd pfd;
+            pfd.fd = conn_fd_;
+            pfd.events = POLLIN;
+            const int pret = ::poll(&pfd, 1, timeout_ms);
+            if (pret < 0)
+                throw std::runtime_error("FakePeerServer: poll() failed");
+            if (pret == 0)
+                throw std::runtime_error(
+                    "FakePeerServer: timeout waiting for a frame");
+            char buf[4096];
+            const ssize_t n = ::recv(conn_fd_, buf, sizeof(buf), 0);
+            if (n <= 0)
+                throw std::runtime_error("FakePeerServer: connection closed");
+            recv_buf_.append(buf, static_cast<std::size_t>(n));
+        }
+    }
+
+    // Write `data` verbatim.  Message::serialize() already ends with a newline,
+    // so this sends exactly one frame; adding another would leave a blank line
+    // that the peer's read loop treats as a malformed frame.
+    void send_all(const std::string& data)
+    {
+        std::size_t off = 0;
+        while (off < data.size()) {
+            const ssize_t n = ::send(conn_fd_, data.data() + off,
+                                     data.size() - off, MSG_NOSIGNAL);
+            if (n < 0)
+                throw std::runtime_error("FakePeerServer: send() failed");
+            off += static_cast<std::size_t>(n);
+        }
+    }
+
+    void close()
+    {
+        if (conn_fd_ >= 0) {
+            ::close(conn_fd_);
+            conn_fd_ = -1;
+        }
+    }
+
+private:
+    int listen_fd_ = -1;
+    int conn_fd_ = -1;
+    std::string recv_buf_;
+};
+
 // Whether the host has a usable IPv6 loopback, so the IPv6 connection test can
 // skip cleanly on IPv6-less hosts where the node (correctly) falls back to an
 // IPv4-only listener.  Probes by connecting to ::1:7 (a normally unused
@@ -2720,6 +2858,52 @@ test_keypair()
     return kp;
 }
 
+// The networkParams JSON the node under test advertises for its default "test"
+// network: name, bucket geometry, and the 2026/2027 hash profiles.  A hello
+// built from this passes the node's network-compatibility check, so tests can
+// play a peer that joins the same network.
+nlohmann::json
+test_network_params()
+{
+    nlohmann::json np;
+    np["name"] = "test";
+    np["defaultNodePort"] = 16230;
+    np["peerDiscoveryDNS"] = "seeds-test.dqvn.org";
+    np["bucketSize_min"] = 5;
+    np["numBuckets"] = 3;
+
+    nlohmann::json profiles = nlohmann::json::array();
+
+    nlohmann::json p1;
+    p1["first_year"] = 0;
+    p1["last_year"] = 2026;
+    p1["algorithm"] = "argon2id";
+    nlohmann::json p1p;
+    p1p["version"] = "1.3";
+    p1p["iterations"] = 2;
+    p1p["memory_mib"] = 512;
+    p1p["parallelism"] = 4;
+    p1p["salt"] = "SALT_LTE_2026_OsF28YVFuHHpraRI";
+    p1["params"] = p1p;
+    profiles.push_back(p1);
+
+    nlohmann::json p2;
+    p2["first_year"] = 2027;
+    p2["last_year"] = 2027;
+    p2["algorithm"] = "argon2id";
+    nlohmann::json p2p;
+    p2p["version"] = "1.3";
+    p2p["iterations"] = 3;
+    p2p["memory_mib"] = 512;
+    p2p["parallelism"] = 4;
+    p2p["salt"] = "SALT_EQ_2027_oc1TA4DMVWazMjFV";
+    p2["params"] = p2p;
+    profiles.push_back(p2);
+
+    np["hashProfiles"] = profiles;
+    return np;
+}
+
 // Build a valid wire-format hello frame (nodeHello_v1 or clientHello_v1) that
 // a test client can send back to the node under test.  Returns the serialized
 // compact JSON string *without* a trailing newline -- the test uses send_line()
@@ -2740,41 +2924,9 @@ make_hello_frame(const std::string& msg_type,
         nh->userAgent = std::string("dqvn-test ") + dqvn::library_version();
         nh->publicKey = kp->public_key_pem();
         nh->listeningOn.push_back("127.0.0.1:16230");
-        // Build a minimal but valid set of networkParams so the node's
-        // compatibility check passes (matches the default "test" network).
-        nlohmann::json np;
-        np["name"] = "test";
-        np["defaultNodePort"] = 16230;
-        np["peerDiscoveryDNS"] = "seeds-test.dqvn.org";
-        np["bucketSize_min"] = 5;
-        np["numBuckets"] = 3;
-        nlohmann::json profiles = nlohmann::json::array();
-        nlohmann::json p1;
-        p1["first_year"] = 0;
-        p1["last_year"] = 2026;
-        p1["algorithm"] = "argon2id";
-        nlohmann::json p1p;
-        p1p["version"] = "1.3";
-        p1p["iterations"] = 2;
-        p1p["memory_mib"] = 512;
-        p1p["parallelism"] = 4;
-        p1p["salt"] = "SALT_LTE_2026_OsF28YVFuHHpraRI";
-        p1["params"] = p1p;
-        profiles.push_back(p1);
-        nlohmann::json p2;
-        p2["first_year"] = 2027;
-        p2["last_year"] = 2027;
-        p2["algorithm"] = "argon2id";
-        nlohmann::json p2p;
-        p2p["version"] = "1.3";
-        p2p["iterations"] = 3;
-        p2p["memory_mib"] = 512;
-        p2p["parallelism"] = 4;
-        p2p["salt"] = "SALT_EQ_2027_oc1TA4DMVWazMjFV";
-        p2["params"] = p2p;
-        profiles.push_back(p2);
-        np["hashProfiles"] = profiles;
-        nh->networkParams = np;
+        // networkParams matching the default "test" network, so the node's
+        // compatibility check passes.
+        nh->networkParams = test_network_params();
         payload = std::move(nh);
     } else {
         auto ch = std::make_unique<dqvn::ClientHelloPayload>();
@@ -2859,6 +3011,22 @@ recv_error_and_goodbye_payloads(TcpClient& client)
     const nlohmann::json goodbye_payload = nlohmann::json::parse(
         std::string(reinterpret_cast<const char*>(raw.data()), raw.size()));
     return {err_payload, goodbye_payload};
+}
+
+// Read one line-delimited frame from `client`, assert it is a goodbye_v1, and
+// return its decoded payload.  Used by the duplicate-id tests, which assert on
+// the goodbye the node sends when it drops a connection.
+nlohmann::json
+recv_goodbye_payload(TcpClient& client)
+{
+    const std::string line = client.recv_line();
+    const nlohmann::json hdr = nlohmann::json::parse(line);
+    CPPUNIT_ASSERT_EQUAL(std::string("goodbye_v1"),
+                         hdr.at("msgType").get<std::string>());
+    const std::vector<uint8_t> raw =
+        dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+    return nlohmann::json::parse(
+        std::string(reinterpret_cast<const char*>(raw.data()), raw.size()));
 }
 
 // Drain the node's own nodeHello_v1 from an already-connected client, then
@@ -3216,45 +3384,10 @@ public:
 
     // Helper: build the default "test" network params JSON and return it.
     // Allows the caller to override specific fields so each test only modifies
-    // what it needs.
+    // what it needs.  Shared with make_hello_frame() via test_network_params().
     nlohmann::json default_test_network_params()
     {
-        nlohmann::json np;
-        np["name"] = "test";
-        np["defaultNodePort"] = 16230;
-        np["peerDiscoveryDNS"] = "seeds-test.dqvn.org";
-        np["bucketSize_min"] = 5;
-        np["numBuckets"] = 3;
-        nlohmann::json profiles = nlohmann::json::array();
-
-        nlohmann::json p1;
-        p1["first_year"] = 0;
-        p1["last_year"] = 2026;
-        p1["algorithm"] = "argon2id";
-        nlohmann::json p1_params;
-        p1_params["version"] = "1.3";
-        p1_params["iterations"] = 2;
-        p1_params["memory_mib"] = 512;
-        p1_params["parallelism"] = 4;
-        p1_params["salt"] = "SALT_LTE_2026_OsF28YVFuHHpraRI";
-        p1["params"] = p1_params;
-        profiles.push_back(p1);
-
-        nlohmann::json p2;
-        p2["first_year"] = 2027;
-        p2["last_year"] = 2027;
-        p2["algorithm"] = "argon2id";
-        nlohmann::json p2_params;
-        p2_params["version"] = "1.3";
-        p2_params["iterations"] = 3;
-        p2_params["memory_mib"] = 512;
-        p2_params["parallelism"] = 4;
-        p2_params["salt"] = "SALT_EQ_2027_oc1TA4DMVWazMjFV";
-        p2["params"] = p2_params;
-        profiles.push_back(p2);
-
-        np["hashProfiles"] = profiles;
-        return np;
+        return test_network_params();
     }
 
     // Connect to the node, drain its hello, send a nodeHello_v1 with custom
@@ -3606,6 +3739,163 @@ public:
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(CapacitySuite);
+
+// ---------------------------------------------------------------------------
+// DuplicateIdSuite: duplicate node id resolution
+// ---------------------------------------------------------------------------
+// When a node connection becomes established while another established
+// connection to the same remote node id exists (inbound or outbound), the
+// newly established connection wins: the older one is torn down with a
+// goodbye_v1 (shouldReconnect=false) and its tracked slot ends `closed`, so
+// the socket really closes and capacity is reclaimed.
+class DuplicateIdSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(DuplicateIdSuite);
+    CPPUNIT_TEST(testInboundDuplicateIdClosesOlder);
+    CPPUNIT_TEST(testOutboundDuplicateIdClosesOutbound);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testInboundDuplicateIdClosesOlder()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_capacity_config(home, 4, 4);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--debug",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        const std::string established = "hello_wait -> established (nodeHello_v1";
+
+        // First node connection establishes and is tracked.
+        TcpClient conn1(AF_INET, kTestPort);
+        answer_hello(conn1, "nodeHello_v1");
+        CPPUNIT_ASSERT(wait_for_output_count(proc, established, 1, 3000));
+
+        // A second node connection presenting the same remote id: the node
+        // resolves the duplicate and keeps the new connection.
+        TcpClient conn2(AF_INET, kTestPort);
+        answer_hello(conn2, "nodeHello_v1");
+        CPPUNIT_ASSERT(proc.wait_for_output("duplicate node id", 3000));
+        CPPUNIT_ASSERT(wait_for_output_count(proc, established, 2, 3000));
+
+        // The older connection is closed with a goodbye_v1 telling the peer
+        // not to reconnect.
+        const nlohmann::json goodbye = recv_goodbye_payload(conn1);
+        CPPUNIT_ASSERT_EQUAL(false, goodbye.at("shouldReconnect").get<bool>());
+        CPPUNIT_ASSERT(contains(goodbye.at("reason").get<std::string>(),
+                                "duplicate"));
+
+        // The surviving connection is fully usable: a signed ping is answered
+        // with a pong.
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(test_keypair());
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 4242;
+        dqvn::Message ping_msg(std::move(ping), state);
+        conn2.send_all(ping_msg.serialize());
+
+        const std::string pong_line = conn2.recv_line();
+        CPPUNIT_ASSERT_EQUAL(std::string("pong_v1"),
+                             nlohmann::json::parse(pong_line)
+                                 .at("msgType").get<std::string>());
+
+        conn1.close();
+        conn2.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // An outbound connection the node dials (a seeded fake peer) is the older
+    // duplicate once an inbound connection presents the same node id: the node
+    // keeps the new inbound and closes the outbound, so inbound and outbound
+    // ids are reconciled against each other.
+    void testOutboundDuplicateIdClosesOutbound()
+    {
+        const uint16_t fake_port = pick_free_port();
+        FakePeerServer fake(fake_port);
+
+        // Seed the node's peer cache so it dials the fake peer at startup.
+        TempConfigHome home;
+        std::filesystem::create_directories(home.path() + "/dqvn");
+        write_file(home.path() + "/dqvn/peer-cache.json",
+                   "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
+                       + std::to_string(fake_port) + " } ] }\n");
+
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery",
+             "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // The node dials the populated cache entry.
+        CPPUNIT_ASSERT_MESSAGE("node did not dial the seeded peer",
+                               fake.accept_one(5000));
+
+        // The connecting side waits for the listening peer's hello, so the
+        // fake peer sends its nodeHello_v1 first (id "test-node-id", the id
+        // make_node_hello_with_network presents), then reads the node's reply.
+        fake.send_all(
+            make_node_hello_with_network(test_network_params(), test_keypair()));
+        const std::string node_hello = fake.recv_line(5000);
+        CPPUNIT_ASSERT(contains(node_hello, "nodeHello_v1"));
+
+        // The outbound connection establishes and is tracked by the node.
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "established outbound connection to 127.0.0.1:"
+                + std::to_string(fake_port), 5000));
+
+        // An inbound connection presenting the same node id resolves the
+        // duplicate: the node keeps the new inbound and closes the outbound.
+        TcpClient inbound(AF_INET, kTestPort);
+        ::usleep(300 * 1000);
+        inbound.recv_line();          // the node's own nodeHello_v1
+        inbound.send_line(
+            make_node_hello_with_network(test_network_params(), test_keypair()));
+
+        CPPUNIT_ASSERT(proc.wait_for_output("duplicate node id", 5000));
+
+        // The fake peer (the closed outbound link) receives a goodbye_v1.
+        nlohmann::json goodbye;
+        for (int i = 0; i < 8 && goodbye.is_null(); ++i) {
+            const std::string frame = fake.recv_line(5000);
+            const nlohmann::json hdr = nlohmann::json::parse(frame);
+            if (hdr.at("msgType").get<std::string>() != "goodbye_v1")
+                continue;
+            const std::vector<uint8_t> raw = dqvn::Base64::decode(
+                hdr.at("payload").get<std::string>());
+            goodbye = nlohmann::json::parse(
+                std::string(reinterpret_cast<const char*>(raw.data()),
+                            raw.size()));
+        }
+        CPPUNIT_ASSERT_MESSAGE("no goodbye_v1 on the outbound connection",
+                               !goodbye.is_null());
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            "goodbye reason: "
+                + goodbye.value("reason", std::string("<none>")),
+            false, goodbye.at("shouldReconnect").get<bool>());
+
+        // The surviving inbound connection is usable: ping answered with pong.
+        dqvn::ComponentState state("test-node-id");
+        state.set_keypair(test_keypair());
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 77;
+        dqvn::Message ping_msg(std::move(ping), state);
+        inbound.send_all(ping_msg.serialize());
+        const std::string pong_line = inbound.recv_line();
+        CPPUNIT_ASSERT_EQUAL(std::string("pong_v1"),
+                             nlohmann::json::parse(pong_line)
+                                 .at("msgType").get<std::string>());
+
+        fake.close();
+        inbound.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(DuplicateIdSuite);
 
 // ---------------------------------------------------------------------------
 // ClientCacheSuite: TOFU lifecycle and subscription cleanup tests

@@ -211,6 +211,42 @@ OutboundConnectionManager::stop()
     handler_ = nullptr;
 }
 
+std::optional<Peer>
+OutboundConnectionManager::current_peer() const
+{
+    if (!current_candidate_)
+        return std::nullopt;
+    return current_candidate_->first;
+}
+
+void
+OutboundConnectionManager::close_with_goodbye(const std::string& reason,
+                                              bool shouldReconnect)
+{
+    if (stopped_)
+        return;
+
+    // Nothing established: fall back to a plain stop (closes any socket and
+    // cancels the timers without a goodbye).
+    if (remote_id_.empty() || !socket_) {
+        stop();
+        return;
+    }
+
+    Log::info() << "outbound connection manager: closing connection to "
+                << remote_id_ << " (" << sanitize_utf8(reason) << ")";
+
+    stopped_ = true;
+    running_ = false;
+
+    cancel_tcp_timer();
+    cancel_hello_timer();
+    // send_goodbye_and_close() cancels the discovery and keepalive timers,
+    // writes the goodbye synchronously, then closes the socket.
+    send_goodbye_and_close(reason, shouldReconnect);
+    handler_ = nullptr;
+}
+
 void
 OutboundConnectionManager::try_next()
 {

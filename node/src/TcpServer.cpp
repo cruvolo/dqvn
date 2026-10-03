@@ -220,24 +220,6 @@ TcpServer::relay_to_all(const Message& msg,
 }
 
 void
-TcpServer::close_connection_at_idx(std::size_t conn_idx)
-{
-    // remote_id_ is private on PeerConnection, so we iterate to find the
-    // right entry by index.  This is O(n) but the connection count is
-    // bounded by max_nodes_ (typically tens, not thousands).
-    for (auto& weak : connections_) {
-        if (auto conn = weak.lock()) {
-            if (conn->conn_idx_ == conn_idx) {
-                conn->send_goodbye_and_close(
-                    "duplicate node id: closing older connection",
-                    true);
-                return;
-            }
-        }
-    }
-}
-
-void
 TcpServer::set_relay_callback(RelayCallback cb)
 {
     relay_callback_ = cb;
@@ -287,6 +269,19 @@ TcpServer::do_accept()
             // subscribeReq_v1 (and future broadcast messages) to other peers.
             if (relay_callback_)
                 conn->set_relay_callback(relay_callback_);
+
+            // Register the teardown callback for this slot so duplicate-id
+            // resolution -- decided in NodeState, possibly for a connection
+            // this one does not own -- can actually close the socket.  The
+            // weak_ptr keeps the callback valid only while the connection
+            // lives; remove_connection() clears the registration on teardown.
+            std::weak_ptr<PeerConnection> weak_conn = conn;
+            node_.set_connection_closer(
+                conn_idx,
+                [weak_conn](const std::string& reason) {
+                    if (auto locked = weak_conn.lock())
+                        locked->graceful_close(reason);
+                });
 
             // Register the connection for graceful shutdown.  Expired
             // weak_ptrs from previous closed connections are pruned inline.

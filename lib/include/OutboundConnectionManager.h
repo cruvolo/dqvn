@@ -148,8 +148,22 @@ public:
     // Safe to call from any thread (posts through the io_context).
     void stop();
 
+    // Gracefully close an established connection: send goodbye_v1 carrying
+    // `reason` and `shouldReconnect`, then close the socket and stop.  The
+    // caller uses this to drop a connection that a higher layer has decided
+    // must go (e.g. the node's duplicate-id resolution), where the peer must
+    // not immediately redial, so shouldReconnect is usually false.  Equivalent
+    // to stop() when no connection is established.
+    void close_with_goodbye(const std::string& reason, bool shouldReconnect);
+
     // True when between start() and a successful or exhausted callback.
     bool running() const { return running_; }
+
+    // The peer this manager is connected to (or is currently attempting), or
+    // nullopt before a candidate is chosen.  After a successful handshake this
+    // is the peer the socket actually reaches, which may differ from any peer
+    // the caller had in mind: selection is the manager's own.
+    std::optional<Peer> current_peer() const;
 
     // Send a message over the established socket.  Logs at trace level
     // for ping_v1 and pong_v1 (including the id field), and at debug

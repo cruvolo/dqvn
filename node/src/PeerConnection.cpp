@@ -352,6 +352,11 @@ PeerConnection::handle_frame(const std::string& line)
                                                    parsed->header().msgId)) {
                     return;
                 }
+
+                // Record the peer's identity (type and id) so duplicate node
+                // ids are detectable across inbound and outbound connections.
+                record_peer_identity(ConnectionType::node,
+                                     hello.userAgent, hello.comment);
             } else {
                 // Same capacity gate for clients: a node that is full of
                 // clients still accepts node connections, and vice versa.
@@ -365,8 +370,10 @@ PeerConnection::handle_frame(const std::string& line)
                     static_cast<const ClientHelloPayload&>(parsed->payload());
                 remote_pubkey_pem_ = hello.publicKey;
 
-                // Mark this connection as a client connection.
-                node_.connections()[conn_idx_].type = ConnectionType::client;
+                // Mark this connection as a client connection and record its
+                // identity in the tracked slot.
+                record_peer_identity(ConnectionType::client,
+                                     hello.userAgent, hello.comment);
 
                 // Create runtime state for this client immediately so it
                 // exists before any subscribeReq can arrive.
@@ -421,11 +428,22 @@ PeerConnection::handle_frame(const std::string& line)
                         << ", id=" << remote_id_ << ")";
             set_state(ConnectionState::established);
 
-            // Check for duplicate node id across all connections.  If
-            // another connection shares this remote_id, the older one is
-            // closed by NodeState (state set to closed; the read loop will
-            // tear it down asynchronously).
-            node_.check_duplicate_node_id(remote_id_, conn_idx_);
+            // Duplicate node id resolution.  This connection just won the
+            // race, so any other established node connection (inbound or
+            // outbound) with the same remote id is now the older one and is
+            // torn down through its registered closer -- the socket actually
+            // closes, rather than a state flag being set with no effect.
+            if (msg_type == "nodeHello_v1") {
+                const std::size_t closed =
+                    node_.close_duplicate_node_connections(remote_id_,
+                                                           conn_idx_);
+                if (closed > 0) {
+                    Log::info() << "connection " << origin_
+                                << ": closed " << closed
+                                << " duplicate node connection(s) for id "
+                                << remote_id_;
+                }
+            }
 
             // Start the keepalive timer for the established connection.
             // The timer fires periodically (every ~10s) and checks whether
@@ -674,6 +692,32 @@ void
 PeerConnection::set_relay_callback(RelayCallback cb)
 {
     relay_callback_ = cb;
+}
+
+void
+PeerConnection::graceful_close(const std::string& reason)
+{
+    // shouldReconnect=false: the node is healthy, the peer must not redial
+    // immediately (it would only be treated as a duplicate again).
+    send_goodbye_and_close(reason, false);
+}
+
+void
+PeerConnection::record_peer_identity(ConnectionType type,
+                                     const std::string& user_agent,
+                                     const std::string& comment)
+{
+    if (conn_idx_ >= node_.connections().size())
+        return;
+
+    Connection& slot = node_.connections()[conn_idx_];
+    slot.type = type;
+    PeerInfo info;
+    info.id = remote_id_;
+    info.pubkey = remote_pubkey_pem_;
+    info.userAgent = user_agent;
+    info.comment = comment;
+    slot.peer_info = std::move(info);
 }
 
 bool

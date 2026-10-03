@@ -31,39 +31,79 @@ NodeState::remove_connection(size_t idx)
     Log::debug() << "connection index " << idx
                  << ": removing from state tracking";
     connections_[idx].state = ConnectionState::closed;
+    // The owner is gone; drop its teardown callback so it cannot be invoked
+    // (and cannot keep a destroyed owner alive).
+    clear_connection_closer(idx);
     // The slot remains in the vector for now; reclamation arrives with a
     // later milestone that manages connection lifecycle more actively.
 }
 
-std::size_t
-NodeState::check_duplicate_node_id(const std::string& remote_id,
-                                    std::size_t new_idx)
+void
+NodeState::set_connection_closer(std::size_t idx, ConnectionCloser closer)
 {
-    if (remote_id.empty() || new_idx >= connections_.size())
-        return static_cast<std::size_t>(-1);
+    closers_[idx] = std::move(closer);
+}
 
+void
+NodeState::clear_connection_closer(std::size_t idx)
+{
+    closers_.erase(idx);
+}
+
+std::size_t
+NodeState::close_duplicate_node_connections(const std::string& remote_id,
+                                            std::size_t new_idx)
+{
+    if (remote_id.empty())
+        return 0;
+
+    // Collect the matching slots first: invoking a closer tears that
+    // connection down, which mutates the vector through remove_connection().
+    std::vector<std::size_t> duplicates;
     for (std::size_t i = 0; i < connections_.size(); ++i) {
         if (i == new_idx)
             continue;
-        if (connections_[i].type != ConnectionType::node)
+        const Connection& c = connections_[i];
+        if (c.type != ConnectionType::node)
             continue;
-        if (connections_[i].state != ConnectionState::established)
+        if (c.state != ConnectionState::established)
             continue;
-        if (!connections_[i].peer_info)
+        if (!c.peer_info || c.peer_info->id != remote_id)
             continue;
-        if (connections_[i].peer_info->id != remote_id)
-            continue;
-
-        // Found a duplicate established connection at an older index.
-        // Mark it as closed; the read loop will detect the state change
-        // and tear down the socket asynchronously.
-        Log::info() << "node: duplicate node id " << remote_id
-                    << " connection at idx " << i
-                    << " is older, closing it";
-        connections_[i].state = ConnectionState::closed;
-        return i;
+        duplicates.push_back(i);
     }
-    return static_cast<std::size_t>(-1);
+
+    for (const std::size_t i : duplicates) {
+        Log::info() << "node: duplicate node id " << remote_id
+                    << ": closing connection at idx " << i;
+        connections_[i].state = ConnectionState::closing;
+
+        // Run the owner's closer (a copy: it may erase its own registration
+        // through remove_connection()).  It drives the slot to `closed`.
+        const auto it = closers_.find(i);
+        if (it != closers_.end() && it->second) {
+            const ConnectionCloser closer = it->second;
+            closer("duplicate node id");
+        } else {
+            // No owner registered a closer: we cannot close the socket, so
+            // surface it rather than leaving a half-open connection behind.
+            Log::error() << "node: duplicate node id " << remote_id
+                         << ": connection at idx " << i
+                         << " has no teardown callback";
+            connections_[i].state = ConnectionState::closed;
+        }
+    }
+    return duplicates.size();
+}
+
+std::size_t
+NodeState::find_by_peer(const Peer& peer) const
+{
+    for (std::size_t i = 0; i < connections_.size(); ++i) {
+        if (connections_[i].peer == peer)
+            return i;
+    }
+    return npos;
 }
 
 std::size_t
