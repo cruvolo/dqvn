@@ -399,6 +399,12 @@ PeerConnection::handle_frame(const std::string& line)
                         << ", id=" << remote_id_ << ")";
             set_state(ConnectionState::established);
 
+            // Check for duplicate node id across all connections.  If
+            // another connection shares this remote_id, the older one is
+            // closed by NodeState (state set to closed; the read loop will
+            // tear it down asynchronously).
+            node_.check_duplicate_node_id(remote_id_, conn_idx_);
+
             // Start the keepalive timer for the established connection.
             // The timer fires periodically (every ~10s) and checks whether
             // a ping should be sent or a pong has timed out.
@@ -493,6 +499,10 @@ PeerConnection::handle_frame(const std::string& line)
         } else if (msg_type == "subscribeReq_v1") {
             try {
                 handle_subscribe_req(*parsed);
+                // Relay to other peers after local handling.  The TcpServer
+                // sets this callback when the connection is created.
+                if (relay_callback_)
+                    relay_callback_(*parsed);
             } catch (const std::exception& e) {
                 Log::warn() << "connection " << origin_
                             << ": error handling subscribeReq_v1: "
@@ -636,6 +646,12 @@ PeerConnection::handle_discovery_req(const Message& msg)
 
     Log::debug() << "connection " << origin_
                  << ": sent nodeDiscoveryResp with " << count << " peers";
+}
+
+void
+PeerConnection::set_relay_callback(RelayCallback cb)
+{
+    relay_callback_ = cb;
 }
 
 void
@@ -1039,6 +1055,22 @@ PeerConnection::send_message(
             socket_, boost::asio::buffer(wire),
             handle_result);
     }
+}
+
+void
+PeerConnection::relay_message(const Message& msg)
+{
+    // Only relay on established connections; silently ignore otherwise
+    // (the caller is expected to have validated, but the connection may
+    // have dropped between check and send).
+    if (state_ != ConnectionState::established
+        && state_ != ConnectionState::pong_wait) {
+        Log::debug() << "connection " << origin_
+                     << ": relay_message skipped (state="
+                     << static_cast<int>(state_) << ")";
+        return;
+    }
+    send_message(msg);
 }
 
 void

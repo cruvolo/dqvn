@@ -91,6 +91,7 @@ TcpServer::TcpServer(boost::asio::io_context& io,
                      int idle_ping_interval,
                      int idle_ping_timeout,
                      int pong_timeout,
+                     int max_nodes,
                      const std::string& bind_addr,
                      uint16_t port)
     : acceptor_(io)
@@ -102,6 +103,7 @@ TcpServer::TcpServer(boost::asio::io_context& io,
     , idle_ping_interval_(idle_ping_interval)
     , idle_ping_timeout_(idle_ping_timeout)
     , pong_timeout_(pong_timeout)
+    , max_nodes_(max_nodes)
     , port_(port)
 {
     if (bind_addr == "IP_ADDR_ANY") {
@@ -201,6 +203,45 @@ TcpServer::close_all(const std::string& reason, bool shouldReconnect)
 }
 
 void
+TcpServer::relay_to_all(const Message& msg,
+                         const std::set<std::string>& exclude_ids)
+{
+    for (auto& weak : connections_) {
+        if (auto conn = weak.lock()) {
+            if (conn->origin().empty())
+                continue;
+            if (exclude_ids.count(conn->remote_id_))
+                continue;
+            conn->relay_message(msg);
+        }
+    }
+}
+
+void
+TcpServer::close_connection_at_idx(std::size_t conn_idx)
+{
+    // remote_id_ is private on PeerConnection, so we iterate to find the
+    // right entry by index.  This is O(n) but the connection count is
+    // bounded by max_nodes_ (typically tens, not thousands).
+    for (auto& weak : connections_) {
+        if (auto conn = weak.lock()) {
+            if (conn->conn_idx_ == conn_idx) {
+                conn->send_goodbye_and_close(
+                    "duplicate node id: closing older connection",
+                    true);
+                return;
+            }
+        }
+    }
+}
+
+void
+TcpServer::set_relay_callback(RelayCallback cb)
+{
+    relay_callback_ = cb;
+}
+
+void
 TcpServer::do_accept()
 {
     acceptor_.async_accept(
@@ -217,6 +258,26 @@ TcpServer::do_accept()
                 return;
             }
 
+            // Enforce max_nodes threshold for inbound node connections.
+            if (max_nodes_ > 0) {
+                int established_node_count = 0;
+                for (const Connection& c : node_.connections()) {
+                    if (c.type == ConnectionType::node
+                        && c.state == ConnectionState::established) {
+                        ++established_node_count;
+                    }
+                }
+                if (established_node_count >= max_nodes_) {
+                    Log::warn() << "rejecting inbound connection: "
+                                << "at maxNodes capacity ("
+                                << established_node_count << "/"
+                                << max_nodes_ << ")";
+                    boost::system::error_code close_ec;
+                    socket.close(close_ec);
+                    return;
+                }
+            }
+
             // Allocate a connection slot in the node's tracking list, then
             // create and start the PeerConnection handler.
             const size_t conn_idx = node_.add_connection({});
@@ -229,6 +290,11 @@ TcpServer::do_accept()
                                                          idle_ping_interval_,
                                                          idle_ping_timeout_,
                                                          pong_timeout_);
+
+            // Pass the broadcast relay callback so the connection can forward
+            // subscribeReq_v1 (and future broadcast messages) to other peers.
+            if (relay_callback_)
+                conn->set_relay_callback(relay_callback_);
 
             // Register the connection for graceful shutdown.  Expired
             // weak_ptrs from previous closed connections are pruned inline.

@@ -1,0 +1,132 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: GPLv3 only
+
+#ifndef DQVN_NODE_NODENODECONNECTIONMANAGER_H
+#define DQVN_NODE_NODENODECONNECTIONMANAGER_H
+
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/steady_timer.hpp>
+
+#include <cstddef>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <Message.h>
+#include <OutboundConnectionManager.h>
+#include <PeerCache.h>
+
+#include "NodeState.h"
+
+namespace dqvn::node
+{
+
+    // Node-to-node outbound connection manager.
+    //
+    // Orchestrates multiple OutboundConnectionManager instances to maintain
+    // outbound peer connections up to the configured maxNodes limit.  Selects
+    // peers from the PeerCache, starts/fills slots as connections succeed or
+    // fail, and handles duplicate-node-id resolution (closing the older
+    // connection when a duplicate is detected).
+    //
+    // Also provides a relay interface for broadcasting validated messages to
+    // all established outbound peers, excluding those already in seenBy.
+    class NodeNodeConnectionManager
+    {
+    public:
+        // Construct the manager.  `max_nodes` limits the total number of
+        // established node connections (inbound + outbound).  The remaining
+        // parameters are passed through to each OutboundConnectionManager.
+        NodeNodeConnectionManager(boost::asio::io_context& io,
+                                  NodeState& node,
+                                  dqvn::PeerCache& peer_cache,
+                                  const std::string& network,
+                                  int max_nodes,
+                                  int max_retries,
+                                  int tcp_timeout,
+                                  int max_clock_skew,
+                                  int hello_timeout,
+                                  int peer_discovery_interval,
+                                  int idle_ping_timeout,
+                                  int pong_timeout);
+
+        // Not copyable or movable (holds steady_timer and async callbacks).
+        NodeNodeConnectionManager(const NodeNodeConnectionManager&) = delete;
+        NodeNodeConnectionManager& operator=(const NodeNodeConnectionManager&)
+            = delete;
+
+        // Begin the peer-selection loop: immediately tries to fill outbound
+        // connection slots, then re-checks on a periodic timer.
+        void start();
+
+        // Stop all outbound OCMs and the selection timer.  Sends goodbye_v1
+        // on each established connection.  Safe to call when not running.
+        void stop();
+
+        // The number of established outbound connections.
+        std::size_t size() const { return outbound_.size(); }
+
+        // Relay `msg` to every established outbound connection whose remote_id
+        // is not in `exclude_ids`.  The caller is responsible for having
+        // called msg.prepare_for_relay() if the message is being forwarded.
+        void send_to_all(const Message& msg,
+                         const std::set<std::string>& exclude_ids);
+
+    private:
+        // One tracked outbound connection handle.
+        struct OutboundHandle {
+            std::shared_ptr<OutboundConnectionManager> ocm;
+            std::string remote_id;
+            dqvn::Peer peer;
+        };
+
+        // Pick peers from the cache and start OCM instances for each
+        // available slot.  Called on startup and on the selection timer.
+        void select_and_connect();
+
+        // Completion handler for each OCM's ConnectHandler.  Records the
+        // result and checks for duplicate remote ids.
+        void on_connection_result(
+            std::shared_ptr<boost::asio::ip::tcp::socket> socket,
+            std::string remote_id,
+            std::string error_msg,
+            const dqvn::Peer& peer,
+            std::shared_ptr<OutboundConnectionManager> ocm);
+
+        // Check whether `remote_id` is already connected (in any established
+        // inbound or outbound connection).  If so, close the older connection.
+        // Returns true when a duplicate older connection was found and closed.
+        bool check_duplicate_id(const std::string& remote_id,
+                                const std::string& our_handle_desc);
+
+        // Selection timer handler.  Re-fires select_and_connect() and re-arms.
+        void on_selection_timer(const boost::system::error_code& ec);
+
+        boost::asio::io_context& io_;
+        NodeState& node_;
+        dqvn::PeerCache& peer_cache_;
+        std::string network_;
+
+        int max_nodes_ = 30;
+        int max_retries_ = 3;
+        int tcp_timeout_ = 5;
+        int max_clock_skew_ = 60;
+        int hello_timeout_ = 10;
+        int peer_discovery_interval_ = 300;
+        int idle_ping_timeout_ = 90;
+        int pong_timeout_ = 30;
+
+        // Active outbound handles.  Shared_ptr references keep the OCM
+        // objects alive; they are removed when the connection drops or is
+        // stopped.
+        std::vector<OutboundHandle> outbound_;
+
+        boost::asio::steady_timer selection_timer_;
+        bool running_ = false;
+        bool stopped_ = false;
+    };
+
+} // namespace dqvn::node
+
+#endif // DQVN_NODE_NODENODECONNECTIONMANAGER_H

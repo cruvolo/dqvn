@@ -9,10 +9,12 @@
 
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <ClientCache.h>
+#include <Message.h>
 #include <PeerCache.h>
 
 #include "NodeState.h"
@@ -53,9 +55,10 @@ public:
     // keypair, and connection tracking -- it must outlive the io_context
     // this server runs on.  Every failure path (unparseable address, open,
     // bind, listen) throws boost::system::system_error, so a bind failure is
-    // fatal to the node.  `idle_ping_interval`, `idle_ping_timeout`, and
-    // `pong_timeout` configure the keepalive controller used by each
-    // PeerConnection (see KeepaliveController).
+    // fatal to the node.  `max_nodes` limits the total number of established
+    // node connections (inbound + outbound); 0 means unlimited.  The remaining
+    // parameters configure the keepalive controller used by each PeerConnection
+    // (see KeepaliveController).
     TcpServer(boost::asio::io_context& io,
               NodeState& node,
               dqvn::PeerCache& cache,
@@ -65,6 +68,7 @@ public:
               int idle_ping_interval,
               int idle_ping_timeout,
               int pong_timeout,
+              int max_nodes = 0,
               const std::string& bind_addr = "IP_ADDR_ANY",
               uint16_t port = kDefaultPort);
 
@@ -80,6 +84,29 @@ public:
     // attempt to reconnect.
     void close_all(const std::string& reason, bool shouldReconnect);
 
+    // Relay `msg` to every established inbound connection whose remote_id
+    // is not in `exclude_ids`.  Logs at debug level for each skipped or
+    // relayed connection.  The caller is responsible for having called
+    // msg.prepare_for_relay() if the message is being forwarded.
+    void relay_to_all(const Message& msg,
+                      const std::set<std::string>& exclude_ids);
+
+    // Register that the PeerConnection at `conn_idx` should be closed.
+    // Locks the weak reference, sends goodbye_v1 and closes the socket.
+    // Used by NodeState duplicate-node-id resolution to tear down the
+    // older connection.  Silently returns when the weak reference has
+    // already expired (the connection closed concurrently).
+    void close_connection_at_idx(std::size_t conn_idx);
+
+    // Type for relaying broadcast messages to other peers.  The callback is
+    // invoked from PeerConnection's established dispatch for messages that
+    // the node should relay (subscribeReq_v1, etc.).
+    using RelayCallback = std::function<void(Message& msg)>;
+
+    // Set the relay callback for outbound broadcast forwarding.  The
+    // callback is passed through to each new PeerConnection.
+    void set_relay_callback(RelayCallback cb);
+
 private:
     void do_accept();
 
@@ -92,8 +119,11 @@ private:
     int idle_ping_interval_ = 60;
     int idle_ping_timeout_ = 90;
     int pong_timeout_ = 30;
+    int max_nodes_ = 0;
     uint16_t port_ = 0;
     std::string family_note_;   // e.g. "ipv6 dual-stack" or "ipv4 only"
+
+    RelayCallback relay_callback_;
 
     // Weak references to all active PeerConnection objects.  Each entry is
     // registered when the connection is accepted and removed (via

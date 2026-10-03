@@ -30,7 +30,7 @@ node_version.h: $(TOPDIR)/$(OUTDIR)/stamp
 #
 EXES = dqvn-node$E
 
-dqvn-node_CXXFILES = dqvn-node.cpp TcpServer.cpp NodeState.cpp PeerConnection.cpp
+dqvn-node_CXXFILES = dqvn-node.cpp TcpServer.cpp NodeState.cpp PeerConnection.cpp NodeNodeConnectionManager.cpp
 #dqvn-node_CFILES = file3.c file4.c
 dqvn-node_OBJS = $(dqvn-node_CFILES:.c=$O) $(dqvn-node_CXXFILES:.cpp=$O)
 dqvn-node_LIBS = $(LIB_DQVN) $(LIB_BOOST_PROGRAM_OPTIONS) $(LIB_BOOST_ASIO)

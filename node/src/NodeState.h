@@ -61,6 +61,15 @@ namespace dqvn::node
         // in the vector; slot reclamation comes with a later milestone.
         void remove_connection(size_t idx);
 
+        // Check whether an established connection at an index other than
+        // `new_idx` shares the same `remote_id`.  If so, the older connection
+        // is closed (its state is set to `closed` so its read loop will tear
+        // it down asynchronously).  Returns the index of the older connection
+        // when a duplicate was found and closed, or `npos` when there is no
+        // collision.
+        std::size_t check_duplicate_node_id(const std::string& remote_id,
+                                            std::size_t new_idx);
+
         // The addresses the node listens on, for the NodeHelloPayload.
         const std::vector<std::string>& listening_on() const
         {

@@ -35,6 +35,37 @@ NodeState::remove_connection(size_t idx)
     // later milestone that manages connection lifecycle more actively.
 }
 
+std::size_t
+NodeState::check_duplicate_node_id(const std::string& remote_id,
+                                    std::size_t new_idx)
+{
+    if (remote_id.empty() || new_idx >= connections_.size())
+        return static_cast<std::size_t>(-1);
+
+    for (std::size_t i = 0; i < connections_.size(); ++i) {
+        if (i == new_idx)
+            continue;
+        if (connections_[i].type != ConnectionType::node)
+            continue;
+        if (connections_[i].state != ConnectionState::established)
+            continue;
+        if (!connections_[i].peer_info)
+            continue;
+        if (connections_[i].peer_info->id != remote_id)
+            continue;
+
+        // Found a duplicate established connection at an older index.
+        // Mark it as closed; the read loop will detect the state change
+        // and tear down the socket asynchronously.
+        Log::info() << "node: duplicate node id " << remote_id
+                    << " connection at idx " << i
+                    << " is older, closing it";
+        connections_[i].state = ConnectionState::closed;
+        return i;
+    }
+    return static_cast<std::size_t>(-1);
+}
+
 void
 NodeState::update_connection_discovery_resp(size_t idx, int64_t ts)
 {

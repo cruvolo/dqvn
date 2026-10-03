@@ -30,6 +30,7 @@
 #include <libdqvn.h>
 
 #include "node_version.h"
+#include "NodeNodeConnectionManager.h"
 #include "NodeState.h"
 #include "TcpServer.h"
 
@@ -400,13 +401,14 @@ main(int argc, char* argv[])
         // Owned here so the IRC peer clients live for the life of io_context;
         // they are destroyed (closing their sockets) after io.run() returns.
         std::vector<std::unique_ptr<dqvn::IrcClient>> irc_clients;
-        // The TcpServer is created later (after peer_cache and listen
-        // addresses are resolved); the signal handler uses a pointer so it
-        // can send goodbye_v1 on all connections during shutdown.
+        // The signal handler is created before the TcpServer and
+        // NodeNodeConnectionManager, so both use a pointer pattern.
         dqvn::node::TcpServer* server_ptr = nullptr;
+        dqvn::node::NodeNodeConnectionManager* outbound_mgr_ptr = nullptr;
         boost::asio::signal_set signals(io, SIGINT, SIGTERM);
         signals.async_wait(
-            [&io, &irc_clients, &server_ptr](const boost::system::error_code& ec, int signum) {
+            [&io, &irc_clients, &server_ptr, &outbound_mgr_ptr]
+            (const boost::system::error_code& ec, int signum) {
                 if (ec)
                     return;
                 const std::string sig_name =
@@ -421,6 +423,8 @@ main(int argc, char* argv[])
                     server_ptr->close_all(
                         "node shutting down (signal " + sig_name + ")",
                         false);
+                if (outbound_mgr_ptr)
+                    outbound_mgr_ptr->stop();
                 io.stop();
             });
 
@@ -517,6 +521,7 @@ main(int argc, char* argv[])
                                 cfg.node_idle_ping_interval(),
                                 cfg.node_idle_ping_timeout(),
                                 cfg.node_pong_timeout(),
+                                cfg.node_max_nodes(),
                                 listen_addr, listen_port);
         server_ptr = &server;
         server.start();
@@ -540,6 +545,52 @@ main(int argc, char* argv[])
                             << "\" has no usable IRC settings; peer discovery disabled";
             }
         }
+        // Start the outbound node-to-node connection manager.  This fires the
+        // initial peer selection immediately, then re-checks on a periodic
+        // timer (peerDiscoveryInterval).  It is started after the TCP server
+        // so inbound connections from our outbound attempts can be accepted
+        // (and the server is needed for async I/O on the outbound sockets).
+        dqvn::node::NodeNodeConnectionManager outbound_mgr(
+            io, *node_state, peer_cache, active->name,
+            cfg.node_max_nodes(),
+            cfg.node_max_retries(),
+            cfg.node_tcp_timeout(),
+            cfg.node_max_clock_skew(),
+            cfg.node_hello_timeout(),
+            cfg.node_peer_discovery_interval(),
+            cfg.node_idle_ping_timeout(),
+            cfg.node_pong_timeout());
+        outbound_mgr_ptr = &outbound_mgr;
+        outbound_mgr.start();
+
+        // Set up the broadcast relay callback so inbound connections can
+        // forward broadcast messages (subscribeReq_v1, etc.) to outbound
+        // peers and to other inbound connections that haven't seen it yet.
+        server.set_relay_callback(
+            [&outbound_mgr, node_state, &server]
+            (dqvn::Message& msg)
+            {
+                // Check TTL before preparing for the next hop.
+                if (msg.header().ttl <= 0)
+                    return;
+
+                // Decrement TTL and append this node's id to seenBy.  The
+                // original signature remains valid: ttl and seenBy are not
+                // in the signature input per protocol.md.
+                msg.prepare_for_relay(node_state->id());
+
+                // Build exclusion set from seenBy (including the hop we
+                // just added) so no peer receives the same message twice.
+                std::set<std::string> exclude;
+                for (const auto& id : msg.header().seenBy)
+                    exclude.insert(id);
+
+                // Relay to inbound connections (clients and nodes).
+                server.relay_to_all(msg, exclude);
+                // Relay to outbound connections.
+                outbound_mgr.send_to_all(msg, exclude);
+            });
+
         io.run();
     } catch (const std::exception& e) {
         // After daemonize() stderr is /dev/null, so also report through the

@@ -67,6 +67,26 @@ namespace dqvn::node
         // The human-readable origin string ("host:port") of the remote peer.
         const std::string& origin() const { return origin_; }
 
+        // Relay a validated message through this connection.  Delegates to
+        // send_message() but assumes the caller has already validated the
+        // message and that this connection is in `established` state.  Logs
+        // at debug level.  Does nothing when the connection is not
+        // established or is closing/closed.
+        void relay_message(const Message& msg);
+
+        // Callback type for relaying a broadcast message to other peers.
+        // Invoked by the connection when it receives a message that should
+        // be forwarded (subscribeReq_v1, etc.).  The callback is set by
+        // TcpServer when the connection is created and routes through the
+        // relay_broadcast function in dqvn-node.cpp.  The message is passed
+        // as mutable so the relay can modify header fields (TTL, seenBy).
+        using RelayCallback = std::function<void(Message& msg)>;
+
+        // Set the relay callback for this connection.  The callback is
+        // invoked from the established dispatch for messages that the node
+        // should relay (e.g. subscribeReq_v1).
+        void set_relay_callback(RelayCallback cb);
+
     private:
         // Maximum accepted frame size.  A single DQVN message is well under
         // 1 MiB; this limit prevents memory exhaustion from a slow-drip peer
@@ -169,6 +189,7 @@ namespace dqvn::node
         boost::asio::streambuf read_buf_;
         dqvn::KeepaliveController keepalive_;
         uint64_t total_bytes_ = 0;
+        RelayCallback relay_callback_;
     };
 
 } // namespace dqvn::node

@@ -938,4 +938,24 @@ Message::validate_incoming(const crypto::KeyPair& src_key,
     }
 }
 
+void
+Message::prepare_for_relay(const std::string& local_node_id)
+{
+    // Decrement TTL, clamping at 0 so a zero-TTL relayed message is not
+    // forwarded further by the next hop (but can still be consumed locally).
+    if (header_.ttl > 0)
+        --header_.ttl;
+
+    // Append the local node's id to seenBy unless already present (e.g. a
+    // loop caused the message to return to a node that already saw it).
+    if (std::find(header_.seenBy.begin(), header_.seenBy.end(), local_node_id)
+        == header_.seenBy.end()) {
+        header_.seenBy.push_back(local_node_id);
+    }
+
+    // No re-signing needed: ttl and seenBy are NOT part of the signature
+    // input per protocol.md (see Message constructor for the canonicalized
+    // field list).
+}
+
 } // namespace dqvn

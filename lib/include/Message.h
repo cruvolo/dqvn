@@ -346,7 +346,14 @@ namespace dqvn
                                int max_clock_skew) const;
 
         const MsgHeader& header() const { return header_; }
+        MsgHeader& header_mutable() { return header_; }
         const MsgPayload& payload() const { return *payload_; }
+
+        // Prepare the message for relay to the next hop.  Decrements TTL and
+        // appends the local node id to seenBy.  Does NOT re-sign: the signature
+        // input does not include ttl or seenBy (see protocol.md), so the original
+        // signature remains valid.
+        void prepare_for_relay(const std::string& local_node_id);
 
     private:
         // Private default constructor: only used by deserialize() when the
