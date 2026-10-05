@@ -727,6 +727,32 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
                                msg->header().msgId);
         return;
     }
+
+    // A message must come from the peer on this connection, with one
+    // exception: a node-to-node link carries broadcast and source-routed
+    // messages relayed from a third party, whose src names that originator
+    // rather than the relaying node.  Being relayable is a property of the
+    // message's semantics -- only a one-hop message is addressed to the peer
+    // at the other end -- so only those are held to its identity.  A
+    // connection with a client at either end is never a relay path and stays
+    // strict for every message.
+    const bool node_to_node = (type_ == ConnectionType::node)
+                              && (remote_type_ == ConnectionType::node);
+    const bool one_hop =
+        msg->payload().semantics() == MessageSemantics::one_hop;
+    if ((!node_to_node || one_hop) && msg->header().src != remote_id_) {
+        Log::warn() << "outbound connection manager: "
+                    << "message src \"" << msg->header().src
+                    << "\" is not the peer on this connection (\""
+                    << remote_id_ << "\")";
+        send_error_v1(msg->header().msgId,
+                      ERR_SRC_MISMATCH,
+                      "message src \"" + msg->header().src
+                          + "\" is not the identity of the peer on this "
+                          "connection");
+        return;
+    }
+
     try {
         const crypto::Ed25519KeyPair peer_key =
             crypto::Ed25519KeyPair::load_public_key_pem(
@@ -1038,6 +1064,12 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
         throw std::invalid_argument(
             "expected hello, got " + msg_type);
     }
+
+    // Record what the peer is: with this manager's own type it decides
+    // whether the connection is node-to-node, and so whether a relayed
+    // message (src naming a third-party originator) may arrive on it.
+    remote_type_ = (msg_type == "nodeHello_v1") ? ConnectionType::node
+                                                : ConnectionType::client;
 
     // Decode the payload.
     const std::string payload_json_str = [&]() {
@@ -1494,6 +1526,7 @@ OutboundConnectionManager::fail_attempt(const std::string& reason)
     current_candidate_.reset();
     remote_id_.clear();
     remote_pubkey_pem_.clear();
+    remote_type_ = ConnectionType::unknown;
 
     if (stopped_)
         return;

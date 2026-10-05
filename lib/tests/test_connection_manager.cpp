@@ -98,6 +98,7 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPubkeyMismatchSendsErrorV1);
     CPPUNIT_TEST(testDisconnectHandlerOnPeerClose);
     CPPUNIT_TEST(testSendMessageAfterDisconnectIsSafe);
+    CPPUNIT_TEST(testSrcMismatchRejected);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -111,6 +112,7 @@ public:
     void testPubkeyMismatchSendsErrorV1();
     void testDisconnectHandlerOnPeerClose();
     void testSendMessageAfterDisconnectIsSafe();
+    void testSrcMismatchRejected();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectionManagerSuite);
@@ -1555,5 +1557,117 @@ OutboundConnectionManagerSuite::testSendMessageAfterDisconnectIsSafe()
     mgr->stop();
     acceptor.close();
     server_thread.join();
+    fs::remove_all(tmp_dir);
+}
+
+void
+OutboundConnectionManagerSuite::testSrcMismatchRejected()
+{
+    using namespace dqvn;
+
+    // The connecting manager verifies an established message with the key the
+    // peer presented in its hello, and the signature covers src, so a message
+    // claiming another originator would otherwise be accepted as that
+    // identity.  It must be refused with ERR_SRC_MISMATCH instead.
+    boost::asio::io_context server_io;
+    boost::asio::ip::tcp::acceptor acceptor(server_io);
+    boost::asio::ip::tcp::endpoint listen_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    acceptor.open(listen_ep.protocol());
+    acceptor.bind(listen_ep);
+    acceptor.listen(1);
+
+    const uint16_t listen_port = acceptor.local_endpoint().port();
+
+    auto server_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState server_state("mismatch-server-id");
+    server_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
+
+    std::atomic<int> error_num(-1);
+
+    std::thread server_thread(
+        [&acceptor, &server_io, &server_state, &error_num]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(server_io);
+            acceptor.accept(sock, ec);
+            if (ec)
+                return;
+            if (!serve_hello(sock, server_state))
+                return;
+
+            // A ping signed with this connection's key but claiming a
+            // different originator.
+            ComponentState impostor("some-other-id");
+            impostor.set_keypair(server_state.keypair());
+            auto ping = std::make_unique<PingPayload>();
+            ping->id = 5;
+            Message msg(std::move(ping), impostor);
+            boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
+            if (ec)
+                return;
+
+            // The manager must answer with error_v1 / ERR_SRC_MISMATCH
+            // rather than a pong.
+            boost::asio::streambuf buf;
+            boost::asio::read_until(sock, buf, '\n', ec);
+            if (ec)
+                return;
+            std::istream is(&buf);
+            std::string line;
+            std::getline(is, line);
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            try {
+                const Message resp = Message::deserialize(line);
+                if (resp.header().msgType == "error_v1") {
+                    const auto& err =
+                        static_cast<const ErrorPayload&>(resp.payload());
+                    error_num.store(err.errorNum);
+                }
+            } catch (...) {
+                // error_num stays -1
+            }
+            // Returning closes the socket, which lets the manager's read
+            // loop end and io.run() return.
+        });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-src-mismatch-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    PeerCache cache((tmp_dir / "peers.json").string());
+
+    const Peer peer{boost::asio::ip::make_address("127.0.0.1"), listen_port};
+    cache.add("test", peer);
+
+    auto client_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(client_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-src-mismatch-test",
+               nlohmann::json::object(),
+               0, 1, 60, 10, 0, 0, 0,
+               [](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                  std::string,
+                  std::string) {});
+
+    io.run();
+
+    server_thread.join();
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "a message claiming another src must be refused with ERR_SRC_MISMATCH",
+        29, error_num.load());
+
+    mgr->stop();
+    acceptor.close();
     fs::remove_all(tmp_dir);
 }

@@ -295,6 +295,7 @@ other problem.  Uses source routing.
 | 26 | `ERR_NONCE_MISSING`        | nonce field is empty or absent |
 | 27 | `ERR_SIGNATURE_MISMATCH`   | signature does not match source key |
 | 28 | `ERR_PAYLOAD_INVALID`      | payload semantic validation failed |
+| 29 | `ERR_SRC_MISMATCH`         | src is not the identity of the peer on the connection |
 | 40 | `ERR_NETWORK_MISMATCH`     | networkParams incompatible differences |
 | 41 | `ERR_HELLO_TIMEOUT`        | no valid hello received within timeout |
 | 42 | `ERR_CLIENT_AUTH_FAIL`     | client public key does not match stored TOFU identity |

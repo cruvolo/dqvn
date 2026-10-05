@@ -471,6 +471,30 @@ PeerConnection::handle_frame(const std::string& line)
                           "no peer public key available");
             return;
         }
+        // A message must come from the peer on this connection, with one
+        // exception: a node-to-node link carries broadcast and source-routed
+        // messages relayed from a third party, whose src names that
+        // originator rather than the relaying node.  Being relayable is a
+        // property of the message's semantics -- only a one-hop message is
+        // addressed to this peer alone -- so a node-to-node link holds only
+        // those to the peer's identity.  A connection with a client at either
+        // end is never a relay path and stays strict for every message.
+        const bool node_to_node = peer_type() == ConnectionType::node;
+        const bool one_hop =
+            parsed->payload().semantics() == MessageSemantics::one_hop;
+        if ((!node_to_node || one_hop) && parsed->header().src != remote_id_) {
+            Log::warn() << "connection " << origin_
+                        << ": message src \"" << parsed->header().src
+                        << "\" is not the peer on this connection (\""
+                        << remote_id_ << "\")";
+            send_error_v1(parsed->header().msgId,
+                          ERR_SRC_MISMATCH,
+                          "message src \"" + parsed->header().src
+                              + "\" is not the identity of the peer on this "
+                              "connection");
+            return;
+        }
+
         try {
             const crypto::Ed25519KeyPair peer_key =
                 crypto::Ed25519KeyPair::load_public_key_pem(

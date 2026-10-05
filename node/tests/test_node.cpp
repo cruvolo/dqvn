@@ -1148,6 +1148,7 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testBadPayloadEncodingSendsErrorV1);
     CPPUNIT_TEST(testUnknownMsgTypeInDeserializeSendsErrorV1);
     CPPUNIT_TEST(testSrcDestLoopbackSendsErrorV1);
+    CPPUNIT_TEST(testSrcMismatchSendsErrorV1);
     CPPUNIT_TEST(testTtlNonPositiveSendsErrorV1);
     CPPUNIT_TEST(testIssuedAtNonPositiveSendsErrorV1);
     CPPUNIT_TEST(testExpiresAtInvalidSendsErrorV1);
@@ -1541,16 +1542,18 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established", 3000));
 
-        // Build a valid ping_v1 message, then modify the serialized JSON
-        // to set src=dest="x" (non-"*") for ERR_SRC_DEST_LOOPBACK (20).
+        // Build a valid ping_v1 message, then modify the serialized JSON so
+        // that dest equals src (the connection's own id, non-"*") for
+        // ERR_SRC_DEST_LOOPBACK (20).  src has to stay the identity the
+        // connection established, or ERR_SRC_MISMATCH would be reported
+        // first.
         dqvn::ComponentState state("test-client-id");
         state.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
         dqvn::Message msg(std::move(ping), state);
         nlohmann::json j = nlohmann::json::parse(msg.serialize());
-        j["dest"] = "x";
-        j["src"] = "x";
+        j["dest"] = "test-client-id";
         const std::string wire = j.dump() + "\n";
         const std::string sent_msg_id = msg.header().msgId;
 
@@ -1568,6 +1571,86 @@ public:
         CPPUNIT_ASSERT_EQUAL(sent_msg_id,
                              payload.at("inResponseTo").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(20, payload.at("errorNum").get<int>());
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testSrcMismatchSendsErrorV1()
+    {
+        // A peer signs with the key it presented in its hello, and the
+        // signature covers the src field, so a message claiming to originate
+        // from someone else would verify if it were not rejected outright.
+        // A generic message and a subscribeReq_v1 claiming another client's
+        // id are both refused: the subscription index is keyed by src, so
+        // accepting the latter would let one peer subscribe on another's
+        // behalf.
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp = test_keypair();
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // A ping_v1 signed with this connection's key, but claiming a
+        // different originator.
+        dqvn::ComponentState impostor("some-other-client-id");
+        impostor.set_keypair(kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 7;
+        dqvn::Message ping_msg(std::move(ping), impostor);
+        client.send_all(ping_msg.serialize());
+
+        {
+            const nlohmann::json hdr =
+                nlohmann::json::parse(client.recv_line());
+            CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                                 hdr.at("msgType").get<std::string>());
+            const std::vector<uint8_t> raw =
+                dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+            const nlohmann::json payload =
+                nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+            CPPUNIT_ASSERT_EQUAL(ping_msg.header().msgId,
+                                 payload.at("inResponseTo").get<std::string>());
+            CPPUNIT_ASSERT_EQUAL(29, payload.at("errorNum").get<int>());
+        }
+
+        // The mismatch is logged, and the ping was not answered.
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "is not the peer on this connection", 2000));
+
+        // The same for a subscribeReq_v1 claiming another client's identity:
+        // refused, and no subscription is registered for it.
+        dqvn::ComponentState victim("victim-client-id");
+        victim.set_keypair(kp);
+        auto sub = std::make_unique<dqvn::SubscribeReqPayload>();
+        sub->callsigns.push_back("K2CR");
+        sub->after = 0;
+        dqvn::Message sub_msg(std::move(sub), victim);
+        client.send_all(sub_msg.serialize());
+
+        {
+            const nlohmann::json hdr =
+                nlohmann::json::parse(client.recv_line());
+            CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                                 hdr.at("msgType").get<std::string>());
+            const std::vector<uint8_t> raw =
+                dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+            const nlohmann::json payload =
+                nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+            CPPUNIT_ASSERT_EQUAL(29, payload.at("errorNum").get<int>());
+        }
+        CPPUNIT_ASSERT(!contains(proc.err(), "subscribed to"));
+        CPPUNIT_ASSERT(!contains(proc.err(), "is not the connected client"));
+
         client.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }

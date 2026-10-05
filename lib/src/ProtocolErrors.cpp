@@ -55,6 +55,7 @@ protocol_error_message(int err)
         {ERR_NONCE_MISSING,         "nonce field is empty"},
         {ERR_SIGNATURE_MISMATCH,    "Signature does not match source key"},
         {ERR_PAYLOAD_INVALID,       "Payload semantic validation failed"},
+        {ERR_SRC_MISMATCH,          "Source does not match the connection peer identity"},
 
         // Protocol-level semantic errors
         {ERR_NETWORK_MISMATCH,      "Network parameters differ from local configuration"},

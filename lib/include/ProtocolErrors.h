@@ -53,6 +53,7 @@ enum ProtocolError : int {
     ERR_NONCE_MISSING = 26,           // nonce field is empty or absent
     ERR_SIGNATURE_MISMATCH = 27,      // signature does not match source key
     ERR_PAYLOAD_INVALID = 28,         // payload semantic validation failed
+    ERR_SRC_MISMATCH = 29,            // src is not the identity of the peer on the connection
 
     // --- Protocol-level semantic errors (40-59) ---
     // Higher-level protocol negotiation errors that occur when two peers

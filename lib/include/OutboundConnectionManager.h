@@ -360,6 +360,12 @@ private:
     // on_message_read() and on_hello_written() (where succeed() is called).
     std::string remote_id_;
 
+    // What the hello revealed the remote to be (node or client).  With this
+    // manager's own `type_` it says whether the connection is node-to-node,
+    // which decides whether a message may be relayed through it (see
+    // dispatch_established).
+    ConnectionType remote_type_ = ConnectionType::unknown;
+
     // Remote peer's public key PEM captured during hello validation, used
     // to validate incoming messages in dispatch_established.
     std::string remote_pubkey_pem_;
