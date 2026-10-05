@@ -513,14 +513,19 @@ test_connection_command(const po::variables_map& vm,
                            const auto now = dqvn::now();
 
                            try {
+                               // subscribeReq_v1 is one-hop: it is addressed
+                               // to the node this client is connected to, not
+                               // to the broadcast wildcard, and is never
+                               // relayed onward.
                                dqvn::Message msg(
                                    std::move(payload),
                                    client_state,
-                                   "*",
+                                   remote_id,
                                    now + 30);
 
                                mgr->send_message(msg);
-                               Log::info() << "test-connection: subscribeReq_v1 sent ("
+                               Log::info() << "test-connection: subscribeReq_v1 sent to "
+                                           << remote_id << " ("
                                            << subscribe_patterns.size() << " pattern(s))";
                            } catch (const std::exception& e) {
                                Log::warn() << "test-connection: failed to send subscribeReq_v1: "

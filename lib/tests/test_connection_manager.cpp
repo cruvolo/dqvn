@@ -1021,10 +1021,11 @@ OutboundConnectionManagerSuite::testSubscribeReqSentAfterHandshake()
 
     std::atomic<bool> subscribe_received(false);
     std::string subscribe_payload_json;
+    std::string subscribe_dest;
 
     std::thread server_thread(
         [&acceptor, &server_state, listen_port, &server_io,
-         &subscribe_received, &subscribe_payload_json]()
+         &subscribe_received, &subscribe_payload_json, &subscribe_dest]()
     {
         boost::system::error_code ec;
         boost::asio::ip::tcp::socket sock(server_io);
@@ -1077,6 +1078,7 @@ OutboundConnectionManagerSuite::testSubscribeReqSentAfterHandshake()
             try {
                 const Message msg = Message::deserialize(line);
                 if (msg.header().msgType == "subscribeReq_v1") {
+                    subscribe_dest = msg.header().dest;
                     subscribe_payload_json = [&]() {
                         const std::vector<uint8_t> bytes =
                             Base64::decode(msg.header().payload);
@@ -1129,14 +1131,16 @@ OutboundConnectionManagerSuite::testSubscribeReqSentAfterHandshake()
                0,       // idlePingTimeout (0 = disabled)
                0,       // pongTimeout (0 = disabled)
                [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
-                   std::string /*remote_id*/,
+                   std::string remote_id,
                    std::string error) {
                    handler_called = true;
                    handler_error = std::move(error);
 
                    // Send subscribeReq_v1 synchronously after the handshake
                    // completes, just as the client application would after
-                   // receiving a successful connection callback.
+                   // receiving a successful connection callback.  The request
+                   // is one-hop, so it is addressed to the node we are
+                   // connected to rather than to the broadcast wildcard.
                    auto payload =
                        std::make_unique<SubscribeReqPayload>();
                    payload->callsigns = expected_callsigns;
@@ -1144,7 +1148,7 @@ OutboundConnectionManagerSuite::testSubscribeReqSentAfterHandshake()
 
                    const int64_t now = dqvn::now();
                    Message msg(std::move(payload), state,
-                               "*", now + 30);
+                               remote_id, now + 30);
                    mgr->send_message(msg, nullptr, true /* sync */);
                });
 
@@ -1173,6 +1177,14 @@ OutboundConnectionManagerSuite::testSubscribeReqSentAfterHandshake()
     CPPUNIT_ASSERT_EQUAL(
         static_cast<int64_t>(0),
         sub_payload["after"].get<int64_t>());
+
+    // subscribeReq_v1 is one-hop, so it is addressed to the node we are
+    // connected to, not to the broadcast wildcard.
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "subscribeReq_v1 must be addressed to the connected node, got \""
+            + subscribe_dest + "\"",
+        std::string("test-server-id"), subscribe_dest);
+    CPPUNIT_ASSERT(subscribe_dest != "*");
 
     // Clean up.
     mgr->stop();

@@ -101,7 +101,7 @@ public:
 
     // Type for relaying broadcast messages to other peers.  The callback is
     // invoked from PeerConnection's established dispatch for messages that
-    // the node should relay (qso_v1, qsl_v1, subscribeReq_v1).
+    // the node should relay (qso_v1, qsl_v1).
     using RelayCallback = std::function<void(Message& msg)>;
 
     // Set the relay callback for outbound broadcast forwarding.  The

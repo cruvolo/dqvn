@@ -1199,6 +1199,180 @@ IdentitySuite::testClientIdentityPersistsAcrossRuns()
     CPPUNIT_ASSERT_EQUAL(first_key, cfg2["client"]["clientKeyPair"].get<std::string>());
 }
 
+namespace
+{
+    // Read one '\n'-terminated frame from `fd` into `line`, buffering any
+    // excess in `buf`, waiting up to timeout_ms for data.  Returns false on
+    // timeout, error, or close.
+    bool
+    read_frame_line(int fd, int timeout_ms, std::string& buf, std::string& line)
+    {
+        for (;;) {
+            const std::string::size_type nl = buf.find('\n');
+            if (nl != std::string::npos) {
+                line = buf.substr(0, nl);
+                buf.erase(0, nl + 1);
+                return true;
+            }
+            struct pollfd pfd;
+            pfd.fd = fd;
+            pfd.events = POLLIN;
+            if (::poll(&pfd, 1, timeout_ms) <= 0)
+                return false;
+            char chunk[4096];
+            const ssize_t n = ::recv(fd, chunk, sizeof(chunk), 0);
+            if (n <= 0)
+                return false;
+            buf.append(chunk, static_cast<std::size_t>(n));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SubscribeSuite: the destination of the client's subscribeReq_v1
+// ---------------------------------------------------------------------------
+// subscribeReq_v1 is one-hop: the client addresses it to the node it is
+// connected to, naming that node's id, and never to the broadcast wildcard
+// "*".  This runs the real client binary against a fake node that completes
+// the handshake and captures the request it receives.
+class SubscribeSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(SubscribeSuite);
+    CPPUNIT_TEST(testSubscribeReqAddressedToConnectedNode);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testSubscribeReqAddressedToConnectedNode();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(SubscribeSuite);
+
+void
+SubscribeSuite::testSubscribeReqAddressedToConnectedNode()
+{
+    using namespace dqvn;
+
+    // --- Fake node: listen on a loopback port the kernel picks ---
+    const int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    CPPUNIT_ASSERT(listen_fd >= 0);
+    const int one = 1;
+    ::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    sockaddr_in sa{};
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(0);
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CPPUNIT_ASSERT_EQUAL(0, ::bind(listen_fd,
+                                   reinterpret_cast<const sockaddr*>(&sa),
+                                   sizeof(sa)));
+    CPPUNIT_ASSERT_EQUAL(0, ::listen(listen_fd, 1));
+    socklen_t sa_len = sizeof(sa);
+    CPPUNIT_ASSERT_EQUAL(0, ::getsockname(listen_fd,
+                                          reinterpret_cast<sockaddr*>(&sa),
+                                          &sa_len));
+    const uint16_t fake_port = ntohs(sa.sin_port);
+
+    const std::string fake_node_id = "fake-node-id";
+    auto kp = dqvn::crypto::Ed25519KeyPair::generate();
+
+    std::atomic<bool> subscribe_seen(false);
+    std::string subscribe_dest;
+    std::string subscribe_payload_json;
+
+    std::thread server([&]() {
+        struct pollfd pfd;
+        pfd.fd = listen_fd;
+        pfd.events = POLLIN;
+        if (::poll(&pfd, 1, 10000) <= 0)
+            return;
+        const int fd = ::accept(listen_fd, nullptr, nullptr);
+        if (fd < 0)
+            return;
+
+        // Greet the client with a nodeHello_v1 whose network parameters match
+        // the ones the client's configuration advertises.
+        {
+            ComponentState server_state(fake_node_id);
+            server_state.set_keypair(
+                std::make_shared<crypto::Ed25519KeyPair>(kp));
+            auto nh = std::make_unique<NodeHelloPayload>();
+            nh->id = fake_node_id;
+            nh->userAgent = "fake-node";
+            nh->publicKey = kp.public_key_pem();
+            nh->listeningOn.push_back("127.0.0.1:" +
+                                      std::to_string(fake_port));
+            nh->networkParams = nlohmann::json::object();
+            nh->networkParams["name"] = "test";
+            nh->networkParams["bucketSize_min"] = 5;
+            nh->networkParams["numBuckets"] = 3;
+            nh->networkParams["hashProfiles"] = nlohmann::json::array();
+
+            Message msg(std::move(nh), server_state, "*", dqvn::now() + 30);
+            const std::string wire = msg.serialize();
+            ::send(fd, wire.data(), wire.size(), MSG_NOSIGNAL);
+        }
+
+        // Read frames until the subscribeReq_v1 arrives: the client sends its
+        // clientHello and a discovery request first.
+        std::string buf;
+        std::string line;
+        for (int i = 0; i < 8; ++i) {
+            if (!read_frame_line(fd, 5000, buf, line))
+                break;
+            try {
+                const Message m = Message::deserialize(line);
+                if (m.header().msgType == "subscribeReq_v1") {
+                    subscribe_dest = m.header().dest;
+                    const std::vector<uint8_t> raw =
+                        Base64::decode(m.header().payload);
+                    subscribe_payload_json = Bytes::to_string(raw);
+                    subscribe_seen.store(true);
+                    break;
+                }
+            } catch (...) {
+                // Ignore a frame that does not parse.
+            }
+        }
+        ::close(fd);
+    });
+
+    // --- Point the client at the fake node and run it ---
+    const TempConfigHome home;
+    std::filesystem::create_directories(home.path() + "/dqvn");
+    {
+        std::ofstream cache(home.path() + "/dqvn/peer-cache.json");
+        cache << "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
+              << fake_port << " } ] }\n";
+    }
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+
+    const CommandResult r = run_client_in_config_home(
+        home.path(),
+        {"test-connection", "--config", cfg.path(), "--no-discovery",
+         "--subscribe", "K2CR"});
+
+    server.join();
+    ::close(listen_fd);
+
+    CPPUNIT_ASSERT_MESSAGE("the client did not connect and subscribe",
+                           subscribe_seen.load());
+
+    // One-hop: the destination is the connected node's id, not "*".
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "subscribeReq_v1 was addressed to \"" + subscribe_dest + "\"",
+        fake_node_id, subscribe_dest);
+    CPPUNIT_ASSERT(subscribe_dest != "*");
+
+    // The requested callsign and its three glob variants.
+    const nlohmann::json payload =
+        nlohmann::json::parse(subscribe_payload_json);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(4),
+                         payload.at("callsigns").size());
+
+    CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.out,
+                            "subscribeReq_v1 sent to " + fake_node_id));
+}
+
 // Report each test's outcome on stdout as it runs: "PASS <name>" or
 // "FAIL <name>".  Detailed failure diagnostics are printed at the end by the
 // CompilerOutputter.  Mirrors the library's test suite so the two share

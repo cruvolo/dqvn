@@ -537,12 +537,10 @@ PeerConnection::handle_frame(const std::string& line)
                               + e.what());
             }
         } else if (msg_type == "subscribeReq_v1") {
+            // subscribeReq_v1 is one-hop: it is addressed to this node and is
+            // handled here, never relayed to other peers.
             try {
                 handle_subscribe_req(*parsed);
-                // Relay to other peers after local handling.  The TcpServer
-                // sets this callback when the connection is created.
-                if (relay_callback_)
-                    relay_callback_(*parsed);
             } catch (const std::exception& e) {
                 Log::warn() << "connection " << origin_
                             << ": error handling subscribeReq_v1: "
@@ -779,11 +777,9 @@ PeerConnection::reject_over_capacity(const std::string& msg_id,
 void
 PeerConnection::handle_subscribe_req(const Message& msg)
 {
-    // Subscriptions belong to the originating client -- the header's src --
-    // not to the connection the request arrived on.  A subscribeReq is a
-    // broadcast message, so it may reach this node relayed through node
-    // peers; there the connection's remote id is the relaying node, not the
-    // client that wants the QSL notices.
+    // The subscription belongs to the message's originator.  A subscribeReq
+    // is one-hop: the client addresses it to the node it is connected to, so
+    // src is the client on this connection.
     const std::string& subscriber = msg.header().src;
 
     Log::debug() << "connection " << origin_
@@ -799,21 +795,23 @@ PeerConnection::handle_subscribe_req(const Message& msg)
     for (const std::string& glob : sub_req.callsigns)
         node_.add_client_subscription(subscriber, glob);
 
-    // Refresh the runtime state when the subscriber is connected here (it is
-    // created at clientHello).  A relayed request comes from a client that is
-    // connected to another node and has no runtime state here; its
-    // subscription is still recorded in the index above.
+    // Refresh the runtime state of the connected client (created at
+    // clientHello).  This cannot normally fail: a message is only handled
+    // when its src is the identity this connection established at hello, so a
+    // one-hop request always comes from the client whose runtime state
+    // exists.  The branch is kept as a defense in depth, and the subscription
+    // is recorded in the index above either way.
     auto* rt = node_.client_runtime_state(subscriber);
     if (rt) {
         rt->subscriptions = sub_req.callsigns;
     } else {
-        Log::debug() << "connection " << origin_
-                     << ": no local runtime state for subscriber "
-                     << subscriber << " (relayed request)";
+        Log::warn() << "connection " << origin_
+                    << ": subscribeReq_v1 src \"" << subscriber
+                    << "\" is not the connected client \""
+                    << remote_id_ << "\"";
     }
 
-    // Confirm to the originator, which is not necessarily the peer on this
-    // connection.  The response travels back the way the request came.
+    // Confirm to the client over this connection.
     auto resp = std::make_unique<SubscribeRespPayload>();
     resp->callsigns = sub_req.callsigns;
     Message response(std::move(resp), node_, subscriber, now + 30);

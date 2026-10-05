@@ -276,7 +276,7 @@ TcpServer::do_accept()
                                                          max_clients_);
 
             // Pass the broadcast relay callback so the connection can forward
-            // subscribeReq_v1 (and future broadcast messages) to other peers.
+            // broadcast messages (qso_v1, qsl_v1) to other peers.
             if (relay_callback_)
                 conn->set_relay_callback(relay_callback_);
 
