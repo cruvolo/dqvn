@@ -18,6 +18,7 @@
 // spawned child inherits it.
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -30,13 +31,21 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <Base64.h>
+#include <Message.h>
+#include <Util.h>
 
 #include <Bytes.h>
 #include <crypto/Ed25519KeyPair.h>
