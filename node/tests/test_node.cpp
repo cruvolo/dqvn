@@ -502,14 +502,27 @@ write_quiet_logging_config(const TempConfigHome& home)
 // return its path.  Only the "node" object is patched, so the default "test"
 // network profile (and its hash params, which the hello frames must match) is
 // untouched.  The capacity tests use this with spawn_node_with_config_home.
+//
+// `peer_discovery_interval` (seconds), when positive, also sets
+// node.peerDiscoveryInterval, which is what the outbound selection timer
+// re-arms with.  Tests that need more than the startup selection pass -- both
+// sides of a node-to-node connection, say -- set it small; the default 300s
+// means the second pass never happens inside a test.
 std::string
-write_capacity_config(const TempConfigHome& home, int max_nodes, int max_clients)
+write_capacity_config(const TempConfigHome& home, int max_nodes, int max_clients,
+                      int peer_discovery_interval = 0)
 {
     const std::string config_path = home.path() + "/capacity-config.jsonc";
-    write_file(config_path,
-               "{ \"node\": { \"advertiseAddr\": [ \"203.0.113.9:16230\" ],\n"
-               "            \"maxNodes\": " + std::to_string(max_nodes) + ",\n"
-               "            \"maxClients\": " + std::to_string(max_clients) + " } }\n");
+    std::string node_object =
+        "{ \"advertiseAddr\": [ \"203.0.113.9:16230\" ],\n"
+        "            \"maxNodes\": " + std::to_string(max_nodes) + ",\n"
+        "            \"maxClients\": " + std::to_string(max_clients);
+    if (peer_discovery_interval > 0) {
+        node_object += ",\n            \"peerDiscoveryInterval\": "
+                       + std::to_string(peer_discovery_interval);
+    }
+    node_object += " }";
+    write_file(config_path, "{ \"node\": " + node_object + " }\n");
     return config_path;
 }
 
@@ -2964,6 +2977,31 @@ make_node_hello_with_network(const nlohmann::json& network_params,
     return msg.serialize();
 }
 
+// Build a valid wire-format nodeHello_v1 frame presenting an explicit node id
+// and key.  Tests that stand up more than one fake peer node use this: two
+// peers both presenting test-node-id would be resolved as duplicates of each
+// other instead of counting as two separate connections.
+std::string
+make_node_hello_as(const std::string& node_id,
+                   const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp)
+{
+    std::shared_ptr<dqvn::crypto::Ed25519KeyPair> key = kp;
+    if (!key)
+        key = test_keypair();
+    dqvn::ComponentState state(node_id);
+    state.set_keypair(key);
+
+    auto nh = std::make_unique<dqvn::NodeHelloPayload>();
+    nh->id = node_id;
+    nh->userAgent = std::string("dqvn-test ") + dqvn::library_version();
+    nh->publicKey = key->public_key_pem();
+    nh->listeningOn.push_back("127.0.0.1:16230");
+    nh->networkParams = test_network_params();
+
+    dqvn::Message msg(std::move(nh), state);
+    return msg.serialize();
+}
+
 // Read one line-delimited DQVN frame from `client`, parse the header, and
 // return the decoded payload JSON.  Used by tests that need to inspect
 // error_v1 or other response payloads.
@@ -3551,6 +3589,10 @@ CPPUNIT_TEST_SUITE_REGISTRATION(PeerConnectionSuite);
 // over-capacity peer with error_v1 (ERR_TOO_MANY_NODES / ERR_TOO_MANY_CLIENTS)
 // and a goodbye_v1 with shouldReconnect=false.  Connections of the other type
 // keep being accepted, and a disconnect frees capacity again.
+//
+// node.maxNodes bounds the established node connections as a whole, inbound
+// and outbound, so the outbound dialer and the hello-time gate must agree on
+// the same total; the last test here covers that accounting.
 class CapacitySuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(CapacitySuite);
@@ -3558,6 +3600,7 @@ class CapacitySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testClientCapRejectsExtraClientButAcceptsNode);
     CPPUNIT_TEST(testNodeCapacityReclaimedAfterDisconnect);
     CPPUNIT_TEST(testClientCapacityReclaimedAfterDisconnect);
+    CPPUNIT_TEST(testOutboundConnectionsCountTowardMaxNodesOnce);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -3734,6 +3777,86 @@ public:
 
         client2.close();
         client3.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // A node's outbound connections count toward maxNodes exactly once.  The
+    // node dials two cached fake peers and both establish, so with maxNodes=3
+    // one slot is still free.  The selection pass must therefore report those
+    // two connections once, from the single shared count -- not once from the
+    // tracked connection list and again from the outbound manager's own handle
+    // list, which would read 4/3, declare the node full, and leave slots idle.
+    void testOutboundConnectionsCountTowardMaxNodesOnce()
+    {
+        const uint16_t fake_a_port = pick_free_port();
+        const uint16_t fake_b_port = pick_free_port();
+        FakePeerServer peer_a(fake_a_port);
+        FakePeerServer peer_b(fake_b_port);
+
+        // Seed the node's peer cache with both fake peers so it dials them.
+        TempConfigHome home;
+        std::filesystem::create_directories(home.path() + "/dqvn");
+        write_file(home.path() + "/dqvn/peer-cache.json",
+                   "{ \"test\": [\n"
+                   "  { \"address\": \"127.0.0.1\", \"port\": "
+                       + std::to_string(fake_a_port) + " },\n"
+                   "  { \"address\": \"127.0.0.1\", \"port\": "
+                       + std::to_string(fake_b_port) + " }\n"
+                   "] }\n");
+
+        // A short selection interval, so the periodic selection pass fires
+        // inside the test; the default (300s) never would.
+        const std::string config_path = write_capacity_config(home, 3, 4, 4);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--debug",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // The node dials both peers.  The connecting side reads the peer's
+        // hello before sending its own, so each fake peer sends its hello
+        // first and then reads the node's reply.  The two peers present
+        // distinct ids and keys: one id on both connections would be resolved
+        // as a duplicate pair rather than counted as two.
+        const auto peer_b_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+
+        CPPUNIT_ASSERT_MESSAGE("node did not dial the first seeded peer",
+                               peer_a.accept_one(5000));
+        peer_a.send_all(make_node_hello_as("fake-node-a", test_keypair()));
+        CPPUNIT_ASSERT(contains(peer_a.recv_line(5000), "nodeHello_v1"));
+
+        CPPUNIT_ASSERT_MESSAGE("node did not dial the second seeded peer",
+                               peer_b.accept_one(5000));
+        peer_b.send_all(make_node_hello_as("fake-node-b", peer_b_key));
+        CPPUNIT_ASSERT(contains(peer_b.recv_line(5000), "nodeHello_v1"));
+
+        // Both outbound connections establish and are tracked.
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "established outbound connection to 127.0.0.1:"
+                + std::to_string(fake_a_port), 5000));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "established outbound connection to 127.0.0.1:"
+                + std::to_string(fake_b_port), 5000));
+
+        // Two established node connections out of three: one slot free.  The
+        // next selection pass reports the honest total.  Counting the outbound
+        // connections twice would show 4/3 here (and log "at capacity").
+        CPPUNIT_ASSERT_MESSAGE(
+            "outbound connections were counted twice against maxNodes",
+            proc.wait_for_output("2/3 node connection slots used, 1 available",
+                                 10000));
+        CPPUNIT_ASSERT_MESSAGE("node declared itself full with a free slot",
+                               !contains(proc.err(), "at capacity"));
+
+        // With the single free slot and no peer left to fill it, selection
+        // settles rather than dialing again.
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "no eligible peers to connect to", 3000));
+
+        peer_a.close();
+        peer_b.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 };

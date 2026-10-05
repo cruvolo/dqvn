@@ -115,25 +115,32 @@ NodeNodeConnectionManager::select_and_connect()
     if (stopped_ || !running_)
         return;
 
-    // Count established inbound node connections.
-    int inbound_established = 0;
-    for (const Connection& conn : node_.connections()) {
-        if (conn.type == ConnectionType::node
-            && conn.state == ConnectionState::established) {
-            ++inbound_established;
-        }
-    }
+    // Capacity: max_nodes_ bounds the total number of established node
+    // connections, inbound and outbound.  NodeState::count_established()
+    // counts the tracked connection slots, and every outbound manager records
+    // its established connection in that same list -- so the count it returns
+    // is already the inbound + outbound total.  It is also the count
+    // PeerConnection's hello-time capacity gate uses, so the dialer and the
+    // gate agree on how full the node is.
+    //
+    // Do NOT add outbound_.size() on top: those connections are in the
+    // tracked list too, so adding the handles counts every established
+    // outbound connection twice, understates the free slots, and makes the
+    // node dial fewer peers than max_nodes_ allows.
+    const int current_total =
+        static_cast<int>(node_.count_established(ConnectionType::node));
+    const int available = max_nodes_ - current_total;
 
-    // Compute available slots.
-    const int current_total = inbound_established
-                              + static_cast<int>(outbound_.size());
-    int available = max_nodes_ - current_total;
     if (available <= 0) {
         Log::debug() << "node-to-node connection manager: "
                      << "at capacity (" << current_total
                      << "/" << max_nodes_ << "), skipping selection";
         return;
     }
+
+    Log::debug() << "node-to-node connection manager: " << current_total
+                 << "/" << max_nodes_ << " node connection slots used, "
+                 << available << " available";
 
     // Get all cached peers for the current network.
     const std::map<Peer, PeerInfo> candidates =
