@@ -147,10 +147,12 @@ libs: subdirs $(BUILDLIBS)
 DEPENDFILE=$(OUTDIR)/depend
 
 CXXFILES := $(foreach exe, $(BUILDEXES), $($(exe)_CXXFILES)) \
+	$(foreach exe, $(BUILDTESTS), $($(exe)_CXXFILES)) \
 	$(foreach lib, $(BUILDLIBS), $($(subst $(strip $A),,$(lib))_CXXFILES)) \
 	$(foreach lib, $(BUILDLIBS), $($(subst $(strip $D),,$(lib))_CXXFILES))
 
 CFILES := $(foreach exe, $(BUILDEXES), $($(exe)_CFILES)) \
+	$(foreach exe, $(BUILDTESTS), $($(exe)_CFILES)) \
 	$(foreach lib, $(BUILDLIBS), $($(subst $(strip $A),,$(lib))_CFILES)) \
 	$(foreach lib, $(BUILDLIBS), $($(subst $(strip $D),,$(lib))_CFILES))
 
