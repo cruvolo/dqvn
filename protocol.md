@@ -111,7 +111,7 @@ The connecting client should then make the following requests:
 * nodeDiscoveryReq_v1 -- to learn about peers on the network
 * subscribeReq_v1 -- to subscribe to QSL messages
 
-The node will respond with `nodeDiscoveryResp_v1` and `qsl_v1`.
+The node will respond with `nodeDiscoveryResp_v1` and `subscribeResp_v1`.
 
 ## Keepalive
 
@@ -359,10 +359,10 @@ Semantics: one hop, sent by node in response to Node discovery request.
 
 ## Client subscription request `subscribeReq_v1` payload
 
-Semantics: sent by client, broadcast.  Indicates callsigns that the client
-wants to get new QSL messages for.
+Semantics: sent by client, one-hop.  Indicates callsigns that the client wants
+to get new QSL messages for.
 
-```json
+```jsonc
 {
   "callsigns": [
     "CALL",
@@ -370,7 +370,7 @@ wants to get new QSL messages for.
     "*/CALL",
     "*/CALL/*"
   ],
-  "after": <unix time>
+  "after": <unix time> // optional
 }
 ```
 
@@ -395,7 +395,8 @@ callsigns that the node believes the client is currently subscribed to.
 
 ## QSO Submission `qso_v1` payload
 
-Semantics: sent by client, broadcast to all nodes
+Semantics: sent by client, broadcast to all nodes.  Nodes will accumulate qsos
+and store them for possible future hash collisions.
 
 ```json
 {
