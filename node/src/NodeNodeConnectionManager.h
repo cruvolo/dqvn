@@ -71,11 +71,15 @@ namespace dqvn::node
         // The number of established outbound connections.
         std::size_t size() const { return outbound_.size(); }
 
-        // Relay `msg` to every established outbound connection whose remote_id
-        // is not in `exclude_ids`.  The caller is responsible for having
-        // called msg.prepare_for_relay() if the message is being forwarded.
-        void send_to_all(const Message& msg,
-                         const std::set<std::string>& exclude_ids);
+        // Relay `msg` to every established outbound node connection whose
+        // remote_id is not in `exclude_ids`.  Every handle here is a node
+        // connection (the manager only dials nodes), so unlike the inbound
+        // relay there is no client to filter out.  The caller is responsible
+        // for having called msg.prepare_for_relay() if the message is being
+        // forwarded.
+        void relay_to_all_outbound_nodes(
+            const Message& msg,
+            const std::set<std::string>& exclude_ids);
 
     private:
         // One tracked outbound connection handle.

@@ -69,6 +69,11 @@ namespace dqvn::node
         // The human-readable origin string ("host:port") of the remote peer.
         const std::string& origin() const { return origin_; }
 
+        // The type recorded for this connection's tracked slot: node or
+        // client, or unknown before a hello has identified the peer.  Used by
+        // the server to keep client connections out of the node-to-node relay.
+        ConnectionType peer_type() const;
+
         // Gracefully tear this connection down: send goodbye_v1 with
         // shouldReconnect=false, then close the socket.  Safe from any state
         // and a no-op once the connection is closing or closed (the reason
@@ -85,16 +90,18 @@ namespace dqvn::node
         void relay_message(const Message& msg);
 
         // Callback type for relaying a broadcast message to other peers.
-        // Invoked by the connection when it receives a message that should
-        // be forwarded (subscribeReq_v1, etc.).  The callback is set by
-        // TcpServer when the connection is created and routes through the
-        // relay_broadcast function in dqvn-node.cpp.  The message is passed
-        // as mutable so the relay can modify header fields (TTL, seenBy).
+        // Invoked by the connection when it receives a message the node
+        // should forward (qso_v1, qsl_v1, subscribeReq_v1).  The callback is
+        // set by TcpServer when the connection is created and is the relay
+        // handler in dqvn-node.cpp, which prepares the message for the next
+        // hop and fans it out to the node's other connections.  The message
+        // is passed as mutable so the relay can modify header fields (TTL,
+        // seenBy, sourceRoute).
         using RelayCallback = std::function<void(Message& msg)>;
 
         // Set the relay callback for this connection.  The callback is
         // invoked from the established dispatch for messages that the node
-        // should relay (e.g. subscribeReq_v1).
+        // should relay (qso_v1, qsl_v1, subscribeReq_v1).
         void set_relay_callback(RelayCallback cb);
 
     private:

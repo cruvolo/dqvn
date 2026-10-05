@@ -941,6 +941,16 @@ Message::validate_incoming(const crypto::KeyPair& src_key,
 void
 Message::prepare_for_relay(const std::string& local_node_id)
 {
+    // A source-routed message names its remaining hops in sourceRoute, next
+    // hop first.  When this node is that next hop, consume it so the message
+    // advances along the route.  A sourceRoute whose head names some other
+    // node is left intact: the message is being flooded toward that node and
+    // this node is only passing it along.
+    if (!header_.sourceRoute.empty()
+        && header_.sourceRoute.front() == local_node_id) {
+        header_.sourceRoute.erase(header_.sourceRoute.begin());
+    }
+
     // Decrement TTL, clamping at 0 so a zero-TTL relayed message is not
     // forwarded further by the next hop (but can still be consumed locally).
     if (header_.ttl > 0)

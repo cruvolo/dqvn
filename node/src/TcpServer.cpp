@@ -205,17 +205,27 @@ TcpServer::close_all(const std::string& reason, bool shouldReconnect)
 }
 
 void
-TcpServer::relay_to_all(const Message& msg,
-                         const std::set<std::string>& exclude_ids)
+TcpServer::relay_to_all_inbound_nodes(
+    const Message& msg,
+    const std::set<std::string>& exclude_ids)
 {
     for (auto& weak : connections_) {
-        if (auto conn = weak.lock()) {
-            if (conn->origin().empty())
-                continue;
-            if (exclude_ids.count(conn->remote_id_))
-                continue;
-            conn->relay_message(msg);
-        }
+        auto conn = weak.lock();
+        if (!conn)
+            continue;
+        // Only node connections take part in the node-to-node flood.  A
+        // client connection is not a relay target: a client that subscribed
+        // gets its QSL notices from the node's own delivery, not from the
+        // relay.
+        if (conn->peer_type() != ConnectionType::node)
+            continue;
+        // A node connection whose identity is not yet known cannot be matched
+        // against seenBy, so it cannot be safely excluded from the flood.
+        if (conn->remote_id_.empty())
+            continue;
+        if (exclude_ids.count(conn->remote_id_))
+            continue;
+        conn->relay_message(msg);
     }
 }
 

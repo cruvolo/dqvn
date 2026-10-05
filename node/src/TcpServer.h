@@ -90,16 +90,18 @@ public:
     // attempt to reconnect.
     void close_all(const std::string& reason, bool shouldReconnect);
 
-    // Relay `msg` to every established inbound connection whose remote_id
-    // is not in `exclude_ids`.  Logs at debug level for each skipped or
-    // relayed connection.  The caller is responsible for having called
-    // msg.prepare_for_relay() if the message is being forwarded.
-    void relay_to_all(const Message& msg,
-                      const std::set<std::string>& exclude_ids);
+    // Relay `msg` to every established inbound *node* connection whose
+    // remote_id is not in `exclude_ids`.  Client connections are not relay
+    // targets -- only nodes participate in the node-to-node flood -- so a
+    // connection is skipped until a hello has identified it as a node.  The
+    // caller is responsible for having called msg.prepare_for_relay() if the
+    // message is being forwarded.
+    void relay_to_all_inbound_nodes(const Message& msg,
+                                    const std::set<std::string>& exclude_ids);
 
     // Type for relaying broadcast messages to other peers.  The callback is
     // invoked from PeerConnection's established dispatch for messages that
-    // the node should relay (subscribeReq_v1, etc.).
+    // the node should relay (qso_v1, qsl_v1, subscribeReq_v1).
     using RelayCallback = std::function<void(Message& msg)>;
 
     // Set the relay callback for outbound broadcast forwarding.  The

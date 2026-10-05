@@ -565,8 +565,9 @@ main(int argc, char* argv[])
         outbound_mgr.start();
 
         // Set up the broadcast relay callback so inbound connections can
-        // forward broadcast messages (subscribeReq_v1, etc.) to outbound
-        // peers and to other inbound connections that haven't seen it yet.
+        // forward broadcast messages (qso_v1, qsl_v1, subscribeReq_v1) to
+        // outbound peers and to other inbound node connections that have not
+        // seen the message yet.  Client connections are not relay targets.
         server.set_relay_callback(
             [&outbound_mgr, node_state, &server]
             (dqvn::Message& msg)
@@ -586,10 +587,10 @@ main(int argc, char* argv[])
                 for (const auto& id : msg.header().seenBy)
                     exclude.insert(id);
 
-                // Relay to inbound connections (clients and nodes).
-                server.relay_to_all(msg, exclude);
-                // Relay to outbound connections.
-                outbound_mgr.send_to_all(msg, exclude);
+                // Relay to the nodes this node accepted connections from.
+                server.relay_to_all_inbound_nodes(msg, exclude);
+                // Relay to the nodes this node dialed.
+                outbound_mgr.relay_to_all_outbound_nodes(msg, exclude);
             });
 
         io.run();

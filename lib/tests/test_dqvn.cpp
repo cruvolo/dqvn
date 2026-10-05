@@ -162,6 +162,9 @@ class MessageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testTtlOneHop);
     CPPUNIT_TEST(testTtlBroadcast);
     CPPUNIT_TEST(testTtlSourceRoute);
+    CPPUNIT_TEST(testPrepareForRelayTtlAndSeenBy);
+    CPPUNIT_TEST(testPrepareForRelayPopsOwnSourceRouteHop);
+    CPPUNIT_TEST(testPrepareForRelayKeepsForeignSourceRoute);
     CPPUNIT_TEST(testSignAndVerify);
     CPPUNIT_TEST(testTamperedPayloadFailsVerify);
     CPPUNIT_TEST(testTamperedHeaderFailsVerify);
@@ -198,6 +201,9 @@ public:
     void testTtlOneHop();
     void testTtlBroadcast();
     void testTtlSourceRoute();
+    void testPrepareForRelayTtlAndSeenBy();
+    void testPrepareForRelayPopsOwnSourceRouteHop();
+    void testPrepareForRelayKeepsForeignSourceRoute();
     void testSignAndVerify();
     void testTamperedPayloadFailsVerify();
     void testTamperedHeaderFailsVerify();
@@ -454,6 +460,111 @@ MessageSuite::testTtlSourceRoute()
     payload->errorMsg = "Not found";
     const dqvn::Message msg(std::move(payload), state, "*");
     CPPUNIT_ASSERT_EQUAL(30, msg.header().ttl);
+}
+
+// A relayed message has its TTL decremented (clamped at 0) and the relaying
+// node is appended to seenBy exactly once, without invalidating the signature:
+// neither field is part of the signature input.
+void
+MessageSuite::testPrepareForRelayTtlAndSeenBy()
+{
+    const dqvn::ComponentState state = make_test_state("node-origin");
+
+    auto payload = std::make_unique<dqvn::ErrorPayload>();
+    payload->origin = "node-origin";
+    payload->inResponseTo = "some-id";
+    payload->errorNum = 1;
+    payload->errorMsg = "boom";
+    dqvn::Message msg(std::move(payload), state, "*");
+
+    // The constructor seeds seenBy with the originator.
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1),
+                         msg.header().seenBy.size());
+    const std::string origin = msg.header().seenBy.front();
+    const int ttl_before = msg.header().ttl;
+
+    msg.prepare_for_relay("node-relay");
+
+    CPPUNIT_ASSERT_EQUAL(ttl_before - 1, msg.header().ttl);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2),
+                         msg.header().seenBy.size());
+    CPPUNIT_ASSERT_EQUAL(origin, msg.header().seenBy.front());
+    CPPUNIT_ASSERT_EQUAL(std::string("node-relay"),
+                         msg.header().seenBy.back());
+
+    // A message that loops back to a node it already passed through must not
+    // record that node twice.
+    msg.prepare_for_relay("node-relay");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2),
+                         msg.header().seenBy.size());
+
+    // TTL clamps at 0 rather than going negative.
+    while (msg.header().ttl > 0)
+        msg.prepare_for_relay("node-relay");
+    msg.prepare_for_relay("node-relay");
+    CPPUNIT_ASSERT_EQUAL(0, msg.header().ttl);
+
+    // The original signature is still valid after the header mutations.
+    CPPUNIT_ASSERT(msg.verify(*state.keypair()));
+}
+
+// sourceRoute names the remaining hops, next hop first.  A node that is the
+// next hop consumes its own entry so the message advances along the route.
+void
+MessageSuite::testPrepareForRelayPopsOwnSourceRouteHop()
+{
+    const dqvn::ComponentState state = make_test_state("node-origin");
+
+    auto payload = std::make_unique<dqvn::ErrorPayload>();
+    payload->origin = "node-origin";
+    payload->inResponseTo = "some-id";
+    payload->errorNum = 1;
+    payload->errorMsg = "boom";
+    std::vector<std::string> route = {"node-b", "node-c"};
+    dqvn::Message msg(std::move(payload), state, "node-c", 0, route);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2),
+                         msg.header().sourceRoute.size());
+
+    msg.prepare_for_relay("node-b");
+
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1),
+                         msg.header().sourceRoute.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("node-c"),
+                         msg.header().sourceRoute.front());
+    CPPUNIT_ASSERT(msg.verify(*state.keypair()));
+}
+
+// A node that is not the next hop leaves sourceRoute alone: the message is
+// still on its way to the node named at the head.
+void
+MessageSuite::testPrepareForRelayKeepsForeignSourceRoute()
+{
+    const dqvn::ComponentState state = make_test_state("node-origin");
+
+    auto payload = std::make_unique<dqvn::ErrorPayload>();
+    payload->origin = "node-origin";
+    payload->inResponseTo = "some-id";
+    payload->errorNum = 1;
+    payload->errorMsg = "boom";
+    std::vector<std::string> route = {"node-b", "node-c"};
+    dqvn::Message msg(std::move(payload), state, "node-c", 0, route);
+
+    msg.prepare_for_relay("node-x");
+
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2),
+                         msg.header().sourceRoute.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("node-b"),
+                         msg.header().sourceRoute.front());
+
+    // An empty route is likewise left alone.
+    auto plain = std::make_unique<dqvn::ErrorPayload>();
+    plain->origin = "node-origin";
+    plain->inResponseTo = "some-id";
+    plain->errorNum = 1;
+    plain->errorMsg = "boom";
+    dqvn::Message no_route(std::move(plain), state, "*");
+    no_route.prepare_for_relay("node-x");
+    CPPUNIT_ASSERT(no_route.header().sourceRoute.empty());
 }
 
 void

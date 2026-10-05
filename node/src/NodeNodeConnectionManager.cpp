@@ -382,7 +382,8 @@ NodeNodeConnectionManager::close_outbound(
                 << dqvn::format_address_port(peer.address.to_string(), peer.port)
                 << " (" << reason << ")";
 
-    // Drop the handle first: send_to_all() must never reach a closing OCM.
+    // Drop the handle first: relay_to_all_outbound_nodes() must never reach a
+    // closing OCM.
     outbound_.erase(
         std::remove_if(outbound_.begin(), outbound_.end(),
                        [&ocm](const OutboundHandle& h) { return h.ocm == ocm; }),
@@ -455,7 +456,7 @@ NodeNodeConnectionManager::on_selection_timer(
 }
 
 void
-NodeNodeConnectionManager::send_to_all(
+NodeNodeConnectionManager::relay_to_all_outbound_nodes(
     const Message& msg,
     const std::set<std::string>& exclude_ids)
 {

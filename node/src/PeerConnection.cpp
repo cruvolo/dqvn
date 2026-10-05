@@ -552,6 +552,21 @@ PeerConnection::handle_frame(const std::string& line)
                               std::string("error handling subscribeReq_v1: ")
                               + e.what());
             }
+        } else if (msg_type == "qso_v1" || msg_type == "qsl_v1") {
+            // QSO submissions and QSL notices are flooded across the node
+            // mesh: a node that receives one relays it onward to its other
+            // node connections so the whole network sees it.  The message
+            // may arrive over either kind of inbound connection -- a client
+            // submitting its own QSO, or a node flooding one it received --
+            // and both are relayed the same way.
+            //
+            // Local handling is not implemented yet: match-hash storage for
+            // qso_v1, and signature accumulation plus delivery to subscribed
+            // clients for qsl_v1, arrive with those milestones.
+            Log::info() << "connection " << origin_ << ": relaying "
+                        << msg_type << " from " << parsed->header().src;
+            if (relay_callback_)
+                relay_callback_(*parsed);
         } else if (msg_type == "goodbye_v1") {
             const auto& gb =
                 static_cast<const GoodbyePayload&>(parsed->payload());
@@ -694,6 +709,14 @@ PeerConnection::set_relay_callback(RelayCallback cb)
     relay_callback_ = cb;
 }
 
+ConnectionType
+PeerConnection::peer_type() const
+{
+    if (conn_idx_ >= node_.connections().size())
+        return ConnectionType::unknown;
+    return node_.connections()[conn_idx_].type;
+}
+
 void
 PeerConnection::graceful_close(const std::string& reason)
 {
@@ -756,41 +779,48 @@ PeerConnection::reject_over_capacity(const std::string& msg_id,
 void
 PeerConnection::handle_subscribe_req(const Message& msg)
 {
+    // Subscriptions belong to the originating client -- the header's src --
+    // not to the connection the request arrived on.  A subscribeReq is a
+    // broadcast message, so it may reach this node relayed through node
+    // peers; there the connection's remote id is the relaying node, not the
+    // client that wants the QSL notices.
+    const std::string& subscriber = msg.header().src;
+
     Log::debug() << "connection " << origin_
-                 << ": handling subscribeReq_v1 from " << remote_id_;
+                 << ": handling subscribeReq_v1 from " << subscriber;
 
     const auto& sub_req =
         static_cast<const SubscribeReqPayload&>(msg.payload());
     const int64_t now = dqvn::now();
 
-    // Replace the client's subscription set in the node's index: clear old
-    // subscriptions first, then add each new glob pattern.
-    node_.remove_all_client_subscriptions(remote_id_);
+    // Replace the subscriber's subscription set in the node's index: clear
+    // the old globs first, then add each new pattern.
+    node_.remove_all_client_subscriptions(subscriber);
+    for (const std::string& glob : sub_req.callsigns)
+        node_.add_client_subscription(subscriber, glob);
 
-    auto* rt = node_.client_runtime_state(remote_id_);
+    // Refresh the runtime state when the subscriber is connected here (it is
+    // created at clientHello).  A relayed request comes from a client that is
+    // connected to another node and has no runtime state here; its
+    // subscription is still recorded in the index above.
+    auto* rt = node_.client_runtime_state(subscriber);
     if (rt) {
         rt->subscriptions = sub_req.callsigns;
     } else {
-        Log::warn() << "connection " << origin_
-                    << ": no runtime state for client " << remote_id_;
-        // Create it defensively so the subscription is still tracked.
-        node_.add_client_runtime_state(remote_id_);
-        rt = node_.client_runtime_state(remote_id_);
-        if (rt)
-            rt->subscriptions = sub_req.callsigns;
+        Log::debug() << "connection " << origin_
+                     << ": no local runtime state for subscriber "
+                     << subscriber << " (relayed request)";
     }
 
-    for (const std::string& glob : sub_req.callsigns)
-        node_.add_client_subscription(remote_id_, glob);
-
-    // Send subscribeResp_v1 back with the confirmed subscription list.
+    // Confirm to the originator, which is not necessarily the peer on this
+    // connection.  The response travels back the way the request came.
     auto resp = std::make_unique<SubscribeRespPayload>();
     resp->callsigns = sub_req.callsigns;
-    Message response(std::move(resp), node_, remote_id_, now + 30);
+    Message response(std::move(resp), node_, subscriber, now + 30);
     send_message(response);
 
     Log::info() << "connection " << origin_
-                << ": client " << remote_id_
+                << ": client " << subscriber
                 << " subscribed to " << sub_req.callsigns.size()
                 << " patterns";
 }
