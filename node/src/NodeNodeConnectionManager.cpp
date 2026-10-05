@@ -263,6 +263,18 @@ NodeNodeConnectionManager::select_and_connect()
                      << dqvn::format_address_port(
                             peer.address.to_string(), peer.port);
 
+        // Learn when an established connection ends, so its handle is dropped
+        // and the capacity it held is released.  The handle is identified by
+        // the manager pointer (a weak reference, so the callback does not keep
+        // the manager alive in a cycle); the peer is read from the handle when
+        // the disconnect arrives.
+        std::weak_ptr<OutboundConnectionManager> weak_ocm = ocm;
+        ocm->set_disconnect_handler(
+            [this, weak_ocm](const std::string& reason) {
+                if (auto locked = weak_ocm.lock())
+                    on_outbound_disconnected(locked, reason);
+            });
+
         // Capture the peer and ocm reference for the handler.
         ocm->start(
             node_,
@@ -385,6 +397,40 @@ NodeNodeConnectionManager::close_outbound(
     const std::size_t idx = node_.find_by_peer(peer);
     if (idx != NodeState::npos)
         node_.remove_connection(idx);
+}
+
+void
+NodeNodeConnectionManager::on_outbound_disconnected(
+    const std::shared_ptr<OutboundConnectionManager>& ocm,
+    const std::string& reason)
+{
+    // Find the handle for this connection.  Its recorded peer -- not any peer
+    // the manager may have asked for -- is what the tracked slot is keyed by.
+    const auto it = std::find_if(
+        outbound_.begin(), outbound_.end(),
+        [&ocm](const OutboundHandle& h) { return h.ocm == ocm; });
+    if (it == outbound_.end())
+        return;  // already dropped, e.g. by duplicate-id resolution
+
+    const dqvn::Peer peer = it->peer;
+    const std::string remote_id = it->remote_id;
+    outbound_.erase(it);
+
+    Log::info() << "node-to-node connection manager: "
+                << "outbound connection to "
+                << dqvn::format_address_port(peer.address.to_string(), peer.port)
+                << " (id=" << remote_id << ") ended: " << reason;
+
+    // Mark the tracked slot closed: the connection is gone, so the capacity it
+    // held counts as free again (count_established ignores a closed slot).
+    const std::size_t idx = node_.find_by_peer(peer);
+    if (idx != NodeState::npos)
+        node_.remove_connection(idx);
+
+    // The outbound manager has already stopped itself; fill the slot that just
+    // freed up rather than waiting for the next periodic selection pass.
+    if (running_ && !stopped_)
+        select_and_connect();
 }
 
 void

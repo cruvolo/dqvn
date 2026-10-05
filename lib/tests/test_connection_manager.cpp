@@ -42,6 +42,7 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/read_until.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/asio/write.hpp>
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -49,6 +50,39 @@
 namespace
 {
     namespace fs = std::filesystem;
+
+    // Server side of the outbound handshake: send a nodeHello_v1 for
+    // `server_state`'s identity, then read the connecting manager's hello
+    // reply.  Returns true when the exchange completed.  The caller supplies
+    // the state so that anything it sends afterwards (a goodbye_v1, say) is
+    // signed by the same key the manager learned from this hello.
+    bool
+    serve_hello(boost::asio::ip::tcp::socket& sock, dqvn::ComponentState& server_state)
+    {
+        using namespace dqvn;
+
+        auto nh = std::make_unique<NodeHelloPayload>();
+        nh->id = server_state.id();
+        nh->userAgent = "ocm-test-server";
+        nh->publicKey = server_state.keypair()->public_key_pem();
+        // nodeHello_v1 requires a non-empty listeningOn list.
+        nh->listeningOn.push_back("127.0.0.1:16230");
+        nh->networkParams = nlohmann::json::object();
+        nh->networkParams["name"] = "test";
+
+        boost::system::error_code ec;
+        {
+            const int64_t now = dqvn::now();
+            Message msg(std::move(nh), server_state, "*", now + 30);
+            boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
+            if (ec)
+                return false;
+        }
+
+        boost::asio::streambuf buf;
+        boost::asio::read_until(sock, buf, '\n', ec);
+        return !ec;
+    }
 }
 
 class OutboundConnectionManagerSuite : public CppUnit::TestFixture
@@ -62,6 +96,8 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testOutboundPingPong);
     CPPUNIT_TEST(testSubscribeReqSentAfterHandshake);
     CPPUNIT_TEST(testPubkeyMismatchSendsErrorV1);
+    CPPUNIT_TEST(testDisconnectHandlerOnPeerClose);
+    CPPUNIT_TEST(testSendMessageAfterDisconnectIsSafe);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -73,6 +109,8 @@ public:
     void testOutboundPingPong();
     void testSubscribeReqSentAfterHandshake();
     void testPubkeyMismatchSendsErrorV1();
+    void testDisconnectHandlerOnPeerClose();
+    void testSendMessageAfterDisconnectIsSafe();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectionManagerSuite);
@@ -1294,5 +1332,216 @@ OutboundConnectionManagerSuite::testPubkeyMismatchSendsErrorV1()
 
     mgr->stop();
     acceptor.close();
+    fs::remove_all(tmp_dir);
+}
+void
+OutboundConnectionManagerSuite::testDisconnectHandlerOnPeerClose()
+{
+    using namespace dqvn;
+
+    // A listener that performs the handshake and then drops the connection.
+    // The manager's established read loop sees EOF and must report the
+    // disconnect to its owner exactly once, so the owner can free the
+    // capacity the connection held.
+    boost::asio::io_context server_io;
+    boost::asio::ip::tcp::acceptor acceptor(server_io);
+    boost::asio::ip::tcp::endpoint listen_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    acceptor.open(listen_ep.protocol());
+    acceptor.bind(listen_ep);
+    acceptor.listen(1);
+
+    const uint16_t listen_port = acceptor.local_endpoint().port();
+
+    auto server_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState server_state("disconnect-server-id");
+    server_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
+
+    std::thread server_thread([&acceptor, &server_io, &server_state]() {
+        boost::system::error_code ec;
+        boost::asio::ip::tcp::socket sock(server_io);
+        acceptor.accept(sock, ec);
+        if (ec)
+            return;
+        if (!serve_hello(sock, server_state))
+            return;
+        // Let the manager reach its established read loop, then close.
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        sock.close(ec);
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-disconnect-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    PeerCache cache((tmp_dir / "peers.json").string());
+
+    const Peer peer{boost::asio::ip::make_address("127.0.0.1"), listen_port};
+    cache.add("test", peer);
+
+    auto client_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(client_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    bool handler_called = false;
+    int disconnect_calls = 0;
+    std::string disconnect_reason;
+    mgr->set_disconnect_handler([&](const std::string& reason) {
+        ++disconnect_calls;
+        disconnect_reason = reason;
+    });
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-disconnect-test",
+               nlohmann::json::object(),
+               0,       // maxRetries
+               1,       // tcpTimeout
+               60,      // maxClockSkew
+               10,      // helloTimeout (should never fire)
+               0,       // peerDiscoveryInterval (0 = disabled)
+               0,       // idlePingTimeout (0 = disabled)
+               0,       // pongTimeout (0 = disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   handler_called = true;
+                   CPPUNIT_ASSERT(error.empty());
+               });
+
+    io.run();
+
+    CPPUNIT_ASSERT_MESSAGE("connect handler should have been called",
+                           handler_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "disconnect handler should have fired exactly once for the peer close",
+        disconnect_calls == 1);
+    CPPUNIT_ASSERT_MESSAGE(
+        "disconnect reason should describe the close, got: " + disconnect_reason,
+        disconnect_reason.find("closed") != std::string::npos);
+
+    mgr->stop();
+    acceptor.close();
+    server_thread.join();
+    fs::remove_all(tmp_dir);
+}
+
+void
+OutboundConnectionManagerSuite::testSendMessageAfterDisconnectIsSafe()
+{
+    using namespace dqvn;
+
+    // After the handshake the server sends goodbye_v1 and closes, which makes
+    // the manager reset its socket.  A send issued after that -- as the node's
+    // broadcast relay does at any time -- must not dereference the null
+    // socket; it must report "not connected" through the write callback.
+    boost::asio::io_context server_io;
+    boost::asio::ip::tcp::acceptor acceptor(server_io);
+    boost::asio::ip::tcp::endpoint listen_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    acceptor.open(listen_ep.protocol());
+    acceptor.bind(listen_ep);
+    acceptor.listen(1);
+
+    const uint16_t listen_port = acceptor.local_endpoint().port();
+
+    auto server_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState server_state("goodbye-server-id");
+    server_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
+
+    std::thread server_thread([&acceptor, &server_state, &server_io]() {
+        boost::system::error_code ec;
+        boost::asio::ip::tcp::socket sock(server_io);
+        acceptor.accept(sock, ec);
+        if (ec)
+            return;
+        if (!serve_hello(sock, server_state))
+            return;
+
+        // Send goodbye_v1, then close.
+        auto payload = std::make_unique<GoodbyePayload>();
+        payload->origin = server_state.id();
+        payload->reason = "test: server going away";
+        payload->shouldReconnect = false;
+        const int64_t now = dqvn::now();
+        Message msg(std::move(payload), server_state, "*", now + 30);
+        boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
+        sock.close(ec);
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-send-after-close-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    PeerCache cache((tmp_dir / "peers.json").string());
+
+    const Peer peer{boost::asio::ip::make_address("127.0.0.1"), listen_port};
+    cache.add("test", peer);
+
+    auto client_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(client_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    int disconnect_calls = 0;
+    mgr->set_disconnect_handler([&](const std::string&) {
+        ++disconnect_calls;
+    });
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-send-after-close-test",
+               nlohmann::json::object(),
+               0, 1, 60, 10, 0, 0, 0,
+               [](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                  std::string,
+                  std::string) {});
+
+    // Issue the send well after the goodbye has been processed.
+    bool write_called = false;
+    boost::system::error_code write_ec;
+    boost::asio::steady_timer timer(io);
+    timer.expires_after(std::chrono::milliseconds(400));
+    timer.async_wait([&](const boost::system::error_code& ec) {
+        if (ec)
+            return;
+        auto ping = std::make_unique<PingPayload>();
+        ping->id = 99;
+        Message msg(std::move(ping), state);
+        mgr->send_message(
+            msg,
+            [&](const boost::system::error_code& wec, std::size_t /*n*/) {
+                write_called = true;
+                write_ec = wec;
+            });
+    });
+
+    io.run();
+
+    CPPUNIT_ASSERT_MESSAGE(
+        "disconnect handler should have fired for the goodbye_v1",
+        disconnect_calls == 1);
+    CPPUNIT_ASSERT_MESSAGE("write callback should have been invoked",
+                           write_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "send on a closed connection should report not_connected",
+        write_ec == boost::asio::error::not_connected);
+
+    mgr->stop();
+    acceptor.close();
+    server_thread.join();
     fs::remove_all(tmp_dir);
 }

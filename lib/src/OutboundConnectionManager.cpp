@@ -170,6 +170,10 @@ OutboundConnectionManager::stop()
     // Post-succeed: only the discovery timer may still be active.
     if (!running_ && !stopped_) {
         stopped_ = true;
+        // An owner-requested stop is not a disconnect to report back to that
+        // same owner.
+        disconnect_notified_ = true;
+        established_ = false;
         cancel_discovery_timer();
         if (!remote_id_.empty() && socket_) {
             send_goodbye_and_close("manager stopped",
@@ -191,6 +195,8 @@ OutboundConnectionManager::stop()
     Log::info() << "outbound connection manager: stopping";
     stopped_ = true;
     running_ = false;
+    disconnect_notified_ = true;
+    established_ = false;
 
     cancel_tcp_timer();
     cancel_hello_timer();
@@ -239,12 +245,53 @@ OutboundConnectionManager::close_with_goodbye(const std::string& reason,
     stopped_ = true;
     running_ = false;
 
+    // The owner asked for this close, so it already knows the connection is
+    // going: suppress the disconnect callback.
+    disconnect_notified_ = true;
+    established_ = false;
+
     cancel_tcp_timer();
     cancel_hello_timer();
     // send_goodbye_and_close() cancels the discovery and keepalive timers,
     // writes the goodbye synchronously, then closes the socket.
     send_goodbye_and_close(reason, shouldReconnect);
     handler_ = nullptr;
+}
+
+void
+OutboundConnectionManager::set_disconnect_handler(DisconnectHandler handler)
+{
+    disconnect_handler_ = std::move(handler);
+}
+
+void
+OutboundConnectionManager::notify_disconnected(const std::string& reason)
+{
+    // Only an established connection that has ended is worth reporting, and
+    // only once: several teardown paths can run for the same connection.
+    if (!established_ || disconnect_notified_)
+        return;
+
+    disconnect_notified_ = true;
+    established_ = false;
+
+    // The connection is gone; make sure nothing else tries to use it.
+    stopped_ = true;
+    running_ = false;
+    cancel_tcp_timer();
+    cancel_hello_timer();
+    cancel_discovery_timer();
+    cancel_keepalive_timer();
+
+    Log::info() << "outbound connection manager: connection to "
+                << (remote_id_.empty() ? std::string("(unknown)") : remote_id_)
+                << " ended (" << sanitize_utf8(reason) << ")";
+
+    if (disconnect_handler_) {
+        // Copy first: the handler may replace or clear the callback.
+        const DisconnectHandler handler = disconnect_handler_;
+        handler(reason);
+    }
 }
 
 void
@@ -577,6 +624,15 @@ OutboundConnectionManager::on_established_read(const boost::system::error_code& 
         Log::info() << "outbound connection manager: established read end: "
                      << ec.message();
         cancel_discovery_timer();
+        // The peer closed the connection (EOF) or the socket broke.  Close
+        // our side and tell the owner, so it drops this connection and frees
+        // the capacity it held.
+        boost::system::error_code close_ec;
+        if (socket_) {
+            socket_->close(close_ec);
+            socket_.reset();
+        }
+        notify_disconnected("connection closed by peer: " + ec.message());
         return;
     }
 
@@ -744,6 +800,7 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
             socket_->close(close_ec);
             socket_.reset();
         }
+        notify_disconnected("received goodbye_v1 from " + remote_id_);
     } else if (msg_type == "subscribeResp_v1") {
         Log::info() << "outbound connection manager: received subscribeResp_v1";
         // TODO: log and verify the list
@@ -884,6 +941,11 @@ OutboundConnectionManager::send_goodbye_and_close(
         socket_->close(close_ec);
         socket_.reset();
     }
+
+    // If this close was the manager's own decision (a protocol error, say),
+    // the owner has not been told; report it.  When stop()/close_with_goodbye()
+    // initiated the close the notification is already suppressed.
+    notify_disconnected(reason);
 }
 
 void
@@ -892,8 +954,22 @@ OutboundConnectionManager::send_message(
     std::function<void(const boost::system::error_code&, std::size_t)> on_write,
     bool sync)
 {
-    const std::string wire = msg.serialize();
     const std::string& msg_type = msg.header().msgType;
+
+    // A message can only go out over a live socket.  The socket is reset when
+    // the connection ends (peer goodbye, read error, keepalive timeout, or an
+    // owner-initiated close), so a caller -- e.g. a node relaying a broadcast
+    // to every peer -- can reach a manager whose connection has already gone.
+    // Drop the message instead of dereferencing a null socket.
+    if (!socket_ || !socket_->is_open()) {
+        Log::debug() << "outbound connection manager: dropping " << msg_type
+                     << " (connection is closed)";
+        if (on_write)
+            on_write(boost::asio::error::not_connected, 0);
+        return;
+    }
+
+    std::string wire = msg.serialize();
 
     if (msg_type == "ping_v1") {
         const auto& ping =
@@ -910,8 +986,10 @@ OutboundConnectionManager::send_message(
                      << "sending " << msg_type;
     }
 
-    const Peer& peer = current_candidate_->first;
-    const std::string peer_str = dqvn::format_address_port(peer.address.to_string(), peer.port);
+    const std::string peer_str = current_candidate_
+        ? dqvn::format_address_port(current_candidate_->first.address.to_string(),
+                                    current_candidate_->first.port)
+        : std::string("(unknown)");
     dqvn::trace_outgoing(peer_str + " (" + remote_id_ + ")", msg);
 
     auto self = shared_from_this();
@@ -929,13 +1007,22 @@ OutboundConnectionManager::send_message(
         };
 
     if (sync) {
+        // The synchronous write completes before `wire` goes out of scope.
         boost::system::error_code write_ec;
         boost::asio::write(*socket_, boost::asio::buffer(wire), write_ec);
         handle_result(write_ec, wire.size());
     } else {
+        // The async write refers to the buffer until it completes, which is
+        // after this function returns.  Move the frame into a shared buffer
+        // and keep it alive in the completion handler; a local string would
+        // be destroyed while the kernel still has to read it.
+        auto frame = std::make_shared<std::string>(std::move(wire));
         boost::asio::async_write(
-            *socket_, boost::asio::buffer(wire),
-            handle_result);
+            *socket_, boost::asio::buffer(*frame),
+            [handle_result, frame](const boost::system::error_code& ec,
+                                   std::size_t n) {
+                handle_result(ec, n);
+            });
     }
 }
 
@@ -1351,6 +1438,7 @@ OutboundConnectionManager::on_keepalive_timer(const boost::system::error_code& e
             socket_->close(close_ec);
             socket_.reset();
         }
+        notify_disconnected("keepalive pong timeout");
         return;
     }
 
@@ -1468,6 +1556,11 @@ OutboundConnectionManager::succeed(const std::string& remote_id)
     cache_.record_connect(network_, peer);
 
     running_ = false;
+
+    // The connection is up: from here until it ends, an ending is a
+    // disconnect the owner must hear about.  Set before the handler runs, so
+    // an owner that immediately drops the connection is still handled.
+    established_ = true;
 
     // Hand the shared socket to the caller.  The manager keeps its own
     // shared_ptr for the discovery timer; the caller may read from and

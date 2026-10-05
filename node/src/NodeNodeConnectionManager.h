@@ -106,6 +106,15 @@ namespace dqvn::node
                             const dqvn::Peer& peer,
                             const std::string& reason);
 
+        // Handle an outbound connection ending on its own -- the peer closed
+        // it, sent a goodbye, or a read/keepalive/protocol error ended it.
+        // Invoked from the outbound manager's disconnect callback: drop the
+        // handle, mark its NodeState slot closed so the capacity is free
+        // again, and try to fill the freed slot.
+        void on_outbound_disconnected(
+            const std::shared_ptr<OutboundConnectionManager>& ocm,
+            const std::string& reason);
+
         // Selection timer handler.  Re-fires select_and_connect() and re-arms.
         void on_selection_timer(const boost::system::error_code& ec);
 

@@ -94,6 +94,19 @@ public:
         std::string remote_id,
         std::string error_msg)>;
 
+    // Callback invoked once when an established connection ends, so the owner
+    // can drop its handle and free the capacity the connection held.  The
+    // established connection can end because the peer closed it or sent a
+    // goodbye_v1, because a read or keepalive probe failed, or because a
+    // protocol error forced the manager to close it.  `reason` is a
+    // human-readable explanation.
+    //
+    // It is NOT invoked when the owner ends the connection itself -- a call to
+    // stop() or close_with_goodbye() -- since the owner already knows.  It is
+    // also not invoked for an attempt that never established; the
+    // ConnectHandler reports that outcome instead.
+    using DisconnectHandler = std::function<void(const std::string& reason)>;
+
     // Construct a manager that will operate on `io` and read peers from
     // `cache` under `network`.  No connection attempts are made until
     // start() is called.
@@ -155,6 +168,11 @@ public:
     // not immediately redial, so shouldReconnect is usually false.  Equivalent
     // to stop() when no connection is established.
     void close_with_goodbye(const std::string& reason, bool shouldReconnect);
+
+    // Set the callback invoked when an established connection ends (see
+    // DisconnectHandler).  Must be set before start(); the default is no
+    // callback.
+    void set_disconnect_handler(DisconnectHandler handler);
 
     // True when between start() and a successful or exhausted callback.
     bool running() const { return running_; }
@@ -275,6 +293,13 @@ private:
     // Succeed: record the connect in cache, invoke the handler, stop.
     void succeed(const std::string& remote_id);
 
+    // End the established connection: mark the manager stopped, cancel the
+    // remaining timers, and invoke the disconnect handler exactly once.
+    // Callers close and reset the socket first.  A no-op once the disconnect
+    // has been reported, or when the owner ended the connection itself via
+    // stop()/close_with_goodbye().
+    void notify_disconnected(const std::string& reason);
+
     PeerCache& cache_;
     std::string network_;
     nlohmann::json network_params_;
@@ -287,6 +312,7 @@ private:
     ComponentState* state_ = nullptr;
     ConnectionType type_ = ConnectionType::unknown;
     ConnectHandler handler_;
+    DisconnectHandler disconnect_handler_;
     std::string userAgent_;
     uint32_t maxRetries_ = 3;
     int tcpTimeout_ = 0;
@@ -296,6 +322,16 @@ private:
     bool running_ = false;
     bool stopped_ = false;
     bool closing_ = false;
+
+    // True once the handshake has completed.  Cleared when the established
+    // connection ends.  Distinguishes an established connection that has gone
+    // (which the disconnect handler must report) from an attempt that never
+    // established (which the ConnectHandler already reported).
+    bool established_ = false;
+
+    // Latches once the disconnect has been reported, so the handler runs at
+    // most once however many teardown paths end up running.
+    bool disconnect_notified_ = false;
 
     // Current attempt state
     std::shared_ptr<boost::asio::ip::tcp::socket> socket_;

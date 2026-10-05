@@ -3601,6 +3601,7 @@ class CapacitySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNodeCapacityReclaimedAfterDisconnect);
     CPPUNIT_TEST(testClientCapacityReclaimedAfterDisconnect);
     CPPUNIT_TEST(testOutboundConnectionsCountTowardMaxNodesOnce);
+    CPPUNIT_TEST(testOutboundDisconnectReleasesCapacityAndRefills);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -3857,6 +3858,62 @@ public:
 
         peer_a.close();
         peer_b.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // An outbound connection that drops releases the capacity it held: the
+    // node drops the handle, closes the tracked slot, and refills the slot.
+    // maxNodes=1 and the default 300s selection interval make the disconnect
+    // the only thing that can free and reuse the slot, so a second dial to the
+    // same peer proves the capacity was reclaimed.
+    void testOutboundDisconnectReleasesCapacityAndRefills()
+    {
+        const uint16_t fake_port = pick_free_port();
+        FakePeerServer peer(fake_port);
+
+        // Seed the peer cache with the single fake peer.
+        TempConfigHome home;
+        std::filesystem::create_directories(home.path() + "/dqvn");
+        write_file(home.path() + "/dqvn/peer-cache.json",
+                   "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
+                       + std::to_string(fake_port) + " } ] }\n");
+
+        const std::string config_path = write_capacity_config(home, 1, 1);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--debug",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        const std::string established =
+            "established outbound connection to 127.0.0.1:"
+                + std::to_string(fake_port);
+
+        // The node dials the seeded peer and the connection establishes,
+        // filling the single node slot.
+        CPPUNIT_ASSERT_MESSAGE("node did not dial the seeded peer",
+                               peer.accept_one(5000));
+        peer.send_all(make_node_hello_as("fake-node-a", test_keypair()));
+        CPPUNIT_ASSERT(contains(peer.recv_line(5000), "nodeHello_v1"));
+        CPPUNIT_ASSERT(wait_for_output_count(proc, established, 1, 5000));
+
+        // The peer drops the connection.  Its listener stays open.
+        peer.close();
+
+        // The node notices the drop, closes the slot, and -- the slot now
+        // being free -- dials the peer again.
+        CPPUNIT_ASSERT(proc.wait_for_output("ended:", 5000));
+        CPPUNIT_ASSERT_MESSAGE(
+            "node did not refill the slot freed by the dropped connection",
+            peer.accept_one(5000));
+        peer.send_all(make_node_hello_as("fake-node-a", test_keypair()));
+        CPPUNIT_ASSERT(contains(peer.recv_line(5000), "nodeHello_v1"));
+        CPPUNIT_ASSERT_MESSAGE(
+            "second outbound connection did not establish",
+            wait_for_output_count(proc, established, 2, 5000));
+
+        peer.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 };
