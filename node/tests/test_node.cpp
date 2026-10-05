@@ -1127,6 +1127,9 @@ public:
 std::string make_hello_frame(
     const std::string& msg_type,
     std::shared_ptr<dqvn::crypto::Ed25519KeyPair> kp = nullptr);
+std::string make_node_hello_as(
+    const std::string& node_id,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp);
 ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> test_keypair();
 
 // Suite for the node's TCP listener (on a dynamically selected port): the node
@@ -1149,6 +1152,7 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testUnknownMsgTypeInDeserializeSendsErrorV1);
     CPPUNIT_TEST(testSrcDestLoopbackSendsErrorV1);
     CPPUNIT_TEST(testSrcMismatchSendsErrorV1);
+    CPPUNIT_TEST(testNodeToNodeSrcCheckAppliesToOneHopOnly);
     CPPUNIT_TEST(testTtlNonPositiveSendsErrorV1);
     CPPUNIT_TEST(testIssuedAtNonPositiveSendsErrorV1);
     CPPUNIT_TEST(testExpiresAtInvalidSendsErrorV1);
@@ -1651,7 +1655,106 @@ public:
         CPPUNIT_ASSERT(!contains(proc.err(), "subscribed to"));
         CPPUNIT_ASSERT(!contains(proc.err(), "is not the connected client"));
 
+        // A connection with a client is never a relay path, so the check
+        // holds for every message, not only one-hop ones: a source-routed
+        // error_v1 (not one-hop) claiming another node is refused too.
+        dqvn::ComponentState foreign_node("some-other-node-id");
+        foreign_node.set_keypair(kp);
+        auto err = std::make_unique<dqvn::ErrorPayload>();
+        err->origin = "some-other-node-id";
+        err->errorNum = 1;
+        err->errorMsg = "test";
+        dqvn::Message err_msg(std::move(err), foreign_node);
+        client.send_all(err_msg.serialize());
+
+        {
+            const nlohmann::json hdr =
+                nlohmann::json::parse(client.recv_line());
+            CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                                 hdr.at("msgType").get<std::string>());
+            const std::vector<uint8_t> raw =
+                dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+            const nlohmann::json payload =
+                nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+            CPPUNIT_ASSERT_EQUAL(29, payload.at("errorNum").get<int>());
+        }
+
         client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testNodeToNodeSrcCheckAppliesToOneHopOnly()
+    {
+        // A node-to-node link carries messages relayed from a third party,
+        // whose src names the originator rather than the relaying node, so
+        // only one-hop messages are held to the peer's identity there.  A
+        // relayable message is not refused for its src; it still has to pass
+        // signature verification, which today uses this peer's key and so
+        // rejects a message signed by its originator.
+        auto kp = test_keypair();
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient node(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = node.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        node.send_line(make_node_hello_as("relay-node", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // One-hop, foreign src: refused.
+        dqvn::ComponentState impostor("some-other-client-id");
+        impostor.set_keypair(kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 7;
+        dqvn::Message ping_msg(std::move(ping), impostor);
+        node.send_all(ping_msg.serialize());
+        {
+            const nlohmann::json hdr =
+                nlohmann::json::parse(node.recv_line());
+            CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                                 hdr.at("msgType").get<std::string>());
+            const std::vector<uint8_t> raw =
+                dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+            const nlohmann::json payload =
+                nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+            CPPUNIT_ASSERT_EQUAL(29, payload.at("errorNum").get<int>());
+        }
+
+        // Relayable (source-routed, not one-hop), foreign src, signed by the
+        // originator as a relayed message would be: not refused for its src.
+        auto originator_kp = dqvn::crypto::Ed25519KeyPair::generate();
+        dqvn::ComponentState originator("originator-node-id");
+        originator.set_keypair(
+            std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+                std::move(originator_kp)));
+        auto err = std::make_unique<dqvn::ErrorPayload>();
+        err->origin = "originator-node-id";
+        err->errorNum = 1;
+        err->errorMsg = "test";
+        dqvn::Message err_msg(std::move(err), originator);
+        node.send_all(err_msg.serialize());
+        {
+            const nlohmann::json hdr =
+                nlohmann::json::parse(node.recv_line());
+            CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                                 hdr.at("msgType").get<std::string>());
+            const std::vector<uint8_t> raw =
+                dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+            const nlohmann::json payload =
+                nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+            CPPUNIT_ASSERT_MESSAGE(
+                "a relayed message was refused for its src on a node-to-node "
+                "link",
+                payload.at("errorNum").get<int>() != 29);
+        }
+
+        node.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 
