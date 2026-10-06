@@ -15,6 +15,9 @@
     versions
 [ ] document de-duplication on accidental QSO resubmission (only payload will
     differ, signature should match unless key was lost)
+[ ] decide whether nodes can request a public key from neighbors after a relay
+    of an unknown originator; and if so, do we have to keep the message in a
+    queue to allow time for request-and-validate before passing on?
 [x] envelope metadata to prevent modification in flight
 [x] envelope metadata to prevent replay attack
 [x] license decision - GPLv3/LGPL?  BSD 2 clause?
@@ -35,7 +38,7 @@
         and 2028 has time_cost=2,memory cost=1024MB
         and 2029 has time_cost=3,memory_cost=512MB
         and 2030 has time_cost=3,memory_cost=768MB
-        and 2030 has time_cost=3,memory_cost=1024MB
+        and 2031 has time_cost=3,memory_cost=1024MB
         time: 2; mem: 512.0 MiB; threads: 4 => average 355 ms
         time: 3; mem: 512.0 MiB; threads: 4 => average 449 ms
         time: 4; mem: 512.0 MiB; threads: 6 => average 493 ms
