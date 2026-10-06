@@ -99,6 +99,7 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testDisconnectHandlerOnPeerClose);
     CPPUNIT_TEST(testSendMessageAfterDisconnectIsSafe);
     CPPUNIT_TEST(testSrcMismatchRejected);
+    CPPUNIT_TEST(testRelayedMessageVerifiedAgainstOriginatorKey);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -113,6 +114,7 @@ public:
     void testDisconnectHandlerOnPeerClose();
     void testSendMessageAfterDisconnectIsSafe();
     void testSrcMismatchRejected();
+    void testRelayedMessageVerifiedAgainstOriginatorKey();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectionManagerSuite);
@@ -1666,6 +1668,163 @@ OutboundConnectionManagerSuite::testSrcMismatchRejected()
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
         "a message claiming another src must be refused with ERR_SRC_MISMATCH",
         29, error_num.load());
+
+    mgr->stop();
+    acceptor.close();
+    fs::remove_all(tmp_dir);
+}
+
+void
+OutboundConnectionManagerSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
+{
+    using namespace dqvn;
+
+    // A node-to-node link carries messages relayed from a third party, signed
+    // by their originator rather than by the relaying peer.  Such a message is
+    // verified with the originator's own key when it is known; when it is not,
+    // it cannot be verified at all and is accepted on the strength of the
+    // relaying peer, which is assumed to have verified it before forwarding.
+    boost::asio::io_context server_io;
+    boost::asio::ip::tcp::acceptor acceptor(server_io);
+    boost::asio::ip::tcp::endpoint listen_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    acceptor.open(listen_ep.protocol());
+    acceptor.bind(listen_ep);
+    acceptor.listen(1);
+
+    const uint16_t listen_port = acceptor.local_endpoint().port();
+
+    // The peer on the wire, and the originator of the relayed messages.
+    auto relay_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState relay_state("relay-node");
+    relay_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(relay_kp)));
+
+    auto originator_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState originator_state("originator-node-id");
+    originator_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(originator_kp)));
+
+    auto impostor_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState impostor_state("impostor-node-id");
+    impostor_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(impostor_kp)));
+
+    // [0] unknown originator; [1] known originator, good signature; [2] known
+    // originator, another key's signature.
+    std::array<int, 3> reply_error_num{{-1, -1, -1}};
+
+    std::thread server_thread(
+        [&acceptor, &server_io, &relay_state, &originator_state,
+         &impostor_state, &reply_error_num]()
+        {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(server_io);
+            acceptor.accept(sock, ec);
+            if (ec)
+                return;
+            if (!serve_hello(sock, relay_state))
+                return;
+
+            auto relay_and_read = [&](const std::string& src,
+                                      const std::shared_ptr<crypto::KeyPair>& kp,
+                                      std::size_t slot)
+            {
+                ComponentState origin(src);
+                origin.set_keypair(kp);
+                auto err = std::make_unique<ErrorPayload>();
+                err->origin = src;
+                err->errorNum = 1;
+                err->errorMsg = "relayed";
+                // error_v1 is source-routed, so it is relayable and not
+                // one-hop, exactly like a broadcast message in that respect.
+                Message msg(std::move(err), origin);
+                boost::asio::write(sock, boost::asio::buffer(msg.serialize()),
+                                   ec);
+                if (ec)
+                    return;
+
+                boost::asio::streambuf buf;
+                boost::asio::read_until(sock, buf, '\n', ec);
+                if (ec)
+                    return;
+                std::istream is(&buf);
+                std::string line;
+                std::getline(is, line);
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+                try {
+                    const Message resp = Message::deserialize(line);
+                    if (resp.header().msgType == "error_v1") {
+                        const auto& e =
+                            static_cast<const ErrorPayload&>(resp.payload());
+                        reply_error_num[slot] = e.errorNum;
+                    }
+                } catch (...) {
+                    // slot keeps -1
+                }
+            };
+
+            // A refused message closes the connection, so that case runs
+            // last.
+            relay_and_read("never-seen-node-id", impostor_state.keypair(), 0);
+            relay_and_read(originator_state.id(), originator_state.keypair(),
+                           1);
+            relay_and_read(originator_state.id(), impostor_state.keypair(), 2);
+        });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-relay-verify-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    PeerCache cache((tmp_dir / "peers.json").string());
+
+    const Peer peer{boost::asio::ip::make_address("127.0.0.1"), listen_port};
+    cache.add("test", peer);
+
+    // The originator's key is in the peer cache (an identity-only record), so
+    // the manager can verify a message relayed from it.
+    CPPUNIT_ASSERT(cache.add_identity(
+        "test", "originator-node-id",
+        originator_state.keypair()->public_key_pem()));
+
+    auto client_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(client_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    // ConnectionType::node: this manager dials as a node, and the peer answers
+    // with a nodeHello, so the link is node-to-node and relayable.
+    mgr->start(state,
+               ConnectionType::node,
+               "dqvn-ocm-relay-verify-test",
+               nlohmann::json::object(),
+               0, 1, 60, 10, 0, 0, 0,
+               [](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                  std::string,
+                  std::string) {});
+
+    io.run();
+    server_thread.join();
+
+    // The relayed message reached the manager's dispatch, which answers an
+    // unhandled type with ERR_UNKNOWN_MSG_TYPE: that is the proof it passed
+    // validation.  ERR_SIGNATURE_MISMATCH means it was refused instead.
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "a relayed message from an unknown originator cannot be verified and "
+        "should be accepted",
+        static_cast<int>(ERR_UNKNOWN_MSG_TYPE), reply_error_num[0]);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "a relayed message signed by its known originator should verify",
+        static_cast<int>(ERR_UNKNOWN_MSG_TYPE), reply_error_num[1]);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "a relayed message signed by anyone but its originator must be refused",
+        static_cast<int>(ERR_SIGNATURE_MISMATCH), reply_error_num[2]);
 
     mgr->stop();
     acceptor.close();

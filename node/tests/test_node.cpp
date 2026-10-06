@@ -1153,6 +1153,7 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSrcDestLoopbackSendsErrorV1);
     CPPUNIT_TEST(testSrcMismatchSendsErrorV1);
     CPPUNIT_TEST(testNodeToNodeSrcCheckAppliesToOneHopOnly);
+    CPPUNIT_TEST(testRelayedMessageVerifiedAgainstOriginatorKey);
     CPPUNIT_TEST(testTtlNonPositiveSendsErrorV1);
     CPPUNIT_TEST(testIssuedAtNonPositiveSendsErrorV1);
     CPPUNIT_TEST(testExpiresAtInvalidSendsErrorV1);
@@ -1728,6 +1729,9 @@ public:
 
         // Relayable (source-routed, not one-hop), foreign src, signed by the
         // originator as a relayed message would be: not refused for its src.
+        // The originator's key is unknown here, so the message is accepted
+        // unverified and processed -- an unhandled type, answered with
+        // ERR_UNKNOWN_MSG_TYPE.
         auto originator_kp = dqvn::crypto::Ed25519KeyPair::generate();
         dqvn::ComponentState originator("originator-node-id");
         originator.set_keypair(
@@ -1748,13 +1752,104 @@ public:
                 dqvn::Base64::decode(hdr.at("payload").get<std::string>());
             const nlohmann::json payload =
                 nlohmann::json::parse(std::string(raw.begin(), raw.end()));
-            CPPUNIT_ASSERT_MESSAGE(
-                "a relayed message was refused for its src on a node-to-node "
-                "link",
-                payload.at("errorNum").get<int>() != 29);
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                "a relayed message should not be refused for its src on a "
+                "node-to-node link",
+                1, payload.at("errorNum").get<int>());
         }
 
         node.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testRelayedMessageVerifiedAgainstOriginatorKey()
+    {
+        // A message relayed onto a node-to-node link is verified with the key
+        // of its originator.  The node knows a client's key once that client
+        // has connected (TOFU) and a node's key from its peer cache; an
+        // originator it has never learned cannot be verified at all, so the
+        // message is accepted on the relaying node's word.
+        TempConfigHome home;
+        const std::string config_path = write_capacity_config(home, 8, 8);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--debug",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // A client connects, so the node learns its key, then leaves.
+        auto client_kp = test_keypair();
+        {
+            TcpClient client(AF_INET, kTestPort);
+            CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
+            client.send_line(make_hello_frame("clientHello_v1", client_kp));
+            CPPUNIT_ASSERT(proc.wait_for_output(
+                "hello_wait -> established (clientHello_v1", 3000));
+        }
+        ::usleep(300 * 1000);
+
+        // A node-to-node connection, which relays messages to us.
+        auto relay_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+        TcpClient relay(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(contains(relay.recv_line(), "nodeHello_v1"));
+        relay.send_line(make_node_hello_as("relay-node", relay_kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established (nodeHello_v1", 3000));
+
+        // Relay an error_v1 (source-routed, so relayable and not one-hop)
+        // claiming `originator_id` and signed with `signing_kp`; return the
+        // errorNum the node answers with.
+        auto relay_error_v1 =
+            [&](const std::string& originator_id,
+                const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_kp)
+            {
+                dqvn::ComponentState origin(originator_id);
+                origin.set_keypair(signing_kp);
+                auto err = std::make_unique<dqvn::ErrorPayload>();
+                err->origin = originator_id;
+                err->errorNum = 1;
+                err->errorMsg = "relayed";
+                dqvn::Message msg(std::move(err), origin);
+                relay.send_all(msg.serialize());
+
+                const nlohmann::json hdr =
+                    nlohmann::json::parse(relay.recv_line());
+                CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                                     hdr.at("msgType").get<std::string>());
+                const std::vector<uint8_t> raw =
+                    dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+                return nlohmann::json::parse(
+                           std::string(raw.begin(), raw.end()))
+                    .at("errorNum").get<int>();
+            };
+
+        auto other_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+
+        // Signed by the originator whose key the node learned at clientHello:
+        // it verifies, and the message is processed (unhandled type).
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            "a relayed message signed by its known originator should verify",
+            1, relay_error_v1("test-client-id", client_kp));
+
+        // Originator never seen: nothing to verify against, so it is accepted
+        // and the condition is logged.
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            "a relayed message from an unknown originator should be accepted",
+            1, relay_error_v1("never-seen-client-id", other_kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "no public key for originator \"never-seen-client-id\"", 2000));
+
+        // Claiming a known originator but signed by another key: refused,
+        // which is what verifying against the originator buys.
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            "a relayed message signed by anyone but its originator must be "
+            "refused",
+            27, relay_error_v1("test-client-id", other_kp));
+
+        relay.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 

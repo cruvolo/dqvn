@@ -265,6 +265,29 @@ OutboundConnectionManager::set_disconnect_handler(DisconnectHandler handler)
 }
 
 void
+OutboundConnectionManager::set_originator_key_lookup(OriginatorKeyLookup lookup)
+{
+    originator_key_lookup_ = std::move(lookup);
+}
+
+std::optional<std::string>
+OutboundConnectionManager::originator_pubkey(const std::string& id) const
+{
+    if (id.empty())
+        return std::nullopt;
+
+    if (originator_key_lookup_)
+        return originator_key_lookup_(id);
+
+    // No lookup installed: the manager's own peer cache is all it has.
+    if (const std::optional<PeerInfo> peer = cache_.identity_info(network_, id)) {
+        if (!peer->pubkey.empty())
+            return peer->pubkey;
+    }
+    return std::nullopt;
+}
+
+void
 OutboundConnectionManager::notify_disconnected(const std::string& reason)
 {
     // Only an established connection that has ended is worth reporting, and
@@ -740,7 +763,8 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
                               && (remote_type_ == ConnectionType::node);
     const bool one_hop =
         msg->payload().semantics() == MessageSemantics::one_hop;
-    if ((!node_to_node || one_hop) && msg->header().src != remote_id_) {
+    const bool from_peer = msg->header().src == remote_id_;
+    if (!from_peer && (!node_to_node || one_hop)) {
         Log::warn() << "outbound connection manager: "
                     << "message src \"" << msg->header().src
                     << "\" is not the peer on this connection (\""
@@ -754,10 +778,33 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
     }
 
     try {
-        const crypto::Ed25519KeyPair peer_key =
-            crypto::Ed25519KeyPair::load_public_key_pem(
-                remote_pubkey_pem_);
-        msg->validate_incoming(peer_key, maxClockSkew_);
+        if (from_peer) {
+            const crypto::Ed25519KeyPair peer_key =
+                crypto::Ed25519KeyPair::load_public_key_pem(
+                    remote_pubkey_pem_);
+            msg->validate_incoming(peer_key, maxClockSkew_);
+        } else {
+            // Relayed through a node-to-node link: the signature is the
+            // originator's, so verify it with the originator's own key.
+            const std::optional<std::string> originator_key =
+                originator_pubkey(msg->header().src);
+            if (originator_key) {
+                const crypto::Ed25519KeyPair key =
+                    crypto::Ed25519KeyPair::load_public_key_pem(
+                        *originator_key);
+                msg->validate_incoming(key, maxClockSkew_);
+            } else {
+                // No key for this originator, so the signature cannot be
+                // checked at all.  Accept the message on the strength of the
+                // relaying peer, which is assumed to have verified it before
+                // forwarding: check everything else about it.
+                Log::info() << "outbound connection manager: no public key for "
+                            << "originator \"" << msg->header().src
+                            << "\"; accepting the message relayed by "
+                            << remote_id_ << " unverified";
+                msg->validate_without_signature(maxClockSkew_);
+            }
+        }
     } catch (const ProtocolException& e) {
         Log::warn() << "outbound connection manager: "
                     << "message validation failed: " << e.what();

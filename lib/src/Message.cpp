@@ -878,6 +878,17 @@ void
 Message::validate_incoming(const crypto::KeyPair& src_key,
                             int max_clock_skew) const
 {
+    validate_without_signature(max_clock_skew);
+
+    // The signature must match the claimed origin.
+    if (!verify(src_key)) {
+        throw ProtocolException(ERR_SIGNATURE_MISMATCH, "signature does not match source key");
+    }
+}
+
+void
+Message::validate_without_signature(int max_clock_skew) const
+{
     // The message must not be addressed to itself (loopback), unless the
     // destination is the broadcast wildcard.
     if (header_.dest != "*" && header_.src == header_.dest) {
@@ -924,11 +935,6 @@ Message::validate_incoming(const crypto::KeyPair& src_key,
     // nonce must be present (non-empty).
     if (header_.nonce.empty()) {
         throw ProtocolException(ERR_NONCE_MISSING, "nonce must not be empty");
-    }
-
-    // The signature must match the claimed origin.
-    if (!verify(src_key)) {
-        throw ProtocolException(ERR_SIGNATURE_MISMATCH, "signature does not match source key");
     }
 
     // The payload must be semantically well-formed.

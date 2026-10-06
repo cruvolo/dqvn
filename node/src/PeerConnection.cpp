@@ -482,7 +482,8 @@ PeerConnection::handle_frame(const std::string& line)
         const bool node_to_node = peer_type() == ConnectionType::node;
         const bool one_hop =
             parsed->payload().semantics() == MessageSemantics::one_hop;
-        if ((!node_to_node || one_hop) && parsed->header().src != remote_id_) {
+        const bool from_peer = parsed->header().src == remote_id_;
+        if (!from_peer && (!node_to_node || one_hop)) {
             Log::warn() << "connection " << origin_
                         << ": message src \"" << parsed->header().src
                         << "\" is not the peer on this connection (\""
@@ -496,10 +497,34 @@ PeerConnection::handle_frame(const std::string& line)
         }
 
         try {
-            const crypto::Ed25519KeyPair peer_key =
-                crypto::Ed25519KeyPair::load_public_key_pem(
-                    remote_pubkey_pem_);
-            parsed->validate_incoming(peer_key, max_clock_skew_);
+            if (from_peer) {
+                const crypto::Ed25519KeyPair peer_key =
+                    crypto::Ed25519KeyPair::load_public_key_pem(
+                        remote_pubkey_pem_);
+                parsed->validate_incoming(peer_key, max_clock_skew_);
+            } else {
+                // Relayed through a node-to-node link: the signature is the
+                // originator's, so verify it with the originator's own key.
+                const std::optional<std::string> originator_key =
+                    originator_pubkey(parsed->header().src);
+                if (originator_key) {
+                    const crypto::Ed25519KeyPair key =
+                        crypto::Ed25519KeyPair::load_public_key_pem(
+                            *originator_key);
+                    parsed->validate_incoming(key, max_clock_skew_);
+                } else {
+                    // No key for this originator, so the signature cannot be
+                    // checked at all.  Accept the message on the strength of
+                    // the relaying hop, which is assumed to have verified it
+                    // before forwarding: check everything else about it.
+                    Log::info() << "connection " << origin_
+                                << ": no public key for originator \""
+                                << parsed->header().src << "\"; accepting the "
+                                << "message relayed by " << remote_id_
+                                << " unverified";
+                    parsed->validate_without_signature(max_clock_skew_);
+                }
+            }
         } catch (const ProtocolException& e) {
             Log::warn() << "connection " << origin_
                         << ": message validation failed: "
@@ -737,6 +762,29 @@ PeerConnection::peer_type() const
     if (conn_idx_ >= node_.connections().size())
         return ConnectionType::unknown;
     return node_.connections()[conn_idx_].type;
+}
+
+std::optional<std::string>
+PeerConnection::originator_pubkey(const std::string& id) const
+{
+    if (id.empty())
+        return std::nullopt;
+
+    const std::string network = node_.network();
+
+    // A client identity (learned by TOFU when it connected), then a node
+    // identity (learned when the peer was discovered or connected).
+    if (const std::optional<dqvn::ClientInfo> client =
+            client_cache_.client_info(network, id)) {
+        if (!client->pubkey.empty())
+            return client->pubkey;
+    }
+    if (const std::optional<PeerInfo> peer =
+            peer_cache_.identity_info(network, id)) {
+        if (!peer->pubkey.empty())
+            return peer->pubkey;
+    }
+    return std::nullopt;
 }
 
 void

@@ -23,6 +23,7 @@ NodeNodeConnectionManager::NodeNodeConnectionManager(
     boost::asio::io_context& io,
     NodeState& node,
     dqvn::PeerCache& peer_cache,
+    dqvn::ClientCache& client_cache,
     const std::string& network,
     int max_nodes,
     int max_retries,
@@ -35,6 +36,7 @@ NodeNodeConnectionManager::NodeNodeConnectionManager(
     : io_(io)
     , node_(node)
     , peer_cache_(peer_cache)
+    , client_cache_(client_cache)
     , network_(network)
     , max_nodes_(max_nodes)
     , max_retries_(max_retries)
@@ -275,6 +277,12 @@ NodeNodeConnectionManager::select_and_connect()
                     on_outbound_disconnected(locked, reason);
             });
 
+        // A message relayed through this connection is verified against the
+        // key of its originator, which the node knows for a client it has
+        // seen (TOFU) or a peer in its cache.
+        ocm->set_originator_key_lookup(
+            [this](const std::string& id) { return originator_pubkey(id); });
+
         // Capture the peer and ocm reference for the handler.
         ocm->start(
             node_,
@@ -398,6 +406,27 @@ NodeNodeConnectionManager::close_outbound(
     const std::size_t idx = node_.find_by_peer(peer);
     if (idx != NodeState::npos)
         node_.remove_connection(idx);
+}
+
+std::optional<std::string>
+NodeNodeConnectionManager::originator_pubkey(const std::string& id) const
+{
+    if (id.empty())
+        return std::nullopt;
+
+    // A client identity (learned by TOFU when it connected), then a node
+    // identity (learned when the peer was discovered or connected).
+    if (const std::optional<dqvn::ClientInfo> client =
+            client_cache_.client_info(network_, id)) {
+        if (!client->pubkey.empty())
+            return client->pubkey;
+    }
+    if (const std::optional<PeerInfo> peer =
+            peer_cache_.identity_info(network_, id)) {
+        if (!peer->pubkey.empty())
+            return peer->pubkey;
+    }
+    return std::nullopt;
 }
 
 void

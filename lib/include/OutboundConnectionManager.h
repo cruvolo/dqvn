@@ -174,6 +174,19 @@ public:
     // callback.
     void set_disconnect_handler(DisconnectHandler handler);
 
+    // Look up the public key (PEM) known for a message originator, used to
+    // verify a message relayed through this connection.  Returns nullopt when
+    // the originator's key is not known; such a message cannot be verified and
+    // is accepted on the strength of the relaying peer.
+    using OriginatorKeyLookup = std::function<std::optional<std::string>(
+        const std::string& originator_id)>;
+
+    // Set the originator key lookup.  When unset, only this manager's own peer
+    // cache is consulted; a component that also knows client identities (a
+    // node, through its client cache) installs a lookup that covers them too.
+    // Must be set before start().
+    void set_originator_key_lookup(OriginatorKeyLookup lookup);
+
     // True when between start() and a successful or exhausted callback.
     bool running() const { return running_; }
 
@@ -293,6 +306,11 @@ private:
     // Succeed: record the connect in cache, invoke the handler, stop.
     void succeed(const std::string& remote_id);
 
+    // The public key (PEM) known for the identity `id`: through the installed
+    // OriginatorKeyLookup when one is set, otherwise this manager's own peer
+    // cache.  nullopt when the key is not known.
+    std::optional<std::string> originator_pubkey(const std::string& id) const;
+
     // End the established connection: mark the manager stopped, cancel the
     // remaining timers, and invoke the disconnect handler exactly once.
     // Callers close and reset the socket first.  A no-op once the disconnect
@@ -313,6 +331,7 @@ private:
     ConnectionType type_ = ConnectionType::unknown;
     ConnectHandler handler_;
     DisconnectHandler disconnect_handler_;
+    OriginatorKeyLookup originator_key_lookup_;
     std::string userAgent_;
     uint32_t maxRetries_ = 3;
     int tcpTimeout_ = 0;

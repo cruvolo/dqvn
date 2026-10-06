@@ -337,13 +337,23 @@ namespace dqvn
         bool verify(const crypto::KeyPair& key) const;
 
         // Validate the header and payload of a deserialized incoming message.
-        // Checks that src != dest (when dest is not "*"), ttl > 0, verify()
-        // passes for `src_key`, and payload_->validate() is true.  The
-        // absolute difference between the current wall clock and issuedAt
-        // must not exceed `max_clock_skew` seconds.  Throws
-        // std::invalid_argument on the first check that fails.
+        // Checks everything validate_without_signature() checks, and that
+        // verify() passes for `src_key`.  Throws std::invalid_argument on the
+        // first check that fails.
         void validate_incoming(const crypto::KeyPair& src_key,
                                int max_clock_skew) const;
+
+        // Validate the header and payload of a deserialized incoming message
+        // without checking its signature: src != dest (when dest is not "*"),
+        // ttl > 0, the timestamps and expiry, the nonce, and
+        // payload_->validate().  The absolute difference between the current
+        // wall clock and issuedAt must not exceed `max_clock_skew` seconds.
+        //
+        // For a message relayed from a third party whose public key is not
+        // known, this is all that can be checked: there is no key to verify
+        // the signature against.  The caller is responsible for having decided
+        // that the message is acceptable anyway.
+        void validate_without_signature(int max_clock_skew) const;
 
         const MsgHeader& header() const { return header_; }
         MsgHeader& header_mutable() { return header_; }

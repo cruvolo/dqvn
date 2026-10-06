@@ -552,7 +552,7 @@ main(int argc, char* argv[])
         // so inbound connections from our outbound attempts can be accepted
         // (and the server is needed for async I/O on the outbound sockets).
         dqvn::node::NodeNodeConnectionManager outbound_mgr(
-            io, *node_state, peer_cache, active->name,
+            io, *node_state, peer_cache, client_cache, active->name,
             cfg.node_max_nodes(),
             cfg.node_max_retries(),
             cfg.node_tcp_timeout(),

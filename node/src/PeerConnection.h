@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include <ClientCache.h>
@@ -73,6 +74,12 @@ namespace dqvn::node
         // client, or unknown before a hello has identified the peer.  Used by
         // the server to keep client connections out of the node-to-node relay.
         ConnectionType peer_type() const;
+
+        // The public key (PEM) we hold for the identity `id`, taken from the
+        // TOFU client cache for a client or the peer cache for a node, or
+        // nullopt when we have never learned it.  Used to verify a message
+        // relayed from that originator.
+        std::optional<std::string> originator_pubkey(const std::string& id) const;
 
         // Gracefully tear this connection down: send goodbye_v1 with
         // shouldReconnect=false, then close the socket.  Safe from any state

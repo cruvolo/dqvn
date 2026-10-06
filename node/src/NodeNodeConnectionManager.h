@@ -9,10 +9,12 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
+#include <ClientCache.h>
 #include <Message.h>
 #include <OutboundConnectionManager.h>
 #include <PeerCache.h>
@@ -41,6 +43,7 @@ namespace dqvn::node
         NodeNodeConnectionManager(boost::asio::io_context& io,
                                   NodeState& node,
                                   dqvn::PeerCache& peer_cache,
+                                  dqvn::ClientCache& client_cache,
                                   const std::string& network,
                                   int max_nodes,
                                   int max_retries,
@@ -119,12 +122,20 @@ namespace dqvn::node
             const std::shared_ptr<OutboundConnectionManager>& ocm,
             const std::string& reason);
 
+        // The public key (PEM) the node holds for `id`, from the TOFU client
+        // cache or the peer cache, or nullopt when it has never been learned.
+        // Installed on each outbound manager so a message relayed through one
+        // can be verified against its originator.
+        std::optional<std::string> originator_pubkey(
+            const std::string& id) const;
+
         // Selection timer handler.  Re-fires select_and_connect() and re-arms.
         void on_selection_timer(const boost::system::error_code& ec);
 
         boost::asio::io_context& io_;
         NodeState& node_;
         dqvn::PeerCache& peer_cache_;
+        dqvn::ClientCache& client_cache_;
         std::string network_;
 
         int max_nodes_ = 30;
