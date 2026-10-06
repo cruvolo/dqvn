@@ -110,6 +110,7 @@ OutboundConnectionManager::OutboundConnectionManager(
     , network_(network)
     , io_(io)
     , socket_(std::make_shared<boost::asio::ip::tcp::socket>(io))
+    , writes_(std::make_shared<dqvn::WriteQueue>())
     , hello_timer_(io)
     , tcp_timer_(io)
     , discovery_timer_(io)
@@ -208,6 +209,7 @@ OutboundConnectionManager::stop()
     } else {
         boost::system::error_code ec;
         if (socket_) {
+            writes_->clear();
             socket_->close(ec);
             socket_.reset();
         }
@@ -393,6 +395,7 @@ OutboundConnectionManager::try_next()
                     // with an error; on_connect() will call fail_attempt()
                     // where current_candidate_ is still valid.
                     boost::system::error_code close_ec;
+                    writes_->clear();
                     socket_->close(close_ec);
                 }
             });
@@ -658,6 +661,7 @@ OutboundConnectionManager::on_established_read(const boost::system::error_code& 
         // the capacity it held.
         boost::system::error_code close_ec;
         if (socket_) {
+            writes_->clear();
             socket_->close(close_ec);
             socket_.reset();
         }
@@ -876,6 +880,7 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
         cancel_discovery_timer();
         boost::system::error_code close_ec;
         if (socket_) {
+            writes_->clear();
             socket_->close(close_ec);
             socket_.reset();
         }
@@ -1009,22 +1014,43 @@ OutboundConnectionManager::send_goodbye_and_close(
     const auto now = dqvn::now();
 
     closing_ = true;
+    cancel_discovery_timer();
+    cancel_keepalive_timer();
 
     try {
         Message msg(std::move(payload), *state_, remote_id_, now + 30);
 
-        // Send goodbye synchronously so the data reaches the wire before
-        // the socket is closed.  Since we are in a dispatch handler and
-        // about to close the connection, a blocking write is acceptable.
-        send_message(msg, nullptr, true);
+        // Queue the goodbye and close the connection once it has been written,
+        // so the frame reaches the wire (or fails) before the socket goes.
+        // The callback runs either way, so the connection is always torn down.
+        auto self = shared_from_this();
+        send_message(msg,
+                     [this, self, reason](const boost::system::error_code& ec,
+                                          std::size_t /*n*/) {
+                         if (ec) {
+                             Log::debug()
+                                 << "outbound connection manager: goodbye_v1 "
+                                    "not written: " << ec.message();
+                         }
+                         finish_close(reason);
+                     });
+        return;
     } catch (const std::exception& e) {
         Log::error() << "outbound connection manager: "
                      << "failed to serialize/send goodbye_v1: " << e.what();
     }
 
-    // Close the socket after the write completes (or fails).
-    cancel_discovery_timer();
-    cancel_keepalive_timer();
+    // The goodbye could not be built: tear the connection down without one.
+    finish_close(reason);
+}
+
+void
+OutboundConnectionManager::finish_close(const std::string& reason)
+{
+    // Drop anything still queued for the socket; a frame already being
+    // written completes on its own.
+    writes_->clear();
+
     boost::system::error_code close_ec;
     if (socket_) {
         socket_->close(close_ec);
@@ -1038,25 +1064,10 @@ OutboundConnectionManager::send_goodbye_and_close(
 }
 
 void
-OutboundConnectionManager::send_message(
-    const Message& msg,
-    std::function<void(const boost::system::error_code&, std::size_t)> on_write,
-    bool sync)
+OutboundConnectionManager::send_message(const Message& msg,
+                                          dqvn::WriteQueue::WriteCallback on_write)
 {
     const std::string& msg_type = msg.header().msgType;
-
-    // A message can only go out over a live socket.  The socket is reset when
-    // the connection ends (peer goodbye, read error, keepalive timeout, or an
-    // owner-initiated close), so a caller -- e.g. a node relaying a broadcast
-    // to every peer -- can reach a manager whose connection has already gone.
-    // Drop the message instead of dereferencing a null socket.
-    if (!socket_ || !socket_->is_open()) {
-        Log::debug() << "outbound connection manager: dropping " << msg_type
-                     << " (connection is closed)";
-        if (on_write)
-            on_write(boost::asio::error::not_connected, 0);
-        return;
-    }
 
     std::string wire = msg.serialize();
 
@@ -1081,38 +1092,13 @@ OutboundConnectionManager::send_message(
         : std::string("(unknown)");
     dqvn::trace_outgoing(peer_str + " (" + remote_id_ + ")", msg);
 
-    auto self = shared_from_this();
-
-    auto handle_result =
-        [self, on_write](const boost::system::error_code& ec,
-                               std::size_t n) {
-            if (ec) {
-                Log::trace() << "outbound connection manager: "
-                             << "send_message write failed: "
-                             << ec.message();
-            }
-            if (on_write)
-                on_write(ec, n);
-        };
-
-    if (sync) {
-        // The synchronous write completes before `wire` goes out of scope.
-        boost::system::error_code write_ec;
-        boost::asio::write(*socket_, boost::asio::buffer(wire), write_ec);
-        handle_result(write_ec, wire.size());
-    } else {
-        // The async write refers to the buffer until it completes, which is
-        // after this function returns.  Move the frame into a shared buffer
-        // and keep it alive in the completion handler; a local string would
-        // be destroyed while the kernel still has to read it.
-        auto frame = std::make_shared<std::string>(std::move(wire));
-        boost::asio::async_write(
-            *socket_, boost::asio::buffer(*frame),
-            [handle_result, frame](const boost::system::error_code& ec,
-                                   std::size_t n) {
-                handle_result(ec, n);
-            });
-    }
+    // Frames go through the write queue: it writes one at a time, in order,
+    // and holds each frame until its write completes.  The manager sends from
+    // several places -- a relay, a keepalive ping, a discovery request, an
+    // error, a goodbye -- and Boost.Asio permits only one write on a socket at
+    // a time.  A frame queued for a socket that has gone is dropped, with
+    // `on_write` invoked with the error.
+    writes_->send(socket_, std::move(wire), std::move(on_write));
 }
 
 std::string
@@ -1530,6 +1516,7 @@ OutboundConnectionManager::on_keepalive_timer(const boost::system::error_code& e
         cancel_keepalive_timer();
         boost::system::error_code close_ec;
         if (socket_) {
+            writes_->clear();
             socket_->close(close_ec);
             socket_.reset();
         }
@@ -1582,6 +1569,7 @@ OutboundConnectionManager::fail_attempt(const std::string& reason)
     // last one to close the socket when they are done.
     boost::system::error_code ec;
     if (socket_) {
+        writes_->clear();
         socket_->close(ec);
         socket_.reset();
     }

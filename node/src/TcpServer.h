@@ -82,12 +82,15 @@ public:
     // until io_context::run() returns on the context it was given.
     void start();
 
-    // Close all tracked connections gracefully: send a goodbye_v1 to each
-    // and close the underlying socket.  This is called during signal-driven
-    // shutdown before io_context::stop() so each peer receives a notification.
-    // `reason` is the disconnection explanation (e.g. "node shutting down
-    // (signal SIGTERM)").  `shouldReconnect` indicates whether peers should
-    // attempt to reconnect.
+    // Shut the listener down for good: close all tracked connections
+    // gracefully by sending a goodbye_v1 to each, then close the listening
+    // socket so the pending accept is cancelled and no new connection is
+    // taken.  The goodbyes are queued for writing and each connection closes
+    // itself once its goodbye has gone out, so the caller must keep running
+    // the io_context until that work is done rather than stopping it
+    // immediately.  `reason` is the disconnection explanation (e.g. "node
+    // shutting down (signal SIGTERM)").  `shouldReconnect` indicates whether
+    // peers should attempt to reconnect.
     void close_all(const std::string& reason, bool shouldReconnect);
 
     // Relay `msg` to every established inbound *node* connection whose

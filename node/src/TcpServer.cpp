@@ -196,6 +196,12 @@ TcpServer::start()
 void
 TcpServer::close_all(const std::string& reason, bool shouldReconnect)
 {
+    // Stop accepting: the pending async_accept completes with
+    // operation_aborted and does not re-arm, so nothing new is taken on and
+    // the accept no longer keeps the io_context alive.
+    boost::system::error_code accept_ec;
+    acceptor_.close(accept_ec);
+
     for (auto& weak : connections_) {
         if (auto conn = weak.lock()) {
             conn->send_goodbye_and_close(reason, shouldReconnect);

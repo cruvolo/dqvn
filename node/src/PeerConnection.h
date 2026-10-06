@@ -19,6 +19,7 @@
 #include <KeepaliveController.h>
 #include <Message.h>
 #include <PeerCache.h>
+#include <WriteQueue.h>
 
 #include "NodeState.h"
 
@@ -191,10 +192,9 @@ namespace dqvn::node
                            int error_num,
                            const std::string& error_msg);
 
-        // Send error_v1 and goodbye_v1 sequentially (both synchronous) and
-        // then close the connection.  This avoids the race between async_write
-        // and a subsequent synchronous write when both are issued from the
-        // same handler.
+        // Queue error_v1 followed by goodbye_v1 and then close the connection.
+        // The write queue keeps them in order and writes one at a time, so both
+        // reach the wire before the socket is closed.
         void send_error_and_goodbye_and_close(
             const std::string& in_response_to,
             int error_num,
@@ -202,23 +202,30 @@ namespace dqvn::node
             const std::string& goodbye_reason,
             bool shouldReconnect);
 
-        // Send a goodbye_v1 message and then close the connection.
-        // `reason` is a human-readable explanation.  `shouldReconnect` tells
-        // the peer whether to attempt reconnection.  When `in_response_to` is
-        // non-empty, it indicates which incoming message triggered the goodbye.
+        // Queue a goodbye_v1 message and close the connection once it has been
+        // written (or dropped), so the frame reaches the wire before the socket
+        // goes.  `reason` is a human-readable explanation.  `shouldReconnect`
+        // tells the peer whether to attempt reconnection.  When
+        // `in_response_to` is non-empty, it indicates which incoming message
+        // triggered the goodbye.
         void send_goodbye_and_close(const std::string& reason,
                                     bool shouldReconnect,
                                     const std::string& in_response_to = "");
 
-        // Send a message over the established socket.  Logs at trace level
-        // for ping_v1 and pong_v1 (including the id field), and at debug
-        // level for any other message type.
+        // Queue `msg` for the peer.  Logs at trace level for ping_v1 and
+        // pong_v1 (including the id field), and at debug level for any other
+        // message type.  The frame is written after every frame already
+        // queued, so the connection may send from anywhere at any time;
+        // `on_write`, when given, runs once the frame has been written or
+        // dropped.
         void send_message(const Message& msg,
-            std::function<void(const boost::system::error_code&, std::size_t)> on_write
-                = nullptr,
-            bool sync = false);
+                          dqvn::WriteQueue::WriteCallback on_write = nullptr);
 
-        boost::asio::ip::tcp::socket socket_;
+        // Shared so a queued frame can hold the socket it was written to.
+        std::shared_ptr<boost::asio::ip::tcp::socket> socket_;
+
+        // Serialises writes: Boost.Asio allows only one write per socket.
+        std::shared_ptr<dqvn::WriteQueue> writes_;
         std::string origin_;
         std::string remote_id_;   // peer's node id, captured from hello
         std::string remote_pubkey_pem_;  // peer's public key PEM, from hello

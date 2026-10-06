@@ -1153,7 +1153,7 @@ OutboundConnectionManagerSuite::testSubscribeReqSentAfterHandshake()
                    const int64_t now = dqvn::now();
                    Message msg(std::move(payload), state,
                                remote_id, now + 30);
-                   mgr->send_message(msg, nullptr, true /* sync */);
+                   mgr->send_message(msg);
                });
 
     io.run();

@@ -42,7 +42,9 @@ PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
                                int pong_timeout,
                                int max_nodes,
                                int max_clients)
-    : socket_(std::move(socket))
+    : socket_(std::make_shared<boost::asio::ip::tcp::socket>(
+          std::move(socket)))
+    , writes_(std::make_shared<dqvn::WriteQueue>())
     , max_clock_skew_(max_clock_skew)
     , node_(node)
     , peer_cache_(cache)
@@ -51,8 +53,8 @@ PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
     , hello_timeout_(hello_timeout)
     , max_nodes_(max_nodes)
     , max_clients_(max_clients)
-    , hello_timer_(socket_.get_executor())
-    , keepalive_timer_(socket_.get_executor())
+    , hello_timer_(socket_->get_executor())
+    , keepalive_timer_(socket_->get_executor())
     , keepalive_(idle_ping_interval, idle_ping_timeout, pong_timeout)
 {
 }
@@ -65,8 +67,10 @@ PeerConnection::~PeerConnection()
     keepalive_timer_.cancel(ec);
 
     // If the connection is still open when destroyed, close the socket
-    // (e.g. the object was owned by a local that went out of scope).
-    socket_.close(ec);
+    // (e.g. the object was owned by a local that went out of scope).  Queued
+    // frames are dropped with it.
+    writes_->clear();
+    socket_->close(ec);
 }
 
 void
@@ -81,7 +85,8 @@ PeerConnection::start()
 {
     // Resolve the remote endpoint for logging before any async work.
     boost::system::error_code ec;
-    const boost::asio::ip::tcp::endpoint remote = socket_.remote_endpoint(ec);
+    const boost::asio::ip::tcp::endpoint remote =
+        socket_->remote_endpoint(ec);
     if (ec) {
         origin_ = "unknown";
     } else {
@@ -180,7 +185,7 @@ PeerConnection::do_read()
 
     auto self = shared_from_this();
     boost::asio::async_read_until(
-        socket_, read_buf_, '\n',
+        *socket_, read_buf_, '\n',
         [this, self](const boost::system::error_code& ec, std::size_t n) {
             on_read(ec, n);
         });
@@ -1137,10 +1142,11 @@ PeerConnection::send_error_and_goodbye_and_close(
         state_ == ConnectionState::closed)
         return;
 
-    // Write the error_v1 synchronously so both messages arrive in order
-    // before the connection is torn down.  Wrap in try-catch because the
-    // error message may contain bytes from a malformed frame that survive
-    // sanitize_utf8 or slip through other fields.
+    // Queue the error_v1: the write queue keeps it ahead of the goodbye
+    // queued below, so both reach the wire in order before the connection is
+    // torn down.  Wrap in try-catch because the error message may contain
+    // bytes from a malformed frame that survive sanitize_utf8 or slip through
+    // other fields.
     try {
         auto payload = std::make_unique<ErrorPayload>();
         payload->origin = node_.id();
@@ -1155,7 +1161,7 @@ PeerConnection::send_error_and_goodbye_and_close(
                     << ": sending error_v1 (err=" << error_num << " \""
                     << error_msg << "\") in response to " << in_response_to;
 
-        send_message(msg, nullptr, true);
+        send_message(msg);
     } catch (const std::exception& e) {
         Log::warn() << "connection " << origin_
                     << ": failed to serialize error_v1: " << e.what();
@@ -1192,11 +1198,20 @@ PeerConnection::send_goodbye_and_close(const std::string& reason,
         const auto now = dqvn::now();
         Message msg(std::move(payload), node_, remote_id_, now + 30);
 
-        // Write the goodbye synchronously so the data reaches the wire before
-        // the socket is closed.  Since we are in a handler (the read loop)
-        // and about to shut down the connection, a blocking write is
-        // acceptable.
-        send_message(msg, nullptr, true);
+        // Queue the goodbye and close the connection once it has been
+        // written, so the frame reaches the wire before the socket goes.  The
+        // callback runs whether the write succeeded or the frame was dropped,
+        // so the connection is always torn down.
+        auto self = shared_from_this();
+        send_message(msg, [this, self](const boost::system::error_code& ec,
+                                       std::size_t /*n*/) {
+            if (ec) {
+                Log::debug() << "connection " << origin_
+                             << ": goodbye_v1 not written: " << ec.message();
+            }
+            close();
+        });
+        return;
     } catch (const std::exception& e) {
         Log::warn() << "connection " << origin_
                     << ": failed to serialize goodbye_v1: " << e.what();
@@ -1206,12 +1221,9 @@ PeerConnection::send_goodbye_and_close(const std::string& reason,
 }
 
 void
-PeerConnection::send_message(
-    const Message& msg,
-    std::function<void(const boost::system::error_code&, std::size_t)> on_write,
-    bool sync)
+PeerConnection::send_message(const Message& msg,
+                             dqvn::WriteQueue::WriteCallback on_write)
 {
-    const std::string wire = msg.serialize();
     const std::string& msg_type = msg.header().msgType;
 
     if (msg_type == "ping_v1") {
@@ -1231,29 +1243,13 @@ PeerConnection::send_message(
 
     dqvn::trace_outgoing(origin_, msg);
 
-    auto self = shared_from_this();
-
-    auto handle_result =
-        [this, self, on_write](const boost::system::error_code& ec,
-                               std::size_t n) {
-            if (ec) {
-                Log::trace() << "connection " << origin_
-                             << ": send_message write failed: "
-                             << ec.message();
-            }
-            if (on_write)
-                on_write(ec, n);
-        };
-
-    if (sync) {
-        boost::system::error_code write_ec;
-        boost::asio::write(socket_, boost::asio::buffer(wire), write_ec);
-        handle_result(write_ec, wire.size());
-    } else {
-        boost::asio::async_write(
-            socket_, boost::asio::buffer(wire),
-            handle_result);
-    }
+    // Frames go through the write queue: it writes one at a time, in order,
+    // and holds each frame until its write completes.  A connection sends from
+    // several places -- a relay, a keepalive ping, a handshake reply, an error,
+    // a goodbye -- and Boost.Asio permits only one write on a socket at a time.
+    // A frame queued for a socket that has gone is dropped, with `on_write`
+    // invoked with the error.
+    writes_->send(socket_, msg.serialize(), std::move(on_write));
 }
 
 void
@@ -1327,6 +1323,11 @@ PeerConnection::close()
     hello_timer_.cancel(timer_ec);
     keepalive_timer_.cancel(timer_ec);
 
+    // Drop anything still queued for the socket.  A frame already being
+    // written completes on its own; its callback closed us if it was the
+    // goodbye.
+    writes_->clear();
+
     Log::info() << "connection " << origin_ << ": closed";
 
     // If this was a client connection, clean up subscription tracking and
@@ -1343,8 +1344,8 @@ PeerConnection::close()
 
     boost::system::error_code ec;
     // Shut down both send and receive to signal the peer, then close.
-    socket_.shutdown(boost::asio::ip::tcp::socket::shutdown_both, ec);
-    socket_.close(ec);
+    socket_->shutdown(boost::asio::ip::tcp::socket::shutdown_both, ec);
+    socket_->close(ec);
 }
 
 } // namespace dqvn::node

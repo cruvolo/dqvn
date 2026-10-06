@@ -7,6 +7,7 @@
 #include "ComponentState.h"
 #include "KeepaliveController.h"
 #include "PeerCache.h"
+#include "WriteQueue.h"
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -211,13 +212,13 @@ public:
     // the caller had in mind: selection is the manager's own.
     std::optional<Peer> current_peer() const;
 
-    // Send a message over the established socket.  Logs at trace level
-    // for ping_v1 and pong_v1 (including the id field), and at debug
-    // level for any other message type.  When `sync` is true the write
-    // blocks (used when the socket will be closed immediately after).
+    // Send a message over the established socket.  Logs at trace level for
+    // ping_v1 and pong_v1 (including the id field), and at debug level for any
+    // other message type.  The frame is written after every frame already
+    // queued, so the manager may send from anywhere at any time; `on_write`,
+    // when given, runs once the frame has been written or dropped.
     void send_message(const Message& msg,
-        std::function<void(const boost::system::error_code&, std::size_t)> on_write = nullptr,
-        bool sync = false);
+                      dqvn::WriteQueue::WriteCallback on_write = nullptr);
 
 private:
     // Pick the next peer and begin a TCP connect.
@@ -326,6 +327,12 @@ private:
     // cache.  nullopt when the key is not known.
     std::optional<std::string> originator_pubkey(const std::string& id) const;
 
+    // Close the socket, drop anything still queued for it, and report the end
+    // of the connection to the owner.  Called once the goodbye queued by
+    // send_goodbye_and_close() has been written (or dropped), and from the
+    // paths that end a connection without one.
+    void finish_close(const std::string& reason);
+
     // End the established connection: mark the manager stopped, cancel the
     // remaining timers, and invoke the disconnect handler exactly once.
     // Callers close and reset the socket first.  A no-op once the disconnect
@@ -370,6 +377,9 @@ private:
 
     // Current attempt state
     std::shared_ptr<boost::asio::ip::tcp::socket> socket_;
+
+    // Serialises writes: Boost.Asio allows only one write per socket.
+    std::shared_ptr<dqvn::WriteQueue> writes_;
     boost::asio::steady_timer hello_timer_;
     boost::asio::steady_timer tcp_timer_;
     boost::asio::steady_timer discovery_timer_;

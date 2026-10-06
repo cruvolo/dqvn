@@ -40,7 +40,8 @@ libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	libdqvn.cpp Base64.cpp Bytes.cpp ClientCache.cpp ComponentState.cpp HashProfile.cpp \
 	IrcClient.cpp KeepaliveController.cpp Log.cpp Message.cpp OutboundConnectionManager.cpp \
 		PeerCache.cpp Platform.cpp \
-	ProtocolErrors.cpp PublicIpAddress.cpp Qso.cpp Timestamp.cpp Util.cpp
+	ProtocolErrors.cpp PublicIpAddress.cpp Qso.cpp Timestamp.cpp Util.cpp \
+	WriteQueue.cpp
 
 libdqvn_OBJS = $(libdqvn_CFILES:.c=$O) $(libdqvn_CXXFILES:.cpp=$O)
 libdqvn_LIBS = $(LIB_DQVN_CONFIG) $(LIB_DQVN_CRYPTO) \

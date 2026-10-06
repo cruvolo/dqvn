@@ -7,6 +7,7 @@
 #include <boost/program_options.hpp>
 #include <boost/system/error_code.hpp>
 
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -425,6 +426,21 @@ main(int argc, char* argv[])
                         false);
                 if (outbound_mgr_ptr)
                     outbound_mgr_ptr->stop();
+                // The goodbyes those queued are written asynchronously, and a
+                // connection may still have had a frame in flight when the
+                // signal arrived.  Let the loop run on briefly so the final
+                // frames reach the wire before it is stopped.  The wait is
+                // bounded: a peer that has stopped reading, or any other
+                // operation still outstanding, cannot hold shutdown open.
+                try {
+                    io.run_for(std::chrono::milliseconds(200));
+                } catch (const std::exception& e) {
+                    // A handler that throws must not stop the node from
+                    // shutting down cleanly; the loop is stopped below either
+                    // way.  (Successful-startup exceptions are reported by the
+                    // catch around io.run().)
+                    Log::error() << "error while shutting down: " << e.what();
+                }
                 io.stop();
             });
 
