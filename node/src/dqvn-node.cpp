@@ -562,13 +562,14 @@ main(int argc, char* argv[])
             cfg.node_idle_ping_timeout(),
             cfg.node_pong_timeout());
         outbound_mgr_ptr = &outbound_mgr;
-        outbound_mgr.start();
 
-        // Set up the broadcast relay callback so inbound connections can
-        // forward broadcast messages (qso_v1, qsl_v1) to outbound peers and to
-        // other inbound node connections that have not seen the message yet.
-        // Client connections are not relay targets.
-        server.set_relay_callback(
+        // Set up the broadcast relay handler so a connection can forward a
+        // broadcast message (qso_v1, qsl_v1) to the node's other node
+        // connections that have not seen it yet, whether the message arrived
+        // on a connection this node accepted or one it dialed.  Client
+        // connections are not relay targets, and neither is the connection the
+        // message arrived on: its peer is in seenBy.
+        auto relay_handler =
             [&outbound_mgr, node_state, &server]
             (dqvn::Message& msg)
             {
@@ -591,7 +592,14 @@ main(int argc, char* argv[])
                 server.relay_to_all_inbound_nodes(msg, exclude);
                 // Relay to the nodes this node dialed.
                 outbound_mgr.relay_to_all_outbound_nodes(msg, exclude);
-            });
+            };
+
+        server.set_relay_callback(relay_handler);
+        outbound_mgr.set_relay_callback(relay_handler);
+
+        // Started after the relay callbacks are in place, so even the first
+        // connections can relay what they receive.
+        outbound_mgr.start();
 
         io.run();
     } catch (const std::exception& e) {

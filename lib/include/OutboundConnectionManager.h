@@ -174,6 +174,21 @@ public:
     // callback.
     void set_disconnect_handler(DisconnectHandler handler);
 
+    // Callback type for relaying a broadcast message received on this
+    // connection to the node's other connections.  Mirrors the inbound
+    // PeerConnection callback: a node that receives a broadcast message on a
+    // link it dialed relays it onward just as it does for one it accepted.
+    // The message is passed as mutable so the relay can modify the header
+    // fields (TTL, seenBy, sourceRoute).
+    using RelayCallback = std::function<void(Message& msg)>;
+
+    // Set the relay callback.  Invoked from the established dispatch for the
+    // broadcast messages the node forwards (qso_v1, qsl_v1), exactly as the
+    // inbound PeerConnection does.  Must be set before start(); with no
+    // callback (a client, which does not relay) such a message is logged and
+    // otherwise ignored.
+    void set_relay_callback(RelayCallback cb);
+
     // Look up the public key (PEM) known for a message originator, used to
     // verify a message relayed through this connection.  Returns nullopt when
     // the originator's key is not known; such a message cannot be verified and
@@ -331,6 +346,7 @@ private:
     ConnectionType type_ = ConnectionType::unknown;
     ConnectHandler handler_;
     DisconnectHandler disconnect_handler_;
+    RelayCallback relay_callback_;
     OriginatorKeyLookup originator_key_lookup_;
     std::string userAgent_;
     uint32_t maxRetries_ = 3;

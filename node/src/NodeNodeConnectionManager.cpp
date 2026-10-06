@@ -283,6 +283,10 @@ NodeNodeConnectionManager::select_and_connect()
         ocm->set_originator_key_lookup(
             [this](const std::string& id) { return originator_pubkey(id); });
 
+        // Forward a broadcast message received on this connection like one
+        // received on an accepted connection.
+        ocm->set_relay_callback(relay_callback_);
+
         // Capture the peer and ocm reference for the handler.
         ocm->start(
             node_,
@@ -406,6 +410,12 @@ NodeNodeConnectionManager::close_outbound(
     const std::size_t idx = node_.find_by_peer(peer);
     if (idx != NodeState::npos)
         node_.remove_connection(idx);
+}
+
+void
+NodeNodeConnectionManager::set_relay_callback(RelayCallback cb)
+{
+    relay_callback_ = std::move(cb);
 }
 
 std::optional<std::string>

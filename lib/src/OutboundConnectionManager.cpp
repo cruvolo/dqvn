@@ -265,6 +265,12 @@ OutboundConnectionManager::set_disconnect_handler(DisconnectHandler handler)
 }
 
 void
+OutboundConnectionManager::set_relay_callback(RelayCallback cb)
+{
+    relay_callback_ = cb;
+}
+
+void
 OutboundConnectionManager::set_originator_key_lookup(OriginatorKeyLookup lookup)
 {
     originator_key_lookup_ = std::move(lookup);
@@ -877,6 +883,16 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
     } else if (msg_type == "subscribeResp_v1") {
         Log::info() << "outbound connection manager: received subscribeResp_v1";
         // TODO: log and verify the list
+    } else if (msg_type == "qso_v1" || msg_type == "qsl_v1") {
+        // QSO submissions and QSL notices are flooded across the node mesh:
+        // a node that receives one relays it onward to its other node
+        // connections so the whole network sees it.  This link was dialed
+        // rather than accepted, but it is still a node-to-node link and
+        // relays the same way.  Local handling is not implemented yet.
+        Log::info() << "outbound connection manager: relaying " << msg_type
+                    << " from " << msg->header().src;
+        if (relay_callback_)
+            relay_callback_(*msg);
     } else {
         send_error_v1(msg->header().msgId,
                       ERR_UNKNOWN_MSG_TYPE,

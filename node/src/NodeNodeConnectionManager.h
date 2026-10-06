@@ -74,6 +74,16 @@ namespace dqvn::node
         // The number of established outbound connections.
         std::size_t size() const { return outbound_.size(); }
 
+        // Callback type for relaying a broadcast message received on an
+        // outbound connection (see OutboundConnectionManager::RelayCallback).
+        using RelayCallback = std::function<void(Message& msg)>;
+
+        // Set the relay callback installed on every outbound connection, so a
+        // broadcast message received on a link this node dialed is forwarded
+        // exactly like one received on a link it accepted.  Call before
+        // start() so the first connections get it too.
+        void set_relay_callback(RelayCallback cb);
+
         // Relay `msg` to every established outbound node connection whose
         // remote_id is not in `exclude_ids`.  Every handle here is a node
         // connection (the manager only dials nodes), so unlike the inbound
@@ -150,6 +160,10 @@ namespace dqvn::node
         // Active outbound handles.  Shared_ptr references keep the OCM
         // objects alive; they are removed when the connection drops or is
         // stopped.
+        // Installed on each outbound connection so it can relay a broadcast
+        // message onward; empty when the owner does not relay.
+        RelayCallback relay_callback_;
+
         std::vector<OutboundHandle> outbound_;
 
         boost::asio::steady_timer selection_timer_;
