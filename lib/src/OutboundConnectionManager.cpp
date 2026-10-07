@@ -349,8 +349,10 @@ OutboundConnectionManager::try_next()
 
     current_candidate_ = PeerSelection::select(candidates, kRetryCount, maxRetries_);
     if (!current_candidate_) {
-        // No candidates at all.
-        throw std::runtime_error("no peers to try");
+        // Nothing left to try.  This is the end of the attempt chain, not an
+        // error: report it through the handler and stop.
+        report_exhausted();
+        return;
     }
 
     const Peer& peer = current_candidate_->first;
@@ -1612,6 +1614,30 @@ OutboundConnectionManager::set_current_state(ConnectionState s)
                      << " -> " << static_cast<int>(s);
         it->state = s;
     }
+}
+
+void
+OutboundConnectionManager::report_exhausted()
+{
+    Log::info() << "outbound connection manager: no peers left to try for "
+                << "network \"" << network_ << "\"";
+
+    running_ = false;
+    stopped_ = true;
+
+    // Drop the placeholder socket try_next() re-created for the next
+    // attempt, which will not come.
+    boost::system::error_code ec;
+    if (socket_) {
+        socket_->close(ec);
+        socket_.reset();
+    }
+
+    // Report it exactly as a failed attempt is reported, so the owner has one
+    // way to hear about every outcome.
+    auto handler = std::move(handler_);
+    if (handler)
+        handler(nullptr, std::string(), "no peers to try");
 }
 
 void

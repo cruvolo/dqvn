@@ -324,6 +324,13 @@ private:
     // Fail the current attempt: close socket, record in cache, try next.
     void fail_attempt(const std::string& reason);
 
+    // Every candidate in the cache has been tried and failed: report that
+    // through the ConnectHandler -- exactly once, as the contract documents --
+    // and leave the manager idle.  Reached from try_next(), which runs inside
+    // io_context handlers (a failed attempt calls it), so it must not throw:
+    // an exception escaping a handler takes the process down.
+    void report_exhausted();
+
     // Succeed: record the connect in cache, invoke the handler, stop.
     void succeed(const std::string& remote_id);
 

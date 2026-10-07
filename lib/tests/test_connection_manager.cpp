@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <boost/core/null_deleter.hpp>
@@ -85,6 +86,41 @@ namespace
     }
 }
 
+// A thread that joins on destruction.
+//
+// Several tests drive a fake peer on a second thread and join it at the end.
+// If an assertion fails first, the test body unwinds with that thread still
+// joinable, and std::thread's destructor calls std::terminate -- which aborts
+// the whole test binary and hides the failure that caused the unwind.  Joining
+// in the destructor reports the failure instead.
+class JoiningThread
+{
+public:
+    template <typename F>
+    explicit JoiningThread(F&& body)
+        : thread_(std::forward<F>(body))
+    {
+    }
+
+    ~JoiningThread()
+    {
+        if (thread_.joinable())
+            thread_.join();
+    }
+
+    void join()
+    {
+        if (thread_.joinable())
+            thread_.join();
+    }
+
+    JoiningThread(const JoiningThread&) = delete;
+    JoiningThread& operator=(const JoiningThread&) = delete;
+
+private:
+    std::thread thread_;
+};
+
 class OutboundConnectionManagerSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(OutboundConnectionManagerSuite);
@@ -142,7 +178,7 @@ OutboundConnectionManagerSuite::testOutboundHelloTimeout()
     // Run the accept in a background thread: accept one connection and
     // hold it open without sending anything.  The OCM's hello timer
     // should fire and close its side.
-    std::thread server_thread([&acceptor, &server_io]() {
+    JoiningThread server_thread([&acceptor, &server_io]() {
         boost::system::error_code ec;
         boost::asio::ip::tcp::socket sock(server_io);
         acceptor.accept(sock, ec);
@@ -185,10 +221,13 @@ OutboundConnectionManagerSuite::testOutboundHelloTimeout()
     auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
 
     bool handler_called = false;
+    std::string handler_error;
+    bool handler_socket_null = false;
 
     // Start with a short hello timeout so the test completes quickly.
-    // maxRetries=2 allows one retry after the first hello timeout; on
-    // the third try_next() the cache is exhausted and the manager throws.
+    // maxRetries=2 allows one retry after the first hello timeout; on the
+    // third try_next() the cache is exhausted, which the manager reports
+    // through the handler rather than throwing.
     mgr->start(state,
                ConnectionType::client,
                "dqvn-ocm-test",
@@ -200,29 +239,30 @@ OutboundConnectionManagerSuite::testOutboundHelloTimeout()
                0,       // peerDiscoveryInterval (0 = disabled)
                0,       // idlePingTimeout (0 = disabled)
                0,       // pongTimeout (0 = disabled)
-               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> socket,
                    std::string /*remote_id*/,
-                   std::string /*error*/) {
+                   std::string error) {
                    handler_called = true;
+                   handler_socket_null = !socket;
+                   handler_error = std::move(error);
                });
 
     // Run the io_context.  The hello timer fires after ~1s, fail_attempt
-    // is called, try_next() retries, the second hello timer fires, and
-    // on the third try the cache is exhausted and the manager throws.
-    try {
-        io.run();
-    } catch (const std::runtime_error& e) {
-        // Expected: "no peers to try" when retries are exhausted.
-        // The handler is never called because the exception prevents it.
-        CPPUNIT_ASSERT(std::string(e.what()).find("no peers to try")
-                       != std::string::npos);
-    }
+    // is called, try_next() retries, the second hello timer fires, and on
+    // the third try the cache is exhausted: the handler is called with the
+    // failure, exactly as it is for a single failed attempt.  Nothing is
+    // thrown -- an exception here would escape the io_context and take the
+    // process down.
+    io.run();
 
     // The test should complete in about 2-3 seconds (2 * 1s hello timeout
-    // plus some overhead).  Verify the handler was not called (since the
-    // manager threw on exhaustion).
-    CPPUNIT_ASSERT_MESSAGE("handler should not have been called",
-                           !handler_called);
+    // plus some overhead).
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called", handler_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "handler should report the exhausted cache, got: " + handler_error,
+        handler_error.find("no peers to try") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("no socket should be handed over",
+                           handler_socket_null);
 
     // Clean up: stop the manager and close the acceptor so the server
     // thread's accept-or-sleep path finishes promptly.
@@ -262,7 +302,7 @@ OutboundConnectionManagerSuite::testTcpTimeoutCancelledOnConnect()
 
     // Run the accept in a background thread: accept, build a valid
     // NodeHello_v1, and send it over the socket.
-    std::thread server_thread(
+    JoiningThread server_thread(
         [&acceptor, &server_state, listen_port, &server_io]() {
             boost::system::error_code ec;
             boost::asio::ip::tcp::socket sock(server_io);
@@ -374,7 +414,7 @@ OutboundConnectionManagerSuite::testConnectionStateTransitions()
     server_state.set_keypair(
         std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
 
-    std::thread server_thread(
+    JoiningThread server_thread(
         [&acceptor, &server_state, listen_port, &server_io]() {
             boost::system::error_code ec;
             boost::asio::ip::tcp::socket sock(server_io);
@@ -521,7 +561,7 @@ OutboundConnectionManagerSuite::testPeerDiscoveryTimer()
 
     std::atomic<bool> discovery_received(false);
 
-    std::thread server_thread(
+    JoiningThread server_thread(
         [&acceptor, &server_state, listen_port, &server_io,
          &discovery_received]() {
             boost::system::error_code ec;
@@ -675,7 +715,7 @@ OutboundConnectionManagerSuite::testDiscoveryRespMergedIntoCache()
     server_state.set_keypair(
         std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
 
-    std::thread server_thread(
+    JoiningThread server_thread(
         [&acceptor, &server_state, listen_port, &server_io]() {
             boost::system::error_code ec;
             boost::asio::ip::tcp::socket sock(server_io);
@@ -869,7 +909,7 @@ OutboundConnectionManagerSuite::testOutboundPingPong()
     // Shared flag to confirm pong was received with the correct id.
     std::atomic<bool> pong_ok(false);
 
-    std::thread server_thread(
+    JoiningThread server_thread(
         [&acceptor, &server_state, listen_port, &pong_ok, &server_io]() {
             boost::system::error_code ec;
             boost::asio::ip::tcp::socket sock(server_io);
@@ -995,6 +1035,7 @@ OutboundConnectionManagerSuite::testOutboundPingPong()
         "pong_v1 was not received (or id did not match)",
         pong_ok.load());
 
+
     // Clean up.
     mgr->stop();
     acceptor.close();
@@ -1029,7 +1070,7 @@ OutboundConnectionManagerSuite::testSubscribeReqSentAfterHandshake()
     std::string subscribe_payload_json;
     std::string subscribe_dest;
 
-    std::thread server_thread(
+    JoiningThread server_thread(
         [&acceptor, &server_state, listen_port, &server_io,
          &subscribe_received, &subscribe_payload_json, &subscribe_dest]()
     {
@@ -1230,7 +1271,7 @@ OutboundConnectionManagerSuite::testPubkeyMismatchSendsErrorV1()
 
     std::atomic<bool> error_ok(false);
 
-    std::thread server_thread(
+    JoiningThread server_thread(
         [&acceptor, &server_state, listen_port, &error_ok, &server_io]() {
             boost::system::error_code ec;
             boost::asio::ip::tcp::socket sock(server_io);
@@ -1316,8 +1357,12 @@ OutboundConnectionManagerSuite::testPubkeyMismatchSendsErrorV1()
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
 
+    bool handler_called = false;
+    std::string handler_error;
+
     // maxRetries=0: on first failure the manager calls fail_attempt(),
-    // which calls try_next(), which finds no more peers and throws.
+    // which calls try_next(), which finds no more peers and reports that
+    // through the handler.
     mgr->start(state,
                ConnectionType::client,
                "dqvn-ocm-tofu-test",
@@ -1331,16 +1376,19 @@ OutboundConnectionManagerSuite::testPubkeyMismatchSendsErrorV1()
                0,       // pongTimeout (0 = disabled)
                [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
                    std::string /*remote_id*/,
-                   std::string /*error*/) { /* handler not expected */ });
+                   std::string error) {
+                   handler_called = true;
+                   handler_error = std::move(error);
+               });
 
-    try {
-        io.run();
-    } catch (const std::runtime_error& e) {
-        // Expected: "no peers to try" when the cache is exhausted after
-        // the TOFU mismatch triggers fail_attempt().
-        CPPUNIT_ASSERT(std::string(e.what()).find("no peers to try")
-                       != std::string::npos);
-    }
+    io.run();
+
+    // The TOFU mismatch failed the only attempt, so the handler is called
+    // with the exhausted cache.
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called", handler_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "handler should report the exhausted cache, got: " + handler_error,
+        handler_error.find("no peers to try") != std::string::npos);
 
     server_thread.join();
 
@@ -1376,7 +1424,7 @@ OutboundConnectionManagerSuite::testDisconnectHandlerOnPeerClose()
     server_state.set_keypair(
         std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
 
-    std::thread server_thread([&acceptor, &server_io, &server_state]() {
+    JoiningThread server_thread([&acceptor, &server_io, &server_state]() {
         boost::system::error_code ec;
         boost::asio::ip::tcp::socket sock(server_io);
         acceptor.accept(sock, ec);
@@ -1475,7 +1523,7 @@ OutboundConnectionManagerSuite::testSendMessageAfterDisconnectIsSafe()
     server_state.set_keypair(
         std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
 
-    std::thread server_thread([&acceptor, &server_state, &server_io]() {
+    JoiningThread server_thread([&acceptor, &server_state, &server_io]() {
         boost::system::error_code ec;
         boost::asio::ip::tcp::socket sock(server_io);
         acceptor.accept(sock, ec);
@@ -1590,7 +1638,7 @@ OutboundConnectionManagerSuite::testSrcMismatchRejected()
 
     std::atomic<int> error_num(-1);
 
-    std::thread server_thread(
+    JoiningThread server_thread(
         [&acceptor, &server_io, &server_state, &error_num]() {
             boost::system::error_code ec;
             boost::asio::ip::tcp::socket sock(server_io);
@@ -1716,7 +1764,7 @@ OutboundConnectionManagerSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
     // originator, another key's signature.
     std::array<int, 3> reply_error_num{{-1, -1, -1}};
 
-    std::thread server_thread(
+    JoiningThread server_thread(
         [&acceptor, &server_io, &relay_state, &originator_state,
          &impostor_state, &reply_error_num]()
         {
@@ -1861,7 +1909,7 @@ OutboundConnectionManagerSuite::testStuffedQueueStillClosesOnPongTimeout()
     std::atomic<bool> release_server(false);
     std::atomic<bool> saw_close(false);
 
-    std::thread server_thread(
+    JoiningThread server_thread(
         [&acceptor, &server_io, &server_state, &release_server, &saw_close]() {
             boost::system::error_code ec;
             boost::asio::ip::tcp::socket sock(server_io);

@@ -646,6 +646,41 @@ connect_loopback(int family, uint16_t port)
 // A small blocking TCP client used to poke the node's listener in the
 // connection tests.  The node discards everything, so the client just sends
 // and closes.
+// A thread that joins on destruction.
+//
+// Several tests drive a fake peer on a second thread and join it at the end.
+// If an assertion fails first, the test body unwinds with that thread still
+// joinable, and std::thread's destructor calls std::terminate -- which aborts
+// the whole test binary and hides the failure that caused the unwind.  Joining
+// in the destructor reports the failure instead.
+class JoiningThread
+{
+public:
+    template <typename F>
+    explicit JoiningThread(F&& body)
+        : thread_(std::forward<F>(body))
+    {
+    }
+
+    ~JoiningThread()
+    {
+        if (thread_.joinable())
+            thread_.join();
+    }
+
+    void join()
+    {
+        if (thread_.joinable())
+            thread_.join();
+    }
+
+    JoiningThread(const JoiningThread&) = delete;
+    JoiningThread& operator=(const JoiningThread&) = delete;
+
+private:
+    std::thread thread_;
+};
+
 class TcpClient
 {
 public:
@@ -1812,7 +1847,7 @@ public:
                    "            \"pongTimeout\": 1 } }\n");
 
         std::atomic<bool> stop_peer(false);
-        std::thread peer_thread([&peer, &stop_peer]() {
+        JoiningThread peer_thread([&peer, &stop_peer]() {
             if (!peer.accept_one(10000))
                 return;
             peer.send_all(make_node_hello_as("fake-peer-id", test_keypair()));
@@ -1827,14 +1862,6 @@ public:
             for (int i = 0; i < 300 && !stop_peer.load(); ++i)
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
         });
-
-        // Join on every path out of the test, including a failed assertion: a
-        // joinable thread destroyed while unwinding calls std::terminate, which
-        // would hide the failure that caused the unwind.
-        struct Joiner {
-            std::thread& t;
-            ~Joiner() { if (t.joinable()) t.join(); }
-        } joiner{peer_thread};
 
         // No --debug here: the flood logs a line per request and per frame,
         // and a full stderr pipe blocks the node's event loop, which delays
@@ -4006,6 +4033,7 @@ class CapacitySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testClientCapacityReclaimedAfterDisconnect);
     CPPUNIT_TEST(testOutboundConnectionsCountTowardMaxNodesOnce);
     CPPUNIT_TEST(testOutboundDisconnectReleasesCapacityAndRefills);
+    CPPUNIT_TEST(testExhaustedPeerCacheKeepsNodeRunning);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -4270,6 +4298,47 @@ public:
     // maxNodes=1 and the default 300s selection interval make the disconnect
     // the only thing that can free and reuse the slot, so a second dial to the
     // same peer proves the capacity was reclaimed.
+    // A node whose cached peers are all unreachable must not fall over.  The
+    // outbound manager reports the exhausted cache through its handler rather
+    // than throwing: an exception escapes the io_context handler that raised
+    // it and takes the process down (this used to exit the node with "node
+    // failed to start: no peers to try" moments after startup).
+    void testExhaustedPeerCacheKeepsNodeRunning()
+    {
+        // A cache entry nothing listens on: every attempt is refused, so the
+        // manager runs out of candidates.
+        const uint16_t dead_port = pick_free_port();
+        TempConfigHome home;
+        std::filesystem::create_directories(home.path() + "/dqvn");
+        write_file(home.path() + "/dqvn/peer-cache.json",
+                   "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
+                       + std::to_string(dead_port) + " } ] }\n");
+
+        const std::string config_path = write_capacity_config(home, 8, 8);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // The dials fail and the cache is exhausted: reported, not thrown.
+        CPPUNIT_ASSERT(proc.wait_for_output("no peers left to try", 10000));
+
+        // Still running, and still serving: a client can reach it and
+        // complete the handshake.
+        CPPUNIT_ASSERT_MESSAGE("the node exited on an exhausted peer cache",
+                               proc.running());
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
     void testOutboundDisconnectReleasesCapacityAndRefills()
     {
         const uint16_t fake_port = pick_free_port();
