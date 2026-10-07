@@ -476,6 +476,11 @@ test_connection_command(const po::variables_map& vm,
     auto mgr = std::make_shared<dqvn::OutboundConnectionManager>(
         io, peer_cache, active->name);
 
+    // Bound what may be buffered for the node while a write is in flight.
+    mgr->set_write_limits(
+        static_cast<std::size_t>(cfg.client_write_queue_max_bytes()),
+        static_cast<std::size_t>(cfg.client_write_queue_max_frames()));
+
     const uint32_t max_retries = static_cast<uint32_t>(cfg.client_max_retries());
     const int tcp_timeout = cfg.client_tcp_timeout();
     const int max_clock_skew = cfg.client_max_clock_skew();

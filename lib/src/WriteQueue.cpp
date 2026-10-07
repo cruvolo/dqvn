@@ -16,6 +16,19 @@
 namespace dqvn
 {
 
+WriteQueue::WriteQueue(std::size_t max_bytes, std::size_t max_frames)
+    : max_bytes_(max_bytes)
+    , max_frames_(max_frames)
+{
+}
+
+void
+WriteQueue::set_limits(std::size_t max_bytes, std::size_t max_frames)
+{
+    max_bytes_ = max_bytes;
+    max_frames_ = max_frames;
+}
+
 void
 WriteQueue::send(std::shared_ptr<boost::asio::ip::tcp::socket> socket,
                  std::string frame,
@@ -31,10 +44,26 @@ WriteQueue::send(std::shared_ptr<boost::asio::ip::tcp::socket> socket,
         return;
     }
 
+    // At the bound: the peer is not reading what we have already queued, so
+    // this frame is dropped rather than buffered.  The keepalive pong timeout
+    // closes such a connection; nothing here waits on it.
+    if (bytes_ + frame.size() > max_bytes_ || frames_.size() >= max_frames_) {
+        ++discarded_;
+        Log::warn() << "write queue: discarding a frame of " << frame.size()
+                    << " bytes: " << frames_.size() << " frames / " << bytes_
+                    << " bytes already queued (limits " << max_frames_
+                    << " frames / " << max_bytes_ << " bytes); "
+                    << discarded_ << " discarded on this connection";
+        if (on_write)
+            on_write(boost::asio::error::no_buffer_space, 0);
+        return;
+    }
+
     Frame queued;
     queued.socket = std::move(socket);
     queued.data = std::move(frame);
     queued.on_write = std::move(on_write);
+    bytes_ += queued.data.size();
     frames_.push_back(std::move(queued));
 
     start_next();
@@ -54,6 +83,11 @@ WriteQueue::clear()
     } else {
         dropped.swap(frames_);
     }
+
+    // Whatever is left is the frame being written, if any: its bytes stay.
+    bytes_ = 0;
+    for (const Frame& f : frames_)
+        bytes_ += f.data.size();
 
     // Tell each discarded frame's caller, so nobody waits for a write that
     // will not happen.
@@ -95,6 +129,7 @@ WriteQueue::on_written(const boost::system::error_code& ec, std::size_t n)
 
     Frame frame = std::move(frames_.front());
     frames_.pop_front();
+    bytes_ -= frame.data.size();
 
     if (ec) {
         // The socket is unusable, so the frames queued behind this one cannot
@@ -104,6 +139,7 @@ WriteQueue::on_written(const boost::system::error_code& ec, std::size_t n)
         Log::debug() << "write queue: write failed: " << ec.message();
         std::deque<Frame> dropped;
         dropped.swap(frames_);
+        bytes_ = 0;
         for (Frame& f : dropped) {
             if (f.on_write)
                 f.on_write(ec, 0);

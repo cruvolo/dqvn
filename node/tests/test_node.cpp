@@ -29,6 +29,8 @@
 // it.
 
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <cerrno>
 #include <csignal>
 #include <cstdint>
@@ -1154,6 +1156,7 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSrcMismatchSendsErrorV1);
     CPPUNIT_TEST(testNodeToNodeSrcCheckAppliesToOneHopOnly);
     CPPUNIT_TEST(testRelayedMessageVerifiedAgainstOriginatorKey);
+    CPPUNIT_TEST(testStalledPeerIsClosedAfterQueueFills);
     CPPUNIT_TEST(testTtlNonPositiveSendsErrorV1);
     CPPUNIT_TEST(testIssuedAtNonPositiveSendsErrorV1);
     CPPUNIT_TEST(testExpiresAtInvalidSendsErrorV1);
@@ -1759,6 +1762,122 @@ public:
         }
 
         node.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // A peer that stops reading (and stops answering pings) fills the write
+    // queue for its connection.  Frames that do not fit are discarded and
+    // counted, and the connection is still closed: the keepalive ping is never
+    // answered, the pong timeout fires, and the socket is torn down.  Closing a
+    // connection that is functionally dead, or half-open, matters more than
+    // delivering the frames queued behind it.
+    void testStalledPeerIsClosedAfterQueueFills()
+    {
+        // One cached peer, described at length, so a single discovery response
+        // is large enough to fill a socket buffer.  The peer is a fake that
+        // completes the handshake and then goes quiet: the node's outbound
+        // connection to it stays up, so the peer cache is never exhausted.
+        const uint16_t fake_port = pick_free_port();
+        FakePeerServer peer(fake_port);
+
+        // The cached key must be the one the fake peer presents, or the node
+        // rejects its own outbound connection to it.
+        std::string pem_json;
+        for (char c : test_keypair()->public_key_pem()) {
+            if (c == '\n')
+                pem_json += "\\n";
+            else if (c == '"')
+                pem_json += "\\\"";
+            else
+                pem_json += c;
+        }
+
+        std::string cache_json =
+            "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
+            + std::to_string(fake_port)
+            + ", \"comment\": \"" + std::string(40000, 'c')
+            + "\", \"pubkey\": \"" + pem_json + "\" } ] }\n";
+
+        TempConfigHome home;
+        std::filesystem::create_directories(home.path() + "/dqvn");
+        write_file(home.path() + "/dqvn/peer-cache.json", cache_json);
+
+        // A small write queue, and keepalive timeouts short enough to test.
+        const std::string config_path = home.path() + "/stalled-config.jsonc";
+        write_file(config_path,
+                   "{ \"node\": { \"advertiseAddr\": [ \"203.0.113.9:16230\" ],\n"
+                   "            \"writeQueueMaxBytes\": 65536,\n"
+                   "            \"writeQueueMaxFrames\": 4,\n"
+                   "            \"idlePingInterval\": 1,\n"
+                   "            \"pongTimeout\": 1 } }\n");
+
+        std::atomic<bool> stop_peer(false);
+        std::thread peer_thread([&peer, &stop_peer]() {
+            if (!peer.accept_one(10000))
+                return;
+            peer.send_all(make_node_hello_as("fake-peer-id", test_keypair()));
+            try {
+                peer.recv_line(5000);
+            } catch (const std::exception&) {
+                return;
+            }
+            // Hold the connection open, but answer nothing.  Bounded so a
+            // failed assertion (which unwinds into the joiner below) cannot
+            // leave this thread running forever.
+            for (int i = 0; i < 300 && !stop_peer.load(); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        });
+
+        // Join on every path out of the test, including a failed assertion: a
+        // joinable thread destroyed while unwinding calls std::terminate, which
+        // would hide the failure that caused the unwind.
+        struct Joiner {
+            std::thread& t;
+            ~Joiner() { if (t.joinable()) t.join(); }
+        } joiner{peer_thread};
+
+        // No --debug here: the flood logs a line per request and per frame,
+        // and a full stderr pipe blocks the node's event loop, which delays
+        // the keepalive timers this test is about.
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Ask for discovery responses and then read none of them: enough of
+        // them to fill the socket buffers on both sides, so the frames after
+        // that have to queue.
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(test_keypair());
+        for (int i = 0; i < 200; ++i) {
+            auto req = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
+            req->reqCount = 32;
+            dqvn::Message msg(std::move(req), state);
+            client.send_all(msg.serialize());
+        }
+
+        // The queue fills and the frames that do not fit are discarded...
+        CPPUNIT_ASSERT(proc.wait_for_output("discarding a frame", 5000));
+
+        // ...and the peer that never answers a ping is given up on: the pong
+        // timeout fires, the connection closes, and the discards are reported
+        // as part of closing it.
+        CPPUNIT_ASSERT(proc.wait_for_output("pong timeout, closing", 25000));
+        CPPUNIT_ASSERT(proc.wait_for_output(": closed", 5000));
+        CPPUNIT_ASSERT(proc.wait_for_output("frames discarded", 5000));
+
+        client.close();
+        stop_peer.store(true);
+        peer_thread.join();
+        peer.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 

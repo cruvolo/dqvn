@@ -41,10 +41,13 @@ PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
                                int idle_ping_timeout,
                                int pong_timeout,
                                int max_nodes,
-                               int max_clients)
+                               int max_clients,
+                               std::size_t write_queue_max_bytes,
+                               std::size_t write_queue_max_frames)
     : socket_(std::make_shared<boost::asio::ip::tcp::socket>(
           std::move(socket)))
-    , writes_(std::make_shared<dqvn::WriteQueue>())
+    , writes_(std::make_shared<dqvn::WriteQueue>(write_queue_max_bytes,
+                                                 write_queue_max_frames))
     , max_clock_skew_(max_clock_skew)
     , node_(node)
     , peer_cache_(cache)
@@ -1318,6 +1321,10 @@ PeerConnection::close()
     if (state_ == ConnectionState::closed)
         return;
 
+    // Mark the connection closed before dropping queued frames: a dropped
+    // frame's callback may call back into close(), which must then be a no-op.
+    set_state(ConnectionState::closed);
+
     // Cancel the hello timer so it does not fire after close.
     boost::system::error_code timer_ec;
     hello_timer_.cancel(timer_ec);
@@ -1327,6 +1334,13 @@ PeerConnection::close()
     // written completes on its own; its callback closed us if it was the
     // goodbye.
     writes_->clear();
+
+    // A connection that discarded frames had a peer that stopped reading.
+    if (writes_->discarded() > 0) {
+        Log::warn() << "connection " << origin_ << ": closed with "
+                    << writes_->discarded()
+                    << " frames discarded (peer was not reading)";
+    }
 
     Log::info() << "connection " << origin_ << ": closed";
 
@@ -1339,7 +1353,6 @@ PeerConnection::close()
         node_.remove_client_runtime_state(remote_id_);
     }
 
-    set_state(ConnectionState::closed);
     node_.remove_connection(conn_idx_);
 
     boost::system::error_code ec;

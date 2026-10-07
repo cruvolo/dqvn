@@ -32,7 +32,9 @@ NodeNodeConnectionManager::NodeNodeConnectionManager(
     int hello_timeout,
     int peer_discovery_interval,
     int idle_ping_timeout,
-    int pong_timeout)
+    int pong_timeout,
+    int write_queue_max_bytes,
+    int write_queue_max_frames)
     : io_(io)
     , node_(node)
     , peer_cache_(peer_cache)
@@ -46,6 +48,8 @@ NodeNodeConnectionManager::NodeNodeConnectionManager(
     , peer_discovery_interval_(peer_discovery_interval)
     , idle_ping_timeout_(idle_ping_timeout)
     , pong_timeout_(pong_timeout)
+    , write_queue_max_bytes_(static_cast<std::size_t>(write_queue_max_bytes))
+    , write_queue_max_frames_(static_cast<std::size_t>(write_queue_max_frames))
     , selection_timer_(io)
 {
 }
@@ -286,6 +290,10 @@ NodeNodeConnectionManager::select_and_connect()
         // Forward a broadcast message received on this connection like one
         // received on an accepted connection.
         ocm->set_relay_callback(relay_callback_);
+
+        // Bound what may be buffered for a peer that stops reading.
+        ocm->set_write_limits(write_queue_max_bytes_,
+                              write_queue_max_frames_);
 
         // Capture the peer and ocm reference for the handler.
         ocm->start(

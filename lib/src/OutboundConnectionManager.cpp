@@ -267,6 +267,13 @@ OutboundConnectionManager::set_disconnect_handler(DisconnectHandler handler)
 }
 
 void
+OutboundConnectionManager::set_write_limits(std::size_t max_bytes,
+                                            std::size_t max_frames)
+{
+    writes_->set_limits(max_bytes, max_frames);
+}
+
+void
 OutboundConnectionManager::set_relay_callback(RelayCallback cb)
 {
     relay_callback_ = cb;
@@ -659,13 +666,7 @@ OutboundConnectionManager::on_established_read(const boost::system::error_code& 
         // The peer closed the connection (EOF) or the socket broke.  Close
         // our side and tell the owner, so it drops this connection and frees
         // the capacity it held.
-        boost::system::error_code close_ec;
-        if (socket_) {
-            writes_->clear();
-            socket_->close(close_ec);
-            socket_.reset();
-        }
-        notify_disconnected("connection closed by peer: " + ec.message());
+        finish_close("connection closed by peer: " + ec.message());
         return;
     }
 
@@ -878,13 +879,7 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
         closing_ = true;
         cancel_keepalive_timer();
         cancel_discovery_timer();
-        boost::system::error_code close_ec;
-        if (socket_) {
-            writes_->clear();
-            socket_->close(close_ec);
-            socket_.reset();
-        }
-        notify_disconnected("received goodbye_v1 from " + remote_id_);
+        finish_close("received goodbye_v1 from " + remote_id_);
     } else if (msg_type == "subscribeResp_v1") {
         Log::info() << "outbound connection manager: received subscribeResp_v1";
         // TODO: log and verify the list
@@ -1050,6 +1045,15 @@ OutboundConnectionManager::finish_close(const std::string& reason)
     // Drop anything still queued for the socket; a frame already being
     // written completes on its own.
     writes_->clear();
+
+    // A connection that discarded frames had a peer that stopped reading.
+    if (writes_->discarded() > 0) {
+        Log::warn() << "outbound connection manager: connection to "
+                    << (remote_id_.empty() ? std::string("(unknown)")
+                                           : remote_id_)
+                    << " closed with " << writes_->discarded()
+                    << " frames discarded (peer was not reading)";
+    }
 
     boost::system::error_code close_ec;
     if (socket_) {
@@ -1514,13 +1518,7 @@ OutboundConnectionManager::on_keepalive_timer(const boost::system::error_code& e
                     << "pong timeout, closing connection";
         cancel_discovery_timer();
         cancel_keepalive_timer();
-        boost::system::error_code close_ec;
-        if (socket_) {
-            writes_->clear();
-            socket_->close(close_ec);
-            socket_.reset();
-        }
-        notify_disconnected("keepalive pong timeout");
+        finish_close("keepalive pong timeout");
         return;
     }
 

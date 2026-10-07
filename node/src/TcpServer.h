@@ -75,6 +75,8 @@ public:
               int pong_timeout,
               int max_nodes = 0,
               int max_clients = 0,
+              int write_queue_max_bytes = 256 * 1024,
+              int write_queue_max_frames = 512,
               const std::string& bind_addr = "IP_ADDR_ANY",
               uint16_t port = kDefaultPort);
 
@@ -125,6 +127,8 @@ private:
     int pong_timeout_ = 30;
     int max_nodes_ = 0;
     int max_clients_ = 0;
+    std::size_t write_queue_max_bytes_ = 256 * 1024;
+    std::size_t write_queue_max_frames_ = 512;
     uint16_t port_ = 0;
     std::string family_note_;   // e.g. "ipv6 dual-stack" or "ipv4 only"
 

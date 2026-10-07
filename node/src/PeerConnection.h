@@ -60,7 +60,9 @@ namespace dqvn::node
                        int idle_ping_timeout,
                        int pong_timeout,
                        int max_nodes,
-                       int max_clients);
+                       int max_clients,
+                       std::size_t write_queue_max_bytes,
+                       std::size_t write_queue_max_frames);
 
         ~PeerConnection();
 

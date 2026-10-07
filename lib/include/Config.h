@@ -191,6 +191,15 @@ namespace dqvn::config
         int node_max_nodes() const;
         void set_node_max_nodes(int count);
 
+        // Bound on the frames queued for one peer while a write is in flight:
+        // a peer that stops reading must not make the node buffer without
+        // limit.  A frame that would take the queue past either bound is
+        // discarded and counted.
+        int node_write_queue_max_bytes() const;
+        void set_node_write_queue_max_bytes(int bytes);
+        int node_write_queue_max_frames() const;
+        void set_node_write_queue_max_frames(int frames);
+
         // Maximum number of concurrent connected clients.
         int node_max_clients() const;
         void set_node_max_clients(int count);
@@ -249,6 +258,13 @@ namespace dqvn::config
         // Seconds between node discovery requests on client-to-node connections.
         int client_peer_discovery_interval() const;
         void set_client_peer_discovery_interval(int seconds);
+
+        // Bound on the frames queued for the node while a write is in flight,
+        // as for node.writeQueueMaxBytes / node.writeQueueMaxFrames.
+        int client_write_queue_max_bytes() const;
+        void set_client_write_queue_max_bytes(int bytes);
+        int client_write_queue_max_frames() const;
+        void set_client_write_queue_max_frames(int frames);
 
         // Maximum clock skew in seconds for incoming messages from nodes.
         // A message with |now - issuedAt| exceeding this value is rejected.

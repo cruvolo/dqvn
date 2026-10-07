@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -27,6 +28,12 @@
 
 #include <Log.h>
 #include <WriteQueue.h>
+
+#include <boost/core/null_deleter.hpp>
+#include <boost/log/core/core.hpp>
+#include <boost/log/expressions.hpp>
+#include <boost/log/sinks/sync_frontend.hpp>
+#include <boost/log/sinks/text_ostream_backend.hpp>
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -99,6 +106,39 @@ namespace
         std::string buf;
     };
 
+    bool
+    contains(const std::string& haystack, const std::string& needle)
+    {
+        return haystack.find(needle) != std::string::npos;
+    }
+
+    // Captures warn+ log lines into `buffer` for the lifetime of the object.
+    class LogCapture
+    {
+    public:
+        explicit LogCapture(std::ostringstream& buffer)
+        {
+            sink_ = boost::make_shared<
+                boost::log::sinks::synchronous_sink<
+                    boost::log::sinks::text_ostream_backend>>();
+            sink_->locked_backend()->add_stream(
+                boost::shared_ptr<std::ostream>(&buffer, boost::null_deleter()));
+            sink_->set_filter(
+                boost::log::expressions::attr<dqvn::Severity>("Severity")
+                >= dqvn::Severity::warn);
+            boost::log::core::get()->add_sink(sink_);
+        }
+
+        ~LogCapture()
+        {
+            boost::log::core::get()->remove_sink(sink_);
+        }
+
+    private:
+        boost::shared_ptr<boost::log::sinks::synchronous_sink<
+            boost::log::sinks::text_ostream_backend>> sink_;
+    };
+
     // Records what each frame's callback saw, in the order the frames were
     // handed to the queue.
     struct WriteLog
@@ -130,6 +170,9 @@ class WriteQueueSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testFrameForClosedSocketIsDropped);
     CPPUNIT_TEST(testClearDiscardsQueuedFrames);
     CPPUNIT_TEST(testWriteFailureReportedToQueuedFrames);
+    CPPUNIT_TEST(testByteBudgetDiscardsNewestFrame);
+    CPPUNIT_TEST(testFrameCapDiscardsNewestFrame);
+    CPPUNIT_TEST(testQueueAcceptsFramesAgainAfterDraining);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -138,6 +181,9 @@ public:
     void testFrameForClosedSocketIsDropped();
     void testClearDiscardsQueuedFrames();
     void testWriteFailureReportedToQueuedFrames();
+    void testByteBudgetDiscardsNewestFrame();
+    void testFrameCapDiscardsNewestFrame();
+    void testQueueAcceptsFramesAgainAfterDraining();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(WriteQueueSuite);
@@ -289,4 +335,123 @@ WriteQueueSuite::testWriteFailureReportedToQueuedFrames()
     CPPUNIT_ASSERT_MESSAGE("first frame failed: " + log.results[0].ec.message(),
                            log.results[0].ec);
     CPPUNIT_ASSERT_MESSAGE("queued frame failed", log.results[1].ec);
+}
+// A frame that would take the queue past its byte budget is dropped, not
+// buffered: the peer is not reading what is already queued.  The frame is
+// reported to its caller, counted, and logged at warn level, and the frames
+// already queued are unaffected.
+void
+WriteQueueSuite::testByteBudgetDiscardsNewestFrame()
+{
+    SocketPair pair;
+    auto sock = std::make_shared<tcp::socket>(std::move(pair.client));
+
+    // Room for two 10-byte frames, and no more.
+    auto queue = std::make_shared<dqvn::WriteQueue>(20, 100);
+    WriteLog log;
+
+    std::ostringstream log_buf;
+    {
+        LogCapture capture(log_buf);
+
+        queue->send(sock, "aaaaaaaaa\n", log.slot(0));   // 10 bytes
+        queue->send(sock, "bbbbbbbbb\n", log.slot(1));   // 10 bytes
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(20), queue->bytes());
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), queue->discarded());
+
+        // The third would make 30 bytes: dropped.
+        queue->send(sock, "ccccccccc\n", log.slot(2));
+        CPPUNIT_ASSERT_MESSAGE("over-budget frame reported",
+                               log.results[2].called);
+        CPPUNIT_ASSERT_EQUAL(
+            boost::system::error_code(boost::asio::error::no_buffer_space),
+            log.results[2].ec);
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), queue->discarded());
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(20), queue->bytes());
+
+        // And again: each dropped frame is counted.
+        queue->send(sock, "ddddddddd\n", log.slot(3));
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), queue->discarded());
+
+        pair.io.run();
+    }
+
+    // What was accepted is written, in order, and nothing of the dropped
+    // frames reaches the peer.
+    CPPUNIT_ASSERT(queue->empty());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), queue->bytes());
+    LineReader reader(pair.server);
+    CPPUNIT_ASSERT_EQUAL(std::string("aaaaaaaaa"), reader.next());
+    CPPUNIT_ASSERT_EQUAL(std::string("bbbbbbbbb"), reader.next());
+
+    CPPUNIT_ASSERT_MESSAGE("discard logged at warn level: " + log_buf.str(),
+                           contains(log_buf.str(), "discarding a frame"));
+    CPPUNIT_ASSERT_MESSAGE("discard count logged",
+                           contains(log_buf.str(), "discarded on this connection"));
+    CPPUNIT_ASSERT_MESSAGE("queued frames were written", !log.results[0].ec);
+    CPPUNIT_ASSERT_MESSAGE("queued frames were written", !log.results[1].ec);
+}
+
+// The frame cap bounds the queue the same way the byte budget does, which is
+// what keeps a stream of tiny frames from growing the queue without limit.
+void
+WriteQueueSuite::testFrameCapDiscardsNewestFrame()
+{
+    SocketPair pair;
+    auto sock = std::make_shared<tcp::socket>(std::move(pair.client));
+
+    // Room for two frames of any size.
+    auto queue = std::make_shared<dqvn::WriteQueue>(1024 * 1024, 2);
+    WriteLog log;
+
+    queue->send(sock, "one\n", log.slot(0));
+    queue->send(sock, "two\n", log.slot(1));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), queue->size());
+
+    queue->send(sock, "three\n", log.slot(2));
+    CPPUNIT_ASSERT_MESSAGE("frame over the cap reported",
+                           log.results[2].called);
+    CPPUNIT_ASSERT_EQUAL(
+        boost::system::error_code(boost::asio::error::no_buffer_space),
+        log.results[2].ec);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), queue->discarded());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), queue->size());
+
+    pair.io.run();
+
+    CPPUNIT_ASSERT(queue->empty());
+    LineReader reader(pair.server);
+    CPPUNIT_ASSERT_EQUAL(std::string("one"), reader.next());
+    CPPUNIT_ASSERT_EQUAL(std::string("two"), reader.next());
+}
+
+// Dropping a frame does not poison the queue: once the peer catches up, frames
+// are accepted again (and the running count of discards is kept).
+void
+WriteQueueSuite::testQueueAcceptsFramesAgainAfterDraining()
+{
+    SocketPair pair;
+    auto sock = std::make_shared<tcp::socket>(std::move(pair.client));
+    auto queue = std::make_shared<dqvn::WriteQueue>(16, 2);
+    WriteLog log;
+
+    // Fill the queue and overflow it while nothing has been written yet.
+    queue->send(sock, "one\n", log.slot(0));
+    queue->send(sock, "two\n", log.slot(1));
+    queue->send(sock, "three\n", log.slot(2));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), queue->discarded());
+
+    pair.io.run();
+    CPPUNIT_ASSERT(queue->empty());
+
+    // Drained: the same queue accepts and writes again.
+    queue->send(sock, "four\n", log.slot(3));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), queue->discarded());
+    pair.io.run();
+
+    LineReader reader(pair.server);
+    CPPUNIT_ASSERT_EQUAL(std::string("one"), reader.next());
+    CPPUNIT_ASSERT_EQUAL(std::string("two"), reader.next());
+    CPPUNIT_ASSERT_EQUAL(std::string("four"), reader.next());
+    CPPUNIT_ASSERT_MESSAGE("frame accepted after draining", !log.results[3].ec);
 }

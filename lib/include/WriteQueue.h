@@ -37,13 +37,30 @@ namespace dqvn
 class WriteQueue : public std::enable_shared_from_this<WriteQueue>
 {
 public:
+    // Shipped defaults, matching node/client writeQueueMaxBytes and
+    // writeQueueMaxFrames in config-default.jsonc.
+    static constexpr std::size_t kDefaultMaxBytes = 256 * 1024;
+    static constexpr std::size_t kDefaultMaxFrames = 512;
+
     // Invoked when a frame has been written, or when it is dropped.
     using WriteCallback =
         std::function<void(const boost::system::error_code&, std::size_t)>;
 
+    WriteQueue(std::size_t max_bytes = kDefaultMaxBytes,
+               std::size_t max_frames = kDefaultMaxFrames);
+
+    // Change the bounds.  Frames already queued are unaffected.
+    void set_limits(std::size_t max_bytes, std::size_t max_frames);
+
     // Queue `frame` for `socket`, to be written after every frame queued
     // before it.  A null or closed socket drops the frame: `on_write` is
     // invoked with the error and nothing is written.
+    //
+    // A frame that would take the queue past either bound is also dropped, so
+    // a peer that stops reading cannot make this grow without limit: it is
+    // logged at warn level, counted in discarded(), and `on_write` is invoked
+    // with no_buffer_space.  The byte budget should therefore be larger than
+    // the largest frame the caller sends.
     void send(std::shared_ptr<boost::asio::ip::tcp::socket> socket,
               std::string frame,
               WriteCallback on_write = nullptr);
@@ -60,6 +77,14 @@ public:
 
     // Frames queued, including the one being written.
     std::size_t size() const { return frames_.size(); }
+
+    // Bytes queued, including the frame being written.
+    std::size_t bytes() const { return bytes_; }
+
+    // Frames discarded because the queue was at its bound.  A connection that
+    // has discarded frames is one whose peer is not reading; the keepalive
+    // pong timeout is what closes it.
+    std::size_t discarded() const { return discarded_; }
 
 private:
     struct Frame {
@@ -79,6 +104,14 @@ private:
 
     // True while a frame is being written (its handler is outstanding).
     bool writing_ = false;
+
+    // Bounds on what may be queued for this socket, and what is queued now.
+    std::size_t max_bytes_ = kDefaultMaxBytes;
+    std::size_t max_frames_ = kDefaultMaxFrames;
+    std::size_t bytes_ = 0;
+
+    // Frames dropped because the queue was at its bound.
+    std::size_t discarded_ = 0;
 };
 
 } // namespace dqvn

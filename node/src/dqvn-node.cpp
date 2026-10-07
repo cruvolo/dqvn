@@ -539,6 +539,8 @@ main(int argc, char* argv[])
                                 cfg.node_pong_timeout(),
                                 cfg.node_max_nodes(),
                                 cfg.node_max_clients(),
+                                cfg.node_write_queue_max_bytes(),
+                                cfg.node_write_queue_max_frames(),
                                 listen_addr, listen_port);
         server_ptr = &server;
         server.start();
@@ -576,7 +578,9 @@ main(int argc, char* argv[])
             cfg.node_hello_timeout(),
             cfg.node_peer_discovery_interval(),
             cfg.node_idle_ping_timeout(),
-            cfg.node_pong_timeout());
+            cfg.node_pong_timeout(),
+            cfg.node_write_queue_max_bytes(),
+            cfg.node_write_queue_max_frames());
         outbound_mgr_ptr = &outbound_mgr;
 
         // Set up the broadcast relay handler so a connection can forward a

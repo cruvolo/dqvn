@@ -100,6 +100,7 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSendMessageAfterDisconnectIsSafe);
     CPPUNIT_TEST(testSrcMismatchRejected);
     CPPUNIT_TEST(testRelayedMessageVerifiedAgainstOriginatorKey);
+    CPPUNIT_TEST(testStuffedQueueStillClosesOnPongTimeout);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -115,6 +116,7 @@ public:
     void testSendMessageAfterDisconnectIsSafe();
     void testSrcMismatchRejected();
     void testRelayedMessageVerifiedAgainstOriginatorKey();
+    void testStuffedQueueStillClosesOnPongTimeout();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectionManagerSuite);
@@ -1825,6 +1827,151 @@ OutboundConnectionManagerSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
         "a relayed message signed by anyone but its originator must be refused",
         static_cast<int>(ERR_SIGNATURE_MISMATCH), reply_error_num[2]);
+
+    mgr->stop();
+    acceptor.close();
+    fs::remove_all(tmp_dir);
+}
+
+// A peer that stops reading fills the write queue; frames that do not fit are
+// discarded.  The connection must still be closed: the keepalive ping is never
+// answered, the pong timeout fires, and the socket is torn down so the manager
+// and its owner are not left holding a connection that is functionally dead
+// (or TCP half-open).  No goodbye reaches such a peer, and that is deliberate.
+void
+OutboundConnectionManagerSuite::testStuffedQueueStillClosesOnPongTimeout()
+{
+    using namespace dqvn;
+
+    boost::asio::io_context server_io;
+    boost::asio::ip::tcp::acceptor acceptor(server_io);
+    boost::asio::ip::tcp::endpoint listen_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    acceptor.open(listen_ep.protocol());
+    acceptor.bind(listen_ep);
+    acceptor.listen(1);
+
+    const uint16_t listen_port = acceptor.local_endpoint().port();
+
+    auto server_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState server_state("stalled-server-id");
+    server_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
+
+    std::atomic<bool> release_server(false);
+    std::atomic<bool> saw_close(false);
+
+    std::thread server_thread(
+        [&acceptor, &server_io, &server_state, &release_server, &saw_close]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(server_io);
+            acceptor.accept(sock, ec);
+            if (ec)
+                return;
+            if (!serve_hello(sock, server_state))
+                return;
+
+            // The peer is wedged: it stops reading here.  It only looks for
+            // the close once the manager has given up on it.
+            while (!release_server.load())
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+            char buf[4096];
+            for (;;) {
+                const std::size_t n =
+                    sock.read_some(boost::asio::buffer(buf), ec);
+                if (ec || n == 0) {
+                    saw_close.store(true);
+                    break;
+                }
+            }
+        });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-stuffed-queue-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    PeerCache cache((tmp_dir / "peers.json").string());
+
+    const Peer peer{boost::asio::ip::make_address("127.0.0.1"), listen_port};
+    cache.add("test", peer);
+
+    auto client_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(client_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    int disconnect_calls = 0;
+    mgr->set_disconnect_handler([&](const std::string&) { ++disconnect_calls; });
+
+    std::ostringstream log_buf;
+    auto capture_sink = boost::make_shared<
+        boost::log::sinks::synchronous_sink<
+            boost::log::sinks::text_ostream_backend>>();
+    capture_sink->locked_backend()->add_stream(
+        boost::shared_ptr<std::ostream>(&log_buf, boost::null_deleter()));
+    capture_sink->set_filter(
+        boost::log::expressions::attr<Severity>("Severity") >= Severity::warn);
+    boost::log::core::get()->add_sink(capture_sink);
+
+    // idlePingTimeout and pongTimeout of 1s each: the keepalive pings a peer
+    // that has gone quiet, and closes the connection a pong timeout later.
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-stuffed-queue-test",
+               nlohmann::json::object(),
+               0,       // maxRetries
+               1,       // tcpTimeout
+               60,      // maxClockSkew
+               10,      // helloTimeout
+               0,       // peerDiscoveryInterval (disabled)
+               1,       // idlePingTimeout (1s)
+               1,       // pongTimeout (1s)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+                   std::string remote_id,
+                   std::string error) {
+                   CPPUNIT_ASSERT(error.empty());
+
+                   // Established, and the peer will read nothing more: stuff
+                   // the queue past its bound.  The frames are queued in one
+                   // go, so only the first is in flight and the rest are
+                   // genuinely queued.
+                   mgr->set_write_limits(16 * 1024, 4);
+                   for (int i = 0; i < 20; ++i) {
+                       auto payload = std::make_unique<ErrorPayload>();
+                       payload->origin = state.id();
+                       payload->errorNum = 1;
+                       payload->errorMsg = std::string(4000, 'x');
+                       Message msg(std::move(payload), state, remote_id);
+                       mgr->send_message(msg);
+                   }
+               });
+
+    io.run();
+
+    boost::log::core::get()->remove_sink(capture_sink);
+
+    // Let the peer look for the close, then check it saw one.
+    release_server.store(true);
+    server_thread.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the connection was closed",
+                                 1, disconnect_calls);
+    CPPUNIT_ASSERT_MESSAGE("the peer saw the connection close",
+                           saw_close.load());
+
+    // The frames that did not fit were discarded and counted.
+    CPPUNIT_ASSERT_MESSAGE("discards logged: " + log_buf.str(),
+                           log_buf.str().find("discarding a frame")
+                               != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("discard total logged at close: " + log_buf.str(),
+                           log_buf.str().find("frames discarded")
+                               != std::string::npos);
 
     mgr->stop();
     acceptor.close();

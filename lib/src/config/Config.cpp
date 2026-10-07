@@ -578,6 +578,34 @@ Config::set_node_max_nodes(int count)
 }
 
 int
+Config::node_write_queue_max_bytes() const
+{
+    return document_["node"].value(
+        "writeQueueMaxBytes",
+        default_document()["node"].value("writeQueueMaxBytes", 262144));
+}
+
+void
+Config::set_node_write_queue_max_bytes(int bytes)
+{
+    document_["node"]["writeQueueMaxBytes"] = bytes;
+}
+
+int
+Config::node_write_queue_max_frames() const
+{
+    return document_["node"].value(
+        "writeQueueMaxFrames",
+        default_document()["node"].value("writeQueueMaxFrames", 512));
+}
+
+void
+Config::set_node_write_queue_max_frames(int frames)
+{
+    document_["node"]["writeQueueMaxFrames"] = frames;
+}
+
+int
 Config::node_max_clients() const
 {
     return document_["node"].value(
@@ -754,6 +782,34 @@ Config::client_peer_discovery_interval() const
     return document_["client"].value(
         "peerDiscoveryInterval",
         default_document()["client"].value("peerDiscoveryInterval", 300));
+}
+
+int
+Config::client_write_queue_max_bytes() const
+{
+    return document_["client"].value(
+        "writeQueueMaxBytes",
+        default_document()["client"].value("writeQueueMaxBytes", 262144));
+}
+
+void
+Config::set_client_write_queue_max_bytes(int bytes)
+{
+    document_["client"]["writeQueueMaxBytes"] = bytes;
+}
+
+int
+Config::client_write_queue_max_frames() const
+{
+    return document_["client"].value(
+        "writeQueueMaxFrames",
+        default_document()["client"].value("writeQueueMaxFrames", 512));
+}
+
+void
+Config::set_client_write_queue_max_frames(int frames)
+{
+    document_["client"]["writeQueueMaxFrames"] = frames;
 }
 
 void
@@ -1306,6 +1362,12 @@ Config::validate() const
         throw std::runtime_error("\"node.maxNodes\" must be positive");
     if (node_val("maxClients").get<int>() <= 0)
         throw std::runtime_error("\"node.maxClients\" must be positive");
+    if (node_val("writeQueueMaxBytes").get<int>() <= 0)
+        throw std::runtime_error(
+            "\"node.writeQueueMaxBytes\" must be positive");
+    if (node_val("writeQueueMaxFrames").get<int>() <= 0)
+        throw std::runtime_error(
+            "\"node.writeQueueMaxFrames\" must be positive");
     if (node_val("peerDiscoveryInterval").get<int>() <= 0)
         throw std::runtime_error(
             "\"node.peerDiscoveryInterval\" must be a positive number of seconds");
@@ -1347,6 +1409,12 @@ Config::validate() const
     if (client_val("peerDiscoveryInterval").get<int>() <= 0)
         throw std::runtime_error(
             "\"client.peerDiscoveryInterval\" must be a positive number of seconds");
+    if (client_val("writeQueueMaxBytes").get<int>() <= 0)
+        throw std::runtime_error(
+            "\"client.writeQueueMaxBytes\" must be positive");
+    if (client_val("writeQueueMaxFrames").get<int>() <= 0)
+        throw std::runtime_error(
+            "\"client.writeQueueMaxFrames\" must be positive");
     if (client.contains("assumePort")) {
         const int port = client["assumePort"].get<int>();
         if (port < 1 || port > 65535)

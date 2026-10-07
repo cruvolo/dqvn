@@ -83,6 +83,9 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testClientPeerDiscoveryInterval);
     CPPUNIT_TEST(testNodePeerDiscoveryIntervalZero);
     CPPUNIT_TEST(testClientPeerDiscoveryIntervalZero);
+    CPPUNIT_TEST(testNodeWriteQueueLimits);
+    CPPUNIT_TEST(testClientWriteQueueLimits);
+    CPPUNIT_TEST(testWriteQueueLimitsZero);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -120,6 +123,9 @@ public:
     void testClientPeerDiscoveryInterval();
     void testNodePeerDiscoveryIntervalZero();
     void testClientPeerDiscoveryIntervalZero();
+    void testNodeWriteQueueLimits();
+    void testClientWriteQueueLimits();
+    void testWriteQueueLimitsZero();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
@@ -790,4 +796,71 @@ ConfigSuite::testClientPeerDiscoveryIntervalZero()
         "{ \"network\": \"test\", \"client\": { \"peerDiscoveryInterval\": 0 } }");
     CPPUNIT_ASSERT_THROW(
         dqvn::config::Config(path.string()), std::runtime_error);
+}
+
+// The write queue bounds default from config-default.jsonc, and round-trip
+// through the setters: 256 KiB and 512 frames.
+void
+ConfigSuite::testNodeWriteQueueLimits()
+{
+    dqvn::config::Config cfg(scratch_dir() / "config.jsonc");
+    CPPUNIT_ASSERT_EQUAL(262144, cfg.node_write_queue_max_bytes());
+    CPPUNIT_ASSERT_EQUAL(512, cfg.node_write_queue_max_frames());
+
+    cfg.set_node_write_queue_max_bytes(131072);
+    cfg.set_node_write_queue_max_frames(64);
+    CPPUNIT_ASSERT_EQUAL(131072, cfg.node_write_queue_max_bytes());
+    CPPUNIT_ASSERT_EQUAL(64, cfg.node_write_queue_max_frames());
+
+    cfg.save(scratch_dir() / "config.jsonc");
+    dqvn::config::Config loaded(scratch_dir() / "config.jsonc");
+    CPPUNIT_ASSERT_EQUAL(131072, loaded.node_write_queue_max_bytes());
+    CPPUNIT_ASSERT_EQUAL(64, loaded.node_write_queue_max_frames());
+}
+
+void
+ConfigSuite::testClientWriteQueueLimits()
+{
+    dqvn::config::Config cfg(scratch_dir() / "config.jsonc");
+    CPPUNIT_ASSERT_EQUAL(262144, cfg.client_write_queue_max_bytes());
+    CPPUNIT_ASSERT_EQUAL(512, cfg.client_write_queue_max_frames());
+
+    cfg.set_client_write_queue_max_bytes(8192);
+    cfg.set_client_write_queue_max_frames(16);
+    CPPUNIT_ASSERT_EQUAL(8192, cfg.client_write_queue_max_bytes());
+    CPPUNIT_ASSERT_EQUAL(16, cfg.client_write_queue_max_frames());
+
+    cfg.save(scratch_dir() / "config.jsonc");
+    dqvn::config::Config loaded(scratch_dir() / "config.jsonc");
+    CPPUNIT_ASSERT_EQUAL(8192, loaded.client_write_queue_max_bytes());
+    CPPUNIT_ASSERT_EQUAL(16, loaded.client_write_queue_max_frames());
+}
+
+// A non-positive bound is a misconfiguration for either component.
+void
+ConfigSuite::testWriteQueueLimitsZero()
+{
+    const fs::path node_bytes = scratch_dir() / "bad-node-wq-bytes.jsonc";
+    write_text(node_bytes,
+        "{ \"network\": \"test\", \"node\": { \"writeQueueMaxBytes\": 0 } }");
+    CPPUNIT_ASSERT_THROW(
+        dqvn::config::Config(node_bytes.string()), std::runtime_error);
+
+    const fs::path node_frames = scratch_dir() / "bad-node-wq-frames.jsonc";
+    write_text(node_frames,
+        "{ \"network\": \"test\", \"node\": { \"writeQueueMaxFrames\": 0 } }");
+    CPPUNIT_ASSERT_THROW(
+        dqvn::config::Config(node_frames.string()), std::runtime_error);
+
+    const fs::path client_bytes = scratch_dir() / "bad-client-wq-bytes.jsonc";
+    write_text(client_bytes,
+        "{ \"network\": \"test\", \"client\": { \"writeQueueMaxBytes\": -1 } }");
+    CPPUNIT_ASSERT_THROW(
+        dqvn::config::Config(client_bytes.string()), std::runtime_error);
+
+    const fs::path client_frames = scratch_dir() / "bad-client-wq-frames.jsonc";
+    write_text(client_frames,
+        "{ \"network\": \"test\", \"client\": { \"writeQueueMaxFrames\": 0 } }");
+    CPPUNIT_ASSERT_THROW(
+        dqvn::config::Config(client_frames.string()), std::runtime_error);
 }

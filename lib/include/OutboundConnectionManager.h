@@ -183,6 +183,11 @@ public:
     // fields (TTL, seenBy, sourceRoute).
     using RelayCallback = std::function<void(Message& msg)>;
 
+    // Set the bound on what may be queued for this connection's socket while
+    // a write is in flight (see WriteQueue).  Frames already queued are
+    // unaffected.
+    void set_write_limits(std::size_t max_bytes, std::size_t max_frames);
+
     // Set the relay callback.  Invoked from the established dispatch for the
     // broadcast messages the node forwards (qso_v1, qsl_v1), exactly as the
     // inbound PeerConnection does.  Must be set before start(); with no

@@ -52,7 +52,9 @@ namespace dqvn::node
                                   int hello_timeout,
                                   int peer_discovery_interval,
                                   int idle_ping_timeout,
-                                  int pong_timeout);
+                                  int pong_timeout,
+                                  int write_queue_max_bytes,
+                                  int write_queue_max_frames);
 
         // Not copyable or movable (holds steady_timer and async callbacks).
         NodeNodeConnectionManager(const NodeNodeConnectionManager&) = delete;
@@ -156,6 +158,11 @@ namespace dqvn::node
         int peer_discovery_interval_ = 300;
         int idle_ping_timeout_ = 90;
         int pong_timeout_ = 30;
+
+        // Bound on what may be queued for each outbound connection while a
+        // write is in flight (see WriteQueue).
+        std::size_t write_queue_max_bytes_ = 256 * 1024;
+        std::size_t write_queue_max_frames_ = 512;
 
         // Active outbound handles.  Shared_ptr references keep the OCM
         // objects alive; they are removed when the connection drops or is

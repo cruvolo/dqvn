@@ -93,6 +93,8 @@ TcpServer::TcpServer(boost::asio::io_context& io,
                      int pong_timeout,
                      int max_nodes,
                      int max_clients,
+                     int write_queue_max_bytes,
+                     int write_queue_max_frames,
                      const std::string& bind_addr,
                      uint16_t port)
     : acceptor_(io)
@@ -106,6 +108,8 @@ TcpServer::TcpServer(boost::asio::io_context& io,
     , pong_timeout_(pong_timeout)
     , max_nodes_(max_nodes)
     , max_clients_(max_clients)
+    , write_queue_max_bytes_(static_cast<std::size_t>(write_queue_max_bytes))
+    , write_queue_max_frames_(static_cast<std::size_t>(write_queue_max_frames))
     , port_(port)
 {
     if (bind_addr == "IP_ADDR_ANY") {
@@ -279,7 +283,9 @@ TcpServer::do_accept()
                                                          idle_ping_timeout_,
                                                          pong_timeout_,
                                                          max_nodes_,
-                                                         max_clients_);
+                                                         max_clients_,
+                                                         write_queue_max_bytes_,
+                                                         write_queue_max_frames_);
 
             // Pass the broadcast relay callback so the connection can forward
             // broadcast messages (qso_v1, qsl_v1) to other peers.

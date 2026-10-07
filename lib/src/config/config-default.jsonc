@@ -36,7 +36,15 @@
     "peerDiscoveryInterval": 300, // seconds - the time between node discovery requests on node-to-node connections
 
     "maxNodes": 30,         // maximum number of nodes to allow to be connected; TODO: tune this to a resonable default
-    "maxClients": 30        // maximum number of clients to allow to be connected; TODO: tune this to a resonable default
+    "maxClients": 30,       // maximum number of clients to allow to be connected; TODO: tune this to a resonable default
+
+    // Limit on the frames queued for one peer while a write is in flight.  A
+    // peer that stops reading must not make the node buffer without limit: a
+    // frame that would take the queue past either limit is discarded and
+    // counted.  The byte budget must be larger than the largest frame the node
+    // sends (a nodeDiscoveryResp with many peers is the biggest).
+    "writeQueueMaxBytes": 262144,   // bytes - per-connection queued frame budget (256 KiB)
+    "writeQueueMaxFrames": 512      // frames - per-connection queued frame cap
   },
 
   "client": {
@@ -61,7 +69,13 @@
     // Client subscription patterns, set via --subscribe or --subscribe-strict on the
     // command line.  Array of callsign glob patterns to subscribe to for QSL notices.
     // e.g.: "subscribe": [ "W1AW", "W1AW/*" ]
-    "subscribe": null
+    "subscribe": null,
+
+    // Limit on the frames queued for the node while a write is in flight, as
+    // for node.writeQueueMaxBytes / node.writeQueueMaxFrames.  A frame that
+    // would take the queue past either limit is discarded and counted.
+    "writeQueueMaxBytes": 262144,   // bytes - per-connection queued frame budget (256 KiB)
+    "writeQueueMaxFrames": 512      // frames - per-connection queued frame cap
   },
 
   "networks": [
