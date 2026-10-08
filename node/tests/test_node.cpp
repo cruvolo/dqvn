@@ -2622,7 +2622,16 @@ DiscoverySuite::testDiscoveryAttemptsPeers()
                                         3000));
     CPPUNIT_ASSERT(proc.wait_for_output("irc peer client", 8000) ||
                    proc.wait_for_output("irc peer discovery disabled", 8000));
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+
+    // A shutdown that does not complete reports nothing about why unless the
+    // node's own output is surfaced, so surface it.
+    const int exit_code = proc.terminate(2000);
+    if (exit_code != 0) {
+        const std::string log = proc.err();
+        CPPUNIT_FAIL("node did not shut down cleanly (exit "
+                     + std::to_string(exit_code) + "); node log tail:\n"
+                     + (log.size() > 4000 ? log.substr(log.size() - 4000) : log));
+    }
 }
 
 void

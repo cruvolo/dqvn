@@ -295,6 +295,18 @@ NodeNodeConnectionManager::select_and_connect()
         ocm->set_write_limits(write_queue_max_bytes_,
                               write_queue_max_frames_);
 
+        // Track the outbound manager from the moment it is created, before it
+        // has connected: until it does it lives only inside its own async
+        // handlers, so nothing else could stop it, and an attempt that is
+        // still dialing (or waiting for a hello) would keep dialing its
+        // candidate list after the manager has been stopped.  The remote id
+        // stays empty until the connection is established, which is also what
+        // keeps send_to_all() from relaying to a connection that is not up.
+        OutboundHandle pending;
+        pending.ocm = ocm;
+        pending.peer = peer;
+        outbound_.push_back(std::move(pending));
+
         // Capture the peer and ocm reference for the handler.
         ocm->start(
             node_,
@@ -332,12 +344,19 @@ NodeNodeConnectionManager::on_connection_result(
 
     if (!socket || !error_msg.empty()) {
         // The OCM exhausted its retries for this peer.  Log and move on;
-        // the selection timer will try again later.
+        // the selection timer will try again later.  Its handle goes with it:
+        // the manager has stopped the attempt, so there is nothing to track.
         Log::debug() << "node-to-node connection manager: "
                      << "connection to "
                      << dqvn::format_address_port(
                             peer.address.to_string(), peer.port)
                      << " failed: " << error_msg;
+        outbound_.erase(
+            std::remove_if(outbound_.begin(), outbound_.end(),
+                           [&ocm](const OutboundHandle& h) {
+                               return h.ocm == ocm;
+                           }),
+            outbound_.end());
         return;
     }
 
@@ -353,12 +372,19 @@ NodeNodeConnectionManager::on_connection_result(
                        effective_peer.address.to_string(), effective_peer.port)
                 << " (id=" << remote_id << ")";
 
-    // Add the handle to our tracking list.
-    OutboundHandle handle;
-    handle.ocm = ocm;
-    handle.remote_id = remote_id;
-    handle.peer = effective_peer;
-    outbound_.push_back(std::move(handle));
+    // Fill in the handle that was tracked when this attempt started.  (The
+    // outbound manager's own selection, not this manager's pick, is what the
+    // connection actually reaches, so the peer recorded then is updated here.)
+    const auto handle_it = std::find_if(
+        outbound_.begin(), outbound_.end(),
+        [&ocm](const OutboundHandle& h) { return h.ocm == ocm; });
+    if (handle_it == outbound_.end()) {
+        Log::warn() << "node-to-node connection manager: connected without a "
+                    << "tracked handle; not tracking it";
+        return;
+    }
+    handle_it->remote_id = remote_id;
+    handle_it->peer = effective_peer;
 
     // Attach the remote id and a teardown callback to the tracked slot the
     // outbound manager created, so duplicate-id resolution can find this
