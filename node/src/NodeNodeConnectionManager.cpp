@@ -295,6 +295,12 @@ NodeNodeConnectionManager::select_and_connect()
         ocm->set_write_limits(write_queue_max_bytes_,
                               write_queue_max_frames_);
 
+        // Dial the peer this manager selected, not whatever the outbound
+        // manager's own selection would pick: this manager filters the cache
+        // (self, already connected, out of retries) and records the peer it
+        // believes it is talking to, so the attempt has to go where it says.
+        ocm->set_target_peer(peer);
+
         // Track the outbound manager from the moment it is created, before it
         // has connected: until it does it lives only inside its own async
         // handlers, so nothing else could stop it, and an attempt that is

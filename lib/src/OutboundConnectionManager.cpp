@@ -274,6 +274,12 @@ OutboundConnectionManager::set_write_limits(std::size_t max_bytes,
 }
 
 void
+OutboundConnectionManager::set_target_peer(const Peer& peer)
+{
+    target_peer_ = peer;
+}
+
+void
 OutboundConnectionManager::set_relay_callback(RelayCallback cb)
 {
     relay_callback_ = cb;
@@ -343,16 +349,37 @@ OutboundConnectionManager::try_next()
         socket_ = std::make_shared<boost::asio::ip::tcp::socket>(io_);
     }
 
-    // Select the next peer from the cache.
-    const std::map<Peer, PeerInfo> candidates =
-        cache_.peers_with_info(network_);
+    if (target_peer_) {
+        // The caller chose this peer, so dial it and nothing else: it has
+        // already filtered the cache (peers that are connected, or out of
+        // retries) and its own record of the connection depends on this being
+        // the peer we reach.  Its cached entry, when there is one, still
+        // supplies the identity the hello is checked against.
+        // A peer that has never been attempted gets its first try -- the same
+        // rule the cache-driven selection below follows -- and the ones after
+        // follow maxRetries.
+        const auto retry_it = kRetryCount.find(*target_peer_);
+        if (retry_it != kRetryCount.end() && retry_it->second >= maxRetries_) {
+            report_exhausted();
+            return;
+        }
+        const std::optional<PeerInfo> info = cache_.peer_info(network_,
+                                                             *target_peer_);
+        current_candidate_ =
+            std::make_pair(*target_peer_, info.value_or(PeerInfo{}));
+    } else {
+        // Select the next peer from the cache.
+        const std::map<Peer, PeerInfo> candidates =
+            cache_.peers_with_info(network_);
 
-    current_candidate_ = PeerSelection::select(candidates, kRetryCount, maxRetries_);
-    if (!current_candidate_) {
-        // Nothing left to try.  This is the end of the attempt chain, not an
-        // error: report it through the handler and stop.
-        report_exhausted();
-        return;
+        current_candidate_ =
+            PeerSelection::select(candidates, kRetryCount, maxRetries_);
+        if (!current_candidate_) {
+            // Nothing left to try.  This is the end of the attempt chain, not
+            // an error: report it through the handler and stop.
+            report_exhausted();
+            return;
+        }
     }
 
     const Peer& peer = current_candidate_->first;

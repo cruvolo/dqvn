@@ -137,6 +137,8 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSrcMismatchRejected);
     CPPUNIT_TEST(testRelayedMessageVerifiedAgainstOriginatorKey);
     CPPUNIT_TEST(testStuffedQueueStillClosesOnPongTimeout);
+    CPPUNIT_TEST(testTargetPeerIsDialed);
+    CPPUNIT_TEST(testTargetPeerOutOfRetriesIsNotDialed);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -153,6 +155,8 @@ public:
     void testSrcMismatchRejected();
     void testRelayedMessageVerifiedAgainstOriginatorKey();
     void testStuffedQueueStillClosesOnPongTimeout();
+    void testTargetPeerIsDialed();
+    void testTargetPeerOutOfRetriesIsNotDialed();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectionManagerSuite);
@@ -2023,5 +2027,151 @@ OutboundConnectionManagerSuite::testStuffedQueueStillClosesOnPongTimeout()
 
     mgr->stop();
     acceptor.close();
+    fs::remove_all(tmp_dir);
+}
+
+// A manager told to dial a particular peer dials that peer, even when its own
+// selection over the cache would have chosen a different one.  The caller has
+// already filtered the cache -- peers that are connected, or out of retries --
+// and records the connection against the peer it named, so the attempt has to
+// go to that peer and not to whatever selection would prefer.
+//
+// Which peer was dialed is read back from the cache: every attempt records
+// itself there, so the counts say where the dial went without needing a peer
+// to answer it.
+void
+OutboundConnectionManagerSuite::testTargetPeerIsDialed()
+{
+    using namespace dqvn;
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-target-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    PeerCache cache((tmp_dir / "peers.json").string());
+
+    // Both peers are ports nothing listens on: the attempt fails, but it still
+    // records itself against the peer it was made to.
+    const auto dead_port = [&tmp_dir](const char* name) {
+        const fs::path marker = tmp_dir / name;
+        boost::asio::io_context io;
+        boost::asio::ip::tcp::acceptor acceptor(io);
+        acceptor.open(boost::asio::ip::tcp::v4());
+        acceptor.bind(boost::asio::ip::tcp::endpoint(
+            boost::asio::ip::make_address("127.0.0.1"), 0));
+        const uint16_t port = acceptor.local_endpoint().port();
+        acceptor.close();
+        return port;
+    };
+
+    const Peer target{boost::asio::ip::make_address("127.0.0.1"),
+                      dead_port("target")};
+    const Peer other{boost::asio::ip::make_address("127.0.0.1"),
+                     dead_port("other")};
+    cache.add("test", target);
+    cache.add("test", other);
+
+    // Give the target an attempt behind it: the cache-driven selection prefers
+    // peers that have never been attempted, so left to itself it would pick
+    // `other`.
+    cache.record_attempt("test", target);
+
+    auto client_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(client_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    int handler_calls = 0;
+    mgr->set_target_peer(target);
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-target-test",
+               nlohmann::json::object(),
+               0, 1, 60, 10, 0, 0, 0,
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                   std::string,
+                   std::string) {
+                   ++handler_calls;
+               });
+
+    io.run();
+
+    const std::optional<PeerInfo> target_info = cache.peer_info("test", target);
+    const std::optional<PeerInfo> other_info = cache.peer_info("test", other);
+    CPPUNIT_ASSERT(target_info && other_info);
+    CPPUNIT_ASSERT_MESSAGE("the dial went to the chosen peer",
+                           target_info->connectAttemptCount == 2);
+    CPPUNIT_ASSERT_MESSAGE("the peer the selection would have preferred was "
+                           "never dialed",
+                           other_info->connectAttemptCount == 0);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the exhausted attempt is reported once",
+                                 1, handler_calls);
+
+    mgr->stop();
+    fs::remove_all(tmp_dir);
+}
+
+// A target whose retries are used up is not dialed again: the manager reports
+// the exhausted attempt through the handler, once, and stops -- the peer cache
+// is not consulted for a replacement.
+void
+OutboundConnectionManagerSuite::testTargetPeerOutOfRetriesIsNotDialed()
+{
+    using namespace dqvn;
+
+    // A port nothing listens on, so the one allowed attempt fails.
+    boost::asio::io_context dead_io;
+    boost::asio::ip::tcp::acceptor dead_acceptor(dead_io);
+    boost::asio::ip::tcp::endpoint dead_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    dead_acceptor.open(dead_ep.protocol());
+    dead_acceptor.bind(dead_ep);
+    const uint16_t dead_port = dead_acceptor.local_endpoint().port();
+    dead_acceptor.close();
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-target-retries-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    PeerCache cache((tmp_dir / "peers.json").string());
+
+    const Peer target{boost::asio::ip::make_address("127.0.0.1"), dead_port};
+    cache.add("test", target);
+
+    auto client_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(client_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    int handler_calls = 0;
+    std::string handler_error;
+    mgr->set_target_peer(target);
+    // maxRetries = 0: one attempt, no retries.
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-target-retries-test",
+               nlohmann::json::object(),
+               0, 1, 60, 10, 0, 0, 0,
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> socket,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   ++handler_calls;
+                   CPPUNIT_ASSERT(socket == nullptr);
+                   handler_error = std::move(error);
+               });
+
+    io.run();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the handler runs exactly once", 1, handler_calls);
+    CPPUNIT_ASSERT_MESSAGE("the exhausted attempt is reported: " + handler_error,
+                           handler_error.find("no peers to try") != std::string::npos);
+
+    mgr->stop();
     fs::remove_all(tmp_dir);
 }

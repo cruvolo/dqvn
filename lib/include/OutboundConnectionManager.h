@@ -188,6 +188,18 @@ public:
     // unaffected.
     void set_write_limits(std::size_t max_bytes, std::size_t max_frames);
 
+    // Dial exactly `peer` instead of selecting one from the cache.  A manager
+    // that tracks peers itself (the node's NodeNodeConnectionManager, which
+    // filters out peers that are already connected or out of retries) needs
+    // the attempt to go to the peer it chose: with the manager's own selection
+    // left in place, the connection -- and every log line and identity it
+    // carries -- could belong to a different peer, and the filtering would not
+    // apply to the dial at all.  Retries still follow maxRetries, and when
+    // they run out the ConnectHandler is called with the failure as usual.
+    // Defaults to selecting from the cache (which is what a client does).
+    // Must be set before start().
+    void set_target_peer(const Peer& peer);
+
     // Set the relay callback.  Invoked from the established dispatch for the
     // broadcast messages the node forwards (qso_v1, qsl_v1), exactly as the
     // inbound PeerConnection does.  Must be set before start(); with no
@@ -398,6 +410,9 @@ private:
     boost::asio::steady_timer keepalive_timer_;
     boost::asio::streambuf read_buf_;
     std::optional<std::pair<Peer, PeerInfo>> current_candidate_;
+
+    // The peer to dial, when the caller chose it (see set_target_peer).
+    std::optional<Peer> target_peer_;
 
     // Seconds between peer discovery requests; 0 means disabled.
     int peerDiscoveryInterval_ = 0;
