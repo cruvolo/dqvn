@@ -15,7 +15,7 @@ jobs:
       - name: checkout
         uses: actions/checkout@v6
       - name: make
-        run: make
+        run: make -j4
       - name: libdqvn upload
         id: libdqvn-upload-step
         uses: actions/upload-artifact@v7
