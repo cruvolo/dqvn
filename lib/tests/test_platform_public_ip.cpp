@@ -6,8 +6,11 @@
 // dqvn::PublicIpAddress (address classification, CIDR matching, filtering,
 // IRC identity encoding/decoding).
 
+#include <chrono>
 #include <cstdlib>
 #include <cstdint>
+#include <stdexcept>
+#include <thread>
 #include <ctime>
 #include <filesystem>
 #include <iostream>
@@ -322,6 +325,7 @@ class PublicIpAddressSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testCidrMalformed);
     CPPUNIT_TEST(testFilterDropsNonPublicAndDedupes);
     CPPUNIT_TEST(testFallbackAppendsWhenNoPublicIpv4);
+    CPPUNIT_TEST(testIpifyFetchDeadline);
     CPPUNIT_TEST(testParseIpifyResponse);
     CPPUNIT_TEST(testIrcIdentityFromAddressV4);
     CPPUNIT_TEST(testIrcIdentityFromAddressV6);
@@ -338,6 +342,7 @@ public:
     void testCidrMalformed();
     void testFilterDropsNonPublicAndDedupes();
     void testFallbackAppendsWhenNoPublicIpv4();
+    void testIpifyFetchDeadline();
     void testParseIpifyResponse();
     void testIrcIdentityFromAddressV4();
     void testIrcIdentityFromAddressV6();
@@ -718,4 +723,44 @@ PublicIpAddressSuite::testParseAdvertiseAddr()
     CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("[2001:db8::1:16230").has_value()); // no ']'
     CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("[2001:db8::1]16230").has_value()); // no ':' after ']'
     CPPUNIT_ASSERT(!dqvn::parse_advertise_addr("[]:16230").has_value());           // empty brackets
+}
+// The ipify lookup is bounded.  It is a synchronous DNS resolve plus an HTTP
+// GET, and it runs on the caller's thread -- the node's only thread -- so a
+// lookup that cannot finish (a host with slow or unreachable DNS) must not
+// hold the caller up past the deadline.
+void
+PublicIpAddressSuite::testIpifyFetchDeadline()
+{
+    // A lookup that never finishes.
+    const dqvn::IpifyFetch stuck = []() {
+        std::this_thread::sleep_for(std::chrono::seconds(30));
+        return std::string("8.8.4.4");
+    };
+
+    const auto start = std::chrono::steady_clock::now();
+    CPPUNIT_ASSERT_THROW(
+        dqvn::public_addresses_from({}, stuck, std::chrono::milliseconds(100)),
+        std::runtime_error);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    CPPUNIT_ASSERT_MESSAGE("the lookup was not bounded by its deadline",
+                           elapsed < std::chrono::seconds(5));
+
+    // A lookup that finishes within the deadline is still used.
+    const dqvn::IpifyFetch quick = []() { return std::string("8.8.4.4"); };
+    const std::vector<std::string> result =
+        dqvn::public_addresses_from({}, quick, std::chrono::milliseconds(3000));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), result.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("8.8.4.4"), result[0]);
+
+    // A lookup that fails is still reported as a failure, not as a timeout.
+    const dqvn::IpifyFetch failing = []() -> std::string {
+        throw std::runtime_error("lookup failed");
+    };
+    CPPUNIT_ASSERT_THROW(
+        dqvn::public_addresses_from({}, failing, std::chrono::milliseconds(3000)),
+        std::runtime_error);
+
+    // The default deadline is three seconds.
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::chrono::milliseconds::rep>(3000),
+                         dqvn::kIpifyFetchDeadline.count());
 }

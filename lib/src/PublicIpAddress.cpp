@@ -7,7 +7,11 @@
 #include "Log.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <future>
+#include <memory>
+#include <thread>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -290,9 +294,42 @@ namespace dqvn
         return ip_text;
     }
 
+    // Run `fetch` on a worker thread, waiting up to `deadline` for it.  The
+    // lookup cannot be interrupted -- the resolver's getaddrinfo has no
+    // cancellation -- so a lookup that overruns is left to finish on its own:
+    // the worker is detached and its result is never read.  An exception from
+    // the lookup is rethrown; one still running at the deadline is reported as
+    // a timeout, which callers treat like any other failure.
+    std::string
+    fetch_with_deadline(IpifyFetch fetch, std::chrono::milliseconds deadline)
+    {
+        auto result = std::make_shared<std::promise<std::string>>();
+        std::future<std::string> pending = result->get_future();
+
+        // The worker owns its copy of the callable: it may outlive this call.
+        std::thread worker([fetch = std::move(fetch), result]() {
+            try {
+                result->set_value(fetch());
+            } catch (...) {
+                result->set_exception(std::current_exception());
+            }
+        });
+
+        if (pending.wait_for(deadline) != std::future_status::ready) {
+            worker.detach();
+            throw std::runtime_error(
+                "PublicIpAddress: the public address lookup did not finish within "
+                + std::to_string(deadline.count()) + "ms");
+        }
+
+        worker.join();
+        return pending.get();
+    }
+
     std::vector<std::string>
     public_addresses_from(const std::vector<std::string>& interface_addresses,
-                          const IpifyFetch& fetch)
+                          const IpifyFetch& fetch,
+                          std::chrono::milliseconds ipify_deadline)
     {
         std::vector<std::string> public_addresses;
         bool has_ipv4 = false;
@@ -313,7 +350,7 @@ namespace dqvn
         }
 
         if (!has_ipv4)
-            public_addresses.push_back(fetch());
+            public_addresses.push_back(fetch_with_deadline(fetch, ipify_deadline));
 
         return public_addresses;
     }

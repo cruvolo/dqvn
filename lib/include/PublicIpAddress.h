@@ -6,6 +6,7 @@
 
 #include "Peer.h"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -47,16 +48,27 @@ namespace dqvn
     // that is not a public IPv4 address.
     std::string fetch_public_ipv4();
 
+    // Deadline applied to the ipify lookup.  The lookup is a synchronous DNS
+    // resolve followed by an HTTP GET, and it runs on the caller's thread --
+    // the node's only thread -- so a host whose DNS is slow or unreachable
+    // would otherwise hold startup up for as long as the resolver takes, and a
+    // signal could not interrupt a thread blocked there.  Past the deadline
+    // the lookup is abandoned and reported as a failure, exactly as a lookup
+    // error is.
+    inline constexpr std::chrono::milliseconds kIpifyFetchDeadline{3000};
+
     // Select the publicly routable addresses from `interface_addresses` (the
     // addresses configured on the host's interfaces), preserving input order
     // and dropping duplicates.  If the result contains no IPv4 address, the
     // ipify lookup (`fetch`, defaulting to a live query of api.ipify.org)
     // runs and its result is appended, so on success the result always
-    // contains a public IPv4 address.  Throws std::runtime_error if the
-    // fallback is needed and fails.
+    // contains a public IPv4 address.  The lookup is bounded by
+    // `ipify_deadline`.  Throws std::runtime_error if the fallback is needed
+    // and fails or does not finish in time.
     std::vector<std::string> public_addresses_from(
         const std::vector<std::string>& interface_addresses,
-        const IpifyFetch& fetch = fetch_public_ipv4);
+        const IpifyFetch& fetch = fetch_public_ipv4,
+        std::chrono::milliseconds ipify_deadline = kIpifyFetchDeadline);
 
     // Extract the IPv4 address from the body of an api.ipify.org response.
     // Boost.Beast has already stripped the HTTP header block by the time this
