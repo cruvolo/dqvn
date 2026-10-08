@@ -398,7 +398,25 @@ main(int argc, char* argv[])
         // below: whoever reads that line may act on it (e.g. a supervisor
         // sending SIGTERM), and a signal delivered first would hit the default
         // disposition and kill the daemon without cleanup.
-        boost::asio::io_context io;
+        // Heap-allocated on purpose, and deliberately not freed: destroying an
+        // io_context joins the resolver service's work thread, and that thread
+        // is inside getaddrinfo() for any lookup still in flight -- the IRC
+        // discovery clients resolve their server's hostname, and lookups recur
+        // after a failed connection.  On a host whose DNS is slow or
+        // unreachable that join outlives the shutdown, so the node lingers
+        // after SIGTERM instead of exiting (on a CI host with no usable DNS it
+        // stalls past any harness timeout and gets killed).  The process is
+        // ending anyway; the kernel reclaims the memory and the thread.
+        // Heap-allocated on purpose, and deliberately not freed: destroying an
+        // io_context joins the resolver service's work thread, and that thread
+        // is inside getaddrinfo() for any lookup still in flight -- the IRC
+        // discovery clients resolve their server's hostname when they start
+        // and again on every reconnect.  On a host whose DNS is slow or
+        // unreachable that join outlives the shutdown: the node stops its
+        // event loop promptly but then never exits, so a supervisor or test
+        // harness ends up killing it (SIGKILL, exit 137).  The process is over
+        // either way; the kernel reclaims the memory and the thread.
+        boost::asio::io_context& io = *new boost::asio::io_context();
         // Owned here so the IRC peer clients live for the life of io_context;
         // they are destroyed (closing their sockets) after io.run() returns.
         std::vector<std::unique_ptr<dqvn::IrcClient>> irc_clients;
