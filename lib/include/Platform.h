@@ -4,11 +4,14 @@
 #ifndef DQVN_PLATFORM_H
 #define DQVN_PLATFORM_H
 
+#include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/address.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -23,6 +26,17 @@ static_assert(sizeof(time_t) >= 8,
 
 namespace dqvn
 {
+    // A handle to an installed diagnostic trigger, returned by
+    // Platform::install_diagnostic_trigger().  The trigger stays installed for
+    // as long as the handle is alive, and is uninstalled when the handle is
+    // destroyed.  The concrete type is an implementation detail of each
+    // platform backend, so callers hold it through this interface.
+    class DiagnosticTrigger
+    {
+    public:
+        virtual ~DiagnosticTrigger() = default;
+    };
+
     // Abstract base for the OS-specific platform layer.  The dqvn library is
     // portable across Linux, macOS, and Windows; operations whose details
     // differ per OS (hostnames, process IDs, configuration directories, ...)
@@ -167,6 +181,43 @@ namespace dqvn
         // Throws std::runtime_error if the process cannot be detached (a failed
         // fork, setsid, or chdir on POSIX, or a failed spawn on Windows).
         virtual void daemonize() const = 0;
+
+        // Install a trigger that runs `handler` when an operator asks the
+        // running process to dump diagnostic information, and return a handle
+        // that keeps the trigger installed.  The caller is a long-running
+        // daemon with its own log; the point of the trigger is to let an
+        // operator take a diagnostic snapshot on demand, without restarting
+        // the process or turning up the log level in advance.
+        //
+        // Linux and macOS implement the trigger with SIGUSR1: an operator runs
+        // `kill -USR1 <pid>` and `handler` runs.  SIGUSR1's default disposition
+        // is to terminate the process, so installing the trigger replaces that
+        // disposition; a process that has not installed one must not be sent
+        // SIGUSR1.
+        //
+        // `handler` is dispatched on an `io` thread, not in signal context:
+        // Boost.Asio installs the underlying signal handler and reports the
+        // signal through the io_context, so `handler` may log, allocate, and
+        // take locks.  It should still be brief, because it runs on the event
+        // loop, which dispatches nothing else while it runs.  An exception that
+        // escapes `handler` propagates out of io_context::run(); a caller that
+        // must survive a failed dump catches it itself.
+        //
+        // Windows has no user-defined signal: SIGUSR1 does not exist there,
+        // and Boost.Asio's signal_set (built on the C runtime's signal())
+        // accepts only SIGINT, SIGTERM, and SIGBREAK.  A cross-process trigger
+        // there needs a different mechanism, so the Windows implementation is
+        // not written yet and throws std::runtime_error; see
+        // WindowsPlatform.cpp for the planned named-event design.
+        //
+        // `io` must outlive the returned handle.  The trigger stays installed
+        // for as long as the handle is alive; destroying the handle uninstalls
+        // it.  Throws std::runtime_error if the trigger cannot be installed
+        // (the signal cannot be registered, or the platform has no
+        // implementation).
+        virtual std::unique_ptr<DiagnosticTrigger>
+        install_diagnostic_trigger(boost::asio::io_context& io,
+                                   std::function<void()> handler) const = 0;
 
         // The platform for the compile-time operating system.  This is the
         // only place the platform #ifdefs live; see Platform.cpp.

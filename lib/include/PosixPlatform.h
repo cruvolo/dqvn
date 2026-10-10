@@ -34,6 +34,9 @@ namespace dqvn
         std::vector<boost::asio::ip::address> resolve_dns(
             const std::string& hostname) const override;
         void daemonize() const override;
+        std::unique_ptr<DiagnosticTrigger>
+        install_diagnostic_trigger(boost::asio::io_context& io,
+                                   std::function<void()> handler) const override;
     };
 }
 

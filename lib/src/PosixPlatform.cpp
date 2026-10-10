@@ -5,12 +5,18 @@
 
 #include "PublicIpAddress.h"
 
+#include <boost/asio/signal_set.hpp>
+
 #include <cerrno>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -233,5 +239,59 @@ namespace dqvn
         ::dup2(devnull, STDERR_FILENO);
         if (devnull > STDERR_FILENO)
             ::close(devnull);
+    }
+
+    namespace
+    {
+        // POSIX implementation of the diagnostic trigger: a Boost.Asio
+        // signal_set watching SIGUSR1.  Boost.Asio installs its own signal
+        // handler and reports the signal through the io_context, so the
+        // caller's handler runs on an io thread, where logging and allocation
+        // are safe, instead of in signal context where they would not be.
+        //
+        // The wait is re-armed after every delivery, so the trigger keeps
+        // firing for as long as its handle is alive.  Destroying the handle
+        // destroys the signal_set, which discards the pending wait.  Should
+        // asio instead complete that wait late with an error, the error path
+        // returns before it touches the handler or the destroyed object.
+        class Sigusr1DiagnosticTrigger : public DiagnosticTrigger
+        {
+        public:
+            Sigusr1DiagnosticTrigger(boost::asio::io_context& io,
+                                     std::function<void()> handler)
+                : signals_(io, SIGUSR1)
+                , handler_(std::move(handler))
+            {
+                arm();
+            }
+
+            ~Sigusr1DiagnosticTrigger() override = default;
+
+        private:
+            void arm()
+            {
+                signals_.async_wait(
+                    [this](const boost::system::error_code& ec, int) {
+                        // A set error means the wait was cancelled: the trigger
+                        // is being destroyed, or the io_context stopped.  Do
+                        // not run the handler or re-arm.
+                        if (ec)
+                            return;
+                        handler_();
+                        arm();
+                    });
+            }
+
+            boost::asio::signal_set signals_;
+            std::function<void()> handler_;
+        };
+    }
+
+    std::unique_ptr<DiagnosticTrigger>
+    PosixPlatform::install_diagnostic_trigger(boost::asio::io_context& io,
+                                              std::function<void()> handler) const
+    {
+        return std::unique_ptr<DiagnosticTrigger>(
+            new Sigusr1DiagnosticTrigger(io, std::move(handler)));
     }
 }

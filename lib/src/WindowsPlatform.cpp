@@ -13,7 +13,9 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <functional>
 #include <iomanip>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -290,5 +292,45 @@ namespace dqvn
         // The original process has done its job: terminate it so only the
         // detached child keeps running.  This never returns.
         ::ExitProcess(0);
+    }
+
+    // Windows has no equivalent of SIGUSR1.  The C runtime's signal() supports
+    // only SIGINT, SIGILL, SIGFPE, SIGSEGV, SIGTERM, and SIGABRT (plus the
+    // console-related SIGBREAK), and none of those can be raised by another
+    // process as a user-defined notification.  Boost.Asio's signal_set is
+    // built on that same signal() on Windows, so it cannot watch SIGUSR1
+    // either.  The trigger therefore needs a native mechanism; the plan is a
+    // named event object plus a waiting thread:
+    //
+    //   * At install time, create an auto-reset event with CreateEventA(),
+    //     named "Local\dqvn-node-dump".  The Local\ namespace is per logon
+    //     session, which is where an interactive operator runs the node; a
+    //     future Windows service running in session 0 would need "Global\".
+    //     Several nodes may run on one host, so the name should carry the
+    //     process id, or the node should record the event name beside its
+    //     configuration so the trigger side can find it.
+    //   * Wait on the event with RegisterWaitForSingleObject() (or a dedicated
+    //     thread blocked in WaitForSingleObject()) and, when it is signalled,
+    //     post `handler` to the io_context with boost::asio::post(), so the
+    //     dump runs on an io thread exactly as the POSIX implementation does.
+    //   * The returned DiagnosticTrigger owns the event handle and the wait
+    //     registration; its destructor unregisters the wait and closes the
+    //     handle.
+    //   * The trigger side -- a `dqvn-node --dump` mode or a small helper --
+    //     calls OpenEventA(EVENT_MODIFY_STATE, FALSE, name) and SetEvent().
+    //
+    // This works for the daemonized node: daemonize() relaunches the process
+    // with DETACHED_PROCESS, which has no console, but named kernel objects are
+    // unaffected by that.  Console control events are not an option for the
+    // same reason: GenerateConsoleCtrlEvent() cannot reach a process that has
+    // no console.
+    std::unique_ptr<DiagnosticTrigger>
+    WindowsPlatform::install_diagnostic_trigger(boost::asio::io_context&,
+                                                std::function<void()>) const
+    {
+        throw std::runtime_error(
+            "WindowsPlatform::install_diagnostic_trigger: not implemented on Windows: "
+            "there is no user-defined signal.  See the comment above for the planned "
+            "named-event design.");
     }
 }

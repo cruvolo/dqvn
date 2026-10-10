@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <csignal>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
@@ -17,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <vector>
 
 #include <ClientCache.h>
@@ -174,6 +176,113 @@ start_irc_discovery(boost::asio::io_context& io,
         clients.push_back(std::move(client));
     }
     return clients;
+}
+
+// ---------------------------------------------------------------------------
+// Operator-requested diagnostic dump
+//
+// The node installs a diagnostic trigger (see
+// Platform::install_diagnostic_trigger): on POSIX an operator sends SIGUSR1
+// and the node logs a snapshot of what it currently knows.  The dump gathers
+// in one place the state an operator would otherwise have to reassemble from
+// scattered debug lines: the node's identity, the addresses it advertises, its
+// connection table, and the sizes of the peer and client caches.
+//
+// The dump runs on the io_context thread, so it must be brief: the node
+// services no sockets while it logs.  It only ever runs on an explicit
+// operator request, so that cost is acceptable.
+// ---------------------------------------------------------------------------
+
+const char*
+connection_state_name(dqvn::ConnectionState state)
+{
+    switch (state) {
+    case dqvn::ConnectionState::disconnected:
+        return "disconnected";
+    case dqvn::ConnectionState::connecting:
+        return "connecting";
+    case dqvn::ConnectionState::hello_wait:
+        return "hello_wait";
+    case dqvn::ConnectionState::established:
+        return "established";
+    case dqvn::ConnectionState::pong_wait:
+        return "pong_wait";
+    case dqvn::ConnectionState::closing:
+        return "closing";
+    case dqvn::ConnectionState::closed:
+        return "closed";
+    }
+    return "unknown";
+}
+
+const char*
+connection_type_name(dqvn::ConnectionType type)
+{
+    switch (type) {
+    case dqvn::ConnectionType::unknown:
+        return "unknown";
+    case dqvn::ConnectionType::node:
+        return "node";
+    case dqvn::ConnectionType::client:
+        return "client";
+    }
+    return "unknown";
+}
+
+// Log the diagnostic snapshot.  `state` is the live node state, and the caches
+// are the process's peer and client caches.  Every line carries the
+// "diag" prefix so an operator can pull the snapshot out of a busy log.
+void
+dump_diagnostics(const dqvn::node::NodeState& state,
+                 const dqvn::PeerCache& peer_cache,
+                 const dqvn::ClientCache& client_cache)
+{
+    Log::info() << "diag: os " << dqvn::Platform::instance().os_name()
+                << ", pid " << dqvn::Platform::instance().pid()
+                << ", node id " << state.id()
+                << ", network \"" << state.network() << "\"";
+
+    // The identities this node advertises in NodeHello.
+    if (state.listening_on().empty()) {
+        Log::info() << "diag: listening on (none)";
+    } else {
+        std::ostringstream oss;
+        for (std::size_t i = 0; i < state.listening_on().size(); ++i) {
+            if (i != 0)
+                oss << ", ";
+            oss << state.listening_on()[i];
+        }
+        Log::info() << "diag: listening on " << oss.str();
+    }
+
+    // The connection table, one line per tracked connection, so a socket leak
+    // or a handshake stuck in a non-established state is visible without
+    // having raised the log level in advance.
+    const std::vector<dqvn::Connection>& connections = state.connections();
+    Log::info() << "diag: " << connections.size()
+                << " tracked connections, "
+                << state.count_established(dqvn::ConnectionType::node)
+                << " established nodes, "
+                << state.count_established(dqvn::ConnectionType::client)
+                << " established clients";
+    for (std::size_t i = 0; i < connections.size(); ++i) {
+        const dqvn::Connection& conn = connections[i];
+        const std::string peer_addr =
+            dqvn::format_address_port(conn.peer.address.to_string(), conn.peer.port);
+        std::ostringstream oss;
+        oss << "diag:   [" << i << "] "
+            << connection_type_name(conn.type) << " "
+            << connection_state_name(conn.state) << " " << peer_addr;
+        if (conn.peer_info)
+            oss << " id=" << conn.peer_info->id;
+        Log::info() << oss.str();
+    }
+
+    Log::info() << "diag: peer cache " << peer_cache.size()
+                << " peers, " << peer_cache.peers(state.network()).size()
+                << " for network \"" << state.network() << "\"";
+    Log::info() << "diag: client cache " << client_cache.size()
+                << " clients";
 }
 
 } // namespace
@@ -487,6 +596,33 @@ main(int argc, char* argv[])
         dqvn::ClientCache client_cache;
         Log::info() << "Loaded " << client_cache.size()
                     << " cached clients for network \"" << active->name << "\"";
+
+        // Install the operator-requested diagnostic trigger: on POSIX an
+        // operator sends SIGUSR1 (`kill -USR1 <pid>`) and the node logs the
+        // snapshot that dump_diagnostics() builds.  Installed here, after the
+        // caches exist and before any network I/O, so the signal's default
+        // disposition (terminate) is replaced before the slow DNS and IRC
+        // startup work begins, yet late enough that everything the dump
+        // reports is already constructed.  Windows has no user-defined signal,
+        // so the call throws there; that is reported and otherwise ignored,
+        // because a trigger the platform cannot provide must not stop the node
+        // from running.  The handler swallows exceptions of its own: one
+        // escaping it would propagate out of io.run() and end the node.
+        std::unique_ptr<dqvn::DiagnosticTrigger> diagnostic_trigger;
+        try {
+            const auto on_dump =
+                [node_state, &peer_cache, &client_cache] {
+                    try {
+                        dump_diagnostics(*node_state, peer_cache, client_cache);
+                    } catch (const std::exception& e) {
+                        Log::error() << "diagnostic dump failed: " << e.what();
+                    }
+                };
+            diagnostic_trigger =
+                dqvn::Platform::instance().install_diagnostic_trigger(io, on_dump);
+        } catch (const std::exception& e) {
+            Log::warn() << "diagnostic dump trigger unavailable: " << e.what();
+        }
 
         // Seed the peer cache from DNS and fallback seeds before IRC
         // discovery.  Both are best-effort and gated by --no-discovery: DNS
