@@ -270,9 +270,28 @@ TcpServer::do_accept()
             // connection is handled, so the listener always re-arms below and
             // a rejected peer never deafens it.
 
+            // Record the accepted socket's remote endpoint in the tracked
+            // connection so it carries the real peer address.  A default-
+            // constructed Connection would leave peer at 0.0.0.0:0 (the
+            // wildcard address), which the diagnostic dump would then print.
+            dqvn::Connection tracked;
+            boost::system::error_code remote_ec;
+            const boost::asio::ip::tcp::endpoint remote =
+                socket.remote_endpoint(remote_ec);
+            if (!remote_ec) {
+                boost::asio::ip::address addr = remote.address();
+                // Normalize an IPv4-mapped IPv6 address (e.g. ::ffff:1.2.3.4)
+                // to its IPv4 form, matching the peer address the outbound
+                // path records.
+                if (addr.is_v6() && addr.to_v6().is_v4_mapped())
+                    addr = addr.to_v6().to_v4();
+                tracked.peer.address = addr;
+                tracked.peer.port = remote.port();
+            }
+
             // Allocate a connection slot in the node's tracking list, then
             // create and start the PeerConnection handler.
-            const size_t conn_idx = node_.add_connection({});
+            const size_t conn_idx = node_.add_connection(tracked);
             auto conn = std::make_shared<PeerConnection>(std::move(socket),
                                                          node_, peer_cache_,
                                                          client_cache_,
