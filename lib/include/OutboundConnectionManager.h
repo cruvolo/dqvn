@@ -200,6 +200,13 @@ public:
     // Must be set before start().
     void set_target_peer(const Peer& peer);
 
+    // Set the addresses this component listens on, advertised in the
+    // nodeHello_v1 that a node sends when it dials a peer (the peer caches
+    // them for dial-back).  A node must set this before start(); a client
+    // does not listen and leaves it empty.  The peer requires a non-empty
+    // listeningOn in a nodeHello_v1.
+    void set_listening_on(const std::vector<std::string>& addrs);
+
     // Set the relay callback.  Invoked from the established dispatch for the
     // broadcast messages the node forwards (qso_v1, qsl_v1), exactly as the
     // inbound PeerConnection does.  Must be set before start(); with no
@@ -367,6 +374,10 @@ private:
     PeerCache& cache_;
     std::string network_;
     nlohmann::json network_params_;
+
+    // Addresses advertised in this node's outbound nodeHello_v1 (see
+    // set_listening_on).  Empty for a client.
+    std::vector<std::string> listening_on_;
 
     // io_context for re-creating the socket on retry.
     boost::asio::io_context& io_;

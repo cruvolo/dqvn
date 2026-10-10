@@ -139,6 +139,7 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testStuffedQueueStillClosesOnPongTimeout);
     CPPUNIT_TEST(testTargetPeerIsDialed);
     CPPUNIT_TEST(testTargetPeerOutOfRetriesIsNotDialed);
+    CPPUNIT_TEST(testNodeHelloAdvertisesNetworkAndListeningOn);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -157,6 +158,7 @@ public:
     void testStuffedQueueStillClosesOnPongTimeout();
     void testTargetPeerIsDialed();
     void testTargetPeerOutOfRetriesIsNotDialed();
+    void testNodeHelloAdvertisesNetworkAndListeningOn();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectionManagerSuite);
@@ -2173,5 +2175,144 @@ OutboundConnectionManagerSuite::testTargetPeerOutOfRetriesIsNotDialed()
                            handler_error.find("no peers to try") != std::string::npos);
 
     mgr->stop();
+    fs::remove_all(tmp_dir);
+}
+
+// A node that dials a peer must send a nodeHello_v1 that the peer will accept:
+// the network parameters (so the peer can confirm the network matches) and a
+// non-empty listeningOn list (so the peer can dial it back).  Without either,
+// the listening node rejects the connection and node-to-node links never come
+// up.
+void
+OutboundConnectionManagerSuite::testNodeHelloAdvertisesNetworkAndListeningOn()
+{
+    using namespace dqvn;
+
+    boost::asio::io_context server_io;
+    boost::asio::ip::tcp::acceptor acceptor(server_io);
+    boost::asio::ip::tcp::endpoint listen_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    acceptor.open(listen_ep.protocol());
+    acceptor.bind(listen_ep);
+    acceptor.listen(1);
+
+    const uint16_t listen_port = acceptor.local_endpoint().port();
+
+    auto server_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState server_state("peer-node-id");
+    server_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
+
+    // What the server observed in the manager's hello reply.
+    std::atomic<bool> got_reply(false);
+    std::atomic<bool> valid_reply(false);
+    std::atomic<bool> has_network_params(false);
+    std::atomic<bool> has_listening_on(false);
+    std::string reply_error;
+
+    JoiningThread server_thread(
+        [&acceptor, &server_io, &server_state, &got_reply, &valid_reply,
+         &has_network_params, &has_listening_on, &reply_error]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(server_io);
+            acceptor.accept(sock, ec);
+            if (ec)
+                return;
+
+            // Send our own nodeHello_v1 first (the manager reads it before
+            // replying), rather than reusing serve_hello(), which also reads
+            // the manager's reply and would leave nothing for us to inspect.
+            {
+                auto nh = std::make_unique<NodeHelloPayload>();
+                nh->id = server_state.id();
+                nh->userAgent = "ocm-test-server";
+                nh->publicKey = server_state.keypair()->public_key_pem();
+                nh->listeningOn.push_back("127.0.0.1:16230");
+                nh->networkParams = nlohmann::json::object();
+                nh->networkParams["name"] = "test";
+                Message msg(std::move(nh), server_state, "*", dqvn::now() + 30);
+                boost::asio::write(
+                    sock, boost::asio::buffer(msg.serialize()), ec);
+                if (ec)
+                    return;
+            }
+
+            // Read the manager's nodeHello_v1 reply and inspect it.
+            boost::asio::streambuf buf;
+            boost::asio::read_until(sock, buf, '\n', ec);
+            if (ec)
+                return;
+            std::istream is(&buf);
+            std::string line;
+            std::getline(is, line);
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            got_reply.store(true);
+            try {
+                const Message resp = Message::deserialize(line);
+                if (resp.header().msgType != "nodeHello_v1") {
+                    reply_error = "expected nodeHello_v1, got "
+                        + resp.header().msgType;
+                    return;
+                }
+                const auto& hello =
+                    static_cast<const NodeHelloPayload&>(resp.payload());
+                has_network_params.store(
+                    !hello.networkParams.is_null()
+                    && hello.networkParams.is_object()
+                    && !hello.networkParams.empty());
+                has_listening_on.store(!hello.listeningOn.empty());
+                valid_reply.store(hello.validate().empty());
+            } catch (const std::exception& e) {
+                reply_error = e.what();
+            }
+        });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-node-hello-advertise-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    PeerCache cache((tmp_dir / "peers.json").string());
+
+    const Peer peer{boost::asio::ip::make_address("127.0.0.1"), listen_port};
+    cache.add("test", peer);
+
+    auto node_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-node-id");
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(node_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    nlohmann::json network_params = nlohmann::json::object();
+    network_params["name"] = "test";
+
+    mgr->set_target_peer(peer);
+    mgr->set_listening_on({"127.0.0.1:16230"});
+    mgr->start(state,
+               ConnectionType::node,
+               "dqvn-ocm-node-hello-test",
+               network_params,
+               0, 1, 60, 10, 0, 0, 0,
+               [](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                  std::string,
+                  std::string) {});
+
+    io.run();
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the manager sent a hello reply", got_reply.load());
+    CPPUNIT_ASSERT_MESSAGE("the reply is a valid nodeHello_v1: " + reply_error,
+                           valid_reply.load());
+    CPPUNIT_ASSERT_MESSAGE("the outbound nodeHello_v1 carries networkParams",
+                           has_network_params.load());
+    CPPUNIT_ASSERT_MESSAGE("the outbound nodeHello_v1 carries listeningOn",
+                           has_listening_on.load());
+
+    mgr->stop();
+    acceptor.close();
     fs::remove_all(tmp_dir);
 }

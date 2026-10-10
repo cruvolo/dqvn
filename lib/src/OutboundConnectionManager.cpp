@@ -280,6 +280,12 @@ OutboundConnectionManager::set_target_peer(const Peer& peer)
 }
 
 void
+OutboundConnectionManager::set_listening_on(const std::vector<std::string>& addrs)
+{
+    listening_on_ = addrs;
+}
+
+void
 OutboundConnectionManager::set_relay_callback(RelayCallback cb)
 {
     relay_callback_ = cb;
@@ -488,6 +494,12 @@ OutboundConnectionManager::send_hello()
         nh->id = state_->id();
         nh->userAgent = userAgent_;
         nh->comment = state_->comment();
+        // The active network's parameters, so the peer can confirm we are on
+        // the same network and compute the same match hashes.  A nodeHello_v1
+        // without them is rejected by the peer.
+        nh->networkParams = network_params_;
+        // The addresses we listen on, so the peer can dial us back.
+        nh->listeningOn = listening_on_;
         if (state_->keypair())
             nh->publicKey = state_->keypair()->public_key_pem();
         payload = std::move(nh);

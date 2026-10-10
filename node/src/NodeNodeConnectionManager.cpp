@@ -301,6 +301,11 @@ NodeNodeConnectionManager::select_and_connect()
         // believes it is talking to, so the attempt has to go where it says.
         ocm->set_target_peer(peer);
 
+        // Advertise our listening addresses in the outbound nodeHello_v1 so
+        // the peer can dial us back.  The peer requires a non-empty
+        // listeningOn, just as we do for its hello.
+        ocm->set_listening_on(node_.listening_on());
+
         // Track the outbound manager from the moment it is created, before it
         // has connected: until it does it lives only inside its own async
         // handlers, so nothing else could stop it, and an attempt that is
