@@ -1113,6 +1113,10 @@ OutboundConnectionManager::send_message(const Message& msg,
                                           dqvn::WriteQueue::WriteCallback on_write)
 {
     const std::string& msg_type = msg.header().msgType;
+    const std::string peer_str = current_candidate_
+        ? dqvn::format_address_port(current_candidate_->first.address.to_string(),
+                                    current_candidate_->first.port)
+        : std::string("(unknown)");
 
     std::string wire = msg.serialize();
 
@@ -1127,14 +1131,10 @@ OutboundConnectionManager::send_message(const Message& msg,
         Log::trace() << "outbound connection manager: "
                      << "sending pong id=" << pong.id;
     } else {
-        Log::debug() << "outbound connection manager: "
-                     << "sending " << msg_type;
+        Log::debug() << "outbound connection manager: sending " << msg_type << " to " << peer_str
+                     << " (" << remote_id_ ")";
     }
 
-    const std::string peer_str = current_candidate_
-        ? dqvn::format_address_port(current_candidate_->first.address.to_string(),
-                                    current_candidate_->first.port)
-        : std::string("(unknown)");
     dqvn::trace_outgoing(peer_str + " (" + remote_id_ + ")", msg);
 
     // Frames go through the write queue: it writes one at a time, in order,
@@ -1498,8 +1498,6 @@ OutboundConnectionManager::on_discovery_timer(const boost::system::error_code& e
     }
 
     if (now - it->discovery_req_sent_at >= peerDiscoveryInterval_) {
-        Log::debug() << "outbound connection manager: sending nodeDiscoveryReq";
-
         // Build and send the discovery request message.
         auto payload = std::make_unique<NodeDiscoveryReqPayload>();
         payload->reqCount = 32;
