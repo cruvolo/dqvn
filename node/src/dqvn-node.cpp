@@ -81,20 +81,21 @@ print_usage(std::ostream& os)
 }
 
 // Start one IRC peer-discovery client per advertised identity and return them
-// so the caller keeps them alive for the life of the io_context.  The
-// identities are the node.advertiseAddr pairs when configured (`advertise_peers`,
-// non-empty), otherwise the host's public addresses each paired with the
-// listening port (`listen_port`) -- so a peer that sees a nick in the discovery
-// channel can connect back to the node.  The same clients also discover peers:
-// every discovery nick the channel advertises is added to `cache` under
-// `network`, except this node's own advertised identities (its own nicks are on
-// the channel too), so the node never caches itself.  The discovery server,
-// port, channel, and `node_prefix` come from the configured network profile's
-// IRC settings.
+// so the caller keeps them alive for the life of the io_context.  `self_peers`
+// are the identities the node advertises for incoming connections (the
+// node.advertiseAddr pairs when configured, otherwise the host's public
+// addresses each paired with the listening port) -- so a peer that sees a nick
+// in the discovery channel can connect back to the node.  The same clients also
+// discover peers: every discovery nick the channel advertises is added to
+// `cache` under `network`, except this node's own advertised identities (its
+// own nicks are on the channel too), so the node never caches itself.  The
+// discovery server, port, channel, and `node_prefix` come from the configured
+// network profile's IRC settings.
 //
-// If the host's public addresses cannot be determined (and no advertiseAddr is
-// configured), the discovery clients are skipped with a warning: the node keeps
-// serving TCP connections, it just cannot advertise itself on IRC.
+// An empty `self_peers` list means the host's public addresses could not be
+// determined (and no advertiseAddr is configured); the caller skips IRC
+// discovery in that case, so this function is only reached with a non-empty
+// list.
 std::vector<std::unique_ptr<dqvn::IrcClient>>
 start_irc_discovery(boost::asio::io_context& io,
                     const std::string& network,
@@ -103,36 +104,9 @@ start_irc_discovery(boost::asio::io_context& io,
                     uint16_t server_port,
                     const std::string& channel,
                     const std::string& node_prefix,
-                    uint16_t listen_port,
-                    const std::vector<dqvn::Peer>& advertise_peers)
+                    const std::vector<dqvn::Peer>& self_peers)
 {
     std::vector<std::unique_ptr<dqvn::IrcClient>> clients;
-
-    // The identities the node advertises for incoming connections.  A
-    // configured advertiseAddr list takes over directly; otherwise fall back to
-    // the automatically detected public addresses, each paired with the port
-    // the node actually listens on.
-    std::vector<dqvn::Peer> self_peers = advertise_peers;
-    if (self_peers.empty()) {
-        std::vector<std::string> addresses;
-        try {
-            addresses = dqvn::Platform::instance().public_ip_addresses();
-        } catch (const std::exception& e) {
-            Log::warn() << "irc peer discovery disabled: " << e.what();
-            return clients;
-        }
-        for (const std::string& text : addresses) {
-            boost::system::error_code ec;
-            const boost::asio::ip::address addr =
-                boost::asio::ip::make_address(text, ec);
-            if (ec) {
-                Log::warn() << "irc peer discovery: skipping unparseable address \""
-                            << text << "\"";
-                continue;
-            }
-            self_peers.push_back(dqvn::Peer{addr, listen_port});
-        }
-    }
 
     for (const dqvn::Peer& self : self_peers) {
         const dqvn::IrcIdentity identity =
@@ -624,19 +598,6 @@ main(int argc, char* argv[])
             Log::warn() << "diagnostic dump trigger unavailable: " << e.what();
         }
 
-        // Seed the peer cache from DNS and fallback seeds before IRC
-        // discovery.  Both are best-effort and gated by --no-discovery: DNS
-        // and fallback errors are handled internally (logged as warnings,
-        // never thrown), with empty config silently skipped.  The single
-        // seed_peers() call replaces the per-source try/catch blocks that
-        // were redundant with the underlying error handling.
-        if (!no_discovery) {
-            dqvn::seed_peers(
-                peer_cache, active->name, active->peer_discovery_dns,
-                static_cast<uint16_t>(active->default_node_port),
-                active->fallback_seeds);
-        }
-
         // The listen port comes from the active network profile's default node
         // port, unless node.listenPort in the configuration overrides it, and
         // the --listenPort option overrides both.  The active profile was
@@ -657,32 +618,57 @@ main(int argc, char* argv[])
         if (vm.count("listenAddr"))
             listen_addr = vm["listenAddr"].as<std::string>();
 
-        // The listening addresses the node advertises in NodeHello: when
+        // The identities this node advertises for incoming connections: when
         // advertiseAddr is configured those pairs are used verbatim; otherwise
-        // the automatically detected public IP addresses are each paired with
-        // the port the node actually listens on.  These same identities drive
-        // IRC discovery below, so the two always agree.
+        // the detected public IP addresses are each paired with the port the
+        // node actually listens on.  The same list is the set of addresses that
+        // are "self" for outbound filtering, and it drives DNS/fallback seeding
+        // and IRC discovery below, so all of them agree on one list and the
+        // node never caches or dials itself.
+        std::vector<dqvn::Peer> self_peers = advertise_peers;
+        if (self_peers.empty()) {
+            try {
+                const std::vector<std::string> ips =
+                    dqvn::Platform::instance().public_ip_addresses();
+                for (const std::string& ip : ips) {
+                    boost::system::error_code ec;
+                    const boost::asio::ip::address addr =
+                        boost::asio::ip::make_address(ip, ec);
+                    if (ec) {
+                        Log::warn() << "cannot parse public address \"" << ip
+                                    << "\" for listeningOn: " << ec.message();
+                        continue;
+                    }
+                    self_peers.push_back(dqvn::Peer{addr, listen_port});
+                }
+            } catch (const std::exception& e) {
+                Log::warn() << "cannot determine public IP for listeningOn: "
+                            << e.what();
+            }
+        }
+
+        // The listening addresses the node advertises in NodeHello.
         {
             std::vector<std::string> addrs;
-            if (!advertise_peers.empty()) {
-                for (const dqvn::Peer& peer : advertise_peers) {
-                    addrs.push_back(
-                        dqvn::format_address_port(peer.address.to_string(), peer.port));
-                }
-            } else {
-                try {
-                    const std::vector<std::string> ips =
-                        dqvn::Platform::instance().public_ip_addresses();
-                    for (const std::string& ip : ips) {
-                        addrs.push_back(
-                            dqvn::format_address_port(ip, listen_port));
-                    }
-                } catch (const std::exception& e) {
-                    Log::warn() << "cannot determine public IP for listeningOn: "
-                                << e.what();
-                }
+            addrs.reserve(self_peers.size());
+            for (const dqvn::Peer& peer : self_peers) {
+                addrs.push_back(
+                    dqvn::format_address_port(peer.address.to_string(), peer.port));
             }
             node_state->set_listening_on(addrs);
+        }
+
+        // Seed the peer cache from DNS and fallback seeds before IRC
+        // discovery.  Both are best-effort and gated by --no-discovery: DNS
+        // and fallback errors are handled internally (logged as warnings,
+        // never thrown), with empty config silently skipped.  The node's own
+        // advertised identities are passed so a seed name or fallback entry
+        // that resolves to this node is not cached as a peer.
+        if (!no_discovery) {
+            dqvn::seed_peers(
+                peer_cache, active->name, active->peer_discovery_dns,
+                static_cast<uint16_t>(active->default_node_port),
+                active->fallback_seeds, self_peers);
         }
 
         dqvn::node::TcpServer server(io, *node_state, peer_cache, client_cache,
@@ -700,19 +686,24 @@ main(int argc, char* argv[])
         server.start();
         if (!no_discovery) {
             // Peer discovery advertises the node on the configured network's
-            // IRC channel: the advertised identities are the advertiseAddr
-            // pairs when configured, otherwise the public addresses each paired
-            // with the listening port.  A profile with no IRC block has an
-            // empty server and channel, which IrcClient's constructor would
-            // reject; skip discovery instead.
+            // IRC channel using the self_peers identities computed above.  A
+            // profile with no IRC block has an empty server and channel, which
+            // IrcClient's constructor would reject; an empty self_peers list
+            // means the node has no identity to advertise with.  Skip IRC
+            // discovery in either case.
             if (active->irc.server_port >= 1 && active->irc.server_port <= 65535
                 && !active->irc.server.empty() && !active->irc.channel.empty()) {
-                irc_clients = start_irc_discovery(
-                    io, active->name, peer_cache, active->irc.server,
-                    static_cast<uint16_t>(active->irc.server_port),
-                    active->irc.channel,
-                    active->irc.nick_node_prefix,
-                    listen_port, advertise_peers);
+                if (self_peers.empty()) {
+                    Log::warn() << "no advertised identity available; IRC peer "
+                                << "discovery disabled";
+                } else {
+                    irc_clients = start_irc_discovery(
+                        io, active->name, peer_cache, active->irc.server,
+                        static_cast<uint16_t>(active->irc.server_port),
+                        active->irc.channel,
+                        active->irc.nick_node_prefix,
+                        self_peers);
+                }
             } else {
                 Log::warn() << "network profile \"" << cfg.network()
                             << "\" has no usable IRC settings; peer discovery disabled";

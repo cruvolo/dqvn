@@ -4866,6 +4866,101 @@ public:
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ClientCacheSuite);
 
+// Suite: the node must never connect to itself.  An outbound candidate that is
+// one of the node's own advertised listening addresses, or whose known id is
+// the node's id, is refused before any dial; and a received nodeHello_v1 that
+// presents the node's own id is dropped before the node answers.
+class SelfConnectionSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(SelfConnectionSuite);
+    CPPUNIT_TEST(testSelfAddressNotDialed);
+    CPPUNIT_TEST(testInboundSelfHelloDropped);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    // A cached peer at the node's own advertised listening address is skipped
+    // (never dialed) and marked self in the cache.  With no discovery and no
+    // other peers, a dial would be visible as an "attempting ..." line.
+    void testSelfAddressNotDialed()
+    {
+        TempConfigHome home;
+        std::filesystem::create_directories(home.path() + "/dqvn");
+        // The cached peer IS this node's own advertised address and port.
+        write_file(home.path() + "/dqvn/peer-cache.json",
+                   "{ \"test\": [\n"
+                   "  { \"address\": \"127.0.0.1\", \"port\": "
+                       + std::to_string(kTestPort) + " }\n"
+                   "] }\n");
+
+        const std::string config_path = home.path() + "/self-addr-config.jsonc";
+        write_file(config_path,
+                   "{ \"node\": { \"advertiseAddr\": [ \"127.0.0.1:"
+                       + std::to_string(kTestPort) + "\" ] } }\n");
+
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--debug",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // The selection pass recognizes the cached peer as self and skips it.
+        const std::string self_addr = "127.0.0.1:" + std::to_string(kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "skipping self peer " + self_addr, 3000));
+
+        // It was never dialed.
+        CPPUNIT_ASSERT_MESSAGE("the node dialed its own address",
+                               !contains(proc.err(), "attempting " + self_addr));
+
+        // The peer stays in the cache, now marked self (so it is not retried).
+        CPPUNIT_ASSERT(wait_for_file_contains(
+            home.path() + "/dqvn/peer-cache.json", "\"self\": true", 3000));
+
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // A received nodeHello_v1 carrying the node's own id is dropped before the
+    // node establishes the connection.  The node's id is read back from the
+    // greeting it sends on accept.
+    void testInboundSelfHelloDropped()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_quiet_logging_config(home);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--debug",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // Read the node's own greeting to learn its id.
+        TcpClient client(AF_INET, kTestPort);
+        const std::string greeting = client.recv_line();
+        const nlohmann::json hdr = nlohmann::json::parse(greeting);
+        CPPUNIT_ASSERT_EQUAL(std::string("nodeHello_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::string node_id = hdr.at("src").get<std::string>();
+        CPPUNIT_ASSERT(!node_id.empty());
+
+        // Answer with a nodeHello_v1 presenting the node's own id.
+        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+        client.send_line(make_node_hello_as(node_id, kp));
+
+        // The node drops the connection instead of establishing it.
+        CPPUNIT_ASSERT(proc.wait_for_output("dropping self-connection", 3000));
+        CPPUNIT_ASSERT_MESSAGE(
+            "the node established a self connection",
+            !contains(proc.err(), "hello_wait -> established (nodeHello_v1"));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(SelfConnectionSuite);
+
 // Report each test's outcome on stdout as it runs: "PASS <name>" or
 // "FAIL <name>".  Detailed failure diagnostics are printed at the end by the
 // CompilerOutputter.  Mirrors the library's and client's test suites so they

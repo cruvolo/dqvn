@@ -87,6 +87,8 @@ peer_entry_from_json(const nlohmann::json& j)
         info.comment = j["comment"].get<std::string>();
     if (j.contains("userAgent") && !j["userAgent"].is_null())
         info.userAgent = j["userAgent"].get<std::string>();
+    if (j.contains("self") && !j["self"].is_null())
+        info.self = j["self"].get<bool>();
     return {peer, info};
 }
 
@@ -120,6 +122,10 @@ peer_entry_to_json(const Peer& peer, const PeerInfo& info)
     j["pubkey"] = info.pubkey.empty() ? nullptr : nlohmann::json(info.pubkey);
     j["comment"] = info.comment.empty() ? nullptr : nlohmann::json(info.comment);
     j["userAgent"] = info.userAgent.empty() ? nullptr : nlohmann::json(info.userAgent);
+    // Written only when true, so the common (non-self) case stays compact and
+    // old-format files keep loading.
+    if (info.self)
+        j["self"] = true;
     return j;
 }
 
@@ -147,6 +153,8 @@ identity_entry_from_json(const nlohmann::json& j)
         info.connectAttemptCount = j["connectAttemptCount"].get<int>();
     if (j.contains("connectSuccessCount") && !j["connectSuccessCount"].is_null())
         info.connectSuccessCount = j["connectSuccessCount"].get<int>();
+    if (j.contains("self") && !j["self"].is_null())
+        info.self = j["self"].get<bool>();
     return info;
 }
 
@@ -166,6 +174,8 @@ identity_entry_to_json(const PeerInfo& info)
     j["lastConnect"] = info.lastConnect != 0 ? nlohmann::json(info.lastConnect) : nullptr;
     j["connectAttemptCount"] = info.connectAttemptCount;
     j["connectSuccessCount"] = info.connectSuccessCount;
+    if (info.self)
+        j["self"] = true;
     return j;
 }
 
@@ -188,6 +198,18 @@ normalize(Peer peer)
 {
     peer.address = normalize_address(peer.address);
     return peer;
+}
+
+// Normalize a self-identity list into a set for O(1) lookup, so a seed whose
+// (address, port) matches one of the host's own advertised identities is
+// skipped.  Empty when the caller passes no identities.
+std::set<Peer>
+self_identity_set(const std::vector<Peer>& self_identities)
+{
+    std::set<Peer> self;
+    for (const Peer& identity : self_identities)
+        self.insert(normalize(identity));
+    return self;
 }
 
 } // namespace
@@ -514,6 +536,32 @@ PeerCache::set_peer_userAgent(const std::string& network, const Peer& peer,
     save();
 }
 
+void
+PeerCache::set_peer_self(const std::string& network, const Peer& peer,
+                         bool self)
+{
+    // Look up without inserting first: marking an uncached peer self would
+    // create a bogus entry, and there is nothing to persist for a no-op.
+    const auto net_it = peers_.find(network);
+    if (net_it != peers_.end()) {
+        const auto peer_it = net_it->second.find(normalize(peer));
+        if (peer_it != net_it->second.end()) {
+            if (peer_it->second.self == self)
+                return;   // unchanged: no write
+            peer_it->second.self = self;
+            save();
+            return;
+        }
+    }
+
+    // Not cached: only a transition to self needs to insert the entry.  A
+    // request to clear the flag on an uncached peer is a no-op.
+    if (!self)
+        return;
+    peer_info_ref(network, peer).self = true;
+    save();
+}
+
 bool
 PeerCache::add_identity(const std::string& network, const std::string& id,
                          const std::string& pubkey,
@@ -669,7 +717,8 @@ add_irc_peers(PeerCache& cache, const std::string& network,
 
 std::size_t
 add_dns_peers(PeerCache& cache, const std::string& network,
-              const std::string& hostname, uint16_t port)
+              const std::string& hostname, uint16_t port,
+              const std::vector<Peer>& self_identities)
 {
     // Resolution is best-effort: the configured seed names may not exist yet
     // (the infrastructure is being stood up), the resolver may be
@@ -686,9 +735,19 @@ add_dns_peers(PeerCache& cache, const std::string& network,
         return 0;
     }
 
+    const std::set<Peer> self = self_identity_set(self_identities);
+
     std::size_t added = 0;
     for (const boost::asio::ip::address& address : addresses) {
-        if (cache.add(network, Peer{address, port}))
+        const Peer peer{address, port};
+        // A seed name that resolves to one of this node's own advertised
+        // identities is the node itself: never cache it as a peer.
+        if (self.count(normalize(peer)) != 0) {
+            Log::debug() << "peer discovery dns: skipping own identity "
+                         << format_address_port(address.to_string(), port);
+            continue;
+        }
+        if (cache.add(network, peer))
             ++added;
         Log::info() << "peer discovered: " << format_address_port(address.to_string(), port)
                     << " (dns " << hostname << ")";
@@ -698,19 +757,29 @@ add_dns_peers(PeerCache& cache, const std::string& network,
 
 std::size_t
 add_fallback_seeds(PeerCache& cache, const std::string& network,
-                   const std::vector<std::string>& seeds)
+                   const std::vector<std::string>& seeds,
+                   const std::vector<Peer>& self_identities)
 {
     // Seeding from static fallbackSeeds is fully local: parse_advertise_addr
     // never touches the network and returns nullopt for anything malformed,
     // which is skipped with a warning so a bad entry cannot stop the node or
     // client from starting.  Every kept peer is logged, so the operator sees
     // what was seeded and what was skipped.
+    const std::set<Peer> self = self_identity_set(self_identities);
+
     std::size_t added = 0;
     for (const std::string& seed : seeds) {
         const std::optional<Peer> peer = parse_advertise_addr(seed);
         if (!peer) {
             Log::warn() << "peer discovery fallback: skipping malformed seed \""
                         << seed << "\"";
+            continue;
+        }
+        // A seed that is one of this node's own advertised identities is the
+        // node itself: never cache it as a peer.
+        if (self.count(normalize(*peer)) != 0) {
+            Log::debug() << "peer discovery fallback: skipping own identity "
+                         << format_address_port(peer->address.to_string(), peer->port);
             continue;
         }
         if (cache.add(network, *peer))
@@ -724,13 +793,16 @@ add_fallback_seeds(PeerCache& cache, const std::string& network,
 std::size_t
 seed_peers(PeerCache& cache, const std::string& network,
            const std::string& dns_hostname, uint16_t dns_port,
-           const std::vector<std::string>& fallback_seeds)
+           const std::vector<std::string>& fallback_seeds,
+           const std::vector<Peer>& self_identities)
 {
     std::size_t total = 0;
     if (!dns_hostname.empty())
-        total += add_dns_peers(cache, network, dns_hostname, dns_port);
+        total += add_dns_peers(cache, network, dns_hostname, dns_port,
+                               self_identities);
     if (!fallback_seeds.empty())
-        total += add_fallback_seeds(cache, network, fallback_seeds);
+        total += add_fallback_seeds(cache, network, fallback_seeds,
+                                    self_identities);
     return total;
 }
 

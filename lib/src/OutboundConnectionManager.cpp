@@ -62,6 +62,11 @@ PeerSelection::select(const std::map<Peer, PeerInfo>& candidates,
     previously_tried.reserve(candidates.size());
 
     for (const auto& entry : candidates) {
+        // A peer marked "self" is this node itself: never dial it.  It stays
+        // in the cache (and is still shared in nodeDiscoveryResp) but is not a
+        // connection candidate.
+        if (entry.second.self)
+            continue;
         if (entry.second.connectAttemptCount == 0)
             never_tried.push_back(entry);
         else if (retryMap[entry.first] < maxRetries)
@@ -371,6 +376,17 @@ OutboundConnectionManager::try_next()
         }
         const std::optional<PeerInfo> info = cache_.peer_info(network_,
                                                              *target_peer_);
+        // The caller's chosen peer is this node itself: refuse it up front
+        // rather than dialing.  The owner is told, and (being stopped) is not
+        // asked to retry.
+        if (info && info->self) {
+            Log::info() << "outbound connection manager: refusing self peer "
+                        << dqvn::format_address_port(
+                               target_peer_->address.to_string(),
+                               target_peer_->port);
+            report_failure("refusing to connect to self (peer marked self)");
+            return;
+        }
         current_candidate_ =
             std::make_pair(*target_peer_, info.value_or(PeerInfo{}));
     } else {
@@ -666,6 +682,25 @@ OutboundConnectionManager::on_message_read(const boost::system::error_code& ec,
 
     Log::debug() << "outbound connection manager: peer hello validated, id="
                  << remote_id_;
+
+    // A node-to-node peer that presents this component's own identity is this
+    // node reaching itself: its own advertised address was cached as a peer.
+    // Drop the connection now -- before sending our nodeHello_v1 response --
+    // and mark the peer so it is never dialed again.  (A client's id never
+    // matches a node's, so the node gate keeps this inert on the client path.)
+    if (type_ == ConnectionType::node
+        && remote_type_ == ConnectionType::node
+        && state_ != nullptr
+        && !remote_id_.empty()
+        && remote_id_ == state_->id()) {
+        Log::warn() << "outbound connection manager: peer " << remote_id_
+                    << " is this node itself; dropping the connection";
+        if (current_candidate_)
+            cache_.set_peer_self(network_, current_candidate_->first, true);
+        report_failure("refusing to connect to self "
+                       "(peer id matches local id)");
+        return;
+    }
 
     // Peer's hello is valid; now send our own hello.
     send_hello();
@@ -1132,7 +1167,7 @@ OutboundConnectionManager::send_message(const Message& msg,
                      << "sending pong id=" << pong.id;
     } else {
         Log::debug() << "outbound connection manager: sending " << msg_type << " to " << peer_str
-                     << " (" << remote_id_ ")";
+                     << " (" << remote_id_ << ")";
     }
 
     dqvn::trace_outgoing(peer_str + " (" + remote_id_ + ")", msg);
@@ -1658,23 +1693,36 @@ OutboundConnectionManager::report_exhausted()
 {
     Log::info() << "outbound connection manager: no peers left to try for "
                 << "network \"" << network_ << "\"";
+    report_failure("no peers to try");
+}
 
+void
+OutboundConnectionManager::report_failure(const std::string& reason)
+{
     running_ = false;
     stopped_ = true;
 
-    // Drop the placeholder socket try_next() re-created for the next
-    // attempt, which will not come.
+    // Nothing will dial again, so the timers are no longer needed.  (The
+    // caller may not have armed the hello timer yet; cancelling is harmless.)
+    cancel_tcp_timer();
+    cancel_hello_timer();
+    cancel_discovery_timer();
+    cancel_keepalive_timer();
+
+    // Drop the socket (the placeholder try_next() re-created, or one that is
+    // still open after a refused hello).
     boost::system::error_code ec;
     if (socket_) {
+        writes_->clear();
         socket_->close(ec);
         socket_.reset();
     }
 
     // Report it exactly as a failed attempt is reported, so the owner has one
-    // way to hear about every outcome.
+    // way to hear about every outcome: a null socket and a reason.
     auto handler = std::move(handler_);
     if (handler)
-        handler(nullptr, std::string(), "no peers to try");
+        handler(nullptr, std::string(), reason);
 }
 
 void

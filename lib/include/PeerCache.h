@@ -30,6 +30,7 @@ namespace dqvn
         std::string pubkey;               // PEM-encoded public key
         std::string userAgent;            // user agent string from hello
         std::string comment;              // freeform comment
+        bool self = false;                // true when this peer is the local node itself
     };
 
     // A persisted cache of peers to connect to, keyed by network name so the
@@ -112,6 +113,15 @@ namespace dqvn
                              const std::string& pubkey);
         void set_peer_userAgent(const std::string& network, const Peer& peer,
                                 const std::string& userAgent);
+
+        // Mark (or unmark) `peer` as the local node itself.  A self peer is
+        // never dialed: PeerSelection skips it and the node's outbound filter
+        // rejects it, while the entry (with its identity) stays in the cache
+        // and is still shared in nodeDiscoveryResp.  Creates the peer with
+        // default info if not already cached.  Persists the change; a call
+        // that does not change the flag writes nothing.
+        void set_peer_self(const std::string& network, const Peer& peer,
+                           bool self);
         void set_peer_comment(const std::string& network, const Peer& peer,
                               const std::string& comment);
 
@@ -206,10 +216,15 @@ namespace dqvn
     // at info and inserted through PeerCache::add(), so a peer already cached
     // adds nothing and writes nothing.  Returns the number of peers newly
     // added.
+    // When `self_identities` is non-empty, a resolved address whose (address,
+    // port) matches one of them is skipped: that is this node's own listening
+    // identity, which it must not cache as a peer.  The client passes an empty
+    // list (a co-located node is a valid target for it).
     std::size_t add_dns_peers(PeerCache& cache,
                               const std::string& network,
                               const std::string& hostname,
-                              uint16_t port);
+                              uint16_t port,
+                              const std::vector<Peer>& self_identities = {});
 
     // Seed `cache` under `network` with the configured network's fallbackSeeds
     // entries: each is an "address:port" pair carrying its own port (a bare
@@ -223,9 +238,12 @@ namespace dqvn
     // client from starting.  Each peer kept is logged at info and inserted
     // through PeerCache::add(), so a peer already cached adds nothing and
     // writes nothing.  Returns the number of peers newly added.
+    // As with add_dns_peers(), a seed whose (address, port) matches one of
+    // `self_identities` is this node's own advertised identity and is skipped.
     std::size_t add_fallback_seeds(PeerCache& cache,
                                    const std::string& network,
-                                   const std::vector<std::string>& seeds);
+                                   const std::vector<std::string>& seeds,
+                                   const std::vector<Peer>& self_identities = {});
 
     // Convenience: run DNS seeding (when `dns_hostname` is non-empty) and
     // fallback seeding (when `fallback_seeds` is non-empty) in a single call,
@@ -237,7 +255,8 @@ namespace dqvn
                            const std::string& network,
                            const std::string& dns_hostname,
                            uint16_t dns_port,
-                           const std::vector<std::string>& fallback_seeds);
+                           const std::vector<std::string>& fallback_seeds,
+                           const std::vector<Peer>& self_identities = {});
 }
 
 #endif

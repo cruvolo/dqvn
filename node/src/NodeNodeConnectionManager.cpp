@@ -176,9 +176,6 @@ NodeNodeConnectionManager::select_and_connect()
             connected_ids.insert(h.remote_id);
     }
 
-    // Never connect to ourselves.
-    const std::string local_id = node_.id();
-
     // Filter and build a list of connectable peers.
     std::vector<std::pair<Peer, PeerInfo>> eligible;
     eligible.reserve(candidates.size());
@@ -192,9 +189,27 @@ NodeNodeConnectionManager::select_and_connect()
         const Peer& peer = entry.first;
         const PeerInfo& info = entry.second;
 
-        // Skip self.
-        if (info.id == local_id)
+        // A peer already marked self (learned on a previous attempt, e.g. by
+        // its hello) is never dialed again.
+        if (info.self)
             continue;
+
+        // Never connect to ourselves: a candidate that is one of this node's
+        // own listening addresses, or whose known id is our id, is the node
+        // itself.  This is the single check every outbound source passes
+        // through -- IRC, DNS and fallback seeds, nodeDiscoveryResp, and the
+        // persisted cache all end up here -- so it covers them all.  The peer
+        // is marked self (persisted) so PeerSelection also skips it and it is
+        // never retried, while its entry stays in the cache (with its identity)
+        // and is still shared in nodeDiscoveryResp.
+        if (node_.is_self(peer, info.id)) {
+            Log::info() << "node-to-node connection manager: skipping self peer "
+                        << dqvn::format_address_port(peer.address.to_string(),
+                                                     peer.port)
+                        << (info.id.empty() ? "" : " (id=" + info.id + ")");
+            peer_cache_.set_peer_self(network_, peer, true);
+            continue;
+        }
 
         // Skip if already connected by id.
         if (!info.id.empty() && connected_ids.count(info.id))

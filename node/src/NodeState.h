@@ -104,6 +104,13 @@ namespace dqvn::node
         // falls as connections close, so capacity is reclaimed on disconnect.
         std::size_t count_established(ConnectionType type) const;
 
+        // True when `peer` is one of this node's own advertised listening
+        // identities, or -- when `id` is non-empty -- when `id` is this node's
+        // own id.  Use this to reject an outbound candidate that is the node
+        // itself, whatever discovery source produced it.  A v4-mapped IPv6
+        // spelling of a listening address matches its IPv4 form.
+        bool is_self(const Peer& peer, const std::string& id) const;
+
         // The addresses the node listens on, for the NodeHelloPayload.
         const std::vector<std::string>& listening_on() const
         {

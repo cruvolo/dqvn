@@ -350,6 +350,14 @@ private:
     // an exception escaping a handler takes the process down.
     void report_exhausted();
 
+    // Abandon the current attempt without retrying and report `reason` through
+    // the ConnectHandler -- exactly once.  Closes the socket, cancels the
+    // timers, and leaves the manager stopped; it deliberately does NOT call
+    // try_next(), so the same peer is not dialed again.  Used when the manager
+    // refuses a peer outright (e.g. the peer turns out to be this component
+    // itself), where retrying or selecting another candidate would be wrong.
+    void report_failure(const std::string& reason);
+
     // Succeed: record the connect in cache, invoke the handler, stop.
     void succeed(const std::string& remote_id);
 

@@ -4,9 +4,31 @@
 #include "NodeState.h"
 
 #include <Log.h>
+#include <PublicIpAddress.h>
+
+#include <boost/asio/ip/address.hpp>
+
+#include <optional>
+#include <string>
 
 namespace dqvn::node
 {
+
+namespace
+{
+
+// A v4-mapped IPv6 address ("::ffff:1.2.3.4") rewritten as the equivalent IPv4
+// address, so the two spellings of the same host compare equal.  Mirrors the
+// normalization PeerCache and TcpServer apply to peer addresses.
+boost::asio::ip::address
+normalize_address(boost::asio::ip::address address)
+{
+    if (address.is_v6() && address.to_v6().is_v4_mapped())
+        return address.to_v6().to_v4();
+    return address;
+}
+
+} // namespace
 
 size_t
 NodeState::add_connection(const ::dqvn::Connection& conn)
@@ -104,6 +126,24 @@ NodeState::find_by_peer(const Peer& peer) const
             return i;
     }
     return npos;
+}
+
+bool
+NodeState::is_self(const Peer& peer, const std::string& id) const
+{
+    if (!id.empty() && id == id_)
+        return true;
+
+    const Peer normalized{normalize_address(peer.address), peer.port};
+    for (const std::string& text : listening_on_) {
+        const std::optional<Peer> self = dqvn::parse_advertise_addr(text);
+        if (!self)
+            continue;
+        if (self->port == normalized.port
+            && normalize_address(self->address) == normalized.address)
+            return true;
+    }
+    return false;
 }
 
 std::size_t

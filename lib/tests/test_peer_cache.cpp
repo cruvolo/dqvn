@@ -129,6 +129,11 @@ class PeerCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testAddressPeerWithIdInIdentities);
     CPPUNIT_TEST(testAddressPeerWithIdRemoveCleansIndex);
     CPPUNIT_TEST(testAddressPeerWithIdPersistsAndReloads);
+    CPPUNIT_TEST(testPeerInfoSelfDefaultsFalse);
+    CPPUNIT_TEST(testSetPeerSelfPersistsAndReloads);
+    CPPUNIT_TEST(testSetPeerSelfUnchangedNoWrite);
+    CPPUNIT_TEST(testAddDnsPeersSkipsSelf);
+    CPPUNIT_TEST(testAddFallbackSeedsSkipsSelf);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -190,6 +195,11 @@ public:
     void testAddressPeerWithIdInIdentities();
     void testAddressPeerWithIdRemoveCleansIndex();
     void testAddressPeerWithIdPersistsAndReloads();
+    void testPeerInfoSelfDefaultsFalse();
+    void testSetPeerSelfPersistsAndReloads();
+    void testSetPeerSelfUnchangedNoWrite();
+    void testAddDnsPeersSkipsSelf();
+    void testAddFallbackSeedsSkipsSelf();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(PeerCacheSuite);
@@ -1326,4 +1336,103 @@ PeerCacheSuite::testAddressPeerWithIdPersistsAndReloads()
     CPPUNIT_ASSERT_EQUAL(std::string("persistent-id"), info->id);
     // The address-keyed entry is still there too.
     CPPUNIT_ASSERT(reloaded.contains("test", make_peer("10.0.0.1", 16230)));
+}
+
+// A newly added peer is not marked self.
+void
+PeerCacheSuite::testPeerInfoSelfDefaultsFalse()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer peer = make_peer("203.0.113.9", 16230);
+    cache.add("test", peer);
+    const std::optional<dqvn::PeerInfo> info = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT(!info->self);
+}
+
+// set_peer_self persists and survives a reload; the entry stays a peer (so it
+// is still discoverable and shared in nodeDiscoveryResp) and keeps its id.
+void
+PeerCacheSuite::testSetPeerSelfPersistsAndReloads()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    {
+        dqvn::PeerCache cache(path.string());
+        const dqvn::Peer peer = make_peer("203.0.113.9", 16230);
+        cache.add("test", peer);
+        cache.set_peer_id("test", peer, "my-node-id");
+        cache.set_peer_self("test", peer, true);
+        const std::optional<dqvn::PeerInfo> info = cache.peer_info("test", peer);
+        CPPUNIT_ASSERT(info.has_value());
+        CPPUNIT_ASSERT(info->self);
+    }
+    dqvn::PeerCache reloaded(path.string());
+    const dqvn::Peer peer = make_peer("203.0.113.9", 16230);
+    CPPUNIT_ASSERT(reloaded.contains("test", peer));
+    const std::optional<dqvn::PeerInfo> info = reloaded.peer_info("test", peer);
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT(info->self);
+    CPPUNIT_ASSERT_EQUAL(std::string("my-node-id"), info->id);
+}
+
+// Setting the flag to its current value, or clearing it on an uncached peer,
+// writes nothing to disk.
+void
+PeerCacheSuite::testSetPeerSelfUnchangedNoWrite()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer peer = make_peer("203.0.113.9", 16230);
+    cache.add("test", peer);
+    cache.set_peer_self("test", peer, true);
+
+    const fs::file_time_type mtime = fs::last_write_time(path);
+    const std::string contents = read_text(path);
+    cache.set_peer_self("test", peer, true);   // unchanged
+    CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
+    CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
+
+    // Clearing the flag on a peer that is not cached is a no-op.
+    const dqvn::Peer other = make_peer("203.0.113.10", 16230);
+    cache.set_peer_self("test", other, false);
+    CPPUNIT_ASSERT(!cache.contains("test", other));
+}
+
+// A DNS seed that resolves to one of the node's own advertised identities is
+// skipped; the same address on a different port is a different identity and is
+// kept.
+void
+PeerCacheSuite::testAddDnsPeersSkipsSelf()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const std::vector<dqvn::Peer> self = {make_peer("127.0.0.1", 16230)};
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
+                         dqvn::add_dns_peers(cache, "test", "127.0.0.1",
+                                             16230, self));
+    CPPUNIT_ASSERT(!cache.contains("test", make_peer("127.0.0.1", 16230)));
+
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
+                         dqvn::add_dns_peers(cache, "test", "127.0.0.1",
+                                             16231, self));
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("127.0.0.1", 16231)));
+}
+
+// A fallback seed matching one of the node's own identities is skipped; the
+// other seeds are still added.
+void
+PeerCacheSuite::testAddFallbackSeedsSkipsSelf()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const std::vector<dqvn::Peer> self = {make_peer("203.0.113.9", 16230)};
+    const std::vector<std::string> seeds = {
+        "203.0.113.9:16230",   // own identity: skip
+        "203.0.113.10:16230",  // a real peer
+    };
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
+                         dqvn::add_fallback_seeds(cache, "test", seeds, self));
+    CPPUNIT_ASSERT(!cache.contains("test", make_peer("203.0.113.9", 16230)));
+    CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.10", 16230)));
 }

@@ -320,6 +320,22 @@ PeerConnection::handle_frame(const std::string& line)
             // with the peer identity known.
             remote_id_ = parsed->header().src;
 
+            // A nodeHello presenting this node's own id means the connection
+            // leads back to us (we dialed our own address).  Drop it at once:
+            // do not record identity, do not establish.  The listening side
+            // has already sent its greeting on accept, so there is no second
+            // hello to suppress here; the connecting side refuses before it
+            // sends its hello, and this is the backstop for the self path it
+            // misses.
+            if (msg_type == "nodeHello_v1" && !remote_id_.empty()
+                && remote_id_ == node_.id()) {
+                Log::warn() << "connection " << origin_
+                            << ": received nodeHello_v1 with this node's own id "
+                            << remote_id_ << "; dropping self-connection";
+                close();
+                return;
+            }
+
             // Capture the peer's public key from the hello payload so
             // incoming messages can be validated (signature, timestamps,
             // etc.) in the established state.

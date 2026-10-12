@@ -140,6 +140,8 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testTargetPeerIsDialed);
     CPPUNIT_TEST(testTargetPeerOutOfRetriesIsNotDialed);
     CPPUNIT_TEST(testNodeHelloAdvertisesNetworkAndListeningOn);
+    CPPUNIT_TEST(testSelfHelloDroppedBeforeReply);
+    CPPUNIT_TEST(testPeerSelectionSkipsSelf);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -159,6 +161,8 @@ public:
     void testTargetPeerIsDialed();
     void testTargetPeerOutOfRetriesIsNotDialed();
     void testNodeHelloAdvertisesNetworkAndListeningOn();
+    void testSelfHelloDroppedBeforeReply();
+    void testPeerSelectionSkipsSelf();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectionManagerSuite);
@@ -2315,4 +2319,151 @@ OutboundConnectionManagerSuite::testNodeHelloAdvertisesNetworkAndListeningOn()
     mgr->stop();
     acceptor.close();
     fs::remove_all(tmp_dir);
+}
+
+// A node that dials a peer which turns out to present the node's own id is
+// this node reaching itself: the manager must drop the connection before
+// sending its own nodeHello_v1, mark the peer self in the cache, and report
+// the refusal through the handler exactly once.
+void
+OutboundConnectionManagerSuite::testSelfHelloDroppedBeforeReply()
+{
+    using namespace dqvn;
+
+    boost::asio::io_context server_io;
+    boost::asio::ip::tcp::acceptor acceptor(server_io);
+    boost::asio::ip::tcp::endpoint listen_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    acceptor.open(listen_ep.protocol());
+    acceptor.bind(listen_ep);
+    acceptor.listen(1);
+    const uint16_t listen_port = acceptor.local_endpoint().port();
+
+    // The fake peer presents the same id as the connecting manager: a
+    // self-connection from the manager's point of view.
+    const std::string shared_id = "self-node-id";
+    auto server_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState server_state(shared_id);
+    server_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(server_kp)));
+
+    std::atomic<bool> got_reply(false);
+
+    JoiningThread server_thread(
+        [&acceptor, &server_io, &server_state, &got_reply]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(server_io);
+            acceptor.accept(sock, ec);
+            if (ec)
+                return;
+
+            {
+                auto nh = std::make_unique<NodeHelloPayload>();
+                nh->id = server_state.id();
+                nh->userAgent = "ocm-test-server";
+                nh->publicKey = server_state.keypair()->public_key_pem();
+                nh->listeningOn.push_back("127.0.0.1:16230");
+                nh->networkParams = nlohmann::json::object();
+                nh->networkParams["name"] = "test";
+                Message msg(std::move(nh), server_state, "*", dqvn::now() + 30);
+                boost::asio::write(
+                    sock, boost::asio::buffer(msg.serialize()), ec);
+                if (ec)
+                    return;
+            }
+
+            // The manager must NOT reply; any frame read here is the bug.
+            boost::asio::streambuf buf;
+            boost::asio::read_until(sock, buf, '\n', ec);
+            if (!ec && buf.size() > 0)
+                got_reply.store(true);
+        });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-self-hello-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    PeerCache cache((tmp_dir / "peers.json").string());
+    const Peer peer{boost::asio::ip::make_address("127.0.0.1"), listen_port};
+    cache.add("test", peer);
+
+    auto node_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state(shared_id);
+    state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(std::move(node_kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    nlohmann::json network_params = nlohmann::json::object();
+    network_params["name"] = "test";
+
+    int handler_calls = 0;
+    std::string handler_error;
+    mgr->set_target_peer(peer);
+    mgr->set_listening_on({"127.0.0.1:16230"});
+    mgr->start(state,
+               ConnectionType::node,
+               "dqvn-ocm-self-hello-test",
+               network_params,
+               0, 1, 60, 10, 0, 0, 0,
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> socket,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   ++handler_calls;
+                   CPPUNIT_ASSERT(socket == nullptr);
+                   handler_error = std::move(error);
+               });
+
+    io.run();
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the manager did not reply to the self hello",
+                           !got_reply.load());
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the refusal is reported exactly once",
+                                 1, handler_calls);
+    CPPUNIT_ASSERT_MESSAGE("the report names the self connection: "
+                               + handler_error,
+                           handler_error.find("self") != std::string::npos);
+    const std::optional<PeerInfo> info = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_MESSAGE("the peer is marked self", info->self);
+
+    mgr->stop();
+    acceptor.close();
+    fs::remove_all(tmp_dir);
+}
+
+// PeerSelection never returns a peer marked self, whether it is the only
+// candidate or competes with a real peer.
+void
+OutboundConnectionManagerSuite::testPeerSelectionSkipsSelf()
+{
+    using namespace dqvn;
+
+    const Peer self_peer{boost::asio::ip::make_address("203.0.113.9"), 16230};
+    const Peer real_peer{boost::asio::ip::make_address("203.0.113.10"), 16230};
+
+    PeerInfo self_info;
+    self_info.self = true;
+    const PeerInfo real_info;
+
+    std::map<Peer, PeerInfo> candidates;
+    candidates[self_peer] = self_info;
+    candidates[real_peer] = real_info;
+
+    std::map<Peer, uint32_t> retry_map;
+    const auto pick = PeerSelection::select(candidates, retry_map, 3);
+    CPPUNIT_ASSERT(pick.has_value());
+    CPPUNIT_ASSERT_MESSAGE("the non-self peer is chosen",
+                           pick->first == real_peer);
+
+    // A cache holding only a self peer yields nothing to dial.
+    std::map<Peer, PeerInfo> only_self;
+    only_self[self_peer] = self_info;
+    std::map<Peer, uint32_t> empty_retries;
+    CPPUNIT_ASSERT(
+        !PeerSelection::select(only_self, empty_retries, 3).has_value());
 }
