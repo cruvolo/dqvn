@@ -53,6 +53,14 @@ namespace dqvn
         ConnectionType type = ConnectionType::node;
         ConnectionState state = ConnectionState::disconnected;
 
+        // Direction of the connection: true when the remote dialed this
+        // component (the connection was accepted by the listener), false when
+        // this component dialed the remote.  Set once when the connection is
+        // first tracked and never changed; a connection is dialed or accepted,
+        // never both.  Defaults to false because every tracked connection that
+        // is not an accepted one was dialed by an outbound connection manager.
+        bool inbound = false;
+
         // Unix timestamp when nodeDiscoveryReq was sent over this connection
         // (or 0 if it has not been sent).
         int64_t discovery_req_sent_at = 0;

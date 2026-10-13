@@ -245,6 +245,7 @@ dump_diagnostics(const dqvn::node::NodeState& state,
             dqvn::format_address_port(conn.peer.address.to_string(), conn.peer.port);
         std::ostringstream oss;
         oss << "diag:   [" << i << "] "
+            << (conn.inbound ? "in " : "out ")
             << connection_type_name(conn.type) << " "
             << connection_state_name(conn.state) << " " << peer_addr;
         if (conn.peer_info)

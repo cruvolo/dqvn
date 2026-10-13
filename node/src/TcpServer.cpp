@@ -288,6 +288,9 @@ TcpServer::do_accept()
                 tracked.peer.address = addr;
                 tracked.peer.port = remote.port();
             }
+            // The remote dialed this node: mark the direction so the diagnostic
+            // dump can distinguish accepted connections from dialed ones.
+            tracked.inbound = true;
 
             // Allocate a connection slot in the node's tracking list, then
             // create and start the PeerConnection handler.
