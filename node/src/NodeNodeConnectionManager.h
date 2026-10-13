@@ -105,8 +105,22 @@ namespace dqvn::node
         };
 
         // Pick peers from the cache and start OCM instances for each
-        // available slot.  Called on startup and on the selection timer.
+        // available slot, then arm the selection timer for the next wake-up.
+        // Called on startup, on the selection timer, and when a connection
+        // ends or a dial fails.
         void select_and_connect();
+
+        // The body of select_and_connect(): one selection pass, without arming
+        // the timer.  Kept separate so the timer is armed exactly once, after
+        // the pass, however the pass exits.
+        void select_and_connect_pass();
+
+        // Arm selection_timer_ for the sooner of peer_discovery_interval_ and
+        // the earliest peer retry time, so a peer whose (possibly short)
+        // backoff elapses is retried promptly instead of waiting for a fixed
+        // tick.  A no-op when no timer is wanted (interval disabled and no
+        // peer waiting on a backoff) or when stopped.
+        void schedule_selection();
 
         // Completion handler for each OCM's ConnectHandler.  Records the
         // result and checks for duplicate remote ids.

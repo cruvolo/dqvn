@@ -43,8 +43,7 @@ namespace dqvn
 
 /*static*/ std::optional<std::pair<Peer, PeerInfo>>
 PeerSelection::select(const std::map<Peer, PeerInfo>& candidates,
-                      std::map<Peer, uint32_t>& retryMap,
-                      uint32_t maxRetries)
+                      int64_t now)
 {
     if (candidates.empty()) {
         // An empty candidate set is a normal condition (e.g. no peers known
@@ -54,12 +53,11 @@ PeerSelection::select(const std::map<Peer, PeerInfo>& candidates,
         return std::nullopt;
     }
 
-    // Separate into never-attempted and previously-attempted groups.
-    // Only add to the vectors if the retries are not exceed.
+    // Separate into never-attempted and currently-due groups.
     std::vector<std::pair<Peer, PeerInfo>> never_tried;
-    std::vector<std::pair<Peer, PeerInfo>> previously_tried;
+    std::vector<std::pair<Peer, PeerInfo>> due;
     never_tried.reserve(candidates.size());
-    previously_tried.reserve(candidates.size());
+    due.reserve(candidates.size());
 
     for (const auto& entry : candidates) {
         // A peer marked "self" is this node itself: never dial it.  It stays
@@ -69,8 +67,8 @@ PeerSelection::select(const std::map<Peer, PeerInfo>& candidates,
             continue;
         if (entry.second.connectAttemptCount == 0)
             never_tried.push_back(entry);
-        else if (retryMap[entry.first] < maxRetries)
-            previously_tried.push_back(entry);
+        else if (entry.second.nextRetryAt <= now)
+            due.push_back(entry);
     }
 
     if (!never_tried.empty()) {
@@ -80,18 +78,18 @@ PeerSelection::select(const std::map<Peer, PeerInfo>& candidates,
         return never_tried.front();
     }
 
-    // Every candidate has been attempted and has hit its retry limit.  This
-    // is the normal steady state once a peer cache has been worked over, not
-    // an error: the caller retries on its next selection tick.
-    if (previously_tried.empty()) {
-        Log::info("No valid connection peer candidates.");
+    // Every candidate has been attempted and none is past its backoff yet.
+    // This is the normal steady state once a peer cache has been worked over,
+    // not an error: the caller retries once earliest_retry_at() arrives.
+    if (due.empty()) {
+        Log::info("No valid connection peer candidates are due.");
         return std::nullopt;
     }
 
-    // All peers have been tried at least once.  Pick the one with the oldest
-    // lastAttempt (longest since the last try).
+    // Among the peers whose backoff has elapsed, pick the least-recently
+    // attempted (smallest lastAttempt) so attempts spread across the set.
     auto it = std::min_element(
-        previously_tried.begin(), previously_tried.end(),
+        due.begin(), due.end(),
         [](const std::pair<Peer, PeerInfo>& a,
            const std::pair<Peer, PeerInfo>& b) {
             if (a.second.lastAttempt != b.second.lastAttempt)
@@ -101,6 +99,25 @@ PeerSelection::select(const std::map<Peer, PeerInfo>& candidates,
         });
 
     return *it;
+}
+
+/*static*/ std::optional<int64_t>
+PeerSelection::earliest_retry_at(const std::map<Peer, PeerInfo>& candidates,
+                                 int64_t now)
+{
+    std::optional<int64_t> earliest;
+    for (const auto& entry : candidates) {
+        if (entry.second.self)
+            continue;
+        // A never-attempted peer is due now, so it is not "waiting".
+        if (entry.second.connectAttemptCount == 0)
+            continue;
+        if (entry.second.nextRetryAt > now) {
+            if (!earliest || entry.second.nextRetryAt < *earliest)
+                earliest = entry.second.nextRetryAt;
+        }
+    }
+    return earliest;
 }
 
 // ---------------------------------------------------------------------------
@@ -157,6 +174,7 @@ OutboundConnectionManager::start(ComponentState& state,
     handler_ = std::move(handler);
     running_ = true;
     stopped_ = false;
+    attempts_made_ = 0;
 
     Log::info() << "outbound connection manager: starting; type="
                 << (type_ == ConnectionType::node ? "node" : "client")
@@ -360,20 +378,23 @@ OutboundConnectionManager::try_next()
         socket_ = std::make_shared<boost::asio::ip::tcp::socket>(io_);
     }
 
+    // A single selection pass makes at most maxRetries_ attempts.  This is not
+    // a per-peer retry limit: a failed peer is skipped only until its
+    // nextRetryAt, and the owner dials again on a later pass.
+    const uint32_t max_attempts = std::max<uint32_t>(1, maxRetries_);
+    if (attempts_made_ >= max_attempts) {
+        report_exhausted();
+        return;
+    }
+
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+
     if (target_peer_) {
         // The caller chose this peer, so dial it and nothing else: it has
-        // already filtered the cache (peers that are connected, or out of
-        // retries) and its own record of the connection depends on this being
-        // the peer we reach.  Its cached entry, when there is one, still
-        // supplies the identity the hello is checked against.
-        // A peer that has never been attempted gets its first try -- the same
-        // rule the cache-driven selection below follows -- and the ones after
-        // follow maxRetries.
-        const auto retry_it = kRetryCount.find(*target_peer_);
-        if (retry_it != kRetryCount.end() && retry_it->second >= maxRetries_) {
-            report_exhausted();
-            return;
-        }
+        // already filtered the cache (peers that are connected, or still
+        // serving a backoff) and its own record of the connection depends on
+        // this being the peer we reach.  Its cached entry, when there is one,
+        // still supplies the identity the hello is checked against.
         const std::optional<PeerInfo> info = cache_.peer_info(network_,
                                                              *target_peer_);
         // The caller's chosen peer is this node itself: refuse it up front
@@ -387,18 +408,34 @@ OutboundConnectionManager::try_next()
             report_failure("refusing to connect to self (peer marked self)");
             return;
         }
+        // The first attempt dials the caller's target whatever its backoff
+        // (the caller selected it); a repeat attempt waits for the backoff the
+        // first failure left behind, which will not have elapsed, so the pass
+        // ends and the owner re-dials later.
+        if (attempts_made_ > 0 && info && info->nextRetryAt > now) {
+            Log::info() << "outbound connection manager: target "
+                        << dqvn::format_address_port(
+                               target_peer_->address.to_string(),
+                               target_peer_->port)
+                        << " is not due for retry until "
+                        << info->nextRetryAt;
+            report_exhausted();
+            return;
+        }
         current_candidate_ =
             std::make_pair(*target_peer_, info.value_or(PeerInfo{}));
     } else {
-        // Select the next peer from the cache.
+        // Select the next peer from the cache.  A failed peer is not due until
+        // its nextRetryAt, so this naturally skips it and either picks another
+        // due peer or reports that nothing is due.
         const std::map<Peer, PeerInfo> candidates =
             cache_.peers_with_info(network_);
 
-        current_candidate_ =
-            PeerSelection::select(candidates, kRetryCount, maxRetries_);
+        current_candidate_ = PeerSelection::select(candidates, now);
         if (!current_candidate_) {
-            // Nothing left to try.  This is the end of the attempt chain, not
-            // an error: report it through the handler and stop.
+            // Nothing is due.  This is the end of the attempt chain, not an
+            // error: report it through the handler and stop.  A later
+            // selection pass will retry once the peers' backoff has elapsed.
             report_exhausted();
             return;
         }
@@ -407,18 +444,13 @@ OutboundConnectionManager::try_next()
     const Peer& peer = current_candidate_->first;
     const std::string addr_str = peer.address.to_string();
 
-    if (kRetryCount.find(peer) == kRetryCount.end()) {
-        kRetryCount[peer] = 0;
-    } else if (kRetryCount[peer] >= maxRetries_) {
-        fail_attempt(std::string("exceeded allowed retries (") + std::to_string(maxRetries_) + ") for peer " + addr_str);
-    }
-
     Log::info() << "outbound connection manager: attempting "
                 << dqvn::format_address_port(addr_str, peer.port);
 
-    // Record the attempt in the cache and in kRetryCount
+    // Record the attempt in the cache; this sets the peer's nextRetryAt so it
+    // is skipped until its backoff has elapsed.
     cache_.record_attempt(network_, peer);
-    kRetryCount[peer]++;
+    ++attempts_made_;
 
     // Create or update the Connection entry as 'disconnected' before the
     // TCP socket is opened so callers see this peer in the connections()

@@ -108,6 +108,10 @@ class PeerCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPeerInfoDefaults);
     CPPUNIT_TEST(testRecordAttempt);
     CPPUNIT_TEST(testRecordConnect);
+    CPPUNIT_TEST(testRecordAttemptSetsNextRetryAt);
+    CPPUNIT_TEST(testRecordConnectResetsBackoff);
+    CPPUNIT_TEST(testRetryBackoffCaps);
+    CPPUNIT_TEST(testNextRetryAtPersists);
     CPPUNIT_TEST(testSetPeerIdentity);
     CPPUNIT_TEST(testNewFieldsPersistAndReload);
     CPPUNIT_TEST(testLoadOldFormatBackwardCompat);
@@ -174,6 +178,10 @@ public:
     void testPeerInfoDefaults();
     void testRecordAttempt();
     void testRecordConnect();
+    void testRecordAttemptSetsNextRetryAt();
+    void testRecordConnectResetsBackoff();
+    void testRetryBackoffCaps();
+    void testNextRetryAtPersists();
     void testSetPeerIdentity();
     void testNewFieldsPersistAndReload();
     void testLoadOldFormatBackwardCompat();
@@ -908,6 +916,97 @@ PeerCacheSuite::testRecordConnect()
     CPPUNIT_ASSERT_EQUAL(2, info2->connectSuccessCount);
 }
 
+// record_attempt arms the retry gate: nextRetryAt is lastAttempt plus the
+// backoff for the new consecutive-attempt count, and it grows with each
+// failure.
+void
+PeerCacheSuite::testRecordAttemptSetsNextRetryAt()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer peer = make_peer("203.0.113.9", 16230);
+    cache.add("test", peer);
+
+    cache.record_attempt("test", peer);
+    const std::optional<dqvn::PeerInfo> first = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(first.has_value());
+    CPPUNIT_ASSERT_EQUAL(first->lastAttempt + dqvn::retry_backoff_seconds(1),
+                         first->nextRetryAt);
+    CPPUNIT_ASSERT(first->nextRetryAt > first->lastAttempt);
+
+    cache.record_attempt("test", peer);
+    const std::optional<dqvn::PeerInfo> second = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(second.has_value());
+    CPPUNIT_ASSERT_EQUAL(2, second->connectAttemptCount);
+    // The second backoff is longer than the first (exponential growth).
+    const int64_t first_delay = first->nextRetryAt - first->lastAttempt;
+    const int64_t second_delay = second->nextRetryAt - second->lastAttempt;
+    CPPUNIT_ASSERT(second_delay > first_delay);
+}
+
+// A successful connect resets the failure counter and clears the retry gate,
+// so the next attempt starts from the shortest backoff again.
+void
+PeerCacheSuite::testRecordConnectResetsBackoff()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer peer = make_peer("203.0.113.9", 16230);
+    cache.add("test", peer);
+
+    cache.record_attempt("test", peer);
+    cache.record_attempt("test", peer);
+    CPPUNIT_ASSERT(cache.peer_info("test", peer)->connectAttemptCount == 2);
+
+    cache.record_connect("test", peer);
+    const std::optional<dqvn::PeerInfo> info = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(0, info->connectAttemptCount);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(0), info->nextRetryAt);
+}
+
+// The backoff helper is exponential up to a ceiling, and returns 0 for a peer
+// that has not failed (so a never-attempted peer is due immediately).
+void
+PeerCacheSuite::testRetryBackoffCaps()
+{
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(0), dqvn::retry_backoff_seconds(0));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(0), dqvn::retry_backoff_seconds(-3));
+    CPPUNIT_ASSERT(dqvn::retry_backoff_seconds(1) > 0);
+    CPPUNIT_ASSERT(dqvn::retry_backoff_seconds(2) > dqvn::retry_backoff_seconds(1));
+
+    // The exponent is capped: a very large attempt count still yields a
+    // bounded delay, and the sequence never decreases.
+    const int64_t huge = dqvn::retry_backoff_seconds(1000);
+    CPPUNIT_ASSERT(huge > 0);
+    CPPUNIT_ASSERT(huge == dqvn::retry_backoff_seconds(1001));
+    CPPUNIT_ASSERT(huge >= dqvn::retry_backoff_seconds(10));
+}
+
+// The retry gate survives a save/reload, so a peer's backoff is honoured
+// across process restarts rather than resetting to "due now".
+void
+PeerCacheSuite::testNextRetryAtPersists()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    int64_t recorded = 0;
+    {
+        dqvn::PeerCache cache(path.string());
+        const dqvn::Peer peer = make_peer("10.0.0.9", 16230);
+        cache.add("test", peer);
+        cache.record_attempt("test", peer);
+        recorded = cache.peer_info("test", peer)->nextRetryAt;
+        CPPUNIT_ASSERT(recorded > 0);
+    }
+
+    const dqvn::PeerCache reloaded(path.string());
+    const std::optional<dqvn::PeerInfo> info =
+        reloaded.peer_info("test", make_peer("10.0.0.9", 16230));
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(recorded, info->nextRetryAt);
+    CPPUNIT_ASSERT_EQUAL(1, info->connectAttemptCount);
+}
+
 // Setting identity fields updates the PeerInfo and persists them.
 void
 PeerCacheSuite::testSetPeerIdentity()
@@ -957,7 +1056,10 @@ PeerCacheSuite::testNewFieldsPersistAndReload()
     CPPUNIT_ASSERT(info.has_value());
     CPPUNIT_ASSERT(info->lastAttempt > 0);
     CPPUNIT_ASSERT(info->lastConnect > 0);
-    CPPUNIT_ASSERT_EQUAL(1, info->connectAttemptCount);
+    // The successful connect resets the failure counter and the retry gate, so
+    // the recorded attempt is not left behind.
+    CPPUNIT_ASSERT_EQUAL(0, info->connectAttemptCount);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(0), info->nextRetryAt);
     CPPUNIT_ASSERT_EQUAL(1, info->connectSuccessCount);
     CPPUNIT_ASSERT_EQUAL(std::string("peer-uuid"), info->id);
     CPPUNIT_ASSERT_EQUAL(std::string("pem-data"), info->pubkey);

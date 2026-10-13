@@ -33,26 +33,39 @@ class Message;
 // PeerSelection
 // ---------------------------------------------------------------------------
 // Stateless peer-picking logic that selects which peer to attempt an outbound
-// connection to next.  Biased toward never-attempted peers (connectAttemptCount
-// = 0) to discover new nodes.  Among previously-attempted peers the oldest
-// lastAttempt is chosen next (round-robin across failed attempts).
+// connection to next.  Eligibility is time-based: a peer is connectable when
+// the current time has reached its nextRetryAt (a never-attempted peer is
+// always connectable).  A peer that has just failed is therefore not retried
+// until its backoff has elapsed -- but it is never excluded permanently, unlike
+// the old per-peer retry counter, which gave up on a peer for good.
 
 class PeerSelection
 {
 public:
-    // Select the best candidate peer from `candidates`.  Returns the peer and
-    // its info when at least one candidate exists; returns nullopt when the
-    // map is empty or every candidate has been exhausted (no valid peer found).
+    // Select the best candidate peer from `candidates` at time `now` (unix
+    // seconds).  Returns the peer and its info, or nullopt when the map is
+    // empty, holds only self peers, or every remaining candidate is still
+    // serving a backoff (nothing is due yet).  nullopt therefore means "not
+    // yet due", not "never again": the caller retries once the earliest due
+    // time arrives.
     //
     // Selection order (first wins):
     //   1. Peers with connectAttemptCount == 0 (never attempted), preferring
     //      those whose address sorts earliest (deterministic tie-break).
-    //   2. Peers with the oldest lastAttempt (longest since last try).
-    //   3. Ties are broken by address comparison.
+    //   2. Peers whose nextRetryAt has been reached, least-recently-attempted
+    //      first (oldest lastAttempt).  Ties break by address comparison.
     static std::optional<std::pair<Peer, PeerInfo>>
     select(const std::map<Peer, PeerInfo>& candidates,
-           std::map<Peer, uint32_t>& retryMap,
-           uint32_t maxRetries);
+           int64_t now);
+
+    // The earliest time at which some candidate in `candidates` becomes due
+    // again (> now), or nullopt when none is currently serving a backoff.  Used
+    // by owners (the node's selection loop, the client) to arm a timer for the
+    // soonest retry instead of polling on a fixed, possibly too-coarse tick.
+    // Self peers are ignored.
+    static std::optional<int64_t>
+    earliest_retry_at(const std::map<Peer, PeerInfo>& candidates,
+                      int64_t now);
 };
 
 // ---------------------------------------------------------------------------
@@ -66,9 +79,12 @@ public:
 // node connections, clientHello_v1 for client connections), and finally hands
 // the established socket to the caller via a callback.
 //
-// On connection failure the manager records the attempt, selects the next peer
-// from the cache, and retries.  When the cache is exhausted the callback is
-// invoked with an empty socket and a descriptive error.
+// On connection failure the manager records the attempt (which sets the
+// peer's nextRetryAt), selects the next due peer from the cache, and retries
+// until no candidate is due or the per-pass attempt budget is spent.  When the
+// cache is exhausted the callback is invoked with an empty socket and a
+// descriptive error; a peer that failed is only "not yet due" and is dialed
+// again on a later pass, never given up on permanently.
 //
 // The manager lives as a shared_ptr so it survives the async operation chain.
 // When a connection is successfully established the manager stops retrying and
@@ -124,6 +140,10 @@ public:
     // `type` selects which hello variant to send (nodeHello_v1 or
     // clientHello_v1).  `userAgent` is the value sent in the hello payload
     // (the caller reads it from its own identity, e.g. NodeState::kUserAgent).
+    // `maxRetries` bounds the number of connection attempts made in this one
+    // selection pass (at least one).  It is not a per-peer retry limit: a peer
+    // that fails is skipped only until its nextRetryAt, and the owner may dial
+    // it again on a later pass, so it is never given up on permanently.
     // `maxClockSkew` is the maximum allowed clock skew in seconds when
     // validating the peer's hello timestamp.  `helloTimeout` is the maximum
     // time in seconds to wait for the peer's hello after the TCP connection
@@ -190,14 +210,15 @@ public:
 
     // Dial exactly `peer` instead of selecting one from the cache.  A manager
     // that tracks peers itself (the node's NodeNodeConnectionManager, which
-    // filters out peers that are already connected or out of retries) needs
-    // the attempt to go to the peer it chose: with the manager's own selection
-    // left in place, the connection -- and every log line and identity it
-    // carries -- could belong to a different peer, and the filtering would not
-    // apply to the dial at all.  Retries still follow maxRetries, and when
-    // they run out the ConnectHandler is called with the failure as usual.
-    // Defaults to selecting from the cache (which is what a client does).
-    // Must be set before start().
+    // filters out peers that are already connected or still serving a backoff)
+    // needs the attempt to go to the peer it chose: with the manager's own
+    // selection left in place, the connection -- and every log line and
+    // identity it carries -- could belong to a different peer, and the
+    // filtering would not apply to the dial at all.  The chosen peer is dialed
+    // once per start(); if it fails, the ConnectHandler is called with the
+    // failure and the owner re-dials it on a later pass once its backoff has
+    // elapsed.  Defaults to selecting from the cache (which is what a client
+    // does).  Must be set before start().
     void set_target_peer(const Peer& peer);
 
     // Set the addresses this component listens on, advertised in the
@@ -399,6 +420,11 @@ private:
     RelayCallback relay_callback_;
     OriginatorKeyLookup originator_key_lookup_;
     std::string userAgent_;
+
+    // Upper bound on connection attempts made in one selection pass (see
+    // start()).  It no longer gates retries by a per-peer counter: a peer that
+    // fails is skipped until its nextRetryAt, and may be attempted again on a
+    // later pass, so it is never given up on permanently.
     uint32_t maxRetries_ = 3;
     int tcpTimeout_ = 0;
     int maxClockSkew_ = 0;
@@ -441,8 +467,9 @@ private:
     int idlePingTimeout_ = 0;
     int pongTimeout_ = 0;
 
-    // track number of retries
-    std::map<Peer, uint32_t> kRetryCount;
+    // Number of connection attempts made in the current selection pass, capped
+    // by maxRetries_.  Reset by start().
+    uint32_t attempts_made_ = 0;
 
     // Maximum frame size for reading the hello message.
     static constexpr std::size_t kMaxFrameSize = 1 * 1024 * 1024;

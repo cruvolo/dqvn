@@ -24,7 +24,8 @@ namespace dqvn
     struct PeerInfo {
         int64_t lastAttempt = 0;          // unix timestamp of most recent attempt
         int64_t lastConnect = 0;          // unix timestamp of most recent connect
-        int connectAttemptCount = 0;
+        int64_t nextRetryAt = 0;          // unix time before which the peer is not retried
+        int connectAttemptCount = 0;      // consecutive attempts since last successful connect
         int connectSuccessCount = 0;
         std::string id;                   // peer identity string
         std::string pubkey;               // PEM-encoded public key
@@ -32,6 +33,14 @@ namespace dqvn
         std::string comment;              // freeform comment
         bool self = false;                // true when this peer is the local node itself
     };
+
+    // Seconds to wait after `attempt_count` consecutive failed attempts before a
+    // peer becomes connectable again.  Exponential, with the exponent capped so
+    // the delay stays bounded (and the shift cannot overflow): the first retry
+    // waits one base interval, and each further failure doubles it up to a fixed
+    // ceiling.  Returns 0 for attempt_count <= 0 (due immediately), so a
+    // never-attempted peer never waits.
+    int64_t retry_backoff_seconds(int attempt_count);
 
     // A persisted cache of peers to connect to, keyed by network name so the
     // "main" and "test" networks carry independent peer sets.  The cache is
@@ -95,14 +104,19 @@ namespace dqvn
         std::optional<PeerInfo> peer_info(const std::string& network,
                                           const Peer& peer) const;
 
-        // Record a connection attempt: increments connectAttemptCount and
-        // updates lastAttempt to now.  Creates the peer with default info if
-        // not already cached.  Persists the change.
+        // Record a connection attempt: increments connectAttemptCount, updates
+        // lastAttempt to now, and sets nextRetryAt to lastAttempt plus the
+        // backoff for the new attempt count (see retry_backoff_seconds) so a
+        // peer that keeps failing is retried less often but never permanently
+        // excluded.  Creates the peer with default info if not already cached.
+        // Persists the change.
         void record_attempt(const std::string& network, const Peer& peer);
 
         // Record a successful connection: increments connectSuccessCount and
-        // updates both lastAttempt and lastConnect to now.  Creates the peer
-        // with default info if not already cached.  Persists the change.
+        // updates both lastAttempt and lastConnect to now.  A success resets
+        // the failure counter (connectAttemptCount) and clears nextRetryAt, so
+        // the next attempt starts from the shortest backoff again.  Creates the
+        // peer with default info if not already cached.  Persists the change.
         void record_connect(const std::string& network, const Peer& peer);
 
         // Set identity fields for `peer` in `network`.  Creates the peer with

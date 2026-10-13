@@ -11,6 +11,7 @@
 #include <boost/system/error_code.hpp>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -22,6 +23,27 @@ using dqvn::Log;
 
 namespace dqvn
 {
+
+// Backoff constants for retry_backoff_seconds(): the first retry waits one base
+// interval and each further consecutive failure doubles it, up to a fixed
+// ceiling.  The shift is capped separately so the multiplication cannot
+// overflow before the ceiling clamps it.
+namespace
+{
+constexpr int64_t kRetryBackoffBaseSeconds = 30;
+constexpr int64_t kRetryBackoffMaxSeconds = 3600;
+constexpr int kRetryBackoffMaxShift = 10;
+}
+
+int64_t
+retry_backoff_seconds(int attempt_count)
+{
+    if (attempt_count <= 0)
+        return 0;
+    const int shift = std::min(attempt_count - 1, kRetryBackoffMaxShift);
+    const int64_t delay = kRetryBackoffBaseSeconds << shift;
+    return std::min(delay, kRetryBackoffMaxSeconds);
+}
 
 namespace
 {
@@ -75,6 +97,8 @@ peer_entry_from_json(const nlohmann::json& j)
         info.lastAttempt = j["lastAttempt"].get<int64_t>();
     if (j.contains("lastConnect") && !j["lastConnect"].is_null())
         info.lastConnect = j["lastConnect"].get<int64_t>();
+    if (j.contains("nextRetryAt") && !j["nextRetryAt"].is_null())
+        info.nextRetryAt = j["nextRetryAt"].get<int64_t>();
     if (j.contains("connectAttemptCount") && !j["connectAttemptCount"].is_null())
         info.connectAttemptCount = j["connectAttemptCount"].get<int>();
     if (j.contains("connectSuccessCount") && !j["connectSuccessCount"].is_null())
@@ -112,6 +136,7 @@ peer_entry_to_json(const Peer& peer, const PeerInfo& info)
     // default to 0 rather than null so consumers always see an integer.
     j["lastAttempt"] = info.lastAttempt != 0 ? nlohmann::json(info.lastAttempt) : nullptr;
     j["lastConnect"] = info.lastConnect != 0 ? nlohmann::json(info.lastConnect) : nullptr;
+    j["nextRetryAt"] = info.nextRetryAt != 0 ? nlohmann::json(info.nextRetryAt) : nullptr;
     j["connectAttemptCount"] = info.connectAttemptCount;
     j["connectSuccessCount"] = info.connectSuccessCount;
     // Identity fields are always serialized -- even as null -- so the on-disk
@@ -149,6 +174,8 @@ identity_entry_from_json(const nlohmann::json& j)
         info.lastAttempt = j["lastAttempt"].get<int64_t>();
     if (j.contains("lastConnect") && !j["lastConnect"].is_null())
         info.lastConnect = j["lastConnect"].get<int64_t>();
+    if (j.contains("nextRetryAt") && !j["nextRetryAt"].is_null())
+        info.nextRetryAt = j["nextRetryAt"].get<int64_t>();
     if (j.contains("connectAttemptCount") && !j["connectAttemptCount"].is_null())
         info.connectAttemptCount = j["connectAttemptCount"].get<int>();
     if (j.contains("connectSuccessCount") && !j["connectSuccessCount"].is_null())
@@ -172,6 +199,7 @@ identity_entry_to_json(const PeerInfo& info)
     j["userAgent"] = info.userAgent.empty() ? nullptr : nlohmann::json(info.userAgent);
     j["lastAttempt"] = info.lastAttempt != 0 ? nlohmann::json(info.lastAttempt) : nullptr;
     j["lastConnect"] = info.lastConnect != 0 ? nlohmann::json(info.lastConnect) : nullptr;
+    j["nextRetryAt"] = info.nextRetryAt != 0 ? nlohmann::json(info.nextRetryAt) : nullptr;
     j["connectAttemptCount"] = info.connectAttemptCount;
     j["connectSuccessCount"] = info.connectSuccessCount;
     if (info.self)
@@ -456,8 +484,10 @@ void
 PeerCache::record_attempt(const std::string& network, const Peer& peer)
 {
     PeerInfo& info = peer_info_ref(network, peer);
-    info.lastAttempt = static_cast<int64_t>(std::time(nullptr));
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    info.lastAttempt = now;
     ++info.connectAttemptCount;
+    info.nextRetryAt = now + retry_backoff_seconds(info.connectAttemptCount);
     save();
 }
 
@@ -468,6 +498,11 @@ PeerCache::record_connect(const std::string& network, const Peer& peer)
     const int64_t now = static_cast<int64_t>(std::time(nullptr));
     info.lastAttempt = now;
     info.lastConnect = now;
+    // A success resets the failure counter and the retry gate: the peer is
+    // immediately connectable again, and a later failure starts from the
+    // shortest backoff rather than continuing an old, longer schedule.
+    info.connectAttemptCount = 0;
+    info.nextRetryAt = 0;
     ++info.connectSuccessCount;
     save();
 }

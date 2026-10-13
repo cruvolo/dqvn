@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <memory>
 #include <sstream>
@@ -142,6 +143,9 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNodeHelloAdvertisesNetworkAndListeningOn);
     CPPUNIT_TEST(testSelfHelloDroppedBeforeReply);
     CPPUNIT_TEST(testPeerSelectionSkipsSelf);
+    CPPUNIT_TEST(testPeerSelectionTimeGate);
+    CPPUNIT_TEST(testPeerSelectionPicksLeastRecentlyAttempted);
+    CPPUNIT_TEST(testCachePeerInBackoffNotDialed);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -163,6 +167,9 @@ public:
     void testNodeHelloAdvertisesNetworkAndListeningOn();
     void testSelfHelloDroppedBeforeReply();
     void testPeerSelectionSkipsSelf();
+    void testPeerSelectionTimeGate();
+    void testPeerSelectionPicksLeastRecentlyAttempted();
+    void testCachePeerInBackoffNotDialed();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectionManagerSuite);
@@ -2454,8 +2461,8 @@ OutboundConnectionManagerSuite::testPeerSelectionSkipsSelf()
     candidates[self_peer] = self_info;
     candidates[real_peer] = real_info;
 
-    std::map<Peer, uint32_t> retry_map;
-    const auto pick = PeerSelection::select(candidates, retry_map, 3);
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    const auto pick = PeerSelection::select(candidates, now);
     CPPUNIT_ASSERT(pick.has_value());
     CPPUNIT_ASSERT_MESSAGE("the non-self peer is chosen",
                            pick->first == real_peer);
@@ -2463,7 +2470,174 @@ OutboundConnectionManagerSuite::testPeerSelectionSkipsSelf()
     // A cache holding only a self peer yields nothing to dial.
     std::map<Peer, PeerInfo> only_self;
     only_self[self_peer] = self_info;
-    std::map<Peer, uint32_t> empty_retries;
-    CPPUNIT_ASSERT(
-        !PeerSelection::select(only_self, empty_retries, 3).has_value());
+    CPPUNIT_ASSERT(!PeerSelection::select(only_self, now).has_value());
+}
+
+// Eligibility is time-based: a peer that failed and is still serving its
+// backoff is skipped, a peer whose nextRetryAt has elapsed is eligible again,
+// and a never-attempted peer is always eligible and preferred.
+void
+OutboundConnectionManagerSuite::testPeerSelectionTimeGate()
+{
+    using namespace dqvn;
+
+    const int64_t now = 1000000;
+    const Peer never{boost::asio::ip::make_address("203.0.113.10"), 16230};
+    const Peer backed{boost::asio::ip::make_address("203.0.113.11"), 16230};
+    const Peer due{boost::asio::ip::make_address("203.0.113.12"), 16230};
+
+    PeerInfo backed_info;
+    backed_info.connectAttemptCount = 2;
+    backed_info.lastAttempt = now - 5;
+    backed_info.nextRetryAt = now + 100;
+
+    PeerInfo due_info;
+    due_info.connectAttemptCount = 1;
+    due_info.lastAttempt = now - 50;
+    due_info.nextRetryAt = now;
+
+    std::map<Peer, PeerInfo> all;
+    all[never] = PeerInfo{};
+    all[backed] = backed_info;
+    all[due] = due_info;
+
+    // A never-attempted peer beats a due, previously-attempted one.
+    const auto pick = PeerSelection::select(all, now);
+    CPPUNIT_ASSERT(pick.has_value());
+    CPPUNIT_ASSERT(pick->first == never);
+
+    // Without it, the due peer is chosen and the backed-off one is skipped.
+    std::map<Peer, PeerInfo> tried;
+    tried[backed] = backed_info;
+    tried[due] = due_info;
+    const auto pick2 = PeerSelection::select(tried, now);
+    CPPUNIT_ASSERT(pick2.has_value());
+    CPPUNIT_ASSERT(pick2->first == due);
+
+    // A moment earlier nothing is due, and earliest_retry_at reports when the
+    // soonest one will be -- not "never".
+    CPPUNIT_ASSERT(!PeerSelection::select(tried, now - 1).has_value());
+    const std::optional<int64_t> earliest =
+        PeerSelection::earliest_retry_at(tried, now - 1);
+    CPPUNIT_ASSERT(earliest.has_value());
+    CPPUNIT_ASSERT_EQUAL(now, *earliest);
+
+    // A candidate that is already due contributes no future retry time.
+    const std::optional<int64_t> earliest_all =
+        PeerSelection::earliest_retry_at(all, now);
+    CPPUNIT_ASSERT(earliest_all.has_value());
+    CPPUNIT_ASSERT_EQUAL(now + 100, *earliest_all);
+
+    // An empty candidate set has nothing due and no retry time.
+    CPPUNIT_ASSERT(!PeerSelection::select({}, now).has_value());
+    CPPUNIT_ASSERT(!PeerSelection::earliest_retry_at({}, now).has_value());
+}
+
+// Among peers whose backoff has elapsed, the least-recently-attempted is
+// chosen, so attempts spread across the eligible set rather than hammering
+// the most recent one.
+void
+OutboundConnectionManagerSuite::testPeerSelectionPicksLeastRecentlyAttempted()
+{
+    using namespace dqvn;
+
+    const int64_t now = 2000000;
+    const Peer older{boost::asio::ip::make_address("203.0.113.20"), 16230};
+    const Peer newer{boost::asio::ip::make_address("203.0.113.21"), 16230};
+
+    PeerInfo older_info;
+    older_info.connectAttemptCount = 1;
+    older_info.lastAttempt = now - 100;
+    older_info.nextRetryAt = now - 90;
+    PeerInfo newer_info;
+    newer_info.connectAttemptCount = 1;
+    newer_info.lastAttempt = now - 10;
+    newer_info.nextRetryAt = now - 5;
+
+    std::map<Peer, PeerInfo> candidates;
+    candidates[newer] = newer_info;
+    candidates[older] = older_info;
+
+    const auto pick = PeerSelection::select(candidates, now);
+    CPPUNIT_ASSERT(pick.has_value());
+    CPPUNIT_ASSERT(pick->first == older);
+}
+
+// A cached peer that failed recently is in its backoff, so the manager does
+// not dial it again immediately: with no other due peer it reports an
+// exhausted pass through the handler and leaves the attempt count untouched.
+// This is the "not yet due" behavior that replaced the old permanent
+// per-peer retry limit.
+void
+OutboundConnectionManagerSuite::testCachePeerInBackoffNotDialed()
+{
+    using namespace dqvn;
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-backoff-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    PeerCache cache((tmp_dir / "peers.json").string());
+
+    // A port nothing listens on: were the peer dialed, the attempt would fail
+    // and be recorded.
+    const uint16_t dead_port = [] {
+        boost::asio::io_context io;
+        boost::asio::ip::tcp::acceptor acceptor(io);
+        acceptor.open(boost::asio::ip::tcp::v4());
+        acceptor.bind(boost::asio::ip::tcp::endpoint(
+            boost::asio::ip::make_address("127.0.0.1"), 0));
+        const uint16_t port = acceptor.local_endpoint().port();
+        acceptor.close();
+        return port;
+    }();
+    const Peer peer{boost::asio::ip::make_address("127.0.0.1"), dead_port};
+    cache.add("test", peer);
+
+    // Put the peer behind a fresh failure backoff (count 1, nextRetryAt in the
+    // future) so no never-tried peer remains.
+    cache.record_attempt("test", peer);
+    const std::optional<PeerInfo> before = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(before.has_value());
+    CPPUNIT_ASSERT(before->connectAttemptCount == 1);
+
+    auto kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(std::make_shared<crypto::Ed25519KeyPair>(std::move(kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    int handler_calls = 0;
+    std::string handler_error;
+    // maxRetries = 0 -> one-attempt pass; the peer is skipped, so no dial.
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-backoff-test",
+               nlohmann::json::object(),
+               0, 1, 60, 1, 0, 0, 0,
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> socket,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   ++handler_calls;
+                   CPPUNIT_ASSERT(socket == nullptr);
+                   handler_error = std::move(error);
+               });
+
+    io.run();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the handler runs exactly once", 1, handler_calls);
+    CPPUNIT_ASSERT_MESSAGE("the pass reports nothing due: " + handler_error,
+                           handler_error.find("no peers to try") != std::string::npos);
+
+    // The peer was not dialed: its attempt count is unchanged and it is still
+    // waiting out its backoff.
+    const std::optional<PeerInfo> after = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(after.has_value());
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the backed-off peer was not dialed",
+                                 1, after->connectAttemptCount);
+    CPPUNIT_ASSERT(after->nextRetryAt >= before->nextRetryAt);
+
+    mgr->stop();
+    fs::remove_all(tmp_dir);
 }

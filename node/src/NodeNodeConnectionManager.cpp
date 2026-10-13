@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <memory>
 #include <optional>
 #include <string>
@@ -72,18 +73,46 @@ NodeNodeConnectionManager::start()
                 << " maxNodes=" << max_nodes_
                 << " network=\"" << network_ << "\"";
 
-    // Fire the initial selection immediately.
+    // Fire the initial selection immediately; it arms the next timer.
     select_and_connect();
+}
 
-    // Arm the periodic selection timer (default 300s).
-    if (peer_discovery_interval_ > 0) {
-        selection_timer_.expires_after(
-            std::chrono::seconds(peer_discovery_interval_));
-        selection_timer_.async_wait(
-            [this](const boost::system::error_code& ec) {
-                on_selection_timer(ec);
-            });
+void
+NodeNodeConnectionManager::select_and_connect()
+{
+    select_and_connect_pass();
+    schedule_selection();
+}
+
+void
+NodeNodeConnectionManager::schedule_selection()
+{
+    if (stopped_ || !running_)
+        return;
+
+    // Wake for the periodic discovery tick, or sooner if a cached peer's retry
+    // backoff elapses first.  A short backoff (e.g. 30s) is then honoured even
+    // though the discovery interval (default 300s) is much longer.
+    int64_t delay = peer_discovery_interval_;
+
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    const std::map<Peer, PeerInfo> candidates =
+        peer_cache_.peers_with_info(network_);
+    if (const std::optional<int64_t> earliest =
+            PeerSelection::earliest_retry_at(candidates, now)) {
+        const int64_t due_delay = std::max<int64_t>(1, *earliest - now);
+        if (delay <= 0 || due_delay < delay)
+            delay = due_delay;
     }
+
+    if (delay <= 0)
+        return;
+
+    selection_timer_.expires_after(std::chrono::seconds(delay));
+    selection_timer_.async_wait(
+        [this](const boost::system::error_code& ec) {
+            on_selection_timer(ec);
+        });
 }
 
 void
@@ -116,7 +145,7 @@ NodeNodeConnectionManager::stop()
 }
 
 void
-NodeNodeConnectionManager::select_and_connect()
+NodeNodeConnectionManager::select_and_connect_pass()
 {
     if (stopped_ || !running_)
         return;
@@ -180,11 +209,11 @@ NodeNodeConnectionManager::select_and_connect()
     std::vector<std::pair<Peer, PeerInfo>> eligible;
     eligible.reserve(candidates.size());
 
-    // Also build a retry map from the PeerCache info so we can respect
-    // the retry limit.  This is a pass-through to PeerSelection, which
-    // uses connectAttemptCount as a proxy for retry count.  Build a
-    // temporary retry map keyed by peer for the selection call.
-    std::map<Peer, uint32_t> retry_map;
+    // Eligibility is time-based (PeerSelection checks each peer's nextRetryAt),
+    // so a peer that is still serving a backoff from an earlier failure is
+    // simply not selected this pass -- it is not removed from the candidate
+    // set, and a later pass retries it once its backoff has elapsed.
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
     for (const auto& entry : candidates) {
         const Peer& peer = entry.first;
         const PeerInfo& info = entry.second;
@@ -221,7 +250,6 @@ NodeNodeConnectionManager::select_and_connect()
         // is always addressable.
 
         eligible.push_back(entry);
-        retry_map[peer] = info.connectAttemptCount;
     }
 
     if (eligible.empty()) {
@@ -254,8 +282,7 @@ NodeNodeConnectionManager::select_and_connect()
         if (remaining.empty())
             break;
 
-        const auto pick = PeerSelection::select(remaining, retry_map,
-                                                 static_cast<uint32_t>(max_retries_));
+        const auto pick = PeerSelection::select(remaining, now);
         if (!pick)
             break;
 
@@ -383,6 +410,11 @@ NodeNodeConnectionManager::on_connection_result(
                                return h.ocm == ocm;
                            }),
             outbound_.end());
+
+        // The peer is now serving a backoff; arm the selection timer for the
+        // earliest due time so the retry happens promptly rather than on the
+        // fixed discovery tick.
+        schedule_selection();
         return;
     }
 
@@ -540,18 +572,9 @@ NodeNodeConnectionManager::on_selection_timer(
     if (ec || stopped_ || !running_)
         return;
 
-    // Try to fill any available slots.
+    // Fill any available slots; select_and_connect() re-arms the timer for the
+    // sooner of the discovery interval and the earliest peer retry.
     select_and_connect();
-
-    // Re-arm the timer.
-    if (peer_discovery_interval_ > 0) {
-        selection_timer_.expires_after(
-            std::chrono::seconds(peer_discovery_interval_));
-        selection_timer_.async_wait(
-            [this](const boost::system::error_code& ec) {
-                on_selection_timer(ec);
-            });
-    }
 }
 
 void
