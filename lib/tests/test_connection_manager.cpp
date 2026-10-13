@@ -140,6 +140,7 @@ class OutboundConnectionManagerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testStuffedQueueStillClosesOnPongTimeout);
     CPPUNIT_TEST(testTargetPeerIsDialed);
     CPPUNIT_TEST(testTargetPeerOutOfRetriesIsNotDialed);
+    CPPUNIT_TEST(testFailedAttemptClosesConnectionSlot);
     CPPUNIT_TEST(testNodeHelloAdvertisesNetworkAndListeningOn);
     CPPUNIT_TEST(testSelfHelloDroppedBeforeReply);
     CPPUNIT_TEST(testPeerSelectionSkipsSelf);
@@ -164,6 +165,7 @@ public:
     void testStuffedQueueStillClosesOnPongTimeout();
     void testTargetPeerIsDialed();
     void testTargetPeerOutOfRetriesIsNotDialed();
+    void testFailedAttemptClosesConnectionSlot();
     void testNodeHelloAdvertisesNetworkAndListeningOn();
     void testSelfHelloDroppedBeforeReply();
     void testPeerSelectionSkipsSelf();
@@ -2184,6 +2186,78 @@ OutboundConnectionManagerSuite::testTargetPeerOutOfRetriesIsNotDialed()
     CPPUNIT_ASSERT_EQUAL_MESSAGE("the handler runs exactly once", 1, handler_calls);
     CPPUNIT_ASSERT_MESSAGE("the exhausted attempt is reported: " + handler_error,
                            handler_error.find("no peers to try") != std::string::npos);
+
+    mgr->stop();
+    fs::remove_all(tmp_dir);
+}
+
+// An outbound attempt that never establishes must not leave its tracked slot
+// stuck in `connecting` (or `hello_wait`).  Nothing else drives an outbound
+// slot out of a transient state on failure -- the disconnect callback only
+// fires for a connection that came up -- so a refused peer used to stay
+// `connecting` in the diagnostics forever.  The slot must end `closed`.
+void
+OutboundConnectionManagerSuite::testFailedAttemptClosesConnectionSlot()
+{
+    using namespace dqvn;
+
+    // A port nothing listens on, so the one allowed attempt is refused.
+    boost::asio::io_context dead_io;
+    boost::asio::ip::tcp::acceptor dead_acceptor(dead_io);
+    boost::asio::ip::tcp::endpoint dead_ep(
+        boost::asio::ip::make_address("127.0.0.1"), 0);
+    dead_acceptor.open(dead_ep.protocol());
+    dead_acceptor.bind(dead_ep);
+    const uint16_t dead_port = dead_acceptor.local_endpoint().port();
+    dead_acceptor.close();
+
+    const fs::path tmp_dir =
+        fs::temp_directory_path() / "dqvn-ocm-close-on-fail-test";
+    fs::remove_all(tmp_dir);
+    fs::create_directories(tmp_dir);
+    PeerCache cache((tmp_dir / "peers.json").string());
+
+    const Peer peer{boost::asio::ip::make_address("127.0.0.1"), dead_port};
+    cache.add("test", peer);
+
+    auto kp = crypto::Ed25519KeyPair::generate();
+    ComponentState state("test-client-id");
+    state.set_keypair(std::make_shared<crypto::Ed25519KeyPair>(std::move(kp)));
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, cache, "test");
+
+    int handler_calls = 0;
+    std::string handler_error;
+    mgr->set_target_peer(peer);
+    // maxRetries = 0: one attempt, no retries.
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-close-on-fail-test",
+               nlohmann::json::object(),
+               0, 1, 60, 10, 0, 0, 0,
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> socket,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   ++handler_calls;
+                   CPPUNIT_ASSERT(socket == nullptr);
+                   handler_error = std::move(error);
+               });
+
+    io.run();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the handler runs exactly once", 1,
+                                 handler_calls);
+    CPPUNIT_ASSERT_MESSAGE("the failed attempt is reported: " + handler_error,
+                           handler_error.find("no peers to try")
+                               != std::string::npos);
+
+    // The refused peer's slot is closed, not left mid-handshake.
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("exactly one tracked connection",
+                                 std::size_t(1), state.connections().size());
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("a failed attempt is closed, not connecting",
+                                 ConnectionState::closed,
+                                 state.connections()[0].state);
 
     mgr->stop();
     fs::remove_all(tmp_dir);

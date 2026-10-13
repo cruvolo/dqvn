@@ -1660,6 +1660,14 @@ OutboundConnectionManager::fail_attempt(const std::string& reason)
                         : std::string())
                 << " attempt failed: " << reason;
 
+    // The attempt is over, so drive the tracked slot it created to `closed`.
+    // Nothing else does this for an outbound attempt that never established:
+    // the disconnect callback only fires for a connection that came up, so
+    // without it a refused (or timed-out, or bad-hello) peer stays
+    // `connecting` in the diagnostics indefinitely.  set_current_state() keys
+    // the slot off the candidate, so this must run before it is reset below.
+    set_current_state(ConnectionState::closed);
+
     cancel_hello_timer();
 
     cancel_tcp_timer();

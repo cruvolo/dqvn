@@ -129,17 +129,20 @@ NodeNodeConnectionManager::stop()
     boost::system::error_code ec;
     selection_timer_.cancel(ec);
 
-    // Stop each OCM, which sends goodbye_v1 and closes the socket.  Also drop
-    // each connection's NodeState teardown callback: it captures this manager,
-    // so it must not outlive it.
+    // Stop each OCM, which sends goodbye_v1 and closes the socket, and drive
+    // its tracked slot to `closed`.  remove_connection() also drops the
+    // connection's NodeState teardown callback, which captures this manager and
+    // so must not outlive it.  An attempt still mid-handshake when we stop
+    // would otherwise be left `connecting`, since only a connection that came
+    // up ever reports back through the disconnect callback.
     for (const OutboundHandle& h : outbound_) {
         Log::debug() << "node-to-node connection manager: "
                      << "stopping outbound connection to "
                      << h.remote_id;
+        h.ocm->stop();
         const std::size_t idx = node_.find_by_peer(h.peer);
         if (idx != NodeState::npos)
-            node_.clear_connection_closer(idx);
-        h.ocm->stop();
+            node_.remove_connection(idx);
     }
     outbound_.clear();
 }
