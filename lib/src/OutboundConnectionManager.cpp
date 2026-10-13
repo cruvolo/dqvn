@@ -948,6 +948,13 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
     const int64_t now = dqvn::now();
     keepalive_.notify_received(now);
 
+    // log incoming
+    if (msg_type == "pong_v1" || msg_type == "ping_v1") {
+        Log::trace() << "outbound connection manager: recevied " << msg_type << " from " << msg->header().src;
+    } else {
+        Log::debug() << "outbound connection manager: recevied " << msg_type << " from " << msg->header().src;
+    }
+
     if (msg_type == "nodeDiscoveryResp_v1") {
         try {
             handle_nodeDiscoveryResp(*msg);
@@ -968,10 +975,8 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
     } else if (msg_type == "pong_v1") {
         const auto& pong = static_cast<const PongPayload&>(msg->payload());
         if (!keepalive_.on_pong_received(pong.id)) {
-            Log::warn() << "outbound connection manager: "
-                        << "unexpected pong id " << pong.id << ", closing";
-            send_goodbye_and_close("unexpected pong id", true,
-                                   msg->header().msgId);
+            Log::warn() << "outbound connection manager: unexpected pong id " << pong.id << ", closing";
+            send_goodbye_and_close("unexpected pong id", true, msg->header().msgId);
             return;
         }
     } else if (msg_type == "goodbye_v1") {
@@ -989,7 +994,7 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
         cancel_discovery_timer();
         finish_close("received goodbye_v1 from " + remote_id_);
     } else if (msg_type == "subscribeResp_v1") {
-        Log::info() << "outbound connection manager: received subscribeResp_v1";
+        Log::info() << "outbound connection manager: received subscribeResp_v1 (TODO)";
         // TODO: log and verify the list
     } else if (msg_type == "qso_v1" || msg_type == "qsl_v1") {
         // QSO submissions and QSL notices are flooded across the node mesh:
@@ -1002,6 +1007,8 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
         if (relay_callback_)
             relay_callback_(*msg);
     } else {
+        Log::warn() << "outbound connection manager: **unhandled** " << msg_type
+                    << " from " << msg->header().src;
         send_error_v1(msg->header().msgId,
                       ERR_UNKNOWN_MSG_TYPE,
                       "unrecognized message type: " + msg_type);
@@ -1011,8 +1018,6 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
 void
 OutboundConnectionManager::handle_nodeDiscoveryResp(const Message& msg)
 {
-    Log::debug() << "outbound connection manager: received nodeDiscoveryResp_v1";
-
     // Decode and parse the payload.
     const std::string payload_json_str = [&]() {
         const std::vector<uint8_t> bytes = Base64::decode(msg.header().payload);
@@ -1065,8 +1070,7 @@ OutboundConnectionManager::handle_nodeDiscoveryResp(const Message& msg)
         }
     }
 
-    Log::debug() << "outbound connection manager: "
-                 << added << " new peers from nodeDiscoveryResp";
+    Log::debug() << "outbound connection manager: " << added << " new peers from nodeDiscoveryResp";
 }
 
 void
@@ -1188,15 +1192,13 @@ OutboundConnectionManager::send_message(const Message& msg,
     std::string wire = msg.serialize();
 
     if (msg_type == "ping_v1") {
-        const auto& ping =
-            static_cast<const PingPayload&>(msg.payload());
-        Log::trace() << "outbound connection manager: "
-                     << "sending ping id=" << ping.id;
+        const auto& ping = static_cast<const PingPayload&>(msg.payload());
+        Log::trace() << "outbound connection manager: sending ping id=" << ping.id
+            << " to " << peer_str << " (" << remote_id_ << ")";
     } else if (msg_type == "pong_v1") {
-        const auto& pong =
-            static_cast<const PongPayload&>(msg.payload());
-        Log::trace() << "outbound connection manager: "
-                     << "sending pong id=" << pong.id;
+        const auto& pong = static_cast<const PongPayload&>(msg.payload());
+        Log::trace() << "outbound connection manager: sending pong id=" << pong.id
+            << " to " << peer_str << " (" << remote_id_ << ")";
     } else {
         Log::debug() << "outbound connection manager: sending " << msg_type << " to " << peer_str
                      << " (" << remote_id_ << ")";
