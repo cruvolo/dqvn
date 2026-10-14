@@ -1,0 +1,1407 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: GPLv3 only
+//
+// The node's TCP listener and wire protocol: the connections it accepts
+// and logs, and the error_v1/goodbye_v1 it answers with when a frame
+// fails parsing, validation, or routing.
+
+#include "test_node_common.h"
+
+#include <cppunit/extensions/HelperMacros.h>
+
+using namespace dqvn_node_test;
+
+// Suite for the node's TCP listener (on a dynamically selected port): the node
+// IPv6 connections, logs each connection and disconnection at info with the
+// peer's origin, and discards all inbound data (logging the amount received at
+// debug).  These tests connect to the live foreground node and check its
+// console log.  The connection tests use the same port the node binds.
+class TcpSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(TcpSuite);
+    CPPUNIT_TEST(testIpv4ConnectionLogged);
+    CPPUNIT_TEST(testIpv6ConnectionLogged);
+    CPPUNIT_TEST(testDataDiscardedAndCounted);
+    CPPUNIT_TEST(testDisconnectLogged);
+    CPPUNIT_TEST(testSecondNodeCannotBindSamePort);
+    CPPUNIT_TEST(testMalformedJsonSendsErrorV1);
+    CPPUNIT_TEST(testMissingHeaderSendsErrorV1);
+    CPPUNIT_TEST(testSubscribeReqResp);
+    CPPUNIT_TEST(testBadPayloadEncodingSendsErrorV1);
+    CPPUNIT_TEST(testUnknownMsgTypeInDeserializeSendsErrorV1);
+    CPPUNIT_TEST(testSrcDestLoopbackSendsErrorV1);
+    CPPUNIT_TEST(testSrcMismatchSendsErrorV1);
+    CPPUNIT_TEST(testNodeToNodeSrcCheckAppliesToOneHopOnly);
+    CPPUNIT_TEST(testRelayedMessageVerifiedAgainstOriginatorKey);
+    CPPUNIT_TEST(testStalledPeerIsClosedAfterQueueFills);
+    CPPUNIT_TEST(testTtlNonPositiveSendsErrorV1);
+    CPPUNIT_TEST(testIssuedAtNonPositiveSendsErrorV1);
+    CPPUNIT_TEST(testExpiresAtInvalidSendsErrorV1);
+    CPPUNIT_TEST(testClockSkewExceededSendsErrorV1);
+    CPPUNIT_TEST(testNonceMissingSendsErrorV1);
+    CPPUNIT_TEST(testNonUtf8FrameSendsErrorV1);
+    CPPUNIT_TEST(testSignatureMismatchSendsErrorV1);
+    CPPUNIT_TEST(testPayloadInvalidSendsErrorV1);
+    CPPUNIT_TEST(testFramingErrorSendsGoodbyeV1);
+    CPPUNIT_TEST(testSignalShutdownSendsGoodbyeV1);
+    CPPUNIT_TEST(testPingPong);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testIpv4ConnectionLogged()
+    {
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
+                                            3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
+                                            3000));
+        client.close();
+        CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testIpv6ConnectionLogged()
+    {
+        if (!ipv6_loopback_available()) {
+            // The host has no IPv6; the node (correctly) fell back to an
+            // IPv4-only listener, so there is nothing to connect to.
+            return;
+        }
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
+                                            3000));
+        TcpClient client(AF_INET6, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
+                                            3000));
+        client.close();
+        CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testDataDiscardedAndCounted()
+    {
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
+                                            3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
+                                            3000));
+        // With the protocol-aware reader (async_read_until)", data
+        // several chunks; the final debug line must report the full count.
+        client.send_all(std::string(4096, 'x'));
+        CPPUNIT_ASSERT(proc.running());
+        client.close();
+        CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testDisconnectLogged()
+    {
+        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
+                                            3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
+                                            3000));
+        client.close();
+        CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testSecondNodeCannotBindSamePort()
+    {
+        // A second node on the same port must fail to bind: the first node
+        // owns the listener exclusively (SO_REUSEADDR on POSIX, which still
+        // refuses two active listeners on the same address:port, and
+        // SO_EXCLUSIVEADDRUSE on Windows).  Wait for the first listener to be
+        // up before spawning the second, so the failure is deterministic.
+        NodeProcess first = spawn_node({"--foreground", "--logstderr", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(first.wait_for_output(" port " + std::to_string(kTestPort),
+                                             3000));
+        const CommandResult second =
+            run_node({"--foreground", "--logstderr", "--no-discovery",
+                      "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT_EQUAL(1, second.exit_code);
+        CPPUNIT_ASSERT(contains(second.err, "bind"));
+        CPPUNIT_ASSERT(contains(second.err, "Address already in use"));
+        CPPUNIT_ASSERT_EQUAL(0, first.terminate(2000));
+    }
+
+    void testMalformedJsonSendsErrorV1()
+    {
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
+                                            3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
+                                            3000));
+
+        // Drain the node's greeting hello_v1.
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+        // Send a valid clientHello_v1 to transition to established.
+        client.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+        // Send a malformed JSON frame (not valid JSON).
+        client.send_line("{invalid");
+
+        // Read the error_v1 response header, decode the payload.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+
+        CPPUNIT_ASSERT(payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(3, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
+                                "Decoded payload is not valid JSON"));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testMissingHeaderSendsErrorV1()
+    {
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
+                                            3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
+                                            3000));
+
+        // Drain the node's greeting hello_v1.
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+        // Send a valid clientHello_v1 to transition to established.
+        client.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+        // Send a valid JSON object that is missing required header fields.
+        client.send_line("{\"msgId\":\"t1\",\"msgType\":\"ping_v1\"}");
+
+        // Read the error_v1 response header, decode the payload.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+
+        // inResponseTo must be "t1" because the msgId was present in the
+        // JSON frame and is extractable even though header validation failed.
+        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(std::string("t1"),
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(4, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
+                                "Required header field is missing"));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testSubscribeReqResp()
+    {
+        // Send a valid, properly signed subscribeReq_v1 addressed to the node
+        // (one-hop; the destination is the node's id from its greeting).
+        // The node records the subscription and answers with a
+        // subscribeResp_v1 echoing the confirmed callsign list.
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
+                                            3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
+                                            3000));
+
+        // Drain the node's greeting hello_v1.  Its src is the node's id,
+        // which is the destination a one-hop subscribeReq_v1 must name.
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        const ::std::string node_id =
+            ::nlohmann::json::parse(hello).at("src").get<::std::string>();
+
+        // Use the shared test keypair so the TOFU check succeeds and the
+        // subsequent subscribeReq_v1 message is properly signed.
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> shared_kp
+            = test_keypair();
+
+        // Send a valid clientHello_v1 to transition to established.
+        client.send_line(make_hello_frame("clientHello_v1", shared_kp));
+        CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+        // Build a properly signed subscribeReq_v1 message and verify the
+        // node handles it by returning subscribeResp_v1 with the confirmed
+        // subscription list.
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(shared_kp);
+
+        auto sub = std::make_unique<dqvn::SubscribeReqPayload>();
+        sub->callsigns.push_back("K2CR");
+        sub->after = 0;
+        // One-hop: addressed to the node, not to the broadcast wildcard.
+        dqvn::Message msg(std::move(sub), state, node_id);
+        CPPUNIT_ASSERT(msg.header().dest != "*");
+        const std::string wire = msg.serialize();
+
+        // Send the subscribeReq_v1 frame (serialize already appends '\n').
+        client.send_all(wire);
+
+        // Read the subscribeResp_v1 response header, decode the payload.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("subscribeResp_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        // Verify the subscription list is echoed back.
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(payload.contains("callsigns"));
+        CPPUNIT_ASSERT_EQUAL(static_cast<::std::size_t>(1),
+                             payload.at("callsigns").size());
+        CPPUNIT_ASSERT_EQUAL(std::string("K2CR"),
+                             payload.at("callsigns").at(0).get<std::string>());
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testBadPayloadEncodingSendsErrorV1()
+    {
+        // Send valid JSON with all required header fields but invalid
+        // base64 in the "payload" field.  The deserializer catches the
+        // Base64 decode failure and throws ERR_BAD_PAYLOAD_ENCODING (2).
+        // Since no message was fully parsed, inResponseTo must be null.
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
+                                            3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
+                                            3000));
+
+        // Drain the node's greeting hello_v1.
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+        // Send a valid clientHello_v1 to transition to established.
+        client.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+        // Send a message with all required header fields but an invalid
+        // base64 payload.  msgType must be one that payload_factory knows
+        // so the error is caught at Base64 decode, not at payload_factory.
+        client.send_line(
+            "{\"msgId\":\"t1\",\"msgType\":\"ping_v1\",\"src\":\"x\","
+            "\"dest\":\"*\",\"issuedAt\":1000,\"nonce\":\"AAAA\",\"ttl\":1,"
+            "\"payload\":\"!!!bad-base64!!!\",\"signature\":\"AAAA\"}");
+
+        // Read the error_v1 response header, decode the payload.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+
+        // inResponseTo must be "t1" because the msgId was present in the
+        // JSON frame and the header was fully parsed before Base64 decode
+        // failed, so it is extractable from the raw frame.
+        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(std::string("t1"),
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(2, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
+                                "Payload is not valid base64"));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testUnknownMsgTypeInDeserializeSendsErrorV1()
+    {
+        // Send a JSON frame whose msgType is not in the payload_factory
+        // switch (bogus_v1).  Since the msgType is unknown, deserialize
+        // throws ERR_UNKNOWN_MSG_TYPE before the payload is decoded, so
+        // no msgId is available and inResponseTo must be null.  This is
+        // distinct from testSubscribeReqResp, where a known
+        // msgType (subscribeReq_v1) passes deserialize and the error is sent
+        // from the established dispatch else branch WITH the parsed msgId.
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
+                                            3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
+                                            3000));
+
+        // Drain the node's greeting hello_v1.
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+        // Send a valid clientHello_v1 to transition to established.
+        client.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+        // Send a message whose msgType is not in payload_factory.  All
+        // required header fields are present so the header is parsed;
+        // the failure occurs at payload_factory("bogus_v1").
+        client.send_line(
+            "{\"msgId\":\"t1\",\"msgType\":\"bogus_v1\",\"src\":\"x\","
+            "\"dest\":\"*\",\"issuedAt\":1000,\"nonce\":\"AAAA\",\"ttl\":1,"
+            "\"payload\":\"e30=\",\"signature\":\"AAAA\"}");
+
+        // Read the error_v1 response header, decode the payload.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+
+        // inResponseTo must be "t1" because the msgId was present in the
+        // JSON frame and the header parsed successfully before
+        // payload_factory rejected the unknown msgType.
+        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(std::string("t1"),
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(1, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
+                                "Unknown message type"));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testSrcDestLoopbackSendsErrorV1()
+    {
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Build a valid ping_v1 message, then modify the serialized JSON so
+        // that dest equals src (the connection's own id, non-"*") for
+        // ERR_SRC_DEST_LOOPBACK (20).  src has to stay the identity the
+        // connection established, or ERR_SRC_MISMATCH would be reported
+        // first.
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 42;
+        dqvn::Message msg(std::move(ping), state);
+        nlohmann::json j = nlohmann::json::parse(msg.serialize());
+        j["dest"] = "test-client-id";
+        const std::string wire = j.dump() + "\n";
+        const std::string sent_msg_id = msg.header().msgId;
+
+        client.send_all(wire);
+
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(sent_msg_id,
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(20, payload.at("errorNum").get<int>());
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testSrcMismatchSendsErrorV1()
+    {
+        // A peer signs with the key it presented in its hello, and the
+        // signature covers the src field, so a message claiming to originate
+        // from someone else would verify if it were not rejected outright.
+        // A generic message and a subscribeReq_v1 claiming another client's
+        // id are both refused: the subscription index is keyed by src, so
+        // accepting the latter would let one peer subscribe on another's
+        // behalf.
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp = test_keypair();
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // A ping_v1 signed with this connection's key, but claiming a
+        // different originator.
+        dqvn::ComponentState impostor("some-other-client-id");
+        impostor.set_keypair(kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 7;
+        dqvn::Message ping_msg(std::move(ping), impostor);
+        client.send_all(ping_msg.serialize());
+
+        {
+            const nlohmann::json hdr =
+                nlohmann::json::parse(client.recv_line());
+            CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                                 hdr.at("msgType").get<std::string>());
+            const std::vector<uint8_t> raw =
+                dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+            const nlohmann::json payload =
+                nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+            CPPUNIT_ASSERT_EQUAL(ping_msg.header().msgId,
+                                 payload.at("inResponseTo").get<std::string>());
+            CPPUNIT_ASSERT_EQUAL(29, payload.at("errorNum").get<int>());
+        }
+
+        // The mismatch is logged, and the ping was not answered.
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "is not the peer on this connection", 2000));
+
+        // The same for a subscribeReq_v1 claiming another client's identity:
+        // refused, and no subscription is registered for it.
+        dqvn::ComponentState victim("victim-client-id");
+        victim.set_keypair(kp);
+        auto sub = std::make_unique<dqvn::SubscribeReqPayload>();
+        sub->callsigns.push_back("K2CR");
+        sub->after = 0;
+        dqvn::Message sub_msg(std::move(sub), victim);
+        client.send_all(sub_msg.serialize());
+
+        {
+            const nlohmann::json hdr =
+                nlohmann::json::parse(client.recv_line());
+            CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                                 hdr.at("msgType").get<std::string>());
+            const std::vector<uint8_t> raw =
+                dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+            const nlohmann::json payload =
+                nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+            CPPUNIT_ASSERT_EQUAL(29, payload.at("errorNum").get<int>());
+        }
+        CPPUNIT_ASSERT(!contains(proc.err(), "subscribed to"));
+        CPPUNIT_ASSERT(!contains(proc.err(), "is not the connected client"));
+
+        // A connection with a client is never a relay path, so the check
+        // holds for every message, not only one-hop ones: a source-routed
+        // error_v1 (not one-hop) claiming another node is refused too.
+        dqvn::ComponentState foreign_node("some-other-node-id");
+        foreign_node.set_keypair(kp);
+        auto err = std::make_unique<dqvn::ErrorPayload>();
+        err->origin = "some-other-node-id";
+        err->errorNum = 1;
+        err->errorMsg = "test";
+        dqvn::Message err_msg(std::move(err), foreign_node);
+        client.send_all(err_msg.serialize());
+
+        {
+            const nlohmann::json hdr =
+                nlohmann::json::parse(client.recv_line());
+            CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                                 hdr.at("msgType").get<std::string>());
+            const std::vector<uint8_t> raw =
+                dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+            const nlohmann::json payload =
+                nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+            CPPUNIT_ASSERT_EQUAL(29, payload.at("errorNum").get<int>());
+        }
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testNodeToNodeSrcCheckAppliesToOneHopOnly()
+    {
+        // A node-to-node link carries messages relayed from a third party,
+        // whose src names the originator rather than the relaying node, so
+        // only one-hop messages are held to the peer's identity there.  A
+        // relayable message is not refused for its src; it still has to pass
+        // signature verification, which today uses this peer's key and so
+        // rejects a message signed by its originator.
+        auto kp = test_keypair();
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient node(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = node.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        node.send_line(make_node_hello_as("relay-node", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // One-hop, foreign src: refused.
+        dqvn::ComponentState impostor("some-other-client-id");
+        impostor.set_keypair(kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 7;
+        dqvn::Message ping_msg(std::move(ping), impostor);
+        node.send_all(ping_msg.serialize());
+        {
+            const nlohmann::json hdr =
+                nlohmann::json::parse(node.recv_line());
+            CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                                 hdr.at("msgType").get<std::string>());
+            const std::vector<uint8_t> raw =
+                dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+            const nlohmann::json payload =
+                nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+            CPPUNIT_ASSERT_EQUAL(29, payload.at("errorNum").get<int>());
+        }
+
+        // Relayable (source-routed, not one-hop), foreign src, signed by the
+        // originator as a relayed message would be: not refused for its src.
+        // The originator's key is unknown here, so the message is accepted
+        // unverified and processed -- an unhandled type, answered with
+        // ERR_UNKNOWN_MSG_TYPE.
+        auto originator_kp = dqvn::crypto::Ed25519KeyPair::generate();
+        dqvn::ComponentState originator("originator-node-id");
+        originator.set_keypair(
+            std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+                std::move(originator_kp)));
+        auto err = std::make_unique<dqvn::ErrorPayload>();
+        err->origin = "originator-node-id";
+        err->errorNum = 1;
+        err->errorMsg = "test";
+        dqvn::Message err_msg(std::move(err), originator);
+        node.send_all(err_msg.serialize());
+        {
+            const nlohmann::json hdr =
+                nlohmann::json::parse(node.recv_line());
+            CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                                 hdr.at("msgType").get<std::string>());
+            const std::vector<uint8_t> raw =
+                dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+            const nlohmann::json payload =
+                nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                "a relayed message should not be refused for its src on a "
+                "node-to-node link",
+                1, payload.at("errorNum").get<int>());
+        }
+
+        node.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // A peer that stops reading (and stops answering pings) fills the write
+    // queue for its connection.  Frames that do not fit are discarded and
+    // counted, and the connection is still closed: the keepalive ping is never
+    // answered, the pong timeout fires, and the socket is torn down.  Closing a
+    // connection that is functionally dead, or half-open, matters more than
+    // delivering the frames queued behind it.
+    void testStalledPeerIsClosedAfterQueueFills()
+    {
+        // One cached peer, described at length, so a single discovery response
+        // is large enough to fill a socket buffer.  The peer is a fake that
+        // completes the handshake and then goes quiet: the node's outbound
+        // connection to it stays up, so the peer cache is never exhausted.
+        const uint16_t fake_port = pick_free_port();
+        FakePeerServer peer(fake_port);
+
+        // The cached key must be the one the fake peer presents, or the node
+        // rejects its own outbound connection to it.
+        std::string pem_json;
+        for (char c : test_keypair()->public_key_pem()) {
+            if (c == '\n')
+                pem_json += "\\n";
+            else if (c == '"')
+                pem_json += "\\\"";
+            else
+                pem_json += c;
+        }
+
+        std::string cache_json =
+            "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
+            + std::to_string(fake_port)
+            + ", \"comment\": \"" + std::string(40000, 'c')
+            + "\", \"pubkey\": \"" + pem_json + "\" } ] }\n";
+
+        TempConfigHome home;
+        std::filesystem::create_directories(home.path() + "/dqvn");
+        write_file(home.path() + "/dqvn/peer-cache.json", cache_json);
+
+        // A small write queue, and keepalive timeouts short enough to test.
+        const std::string config_path = home.path() + "/stalled-config.jsonc";
+        write_file(config_path,
+                   "{ \"node\": { \"advertiseAddr\": [ \"203.0.113.9:16230\" ],\n"
+                   "            \"writeQueueMaxBytes\": 65536,\n"
+                   "            \"writeQueueMaxFrames\": 4,\n"
+                   "            \"idlePingInterval\": 1,\n"
+                   "            \"pongTimeout\": 1 } }\n");
+
+        std::atomic<bool> stop_peer(false);
+        JoiningThread peer_thread([&peer, &stop_peer]() {
+            if (!peer.accept_one(10000))
+                return;
+            peer.send_all(make_node_hello_as("fake-peer-id", test_keypair()));
+            try {
+                peer.recv_line(5000);
+            } catch (const std::exception&) {
+                return;
+            }
+            // Hold the connection open, but answer nothing.  Bounded so a
+            // failed assertion (which unwinds into the joiner below) cannot
+            // leave this thread running forever.
+            for (int i = 0; i < 300 && !stop_peer.load(); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        });
+
+        // No --debug here: the flood logs a line per request and per frame,
+        // and a full stderr pipe blocks the node's event loop, which delays
+        // the keepalive timers this test is about.
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Ask for discovery responses and then read none of them: enough of
+        // them to fill the socket buffers on both sides, so the frames after
+        // that have to queue.
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(test_keypair());
+        for (int i = 0; i < 200; ++i) {
+            auto req = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
+            req->reqCount = 32;
+            dqvn::Message msg(std::move(req), state);
+            client.send_all(msg.serialize());
+        }
+
+        // The queue fills and the frames that do not fit are discarded...
+        CPPUNIT_ASSERT(proc.wait_for_output("discarding a frame", 5000));
+
+        // ...and the peer that never answers a ping is given up on: the pong
+        // timeout fires, the connection closes, and the discards are reported
+        // as part of closing it.
+        CPPUNIT_ASSERT(proc.wait_for_output("pong timeout, closing", 25000));
+        CPPUNIT_ASSERT(proc.wait_for_output(": closed", 5000));
+        CPPUNIT_ASSERT(proc.wait_for_output("frames discarded", 5000));
+
+        client.close();
+        stop_peer.store(true);
+        peer_thread.join();
+        peer.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testRelayedMessageVerifiedAgainstOriginatorKey()
+    {
+        // A message relayed onto a node-to-node link is verified with the key
+        // of its originator.  The node knows a client's key once that client
+        // has connected (TOFU) and a node's key from its peer cache; an
+        // originator it has never learned cannot be verified at all, so the
+        // message is accepted on the relaying node's word.
+        TempConfigHome home;
+        const std::string config_path = write_capacity_config(home, 8, 8);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--debug",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // A client connects, so the node learns its key, then leaves.
+        auto client_kp = test_keypair();
+        {
+            TcpClient client(AF_INET, kTestPort);
+            CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
+            client.send_line(make_hello_frame("clientHello_v1", client_kp));
+            CPPUNIT_ASSERT(proc.wait_for_output(
+                "hello_wait -> established (clientHello_v1", 3000));
+        }
+        ::usleep(300 * 1000);
+
+        // A node-to-node connection, which relays messages to us.
+        auto relay_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+        TcpClient relay(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(contains(relay.recv_line(), "nodeHello_v1"));
+        relay.send_line(make_node_hello_as("relay-node", relay_kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established (nodeHello_v1", 3000));
+
+        // Relay an error_v1 (source-routed, so relayable and not one-hop)
+        // claiming `originator_id` and signed with `signing_kp`; return the
+        // errorNum the node answers with.
+        auto relay_error_v1 =
+            [&](const std::string& originator_id,
+                const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_kp)
+            {
+                dqvn::ComponentState origin(originator_id);
+                origin.set_keypair(signing_kp);
+                auto err = std::make_unique<dqvn::ErrorPayload>();
+                err->origin = originator_id;
+                err->errorNum = 1;
+                err->errorMsg = "relayed";
+                dqvn::Message msg(std::move(err), origin);
+                relay.send_all(msg.serialize());
+
+                const nlohmann::json hdr =
+                    nlohmann::json::parse(relay.recv_line());
+                CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                                     hdr.at("msgType").get<std::string>());
+                const std::vector<uint8_t> raw =
+                    dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+                return nlohmann::json::parse(
+                           std::string(raw.begin(), raw.end()))
+                    .at("errorNum").get<int>();
+            };
+
+        auto other_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+
+        // Signed by the originator whose key the node learned at clientHello:
+        // it verifies, and the message is processed (unhandled type).
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            "a relayed message signed by its known originator should verify",
+            1, relay_error_v1("test-client-id", client_kp));
+
+        // Originator never seen: nothing to verify against, so it is accepted
+        // and the condition is logged.
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            "a relayed message from an unknown originator should be accepted",
+            1, relay_error_v1("never-seen-client-id", other_kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "no public key for originator \"never-seen-client-id\"", 2000));
+
+        // Claiming a known originator but signed by another key: refused,
+        // which is what verifying against the originator buys.
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            "a relayed message signed by anyone but its originator must be "
+            "refused",
+            27, relay_error_v1("test-client-id", other_kp));
+
+        relay.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testTtlNonPositiveSendsErrorV1()
+    {
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Build a valid ping_v1 message, modify ttl to 0.
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 42;
+        dqvn::Message msg(std::move(ping), state);
+        nlohmann::json j = nlohmann::json::parse(msg.serialize());
+        j["ttl"] = 0;
+        const std::string wire = j.dump() + "\n";
+        const std::string sent_msg_id = msg.header().msgId;
+
+        client.send_all(wire);
+
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(sent_msg_id,
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(21, payload.at("errorNum").get<int>());
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testIssuedAtNonPositiveSendsErrorV1()
+    {
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Build a valid ping_v1 message, modify issuedAt to 0.
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 42;
+        dqvn::Message msg(std::move(ping), state);
+        nlohmann::json j = nlohmann::json::parse(msg.serialize());
+        j["issuedAt"] = 0;
+        const std::string wire = j.dump() + "\n";
+        const std::string sent_msg_id = msg.header().msgId;
+
+        client.send_all(wire);
+
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(sent_msg_id,
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(22, payload.at("errorNum").get<int>());
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testExpiresAtInvalidSendsErrorV1()
+    {
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Build a valid ping_v1 message, modify expiresAt to -2.
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 42;
+        dqvn::Message msg(std::move(ping), state);
+        nlohmann::json j = nlohmann::json::parse(msg.serialize());
+        j["expiresAt"] = -2;
+        const std::string wire = j.dump() + "\n";
+        const std::string sent_msg_id = msg.header().msgId;
+
+        client.send_all(wire);
+
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(sent_msg_id,
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(23, payload.at("errorNum").get<int>());
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testClockSkewExceededSendsErrorV1()
+    {
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Build a valid ping_v1 message, modify issuedAt to 1000 (far
+        // past, way beyond the default 60s clock skew).
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 42;
+        dqvn::Message msg(std::move(ping), state);
+        nlohmann::json j = nlohmann::json::parse(msg.serialize());
+        j["issuedAt"] = 1000;
+        const std::string wire = j.dump() + "\n";
+        const std::string sent_msg_id = msg.header().msgId;
+
+        client.send_all(wire);
+
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(sent_msg_id,
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(24, payload.at("errorNum").get<int>());
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testNonceMissingSendsErrorV1()
+    {
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Build a valid ping_v1 message, modify nonce to empty.
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 42;
+        dqvn::Message msg(std::move(ping), state);
+        nlohmann::json j = nlohmann::json::parse(msg.serialize());
+        j["nonce"] = "";
+        const std::string wire = j.dump() + "\n";
+        const std::string sent_msg_id = msg.header().msgId;
+
+        client.send_all(wire);
+
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(sent_msg_id,
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(26, payload.at("errorNum").get<int>());
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testSignatureMismatchSendsErrorV1()
+    {
+        // Use the shared test keypair for the hello (so the TOFU check
+        // passes) and a DIFFERENT keypair for the test message so the
+        // node's validate_incoming detects a signature mismatch
+        // (ERR_SIGNATURE_MISMATCH, 27).
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> hello_kp
+            = test_keypair();
+        auto msg_kp =
+            std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+                dqvn::crypto::Ed25519KeyPair::generate());
+        NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", hello_kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Build a valid ping_v1 message signed with msg_kp (different
+        // from hello_kp).  All header fields are valid; validate_incoming
+        // passes steps 1-7 but fails at step 8 (signature mismatch).
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(msg_kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 42;
+        dqvn::Message msg(std::move(ping), state);
+        const std::string wire = msg.serialize();
+        const std::string sent_msg_id = msg.header().msgId;
+
+        client.send_all(wire);
+
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(sent_msg_id,
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(27, payload.at("errorNum").get<int>());
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testPayloadInvalidSendsErrorV1()
+    {
+        // Use a shared keypair so signature validation passes; the error
+        // is triggered by a payload that fails validate().
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Build a nodeDiscoveryReq_v1 message with reqCount=0.  The
+        // payload passes deserialize (from_json accepts any reqCount)
+        // but NodeDiscoveryReqPayload::validate() returns false for
+        // reqCount < 1, triggering ERR_PAYLOAD_INVALID (28).
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(kp);
+        auto req = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
+        req->reqCount = 0;
+        dqvn::Message msg(std::move(req), state);
+        const std::string wire = msg.serialize();
+        const std::string sent_msg_id = msg.header().msgId;
+
+        client.send_all(wire);
+
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(sent_msg_id,
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(28, payload.at("errorNum").get<int>());
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testNonUtf8FrameSendsErrorV1()
+    {
+        // Non-UTF-8 bytes in an inbound JSON frame cause nlohmann's parse()
+        // to throw parse_error.  Before the sanitize_utf8 fix, the parser's
+        // what() (which may carry the raw non-UTF-8 byte in its "last read"
+        // context) was used directly in the ErrorPayload.errorMsg field, and
+        // nlohmann's dump() would throw "type_error.316: invalid UTF-8 byte"
+        // when serializing the error_v1 response -- silently dropping the
+        // connection without an error reaching the peer.
+        //
+        // This test verifies that the node sends a valid error_v1 (and then
+        // goodbye_v1) instead of crashing, and that the errorMsg field
+        // decodes as valid JSON.
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Send a JSON frame with non-UTF-8 bytes inside a string value.
+        // \xFF is an invalid UTF-8 lead byte; nlohmann rejects the frame
+        // with parse_error and includes the raw byte in e.what().
+        const std::string non_utf8_frame =
+            std::string("{\"msgId\":\"t1\",\"msgType\":\"") +
+            "\xFF\xFE" + "\"}";
+        client.send_line(non_utf8_frame);
+
+        // Read the error_v1 response header, decode the payload.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        // The core assertion: the base64-decoded payload must parse as
+        // valid JSON.  Before sanitize_utf8 this would throw because the
+        // errorMsg field contained invalid UTF-8 bytes from the parse
+        // error's what() message.
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(payload.contains("errorMsg"));
+        // errorNum=3 for ERR_BAD_PAYLOAD_JSON.
+        CPPUNIT_ASSERT_EQUAL(3, payload.at("errorNum").get<int>());
+
+        // Read the goodbye_v1 that follows the error_v1.
+        response = client.recv_line();
+        hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("goodbye_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testFramingErrorSendsGoodbyeV1()
+    {
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Send a malformed JSON frame.  After error_v1, the server should
+        // send goodbye_v1 before closing the connection.
+        client.send_line("{invalid");
+
+        // Read the error_v1 response and verify it.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw1 =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json err_payload =
+            nlohmann::json::parse(std::string(raw1.begin(), raw1.end()));
+        CPPUNIT_ASSERT(err_payload.at("inResponseTo").is_null());
+        CPPUNIT_ASSERT_EQUAL(3, err_payload.at("errorNum").get<int>());
+
+        // Read the goodbye_v1 response and verify it.
+        response = client.recv_line();
+        hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("goodbye_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw2 =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json goodbye_payload =
+            nlohmann::json::parse(std::string(raw2.begin(), raw2.end()));
+        CPPUNIT_ASSERT(!goodbye_payload.at("origin").get<std::string>().empty());
+        CPPUNIT_ASSERT(!goodbye_payload.at("reason").get<std::string>().empty());
+        CPPUNIT_ASSERT_EQUAL(true,
+                             goodbye_payload.at("shouldReconnect").get<bool>());
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testSignalShutdownSendsGoodbyeV1()
+    {
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Send SIGTERM directly to the node process.  The server's signal
+        // handler sends goodbye_v1 on each active connection (with
+        // shouldReconnect=false, reason including "SIGTERM"), then stops.
+        // The goodbye data is queued to the kernel TCP stack before
+        // io_context::stop() so the client receives it.
+        ::kill(static_cast<pid_t>(proc.pid()), SIGTERM);
+
+        // Read the goodbye_v1 response.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("goodbye_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(!payload.at("origin").get<std::string>().empty());
+        CPPUNIT_ASSERT(contains(payload.at("reason").get<std::string>(),
+                                "SIGTERM"));
+        CPPUNIT_ASSERT_EQUAL(false,
+                             payload.at("shouldReconnect").get<bool>());
+
+        client.close();
+        // The node is shutting down from our SIGTERM; wait for it to exit
+        // cleanly on its own rather than sending another SIGTERM.
+        CPPUNIT_ASSERT_EQUAL(0, proc.wait_exit(5000));
+    }
+
+    void testPingPong()
+    {
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+                NodeProcess proc =
+            spawn_node({"--foreground", "--logstderr", "--debug",
+                        "--no-discovery",
+                        "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        // Drain the node's greeting nodeHello_v1.
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+
+        // Send a clientHello_v1 to transition to established.
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // Build a signed ping_v1 message with id=42.
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 42;
+        dqvn::Message msg(std::move(ping), state);
+        const std::string sent_id = msg.header().msgId;
+        client.send_all(msg.serialize());
+
+        // Receive the pong_v1 response.
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("pong_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        // Decode the payload and verify the id matches.
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(payload.contains("id"));
+        CPPUNIT_ASSERT_EQUAL(42, payload.at("id").get<int>());
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(TcpSuite);

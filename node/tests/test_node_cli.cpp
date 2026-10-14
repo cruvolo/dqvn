@@ -1,0 +1,289 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: GPLv3 only
+//
+// Command-line surface: usage/version output, the logging the daemon
+// options configure, and the rejection of invalid input.  These are the
+// tests that run the node to completion rather than leaving it up.
+
+#include "test_node_common.h"
+
+#include <cppunit/extensions/HelperMacros.h>
+
+using namespace dqvn_node_test;
+
+// Suite for the top-level command-line surface: usage text and version output.
+class UsageSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(UsageSuite);
+    CPPUNIT_TEST(testHelpListsOptions);
+    CPPUNIT_TEST(testShortHelp);
+    CPPUNIT_TEST(testVersionOption);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testHelpListsOptions()
+    {
+        const CommandResult r = run_node({"--help"});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "Usage: dqvn-node"));
+        for (const char* opt :
+             {"--help", "--version", "--debug", "--quiet", "--foreground",
+              "--logstderr", "--logstdout", "--no-discovery", "--config",
+              "--listenAddr", "--listenPort"}) {
+            CPPUNIT_ASSERT_MESSAGE(std::string("help omits ") + opt,
+                                   contains(r.out, opt));
+        }
+        CPPUNIT_ASSERT(r.err.empty());
+    }
+
+    void testShortHelp()
+    {
+        const CommandResult r = run_node({"-h"});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "Usage: dqvn-node"));
+        CPPUNIT_ASSERT(r.err.empty());
+    }
+
+    void testVersionOption()
+    {
+        const CommandResult r = run_node({"--version"});
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "dqvn-node"));
+        CPPUNIT_ASSERT(r.err.empty());
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(UsageSuite);
+
+// Suite for the logging the daemon options configure: by default the node
+// daemonizes and logs to a file; --foreground keeps it attached to the
+// terminal (logging still to disk unless --logstderr or --logstdout reroutes
+// it to the console).  The --debug/--quiet switches set the severity floor.
+// The console-routing tests use --foreground so the node does not detach, and
+// every test that spawns a live node terminates it with SIGTERM once the
+// expected output has been observed.
+class LoggingSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(LoggingSuite);
+    CPPUNIT_TEST(testDefaultDaemonizesToDisk);
+    CPPUNIT_TEST(testForegroundLogsToDisk);
+    CPPUNIT_TEST(testForegroundLogstderr);
+    CPPUNIT_TEST(testForegroundLogstdout);
+    CPPUNIT_TEST(testDebugLowersLogFloor);
+    CPPUNIT_TEST(testQuietSuppressesInfo);
+    CPPUNIT_TEST(testQuietWinsWhenBothGiven);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testDefaultDaemonizesToDisk()
+    {
+        // Without --foreground the node daemonizes: the invoking process
+        // returns immediately, and the daemon writes to the log file, which
+        // appears asynchronously.  The only output the invoking process sees
+        // is the configuration's pre-init diagnostics on standard error.
+        TempConfigHome home;
+        const CommandResult r =
+            run_node_with_config_home({"--no-discovery"}, home.path());
+        CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+        CPPUNIT_ASSERT(r.out.empty());
+        CPPUNIT_ASSERT(contains(r.err, "Loading configuration from"));
+        const std::string log_path =
+            home.path() + "/dqvn/logs/dqvn-node.log";
+        CPPUNIT_ASSERT_MESSAGE("daemon did not write its log file",
+                               wait_for_file_contains(log_path,
+                                                      "dqvn-node starting",
+                                                      5000));
+        // The daemon double-forks away from the invoking child, so the pid in
+        // the log cannot be compared to the child's; just require a valid one.
+        const std::string log = read_file(log_path);
+        const long daemon_pid = pid_from_log(log);
+        CPPUNIT_ASSERT(daemon_pid > 0);
+        // The daemon now runs a persistent event loop (the TCP listener).
+        // Reap it so the test leaves no stray node holding port 16230.
+        CPPUNIT_ASSERT_MESSAGE("daemon did not exit after SIGTERM",
+                               wait_for_process_gone(daemon_pid, 5000));
+    }
+
+    void testForegroundLogsToDisk()
+    {
+        // --foreground keeps the node attached, but logging still defaults to
+        // the file: the console stays silent apart from the configuration's
+        // pre-init diagnostics on standard error.
+        TempConfigHome home;
+        NodeProcess proc =
+            spawn_node_with_config_home({"--foreground", "--no-discovery",
+                              "--listenPort", std::to_string(kTestPort)},
+                             home.path());
+        const std::string log_path =
+            home.path() + "/dqvn/logs/dqvn-node.log";
+        CPPUNIT_ASSERT_MESSAGE("node did not write its log file",
+                               wait_for_file_contains(log_path,
+                                                      "dqvn-node starting",
+                                                      2000));
+        // In foreground mode the process that writes the log is the child this
+        // test spawned, so the logged pid must match exactly.
+        CPPUNIT_ASSERT_EQUAL(proc.pid(), pid_from_log(read_file(log_path)));
+        CPPUNIT_ASSERT(proc.out().empty());
+        // The configuration's pre-init diagnostics are the only stderr output.
+        // wait_for_file_contains above never drains the child's pipes, so wait
+        // for (and drain) the message here before asserting on stderr.
+        CPPUNIT_ASSERT(proc.wait_for_output("Loading configuration from", 2000));
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testForegroundLogstderr()
+    {
+        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output("dqvn-node starting", 3000));
+        // The logged pid is the node process's own, which in foreground mode
+        // is the child this test spawned.
+        CPPUNIT_ASSERT_EQUAL(proc.pid(), pid_from_log(proc.err()));
+        CPPUNIT_ASSERT(proc.out().empty());
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testForegroundLogstdout()
+    {
+        NodeProcess proc = spawn_node({"--foreground", "--logstdout", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output("dqvn-node starting", 3000));
+        CPPUNIT_ASSERT_EQUAL(proc.pid(), pid_from_log(proc.out()));
+        // The node's own logs all go to stdout; the only stderr output is the
+        // configuration's pre-init diagnostics, emitted before --logstdout
+        // takes effect.
+        CPPUNIT_ASSERT(contains(proc.err(), "Loading configuration from"));
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testDebugLowersLogFloor()
+    {
+        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
+            "--listenPort", std::to_string(kTestPort)});
+        CPPUNIT_ASSERT(proc.wait_for_output("[debug]", 3000));
+        CPPUNIT_ASSERT(contains(proc.err(), "node debug logging enabled"));
+        CPPUNIT_ASSERT_EQUAL(proc.pid(), pid_from_log(proc.err()));
+        CPPUNIT_ASSERT(proc.out().empty());
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testQuietSuppressesInfo()
+    {
+        // Quiet mode should produce no console output at all; give the node a
+        // moment to start and stay silent.  The process must still be alive
+        // (it runs the event loop), proving it did not crash on the config.
+        // A private config home with a seedless network keeps the node from
+        // dialing the operator's real peers (see write_quiet_logging_config).
+        TempConfigHome home;
+        const std::string config_path = write_quiet_logging_config(home);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--quiet",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(!proc.wait_for_output("dqvn-node", 500));
+        CPPUNIT_ASSERT(proc.out().empty());
+        CPPUNIT_ASSERT(proc.err().empty());
+        CPPUNIT_ASSERT(proc.running());
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testQuietWinsWhenBothGiven()
+    {
+        // Same hermetic setup as testQuietSuppressesInfo: --quiet must win
+        // over --debug and stay silent, even though the node would otherwise
+        // dial the operator's cached peers at startup.
+        TempConfigHome home;
+        const std::string config_path = write_quiet_logging_config(home);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--quiet",
+             "--debug", "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(!proc.wait_for_output("dqvn-node", 500));
+        CPPUNIT_ASSERT(proc.out().empty());
+        CPPUNIT_ASSERT(proc.err().empty());
+        CPPUNIT_ASSERT(proc.running());
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(LoggingSuite);
+
+// Suite for invalid input: unknown options, stray positional arguments, and
+// invalid option combinations are rejected with a nonzero exit and a message
+// on stderr.
+class ErrorSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ErrorSuite);
+    CPPUNIT_TEST(testUnknownOption);
+    CPPUNIT_TEST(testStrayArgument);
+    CPPUNIT_TEST(testStrayArgumentWithDebug);
+    CPPUNIT_TEST(testLogstderrRequiresForeground);
+    CPPUNIT_TEST(testLogstdoutRequiresForeground);
+    CPPUNIT_TEST(testLogstdoutAndLogstderrTogether);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testUnknownOption()
+    {
+        const CommandResult r = run_node({"--frobnicate"});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "--frobnicate"));
+        CPPUNIT_ASSERT(contains(r.err, "Usage: dqvn-node"));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+
+    void testStrayArgument()
+    {
+        const CommandResult r = run_node({"strayarg"});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "unexpected argument"));
+        CPPUNIT_ASSERT(contains(r.err, "strayarg"));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+
+    void testStrayArgumentWithDebug()
+    {
+        // A stray argument is rejected regardless of other options: the check
+        // runs before logging is initialized, so no log lines are emitted.
+        const CommandResult r = run_node({"--debug", "strayarg"});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "unexpected argument"));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+
+    void testLogstderrRequiresForeground()
+    {
+        // Console log routing only makes sense while the node stays attached;
+        // without --foreground it would daemonize into the background.
+        const CommandResult r = run_node({"--logstderr"});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "--logstderr"));
+        CPPUNIT_ASSERT(contains(r.err, "--foreground"));
+        CPPUNIT_ASSERT(contains(r.err, "Usage: dqvn-node"));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+
+    void testLogstdoutRequiresForeground()
+    {
+        const CommandResult r = run_node({"--logstdout"});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "--logstdout"));
+        CPPUNIT_ASSERT(contains(r.err, "--foreground"));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+
+    void testLogstdoutAndLogstderrTogether()
+    {
+        // Both console destinations at once is rejected even in foreground
+        // mode, where each would otherwise be valid.
+        const CommandResult r =
+            run_node({"--foreground", "--logstdout", "--logstderr"});
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "--logstdout"));
+        CPPUNIT_ASSERT(contains(r.err, "--logstderr"));
+        CPPUNIT_ASSERT(contains(r.err, "Usage: dqvn-node"));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(ErrorSuite);

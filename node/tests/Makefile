@@ -20,7 +20,9 @@ INCPATH += $(INC_CPPUNIT)
 # test process, and the spawned child inherits it via exec.
 CPPFLAGS += -DDQVN_NODE_BIN='"$(TOPDIR)/node/src/$(OUTDIR)/dqvn-node$E"'
 
-dqvn-node-test_CXXFILES = test_node.cpp
+dqvn-node-test_CXXFILES = test_node_main.cpp test_node_common.cpp test_node_cli.cpp \
+	test_node_config.cpp test_node_discovery.cpp test_node_tcp.cpp test_node_peer.cpp \
+	test_node_capacity.cpp test_node_client_cache.cpp
 dqvn-node-test_OBJS = $(dqvn-node-test_CXXFILES:.cpp=$O)
 dqvn-node-test_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT)
 dqvn-node-test_LDPATH = $(LIB_DQVN_LDPATH)

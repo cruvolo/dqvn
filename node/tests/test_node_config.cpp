@@ -1,0 +1,373 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: GPLv3 only
+//
+// Configuration loading, the --listenAddr/--listenPort overrides, and the
+// node identity generated on first startup.
+
+#include "test_node_common.h"
+
+#include <cppunit/extensions/HelperMacros.h>
+
+using namespace dqvn_node_test;
+
+// Suite for the node's configuration loading: on first run the node writes the
+// built-in default to the platform config directory, a --config option selects
+// an alternate file whose settings the node uses (the listen port here), and a
+// bad configuration is rejected on stderr before the node starts.
+class ConfigSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ConfigSuite);
+    CPPUNIT_TEST(testDefaultConfigCreated);
+    CPPUNIT_TEST(testCustomConfigListenPort);
+    CPPUNIT_TEST(testCustomConfigListenAddr);
+    CPPUNIT_TEST(testBindAddressNotLocal);
+    CPPUNIT_TEST(testMissingNetworkProfileFatal);
+    CPPUNIT_TEST(testBadConfigRejected);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testDefaultConfigCreated();
+    void testCustomConfigListenPort();
+    void testCustomConfigListenAddr();
+    void testBindAddressNotLocal();
+    void testMissingNetworkProfileFatal();
+    void testBadConfigRejected();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
+
+void
+ConfigSuite::testDefaultConfigCreated()
+{
+    // With no configuration file present, the node writes the built-in default
+    // (config-default.jsonc) to the platform config directory on first run,
+    // before it starts logging.
+    TempConfigHome home;
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--foreground", "--logstderr", "--no-discovery",
+         "--listenPort", std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output("dqvn-node starting", 3000));
+    const std::string config_path = home.path() + "/dqvn/config.jsonc";
+    CPPUNIT_ASSERT_MESSAGE("node did not create its default configuration file",
+                           wait_for_file_contains(config_path, "\"network\"", 2000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+ConfigSuite::testCustomConfigListenPort()
+{
+    // A --config file overrides the node's settings: the node binds the
+    // file's node.listenPort instead of the network profile's default.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/custom-config.jsonc";
+    write_file(config_path, "{ \"node\": { \"listenPort\": 16231 } }\n");
+    NodeProcess proc = spawn_node({"--config", config_path, "--foreground", "--logstderr", "--no-discovery"});
+    CPPUNIT_ASSERT(proc.wait_for_output(" port 16231", 3000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+ConfigSuite::testCustomConfigListenAddr()
+{
+    // A node.listenAddr of "127.0.0.1" binds only loopback: the listener log
+    // reports the specific address (not the wildcard), and a loopback
+    // connection is accepted.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/listen-addr-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\", \"node\": { \"listenAddr\": \"127.0.0.1\" } }\n");
+    NodeProcess proc = spawn_node({"--config", config_path, "--foreground",
+                                   "--logstderr", "--no-discovery",
+                                   "--listenPort", std::to_string(kTestPort)});
+    CPPUNIT_ASSERT(proc.wait_for_output("127.0.0.1 port " + std::to_string(kTestPort), 3000));
+    TcpClient client(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(proc.wait_for_output(": accepted",
+                                        3000));
+    client.close();
+    CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+ConfigSuite::testBindAddressNotLocal()
+{
+    // A bind address that no local interface owns (8.8.8.8, a well-known
+    // public resolver) fails the bind with EADDRNOTAVAIL on every host, so
+    // the node exits nonzero and the error names the address: a bind failure
+    // is fatal, not a fallback to the wildcard.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/bind-fail-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\", \"node\": { \"listenAddr\": \"8.8.8.8\" } }\n");
+    const CommandResult r = run_node({"--config", config_path, "--foreground",
+                                      "--logstderr", "--no-discovery"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "8.8.8.8"));
+}
+
+void
+ConfigSuite::testMissingNetworkProfileFatal()
+{
+    // A configured network name that matches no "networks" entry is a
+    // configuration error: the node fails before starting (and before
+    // daemonization, so the error reaches the terminal) instead of falling
+    // back to the default port.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/missing-network-config.jsonc";
+    write_file(config_path, "{ \"network\": \"nosuch\" }\n");
+    const CommandResult r = run_node({"--config", config_path});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "network profile"));
+    CPPUNIT_ASSERT(r.out.empty());
+}
+
+void
+ConfigSuite::testBadConfigRejected()
+{
+    // A malformed --config file is reported on stderr and the node exits
+    // nonzero before starting.  The failure happens before daemonization, so
+    // the invoking process carries the error out.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/bad-config.jsonc";
+    write_file(config_path, "{ \"network\": ");
+    const CommandResult r = run_node({"--config", config_path});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "Config"));
+    CPPUNIT_ASSERT(contains(r.err, "cannot parse"));
+    CPPUNIT_ASSERT(r.out.empty());
+}
+
+// Suite for the --listenAddr/--listenPort command-line overrides: each overrides
+// the configuration file's node.listenAddr / node.listenPort, and the two
+// compose.  The values are validated on the terminal before daemonization, so
+// a malformed value exits nonzero on stderr instead of surfacing only in the
+// daemon's log.
+class BindSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(BindSuite);
+    CPPUNIT_TEST(testBindPortOverridesDefault);
+    CPPUNIT_TEST(testBindPortOverridesConfig);
+    CPPUNIT_TEST(testBindAddrOverridesConfig);
+    CPPUNIT_TEST(testBindAddrAndPortTogether);
+    CPPUNIT_TEST(testBindPortZeroRejected);
+    CPPUNIT_TEST(testBindPortNonNumericRejected);
+    CPPUNIT_TEST(testBindPortOutOfRangeRejected);
+    CPPUNIT_TEST(testBindAddrInvalidRejected);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testBindPortOverridesDefault();
+    void testBindPortOverridesConfig();
+    void testBindAddrOverridesConfig();
+    void testBindAddrAndPortTogether();
+    void testBindPortZeroRejected();
+    void testBindPortNonNumericRejected();
+    void testBindPortOutOfRangeRejected();
+    void testBindAddrInvalidRejected();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(BindSuite);
+
+void
+BindSuite::testBindPortOverridesDefault()
+{
+    // --listenPort overrides the network profile's default node port (16230 for
+    // the built-in "test" network): the listener log reports the overridden
+    // port, whatever the configuration says.
+    NodeProcess proc = spawn_node(
+        {"--foreground", "--logstderr", "--no-discovery", "--listenPort", "16241"});
+    CPPUNIT_ASSERT(proc.wait_for_output(" port 16241", 3000));
+    CPPUNIT_ASSERT(!proc.wait_for_output(" port " + std::to_string(kTestPort), 500));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+BindSuite::testBindPortOverridesConfig()
+{
+    // A config file's node.listenPort is itself overridden by --listenPort.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/bind-port-config.jsonc";
+    write_file(config_path, "{ \"node\": { \"listenPort\": 16242 } }\n");
+    NodeProcess proc = spawn_node({"--config", config_path, "--foreground",
+                                   "--logstderr", "--no-discovery",
+                                   "--listenPort", "16241"});
+    CPPUNIT_ASSERT(proc.wait_for_output(" port 16241", 3000));
+    CPPUNIT_ASSERT(!proc.wait_for_output(" port 16242", 500));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+BindSuite::testBindAddrOverridesConfig()
+{
+    // A config file's node.listenAddr is overridden by --listenAddr.  The
+    // configured address (8.8.8.8, owned by no local interface) would fail
+    // the bind; the CLI value wins and the node comes up on loopback.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/bind-addr-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\", \"node\": { \"listenAddr\": \"8.8.8.8\" } }\n");
+    NodeProcess proc = spawn_node({"--config", config_path, "--foreground",
+                                   "--logstderr", "--no-discovery",
+                                   "--listenAddr", "127.0.0.1",
+                                   "--listenPort", std::to_string(kTestPort)});
+    CPPUNIT_ASSERT(proc.wait_for_output("127.0.0.1 port " + std::to_string(kTestPort), 3000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+BindSuite::testBindAddrAndPortTogether()
+{
+    // The two options compose: the listener binds the given address and port.
+    NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--no-discovery",
+                                   "--listenAddr", "127.0.0.1",
+                                   "--listenPort", "16241"});
+    CPPUNIT_ASSERT(proc.wait_for_output("127.0.0.1 port 16241", 3000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+BindSuite::testBindPortZeroRejected()
+{
+    // Port 0 is a valid uint16_t, so program_options accepts it; the node
+    // rejects it explicitly, matching the configuration's 1-65535 rule (an
+    // advertised port of 0 would make the node unreachable on IRC).
+    const CommandResult r = run_node({"--listenPort", "0"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "listenPort"));
+    CPPUNIT_ASSERT(contains(r.err, "1 to 65535"));
+    CPPUNIT_ASSERT(r.out.empty());
+}
+
+void
+BindSuite::testBindPortNonNumericRejected()
+{
+    // Program_options rejects a non-numeric port at parse time.
+    const CommandResult r = run_node({"--listenPort", "abc"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "listenPort"));
+    CPPUNIT_ASSERT(r.out.empty());
+}
+
+void
+BindSuite::testBindPortOutOfRangeRejected()
+{
+    // A port above 65535 overflows uint16_t; program_options rejects it at
+    // parse time rather than silently wrapping.
+    const CommandResult r = run_node({"--listenPort", "70000"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "listenPort"));
+    CPPUNIT_ASSERT(r.out.empty());
+}
+
+void
+BindSuite::testBindAddrInvalidRejected()
+{
+    // An unparseable --listenAddr is rejected on the terminal before
+    // daemonization, like a bad --config path.
+    const CommandResult r = run_node({"--listenAddr", "not-an-ip"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "listenAddr"));
+    CPPUNIT_ASSERT(contains(r.err, "not-an-ip"));
+    CPPUNIT_ASSERT(r.out.empty());
+}
+
+// Suite for the node's automatic identity generation on first startup.
+class IdentitySuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(IdentitySuite);
+    CPPUNIT_TEST(testNodeIdentityAutoGenerated);
+    CPPUNIT_TEST(testNodeIdentityPersistsAcrossRestarts);
+    CPPUNIT_TEST(testNodeIdentityPrefix);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testNodeIdentityAutoGenerated();
+    void testNodeIdentityPersistsAcrossRestarts();
+    void testNodeIdentityPrefix();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(IdentitySuite);
+
+void
+IdentitySuite::testNodeIdentityAutoGenerated()
+{
+    // On first run with a fresh config home, the node must generate a nodeId
+    // and an Ed25519 keypair (nodeKeyPair) and persist them to the config file
+    // via save_identity().
+    TempConfigHome home;
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--foreground", "--logstderr", "--debug", "--no-discovery",
+         "--listenPort", std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output("generated new node identity", 3000));
+    const std::string config_path = home.path() + "/dqvn/config.jsonc";
+    CPPUNIT_ASSERT(wait_for_file_contains(config_path, "\"nodeId\": \"", 2000));
+    const std::string raw = read_file(config_path);
+    const nlohmann::json cfg = nlohmann::json::parse(raw, nullptr, true, true);
+    CPPUNIT_ASSERT(cfg.contains("node"));
+    const nlohmann::json& node = cfg["node"];
+    CPPUNIT_ASSERT(node.contains("nodeId"));
+    CPPUNIT_ASSERT(!node["nodeId"].is_null());
+    CPPUNIT_ASSERT(!node["nodeId"].get<std::string>().empty());
+    CPPUNIT_ASSERT(node.contains("nodeKeyPair"));
+    CPPUNIT_ASSERT(!node["nodeKeyPair"].is_null());
+    CPPUNIT_ASSERT(contains(node["nodeKeyPair"].get<std::string>(),
+                            "-----BEGIN PRIVATE KEY-----"));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+void
+IdentitySuite::testNodeIdentityPersistsAcrossRestarts()
+{
+    // After the first run generates and persists the identity, a second node
+    // process started with the same config home must reuse it (no new identity
+    // generated).
+    TempConfigHome home;
+    // First run: generates identity
+    {
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery",
+             "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output("generated new node identity", 3000));
+        const std::string config_path = home.path() + "/dqvn/config.jsonc";
+        CPPUNIT_ASSERT(wait_for_file_contains(config_path, "\"nodeId\": \"", 2000));
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+    // Second run: identity already exists, no generation expected
+    {
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery",
+             "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+        // With an existing identity the node must NOT regenerate one.
+        CPPUNIT_ASSERT(!proc.wait_for_output("generated new node identity", 500));
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+}
+
+void
+IdentitySuite::testNodeIdentityPrefix()
+{
+    // The node ID must start with 'n' (the node identity prefix) followed by
+    // 15 alphanumeric characters.
+    TempConfigHome home;
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--foreground", "--logstderr", "--debug", "--no-discovery",
+         "--listenPort", std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output("generated new node identity", 3000));
+    const std::string config_path = home.path() + "/dqvn/config.jsonc";
+    CPPUNIT_ASSERT(wait_for_file_contains(config_path, "\"nodeId\": \"", 2000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    const std::string raw = read_file(config_path);
+    const nlohmann::json cfg = nlohmann::json::parse(raw, nullptr, true, true);
+    const std::string node_id = cfg["node"]["nodeId"].get<std::string>();
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(16), node_id.size());
+    CPPUNIT_ASSERT_EQUAL('n', node_id[0]);
+    // All characters must be alphanumeric.
+    for (char c : node_id)
+        CPPUNIT_ASSERT(::isalnum(static_cast<unsigned char>(c)));
+}
