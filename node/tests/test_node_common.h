@@ -320,10 +320,6 @@ public:
     }
 
     // Read one line-delimited frame (up to '\n') from the socket.  Returns
-    // the line without the trailing newline.  Throws on error or if the
-    // connection closes before a newline is received (used by test assertions
-    // that expect a complete frame).
-    // Read one line-delimited frame (up to '\n') from the socket.  Returns
     // the line without the trailing newline.  Uses an internal buffer so
     // excess data beyond the first newline is preserved across calls --
     // important when recv() returns both the header and payload lines in

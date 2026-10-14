@@ -12,10 +12,11 @@
 using namespace dqvn_node_test;
 
 // Suite for the node's TCP listener (on a dynamically selected port): the node
-// IPv6 connections, logs each connection and disconnection at info with the
-// peer's origin, and discards all inbound data (logging the amount received at
-// debug).  These tests connect to the live foreground node and check its
-// console log.  The connection tests use the same port the node binds.
+// accepts IPv4 and IPv6 connections, logs each connection and disconnection at
+// info with the peer's origin, and discards all inbound data (logging the
+// amount received at debug).  These tests connect to the live foreground node
+// and check its console log.  The connection tests use the same port the node
+// binds.
 class TcpSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(TcpSuite);
