@@ -21,7 +21,14 @@ INCPATH += $(INC_CPPUNIT)
 # library define must precede them; see boost_log.mk.
 CPPFLAGS += $(LIB_BOOST_LOG_DEFS)
 
-dqvn-lib-test_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_profile.cpp test_platform_public_ip.cpp test_platform_diagnostic.cpp test_timestamp_qso.cpp test_log.cpp test_dqvn.cpp test_dqvn_crypto.cpp test_irc_client.cpp test_config.cpp test_peer_cache.cpp test_connection_manager.cpp test_write_queue.cpp
+dqvn-lib-test_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_profile.cpp \
+	test_platform_public_ip.cpp test_platform_diagnostic.cpp test_timestamp_qso.cpp \
+	test_log.cpp test_dqvn.cpp test_dqvn_crypto.cpp test_irc_client.cpp test_config.cpp \
+	test_peer_cache.cpp test_write_queue.cpp \
+	test_connection_manager_common.cpp test_connection_manager_connect.cpp \
+	test_connection_manager_handshake.cpp test_connection_manager_session.cpp \
+	test_connection_manager_validation.cpp test_connection_manager_discovery.cpp \
+	test_connection_manager_selection.cpp
 dqvn-lib-test_OBJS = $(dqvn-lib-test_CXXFILES:.cpp=$O)
 dqvn-lib-test_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
 dqvn-lib-test_LDPATH = $(LIB_DQVN_LDPATH)
