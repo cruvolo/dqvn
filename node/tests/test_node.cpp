@@ -4021,6 +4021,64 @@ public:
 CPPUNIT_TEST_SUITE_REGISTRATION(PeerConnectionSuite);
 
 // ---------------------------------------------------------------------------
+// ConnectionTrackingSuite: the tracked connection table stays bounded
+// ---------------------------------------------------------------------------
+// A connection that never gets a valid hello must not linger in the tracking
+// table.  An accepted connection is assumed to be a client until a valid
+// nodeHello identifies it as a node, and a client's entry is reclaimed the
+// moment it closes; only a connection that identified itself as a node is
+// retained for the node retention window (node.closedNodeRetention).  Without
+// that, a peer that only ever sent garbage -- a port scanner, or the TCP
+// fuzzer -- left a closed "node" connection behind for the whole window, so
+// the table grew with every probe.  The SIGUSR1 diagnostic dump, which prints
+// one line per tracked connection, is how the table is observed here.
+class ConnectionTrackingSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ConnectionTrackingSuite);
+    CPPUNIT_TEST(testUnidentifiedConnectionsAreNotRetained);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testUnidentifiedConnectionsAreNotRetained()
+    {
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery",
+             "--listenAddr", "127.0.0.1",
+             "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // Probe the node the way a scanner or the fuzzer does: connect, send
+        // something that is not a usable hello, then drop the connection.  No
+        // probe is ever identified as a node.
+        const int probes = 5;
+        for (int i = 0; i < probes; ++i) {
+            TcpClient client(AF_INET, kTestPort);
+            client.recv_line();              // drain the node's nodeHello_v1
+            client.send_line("this is not a dqvn frame");
+        }
+
+        CPPUNIT_ASSERT_MESSAGE(
+            "the node did not close every unidentified probe",
+            wait_for_output_count(proc, ": closed", probes, 5000));
+
+        // Ask for the diagnostic snapshot.  Every probe has closed by now, so
+        // the table must hold nothing; a retained probe would show up as a
+        // larger count here and this wait would time out.
+        ::kill(static_cast<pid_t>(proc.pid()), SIGUSR1);
+        CPPUNIT_ASSERT_MESSAGE(
+            "a connection that never sent a usable hello was retained",
+            proc.wait_for_output("diag: 0 tracked connections", 5000));
+
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(ConnectionTrackingSuite);
+
+// ---------------------------------------------------------------------------
 // CapacitySuite: node.maxNodes / node.maxClients enforcement
 // ---------------------------------------------------------------------------
 // The listener accepts every TCP connection, because the peer's type is not

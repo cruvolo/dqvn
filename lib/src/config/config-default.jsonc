@@ -41,9 +41,11 @@
     // How long a closed node-to-node connection stays in the tracked
     // connection table before it is erased.  It is kept briefly so a handle an
     // async handler still holds stays valid; 0 erases it as soon as it closes.
-    // Client connections are always erased as soon as they close, whatever
-    // this is set to.  Without retention the table grows without bound as
-    // peers connect and disconnect.
+    // Only a connection that identified itself as a node is retained: a client
+    // connection, and an accepted connection that never sent a usable hello,
+    // are always erased as soon as they close, whatever this is set to.
+    // Without retention the table grows without bound as peers connect and
+    // disconnect.
     "closedNodeRetention": 60,  // seconds - retention for a closed node connection
 
     // Limit on the frames queued for one peer while a write is in flight.  A

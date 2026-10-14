@@ -143,7 +143,9 @@ namespace dqvn
 
         // How long a closed node connection is retained in connections() before
         // it is erased, in seconds.  Zero (the default) erases immediately.
-        // Client connections are always erased immediately, whatever this is.
+        // Only a connection whose type is `node` is ever retained: a client
+        // connection, or one that never identified itself either way, is
+        // erased as soon as it closes, whatever this is.
         void set_closed_retention_seconds(int seconds);
         int closed_retention_seconds() const;
 

@@ -1362,11 +1362,16 @@ PeerConnection::close()
 
     Log::info() << "connection " << origin_ << ": closed";
 
-    // If this was a client connection, clean up subscription tracking and
-    // runtime state.  The tracked entry may already be gone (its owner removed
-    // it), in which case there is nothing to clean up here.
+    // Clean up subscription tracking and runtime state for a connection that
+    // completed a clientHello.  An accepted connection is tracked as a client
+    // until its hello proves otherwise, so the recorded identity is what marks
+    // a real client here: a connection that never sent a usable hello has no
+    // subscriptions or runtime state to clean up.  The tracked entry may
+    // already be gone (its owner removed it), in which case there is nothing to
+    // do either.
     const Connection* slot = node_.connection_by_id(conn_id_);
-    if (slot && slot->type == ConnectionType::client && !remote_id_.empty()) {
+    if (slot && slot->type == ConnectionType::client && slot->peer_info
+        && !remote_id_.empty()) {
         node_.remove_all_client_subscriptions(remote_id_);
         node_.remove_client_runtime_state(remote_id_);
     }

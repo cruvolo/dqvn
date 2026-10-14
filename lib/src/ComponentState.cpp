@@ -104,12 +104,13 @@ ComponentState::remove_connection(uint64_t conn_id)
     if (!conn)
         return;
 
-    // A client connection is never retained: its owner drops its handle as the
-    // connection ends, so there is nothing left to keep the entry valid for.
-    // A closed node connection is kept for the retention window so a handle an
-    // owner still holds stays valid, then erased by a later purge.
+    // Only a connection that identified itself as a node earns the retention
+    // window, which exists so a handle an owner still holds stays valid across
+    // teardown.  Everything else -- a client, or a connection that never got a
+    // usable hello -- is reclaimed at once, so unidentified peers cannot
+    // accumulate in the table.
     const bool erase_now =
-        conn->type == ConnectionType::client || closed_retention_seconds_ <= 0;
+        conn->type != ConnectionType::node || closed_retention_seconds_ <= 0;
 
     conn->state = ConnectionState::closed;
     conn->closed_at = dqvn::now();
@@ -144,7 +145,9 @@ ComponentState::purge_closed_connections()
         [&](const Connection& conn) {
             if (conn.state != ConnectionState::closed)
                 return false;
-            if (conn.type == ConnectionType::client)
+            // Retain only connections that identified as nodes; a client or an
+            // unidentified connection is reclaimed as soon as it is closed.
+            if (conn.type != ConnectionType::node)
                 return true;
             if (retention <= 0)
                 return true;

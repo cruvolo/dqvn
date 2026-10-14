@@ -292,6 +292,17 @@ TcpServer::do_accept()
             // dump can distinguish accepted connections from dialed ones.
             tracked.inbound = true;
 
+            // Until the peer's hello identifies it, treat an accepted
+            // connection as a client.  Only a connection that gets a valid
+            // nodeHello is a node connection and earns the node retention
+            // window; a peer that never sends a usable hello (garbage from a
+            // fuzzer, a rejected handshake, an unidentified scanner) must not
+            // be held in the tracking table on the assumption that it is a
+            // node.  Treated as a client, its entry is reclaimed the moment it
+            // closes.  record_peer_identity() sets the real type once the
+            // hello validates.
+            tracked.type = ConnectionType::client;
+
             // Allocate a connection id in the node's tracking list, then
             // create and start the PeerConnection handler.  The id is stable
             // for the life of the connection, so it stays valid even after a

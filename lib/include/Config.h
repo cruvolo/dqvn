@@ -205,8 +205,10 @@ namespace dqvn::config
         void set_node_max_clients(int count);
 
         // Seconds a closed node-to-node connection is retained in the tracked
-        // connection table before it is erased.  A client connection is erased
-        // as soon as it closes, whatever this is set to.  Defaults from
+        // connection table before it is erased.  Only a connection that
+        // identified itself as a node is retained; a client connection, and an
+        // accepted connection that never sent a usable hello, are erased as
+        // soon as they close, whatever this is set to.  Defaults from
         // config-default.jsonc.
         int node_closed_node_retention() const;
         void set_node_closed_node_retention(int seconds);
