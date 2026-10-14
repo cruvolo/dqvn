@@ -619,6 +619,20 @@ Config::set_node_max_clients(int count)
 }
 
 int
+Config::node_closed_node_retention() const
+{
+    return document_["node"].value(
+        "closedNodeRetention",
+        default_document()["node"].value("closedNodeRetention", 60));
+}
+
+void
+Config::set_node_closed_node_retention(int seconds)
+{
+    document_["node"]["closedNodeRetention"] = seconds;
+}
+
+int
 Config::node_peer_discovery_interval() const
 {
     return document_["node"].value(
@@ -1362,6 +1376,9 @@ Config::validate() const
         throw std::runtime_error("\"node.maxNodes\" must be positive");
     if (node_val("maxClients").get<int>() <= 0)
         throw std::runtime_error("\"node.maxClients\" must be positive");
+    if (node_val("closedNodeRetention").get<int>() < 0)
+        throw std::runtime_error(
+            "\"node.closedNodeRetention\" must be non-negative");
     if (node_val("writeQueueMaxBytes").get<int>() <= 0)
         throw std::runtime_error(
             "\"node.writeQueueMaxBytes\" must be positive");

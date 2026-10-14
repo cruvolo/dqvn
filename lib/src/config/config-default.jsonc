@@ -38,6 +38,14 @@
     "maxNodes": 30,         // maximum number of nodes to allow to be connected; TODO: tune this to a resonable default
     "maxClients": 30,       // maximum number of clients to allow to be connected; TODO: tune this to a resonable default
 
+    // How long a closed node-to-node connection stays in the tracked
+    // connection table before it is erased.  It is kept briefly so a handle an
+    // async handler still holds stays valid; 0 erases it as soon as it closes.
+    // Client connections are always erased as soon as they close, whatever
+    // this is set to.  Without retention the table grows without bound as
+    // peers connect and disconnect.
+    "closedNodeRetention": 60,  // seconds - retention for a closed node connection
+
     // Limit on the frames queued for one peer while a write is in flight.  A
     // peer that stops reading must not make the node buffer without limit: a
     // frame that would take the queue past either limit is discarded and

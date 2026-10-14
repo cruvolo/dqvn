@@ -204,6 +204,13 @@ namespace dqvn::config
         int node_max_clients() const;
         void set_node_max_clients(int count);
 
+        // Seconds a closed node-to-node connection is retained in the tracked
+        // connection table before it is erased.  A client connection is erased
+        // as soon as it closes, whatever this is set to.  Defaults from
+        // config-default.jsonc.
+        int node_closed_node_retention() const;
+        void set_node_closed_node_retention(int seconds);
+
         // Seconds between node discovery requests on node-to-node connections.
         int node_peer_discovery_interval() const;
         void set_node_peer_discovery_interval(int seconds);

@@ -46,14 +46,14 @@ namespace dqvn::node
     public:
         // Construct a handler for an accepted socket.  `node` provides the
         // local identity (id, keypair) for signing the NodeHello and the
-        // connection tracking list; `conn_idx` is the slot in node.connections()
-        // that this peer occupies.  `client_cache` provides the persisted TOFU
-        // client identity store.
+        // connection tracking list; `conn_id` is the stable id of the tracked
+        // connection this peer occupies.  `client_cache` provides the persisted
+        // TOFU client identity store.
         PeerConnection(boost::asio::ip::tcp::socket socket,
                        NodeState& node,
                        dqvn::PeerCache& cache,
                        dqvn::ClientCache& client_cache,
-                       size_t conn_idx,
+                       uint64_t conn_id,
                        int hello_timeout,
                        int max_clock_skew,
                        int idle_ping_interval,
@@ -236,7 +236,7 @@ namespace dqvn::node
         NodeState& node_;
         dqvn::PeerCache& peer_cache_;
         dqvn::ClientCache& client_cache_;
-        size_t conn_idx_;
+        uint64_t conn_id_;
         int hello_timeout_ = 10;
         int max_nodes_ = 0;      // node.maxNodes; 0 == unlimited
         int max_clients_ = 0;    // node.maxClients; 0 == unlimited

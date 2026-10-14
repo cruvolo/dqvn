@@ -3,6 +3,13 @@
 
 #include "ComponentState.h"
 
+#include <Log.h>
+
+#include "Util.h"
+
+#include <algorithm>
+#include <cstddef>
+
 namespace dqvn
 {
 
@@ -39,6 +46,124 @@ std::vector<Connection>& ComponentState::connections()
 const std::vector<Connection>& ComponentState::connections() const
 {
     return connections_;
+}
+
+uint64_t
+ComponentState::add_connection(Connection conn)
+{
+    // Bound the table: erase retained closed entries whose window has elapsed
+    // before adding another.  Purging here, rather than on a timer, keeps the
+    // purge on the same path as the growth it bounds.
+    purge_closed_connections();
+
+    conn.conn_id = next_conn_id_++;
+    conn.closed_at = 0;
+    const uint64_t conn_id = conn.conn_id;
+    connections_.push_back(std::move(conn));
+    return conn_id;
+}
+
+Connection*
+ComponentState::connection_by_id(uint64_t conn_id)
+{
+    if (conn_id == 0)
+        return nullptr;
+    for (Connection& conn : connections_) {
+        if (conn.conn_id == conn_id)
+            return &conn;
+    }
+    return nullptr;
+}
+
+const Connection*
+ComponentState::connection_by_id(uint64_t conn_id) const
+{
+    if (conn_id == 0)
+        return nullptr;
+    for (const Connection& conn : connections_) {
+        if (conn.conn_id == conn_id)
+            return &conn;
+    }
+    return nullptr;
+}
+
+Connection*
+ComponentState::find_open_connection(const Peer& peer)
+{
+    for (Connection& conn : connections_) {
+        if (conn.state != ConnectionState::closed && conn.peer == peer)
+            return &conn;
+    }
+    return nullptr;
+}
+
+void
+ComponentState::remove_connection(uint64_t conn_id)
+{
+    Connection* conn = connection_by_id(conn_id);
+    if (!conn)
+        return;
+
+    // A client connection is never retained: its owner drops its handle as the
+    // connection ends, so there is nothing left to keep the entry valid for.
+    // A closed node connection is kept for the retention window so a handle an
+    // owner still holds stays valid, then erased by a later purge.
+    const bool erase_now =
+        conn->type == ConnectionType::client || closed_retention_seconds_ <= 0;
+
+    conn->state = ConnectionState::closed;
+    conn->closed_at = dqvn::now();
+
+    if (erase_now) {
+        const std::size_t idx =
+            static_cast<std::size_t>(conn - connections_.data());
+        connections_.erase(connections_.begin()
+                           + static_cast<std::ptrdiff_t>(idx));
+        Log::debug() << "connection id " << conn_id
+                     << ": erased from state tracking";
+    } else {
+        Log::debug() << "connection id " << conn_id
+                     << ": closed, retained for " << closed_retention_seconds_
+                     << "s";
+    }
+
+    purge_closed_connections();
+}
+
+void
+ComponentState::purge_closed_connections()
+{
+    if (connections_.empty())
+        return;
+
+    const int64_t now = dqvn::now();
+    const int retention = closed_retention_seconds_;
+
+    const auto end = std::remove_if(
+        connections_.begin(), connections_.end(),
+        [&](const Connection& conn) {
+            if (conn.state != ConnectionState::closed)
+                return false;
+            if (conn.type == ConnectionType::client)
+                return true;
+            if (retention <= 0)
+                return true;
+            // A closed entry with no close time has no window to wait out.
+            return conn.closed_at == 0 || now - conn.closed_at >= retention;
+        });
+    connections_.erase(end, connections_.end());
+}
+
+void
+ComponentState::set_closed_retention_seconds(int seconds)
+{
+    closed_retention_seconds_ = seconds;
+}
+
+int
+ComponentState::closed_retention_seconds() const
+{
+    return closed_retention_seconds_;
 }
 
 const std::string& ComponentState::comment() const

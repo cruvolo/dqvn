@@ -61,6 +61,22 @@ namespace dqvn
         // is not an accepted one was dialed by an outbound connection manager.
         bool inbound = false;
 
+        // Stable identity for this tracked connection.  Assigned from a
+        // monotonic per-component counter when the entry is appended through
+        // ComponentState::add_connection(); unique for the life of the process
+        // and never reused.  Owners key their handles on this id rather than on
+        // a vector index, so erasing a closed entry cannot make a handle still
+        // held by an async handler address a different connection.  Zero means
+        // the entry was appended directly onto connections() and carries no id.
+        uint64_t conn_id = 0;
+
+        // Unix timestamp when the connection reached `closed`, or 0 while it is
+        // still open.  A closed node connection is retained briefly (see
+        // ComponentState::set_closed_retention_seconds()); the retention purge
+        // uses this to decide when to erase it.  A client connection is erased
+        // as soon as it closes, so this stays 0 for one.
+        int64_t closed_at = 0;
+
         // Unix timestamp when nodeDiscoveryReq was sent over this connection
         // (or 0 if it has not been sent).
         int64_t discovery_req_sent_at = 0;
@@ -91,6 +107,46 @@ namespace dqvn
         std::vector<Connection>& connections();
         const std::vector<Connection>& connections() const;
 
+        // --- Connection tracking ---
+        //
+        // connections() is the tracked connection table.  Every entry appended
+        // through add_connection() carries a stable conn_id; owners key their
+        // handles on that id instead of a vector index, so a closed entry can
+        // be erased without invalidating a handle an async handler still holds.
+
+        // Append a tracked connection and return its freshly assigned conn_id.
+        // Retained closed entries whose retention window has elapsed are erased
+        // first, so the table stays bounded by the churn within the window
+        // without needing a timer.
+        uint64_t add_connection(Connection conn);
+
+        // The tracked connection with `conn_id`, or nullptr when it is not
+        // present (never assigned, or already erased).
+        Connection* connection_by_id(uint64_t conn_id);
+        const Connection* connection_by_id(uint64_t conn_id) const;
+
+        // The tracked connection for `peer` that is not closed, or nullptr.
+        // A closed entry may be retained briefly, so it must never be mistaken
+        // for the live connection when a peer redials.
+        Connection* find_open_connection(const Peer& peer);
+
+        // Mark the connection with `conn_id` closed and, when it is a client
+        // connection or the retention window is zero, erase it at once.  A
+        // closed node connection is retained for closed_retention_seconds() so
+        // a handle its owner still holds stays valid, then erased by a later
+        // purge.  A no-op when `conn_id` is not present.
+        void remove_connection(uint64_t conn_id);
+
+        // Erase every retained closed connection whose retention window has
+        // elapsed.  Called from add_connection(); owners may also call it.
+        void purge_closed_connections();
+
+        // How long a closed node connection is retained in connections() before
+        // it is erased, in seconds.  Zero (the default) erases immediately.
+        // Client connections are always erased immediately, whatever this is.
+        void set_closed_retention_seconds(int seconds);
+        int closed_retention_seconds() const;
+
         // Active network profile name (e.g. "main", "test", "dev")
         const std::string& network() const;
         void set_network(const std::string& network);
@@ -102,6 +158,16 @@ namespace dqvn
         std::string id_;
         std::shared_ptr<crypto::KeyPair> keypair_;
         std::vector<Connection> connections_;
+
+        // Next conn_id handed out by add_connection().  Starts at 1 so that 0
+        // can mean "no id" (see Connection::conn_id).
+        uint64_t next_conn_id_ = 1;
+
+        // Seconds a closed node connection is retained in connections_ before
+        // the purge erases it.  0 erases immediately.  Client connections are
+        // always erased immediately, whatever this is.
+        int closed_retention_seconds_ = 0;
+
         std::string network_;
         std::string comment_;
     };

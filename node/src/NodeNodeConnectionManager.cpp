@@ -130,7 +130,7 @@ NodeNodeConnectionManager::stop()
     selection_timer_.cancel(ec);
 
     // Stop each OCM, which sends goodbye_v1 and closes the socket, and drive
-    // its tracked slot to `closed`.  remove_connection() also drops the
+    // its tracked connection to `closed`.  remove_connection() also drops the
     // connection's NodeState teardown callback, which captures this manager and
     // so must not outlive it.  An attempt still mid-handshake when we stop
     // would otherwise be left `connecting`, since only a connection that came
@@ -140,9 +140,9 @@ NodeNodeConnectionManager::stop()
                      << "stopping outbound connection to "
                      << h.remote_id;
         h.ocm->stop();
-        const std::size_t idx = node_.find_by_peer(h.peer);
-        if (idx != NodeState::npos)
-            node_.remove_connection(idx);
+        const uint64_t conn_id = node_.find_open_connection_id(h.peer);
+        if (conn_id != 0)
+            node_.remove_connection(conn_id);
     }
     outbound_.clear();
 }
@@ -447,27 +447,33 @@ NodeNodeConnectionManager::on_connection_result(
     handle_it->remote_id = remote_id;
     handle_it->peer = effective_peer;
 
-    // Attach the remote id and a teardown callback to the tracked slot the
-    // outbound manager created, so duplicate-id resolution can find this
+    // Attach the remote id and a teardown callback to the tracked connection
+    // the outbound manager created, so duplicate-id resolution can find this
     // connection and close it whether the decision is made here or by an
     // inbound connection establishing with the same id.
-    const std::size_t idx = node_.find_by_peer(effective_peer);
-    if (idx == NodeState::npos) {
-        Log::warn() << "node-to-node connection manager: no tracked slot for "
+    const uint64_t conn_id = node_.find_open_connection_id(effective_peer);
+    if (conn_id == 0) {
+        Log::warn() << "node-to-node connection manager: no tracked connection "
+                    << "for "
                     << dqvn::format_address_port(
                            effective_peer.address.to_string(), effective_peer.port)
                     << "; duplicate resolution cannot see this connection";
         return;
     }
 
-    Connection& slot = node_.connections()[idx];
-    slot.type = ConnectionType::node;
+    Connection* slot = node_.connection_by_id(conn_id);
+    if (!slot) {
+        Log::warn() << "node-to-node connection manager: tracked connection "
+                    << "id " << conn_id << " vanished before it was identified";
+        return;
+    }
+    slot->type = ConnectionType::node;
     PeerInfo info;
     info.id = remote_id;
-    slot.peer_info = std::move(info);
+    slot->peer_info = std::move(info);
 
     node_.set_connection_closer(
-        idx,
+        conn_id,
         [this, ocm, effective_peer](const std::string& reason) {
             close_outbound(ocm, effective_peer, reason);
         });
@@ -475,7 +481,7 @@ NodeNodeConnectionManager::on_connection_result(
     // Resolve duplicates: any other established connection with this id
     // (an inbound connection, or an older outbound one) is now the older one
     // and is torn down; this newly established connection wins.
-    node_.close_duplicate_node_connections(remote_id, idx);
+    node_.close_duplicate_node_connections(remote_id, conn_id);
 }
 
 void
@@ -500,11 +506,11 @@ NodeNodeConnectionManager::close_outbound(
     // we just decided to drop.
     ocm->close_with_goodbye(reason, false);
 
-    // Drive the tracked slot to `closed` (remove_connection also clears the
-    // teardown callback registration for this slot).
-    const std::size_t idx = node_.find_by_peer(peer);
-    if (idx != NodeState::npos)
-        node_.remove_connection(idx);
+    // Drive the tracked connection to `closed` (remove_connection also clears
+    // the teardown callback registration for it).
+    const uint64_t conn_id = node_.find_open_connection_id(peer);
+    if (conn_id != 0)
+        node_.remove_connection(conn_id);
 }
 
 void
@@ -556,11 +562,12 @@ NodeNodeConnectionManager::on_outbound_disconnected(
                 << dqvn::format_address_port(peer.address.to_string(), peer.port)
                 << " (id=" << remote_id << ") ended: " << reason;
 
-    // Mark the tracked slot closed: the connection is gone, so the capacity it
-    // held counts as free again (count_established ignores a closed slot).
-    const std::size_t idx = node_.find_by_peer(peer);
-    if (idx != NodeState::npos)
-        node_.remove_connection(idx);
+    // Mark the tracked connection closed: the connection is gone, so the
+    // capacity it held counts as free again (count_established ignores a closed
+    // connection).
+    const uint64_t conn_id = node_.find_open_connection_id(peer);
+    if (conn_id != 0)
+        node_.remove_connection(conn_id);
 
     // The outbound manager has already stopped itself; fill the slot that just
     // freed up rather than waiting for the next periodic selection pass.

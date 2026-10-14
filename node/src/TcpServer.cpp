@@ -292,13 +292,15 @@ TcpServer::do_accept()
             // dump can distinguish accepted connections from dialed ones.
             tracked.inbound = true;
 
-            // Allocate a connection slot in the node's tracking list, then
-            // create and start the PeerConnection handler.
-            const size_t conn_idx = node_.add_connection(tracked);
+            // Allocate a connection id in the node's tracking list, then
+            // create and start the PeerConnection handler.  The id is stable
+            // for the life of the connection, so it stays valid even after a
+            // closed entry has been erased from the table.
+            const uint64_t conn_id = node_.add_connection(tracked);
             auto conn = std::make_shared<PeerConnection>(std::move(socket),
                                                          node_, peer_cache_,
                                                          client_cache_,
-                                                         conn_idx,
+                                                         conn_id,
                                                          hello_timeout_,
                                                          max_clock_skew_,
                                                          idle_ping_interval_,
@@ -314,14 +316,14 @@ TcpServer::do_accept()
             if (relay_callback_)
                 conn->set_relay_callback(relay_callback_);
 
-            // Register the teardown callback for this slot so duplicate-id
+            // Register the teardown callback for this connection so duplicate-id
             // resolution -- decided in NodeState, possibly for a connection
             // this one does not own -- can actually close the socket.  The
             // weak_ptr keeps the callback valid only while the connection
             // lives; remove_connection() clears the registration on teardown.
             std::weak_ptr<PeerConnection> weak_conn = conn;
             node_.set_connection_closer(
-                conn_idx,
+                conn_id,
                 [weak_conn](const std::string& reason) {
                     if (auto locked = weak_conn.lock())
                         locked->graceful_close(reason);

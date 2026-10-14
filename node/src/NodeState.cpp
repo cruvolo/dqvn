@@ -5,6 +5,7 @@
 
 #include <Log.h>
 #include <PublicIpAddress.h>
+#include <Util.h>
 
 #include <boost/asio/ip/address.hpp>
 
@@ -30,102 +31,106 @@ normalize_address(boost::asio::ip::address address)
 
 } // namespace
 
-size_t
-NodeState::add_connection(const ::dqvn::Connection& conn)
-{
-    const size_t idx = connections_.size();
-    connections_.push_back(conn);
-    return idx;
-}
-
 void
-NodeState::update_connection_state(size_t idx, ConnectionState s)
+NodeState::update_connection_state(uint64_t conn_id, ConnectionState s)
 {
-    if (idx < connections_.size())
-        connections_[idx].state = s;
-}
-
-void
-NodeState::remove_connection(size_t idx)
-{
-    if (idx >= connections_.size())
+    Connection* conn = connection_by_id(conn_id);
+    if (!conn)
         return;
-    Log::debug() << "connection index " << idx
-                 << ": removing from state tracking";
-    connections_[idx].state = ConnectionState::closed;
+    conn->state = s;
+    // Stamp the close time so the retention purge knows when the window
+    // started, whatever path drove the connection to `closed`.
+    if (s == ConnectionState::closed && conn->closed_at == 0)
+        conn->closed_at = dqvn::now();
+}
+
+void
+NodeState::update_connection_discovery_resp(uint64_t conn_id, int64_t ts)
+{
+    Connection* conn = connection_by_id(conn_id);
+    if (conn)
+        conn->discovery_resp_received_at = ts;
+}
+
+void
+NodeState::remove_connection(uint64_t conn_id)
+{
     // The owner is gone; drop its teardown callback so it cannot be invoked
-    // (and cannot keep a destroyed owner alive).
-    clear_connection_closer(idx);
-    // The slot remains in the vector for now; reclamation arrives with a
-    // later milestone that manages connection lifecycle more actively.
+    // (and cannot keep a destroyed owner alive).  The base class marks the
+    // connection closed and erases the entry per the retention policy: at once
+    // for a client connection, after the configured window for a node one.
+    clear_connection_closer(conn_id);
+    ComponentState::remove_connection(conn_id);
 }
 
 void
-NodeState::set_connection_closer(std::size_t idx, ConnectionCloser closer)
+NodeState::set_connection_closer(uint64_t conn_id, ConnectionCloser closer)
 {
-    closers_[idx] = std::move(closer);
+    closers_[conn_id] = std::move(closer);
 }
 
 void
-NodeState::clear_connection_closer(std::size_t idx)
+NodeState::clear_connection_closer(uint64_t conn_id)
 {
-    closers_.erase(idx);
+    closers_.erase(conn_id);
 }
 
 std::size_t
 NodeState::close_duplicate_node_connections(const std::string& remote_id,
-                                            std::size_t new_idx)
+                                            uint64_t new_conn_id)
 {
     if (remote_id.empty())
         return 0;
 
-    // Collect the matching slots first: invoking a closer tears that
-    // connection down, which mutates the vector through remove_connection().
-    std::vector<std::size_t> duplicates;
-    for (std::size_t i = 0; i < connections_.size(); ++i) {
-        if (i == new_idx)
+    // Collect the matching connections first: invoking a closer tears that
+    // connection down, which erases it from the table and mutates closers_.
+    std::vector<uint64_t> duplicates;
+    for (const Connection& c : connections_) {
+        if (c.conn_id == new_conn_id)
             continue;
-        const Connection& c = connections_[i];
         if (c.type != ConnectionType::node)
             continue;
         if (c.state != ConnectionState::established)
             continue;
         if (!c.peer_info || c.peer_info->id != remote_id)
             continue;
-        duplicates.push_back(i);
+        duplicates.push_back(c.conn_id);
     }
 
-    for (const std::size_t i : duplicates) {
+    for (const uint64_t conn_id : duplicates) {
         Log::info() << "node: duplicate node id " << remote_id
-                    << ": closing connection at idx " << i;
-        connections_[i].state = ConnectionState::closing;
+                    << ": closing connection id " << conn_id;
 
-        // Run the owner's closer (a copy: it may erase its own registration
-        // through remove_connection()).  It drives the slot to `closed`.
-        const auto it = closers_.find(i);
+        // Run the owner's closer (a copy: it erases its own registration
+        // through remove_connection()).  It drives the connection to `closed`.
+        const auto it = closers_.find(conn_id);
         if (it != closers_.end() && it->second) {
+            Connection* conn = connection_by_id(conn_id);
+            if (conn)
+                conn->state = ConnectionState::closing;
             const ConnectionCloser closer = it->second;
             closer("duplicate node id");
         } else {
             // No owner registered a closer: we cannot close the socket, so
             // surface it rather than leaving a half-open connection behind.
+            // remove_connection() marks it closed and schedules its erasure.
             Log::error() << "node: duplicate node id " << remote_id
-                         << ": connection at idx " << i
+                         << ": connection id " << conn_id
                          << " has no teardown callback";
-            connections_[i].state = ConnectionState::closed;
+            remove_connection(conn_id);
         }
     }
     return duplicates.size();
 }
 
-std::size_t
-NodeState::find_by_peer(const Peer& peer) const
+uint64_t
+NodeState::find_open_connection_id(const Peer& peer) const
 {
-    for (std::size_t i = 0; i < connections_.size(); ++i) {
-        if (connections_[i].peer == peer)
-            return i;
+    for (const Connection& conn : connections_) {
+        if (conn.state != ConnectionState::closed && conn.peer == peer)
+            return conn.conn_id;
     }
-    return npos;
+    return 0;
 }
 
 bool
@@ -155,13 +160,6 @@ NodeState::count_established(ConnectionType type) const
             ++count;
     }
     return count;
-}
-
-void
-NodeState::update_connection_discovery_resp(size_t idx, int64_t ts)
-{
-    if (idx < connections_.size())
-        connections_[idx].discovery_resp_received_at = ts;
 }
 
 // ---------------------------------------------------------------------------

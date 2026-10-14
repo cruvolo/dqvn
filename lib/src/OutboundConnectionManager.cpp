@@ -1707,27 +1707,38 @@ OutboundConnectionManager::set_current_state(ConnectionState s)
         return;
 
     const Peer& peer = current_candidate_->first;
-    std::vector<Connection>& conns = state_->connections();
-    auto it = std::find_if(conns.begin(), conns.end(),
-        [&](const Connection& c) { return c.peer == peer; });
-    if (it == conns.end()) {
-        Connection conn;
-        conn.peer = peer;
-        conn.type = type_;
-        conn.state = s;
-        conns.push_back(std::move(conn));
+
+    // The tracked slot for this peer that is not already closed.  A closed slot
+    // may be retained for a while, so it must not be reused: the handle this
+    // manager would keep for it would collide with the finished connection's.
+    Connection* conn = state_->find_open_connection(peer);
+    if (!conn) {
+        Connection fresh;
+        fresh.peer = peer;
+        fresh.type = type_;
+        fresh.state = s;
+        const uint64_t conn_id = state_->add_connection(std::move(fresh));
+        conn = state_->connection_by_id(conn_id);
         Log::debug() << "connection state: "
                      << dqvn::format_address_port(peer.address.to_string(),
                                                   peer.port)
-                     << " -> " << static_cast<int>(s) << " (new)";
+                     << " -> " << static_cast<int>(s)
+                     << " (new, id=" << conn_id << ")";
     } else {
         Log::debug() << "connection state: "
                      << dqvn::format_address_port(peer.address.to_string(),
                                                   peer.port)
-                     << " " << static_cast<int>(it->state)
+                     << " " << static_cast<int>(conn->state)
                      << " -> " << static_cast<int>(s);
-        it->state = s;
+        conn->state = s;
     }
+
+    // The attempt is finished: stamp the close time so the retention purge can
+    // erase the slot once its window elapses.  An attempt that never came up
+    // has no disconnect callback to take its slot away, so without the stamp it
+    // would sit in the table forever.
+    if (conn && s == ConnectionState::closed)
+        conn->closed_at = dqvn::now();
 }
 
 void

@@ -34,7 +34,7 @@ PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
                                NodeState& node,
                                dqvn::PeerCache& cache,
                                dqvn::ClientCache& client_cache,
-                               size_t conn_idx,
+                               uint64_t conn_id,
                                int hello_timeout,
                                int max_clock_skew,
                                int idle_ping_interval,
@@ -52,7 +52,7 @@ PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
     , node_(node)
     , peer_cache_(cache)
     , client_cache_(client_cache)
-    , conn_idx_(conn_idx)
+    , conn_id_(conn_id)
     , hello_timeout_(hello_timeout)
     , max_nodes_(max_nodes)
     , max_clients_(max_clients)
@@ -80,7 +80,7 @@ void
 PeerConnection::set_state(ConnectionState s)
 {
     state_ = s;
-    node_.update_connection_state(conn_idx_, s);
+    node_.update_connection_state(conn_id_, s);
 }
 
 void
@@ -460,7 +460,7 @@ PeerConnection::handle_frame(const std::string& line)
             if (msg_type == "nodeHello_v1") {
                 const std::size_t closed =
                     node_.close_duplicate_node_connections(remote_id_,
-                                                           conn_idx_);
+                                                           conn_id_);
                 if (closed > 0) {
                     Log::info() << "connection " << origin_
                                 << ": closed " << closed
@@ -571,7 +571,8 @@ PeerConnection::handle_frame(const std::string& line)
         keepalive_.notify_received(now);
 
         // Update the last-message timestamp for client connections.
-        if (node_.connections()[conn_idx_].type == ConnectionType::client
+        const Connection* slot = node_.connection_by_id(conn_id_);
+        if (slot && slot->type == ConnectionType::client
             && !remote_id_.empty()) {
             client_cache_.update_last_message(node_.network(),
                                               remote_id_, now);
@@ -768,7 +769,7 @@ PeerConnection::handle_discovery_req(const Message& msg)
     send_message(response);
 
     // Update the discovery response timestamp in the connection tracking.
-    node_.update_connection_discovery_resp(conn_idx_, now);
+    node_.update_connection_discovery_resp(conn_id_, now);
 
     Log::debug() << "connection " << origin_
                  << ": sent nodeDiscoveryResp with " << count << " peers";
@@ -783,9 +784,10 @@ PeerConnection::set_relay_callback(RelayCallback cb)
 ConnectionType
 PeerConnection::peer_type() const
 {
-    if (conn_idx_ >= node_.connections().size())
+    const Connection* slot = node_.connection_by_id(conn_id_);
+    if (!slot)
         return ConnectionType::unknown;
-    return node_.connections()[conn_idx_].type;
+    return slot->type;
 }
 
 std::optional<std::string>
@@ -824,17 +826,17 @@ PeerConnection::record_peer_identity(ConnectionType type,
                                      const std::string& user_agent,
                                      const std::string& comment)
 {
-    if (conn_idx_ >= node_.connections().size())
+    Connection* slot = node_.connection_by_id(conn_id_);
+    if (!slot)
         return;
 
-    Connection& slot = node_.connections()[conn_idx_];
-    slot.type = type;
+    slot->type = type;
     PeerInfo info;
     info.id = remote_id_;
     info.pubkey = remote_pubkey_pem_;
     info.userAgent = user_agent;
     info.comment = comment;
-    slot.peer_info = std::move(info);
+    slot->peer_info = std::move(info);
 }
 
 bool
@@ -1361,15 +1363,15 @@ PeerConnection::close()
     Log::info() << "connection " << origin_ << ": closed";
 
     // If this was a client connection, clean up subscription tracking and
-    // runtime state.
-    if (conn_idx_ < node_.connections().size()
-        && node_.connections()[conn_idx_].type == ConnectionType::client
-        && !remote_id_.empty()) {
+    // runtime state.  The tracked entry may already be gone (its owner removed
+    // it), in which case there is nothing to clean up here.
+    const Connection* slot = node_.connection_by_id(conn_id_);
+    if (slot && slot->type == ConnectionType::client && !remote_id_.empty()) {
         node_.remove_all_client_subscriptions(remote_id_);
         node_.remove_client_runtime_state(remote_id_);
     }
 
-    node_.remove_connection(conn_idx_);
+    node_.remove_connection(conn_id_);
 
     boost::system::error_code ec;
     // Shut down both send and receive to signal the peer, then close.

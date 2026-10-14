@@ -239,12 +239,11 @@ dump_diagnostics(const dqvn::node::NodeState& state,
                 << " established nodes, "
                 << state.count_established(dqvn::ConnectionType::client)
                 << " established clients";
-    for (std::size_t i = 0; i < connections.size(); ++i) {
-        const dqvn::Connection& conn = connections[i];
+    for (const dqvn::Connection& conn : connections) {
         const std::string peer_addr =
             dqvn::format_address_port(conn.peer.address.to_string(), conn.peer.port);
         std::ostringstream oss;
-        oss << "diag:   [" << i << "] "
+        oss << "diag:   [" << conn.conn_id << "] "
             << (conn.inbound ? "in " : "out ")
             << connection_type_name(conn.type) << " "
             << connection_state_name(conn.state) << " " << peer_addr;
@@ -671,6 +670,14 @@ main(int argc, char* argv[])
                 static_cast<uint16_t>(active->default_node_port),
                 active->fallback_seeds, self_peers);
         }
+
+        // How long a closed node-to-node connection stays in the tracked
+        // connection table before it is erased.  It is kept briefly so a handle
+        // an async handler still holds stays valid; a client connection is
+        // always erased as soon as it closes.  Without a retention window the
+        // table grows without bound as peers connect and disconnect.
+        node_state->set_closed_retention_seconds(
+            cfg.node_closed_node_retention());
 
         dqvn::node::TcpServer server(io, *node_state, peer_cache, client_cache,
                                 cfg.node_hello_timeout(),

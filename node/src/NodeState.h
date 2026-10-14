@@ -29,10 +29,6 @@ namespace dqvn::node
     public:
         using ComponentState::ComponentState;
 
-        // Sentinel returned by the index-returning helpers (find_by_peer)
-        // when no tracked connection matches.
-        static constexpr std::size_t npos = static_cast<std::size_t>(-1);
-
         // In-memory runtime state for a connected client.  Created during
         // clientHello processing and removed on disconnect.  Subscriptions
         // are the glob patterns the client wants to receive QSL notices for.
@@ -46,56 +42,61 @@ namespace dqvn::node
         // at runtime.
         static constexpr const char* kUserAgent =  DQVN_NODE_VER_COMPONENT " " DQVN_NODE_VER_VERSION;
 
-        // Allocate a new slot in the connections list and return its index.
-        // During async operations PeerConnection holds the socket itself;
-        // the index is used to update the logical Connection state from the
-        // async handlers.
-        size_t add_connection(const ::dqvn::Connection& conn);
+        // --- Connection tracking ---
+        // A connection's owner (TcpServer for an accepted one, the outbound
+        // managers for a dialed one) keeps the stable conn_id the base class
+        // assigned to the entry, rather than a slot index.  A closed entry can
+        // then be erased without the owner's handle coming to address a
+        // different connection.  See ComponentState::add_connection().
 
-        // Update the state of the tracked connection at `idx`.  Silently
-        // ignores an out-of-range index (may happen if remove_connection
-        // already ran and the slot was reclaimed -- safe to call from an
-        // async handler that fires after close).
-        void update_connection_state(size_t idx, ConnectionState s);
+        // Update the state of the tracked connection `conn_id`.  A no-op when
+        // the id is not present, which happens when the connection closed and
+        // its entry was erased before an async handler ran.
+        void update_connection_state(uint64_t conn_id, ConnectionState s);
 
         // Update the discovery_resp_received_at timestamp on the connection
-        // at `idx`.  Silently ignores an out-of-range index.
-        void update_connection_discovery_resp(size_t idx, int64_t ts);
+        // with `conn_id`.  A no-op when the id is not present.
+        void update_connection_discovery_resp(uint64_t conn_id, int64_t ts);
 
-        // Mark the connection at `idx` as closed.  For now the slot remains
-        // in the vector; slot reclamation comes with a later milestone.
-        void remove_connection(size_t idx);
+        // Mark the connection with `conn_id` closed and erase its entry per the
+        // retention policy (see ComponentState::remove_connection()), and drop
+        // its teardown callback registration.  A no-op when the id is not
+        // present.
+        void remove_connection(uint64_t conn_id);
 
         // --- Connection teardown ---
-        // A connection's owner registers a teardown callback for its slot:
-        // TcpServer for an inbound PeerConnection, NodeNodeConnectionManager
-        // for an outbound connection.  NodeState invokes it when another part
-        // of the node has decided the connection must close (duplicate-id
-        // resolution), so the socket is torn down even though the decision was
-        // made elsewhere.  The callback must drive the slot to `closed`.
+        // A connection's owner registers a teardown callback for its
+        // connection: TcpServer for an inbound PeerConnection,
+        // NodeNodeConnectionManager for an outbound connection.  NodeState
+        // invokes it when another part of the node has decided the connection
+        // must close (duplicate-id resolution), so the socket is torn down even
+        // though the decision was made elsewhere.  The callback must drive the
+        // connection to `closed`.
         using ConnectionCloser = std::function<void(const std::string& reason)>;
 
-        // Register (or replace) the teardown callback for the slot at `idx`.
-        void set_connection_closer(std::size_t idx, ConnectionCloser closer);
+        // Register (or replace) the teardown callback for `conn_id`.
+        void set_connection_closer(uint64_t conn_id, ConnectionCloser closer);
 
-        // Drop the teardown callback for `idx`.  Called automatically by
+        // Drop the teardown callback for `conn_id`.  Called automatically by
         // remove_connection(); owners may also call it directly.
-        void clear_connection_closer(std::size_t idx);
+        void clear_connection_closer(uint64_t conn_id);
 
         // Resolve a duplicate remote node id: every established node
-        // connection other than `new_idx` whose recorded `peer_info->id`
+        // connection other than `new_conn_id` whose recorded `peer_info->id`
         // matches `remote_id` (inbound or outbound) is transitioned to
         // `closing` and torn down through its registered closer.  This runs
         // when a node connection becomes established, so the newly established
         // connection wins and the older one is dropped.  Returns the number of
         // connections closed.
         std::size_t close_duplicate_node_connections(const std::string& remote_id,
-                                                     std::size_t new_idx);
+                                                     uint64_t new_conn_id);
 
-        // Index of the tracked connection whose peer address is `peer`, used
-        // by the node-to-node manager to attach identity and a closer to the
-        // entry the outbound manager created.  Returns npos when none matches.
-        std::size_t find_by_peer(const Peer& peer) const;
+        // The id of the tracked connection whose peer address is `peer` and
+        // whose state is not closed, or 0 when none matches.  Used by the
+        // node-to-node manager to attach identity and a closer to the entry the
+        // outbound manager created.  A closed entry may be retained briefly, so
+        // it must never be mistaken for the live connection when a peer redials.
+        uint64_t find_open_connection_id(const Peer& peer) const;
 
         // Count the established connections of `type` (node or client).  The
         // node's capacity checks use this at hello time: a new connection
@@ -172,9 +173,11 @@ namespace dqvn::node
         std::vector<std::string> listening_on_;
         nlohmann::json network_params_;
 
-        // Teardown callbacks keyed by connection index, set by each
-        // connection's owner and invoked for duplicate-id resolution.
-        std::map<std::size_t, ConnectionCloser> closers_;
+        // Teardown callbacks keyed by connection id, set by each connection's
+        // owner and invoked for duplicate-id resolution.  Ids are never reused,
+        // so a stale registration cannot be mistaken for a live one; the entry
+        // is dropped when the connection is removed.
+        std::map<uint64_t, ConnectionCloser> closers_;
 
         // Client subscription index.  glob_to_clients_ maps each subscription
         // glob pattern to the set of client ids that should receive QSL
