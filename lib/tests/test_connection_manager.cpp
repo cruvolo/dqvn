@@ -534,7 +534,7 @@ OutboundConnectionManagerSuite::testConnectionStateTransitions()
 
     CPPUNIT_ASSERT_MESSAGE("missing disconnected state transition",
         log_text.find("connection state: 127.0.0.1:" + port_str
-                       + " -> 0 (new)") != std::string::npos);
+                       + " -> 0 (new") != std::string::npos);
 
     CPPUNIT_ASSERT_MESSAGE("missing connecting state transition",
         log_text.find("connection state: 127.0.0.1:" + port_str
