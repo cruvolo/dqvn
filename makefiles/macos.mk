@@ -38,6 +38,13 @@ ifeq ($(BUILD), debug)
   CPPFLAGS += -DDEBUG -UNDEBUG
 endif
 
+# address and undefined behavior sanitization
+ifeq ($(BUILD), san)
+  CFLAGS += -fsanitize=address,undefined -O0 -g
+  CPPFLAGS += -DDEBUG -UNDEBUG
+  LDFLAGS += -fsanitize=address,undefined
+endif
+
 # optimize, no debug, want symbols (for core file debugging)
 ifeq ($(BUILD), ship)
   CFLAGS += -O3 -g
