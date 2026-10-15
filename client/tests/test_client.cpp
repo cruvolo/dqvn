@@ -1438,5 +1438,11 @@ main()
     CppUnit::CompilerOutputter outputter(&result, std::cerr);
     outputter.write();
 
+    // The registry hands back a freshly built composite suite that owns every
+    // test suite, test caller, and fixture beneath it.  It must be destroyed
+    // only after the outputter has read the results, which hold pointers into
+    // those tests.  Leaking it leaks the whole tree.
+    delete suite;
+
     return result.wasSuccessful() ? 0 : 1;
 }
