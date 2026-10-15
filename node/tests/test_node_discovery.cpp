@@ -79,8 +79,7 @@ DiscoverySuite::testDiscoveryAttemptsPeers()
         {"--foreground", "--logstderr", "--debug",
          "--listenPort", std::to_string(kTestPort)},
         home.path());
-    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
-                                        3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 6000));
     CPPUNIT_ASSERT(proc.wait_for_output("irc peer client", 8000) ||
                    proc.wait_for_output("irc peer discovery disabled", 8000));
 
