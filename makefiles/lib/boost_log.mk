@@ -10,11 +10,14 @@
 # regex).  Debian does not ship a pkg-config file for boost, so unlike the other
 # third-party modules here the flags are hardcoded rather than queried via
 # pkgconf.
-LIB_BOOST_LOG = -lboost_log -lboost_thread -lboost_system -lboost_chrono -lboost_filesystem -lboost_date_time -lboost_regex
+LIB_BOOST_LOG = -lboost_log -lboost_thread -lboost_chrono -lboost_filesystem -lboost_date_time -lboost_regex
 
-# Build against the shared Boost.Log library: BOOST_LOG_DYN_LINK selects the
+# Build against the shared Boost.Log library: BOOST_ALL_DYN_LINK selects the
 # shared-library import/export declarations in the Boost.Log headers, and must
 # be defined before any <boost/log/...> header is included.  It is a
 # preprocessor flag rather than an include path, so add it to the component's
 # CPPFLAGS (it cannot ride in INCPATH, which gets a -I prefix).
-LIB_BOOST_LOG_DEFS = -DBOOST_LOG_DYN_LINK
+LIB_BOOST_LOG_DEFS = -DBOOST_ALL_DYN_LINK \
+		     -DBOOST_FILESYSTEM_NO_DEPRECATED \
+		     -DBOOST_SYSTEM_NO_DEPRECATED \
+		     -DBOOST_ASIO_NO_DEPRECATED

@@ -284,7 +284,9 @@ TcpServer::do_accept()
                 // to its IPv4 form, matching the peer address the outbound
                 // path records.
                 if (addr.is_v6() && addr.to_v6().is_v4_mapped())
-                    addr = addr.to_v6().to_v4();
+                    addr = boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped,
+                                                            addr.to_v6());
+
                 tracked.peer.address = addr;
                 tracked.peer.port = remote.port();
             }

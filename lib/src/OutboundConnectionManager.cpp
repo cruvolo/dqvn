@@ -1609,22 +1609,19 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
 void
 OutboundConnectionManager::cancel_hello_timer()
 {
-    boost::system::error_code ec;
-    hello_timer_.cancel(ec);
+    hello_timer_.cancel();
 }
 
 void
 OutboundConnectionManager::cancel_tcp_timer()
 {
-    boost::system::error_code ec;
-    tcp_timer_.cancel(ec);
+    tcp_timer_.cancel();
 }
 
 void
 OutboundConnectionManager::cancel_discovery_timer()
 {
-    boost::system::error_code ec;
-    discovery_timer_.cancel(ec);
+    discovery_timer_.cancel();
 }
 
 void
@@ -1745,8 +1742,7 @@ OutboundConnectionManager::on_keepalive_timer(const boost::system::error_code& e
 void
 OutboundConnectionManager::cancel_keepalive_timer()
 {
-    boost::system::error_code ec;
-    keepalive_timer_.cancel(ec);
+    keepalive_timer_.cancel();
 }
 
 void

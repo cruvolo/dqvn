@@ -15,4 +15,7 @@ LIB_BOOST_PROGRAM_OPTIONS = -lboost_program_options
 # declarations in its headers.  Like BOOST_LOG_DYN_LINK it is a preprocessor
 # flag rather than an include path, so add it to the component's CPPFLAGS (it
 # cannot ride in INCPATH, which gets a -I prefix).
-LIB_BOOST_PROGRAM_OPTIONS_DEFS = -DBOOST_PROGRAM_OPTIONS_DYN_LINK
+LIB_BOOST_PROGRAM_OPTIONS_DEFS = -DBOOST_ALL_DYN_LINK \
+				 -DBOOST_FILESYSTEM_NO_DEPRECATED \
+				 -DBOOST_SYSTEM_NO_DEPRECATED \
+				 -DBOOST_ASIO_NO_DEPRECATED

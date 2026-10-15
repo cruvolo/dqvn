@@ -10,11 +10,16 @@
 # still ships as a shared library.  Debian does not ship a pkg-config file for
 # boost, so like the other third-party modules here the flags are hardcoded
 # rather than queried via pkgconf.
-LIB_BOOST_ASIO = -lboost_system
+LIB_BOOST_ASIO=
 
-# No *_DEFS are defined: Boost.Asio auto-selects the platform's native
-# reactor, epoll on Linux and kqueue on macOS, with select() as the portable
-# fallback.  These block in the kernel when the event loop is idle, so the
-# node consumes no CPU while waiting for work, and the native reactors also
-# support boost::asio::signal_set (which the select() reactor cannot observe),
-# keeping daemon shutdown portable across Linux, macOS, and Windows.
+# Boost.Asio auto-selects the platform's native reactor, epoll on Linux and
+# kqueue on macOS, with select() as the portable fallback.  These block in the
+# kernel when the event loop is idle, so the node consumes no CPU while waiting
+# for work, and the native reactors also support boost::asio::signal_set (which
+# the select() reactor cannot observe), keeping daemon shutdown portable across
+# Linux, macOS, and Windows.
+
+LIB_BOOST_ASIO_DEFS = -DBOOST_ALL_DYN_LINK \
+		      -DBOOST_FILESYSTEM_NO_DEPRECATED \
+		      -DBOOST_SYSTEM_NO_DEPRECATED \
+		      -DBOOST_ASIO_NO_DEPRECATED

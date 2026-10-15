@@ -214,7 +214,9 @@ boost::asio::ip::address
 normalize_address(boost::asio::ip::address address)
 {
     if (address.is_v6() && address.to_v6().is_v4_mapped())
-        return address.to_v6().to_v4();
+        //return address.to_v6().make_address_v4();
+        return boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped,
+                                                address.to_v6());
     return address;
 }
 

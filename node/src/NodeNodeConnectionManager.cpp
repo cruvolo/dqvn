@@ -126,8 +126,7 @@ NodeNodeConnectionManager::stop()
     running_ = false;
 
     // Cancel the selection timer.
-    boost::system::error_code ec;
-    selection_timer_.cancel(ec);
+    selection_timer_.cancel();
 
     // Stop each OCM, which sends goodbye_v1 and closes the socket, and drive
     // its tracked connection to `closed`.  remove_connection() also drops the

@@ -65,14 +65,14 @@ PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
 PeerConnection::~PeerConnection()
 {
     // Cancel the timers so their handlers do not fire after destruction.
-    boost::system::error_code ec;
-    hello_timer_.cancel(ec);
-    keepalive_timer_.cancel(ec);
+    hello_timer_.cancel();
+    keepalive_timer_.cancel();
 
     // If the connection is still open when destroyed, close the socket
     // (e.g. the object was owned by a local that went out of scope).  Queued
     // frames are dropped with it.
     writes_->clear();
+    boost::system::error_code ec;
     socket_->close(ec);
 }
 
@@ -96,7 +96,7 @@ PeerConnection::start()
         const boost::asio::ip::address addr = remote.address();
         std::string host;
         if (addr.is_v6() && addr.to_v6().is_v4_mapped())
-            host = addr.to_v6().to_v4().to_string();
+            host = boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped, addr.to_v6()).to_string();
         else
             host = addr.to_string();
         origin_ = dqvn::format_address_port(host, remote.port());
@@ -312,8 +312,7 @@ PeerConnection::handle_frame(const std::string& line)
         // nodeHello and clientHello so the node works with either peer type.
         if (msg_type == "nodeHello_v1" || msg_type == "clientHello_v1") {
             // Cancel the hello timer -- we got a valid hello.
-            boost::system::error_code timer_ec;
-            hello_timer_.cancel(timer_ec);
+            hello_timer_.cancel();
 
             // Capture the peer's node id from the hello's src field so
             // subsequent messages (e.g. nodeDiscoveryReq) can be dispatched
@@ -1344,9 +1343,8 @@ PeerConnection::close()
     set_state(ConnectionState::closed);
 
     // Cancel the hello timer so it does not fire after close.
-    boost::system::error_code timer_ec;
-    hello_timer_.cancel(timer_ec);
-    keepalive_timer_.cancel(timer_ec);
+    hello_timer_.cancel();
+    keepalive_timer_.cancel();
 
     // Drop anything still queued for the socket.  A frame already being
     // written completes on its own; its callback closed us if it was the
