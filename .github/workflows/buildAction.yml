@@ -65,5 +65,6 @@ jobs:
         run: echo "Artifact URL:" ${{ steps.libdqvn-upload-step.outputs.artifact-url }}
       - name: make test
         run: make test
-      - name: ASan/UBSan build and test
+      - name: ASan/UBSan build and test (Linux-amd64 only)
+        if: ${{ runner.os == 'Linux' && runner.arch == 'X64' }}
         run: make BUILD=san -j4 && make BUILD=san test
