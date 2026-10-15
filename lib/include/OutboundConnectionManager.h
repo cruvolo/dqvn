@@ -303,6 +303,14 @@ private:
     // records).
     void handle_nodeDiscoveryResp(const Message& msg);
 
+    // Handle a subscribeResp_v1 message: compare the callsign patterns the peer
+    // confirms against those requested in the most recent subscribeReq_v1 sent
+    // over this connection (see requested_subscribe_patterns_), and log the
+    // outcome.  Logs at info when every requested pattern is confirmed, at warn
+    // for patterns confirmed but never requested, and at error for requested
+    // patterns the peer did not confirm.  Takes no action beyond logging.
+    void handle_subscribe_resp(const Message& msg);
+
     // Send an error_v1 message to the connected peer.  `in_response_to` is the
     // msgId of the message that triggered the error.  Logs at info level.
     void send_error_v1(const std::string& in_response_to,
@@ -487,6 +495,14 @@ private:
     // Remote peer's public key PEM captured during hello validation, used
     // to validate incoming messages in dispatch_established.
     std::string remote_pubkey_pem_;
+
+    // Callsign patterns from the most recent subscribeReq_v1 sent over this
+    // connection.  A subscribeResp_v1 confirms what the peer believes this
+    // component is subscribed to; comparing it against these patterns is the
+    // only way to tell a fully honored request from a partial one.  The
+    // response carries no msgId of the request it answers, so the list is
+    // tracked per connection and replaced by each new request.
+    std::vector<std::string> requested_subscribe_patterns_;
 };
 
 } // namespace dqvn
