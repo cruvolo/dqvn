@@ -192,8 +192,13 @@ NodeProcess::drain_until(Predicate done, int timeout_ms)
 }
 
 // A temporary directory, removed on destruction, used to point the node's
-// config directory (and thus its default log file) at a scratch location so
-// the disk-logging tests never touch the real user config directory.
+// config directory at a scratch location.  Every test that starts the node
+// (which loads a configuration, and may then write a default config file, a
+// generated node identity, a client cache, a peer cache, or a log file) gives
+// it one of these by way of spawn_node_with_config_home /
+// run_node_with_config_home, so the operator's real config directory is never
+// touched.  Each test declares its own, which is also what gives every node a
+// clean client cache on startup.
 class TempConfigHome
 {
 public:
@@ -470,7 +475,12 @@ private:
 // path); commands that run the live daemon use NodeProcess directly instead.
 CommandResult run_command(const std::vector<std::string>& argv);
 
-// Run the node binary (DQVN_NODE_BIN) with the given arguments.
+// Run the node binary (DQVN_NODE_BIN) with the given arguments.  The child
+// inherits the caller's environment, so it uses the operator's real config
+// directory: only invocations that fail before the configuration is loaded
+// (help, version, and rejected options) may use this; anything that reaches
+// configuration loading would create and modify files there.  Use
+// run_node_with_config_home for those.
 CommandResult run_node(const std::vector<std::string>& args);
 
 // True if `haystack` contains `needle`.
@@ -481,18 +491,25 @@ std::string discovery_nick(const std::string& address, uint16_t port);
 
 // Run the node with XDG_CONFIG_HOME pointed at `config_home`, then restore the
 // previous value of the variable (or unset it) once the node has finished.
+// This is the form every test that loads a configuration uses: the node gets a
+// private home (see TempConfigHome) instead of the operator's real config
+// directory, so the run leaves no state behind.
 CommandResult run_node_with_config_home(
     const std::vector<std::string>& args,
     const std::string& config_home);
 
 // Spawn a live (long-running) node with the given arguments, prepending the
 // node binary path as argv[0] (the counterpart of run_node for processes that
-// do not exit on their own).
+// do not exit on their own).  Like run_node it inherits the caller's
+// environment, so only spawns that fail before configuration loading may use
+// it; see spawn_node_with_config_home.
 NodeProcess spawn_node(const std::vector<std::string>& args);
 
 // Spawn a live (long-running) node with XDG_CONFIG_HOME pointed at
 // `config_home`.  The child captures the variable at exec time, so the
-// parent's value is restored immediately after the spawn.
+// parent's value is restored immediately after the spawn.  `config_home` must
+// outlive the returned process (declare the TempConfigHome before the
+// NodeProcess, so the process is reaped before the directory is removed).
 NodeProcess spawn_node_with_config_home(
     const std::vector<std::string>& args,
     const std::string& config_home);

@@ -50,10 +50,15 @@ void
 DiscoverySuite::testNoDiscoverySuppressesPeers()
 {
     // With --no-discovery the node starts its TCP listener but no IRC peer
-    // clients: no "irc peer client" line ever appears.
-    NodeProcess proc = spawn_node(
+    // clients: no "irc peer client" line ever appears.  The node runs against
+    // a private config home, so the default configuration it writes there (and
+    // the public addresses it would otherwise advertise) never reach the
+    // operator's real config directory.
+    TempConfigHome home;
+    NodeProcess proc = spawn_node_with_config_home(
         {"--foreground", "--logstderr", "--debug", "--no-discovery",
-         "--listenPort", std::to_string(kTestPort)});
+         "--listenPort", std::to_string(kTestPort)},
+        home.path());
     CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
                                         3000));
     CPPUNIT_ASSERT(!proc.wait_for_output("irc peer client", 500));
@@ -66,9 +71,14 @@ DiscoverySuite::testDiscoveryAttemptsPeers()
     // The default starts one IRC client per public address.  On a host whose
     // public addresses cannot be determined, the node warns that discovery is
     // disabled instead; either outcome proves the discovery path ran without
-    // crashing the node.
-    NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--debug",
-            "--listenPort", std::to_string(kTestPort)});
+    // crashing the node.  A private config home keeps this run out of the
+    // operator's real config directory, and starting from an empty peer cache
+    // keeps it from dialing the peers cached there.
+    TempConfigHome home;
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--foreground", "--logstderr", "--debug",
+         "--listenPort", std::to_string(kTestPort)},
+        home.path());
     CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
                                         3000));
     CPPUNIT_ASSERT(proc.wait_for_output("irc peer client", 8000) ||
@@ -287,14 +297,14 @@ DiscoverySuite::testAdvertiseAddrInvalidFatal()
     write_file(config_path,
                "{ \"network\": \"test\", \"node\": { \"advertiseAddr\": "
                "[\"1.2.3.4\"] } }\n");
-    const CommandResult r = run_node({"--config", config_path});
+    const CommandResult r = run_node_with_config_home({"--config", config_path}, home.path());
     CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
     CPPUNIT_ASSERT(contains(r.err, "advertiseAddr"));
     CPPUNIT_ASSERT(r.out.empty());
 
     write_file(config_path,
                "{ \"network\": \"test\", \"node\": { \"advertiseAddr\": [] } }\n");
-    const CommandResult r2 = run_node({"--config", config_path});
+    const CommandResult r2 = run_node_with_config_home({"--config", config_path}, home.path());
     CPPUNIT_ASSERT_EQUAL(1, r2.exit_code);
     CPPUNIT_ASSERT(contains(r2.err, "advertiseAddr"));
     CPPUNIT_ASSERT(r2.out.empty());

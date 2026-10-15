@@ -3,6 +3,10 @@
 //
 // The TOFU client identity cache: first-contact trust, reconnects with the
 // same and with a different key, and subscription cleanup on disconnect.
+//
+// Each test gives the node a private config home, so it starts with an empty
+// client cache -- every first connection is a genuine first contact -- and its
+// cache is written there instead of into the operator's config directory.
 
 #include "test_node_common.h"
 
@@ -28,10 +32,11 @@ public:
     // connects with an unseen identity.
     void testFirstUseTrustsPubkey()
     {
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug",
-                        "--no-discovery",
-                        "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(
             " port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
@@ -53,15 +58,16 @@ public:
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 
-    // Connect with the same keypair twice: the first connection creates the
-    // TOFU entry (or reuses a cached one from a prior test), and the second
-    // connection should succeed without a TOFU violation.
+    // Connect with the same keypair twice: the first connection records the
+    // TOFU entry (first contact, since the node starts with an empty cache),
+    // and the second connection should succeed without a TOFU violation.
     void testReconnectSameKey()
     {
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug",
-                        "--no-discovery",
-                        "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(
             " port " + std::to_string(kTestPort), 3000));
 
@@ -109,14 +115,16 @@ public:
             = ::std::make_shared<::dqvn::crypto::Ed25519KeyPair>(
                 ::dqvn::crypto::Ed25519KeyPair::generate());
 
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug",
-                        "--no-discovery",
-                        "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(
             " port " + std::to_string(kTestPort), 3000));
 
-        // First connection: succeeds with the test keypair (TOFU match).
+        // First connection: succeeds and records the test keypair (first
+        // contact in this test's private config home).
         {
             TcpClient client(AF_INET, kTestPort);
             CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
@@ -177,10 +185,11 @@ public:
     // the subscription index and runtime state on disconnect.
     void testSubscribeAndDisconnectCleansSubscriptions()
     {
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug",
-                        "--no-discovery",
-                        "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(
             " port " + std::to_string(kTestPort), 3000));
 

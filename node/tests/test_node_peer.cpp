@@ -40,9 +40,11 @@ public:
     void testNodeHelloSent()
     {
         // Connecting triggers the node to log "sending nodeHello_v1".
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
-            "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
@@ -53,9 +55,11 @@ public:
     {
         // After sending NodeHello the connection transitions to hello_wait,
         // which is logged by the state machine alongside the send log.
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
-            "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
@@ -67,9 +71,11 @@ public:
     {
         // After the node sends NodeHello and transitions to hello_wait,
         // sending a valid nodeHello_v1 back transitions to established.
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
-            "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
@@ -91,9 +97,11 @@ public:
     void testClientHelloResponseTransitionsEstablished()
     {
         // A clientHello_v1 response also transitions hello_wait to established.
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
-            "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
@@ -113,9 +121,11 @@ public:
     {
         // Garbage data without a valid message frame is detected in
         // hello_wait and the connection is closed.
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
-            "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
@@ -134,9 +144,11 @@ public:
         // message.  (The frame-size guard in do_read() catches trailing
         // data after a newline; this test exercises the simpler bad-parse
         // path for an oversized single line.)
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
-            "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
@@ -154,9 +166,11 @@ public:
     {
         // Closing the client side while the node is in hello_wait should be
         // detected and logged as "closed".
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
-            "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         {
             TcpClient client(AF_INET, kTestPort);
@@ -176,10 +190,10 @@ public:
         const std::string config_path = home.path() + "/hello-timeout-config.jsonc";
         write_file(config_path,
                    "{ \"node\": { \"helloTimeout\": 2 } }\n");
-        NodeProcess proc = spawn_node(
-            {"--config", config_path, "--foreground",
-             "--logstderr", "--debug", "--no-discovery",
-             "--listenPort", std::to_string(kTestPort)});
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
@@ -200,9 +214,11 @@ public:
     void testMultipleConnections()
     {
         // Two concurrent connections both receive NodeHello.
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
-            "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client1(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
@@ -241,9 +257,11 @@ public:
         // from the active network profile as defined in protocol.md.
         // The wire format is a single line of compact JSON: the header
         // object contains a base64-encoded "payload" field.
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
-            "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
@@ -361,9 +379,11 @@ public:
     void do_network_mismatch_test(const nlohmann::json& network_params,
                                   const std::string& expected_log_fragment)
     {
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
-                        "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(
             " port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
@@ -449,9 +469,11 @@ public:
         extra["params"] = extra_params;
         np["hashProfiles"].push_back(extra);
 
-        NodeProcess proc =
-            spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
-                        "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output(
             " port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);

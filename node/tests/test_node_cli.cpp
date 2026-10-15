@@ -61,7 +61,10 @@ CPPUNIT_TEST_SUITE_REGISTRATION(UsageSuite);
 // it to the console).  The --debug/--quiet switches set the severity floor.
 // The console-routing tests use --foreground so the node does not detach, and
 // every test that spawns a live node terminates it with SIGTERM once the
-// expected output has been observed.
+// expected output has been observed.  Each test points the node's config
+// directory at a private home, so the default configuration, the generated
+// node identity, and the log file it writes there never reach the operator's
+// real config directory.
 class LoggingSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(LoggingSuite);
@@ -133,8 +136,10 @@ public:
 
     void testForegroundLogstderr()
     {
-        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--no-discovery",
-            "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output("dqvn-node starting", 3000));
         // The logged pid is the node process's own, which in foreground mode
         // is the child this test spawned.
@@ -145,8 +150,10 @@ public:
 
     void testForegroundLogstdout()
     {
-        NodeProcess proc = spawn_node({"--foreground", "--logstdout", "--no-discovery",
-            "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstdout", "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output("dqvn-node starting", 3000));
         CPPUNIT_ASSERT_EQUAL(proc.pid(), pid_from_log(proc.out()));
         // The node's own logs all go to stdout; the only stderr output is the
@@ -158,8 +165,11 @@ public:
 
     void testDebugLowersLogFloor()
     {
-        NodeProcess proc = spawn_node({"--foreground", "--logstderr", "--debug", "--no-discovery",
-            "--listenPort", std::to_string(kTestPort)});
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
         CPPUNIT_ASSERT(proc.wait_for_output("[debug]", 3000));
         CPPUNIT_ASSERT(contains(proc.err(), "node debug logging enabled"));
         CPPUNIT_ASSERT_EQUAL(proc.pid(), pid_from_log(proc.err()));

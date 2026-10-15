@@ -21,8 +21,9 @@
 // live node terminate it with SIGTERM (which the node's signal handler turns
 // into a clean shutdown), and the connection tests poke the listener over
 // IPv4 and IPv6 loopback and check the connect/data/disconnect log lines.
-// Disk-logging tests point XDG_CONFIG_HOME at a temporary directory so the
-// node's log file never touches the real user config directory.
+// Every test that starts the node points XDG_CONFIG_HOME at a private
+// temporary directory, so no test reads or writes the operator's real
+// configuration directory (its client cache, peer cache, or log file).
 //
 // The child node is expected to find libdqvn.so through the LD_LIBRARY_PATH
 // the build framework sets for the test process; the spawned child inherits
@@ -33,10 +34,6 @@
 // test_node_common.h.
 
 #include "test_node_common.h"
-
-#include <filesystem>
-
-#include <Platform.h>
 
 #include <cppunit/CompilerOutputter.h>
 #include <cppunit/Test.h>
@@ -93,19 +90,10 @@ main()
 {
     kTestPort = pick_test_port();
 
-    // Remove any client-info.json left from a previous test run or manual
-    // testing.  The TOFU check on clientHello requires a clean slate: each
-    // run starts with no cached clients, and the stable test keypair (see
-    // make_hello_frame) keeps the local entry valid across all tests within
-    // this run.
-    {
-        const std::string path =
-            ::std::string(::dqvn::Platform::instance().config_directory())
-            + "/client-info.json";
-        ::std::error_code ec;
-        ::std::filesystem::remove(path, ec);
-    }
-
+    // No cleanup of the real configuration directory is needed: every test
+    // that starts the node gives it a private config home of its own (see
+    // spawn_node_with_config_home), so a run leaves no state -- a client
+    // cache, peer cache, or generated node identity -- behind.
     CppUnit::Test* suite =
         CppUnit::TestFactoryRegistry::getRegistry().makeTest();
 
