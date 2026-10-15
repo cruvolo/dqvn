@@ -51,8 +51,9 @@ jobs:
       - name: checkout
         uses: actions/checkout@v6
       - name: check make version
-        run: which make
-        run: make --version
+        run: |
+          which make
+          make --version
       - name: make
         run: make -j4
       - name: libdqvn upload
