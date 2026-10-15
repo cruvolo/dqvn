@@ -9,8 +9,8 @@
 # NEEDS MAINTAINER
 #
 
-CC=gcc
-CXX=g++
+CC=clang
+CXX=clang++
 AR=/usr/bin/ar
 
 ARCREATE = crs
@@ -28,6 +28,9 @@ D:=.dylib
 A:=.a
 O:=.o
 E:=
+
+CFLAGS += -fPIC -Wall -Wextra -Wpedantic -Werror
+CXXFLAGS += -xc++ -std=c++17
 
 SOFLAGS += -dynamiclib $(LDFLAGS)
 
