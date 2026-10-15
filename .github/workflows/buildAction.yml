@@ -8,10 +8,45 @@ on:
 
 jobs:
   build:
-      runs-on: ubuntu-24.04
+      name: build (${{ matrix.name }})
+      runs-on: ${{ matrix.runner }}
+      strategy:
+        # Let every platform finish and report, even if one fails.
+        fail-fast: false
+        matrix:
+          include:
+          - name: linux-amd64
+            runner: ubuntu-24.04
+            artifact-name: libdqvn-linux-amd64-debug.so
+            artifact-path: lib/src/out/debug-linux/libdqvn.so
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+            artifact-name: libdqvn-linux-arm64-debug.so
+            artifact-path: lib/src/out/debug-linux/libdqvn.so
+          - name: macos-intel
+            runner: macos-26-intel
+            artifact-name: libdqvn-macos-intel-debug.dylib
+            artifact-path: lib/src/out/debug-macos/libdqvn.dylib
+          - name: macos-arm64
+            runner: macos-26
+            artifact-name: libdqvn-macos-arm64-debug.dylib
+            artifact-path: lib/src/out/debug-macos/libdqvn.dylib
       steps:
-      - name: install dependencies
+      - name: install dependencies (Linux)
+        if: runner.os == 'Linux'
         run: sudo apt update && sudo apt install -y libboost-all-dev libssl-dev nlohmann-json3-dev libcppunit-dev libargon2-dev
+      - name: install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install boost openssl@3 nlohmann-json cppunit argon2 pkgconf
+          # openssl@3 is keg-only, so its headers and pkg-config file are not in
+          # Homebrew's default prefix; point the build at them explicitly.  The
+          # other formulae are linked into the prefix, which the compiler and
+          # linker do not search by default either, so add it as well.
+          brew_prefix="$(brew --prefix)"
+          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:${brew_prefix}/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "CPPFLAGS=-I${brew_prefix}/include" >> "$GITHUB_ENV"
+          echo "LDFLAGS=-L${brew_prefix}/lib" >> "$GITHUB_ENV"
       - name: checkout
         uses: actions/checkout@v6
       - name: make
@@ -20,8 +55,8 @@ jobs:
         id: libdqvn-upload-step
         uses: actions/upload-artifact@v7
         with:
-          name: libdqvn-linux-amd64-debug.so
-          path: lib/src/out/debug-linux/libdqvn.so
+          name: ${{ matrix.artifact-name }}
+          path: ${{ matrix.artifact-path }}
           if-no-files-found: error
           compression-level: 9
       - name: Output artifact ID
