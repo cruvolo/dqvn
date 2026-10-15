@@ -28,6 +28,7 @@ jobs:
         run: echo "Artifact ID:" ${{ steps.libdqvn-upload-step.outputs.artifact-id }}
       - name: Output artifact URL
         run: echo "Artifact URL:" ${{ steps.libdqvn-upload-step.outputs.artifact-url }}
-
       - name: make test
         run: make test
+      - name: ASan/UBSan build and test
+        run: make BUILD=san -j4 && make BUILD=san test
