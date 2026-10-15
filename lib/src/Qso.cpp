@@ -50,7 +50,7 @@ namespace dqvn
             for (char c : str) {
                 if (c >= 'a' && c <= 'z') {
                     result.push_back(static_cast<char>(c - ('a' - 'A')));
-                } else if (c >= 0) {
+                } else if ((unsigned char)c <= 127) {
                     result.push_back(c);
                 }
             }
@@ -67,7 +67,7 @@ namespace dqvn
             for (char c : str) {
                 if (c >= 'A' && c <= 'Z') {
                     result.push_back(static_cast<char>(c - ('A' - 'a')));
-                } else if (c >= 0) {
+                } else if ((unsigned char)c <= 127) {
                     result.push_back(c);
                 }
             }
