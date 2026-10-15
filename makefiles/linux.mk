@@ -30,6 +30,9 @@ CXXFLAGS += -xc++ -std=c++17
 #LDFLAGS += -L$(ISVINSTDIR)/lib
 SOFLAGS += -shared $(LDFLAGS)
 
+# Loader search path variable used by the test rule in rules.mk
+LDPATHVAR = LD_LIBRARY_PATH
+
 # debug options
 # no optimization, debug, want symbols
 ifeq ($(BUILD), debug)

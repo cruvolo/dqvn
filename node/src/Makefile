@@ -36,8 +36,13 @@ dqvn-node_OBJS = $(dqvn-node_CFILES:.c=$O) $(dqvn-node_CXXFILES:.cpp=$O)
 dqvn-node_LIBS = $(LIB_DQVN) $(LIB_BOOST_PROGRAM_OPTIONS) $(LIB_BOOST_ASIO)
 dqvn-node: $(dqvn-node_OBJS)
 
+# Run the node with the shared library findable.  The loader search path
+# variable is per platform ($(LDPATHVAR)): LD_LIBRARY_PATH on ELF systems,
+# DYLD_LIBRARY_PATH on macOS.
 run: dqvn-node$E
-	LD_LIBRARY_PATH=$(LIB_DQVN_LDPATH) $(OUTDIR)/dqvn-node$E
+	lp="$(LIB_DQVN_LDPATH)"; \
+	if [ -n "$${$(LDPATHVAR)}" ]; then lp="$$lp:$${$(LDPATHVAR)}"; fi; \
+	env "$(LDPATHVAR)=$$lp" $(OUTDIR)/dqvn-node$E
 stop:
 	killall dqvn-node
 

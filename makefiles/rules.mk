@@ -134,15 +134,19 @@ exes: subdirs $(BUILDEXES)
 tests: subdirs $(BUILDTESTS)
 
 # Run every test binary; a nonzero exit fails the build (so CI fails on a
-# failing test).  The framework adds no rpath, so LD_LIBRARY_PATH is populated
-# from each test's <exe>_LDPATH variable (a colon-separated list of library
-# directories, e.g. LIB_DQVN_LDPATH from libdqvn.mk), preserving any
-# pre-existing value from the environment.
+# failing test).  The framework adds no rpath, so the loader search path is
+# populated from each test's <exe>_LDPATH variable (a colon-separated list of
+# library directories, e.g. LIB_DQVN_LDPATH from libdqvn.mk), preserving any
+# pre-existing value from the environment.  The variable is named per platform
+# ($(LDPATHVAR)): Linux and other ELF systems search LD_LIBRARY_PATH, while
+# macOS searches DYLD_LIBRARY_PATH.  LDPATH is NOT a loader variable on either
+# platform, so setting it alone leaves the library unfound.
 .PHONY: test
 test: tests
 	@$(foreach t,$(BUILDTESTS),echo "  test: $(t)"; \
-	  LD_LIBRARY_PATH="$($(t)_LDPATH)$${LD_LIBRARY_PATH:+:$$LD_LIBRARY_PATH}" \
-	  $(OUTDIR)/$(t) || exit 1; )
+	  lp="$($(t)_LDPATH)"; \
+	  if [ -n "$${$(LDPATHVAR)}" ]; then lp="$$lp:$${$(LDPATHVAR)}"; fi; \
+	  env "$(LDPATHVAR)=$$lp" $(OUTDIR)/$(t) || exit 1; )
 
 libs: subdirs $(BUILDLIBS)
 

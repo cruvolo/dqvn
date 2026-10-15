@@ -34,6 +34,9 @@ CXXFLAGS += -xc++ -std=c++17
 
 SOFLAGS += -dynamiclib $(LDFLAGS)
 
+# Loader search path variable used by the test rule in rules.mk
+LDPATHVAR = DYLD_LIBRARY_PATH
+
 # debug options
 # no optimization, debug, want symbols
 ifeq ($(BUILD), debug)
