@@ -38,12 +38,13 @@ jobs:
       - name: install dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install boost openssl@3 nlohmann-json cppunit argon2 pkgconf
+          brew install boost openssl@3 nlohmann-json cppunit argon2 pkgconf make
           # openssl@3 is keg-only, so its headers and pkg-config file are not in
           # Homebrew's default prefix; point the build at them explicitly.  The
           # other formulae are linked into the prefix, which the compiler and
           # linker do not search by default either, so add it as well.
           brew_prefix="$(brew --prefix)"
+          echo "PATH=${brew_prefix}/opt/make/libexec/gnubin:$PATH"
           echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:${brew_prefix}/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "CPPFLAGS=-I${brew_prefix}/include" >> "$GITHUB_ENV"
           echo "LDFLAGS=-L${brew_prefix}/lib" >> "$GITHUB_ENV"
