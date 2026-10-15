@@ -44,12 +44,15 @@ jobs:
           # other formulae are linked into the prefix, which the compiler and
           # linker do not search by default either, so add it as well.
           brew_prefix="$(brew --prefix)"
-          echo "PATH=${brew_prefix}/opt/make/libexec/gnubin:$PATH"
+          echo "${brew_prefix}/opt/make/libexec/gnubin" >> $GITHUB_PATH
           echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:${brew_prefix}/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "CPPFLAGS=-I${brew_prefix}/include" >> "$GITHUB_ENV"
           echo "LDFLAGS=-L${brew_prefix}/lib" >> "$GITHUB_ENV"
       - name: checkout
         uses: actions/checkout@v6
+      - name: check make version
+        run: which make
+        run: make --version
       - name: make
         run: make -j4
       - name: libdqvn upload
