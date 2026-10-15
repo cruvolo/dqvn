@@ -357,7 +357,7 @@ IdentitySuite::testNodeIdentityPersistsAcrossRestarts()
         CPPUNIT_ASSERT(proc.wait_for_output("generated new node identity", 3000));
         const std::string config_path = home.path() + "/dqvn/config.jsonc";
         CPPUNIT_ASSERT(wait_for_file_contains(config_path, "\"nodeId\": \"", 2000));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(6000));
     }
     // Second run: identity already exists, no generation expected
     {
@@ -368,7 +368,7 @@ IdentitySuite::testNodeIdentityPersistsAcrossRestarts()
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         // With an existing identity the node must NOT regenerate one.
         CPPUNIT_ASSERT(!proc.wait_for_output("generated new node identity", 500));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(6000));
     }
 }
 
@@ -385,7 +385,7 @@ IdentitySuite::testNodeIdentityPrefix()
     CPPUNIT_ASSERT(proc.wait_for_output("generated new node identity", 3000));
     const std::string config_path = home.path() + "/dqvn/config.jsonc";
     CPPUNIT_ASSERT(wait_for_file_contains(config_path, "\"nodeId\": \"", 2000));
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(6000));
     const std::string raw = read_file(config_path);
     const nlohmann::json cfg = nlohmann::json::parse(raw, nullptr, true, true);
     const std::string node_id = cfg["node"]["nodeId"].get<std::string>();

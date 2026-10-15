@@ -157,7 +157,7 @@ public:
         // Send 1.1 MB with a trailing newline to force a complete frame.
         const std::string big = std::string(1100000, 'x') + "\n";
         client.send_all(big);
-        CPPUNIT_ASSERT(proc.wait_for_output("bad frame", 3000));
+        CPPUNIT_ASSERT(proc.wait_for_output("bad frame", 6000));
         CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }

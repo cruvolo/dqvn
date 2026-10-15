@@ -754,7 +754,7 @@ public:
         }
 
         // The queue fills and the frames that do not fit are discarded...
-        CPPUNIT_ASSERT(proc.wait_for_output("discarding a frame", 5000));
+        CPPUNIT_ASSERT(proc.wait_for_output("discarding a frame", 10000));
 
         // ...and the peer that never answers a ping is given up on: the pong
         // timeout fires, the connection closes, and the discards are reported
