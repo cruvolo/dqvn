@@ -7,7 +7,8 @@
 default: all
 all:
 	$(MAKE) prep
-	$(MAKE) libs exes tests
+	$(MAKE) libs
+	$(MAKE) exes tests
 
 #preparation
 prep:
@@ -129,6 +130,7 @@ $(BUILDTESTS): $($@_OBJS) $($@_LIBS)
 exes: subdirs $(BUILDEXES)
 
 # test binaries are separate from exes; `make test` builds and runs them
+.PHONY: tests
 tests: subdirs $(BUILDTESTS)
 
 # Run every test binary; a nonzero exit fails the build (so CI fails on a
@@ -175,12 +177,14 @@ tags:
 # $(VERSION) comes from makefiles/version.mk
 #
 STAMPFILE=$(TOPDIR)/$(OUTDIR)/stamp
+.PHONY: stamp
 stamp:
 ifeq ($(PWD),$(TOPDIR))
 	$(MKDIRALL) $(TOPDIR)/$(OUTDIR)
 	$(TOPDIR)/tools/stamp.pl "$(VERSION)" $(STAMPFILE)
 endif
 
+.PHONY: restamp
 restamp:
 	$(MKDIRALL) $(TOPDIR)/$(OUTDIR)
 	-rm -f $(STAMPFILE)
@@ -190,8 +194,10 @@ restamp:
 #
 # derived files
 #
+.PHONY: derived
 derived: $(DERIVEDFILES) subdirs
 
+.PHONY: clean-derived
 clean-derived:
 ifneq ($(strip $(DERIVEDFILES)),)
 	-rm -f $(DERIVEDFILES)
