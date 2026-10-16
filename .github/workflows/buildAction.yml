@@ -28,10 +28,10 @@ jobs:
 #            runner: macos-26-intel
 #            artifact-name: libdqvn-macos-intel-debug.dylib
 #            artifact-path: lib/src/out/debug-macos/libdqvn.dylib
-          - name: macos-arm64
-            runner: macos-26
-            artifact-name: libdqvn-macos-arm64-debug.dylib
-            artifact-path: lib/src/out/debug-macos/libdqvn.dylib
+#          - name: macos-arm64
+#            runner: macos-26
+#            artifact-name: libdqvn-macos-arm64-debug.dylib
+#            artifact-path: lib/src/out/debug-macos/libdqvn.dylib
       steps:
       - name: install dependencies (Linux)
         if: runner.os == 'Linux'
