@@ -11,7 +11,7 @@ include $(TOPDIR)/makefiles/lib/boost_asio.mk
 # irc-client-harness connects to a real IRC server, so it is built by `make`
 # but deliberately NOT run by `make test` (there is no server to connect to in
 # CI); the mock-server unit tests in test_irc_client.cpp cover the behavior.
-TESTEXES=adif-strptime-probe$E dqvn-lib-test$E
+TESTEXES=strptime-test$E adif-strptime-probe$E dqvn-lib-test$E
 EXES=irc-client-harness$E
 
 INCPATH += ../include
@@ -41,6 +41,10 @@ dqvn-lib-test: $(dqvn-lib-test_OBJS)
 adif-strptime-probe_CXXFILES = adif-strptime-probe.cpp
 adif-strptime-probe_OBJS = $(adif-strptime-probe_CXXFILES:.cpp=$O)
 adif-strptime-probe: $(adif-strptime-probe_OBJS)
+
+strptime-test_CFILES = strptime-test.c
+strptime-test_OBJS = $(strptime-test_CFILES:.c=$O)
+strptime-test: $(strptime-test_OBJS)
 
 # Command-line test harness for IrcClient.  It is an EXE (not a TESTEXE) so it
 # is linked against libdqvn like any other binary; see the EXES rules in
