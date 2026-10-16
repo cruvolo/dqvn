@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <ctime>
+#include <algorithm>
 
 namespace dqvn
 {
@@ -30,24 +31,44 @@ namespace dqvn
         return (std::filesystem::path(home) / "Library" / "Application Support" / "dqvn").string();
     }
 
-    // ::strptime returns a pointer just past the last converted character, or
-    // NULL on the first mismatch (including an out-of-range field value, which
-    // POSIX requires to fail the whole parse).  Both glibc and macOS libc
-    // provide it, but the macOS version is broken.  On macOS, if the input
-    // string is exhausted, parsing stops and there is no error reported.  This
-    // implementation tries to work around that by comparing strptime() and
-    // strftime(), which should be inverse operations when complete and
-    // correct.
+    // ::strptime returns a pointer just past the last converted character, or NULL on the first
+    // mismatch (including an out-of-range field value, which POSIX requires to fail the whole
+    // parse).  Both glibc and macOS libc provide strptime, but the macOS version is broken.  On
+    // macOS, if the input string is exhausted, parsing stops and there is no error reported.  This
+    // implementation tries to work around that by comparing strptime() and strftime(), which should
+    // be inverse operations when complete and correct.
     size_t
     MacOSPlatform::strptime(const std::string& input,
                             const std::string& format,
                             struct tm& result) const
     {
         char* end = ::strptime(input.c_str(), format.c_str(), &result);
-        if (end == nullptr)
+        if (end == nullptr) {
             return 0;
-        return static_cast<size_t>(end - input.c_str());
+        }
+        size_t ret = static_cast<size_t>(end - input.c_str());
+        std::string parsed_portion = input.substr(0, ret);
 
-        // TODO FIXME
+        // We do a strftime on the result from strptime, as it should be the inverse operation.
+        // Except that posix allows a space character to match 0 or more spaces, so spaces are
+        // stripped before the comparison.  If the string is correct and inverse, then the two
+        // values should be the same.
+        std::string f_result(input.length()*5, '\0');
+        size_t r = ::strftime(f_result.data(), f_result.size(), format.c_str(), &result);
+        if (r == 0) {
+            return 0; // strftime failed, so we bail
+        }
+        // strip nulls and spaces
+        f_result.erase(std::remove(f_result.begin(), f_result.end(), '\0'), f_result.end());
+        f_result.erase(std::remove(f_result.begin(), f_result.end(), ' '), f_result.end());
+        parsed_portion.erase(std::remove(parsed_portion.begin(), parsed_portion.end(), ' '), parsed_portion.end());
+
+        if (parsed_portion == f_result) {
+            // correct result
+            return ret;
+        } else {
+            // bogus result, strptime() should have returned null
+            return 0;
+        }
     }
 }
