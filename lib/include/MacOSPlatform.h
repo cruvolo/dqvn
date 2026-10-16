@@ -12,7 +12,7 @@ namespace dqvn
     //
     // UNTESTED: this header is only compiled on macOS, which the Linux dev
     // environment and CI never do; its methods are not verified by tests.
-    // The POSIX-shared operations (hostname, pid, strptime, timegm, gmtime,
+    // The POSIX-shared operations (hostname, pid, timegm, gmtime,
     // daemonize) are inherited from PosixPlatform; only the macOS-specific
     // parts live here.
     //
@@ -23,6 +23,9 @@ namespace dqvn
     public:
         std::string os_name() const override;
         std::string config_directory() const override;
+        size_t strptime(const std::string& input,
+                        const std::string& format,
+                        struct tm& result) const override;
     };
 }
 

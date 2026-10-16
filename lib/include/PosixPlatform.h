@@ -25,9 +25,6 @@ namespace dqvn
     public:
         std::string hostname() const override;
         int64_t pid() const override;
-        size_t strptime(const std::string& input,
-                        const std::string& format,
-                        struct tm& result) const override;
         time_t timegm(struct tm& tm) const override;
         bool gmtime(int64_t timestamp, struct tm& result) const override;
         std::vector<std::string> public_ip_addresses() const override;

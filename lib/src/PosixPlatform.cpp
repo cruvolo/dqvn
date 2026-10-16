@@ -47,21 +47,6 @@ namespace dqvn
         return static_cast<int64_t>(::getpid());
     }
 
-    // ::strptime returns a pointer just past the last converted character, or
-    // NULL on the first mismatch (including an out-of-range field value, which
-    // POSIX requires to fail the whole parse).  Both glibc and macOS libc
-    // provide it.
-    size_t
-    PosixPlatform::strptime(const std::string& input,
-                            const std::string& format,
-                            struct tm& result) const
-    {
-        char* end = ::strptime(input.c_str(), format.c_str(), &result);
-        if (end == nullptr)
-            return 0;
-        return static_cast<size_t>(end - input.c_str());
-    }
-
     // The BSD-origin timegm() extension is provided by both glibc and macOS
     // libc: like mktime() but computed in UTC, never consulting the local
     // timezone.  It normalizes out-of-range fields, fills in tm_wday/tm_yday,
