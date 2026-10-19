@@ -408,7 +408,8 @@ enum FuzzCategory : int {
     CAT_MALFORMED_BASE64 = 10,
     CAT_UTF8_ENCODING    = 11,
     CAT_FIELD_MUTATION   = 12,
-    CAT_COUNT            = 13
+    CAT_NODEHELLO_MUTATION = 13,
+    CAT_COUNT            = 14
 };
 
 // Weighted category selection: prefer parser-exercising categories.
@@ -426,6 +427,7 @@ static const int kCategoryWeights[CAT_COUNT] = {
     3,  // CAT_MALFORMED_BASE64
     2,  // CAT_UTF8_ENCODING
     3,  // CAT_FIELD_MUTATION
+    3,  // CAT_NODEHELLO_MUTATION
 };
 
 static int
@@ -2154,6 +2156,216 @@ test_field_mutation(const ParsedTarget& target)
 }
 
 // ---------------------------------------------------------------------------
+// Category 13: NodeHello field type confusion
+//
+// Start from a valid nodeHello_v1 frame (all optional header fields and all
+// optional payload fields present), then pick one field at random -- header
+// or payload -- and give it a different value of a different JSON type.
+// Examples: ttl = "somestring", comment = 80085.
+// ---------------------------------------------------------------------------
+
+enum NodeHelloFieldKind : int {
+    NH_HEADER       = 0,  // field in the message header
+    NH_PAYLOAD      = 1,  // field in the base64-encoded payload object
+    NH_PAYLOAD_SLOT = 2,  // the header "payload" field itself
+};
+
+struct NodeHelloField {
+    std::string name;
+    std::string value;    // valid JSON literal
+    int kind;
+};
+
+// Classify a JSON literal by its first character: s)tring, d)ecimal number,
+// o)bject, a)rray, l)iteral (null/true/false).
+static char
+json_value_type(const std::string& literal)
+{
+    if (literal.empty())
+        return 'l';
+    switch (literal[0]) {
+        case '"': return 's';
+        case '{': return 'o';
+        case '[': return 'a';
+        case 't':
+        case 'f':
+        case 'n': return 'l';
+        default:  return 'd';
+    }
+}
+
+// Produce a JSON literal whose type differs from `valid_literal`'s type.
+static std::string
+mutate_to_different_type(const std::string& valid_literal)
+{
+    const char valid_type = json_value_type(valid_literal);
+
+    std::vector<char> choices;
+    for (char t : {'s', 'd', 'o', 'a', 'l'}) {
+        if (t != valid_type)
+            choices.push_back(t);
+    }
+
+    switch (rand_pick(choices)) {
+        case 's':
+            return "\"" + rand_alphanum(rand_int(1, 20)) + "\"";
+        case 'd':
+            return std::to_string(rand_int(-100000, 100000));
+        case 'o':
+            return "{\"wrong\":\"type\"}";
+        case 'a':
+            return "[" + std::to_string(rand_int(0, 99)) + ",true,null]";
+        default:
+            return rand_pick<std::string>({"null", "true", "false"});
+    }
+}
+
+// Assemble the frame.  The NH_PAYLOAD fields are serialized into the payload
+// object and base64 encoded into the header "payload" field -- unless that
+// field itself was the one mutated to a non-string type.
+static std::string
+build_node_hello_frame(const std::vector<NodeHelloField>& fields,
+                       bool payload_slot_mutated)
+{
+    std::string payload_json = "{";
+    bool first = true;
+    for (const auto& f : fields) {
+        if (f.kind != NH_PAYLOAD)
+            continue;
+        if (!first)
+            payload_json += ",";
+        first = false;
+        payload_json += "\"" + f.name + "\":" + f.value;
+    }
+    payload_json += "}";
+
+    const std::string payload_b64 = dqvn::Base64::encode_std_padded(
+        std::vector<uint8_t>(payload_json.begin(), payload_json.end()));
+
+    std::string frame = "{";
+    first = true;
+    for (const auto& f : fields) {
+        if (f.kind == NH_PAYLOAD)
+            continue;
+        if (!first)
+            frame += ",";
+        first = false;
+        frame += "\"" + f.name + "\":";
+        if (f.kind == NH_PAYLOAD_SLOT && !payload_slot_mutated)
+            frame += "\"" + payload_b64 + "\"";
+        else
+            frame += f.value;
+    }
+    frame += "}";
+    return frame;
+}
+
+static TestResult
+test_node_hello_type_mutation(const ParsedTarget& target)
+{
+    const std::string now = std::to_string(dqvn::now());
+    const std::string expires_at = std::to_string(dqvn::now() + 3600);
+    const std::string node_id = "fz-node-" + rand_alphanum(8);
+
+    std::vector<uint8_t> raw_nonce(16);
+    for (std::size_t i = 0; i < raw_nonce.size(); ++i)
+        raw_nonce[i] = rand_byte();
+    std::vector<uint8_t> raw_sig(32);
+    for (std::size_t i = 0; i < raw_sig.size(); ++i)
+        raw_sig[i] = rand_byte();
+
+    const std::string b64_nonce = dqvn::Base64::encode_std_padded(raw_nonce);
+    const std::string b64_sig   = dqvn::Base64::encode_std_padded(raw_sig);
+
+    // PEM text; the newlines are escaped in the JSON string.
+    const std::string pem =
+        "-----BEGIN PUBLIC KEY-----\\n"
+        "MCowBQYDK2VwAyEAgm7f1Xf3gZc9w1WpKQ2mV0k7dJq4cR8yLb5nHs6tUvA=\\n"
+        "-----END PUBLIC KEY-----\\n";
+
+    // networkParams from protocol.md, all fields present.
+    const std::string network_params =
+        "{\"name\":\"test\","
+        "\"defaultNodePort\":16230,"
+        "\"peerDiscoveryDNS\":\"seeds-test.dqvn.org\","
+        "\"fallbackSeeds\":[ \"159.203.162.152:16230\" ],"
+        "\"irc\":{\"server\":\"irc.geekshed.net\",\"serverPort\":6667,"
+        "\"channel\":\"#dqvn-peers-test\",\"nickNodePrefix\":\"dq__\","
+        "\"nickClientPrefix\":\"dq_\"},"
+        "\"bucketSize_min\":5,"
+        "\"numBuckets\":3,"
+        "\"hashProfiles\":["
+        "{\"first_year\":0,\"last_year\":2026,\"algorithm\":\"argon2id\","
+        "\"params\":{\"version\":\"1.3\",\"iterations\":2,\"memory_mib\":512,"
+        "\"parallelism\":4,\"salt\":\"SALT_LTE_2026_OsF28YVFuHHpraRI\"}},"
+        "{\"first_year\":2027,\"last_year\":2027,\"algorithm\":\"argon2id\","
+        "\"params\":{\"version\":\"1.3\",\"iterations\":3,\"memory_mib\":512,"
+        "\"parallelism\":4,\"salt\":\"SALT_EQ_2027_oc1TA4DMVWazMjFV\"}}"
+        "]}";
+
+    // Header fields in wire order, then the payload fields.  "payload" is a
+    // placeholder: its value is filled in from the payload object below.
+    std::vector<NodeHelloField> fields = {
+        { "msgId",         "\"f-" + rand_alphanum(12) + "\"", NH_HEADER },
+        { "msgType",       "\"nodeHello_v1\"",                NH_HEADER },
+        { "src",           "\"" + node_id + "\"",             NH_HEADER },
+        { "dest",          "\"*\"",                           NH_HEADER },
+        { "sourceRoute",   "[ \"node-a\", \"node-b\" ]",      NH_HEADER },
+        { "seenBy",        "[ \"node-c\", \"node-d\" ]",      NH_HEADER },
+        { "issuedAt",      now,                               NH_HEADER },
+        { "expiresAt",     expires_at,                        NH_HEADER },
+        { "ttl",           "10",                              NH_HEADER },
+        { "nonce",         "\"" + b64_nonce + "\"",           NH_HEADER },
+        { "payload",       "",                                NH_PAYLOAD_SLOT },
+        { "signature",     "\"" + b64_sig + "\"",             NH_HEADER },
+        { "id",            "\"" + node_id + "\"",             NH_PAYLOAD },
+        { "userAgent",     "\"dqvn-node v0.0.1\"",            NH_PAYLOAD },
+        { "comment",       "\"Welcome to DQVN node\"",        NH_PAYLOAD },
+        { "listeningOn",   "[ \"127.0.0.1:16230\" ]",         NH_PAYLOAD },
+        { "publicKey",     "\"" + pem + "\"",                 NH_PAYLOAD },
+        { "networkParams", network_params,                    NH_PAYLOAD },
+    };
+
+    // Pick one field and replace its value with a different type.
+    std::uniform_int_distribution<std::size_t> idx_dist(0, fields.size() - 1);
+    const std::size_t idx = idx_dist(rng);
+
+    const bool payload_slot_mutated = (fields[idx].kind == NH_PAYLOAD_SLOT);
+    const char valid_type = json_value_type(fields[idx].value);
+    fields[idx].value = mutate_to_different_type(fields[idx].value);
+
+    const std::string frame = build_node_hello_frame(fields,
+                                                     payload_slot_mutated);
+
+    const std::string where = fields[idx].kind == NH_PAYLOAD ? "payload"
+                                                             : "header";
+    std::string desc = "nodeHello_v1 " + where + " field \"" +
+                       fields[idx].name + "\" type " + valid_type +
+                       " -> " + fields[idx].value;
+
+    TestResult r;
+    r.category = "nodehello_type_mutation";
+    r.description = desc;
+    r.data_sent = escape_for_display(frame);
+
+    int fd = -1;
+    try {
+        fd = tcp_connect(target);
+        consume_node_hello(fd);
+        ::usleep(100 * 1000);
+        send_line(fd, frame);
+        std::string resp = drain_all(fd, 3000);
+        r.observed = escape_for_display(resp);
+        r.passed = true;
+    } catch (const std::exception& e) {
+        r.passed = false;
+        r.error_details = e.what();
+    }
+    safe_close(fd);
+    return r;
+}
+
+// ---------------------------------------------------------------------------
 // Main fuzz loop
 // ---------------------------------------------------------------------------
 int
@@ -2271,6 +2483,9 @@ main(int argc, char** argv)
             case CAT_FIELD_MUTATION:
                 result = test_field_mutation(target);
                 break;
+            case CAT_NODEHELLO_MUTATION:
+                result = test_node_hello_type_mutation(target);
+                break;
             default:
                 continue;
         }
@@ -2317,6 +2532,7 @@ main(int argc, char** argv)
                   << " M:" << category_counts[CAT_MALFORMED_BASE64]
                   << " U:" << category_counts[CAT_UTF8_ENCODING]
                   << " K:" << category_counts[CAT_FIELD_MUTATION]
+                  << " N:" << category_counts[CAT_NODEHELLO_MUTATION]
                   << " )";
         std::cerr.flush();
     }
@@ -2367,6 +2583,9 @@ main(int argc, char** argv)
     std::cerr << "  field_mutation:      "
               << category_passes[CAT_FIELD_MUTATION] << "/"
               << category_counts[CAT_FIELD_MUTATION] << "\n";
+    std::cerr << "  nodehello_type_mutation: "
+              << category_passes[CAT_NODEHELLO_MUTATION] << "/"
+              << category_counts[CAT_NODEHELLO_MUTATION] << "\n";
 
     return 0;
 }
