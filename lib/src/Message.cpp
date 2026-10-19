@@ -59,15 +59,17 @@ MsgHeader::from_json(const nlohmann::json& j)
         h.ttl = j.at("ttl").get<int>();
         h.payload = j.at("payload").get<std::string>();
         h.signature = j.at("signature").get<std::string>();
+        if (j.contains("sourceRoute") && j["sourceRoute"].is_array())
+            h.sourceRoute = j["sourceRoute"].get<std::vector<std::string>>();
+        if (j.contains("seenBy") && j["seenBy"].is_array())
+            h.seenBy = j["seenBy"].get<std::vector<std::string>>();
+        if (j.contains("expiresAt") && !j["expiresAt"].is_null())
+            h.expiresAt = j["expiresAt"].get<int64_t>();
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(ERR_BAD_FIELD, std::string("wrong type on header field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
-        throw ProtocolException(ERR_MISSING_HEADER_FIELD, e.what());
+        throw ProtocolException(ERR_MISSING_HEADER_FIELD, std::string("missing header field: ") + e.what());
     }
-    if (j.contains("sourceRoute") && j["sourceRoute"].is_array())
-        h.sourceRoute = j["sourceRoute"].get<std::vector<std::string>>();
-    if (j.contains("seenBy") && j["seenBy"].is_array())
-        h.seenBy = j["seenBy"].get<std::vector<std::string>>();
-    if (j.contains("expiresAt") && !j["expiresAt"].is_null())
-        h.expiresAt = j["expiresAt"].get<int64_t>();
     return h;
 }
 
@@ -91,7 +93,7 @@ opt_string(const nlohmann::json& j, const char* key)
     if (it == j.end() || it->is_null())
         return std::string();
     if (!it->is_string())
-        throw std::invalid_argument(std::string("field \"") + key + "\" must be a string");
+        throw ProtocolException(ERR_BAD_FIELD, std::string("field \"") + key + "\" must be a string");
     return it->get<std::string>();
 }
 
@@ -102,7 +104,7 @@ opt_bool(const nlohmann::json& j, const char* key, bool dflt)
     if (it == j.end() || it->is_null())
         return dflt;
     if (!it->is_boolean())
-        throw std::invalid_argument(std::string("field \"") + key + "\" must be a boolean");
+        throw ProtocolException(ERR_BAD_FIELD, std::string("field \"") + key + "\" must be a boolean");
     return it->get<bool>();
 }
 
@@ -113,7 +115,7 @@ opt_int(const nlohmann::json& j, const char* key, int dflt)
     if (it == j.end() || it->is_null())
         return dflt;
     if (!it->is_number_integer())
-        throw std::invalid_argument(std::string("field \"") + key + "\" must be an integer");
+        throw ProtocolException(ERR_BAD_FIELD, std::string("field \"") + key + "\" must be an integer");
     return it->get<int>();
 }
 
@@ -125,11 +127,11 @@ opt_string_array(const nlohmann::json& j, const char* key)
     if (it == j.end() || it->is_null())
         return result;
     if (!it->is_array())
-        throw std::invalid_argument(std::string("field \"") + key + "\" must be an array");
+        throw ProtocolException(ERR_BAD_FIELD, std::string("field \"") + key + "\" must be an array");
     result.reserve(it->size());
     for (const nlohmann::json& entry : *it) {
         if (!entry.is_string())
-            throw std::invalid_argument(std::string("field \"") + key + "\" entries must be strings");
+            throw ProtocolException(ERR_BAD_FIELD, std::string("field \"") + key + "\" entries must be strings");
         result.push_back(entry.get<std::string>());
     }
     return result;
@@ -164,6 +166,8 @@ NodeHelloPayload::from_json(const nlohmann::json& j)
         comment = opt_string(j, "comment");
         listeningOn = j.at("listeningOn").get<std::vector<std::string>>();
         publicKey = j.at("publicKey").get<std::string>();
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(ERR_BAD_FIELD, std::string("nodeHello_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("nodeHello_v1 payload: ") + e.what());
     }
@@ -207,6 +211,8 @@ ClientHelloPayload::from_json(const nlohmann::json& j)
         userAgent = j.at("userAgent").get<std::string>();
         comment = opt_string(j, "comment");
         publicKey = j.at("publicKey").get<std::string>();
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(ERR_BAD_FIELD, std::string("clientHello_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("clientHello_v1 payload: ") + e.what());
     }
@@ -239,6 +245,8 @@ PingPayload::from_json(const nlohmann::json& j)
 {
     try {
         id = j.at("id").get<uint64_t>();
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(ERR_BAD_FIELD, std::string("ping_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("ping_v1 payload: ") + e.what());
     }
@@ -263,6 +271,8 @@ PongPayload::from_json(const nlohmann::json& j)
 {
     try {
         id = j.at("id").get<uint64_t>();
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(ERR_BAD_FIELD, std::string("pong_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("pong_v1 payload: ") + e.what());
     }
@@ -300,6 +310,8 @@ ErrorPayload::from_json(const nlohmann::json& j)
         inResponseTo = opt_string(j, "inResponseTo");
         errorNum = j.at("errorNum").get<int>();
         errorMsg = j.at("errorMsg").get<std::string>();
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(ERR_BAD_FIELD, std::string("error_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("error_v1 payload: ") + e.what());
     }
@@ -341,6 +353,8 @@ GoodbyePayload::from_json(const nlohmann::json& j)
         inResponseTo = opt_string(j, "inResponseTo");
         reason = j.at("reason").get<std::string>();
         shouldReconnect = opt_bool(j, "shouldReconnect", true);
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(ERR_BAD_FIELD, std::string("goodbye_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("goodbye_v1 payload: ") + e.what());
     }
@@ -369,7 +383,13 @@ NodeDiscoveryReqPayload::to_json() const
 void
 NodeDiscoveryReqPayload::from_json(const nlohmann::json& j)
 {
-    reqCount = opt_int(j, "reqCount", 32);
+    try {
+        reqCount = opt_int(j, "reqCount", 32);
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(ERR_BAD_FIELD, std::string("nodeDiscoveryReq_v1 payload bad field: ") + e.what());
+    } catch (const nlohmann::json::exception& e) {
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("nodeDiscoveryReq_v1 payload: ") + e.what());
+    }
 }
 
 std::string
@@ -412,6 +432,8 @@ NodeInfo::from_json(const nlohmann::json& j)
         n.comment = opt_string(j, "comment");
         n.listeningOn = j.at("listeningOn").get<std::vector<std::string>>();
         n.publicKey = opt_string(j, "publicKey");
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(ERR_BAD_FIELD, std::string("nodeDiscoveryResp_v1 node bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("nodeDiscoveryResp_v1 node: ") + e.what());
     }
@@ -440,6 +462,8 @@ NodeDiscoveryRespPayload::from_json(const nlohmann::json& j)
         nodes.reserve(arr.size());
         for (const nlohmann::json& entry : arr)
             nodes.push_back(NodeInfo::from_json(entry));
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(ERR_BAD_FIELD, std::string("nodeDiscoveryResp_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("nodeDiscoveryResp_v1 payload: ") + e.what());
     }
@@ -543,6 +567,8 @@ HashedQsoVariant::from_json(const nlohmann::json& j)
         v.version = opt_int(j, "version", 0);
         v.payload = j.at("payload").get<std::string>();
         v.keypart = j.at("keypart").get<std::string>();
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(ERR_BAD_FIELD, std::string("qso_v1 hashedQsoVariant bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("qso_v1 hashedQsoVariant: ") + e.what());
     }
@@ -575,6 +601,8 @@ QsoPayload::from_json(const nlohmann::json& j)
             hashedQsoVariants.push_back(HashedQsoVariant::from_json(entry));
         signature = j.at("signature").get<std::string>();
         publicKey = j.at("publicKey").get<std::string>();
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(ERR_BAD_FIELD, std::string("qso_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("qso_v1 payload: ") + e.what());
     }
@@ -622,6 +650,8 @@ SignedByEntry::from_json(const nlohmann::json& j)
         e.id = j.at("id").get<std::string>();
         e.signature = j.at("signature").get<std::string>();
         e.publicKey = j.at("publicKey").get<std::string>();
+    } catch (const nlohmann::json::type_error& ex) {
+        throw ProtocolException(ERR_BAD_FIELD, std::string("qsl_v1 signedBy entry bad field: ") + ex.what());
     } catch (const nlohmann::json::exception& ex) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("qsl_v1 signedBy entry: ") + ex.what());
     }
@@ -652,6 +682,8 @@ QslPayload::from_json(const nlohmann::json& j)
         signedBy.reserve(arr.size());
         for (const nlohmann::json& entry : arr)
             signedBy.push_back(SignedByEntry::from_json(entry));
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(ERR_BAD_FIELD, std::string("qsl_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("qsl_v1 payload: ") + e.what());
     }
@@ -833,10 +865,10 @@ Message::deserialize(const std::string& frame)
     nlohmann::json payload_doc;
     try {
         payload_doc = nlohmann::json::parse(payload_json);
+        payload->from_json(payload_doc);
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("payload is not valid JSON: ") + e.what());
     }
-    payload->from_json(payload_doc);
 
     Message msg;
     msg.header_ = std::move(header);

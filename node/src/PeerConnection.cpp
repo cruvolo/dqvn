@@ -256,9 +256,8 @@ PeerConnection::handle_frame(const std::string& line)
     } catch (const nlohmann::json::parse_error& e) {
         if (state_ == ConnectionState::hello_wait) {
             Log::warn() << "connection " << origin_
-                        << ": bad frame from hello_wait: "
-                        << "json parse error at byte " << e.byte
-                        << ": " << e.what();
+                        << ": bad frame from hello_wait: json parse error at byte "
+                        << e.byte << ": " << e.what();
             close();
         } else {
             Log::warn() << "connection " << origin_
@@ -268,22 +267,32 @@ PeerConnection::handle_frame(const std::string& line)
             send_error_and_goodbye_and_close(
                 "",
                 ERR_BAD_PAYLOAD_JSON,
-                "bad frame: json parse error at byte "
-                + std::to_string(e.byte) + ": " + e.what(),
+                "bad frame: json parse error at byte " + std::to_string(e.byte) + ": " + e.what(),
                 "bad frame: json parse error",
                 true);
         }
         return;
-    } catch (const dqvn::ProtocolException& e) {
+    } catch (const nlohmann::json::exception& e) {
         if (state_ == ConnectionState::hello_wait) {
             Log::warn() << "connection " << origin_
-                        << ": bad frame from hello_wait: "
-                        << e.what();
+                        << ": json exception during hello_wait: " << e.what();
             close();
         } else {
             Log::warn() << "connection " << origin_
-                        << ": bad frame from established: "
-                        << e.what();
+                        << ": json exception from established: " << e.what();
+            send_error_and_goodbye_and_close(
+                "",
+                ERR_BAD_PAYLOAD_JSON,
+                std::string("bad frame: json exception from established: ") + e.what(),
+                "bad frame: json exception from established",
+                true);
+        }
+    } catch (const dqvn::ProtocolException& e) {
+        if (state_ == ConnectionState::hello_wait) {
+            Log::warn() << "connection " << origin_ << ": bad frame from hello_wait: " << e.what();
+            close();
+        } else {
+            Log::warn() << "connection " << origin_ << ": bad frame from established: " << e.what();
             // The JSON was parseable (otherwise we'd be in the
             // json_parse_error catch), so try to extract the msgId
             // from the raw frame to give the peer a useful response.
@@ -301,6 +310,32 @@ PeerConnection::handle_frame(const std::string& line)
                 true);
         }
         return;
+    } catch (const std::exception& e) {
+        if (state_ == ConnectionState::hello_wait) {
+            Log::warn() << "connection " << origin_ << ": unexpected exception from hello_wait: " << e.what();
+            close();
+        } else {
+            Log::warn() << "connection " << origin_ << ": unexpected exception from established: " << e.what();
+            send_error_and_goodbye_and_close(
+                "",
+                ERR_INTERNAL,
+                std::string("bad frame: unexpected exception from established: ") + e.what(),
+                "bad frame: unexpected exception from established",
+                true);
+        }
+    } catch (...) {
+        if (state_ == ConnectionState::hello_wait) {
+            Log::warn() << "connection " << origin_ << ": unknown exception from hello_wait.";
+            close();
+        } else {
+            Log::warn() << "connection " << origin_ << ": unknown exception from established.";
+            send_error_and_goodbye_and_close(
+                "",
+                ERR_INTERNAL,
+                "bad frame: unknown exception from established",
+                "bad frame: unknown exception from established",
+                true);
+        }
     }
 
     dqvn::trace_incoming(origin_, *parsed);

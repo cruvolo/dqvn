@@ -778,7 +778,7 @@ main(int argc, char* argv[])
     } catch (const std::exception& e) {
         // After daemonize() stderr is /dev/null, so also report through the
         // log; a failure here is otherwise invisible to the operator.
-        Log::error() << "node failed to start: " << e.what();
+        Log::fatal() << "node failed to start: " << e.what();
         std::cerr << "error: " << e.what() << "\n";
         return EXIT_FAILURE;
     }
