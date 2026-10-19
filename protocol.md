@@ -286,6 +286,7 @@ other problem.  Uses source routing.
 |  2 | `ERR_BAD_PAYLOAD_ENCODING` | payload field is not valid base64 |
 |  3 | `ERR_BAD_PAYLOAD_JSON`     | decoded payload is not valid JSON |
 |  4 | `ERR_MISSING_HEADER_FIELD` | a required header field is absent |
+|  5 | `ERR_BAD_FIELD`            | a field does not have the type expected |
 | 20 | `ERR_SRC_DEST_LOOPBACK`    | src and dest are identical for non-* |
 | 21 | `ERR_TTL_INVALID`          | TTL is zero or negative |
 | 22 | `ERR_ISSUEDAT_INVALID`     | issuedAt is not a positive timestamp |

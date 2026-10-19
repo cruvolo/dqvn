@@ -38,6 +38,7 @@ enum ProtocolError : int {
     ERR_BAD_PAYLOAD_ENCODING = 2,     // payload field is not valid base64
     ERR_BAD_PAYLOAD_JSON = 3,         // decoded payload is not valid JSON
     ERR_MISSING_HEADER_FIELD = 4,     // a required header field is absent
+    ERR_BAD_FIELD = 5,                // a field does not have the type expected
 
     // --- Message validation errors (20-39) ---
     // The message passes framing checks but fails validation of its header
