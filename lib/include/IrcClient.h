@@ -8,12 +8,14 @@
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/steady_timer.hpp>
 
+#include <WriteQueue.h>
+
 #include <array>
 #include <chrono>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -155,7 +157,6 @@ namespace dqvn
         void do_resolve();
         void do_connect(const boost::asio::ip::tcp::resolver::results_type& endpoints);
         void do_read();
-        void do_write();
         void queue_line(const std::string& line);
         void send_nick_and_user();
         void process_lines();
@@ -183,8 +184,24 @@ namespace dqvn
         void attempt_nick_reclaim();
         void schedule_nick_reclaim();
 
+        // The io_context the socket, resolver and timers run on.  Each
+        // connection's socket and the queue that serialises its writes are
+        // allocated from it when the connection is dialed.
+        boost::asio::io_context& io_;
+
         Config config_;
-        boost::asio::ip::tcp::socket socket_;
+
+        // The current connection's socket and the queue that serialises its
+        // writes.  Both are replaced when a new connection is dialed, so a
+        // frame queued for one connection can never be written to the next.
+        // A socket and queue from an earlier connection stay alive until the
+        // last frame written to them has completed (the queue holds the frame
+        // and its socket for the life of the write).  Null until a connection
+        // is dialed.  See WriteQueue for why the frames are held there rather
+        // than in a buffer this class owns.
+        std::shared_ptr<boost::asio::ip::tcp::socket> socket_;
+        std::shared_ptr<dqvn::WriteQueue> writes_;
+
         boost::asio::ip::tcp::resolver resolver_;
         boost::asio::steady_timer timer_;         // reconnect / rejoin / join retry
         boost::asio::steady_timer close_timer_;   // graceful close after QUIT
@@ -192,8 +209,6 @@ namespace dqvn
 
         std::array<char, 4096> read_chunk_{};
         std::string line_buffer_;
-        std::deque<std::string> write_queue_;
-        bool write_in_progress_ = false;
 
         std::string current_nick_;
         std::string original_nick_;   // preferred nick; stays fixed once set from config

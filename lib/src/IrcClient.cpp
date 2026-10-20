@@ -8,16 +8,16 @@
 
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/connect.hpp>
+#include <boost/asio/error.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/steady_timer.hpp>
-#include <boost/asio/write.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <deque>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -148,8 +148,8 @@ require_clean_text(const std::string& value, const char* what)
 } // namespace
 
 IrcClient::IrcClient(boost::asio::io_context& io, const Config& config)
-    : config_(config)
-    , socket_(io)
+    : io_(io)
+    , config_(config)
     , resolver_(io)
     , timer_(io)
     , close_timer_(io)
@@ -186,11 +186,13 @@ IrcClient::IrcClient(boost::asio::io_context& io, const Config& config)
 
 IrcClient::~IrcClient()
 {
-    boost::system::error_code ec;
     timer_.cancel();
     close_timer_.cancel();
     reclaim_timer_.cancel();
-    socket_.close(ec);
+    if (socket_) {
+        boost::system::error_code ec;
+        socket_->close(ec);
+    }
 }
 
 void
@@ -229,7 +231,7 @@ IrcClient::quit(const std::string& reason)
     stopping_ = true;
     started_ = false;
     timer_.cancel();
-    if (state_ != State::disconnected && socket_.is_open()) {
+    if (state_ != State::disconnected && socket_ && socket_->is_open()) {
         queue_line(reason.empty() ? "QUIT" : "QUIT :" + reason);
         // Give the queued QUIT a moment to flush before closing the socket.
         close_timer_.expires_after(std::chrono::milliseconds(250));
@@ -247,7 +249,7 @@ IrcClient::quit(const std::string& reason)
 bool
 IrcClient::connected() const
 {
-    return state_ == State::connected && socket_.is_open();
+    return state_ == State::connected && socket_ && socket_->is_open();
 }
 
 const std::string&
@@ -323,11 +325,23 @@ IrcClient::do_resolve()
     if (stopping_)
         return;
     state_ = State::connecting;
+    // A fresh socket and write queue for this attempt.  A frame queued for a
+    // connection that has gone is never written to the next one: the previous
+    // socket and queue are released here, and the queue holds its frames (and
+    // the socket each was written to) until the last write to them completes.
+    // See WriteQueue.
+    socket_ = std::make_shared<boost::asio::ip::tcp::socket>(io_);
+    writes_ = std::make_shared<dqvn::WriteQueue>();
+    // Capture this attempt's socket so a resolve that a later attempt has
+    // superseded is ignored rather than connecting the wrong socket.
+    std::shared_ptr<boost::asio::ip::tcp::socket> sock = socket_;
     // Resolve the host to every address (IPv4 and IPv6); async_connect() then
     // tries them in order until one succeeds.
     resolver_.async_resolve(config_.server, std::to_string(config_.port),
-        [this](const boost::system::error_code& ec,
-               boost::asio::ip::tcp::resolver::results_type endpoints) {
+        [this, sock](const boost::system::error_code& ec,
+                     boost::asio::ip::tcp::resolver::results_type endpoints) {
+            if (sock != socket_)
+                return;  // a superseded attempt's resolve; not ours to act on
             if (ec) {
                 Log::error() << "irc: resolve " << config_.server << " failed: " << ec.message();
                 handle_disconnect();
@@ -340,8 +354,14 @@ IrcClient::do_resolve()
 void
 IrcClient::do_connect(const boost::asio::ip::tcp::resolver::results_type& endpoints)
 {
-    boost::asio::async_connect(socket_, endpoints,
-        [this](const boost::system::error_code& ec, const boost::asio::ip::tcp::endpoint& ep) {
+    if (!socket_)
+        return;
+    std::shared_ptr<boost::asio::ip::tcp::socket> sock = socket_;
+    boost::asio::async_connect(*sock, endpoints,
+        [this, sock](const boost::system::error_code& ec,
+                     const boost::asio::ip::tcp::endpoint& ep) {
+            if (sock != socket_)
+                return;  // a superseded attempt's connect; not ours to act on
             if (ec) {
                 Log::error() << "irc: connect to " << config_.server << ":" << config_.port
                              << " failed: " << ec.message();
@@ -370,8 +390,18 @@ IrcClient::send_nick_and_user()
 void
 IrcClient::do_read()
 {
-    socket_.async_read_some(boost::asio::buffer(read_chunk_),
-        [this](const boost::system::error_code& ec, std::size_t n) {
+    if (!socket_)
+        return;
+    // Capture this attempt's socket: a read left over from a previous
+    // connection completes against a socket this attempt no longer owns, and
+    // must not be allowed to drive this connection's state or touch the read
+    // buffer.  Holding the shared pointer also keeps the socket alive for the
+    // read in flight.
+    std::shared_ptr<boost::asio::ip::tcp::socket> sock = socket_;
+    sock->async_read_some(boost::asio::buffer(read_chunk_),
+        [this, sock](const boost::system::error_code& ec, std::size_t n) {
+            if (sock != socket_)
+                return;  // a superseded connection's read; not ours to act on
             if (ec) {
                 if (ec == boost::asio::error::eof || ec == boost::asio::error::connection_reset)
                     Log::info() << "irc: connection to " << config_.server << " closed";
@@ -763,7 +793,7 @@ IrcClient::try_alternate_nick()
 void
 IrcClient::attempt_nick_reclaim()
 {
-    if (stopping_ || state_ != State::connected || !socket_.is_open() || !displaced_)
+    if (stopping_ || state_ != State::connected || !socket_ || !socket_->is_open() || !displaced_)
         return;
     Log::info() << "irc: attempting to reclaim preferred nick " << original_nick_;
     queue_line("NICK " + original_nick_);
@@ -786,6 +816,8 @@ IrcClient::queue_line(const std::string& line)
 {
     if (state_ != State::registering && state_ != State::connected)
         return;
+    if (!socket_ || !writes_)
+        return;
     std::string out = line;
     if (out.size() > kMaxSendLength) {
         Log::warn() << "irc: truncating outbound line (" << out.size() << " octets) to "
@@ -793,28 +825,26 @@ IrcClient::queue_line(const std::string& line)
         out.resize(kMaxSendLength);
     }
     out += "\r\n";
-    write_queue_.push_back(std::move(out));
-    if (!write_in_progress_)
-        do_write();
-}
-
-void
-IrcClient::do_write()
-{
-    if (write_queue_.empty() || write_in_progress_ || !socket_.is_open())
-        return;
-    write_in_progress_ = true;
-    boost::asio::async_write(socket_, boost::asio::buffer(write_queue_.front()),
-        [this](const boost::system::error_code& ec, std::size_t /*bytes*/) {
-            write_queue_.pop_front();
-            write_in_progress_ = false;
-            if (ec) {
+    // Hand the frame to the queue rather than writing it here.  The queue holds
+    // the frame's storage until its write completes, so the async_write never
+    // refers to a buffer that has been freed, and it writes one frame at a time
+    // so a second write is never armed on a socket that already has one.  A
+    // frame whose socket has gone is dropped, with this callback invoked,
+    // rather than buffered for the next connection.  See WriteQueue.
+    writes_->send(socket_, std::move(out),
+        [this](const boost::system::error_code& ec, std::size_t /*n*/) {
+            // operation_aborted means a deliberate close discarded the frame --
+            // stop(), quit(), or a reconnect -- and no_buffer_space means the
+            // frame was dropped at the queue bound.  Neither says the socket is
+            // unusable.  Any other error does; the state guard keeps the first
+            // such callback the only one that acts, so a connection that fails
+            // with several frames queued reports the failure once.
+            if (ec && ec != boost::asio::error::operation_aborted &&
+                ec != boost::asio::error::no_buffer_space &&
+                state_ != State::disconnected) {
                 Log::warn() << "irc: write failed: " << ec.message();
                 handle_disconnect();
-                return;
             }
-            if (!write_queue_.empty())
-                do_write();
         });
 }
 
@@ -871,13 +901,21 @@ IrcClient::reset_backoff()
 void
 IrcClient::close_socket()
 {
-    boost::system::error_code ec;
-    socket_.close(ec);
+    // Closing the socket aborts the write in flight.  Its completion handler
+    // runs with operation_aborted and only then releases the frame the queue
+    // still holds, so the queue never refers to storage that has been freed and
+    // never pops a frame it did not write.  The frames still queued behind it
+    // are discarded here, so their callbacks run now rather than when a later
+    // connection's socket is written to.  See WriteQueue.
+    if (socket_) {
+        boost::system::error_code ec;
+        socket_->close(ec);
+    }
+    if (writes_)
+        writes_->clear();
     state_ = State::disconnected;
     displaced_ = false;
     reclaim_timer_.cancel();
-    write_queue_.clear();
-    write_in_progress_ = false;
     line_buffer_.clear();
 }
 
