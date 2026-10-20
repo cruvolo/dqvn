@@ -426,12 +426,11 @@ test_connection_command(const po::variables_map& vm,
         }
     }
 
-    if (!discovery_disabled && (force_discovery || (!has_success && active))) {
+    if (active && !discovery_disabled && (force_discovery || !has_success)) {
         if (force_discovery)
             Log::info() << "test-connection: --discovery set, forcing peer discovery";
         else
-            Log::info() << "test-connection: no successful connections found, "
-                        << "running peer discovery";
+            Log::info() << "test-connection: no successful connections found, running peer discovery";
 
         run_peer_discovery(peer_cache, *active);
     }
