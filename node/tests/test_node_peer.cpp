@@ -659,3 +659,243 @@ public:
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(SelfConnectionSuite);
+
+// ---------------------------------------------------------------------------
+// NodeHelloTofuSuite: the TOFU key pinning for inbound node connections
+// ---------------------------------------------------------------------------
+// A node's id is published (nodeDiscoveryResp_v1 hands it out to every peer),
+// so without a TOFU check on the inbound nodeHello_v1 any peer could claim a
+// known node's id with a key of its own.  The node would then record that id in
+// the tracked connection -- the very field duplicate resolution acts on -- and
+// close_duplicate_node_connections() would tear down the genuine established
+// connection to that node.  These tests cover the three outcomes: a known id
+// with a matching key establishes, a known id with a different key is refused
+// with ERR_NODE_AUTH_FAIL before anything is recorded or closed, and an unknown
+// id is trusted on first contact and pinned for next time.
+class NodeHelloTofuSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(NodeHelloTofuSuite);
+    CPPUNIT_TEST(testFirstContactPinsIdentity);
+    CPPUNIT_TEST(testKnownIdMatchingKeyEstablishes);
+    CPPUNIT_TEST(testKnownIdDifferentKeyRejected);
+    CPPUNIT_TEST(testForgedKeyRejected);
+    CPPUNIT_TEST(testRejectedHelloDoesNotCloseExistingConnection);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    // Helper: spawn a node with `home` as its private config home and wait for
+    // its listener.  `home` must outlive the returned process.
+    NodeProcess spawn(const TempConfigHome& home)
+    {
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery",
+             "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        return proc;
+    }
+
+    // First contact for an id the cache does not know: the key is trusted and
+    // persisted as an identity record carrying the id, key, userAgent, and
+    // comment from the hello.
+    void testFirstContactPinsIdentity()
+    {
+        TempConfigHome home;
+        NodeProcess proc = spawn(home);
+
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+        client.recv_line();
+        client.send_line(make_node_hello_as("new-node-id", test_keypair()));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established (nodeHello_v1, id=new-node-id)", 3000));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "first contact for node new-node-id", 3000));
+
+        // The identity and its key are written to the peer cache, with no
+        // address: an inbound peer's address:port is not necessarily one this
+        // node could dial back.
+        const std::string cache = read_file(home.path() + "/dqvn/peer-cache.json");
+        CPPUNIT_ASSERT_MESSAGE("peer cache missing the pinned identity: " + cache,
+                               contains(cache, "\"id\": \"new-node-id\""));
+        CPPUNIT_ASSERT(contains(cache, "-----BEGIN PUBLIC KEY-----"));
+        CPPUNIT_ASSERT(contains(cache, "\"address\": null"));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // A second connection from the same id with the same key is not a TOFU
+    // violation: the pinned key matches, so the connection establishes and the
+    // node does not log a violation.
+    void testKnownIdMatchingKeyEstablishes()
+    {
+        TempConfigHome home;
+        NodeProcess proc = spawn(home);
+
+        {
+            TcpClient client(AF_INET, kTestPort);
+            CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+            client.recv_line();
+            client.send_line(make_node_hello_as("known-node-id", test_keypair()));
+            CPPUNIT_ASSERT(proc.wait_for_output(
+                "hello_wait -> established (nodeHello_v1, id=known-node-id)",
+                3000));
+        }
+        ::usleep(300 * 1000);
+
+        {
+            TcpClient client(AF_INET, kTestPort);
+            CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+            client.recv_line();
+            client.send_line(make_node_hello_as("known-node-id", test_keypair()));
+            CPPUNIT_ASSERT(wait_for_output_count(
+                proc, "hello_wait -> established (nodeHello_v1, id=known-node-id)",
+                2, 3000));
+        }
+
+        CPPUNIT_ASSERT(!contains(proc.err(), "TOFU violation"));
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // A known id presenting a different key is refused with ERR_NODE_AUTH_FAIL
+    // (43) and a goodbye telling the peer not to reconnect.  The connection
+    // never establishes and nothing is recorded for it.
+    void testKnownIdDifferentKeyRejected()
+    {
+        // The key pinned for "pinned-node-id" on first contact.
+        const auto pinned_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+        // A different key the impostor presents for the same id.
+        const auto other_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+
+        TempConfigHome home;
+        write_identity_peer_cache(home.path(), "pinned-node-id",
+                                  pinned_key->public_key_pem(),
+                                  "already known");
+        NodeProcess proc = spawn(home);
+
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+        client.recv_line();
+        client.send_line(make_node_hello_as("pinned-node-id", other_key));
+
+        // ERR_NODE_AUTH_FAIL (43) followed by goodbye_v1 with shouldReconnect
+        // false: a key mismatch is not a transient condition worth redialing.
+        const auto [err, goodbye] = recv_error_and_goodbye_payloads(client);
+        CPPUNIT_ASSERT_EQUAL(43, err.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(false, goodbye.at("shouldReconnect").get<bool>());
+
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "TOFU violation for node pinned-node-id", 3000));
+        CPPUNIT_ASSERT_MESSAGE(
+            "the impostor's hello established a connection",
+            !contains(proc.err(), "id=pinned-node-id"));
+
+        // The pinned key is untouched by the attempt.
+        const std::string cache = read_file(home.path() + "/dqvn/peer-cache.json");
+        CPPUNIT_ASSERT(contains(cache, "already known"));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // A hello whose payload names a key it is not signed by is refused even
+    // when the id is unknown: the signature is the proof that the peer holds
+    // the key it asks this node to trust.
+    void testForgedKeyRejected()
+    {
+        const auto presented_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+        const auto signing_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+
+        TempConfigHome home;
+        NodeProcess proc = spawn(home);
+
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+        client.recv_line();
+        client.send_line(make_node_hello_signed_by_other(
+            "forged-node-id", presented_key, signing_key));
+
+        // ERR_SIGNATURE_MISMATCH (27): the payload's key did not sign the
+        // frame.  The connection is refused and no identity is pinned.
+        const auto [err, goodbye] = recv_error_and_goodbye_payloads(client);
+        CPPUNIT_ASSERT_EQUAL(27, err.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(false, goodbye.at("shouldReconnect").get<bool>());
+
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "failed validation", 3000));
+        CPPUNIT_ASSERT_MESSAGE(
+            "a hello with an unproven key was established",
+            !contains(proc.err(), "id=forged-node-id"));
+
+        const std::string cache = read_file(home.path() + "/dqvn/peer-cache.json");
+        CPPUNIT_ASSERT_MESSAGE("the forged key was pinned: " + cache,
+                               !contains(cache, "forged-node-id"));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // The duplicate resolution path must not run for a refused hello: a peer
+    // claiming a known node's id with a different key must not be able to close
+    // the genuine node's established connection.  This is the DoS the TOFU
+    // check exists to prevent, so the genuine connection is kept and stays
+    // usable after the impostor is refused.
+    void testRejectedHelloDoesNotCloseExistingConnection()
+    {
+        const auto genuine_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+        const auto impostor_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+
+        TempConfigHome home;
+        NodeProcess proc = spawn(home);
+
+        // The genuine node connects first and establishes.  It is the one the
+        // impostor will try to evict.
+        TcpClient genuine(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+        genuine.recv_line();
+        genuine.send_line(make_node_hello_as("victim-node-id", genuine_key));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established (nodeHello_v1, id=victim-node-id)", 3000));
+
+        // The impostor connects and claims the same id with its own key.
+        TcpClient impostor(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+        impostor.recv_line();
+        impostor.send_line(make_node_hello_as("victim-node-id", impostor_key));
+
+        const auto [err, goodbye] = recv_error_and_goodbye_payloads(impostor);
+        CPPUNIT_ASSERT_EQUAL(43, err.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(false, goodbye.at("shouldReconnect").get<bool>());
+
+        // No duplicate was resolved: the genuine connection was not closed.
+        CPPUNIT_ASSERT_MESSAGE(
+            "the impostor's hello closed the genuine connection",
+            !contains(proc.err(), "duplicate node id"));
+
+        // The genuine connection is still usable: a signed ping is answered
+        // with a pong.
+        dqvn::ComponentState state("victim-node-id");
+        state.set_keypair(genuine_key);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 4242;
+        dqvn::Message ping_msg(std::move(ping), state);
+        genuine.send_all(ping_msg.serialize());
+        CPPUNIT_ASSERT_EQUAL(std::string("pong_v1"),
+                             nlohmann::json::parse(genuine.recv_line())
+                                 .at("msgType").get<std::string>());
+
+        genuine.close();
+        impostor.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(NodeHelloTofuSuite);

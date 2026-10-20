@@ -642,6 +642,69 @@ make_node_hello_as(const std::string& node_id,
     return msg.serialize();
 }
 
+// A nodeHello_v1 that presents one key in its payload but is signed by another.
+// The node under test must refuse it: the signature proves key possession, and
+// a hello signed by a key it does not present proves nothing about the
+// presented key.  Built by signing the frame with `signing_key` and then
+// swapping the payload's publicKey for `presented_key`'s, which invalidates the
+// signature the sender computed.
+std::string
+make_node_hello_signed_by_other(
+    const std::string& node_id,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& presented_key,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key)
+{
+    const std::string signed_frame = make_node_hello_as(node_id, signing_key);
+
+    // Decode the payload, replace the publicKey, and re-encode.  The header
+    // (including the signature over the original payload) is kept as-is, so the
+    // frame no longer verifies.
+    const nlohmann::json hdr = nlohmann::json::parse(signed_frame);
+    const std::vector<uint8_t> raw =
+        dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+    nlohmann::json payload = nlohmann::json::parse(
+        std::string(reinterpret_cast<const char*>(raw.data()), raw.size()));
+    payload["publicKey"] = presented_key->public_key_pem();
+
+    nlohmann::json forged = hdr;
+    const std::string payload_json = payload.dump();
+    forged["payload"] = dqvn::Base64::encode_urlsafe(
+        std::vector<uint8_t>(payload_json.begin(), payload_json.end()));
+    return forged.dump();
+}
+
+void
+write_identity_peer_cache(const std::string& config_home,
+                          const std::string& id,
+                          const std::string& pubkey,
+                          const std::string& comment)
+{
+    auto escape = [](const std::string& s) {
+        std::string out;
+        for (char c : s) {
+            if (c == '\n')
+                out += "\\n";
+            else if (c == '"')
+                out += "\\\"";
+            else if (c == '\\')
+                out += "\\\\";
+            else
+                out += c;
+        }
+        return out;
+    };
+
+    const std::string dir = config_home + "/dqvn";
+    std::filesystem::create_directories(dir);
+    write_file(dir + "/peer-cache.json",
+               "{ \"test\": [\n"
+               "  { \"address\": null, \"port\": null,\n"
+               "    \"id\": \"" + escape(id) + "\",\n"
+               "    \"pubkey\": \"" + escape(pubkey) + "\",\n"
+               "    \"comment\": \"" + escape(comment) + "\" }\n"
+               "] }\n");
+}
+
 // Read one line-delimited DQVN frame from `client`, parse the header, and
 // return the decoded payload JSON.  Used by tests that need to inspect
 // error_v1 or other response payloads.

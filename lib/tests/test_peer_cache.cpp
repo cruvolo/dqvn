@@ -138,6 +138,14 @@ class PeerCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSetPeerSelfUnchangedNoWrite);
     CPPUNIT_TEST(testAddDnsPeersSkipsSelf);
     CPPUNIT_TEST(testAddFallbackSeedsSkipsSelf);
+    CPPUNIT_TEST(testSetIdentityUserAgentUpdatesIdentityOnly);
+    CPPUNIT_TEST(testSetIdentityUserAgentUpdatesAddressPeer);
+    CPPUNIT_TEST(testSetIdentityUserAgentAbsentIdNoWrite);
+    CPPUNIT_TEST(testSetIdentityCommentUpdates);
+    CPPUNIT_TEST(testSetIdentityPubkeyPinsEmptyKey);
+    CPPUNIT_TEST(testSetIdentityPubkeyNeverReplaces);
+    CPPUNIT_TEST(testSetIdentityPubkeyAbsentId);
+    CPPUNIT_TEST(testSetIdentityPubkeyPersistsAndReloads);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -208,6 +216,14 @@ public:
     void testSetPeerSelfUnchangedNoWrite();
     void testAddDnsPeersSkipsSelf();
     void testAddFallbackSeedsSkipsSelf();
+    void testSetIdentityUserAgentUpdatesIdentityOnly();
+    void testSetIdentityUserAgentUpdatesAddressPeer();
+    void testSetIdentityUserAgentAbsentIdNoWrite();
+    void testSetIdentityCommentUpdates();
+    void testSetIdentityPubkeyPinsEmptyKey();
+    void testSetIdentityPubkeyNeverReplaces();
+    void testSetIdentityPubkeyAbsentId();
+    void testSetIdentityPubkeyPersistsAndReloads();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(PeerCacheSuite);
@@ -1537,4 +1553,159 @@ PeerCacheSuite::testAddFallbackSeedsSkipsSelf()
                          dqvn::add_fallback_seeds(cache, "test", seeds, self));
     CPPUNIT_ASSERT(!cache.contains("test", make_peer("203.0.113.9", 16230)));
     CPPUNIT_ASSERT(cache.contains("test", make_peer("203.0.113.10", 16230)));
+}
+
+// set_identity_userAgent() refreshes the userAgent on an identity-only record.
+void
+PeerCacheSuite::testSetIdentityUserAgentUpdatesIdentityOnly()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT(cache.add_identity("test", "node-a", "key-a", "agent-v1",
+                                      "comment-v1"));
+
+    cache.set_identity_userAgent("test", "node-a", "agent-v2");
+    const std::optional<dqvn::PeerInfo> info =
+        cache.identity_info("test", "node-a");
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("agent-v2"), info->userAgent);
+    // The key and comment are untouched: only the named field changes.
+    CPPUNIT_ASSERT_EQUAL(std::string("key-a"), info->pubkey);
+    CPPUNIT_ASSERT_EQUAL(std::string("comment-v1"), info->comment);
+}
+
+// set_identity_userAgent() reaches an address-keyed peer through its id.
+void
+PeerCacheSuite::testSetIdentityUserAgentUpdatesAddressPeer()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer peer = make_peer("10.0.0.1", 16230);
+    cache.add("test", peer);
+    cache.set_peer_id("test", peer, "node-a");
+    cache.set_peer_userAgent("test", peer, "agent-v1");
+
+    cache.set_identity_userAgent("test", "node-a", "agent-v2");
+
+    const std::optional<dqvn::PeerInfo> by_id =
+        cache.identity_info("test", "node-a");
+    CPPUNIT_ASSERT(by_id.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("agent-v2"), by_id->userAgent);
+    // The same entry is what the address lookup returns.
+    const std::optional<dqvn::PeerInfo> by_addr =
+        cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(by_addr.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("agent-v2"), by_addr->userAgent);
+}
+
+// An id that is not cached changes nothing and writes nothing.
+void
+PeerCacheSuite::testSetIdentityUserAgentAbsentIdNoWrite()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    cache.add_identity("test", "node-a", "key-a", "agent-v1");
+    CPPUNIT_ASSERT(fs::exists(path));
+    const fs::file_time_type mtime = fs::last_write_time(path);
+    const std::string contents = read_text(path);
+
+    cache.set_identity_userAgent("test", "no-such-id", "agent-v2");
+    cache.set_identity_userAgent("test", "", "agent-v2");
+    cache.set_identity_userAgent("test", "node-a", "");   // empty: no change
+
+    CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
+    CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
+}
+
+// set_identity_comment() refreshes the comment without touching the key.
+void
+PeerCacheSuite::testSetIdentityCommentUpdates()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT(cache.add_identity("test", "node-a", "key-a", "agent-v1",
+                                      "old comment"));
+
+    cache.set_identity_comment("test", "node-a", "new comment");
+
+    const std::optional<dqvn::PeerInfo> info =
+        cache.identity_info("test", "node-a");
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("new comment"), info->comment);
+    CPPUNIT_ASSERT_EQUAL(std::string("key-a"), info->pubkey);
+    CPPUNIT_ASSERT_EQUAL(std::string("agent-v1"), info->userAgent);
+}
+
+// A cached identity with no key (learned from a discovery response without a
+// publicKey) has its key pinned on first use, and the change persists.
+void
+PeerCacheSuite::testSetIdentityPubkeyPinsEmptyKey()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT(cache.add_identity("test", "node-a"));   // no pubkey
+
+    CPPUNIT_ASSERT(cache.set_identity_pubkey("test", "node-a", "key-a"));
+    const std::optional<dqvn::PeerInfo> info =
+        cache.identity_info("test", "node-a");
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("key-a"), info->pubkey);
+
+    dqvn::PeerCache reloaded(path.string());
+    const std::optional<dqvn::PeerInfo> rinfo =
+        reloaded.identity_info("test", "node-a");
+    CPPUNIT_ASSERT(rinfo.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("key-a"), rinfo->pubkey);
+}
+
+// TOFU invariant: a key already pinned for an id is never replaced, even by a
+// different key.
+void
+PeerCacheSuite::testSetIdentityPubkeyNeverReplaces()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT(cache.add_identity("test", "node-a", "key-a"));
+
+    CPPUNIT_ASSERT(!cache.set_identity_pubkey("test", "node-a", "key-b"));
+    const std::optional<dqvn::PeerInfo> info =
+        cache.identity_info("test", "node-a");
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("key-a"), info->pubkey);
+}
+
+// A key for an id that is not cached is not stored: pinning is for an existing
+// record, never a way to create one.
+void
+PeerCacheSuite::testSetIdentityPubkeyAbsentId()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT(!cache.set_identity_pubkey("test", "node-a", "key-a"));
+    CPPUNIT_ASSERT(!cache.set_identity_pubkey("test", "", "key-a"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), cache.size());
+    CPPUNIT_ASSERT(!fs::exists(path));
+}
+
+// A key pinned on an address-keyed peer through its id is visible from both
+// lookups.
+void
+PeerCacheSuite::testSetIdentityPubkeyPersistsAndReloads()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    const dqvn::Peer peer = make_peer("10.0.0.1", 16230);
+    {
+        dqvn::PeerCache cache(path.string());
+        cache.add("test", peer);
+        cache.set_peer_id("test", peer, "node-a");
+        CPPUNIT_ASSERT(cache.set_identity_pubkey("test", "node-a", "key-a"));
+        // A second call cannot replace it.
+        CPPUNIT_ASSERT(!cache.set_identity_pubkey("test", "node-a", "key-b"));
+    }
+    dqvn::PeerCache reloaded(path.string());
+    const std::optional<dqvn::PeerInfo> info =
+        reloaded.identity_info("test", "node-a");
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("key-a"), info->pubkey);
+    CPPUNIT_ASSERT(reloaded.contains("test", peer));
 }

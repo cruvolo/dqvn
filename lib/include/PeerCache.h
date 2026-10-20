@@ -171,6 +171,31 @@ namespace dqvn
         bool remove_identity(const std::string& network,
                              const std::string& id);
 
+        // Update the descriptive identity fields (userAgent and comment) on a
+        // cached identity, either an identity-only record or an address-keyed
+        // peer that carries this id.  These fields describe the component and
+        // may change between connections, so unlike pubkey they are refreshed
+        // on every hello.  An empty argument leaves the stored value alone.
+        // Does nothing when the id is not cached.  Persists the change.
+        void set_identity_userAgent(const std::string& network,
+                                    const std::string& id,
+                                    const std::string& userAgent);
+        void set_identity_comment(const std::string& network,
+                                  const std::string& id,
+                                  const std::string& comment);
+
+        // Pin the public key for a cached identity that does not have one yet.
+        // TOFU: once a key is stored it is never replaced, so this returns
+        // false and writes nothing when the identity already carries a key
+        // (matching or not -- a mismatch is the caller's to reject), and false
+        // when the id is not cached at all.  Returns true and persists the key
+        // only when it was learned for the first time.  Used for a node
+        // identity whose key was never learned, e.g. one cached from a
+        // discovery response that carried no publicKey.
+        bool set_identity_pubkey(const std::string& network,
+                                 const std::string& id,
+                                 const std::string& pubkey);
+
     private:
         void load();
 
@@ -180,6 +205,13 @@ namespace dqvn
         // record_attempt(), and record_connect() to eliminate duplicated
         // lookup-or-insert boilerplate.
         PeerInfo& peer_info_ref(const std::string& network, const Peer& peer);
+
+        // Look up the PeerInfo for identity `id` without copying it: an
+        // identity-only record first, then an address-keyed peer carrying the
+        // id.  Returns nullptr when the id is not cached.  Shared by the
+        // set_identity_*() updaters.
+        PeerInfo* identity_info_ref(const std::string& network,
+                                    const std::string& id);
 
         std::string path_;
         std::map<std::string, std::map<Peer, PeerInfo>> peers_;

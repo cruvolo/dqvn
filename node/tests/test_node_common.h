@@ -583,6 +583,29 @@ std::string make_node_hello_as(
     const std::string& node_id,
     const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp);
 
+// Build a nodeHello_v1 frame presenting `node_id` with the public key of
+// `presented_key` in the payload but signed by `signing_key`.  The node under
+// test only accepts a hello whose signature matches the key it presents, so a
+// frame built with two different keys must be refused; use this to exercise
+// that check.  Pass the same keypair for both arguments to build a frame that
+// would otherwise be valid.
+std::string make_node_hello_signed_by_other(
+    const std::string& node_id,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& presented_key,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key);
+
+// Write a peer-cache file into `config_home`/dqvn/peer-cache.json carrying one
+// identity-only record (no address or port) for `id` with `pubkey` and
+// `comment`.  This is the state a node is in when it has learned a peer's
+// identity without ever having an address for it -- from a discovery response,
+// or from a previous connection.  The pubkey PEM is JSON-escaped, so the
+// caller passes it raw.  Throws std::runtime_error when the file cannot be
+// written.
+void write_identity_peer_cache(const std::string& config_home,
+                               const std::string& id,
+                               const std::string& pubkey,
+                               const std::string& comment);
+
 // Read one line-delimited DQVN frame from `client`, parse the header, and
 // return the decoded payload JSON.
 nlohmann::json recv_and_decode_payload(TcpClient& client);

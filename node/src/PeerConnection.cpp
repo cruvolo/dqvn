@@ -325,10 +325,10 @@ PeerConnection::handle_frame(const std::string& line)
         }
     } catch (...) {
         if (state_ == ConnectionState::hello_wait) {
-            Log::warn() << "connection " << origin_ << ": unknown exception from hello_wait.";
+            Log::error() << "connection " << origin_ << ": unknown exception from hello_wait.";
             close();
         } else {
-            Log::warn() << "connection " << origin_ << ": unknown exception from established.";
+            Log::error() << "connection " << origin_ << ": unknown exception from established.";
             send_error_and_goodbye_and_close(
                 "",
                 ERR_INTERNAL,
@@ -354,6 +354,15 @@ PeerConnection::handle_frame(const std::string& line)
             // with the peer identity known.
             remote_id_ = parsed->header().src;
 
+            // invalid id
+            if (remote_id_.empty()) {
+                Log::warn() << "connection " << origin_
+                            << ": received " << msg_type
+                            << " with an empty/null id; dropping connection";
+                close();
+                return;
+            }
+
             // A nodeHello presenting this node's own id means the connection
             // leads back to us (we dialed our own address).  Drop it at once:
             // do not record identity, do not establish.  The listening side
@@ -361,8 +370,7 @@ PeerConnection::handle_frame(const std::string& line)
             // hello to suppress here; the connecting side refuses before it
             // sends its hello, and this is the backstop for the self path it
             // misses.
-            if (msg_type == "nodeHello_v1" && !remote_id_.empty()
-                && remote_id_ == node_.id()) {
+            if (msg_type == "nodeHello_v1" && remote_id_ == node_.id()) {
                 Log::warn() << "connection " << origin_
                             << ": received nodeHello_v1 with this node's own id "
                             << remote_id_ << "; dropping self-connection";
@@ -379,21 +387,19 @@ PeerConnection::handle_frame(const std::string& line)
                 // over-capacity connection is rejected before any state is
                 // touched, leaving room for connections of the other type.
                 if (!has_capacity(ConnectionType::node, max_nodes_)) {
-                    reject_over_capacity(parsed->header().msgId,
-                                         ERR_TOO_MANY_NODES, "node");
+                    reject_over_capacity(parsed->header().msgId, ERR_TOO_MANY_NODES, "node");
                     return;
                 }
 
-                const auto& hello =
-                    static_cast<const NodeHelloPayload&>(parsed->payload());
+                const auto& hello = static_cast<const NodeHelloPayload&>(parsed->payload());
                 remote_pubkey_pem_ = hello.publicKey;
 
                 // networkParams is required in nodeHello_v1.  A peer that
                 // omits it (or sends null) cannot participate in the same
                 // network -- reject with ERR_NETWORK_MISMATCH.
                 if (hello.networkParams.is_null()
-                    || !hello.networkParams.is_object()
-                    || hello.networkParams.empty()) {
+                        || !hello.networkParams.is_object()
+                        || hello.networkParams.empty()) {
                     Log::warn() << "connection " << origin_
                                 << ": peer nodeHello_v1 missing or empty "
                                 << "networkParams";
@@ -406,32 +412,113 @@ PeerConnection::handle_frame(const std::string& line)
                     return;
                 }
 
-                if (!validate_peer_network_params(hello.networkParams,
-                                                   parsed->header().msgId)) {
+                if (!validate_peer_network_params(hello.networkParams, parsed->header().msgId)) {
                     return;
+                }
+
+                // TOFU: look this node's id up in the persisted peer cache
+                // before anything else.  The key pinned on first contact is the
+                // only one trusted for the id, so a known id presenting a
+                // different key is refused here -- before the signature is even
+                // checked -- without touching any connection state.  This is
+                // what stops a hostile peer from claiming a known node's id and
+                // then having close_duplicate_node_connections() tear down the
+                // genuine established connection to that node.  A peer already
+                // cached by address (discovered, or dialed outbound) is found
+                // by id through the cache's reverse index and checked the same
+                // way.
+                const std::string network = node_.network();
+                const std::optional<PeerInfo> cached = peer_cache_.identity_info(network, remote_id_);
+                if (cached && !cached->pubkey.empty() && cached->pubkey != remote_pubkey_pem_) {
+                    Log::error() << "connection " << origin_
+                                 << ": TOFU violation for node " << remote_id_
+                                 << " -- pubkey mismatch, rejecting";
+                    send_error_and_goodbye_and_close(
+                        parsed->header().msgId,
+                        ERR_NODE_AUTH_FAIL,
+                        "node authentication failed: public key mismatch",
+                        "TOFU violation: public key mismatch",
+                        false);
+                    return;
+                }
+
+                // Validate the hello: its signature must match the key it
+                // presents.  A hello carrying a key it cannot sign with is
+                // dropped: the "peer" has not proven it holds the key it wants
+                // this node to trust.  When the id is already cached the
+                // signature is checked against the *cached* key, the trusted
+                // copy; otherwise the peer-supplied key is all there is to
+                // check against, and the TOFU check above has established that
+                // no other key is pinned for the id.
+                try {
+                    const crypto::Ed25519KeyPair hello_key =
+                        crypto::Ed25519KeyPair::load_public_key_pem(
+                            cached && !cached->pubkey.empty()
+                                ? cached->pubkey
+                                : remote_pubkey_pem_);
+                    parsed->validate_incoming(hello_key, max_clock_skew_);
+                } catch (const ProtocolException& e) {
+                    Log::warn() << "connection " << origin_
+                                << ": nodeHello_v1 from " << remote_id_
+                                << " failed validation: " << e.what()
+                                << "; dropping connection";
+                    send_error_and_goodbye_and_close(
+                        parsed->header().msgId,
+                        e.error_num(),
+                        e.what(),
+                        "hello validation failed",
+                        false);
+                    return;
+                }
+
+                // TOFU: pin the id, key, and descriptive fields on first
+                // contact.  The id-only form is used because the peer's
+                // address:port is not known here -- an inbound peer may be
+                // behind NAT or reachable on an address this node cannot dial,
+                // so the identity record carries no address.  A peer already
+                // cached keeps its entry: the key is never replaced (the
+                // mismatch check above has already passed), and only the
+                // descriptive fields are refreshed, since those legitimately
+                // change between connections while the key must not.  A cached
+                // identity that never carried a key (learned from a discovery
+                // response without a publicKey) has it pinned here.
+                if (!cached) {
+                    peer_cache_.add_identity(network,
+                                             remote_id_,
+                                             remote_pubkey_pem_,
+                                             hello.userAgent,
+                                             hello.comment);
+                    Log::info() << "connection " << origin_
+                                << ": first contact for node " << remote_id_
+                                << ", trusting pubkey";
+                } else {
+                    if (cached->pubkey.empty())
+                        peer_cache_.set_identity_pubkey(network, remote_id_, remote_pubkey_pem_);
+                    peer_cache_.set_identity_userAgent(network, remote_id_, hello.userAgent);
+                    peer_cache_.set_identity_comment(network, remote_id_, hello.comment);
                 }
 
                 // Record the peer's identity (type and id) so duplicate node
                 // ids are detectable across inbound and outbound connections.
-                record_peer_identity(ConnectionType::node,
-                                     hello.userAgent, hello.comment);
+                // Only reached once the hello has been validated and its key
+                // pinned: an unauthenticated peer must never reach
+                // record_peer_identity(), whose recorded id is what duplicate
+                // resolution acts on.
+                record_peer_identity(ConnectionType::node, hello.userAgent, hello.comment);
             } else {
                 // Same capacity gate for clients: a node that is full of
                 // clients still accepts node connections, and vice versa.
                 if (!has_capacity(ConnectionType::client, max_clients_)) {
-                    reject_over_capacity(parsed->header().msgId,
-                                         ERR_TOO_MANY_CLIENTS, "client");
+                    reject_over_capacity(parsed->header().msgId, ERR_TOO_MANY_CLIENTS, "client");
                     return;
                 }
 
-                const auto& hello =
-                    static_cast<const ClientHelloPayload&>(parsed->payload());
+                const auto& hello = static_cast<const ClientHelloPayload&>(parsed->payload());
                 remote_pubkey_pem_ = hello.publicKey;
 
                 // Mark this connection as a client connection and record its
                 // identity in the tracked slot.
-                record_peer_identity(ConnectionType::client,
-                                     hello.userAgent, hello.comment);
+                record_peer_identity(ConnectionType::client, hello.userAgent, hello.comment);
 
                 // Create runtime state for this client immediately so it
                 // exists before any subscribeReq can arrive.
@@ -440,8 +527,7 @@ PeerConnection::handle_frame(const std::string& line)
                 // TOFU check: look up this client's identity in the
                 // persisted cache.
                 const std::string network = node_.network();
-                const std::optional<ClientInfo> existing =
-                    client_cache_.client_info(network, remote_id_);
+                const std::optional<ClientInfo> existing = client_cache_.client_info(network, remote_id_);
                 if (existing) {
                     // Client known: verify pubkey matches (TOFU -- the
                     // pubkey stored on first use is the only trusted one).
@@ -462,17 +548,13 @@ PeerConnection::handle_frame(const std::string& line)
                     // Pubkey matches: update address and timestamp.
                     // Extract the IP portion from origin_ ("host:port").
                     const std::size_t colon = origin_.rfind(':');
-                    const std::string host = colon != std::string::npos
-                        ? origin_.substr(0, colon) : origin_;
-                    client_cache_.update_last_seen(network, remote_id_,
-                                                   host, dqvn::now());
+                    const std::string host = colon != std::string::npos ? origin_.substr(0, colon) : origin_;
+                    client_cache_.update_last_seen(network, remote_id_, host, dqvn::now());
                 } else {
                     // First use: trust this pubkey and persist it.
                     const std::size_t colon = origin_.rfind(':');
-                    const std::string host = colon != std::string::npos
-                        ? origin_.substr(0, colon) : origin_;
-                    ClientInfo ci{remote_id_, remote_pubkey_pem_,
-                                  host, dqvn::now()};
+                    const std::string host = colon != std::string::npos ? origin_.substr(0, colon) : origin_;
+                    ClientInfo ci{remote_id_, remote_pubkey_pem_, host, dqvn::now()};
                     client_cache_.add(network, ci);
                     Log::info()
                         << "connection " << origin_
@@ -492,9 +574,7 @@ PeerConnection::handle_frame(const std::string& line)
             // torn down through its registered closer -- the socket actually
             // closes, rather than a state flag being set with no effect.
             if (msg_type == "nodeHello_v1") {
-                const std::size_t closed =
-                    node_.close_duplicate_node_connections(remote_id_,
-                                                           conn_id_);
+                const std::size_t closed = node_.close_duplicate_node_connections(remote_id_, conn_id_);
                 if (closed > 0) {
                     Log::info() << "connection " << origin_
                                 << ": closed " << closed
@@ -538,37 +618,31 @@ PeerConnection::handle_frame(const std::string& line)
         // those to the peer's identity.  A connection with a client at either
         // end is never a relay path and stays strict for every message.
         const bool node_to_node = peer_type() == ConnectionType::node;
-        const bool one_hop =
-            parsed->payload().semantics() == MessageSemantics::one_hop;
+        const bool one_hop = parsed->payload().semantics() == MessageSemantics::one_hop;
         const bool from_peer = parsed->header().src == remote_id_;
         if (!from_peer && (!node_to_node || one_hop)) {
             Log::warn() << "connection " << origin_
                         << ": message src \"" << parsed->header().src
-                        << "\" is not the peer on this connection (\""
-                        << remote_id_ << "\")";
+                        << "\" is not the peer on this connection (\"" << remote_id_ << "\")";
             send_error_v1(parsed->header().msgId,
                           ERR_SRC_MISMATCH,
                           "message src \"" + parsed->header().src
-                              + "\" is not the identity of the peer on this "
-                              "connection");
+                              + "\" is not the identity of the peer on this connection");
             return;
         }
 
         try {
             if (from_peer) {
                 const crypto::Ed25519KeyPair peer_key =
-                    crypto::Ed25519KeyPair::load_public_key_pem(
-                        remote_pubkey_pem_);
+                    crypto::Ed25519KeyPair::load_public_key_pem(remote_pubkey_pem_);
                 parsed->validate_incoming(peer_key, max_clock_skew_);
             } else {
                 // Relayed through a node-to-node link: the signature is the
                 // originator's, so verify it with the originator's own key.
-                const std::optional<std::string> originator_key =
-                    originator_pubkey(parsed->header().src);
+                const std::optional<std::string> originator_key = originator_pubkey(parsed->header().src);
                 if (originator_key) {
                     const crypto::Ed25519KeyPair key =
-                        crypto::Ed25519KeyPair::load_public_key_pem(
-                            *originator_key);
+                        crypto::Ed25519KeyPair::load_public_key_pem(*originator_key);
                     parsed->validate_incoming(key, max_clock_skew_);
                 } else {
                     // No key for this originator, so the signature cannot be
@@ -576,26 +650,19 @@ PeerConnection::handle_frame(const std::string& line)
                     // the relaying hop, which is assumed to have verified it
                     // before forwarding: check everything else about it.
                     Log::info() << "connection " << origin_
-                                << ": no public key for originator \""
-                                << parsed->header().src << "\"; accepting the "
-                                << "message relayed by " << remote_id_
+                                << ": no public key for originator \"" << parsed->header().src
+                                << "\"; accepting the message relayed by " << remote_id_
                                 << " unverified";
                     parsed->validate_without_signature(max_clock_skew_);
                 }
             }
         } catch (const ProtocolException& e) {
-            Log::warn() << "connection " << origin_
-                        << ": message validation failed: "
-                        << e.what();
-            send_error_v1(parsed->header().msgId,
-                          e.error_num(), e.what());
+            Log::warn() << "connection " << origin_ << ": message validation failed: " << e.what();
+            send_error_v1(parsed->header().msgId, e.error_num(), e.what());
             return;
         } catch (const std::exception& e) {
-            Log::warn() << "connection " << origin_
-                        << ": message validation error: "
-                        << e.what();
-            send_error_v1(parsed->header().msgId,
-                          ERR_INTERNAL, e.what());
+            Log::warn() << "connection " << origin_ << ": message validation error: " << e.what();
+            send_error_v1(parsed->header().msgId, ERR_INTERNAL, e.what());
             return;
         }
 
@@ -608,14 +675,12 @@ PeerConnection::handle_frame(const std::string& line)
         const Connection* slot = node_.connection_by_id(conn_id_);
         if (slot && slot->type == ConnectionType::client
             && !remote_id_.empty()) {
-            client_cache_.update_last_message(node_.network(),
-                                              remote_id_, now);
+            client_cache_.update_last_message(node_.network(), remote_id_, now);
         }
 
         if (msg_type == "ping_v1") {
             // Respond with pong_v1 carrying the same id.
-            const auto& ping =
-                static_cast<const PingPayload&>(parsed->payload());
+            const auto& ping = static_cast<const PingPayload&>(parsed->payload());
             keepalive_.on_ping_received(now, ping.id);
 
             auto pong = std::make_unique<PongPayload>();
@@ -623,12 +688,9 @@ PeerConnection::handle_frame(const std::string& line)
             Message resp(std::move(pong), node_, remote_id_, now + 30);
             send_message(resp);
         } else if (msg_type == "pong_v1") {
-            const auto& pong =
-                static_cast<const PongPayload&>(parsed->payload());
+            const auto& pong = static_cast<const PongPayload&>(parsed->payload());
             if (!keepalive_.on_pong_received(pong.id)) {
-                Log::warn() << "connection " << origin_
-                            << ": unexpected pong id " << pong.id
-                            << ", closing";
+                Log::warn() << "connection " << origin_ << ": unexpected pong id " << pong.id << ", closing";
                 close();
                 return;
             }
@@ -636,13 +698,10 @@ PeerConnection::handle_frame(const std::string& line)
             try {
                 handle_discovery_req(*parsed);
             } catch (const std::exception& e) {
-                Log::warn() << "connection " << origin_
-                            << ": error handling " << msg_type << ": "
-                            << e.what();
+                Log::warn() << "connection " << origin_ << ": error handling " << msg_type << ": " << e.what();
                 send_error_v1(parsed->header().msgId,
                               ERR_PAYLOAD_INVALID,
-                              "error handling " + msg_type + ": "
-                              + e.what());
+                              "error handling " + msg_type + ": " + e.what());
             }
         } else if (msg_type == "subscribeReq_v1") {
             // subscribeReq_v1 is one-hop: it is addressed to this node and is
@@ -650,13 +709,10 @@ PeerConnection::handle_frame(const std::string& line)
             try {
                 handle_subscribe_req(*parsed);
             } catch (const std::exception& e) {
-                Log::warn() << "connection " << origin_
-                            << ": error handling subscribeReq_v1: "
-                            << e.what();
+                Log::warn() << "connection " << origin_ << ": error handling subscribeReq_v1: " << e.what();
                 send_error_v1(parsed->header().msgId,
                               ERR_PAYLOAD_INVALID,
-                              std::string("error handling subscribeReq_v1: ")
-                              + e.what());
+                              std::string("error handling subscribeReq_v1: ") + e.what());
             }
         } else if (msg_type == "qso_v1" || msg_type == "qsl_v1") {
             // QSO submissions and QSL notices are flooded across the node
@@ -669,19 +725,18 @@ PeerConnection::handle_frame(const std::string& line)
             // Local handling is not implemented yet: match-hash storage for
             // qso_v1, and signature accumulation plus delivery to subscribed
             // clients for qsl_v1, arrive with those milestones.
-            Log::info() << "connection " << origin_ << ": relaying "
-                        << msg_type << " from " << parsed->header().src;
+            Log::info() << "connection " << origin_
+                        << ": relaying " << msg_type
+                        << " from " << parsed->header().src;
             if (relay_callback_)
                 relay_callback_(*parsed);
         } else if (msg_type == "goodbye_v1") {
-            const auto& gb =
-                static_cast<const GoodbyePayload&>(parsed->payload());
+            const auto& gb = static_cast<const GoodbyePayload&>(parsed->payload());
             Log::info() << "connection " << origin_
                         << ": received goodbye_v1 from " << remote_id_
                         << " (origin=" << gb.origin
                         << ", reason=\"" << gb.reason
-                        << "\", shouldReconnect="
-                        << (gb.shouldReconnect ? "true" : "false")
+                        << "\", shouldReconnect=" << (gb.shouldReconnect ? "true" : "false")
                         << ")";
             close();
         } else {
@@ -699,14 +754,12 @@ void
 PeerConnection::handle_discovery_req(const Message& msg)
 {
     // Extract the requested count from the payload.
-    const auto& req_payload =
-        static_cast<const NodeDiscoveryReqPayload&>(msg.payload());
+    const auto& req_payload = static_cast<const NodeDiscoveryReqPayload&>(msg.payload());
     const int req_count = req_payload.reqCount;
     if (req_count <= 0)
         return;
 
-    Log::debug() << "connection " << origin_
-                 << ": handling nodeDiscoveryReq (count=" << req_count << ")";
+    Log::debug() << "connection " << origin_ << ": handling nodeDiscoveryReq (count=" << req_count << ")";
 
     // Get all cached peers for the current network.
     const std::map<Peer, PeerInfo> all_peers =
@@ -733,9 +786,7 @@ PeerConnection::handle_discovery_req(const Message& msg)
         if (info.id.empty()) {
             // Anonymous peer: create a separate entry keyed by address:port
             // so the same (id-less) peer on multiple ports stays distinct.
-            const std::string anon_key =
-                dqvn::format_address_port(peer.address.to_string(),
-                                          peer.port);
+            const std::string anon_key = dqvn::format_address_port(peer.address.to_string(), peer.port);
             Consolidated& c = consolidated[anon_key];
             c.node_info.comment = info.comment;
             c.node_info.userAgent = info.userAgent;
@@ -805,8 +856,7 @@ PeerConnection::handle_discovery_req(const Message& msg)
     // Update the discovery response timestamp in the connection tracking.
     node_.update_connection_discovery_resp(conn_id_, now);
 
-    Log::debug() << "connection " << origin_
-                 << ": sent nodeDiscoveryResp with " << count << " peers";
+    Log::debug() << "connection " << origin_ << ": sent nodeDiscoveryResp with " << count << " peers";
 }
 
 void
@@ -834,13 +884,11 @@ PeerConnection::originator_pubkey(const std::string& id) const
 
     // A client identity (learned by TOFU when it connected), then a node
     // identity (learned when the peer was discovered or connected).
-    if (const std::optional<dqvn::ClientInfo> client =
-            client_cache_.client_info(network, id)) {
+    if (const std::optional<dqvn::ClientInfo> client = client_cache_.client_info(network, id)) {
         if (!client->pubkey.empty())
             return client->pubkey;
     }
-    if (const std::optional<PeerInfo> peer =
-            peer_cache_.identity_info(network, id)) {
+    if (const std::optional<PeerInfo> peer = peer_cache_.identity_info(network, id)) {
         if (!peer->pubkey.empty())
             return peer->pubkey;
     }

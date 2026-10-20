@@ -700,6 +700,83 @@ PeerCache::remove_identity(const std::string& network,
     return true;
 }
 
+PeerInfo*
+PeerCache::identity_info_ref(const std::string& network,
+                              const std::string& id)
+{
+    // Identity-only records first: they are keyed by id directly.
+    const auto net_it = identities_.find(network);
+    if (net_it != identities_.end()) {
+        const auto id_it = net_it->second.find(id);
+        if (id_it != net_it->second.end())
+            return &id_it->second;
+    }
+    // Then address-keyed peers via the reverse index.
+    const auto ri = id_to_peer_.find(network);
+    if (ri == id_to_peer_.end())
+        return nullptr;
+    const auto peer_it = ri->second.find(id);
+    if (peer_it == ri->second.end())
+        return nullptr;
+    const auto pit = peers_.find(network);
+    if (pit == peers_.end())
+        return nullptr;
+    const auto entry = pit->second.find(normalize(peer_it->second));
+    if (entry == pit->second.end())
+        return nullptr;
+    return &entry->second;
+}
+
+void
+PeerCache::set_identity_userAgent(const std::string& network,
+                                   const std::string& id,
+                                   const std::string& userAgent)
+{
+    if (id.empty() || userAgent.empty())
+        return;
+    PeerInfo* info = identity_info_ref(network, id);
+    if (info == nullptr)
+        return;
+    if (info->userAgent == userAgent)
+        return;   // unchanged: no write
+    info->userAgent = userAgent;
+    save();
+}
+
+void
+PeerCache::set_identity_comment(const std::string& network,
+                                 const std::string& id,
+                                 const std::string& comment)
+{
+    if (id.empty() || comment.empty())
+        return;
+    PeerInfo* info = identity_info_ref(network, id);
+    if (info == nullptr)
+        return;
+    if (info->comment == comment)
+        return;   // unchanged: no write
+    info->comment = comment;
+    save();
+}
+
+bool
+PeerCache::set_identity_pubkey(const std::string& network,
+                                const std::string& id,
+                                const std::string& pubkey)
+{
+    if (id.empty() || pubkey.empty())
+        return false;
+    PeerInfo* info = identity_info_ref(network, id);
+    if (info == nullptr)
+        return false;
+    // TOFU invariant: an existing key is never replaced.
+    if (!info->pubkey.empty())
+        return false;
+    info->pubkey = pubkey;
+    save();
+    return true;
+}
+
 std::size_t
 add_irc_peers(PeerCache& cache, const std::string& network,
               const std::vector<std::string>& nicks, bool ignore_self,
