@@ -1347,96 +1347,101 @@ Config::validate() const
     if (!node.contains("logDir") || !node["logDir"].is_string())
         throw std::runtime_error("\"node.logDir\" must be a string");
 
-    // Node numeric range checks.  The merged document carries the defaults from
-    // config-default.jsonc, so every field is guaranteed present and of the
-    // correct type; the checks below only fail on explicit user overrides.
-    auto node_val = [&](const char* key) -> const nlohmann::json& {
-        return document_["node"][key];
-    };
-    if (node_val("tcpTimeout").get<int>() <= 0)
-        throw std::runtime_error(
-            "\"node.tcpTimeout\" must be a positive number of seconds");
-    if (node_val("maxRetries").get<int>() < 0)
+    // Node numeric range checks.  The merged document carries the defaults.  The checks below should only
+    // fail on explicit user overrides.  Although the fields will be present in the usual case due to json
+    // merge, it's possible that some fields may be erased by a json null value.  So guard as much as
+    // possible.
+    if (node.contains("tcpTimeout") &&
+            (!node["tcpTimeout"].is_number_integer() || node["tcpTimeout"].get<int>() <= 0))
+        throw std::runtime_error("\"node.tcpTimeout\" must be a positive number of seconds");
+    if (node.contains("maxRetries") &&
+            (!node["maxRetries"].is_number_integer() || node["maxRetries"].get<int>() < 0))
         throw std::runtime_error("\"node.maxRetries\" must be non-negative");
-    if (node_val("helloTimeout").get<int>() <= 0)
-        throw std::runtime_error(
-            "\"node.helloTimeout\" must be a positive number of seconds");
-    if (node_val("idlePingInterval").get<int>() <= 0)
-        throw std::runtime_error(
-            "\"node.idlePingInterval\" must be a positive number of seconds");
-    if (node_val("idlePingTimeout").get<int>() <= 0)
-        throw std::runtime_error(
-            "\"node.idlePingTimeout\" must be a positive number of seconds");
-    if (node_val("pongTimeout").get<int>() <= 0)
-        throw std::runtime_error(
-            "\"node.pongTimeout\" must be a positive number of seconds");
-    if (node_val("maxClockSkew").get<int>() < 0)
+    if (node.contains("helloTimeout") &&
+            (!node["helloTimeout"].is_number_integer() || node["helloTimeout"].get<int>() <= 0))
+        throw std::runtime_error("\"node.helloTimeout\" must be a positive number of seconds");
+    if (node.contains("idlePingInterval") &&
+            (!node["idlePingInterval"].is_number_integer() || node["idlePingInterval"].get<int>() <= 0))
+        throw std::runtime_error("\"node.idlePingInterval\" must be a positive number of seconds");
+    if (node.contains("idlePingTimeout") &&
+            (!node["idlePingTimeout"].is_number_integer() || node["idlePingTimeout"].get<int>() <= 0))
+        throw std::runtime_error("\"node.idlePingTimeout\" must be a positive number of seconds");
+    if (node.contains("pongTimeout") &&
+            (!node["pongTimeout"].is_number_integer() || node["pongTimeout"].get<int>() <= 0))
+        throw std::runtime_error("\"node.pongTimeout\" must be a positive number of seconds");
+    if (node.contains("maxClockSkew") &&
+            (!node["maxClockSkew"].is_number_integer() || node["maxClockSkew"].get<int>() < 0))
         throw std::runtime_error("\"node.maxClockSkew\" must be non-negative");
-    if (node_val("maxNodes").get<int>() <= 0)
+    if (node.contains("maxNodes") &&
+            (!node["maxNodes"].is_number_integer() || node["maxNodes"].get<int>() <= 0))
         throw std::runtime_error("\"node.maxNodes\" must be positive");
-    if (node_val("maxClients").get<int>() <= 0)
+    if (node.contains("maxClients") &&
+            (!node["maxClients"].is_number_integer() || node["maxClients"].get<int>() <= 0))
         throw std::runtime_error("\"node.maxClients\" must be positive");
-    if (node_val("closedNodeRetention").get<int>() < 0)
-        throw std::runtime_error(
-            "\"node.closedNodeRetention\" must be non-negative");
-    if (node_val("writeQueueMaxBytes").get<int>() <= 0)
-        throw std::runtime_error(
-            "\"node.writeQueueMaxBytes\" must be positive");
-    if (node_val("writeQueueMaxFrames").get<int>() <= 0)
-        throw std::runtime_error(
-            "\"node.writeQueueMaxFrames\" must be positive");
-    if (node_val("peerDiscoveryInterval").get<int>() <= 0)
-        throw std::runtime_error(
-            "\"node.peerDiscoveryInterval\" must be a positive number of seconds");
+    if (node.contains("closedNodeRetention") &&
+            (!node["closedNodeRetention"].is_number_integer() || node["closedNodeRetention"].get<int>() < 0))
+        throw std::runtime_error("\"node.closedNodeRetention\" must be non-negative");
+    if (node.contains("writeQueueMaxBytes") &&
+            (!node["writeQueueMaxBytes"].is_number_integer() || node["writeQueueMaxBytes"].get<int>() <= 0))
+        throw std::runtime_error("\"node.writeQueueMaxBytes\" must be positive");
+    if (node.contains("writeQueueMaxFrames") &&
+            (!node["writeQueueMaxFrames"].is_number_integer() || node["writeQueueMaxFrames"].get<int>() <= 0))
+        throw std::runtime_error("\"node.writeQueueMaxFrames\" must be positive");
+    if (node.contains("peerDiscoveryInterval") &&
+            (!node["peerDiscoveryInterval"].is_number_integer() || node["peerDiscoveryInterval"].get<int>() <= 0))
+        throw std::runtime_error("\"node.peerDiscoveryInterval\" must be a positive number of seconds");
     if (node.contains("listenPort")) {
+        if (!node["listenPort"].is_number_integer())
+            throw std::runtime_error("\"node.listenPort\" must be in 1-65535");
         const int port = node["listenPort"].get<int>();
         if (port < 1 || port > 65535)
-            throw std::runtime_error(
-                "\"node.listenPort\" must be in 1-65535");
+            throw std::runtime_error("\"node.listenPort\" must be in 1-65535");
     }
 
     const nlohmann::json& client = document_["client"];
     if (client.contains("assumePort") && !client["assumePort"].is_number_integer())
         throw std::runtime_error("\"client.assumePort\" must be an integer");
 
-    // Client numeric range checks.  The merged document carries the defaults
-    // from config-default.jsonc, so every field is guaranteed present and of
-    // the correct type; the checks below only fail on explicit user overrides.
-    auto client_val = [&](const char* key) -> const nlohmann::json& {
-        return document_["client"][key];
-    };
-    if (client_val("tcpTimeout").get<int>() <= 0)
-        throw std::runtime_error(
-            "\"client.tcpTimeout\" must be a positive number of seconds");
-    if (client_val("maxRetries").get<int>() < 0)
-        throw std::runtime_error(
-            "\"client.maxRetries\" must be non-negative");
-    if (client_val("helloTimeout").get<int>() <= 0)
-        throw std::runtime_error(
-            "\"client.helloTimeout\" must be a positive number of seconds");
-    if (client_val("idlePingTimeout").get<int>() <= 0)
-        throw std::runtime_error(
-            "\"client.idlePingTimeout\" must be a positive number of seconds");
-    if (client_val("pongTimeout").get<int>() <= 0)
-        throw std::runtime_error(
-            "\"client.pongTimeout\" must be a positive number of seconds");
-    if (client_val("maxClockSkew").get<int>() < 0)
-        throw std::runtime_error(
-            "\"client.maxClockSkew\" must be non-negative");
-    if (client_val("peerDiscoveryInterval").get<int>() <= 0)
-        throw std::runtime_error(
-            "\"client.peerDiscoveryInterval\" must be a positive number of seconds");
-    if (client_val("writeQueueMaxBytes").get<int>() <= 0)
-        throw std::runtime_error(
-            "\"client.writeQueueMaxBytes\" must be positive");
-    if (client_val("writeQueueMaxFrames").get<int>() <= 0)
-        throw std::runtime_error(
-            "\"client.writeQueueMaxFrames\" must be positive");
+    // Client numeric range checks.  The merged document carries the defaults.  The checks below should only
+    // fail on explicit user overrides.  Although the fields will be present in the usual case due to json
+    // merge, it's possible that some fields may be erased by a json null value.  So guard as much as
+    // possible.
+    if (client.contains("tcpTimeout")
+            && (!client["tcpTimeout"].is_number_integer()
+                || client["tcpTimeout"].get<int>() <= 0))
+        throw std::runtime_error("\"client.tcpTimeout\" must be a positive number of seconds");
+    if (client.contains("maxRetries")
+            && (!client["maxRetries"].is_number_integer() || client["maxRetries"].get<int>() < 0))
+        throw std::runtime_error("\"client.maxRetries\" must be non-negative");
+    if (client.contains("helloTimeout")
+            && (!client["helloTimeout"].is_number_integer() || client["helloTimeout"].get<int>() <= 0))
+        throw std::runtime_error("\"client.helloTimeout\" must be a positive number of seconds");
+    if (client.contains("idlePingTimeout")
+            && (!client["idlePingTimeout"].is_number_integer() || client["idlePingTimeout"].get<int>() <= 0))
+        throw std::runtime_error("\"client.idlePingTimeout\" must be a positive number of seconds");
+    if (client.contains("pongTimeout")
+            && (!client["pongTimeout"].is_number_integer() || client["pongTimeout"].get<int>() <= 0))
+        throw std::runtime_error("\"client.pongTimeout\" must be a positive number of seconds");
+    if (client.contains("maxClockSkew")
+            && (!client["maxClockSkew"].is_number_integer()
+                || client["maxClockSkew"].get<int>() < 0))
+        throw std::runtime_error("\"client.maxClockSkew\" must be non-negative");
+    if (client.contains("peerDiscoveryInterval")
+            && (!client["peerDiscoveryInterval"].is_number_integer()
+                || client["peerDiscoveryInterval"].get<int>() <= 0))
+        throw std::runtime_error("\"client.peerDiscoveryInterval\" must be a positive number of seconds");
+    if (client.contains("writeQueueMaxBytes")
+            && (!client["writeQueueMaxBytes"].is_number_integer() || client["writeQueueMaxBytes"].get<int>() <= 0))
+        throw std::runtime_error("\"client.writeQueueMaxBytes\" must be positive");
+    if (client.contains("writeQueueMaxFrames")
+            && (!client["writeQueueMaxFrames"].is_number_integer() || client["writeQueueMaxFrames"].get<int>() <= 0))
+        throw std::runtime_error("\"client.writeQueueMaxFrames\" must be positive");
     if (client.contains("assumePort")) {
+        if (!client["assumePort"].is_number_integer())
+            throw std::runtime_error("\"client.assumePort\" must be in 1-65535");
         const int port = client["assumePort"].get<int>();
         if (port < 1 || port > 65535)
-            throw std::runtime_error(
-                "\"client.assumePort\" must be in 1-65535");
+            throw std::runtime_error("\"client.assumePort\" must be in 1-65535");
     }
 
     // If present and non-null, subscribe must be an array of strings.
