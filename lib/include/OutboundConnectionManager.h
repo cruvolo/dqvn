@@ -452,6 +452,9 @@ private:
     // most once however many teardown paths end up running.
     bool disconnect_notified_ = false;
 
+    // Maximum frame size for reading the hello message.
+    static constexpr std::size_t kMaxFrameSize = 1 * 1024 * 1024;
+
     // Current attempt state
     std::shared_ptr<boost::asio::ip::tcp::socket> socket_;
 
@@ -461,7 +464,7 @@ private:
     boost::asio::steady_timer tcp_timer_;
     boost::asio::steady_timer discovery_timer_;
     boost::asio::steady_timer keepalive_timer_;
-    boost::asio::streambuf read_buf_;
+    boost::asio::streambuf read_buf_ = boost::asio::basic_streambuf(kMaxFrameSize);
     std::optional<std::pair<Peer, PeerInfo>> current_candidate_;
 
     // The peer to dial, when the caller chose it (see set_target_peer).
@@ -478,9 +481,6 @@ private:
     // Number of connection attempts made in the current selection pass, capped
     // by maxRetries_.  Reset by start().
     uint32_t attempts_made_ = 0;
-
-    // Maximum frame size for reading the hello message.
-    static constexpr std::size_t kMaxFrameSize = 1 * 1024 * 1024;
 
     // Remote peer id extracted from the validated hello, stored between
     // on_message_read() and on_hello_written() (where succeed() is called).

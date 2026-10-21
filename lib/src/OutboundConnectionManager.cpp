@@ -691,8 +691,7 @@ OutboundConnectionManager::on_message_read(const boost::system::error_code& ec,
     cancel_hello_timer();
 
     if (ec) {
-        Log::warn() << "outbound connection manager: read hello failed: "
-                    << ec.message();
+        Log::warn() << "outbound connection manager: read hello failed: " << ec.message();
         fail_attempt("read hello failed: " + ec.message());
         return;
     }
@@ -794,8 +793,7 @@ OutboundConnectionManager::on_established_read(const boost::system::error_code& 
         return;
 
     if (ec) {
-        Log::info() << "outbound connection manager: established read end: "
-                     << ec.message();
+        Log::info() << "outbound connection manager: established read error: " << ec.message();
         cancel_discovery_timer();
         // The peer closed the connection (EOF) or the socket broke.  Close
         // our side and tell the owner, so it drops this connection and frees

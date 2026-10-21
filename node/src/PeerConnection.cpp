@@ -198,8 +198,8 @@ void
 PeerConnection::on_read(const boost::system::error_code& ec, std::size_t n)
 {
     if (ec) {
-        Log::debug() << "connection " << origin_ << ": received "
-                     << total_bytes_ << " bytes total";
+        Log::info() << "connection " << origin_ << ": bad frame; read error: " << ec.message();
+        Log::debug() << "connection " << origin_ << ": received " << total_bytes_ << " bytes total";
         close();
         return;
     }

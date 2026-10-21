@@ -243,7 +243,7 @@ namespace dqvn::node
 
         boost::asio::steady_timer hello_timer_;
         boost::asio::steady_timer keepalive_timer_;
-        boost::asio::streambuf read_buf_;
+        boost::asio::streambuf read_buf_ = boost::asio::basic_streambuf(kMaxFrameSize);
         dqvn::KeepaliveController keepalive_;
         uint64_t total_bytes_ = 0;
         RelayCallback relay_callback_;
