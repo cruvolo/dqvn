@@ -11,6 +11,35 @@
 
 using namespace dqvn_node_test;
 
+namespace
+{
+    // A well-formed qso_v1 frame as a node-to-node hop carries it: a
+    // broadcast message, so relayable rather than one-hop and not held to the
+    // identity of the peer it arrives from, signed by its originator, and
+    // stamped by the relaying node `relay_id` the way a node stamps a message
+    // it forwards (TTL decremented, seenBy extended).
+    std::string make_relayed_qso_frame(
+        const std::string& relay_id,
+        const std::string& originator_id,
+        const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_kp)
+    {
+        dqvn::ComponentState origin(originator_id);
+        origin.set_keypair(signing_kp);
+        auto qso = std::make_unique<dqvn::QsoPayload>();
+        dqvn::HashedQsoVariant variant;
+        variant.matchHash = "match-hash";
+        variant.version = 1;
+        variant.payload = "payload";
+        variant.keypart = "keypart";
+        qso->hashedQsoVariants.push_back(variant);
+        qso->signature = "callsign-signature";
+        qso->publicKey = "callsign-public-key";
+        dqvn::Message msg(std::move(qso), origin);
+        msg.prepare_for_relay(relay_id);
+        return msg.serialize();
+    }
+}
+
 // Suite for the node's TCP listener (on a dynamically selected port): the node
 // accepts IPv4 and IPv6 connections, logs each connection and disconnection at
 // info with the peer's origin, and discards all inbound data (logging the
@@ -34,6 +63,7 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSrcMismatchSendsErrorV1);
     CPPUNIT_TEST(testNodeToNodeSrcCheckAppliesToOneHopOnly);
     CPPUNIT_TEST(testRelayedMessageVerifiedAgainstOriginatorKey);
+    CPPUNIT_TEST(testErrorV1IsNotAnsweredWithErrorV1);
     CPPUNIT_TEST(testStalledPeerIsClosedAfterQueueFills);
     CPPUNIT_TEST(testTtlNonPositiveSendsErrorV1);
     CPPUNIT_TEST(testIssuedAtNonPositiveSendsErrorV1);
@@ -627,36 +657,21 @@ public:
             CPPUNIT_ASSERT_EQUAL(29, payload.at("errorNum").get<int>());
         }
 
-        // Relayable (source-routed, not one-hop), foreign src, signed by the
+        // Relayable (broadcast, not one-hop), foreign src, signed by the
         // originator as a relayed message would be: not refused for its src.
         // The originator's key is unknown here, so the message is accepted
-        // unverified and processed -- an unhandled type, answered with
-        // ERR_UNKNOWN_MSG_TYPE.
-        auto originator_kp = dqvn::crypto::Ed25519KeyPair::generate();
-        dqvn::ComponentState originator("originator-node-id");
-        originator.set_keypair(
-            std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-                std::move(originator_kp)));
-        auto err = std::make_unique<dqvn::ErrorPayload>();
-        err->origin = "originator-node-id";
-        err->errorNum = 1;
-        err->errorMsg = "test";
-        dqvn::Message err_msg(std::move(err), originator);
-        node.send_all(err_msg.serialize());
-        {
-            const nlohmann::json hdr =
-                nlohmann::json::parse(node.recv_line());
-            CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
-                                 hdr.at("msgType").get<std::string>());
-            const std::vector<uint8_t> raw =
-                dqvn::Base64::decode(hdr.at("payload").get<std::string>());
-            const nlohmann::json payload =
-                nlohmann::json::parse(std::string(raw.begin(), raw.end()));
-            CPPUNIT_ASSERT_EQUAL_MESSAGE(
-                "a relayed message should not be refused for its src on a "
-                "node-to-node link",
-                1, payload.at("errorNum").get<int>());
-        }
+        // unverified and processed -- relayed on, which the node logs.  An
+        // error_v1 answer is deliberately not expected: an error is never
+        // answered with an error.
+        auto originator_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+        node.send_all(make_relayed_qso_frame(
+            "relay-node", "originator-node-id", originator_kp));
+        CPPUNIT_ASSERT_MESSAGE(
+            "a relayed message should not be refused for its src on a "
+            "node-to-node link",
+            proc.wait_for_output("relaying qso_v1 from originator-node-id",
+                                 2000));
 
         node.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
@@ -806,58 +821,127 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established (nodeHello_v1", 3000));
 
-        // Relay an error_v1 (source-routed, so relayable and not one-hop)
-        // claiming `originator_id` and signed with `signing_kp`; return the
-        // errorNum the node answers with.
-        auto relay_error_v1 =
+        // Relay a qso_v1 claiming `originator_id` and signed with
+        // `signing_kp`.  A broadcast message is relayable rather than one-hop,
+        // so the node takes it from the relaying peer on that peer's word; an
+        // accepted one is relayed on, which the node logs.
+        auto relay_qso =
             [&](const std::string& originator_id,
                 const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_kp)
             {
-                dqvn::ComponentState origin(originator_id);
-                origin.set_keypair(signing_kp);
-                auto err = std::make_unique<dqvn::ErrorPayload>();
-                err->origin = originator_id;
-                err->errorNum = 1;
-                err->errorMsg = "relayed";
-                dqvn::Message msg(std::move(err), origin);
-                relay.send_all(msg.serialize());
-
-                const nlohmann::json hdr =
-                    nlohmann::json::parse(relay.recv_line());
-                CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
-                                     hdr.at("msgType").get<std::string>());
-                const std::vector<uint8_t> raw =
-                    dqvn::Base64::decode(hdr.at("payload").get<std::string>());
-                return nlohmann::json::parse(
-                           std::string(raw.begin(), raw.end()))
-                    .at("errorNum").get<int>();
+                relay.send_all(make_relayed_qso_frame("relay-node",
+                                                      originator_id,
+                                                      signing_kp));
             };
 
         auto other_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
             dqvn::crypto::Ed25519KeyPair::generate());
 
         // Signed by the originator whose key the node learned at clientHello:
-        // it verifies, and the message is processed (unhandled type).
-        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        // it verifies, and the message is processed (and so relayed on).
+        relay_qso("test-client-id", client_kp);
+        CPPUNIT_ASSERT_MESSAGE(
             "a relayed message signed by its known originator should verify",
-            1, relay_error_v1("test-client-id", client_kp));
+            proc.wait_for_output("relaying qso_v1 from test-client-id", 2000));
 
         // Originator never seen: nothing to verify against, so it is accepted
         // and the condition is logged.
-        CPPUNIT_ASSERT_EQUAL_MESSAGE(
-            "a relayed message from an unknown originator should be accepted",
-            1, relay_error_v1("never-seen-client-id", other_kp));
+        relay_qso("never-seen-client-id", other_kp);
         CPPUNIT_ASSERT(proc.wait_for_output(
             "no public key for originator \"never-seen-client-id\"", 2000));
+        CPPUNIT_ASSERT_MESSAGE(
+            "a relayed message from an unknown originator should be accepted",
+            proc.wait_for_output("relaying qso_v1 from never-seen-client-id",
+                                 2000));
 
         // Claiming a known originator but signed by another key: refused,
         // which is what verifying against the originator buys.
-        CPPUNIT_ASSERT_EQUAL_MESSAGE(
-            "a relayed message signed by anyone but its originator must be "
-            "refused",
-            27, relay_error_v1("test-client-id", other_kp));
+        relay_qso("test-client-id", other_kp);
+        {
+            const nlohmann::json hdr =
+                nlohmann::json::parse(relay.recv_line());
+            CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                                 hdr.at("msgType").get<std::string>());
+            const std::vector<uint8_t> raw =
+                dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+            const nlohmann::json payload =
+                nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+            // 27 is ERR_SIGNATURE_MISMATCH.
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                "a relayed message signed by anyone but its originator must be "
+                "refused",
+                27, payload.at("errorNum").get<int>());
+        }
 
         relay.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    void testErrorV1IsNotAnsweredWithErrorV1()
+    {
+        // An error_v1 is a reply, not a request.  Answering it with an
+        // error_v1 of our own leaves two nodes exchanging errors for as long
+        // as the connection lasts: every reply is a fresh, correctly signed
+        // message with a current issue time, so no clock skew or replay check
+        // stops it.  The node logs the error it received and sends nothing
+        // back, and the connection carries on working.
+        auto kp = test_keypair();
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        TcpClient peer(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+        const std::string hello = peer.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        const std::string node_id =
+            nlohmann::json::parse(hello).at("src").get<std::string>();
+        peer.send_line(make_node_hello_as("relay-node", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established (nodeHello_v1", 3000));
+
+        // The peer reports an error, addressed to the node it is connected to,
+        // as a node does when it refuses a message from this one.
+        dqvn::ComponentState relay("relay-node");
+        relay.set_keypair(kp);
+        auto err = std::make_unique<dqvn::ErrorPayload>();
+        err->origin = "relay-node";
+        err->inResponseTo = "refused-message-id";
+        err->errorNum = 1;              // ERR_UNKNOWN_MSG_TYPE
+        err->errorMsg = "unrecognized message type: nodeDiscoveryResp_v1";
+        dqvn::Message err_msg(std::move(err), relay, node_id);
+        peer.send_all(err_msg.serialize());
+
+        // It is logged...
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "received error_v1 from relay-node", 2000));
+        CPPUNIT_ASSERT(proc.running());
+
+        // ...and nothing is sent for it.  A ping follows, and the frame the
+        // node answers with must be its pong: the node answers in the order it
+        // reads, so an error_v1 answering the error would arrive here instead.
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 4321;
+        dqvn::Message ping_msg(std::move(ping), relay, node_id);
+        peer.send_all(ping_msg.serialize());
+
+        const nlohmann::json hdr = nlohmann::json::parse(peer.recv_line());
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            "an error_v1 must not be answered with an error_v1",
+            std::string("pong_v1"), hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            "the connection is still usable after an error_v1",
+            4321, payload.at("id").get<int>());
+
+        peer.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 

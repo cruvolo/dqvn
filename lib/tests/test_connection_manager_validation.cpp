@@ -7,22 +7,76 @@
 
 #include "test_connection_manager_common.h"
 
-#include <array>
+#include <mutex>
+#include <optional>
 
 #include <cppunit/extensions/HelperMacros.h>
 
 using namespace dqvn_ocm_test;
+
+namespace
+{
+    // Read one frame from the fake peer's socket, with a deadline.  The fake
+    // peer runs on the listener's io_context, so the read is driven there; the
+    // reply the manager sends is what is being waited for.  Returns the frame
+    // without its terminator, or nothing when none arrived in time: a reply
+    // that never comes must fail the assertion that wanted it rather than
+    // block the whole test binary.
+    std::optional<std::string> read_frame_with_deadline(
+        boost::asio::ip::tcp::socket& sock,
+        boost::asio::io_context& io,
+        std::chrono::milliseconds timeout)
+    {
+        boost::asio::streambuf buf;
+        bool got_frame = false;
+
+        // The deadline ends a wait that would otherwise never finish, so a
+        // missing reply fails the test instead of hanging it.  Closing the
+        // socket is what ends the read, leaving the context no work to do.
+        boost::asio::steady_timer deadline(io, timeout);
+        deadline.async_wait(
+            [&sock](const boost::system::error_code& ec) {
+                if (ec)
+                    return;
+                boost::system::error_code ignored;
+                sock.close(ignored);
+            });
+
+        boost::asio::async_read_until(
+            sock, buf, '\n',
+            [&got_frame, &deadline](const boost::system::error_code& ec,
+                                    std::size_t) {
+                got_frame = !ec;
+                deadline.cancel();
+            });
+
+        // A stopped context must be restarted before it will run again.
+        io.restart();
+        io.run();
+        if (!got_frame)
+            return std::nullopt;
+
+        std::istream is(&buf);
+        std::string line;
+        std::getline(is, line);
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        return line;
+    }
+}
 
 class OutboundValidationSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(OutboundValidationSuite);
     CPPUNIT_TEST(testSrcMismatchRejected);
     CPPUNIT_TEST(testRelayedMessageVerifiedAgainstOriginatorKey);
+    CPPUNIT_TEST(testErrorV1IsNotAnsweredWithErrorV1);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testSrcMismatchRejected();
     void testRelayedMessageVerifiedAgainstOriginatorKey();
+    void testErrorV1IsNotAnsweredWithErrorV1();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundValidationSuite);
@@ -118,11 +172,12 @@ OutboundValidationSuite::testSrcMismatchRejected()
     listener.acceptor().close();
 }
 
-// A node-to-node link carries messages relayed from a third party, signed by
-// their originator rather than by the relaying peer.  Such a message is
-// verified with the originator's own key when it is known; when it is not, it
-// cannot be verified at all and is accepted on the strength of the relaying
-// peer, which is assumed to have verified it before forwarding.
+// A node-to-node link carries broadcast messages relayed from a third party,
+// signed by their originator rather than by the relaying peer.  Such a message
+// is verified with the originator's own key when it is known; when it is not,
+// it cannot be verified at all and is accepted on the strength of the relaying
+// peer, which is assumed to have verified it before forwarding.  A message
+// signed by anyone but its claimed originator is refused.
 void
 OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
 {
@@ -135,13 +190,15 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
     ComponentState originator_state = make_state("originator-node-id");
     ComponentState impostor_state = make_state("impostor-node-id");
 
-    // [0] unknown originator; [1] known originator, good signature; [2] known
-    // originator, another key's signature.
-    std::array<int, 3> reply_error_num{{-1, -1, -1}};
+    // The accepted messages, in the order the manager handed them to the relay
+    // callback, and the error number the refused one was answered with.
+    std::mutex relayed_mutex;
+    std::vector<std::string> relayed_srcs;
+    std::atomic<int> refusal_error_num(-1);
 
     JoiningThread server_thread(
         [&listener, &relay_state, &originator_state, &impostor_state,
-         &reply_error_num]()
+         &relayed_mutex, &relayed_srcs, &refusal_error_num]()
         {
             boost::system::error_code ec;
             boost::asio::ip::tcp::socket sock(listener.io());
@@ -151,51 +208,53 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
             if (!serve_hello(sock, relay_state))
                 return;
 
-            auto relay_and_read = [&](const std::string& src,
-                                      const std::shared_ptr<crypto::KeyPair>& kp,
-                                      std::size_t slot)
+            // Relay one qso_v1 claiming `src` and signed by `kp`.  A broadcast
+            // message is what a node relays onward, and being broadcast it is
+            // relayable rather than one-hop, so it is not held to the identity
+            // of the peer it arrived from.
+            auto relay_one = [&](const std::string& src,
+                                 const std::shared_ptr<crypto::KeyPair>& kp)
             {
                 ComponentState origin(src);
                 origin.set_keypair(kp);
-                auto err = std::make_unique<ErrorPayload>();
-                err->origin = src;
-                err->errorNum = 1;
-                err->errorMsg = "relayed";
-                // error_v1 is source-routed, so it is relayable and not
-                // one-hop, exactly like a broadcast message in that respect.
-                Message msg(std::move(err), origin);
+                auto qso = std::make_unique<QsoPayload>();
+                HashedQsoVariant variant;
+                variant.matchHash = "match-hash";
+                variant.version = 1;
+                variant.payload = "payload";
+                variant.keypart = "keypart";
+                qso->hashedQsoVariants.push_back(variant);
+                qso->signature = "callsign-signature";
+                qso->publicKey = "callsign-public-key";
+                Message msg(std::move(qso), origin);
                 boost::asio::write(sock, boost::asio::buffer(msg.serialize()),
                                    ec);
-                if (ec)
-                    return;
+            };
 
-                boost::asio::streambuf buf;
-                boost::asio::read_until(sock, buf, '\n', ec);
-                if (ec)
-                    return;
-                std::istream is(&buf);
-                std::string line;
-                std::getline(is, line);
-                if (!line.empty() && line.back() == '\r')
-                    line.pop_back();
+            // The accepted messages are answered with nothing; the refused one
+            // gets an error_v1, so it goes last.
+            relay_one("never-seen-node-id", impostor_state.keypair());
+            relay_one(originator_state.id(), originator_state.keypair());
+            relay_one(originator_state.id(), impostor_state.keypair());
+            if (ec)
+                return;
+
+            const std::optional<std::string> line = read_frame_with_deadline(
+                sock, listener.io(), std::chrono::milliseconds(3000));
+            if (line) {
                 try {
-                    const Message resp = Message::deserialize(line);
+                    const Message resp = Message::deserialize(*line);
                     if (resp.header().msgType == "error_v1") {
                         const auto& e =
                             static_cast<const ErrorPayload&>(resp.payload());
-                        reply_error_num[slot] = e.errorNum;
+                        refusal_error_num.store(e.errorNum);
                     }
                 } catch (...) {
-                    // slot keeps -1
+                    // refusal_error_num stays -1
                 }
-            };
-
-            // A refused message closes the connection, so that case runs
-            // last.
-            relay_and_read("never-seen-node-id", impostor_state.keypair(), 0);
-            relay_and_read(originator_state.id(), originator_state.keypair(),
-                           1);
-            relay_and_read(originator_state.id(), impostor_state.keypair(), 2);
+            }
+            // Returning closes the socket, which lets the manager's read loop
+            // end and io.run() return.
         });
 
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -214,6 +273,15 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
+    // An accepted broadcast message is handed to the relay callback, which is
+    // where the node forwards it to its other node connections: that, and not
+    // any reply, is what accepting it means.
+    mgr->set_relay_callback(
+        [&relayed_mutex, &relayed_srcs](Message& msg) {
+            std::lock_guard<std::mutex> lock(relayed_mutex);
+            relayed_srcs.push_back(msg.header().src);
+        });
+
     // ConnectionType::node: this manager dials as a node, and the peer answers
     // with a nodeHello, so the link is node-to-node and relayable.
     mgr->start(state,
@@ -228,19 +296,130 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
     io.run();
     server_thread.join();
 
-    // The relayed message reached the manager's dispatch, which answers an
-    // unhandled type with ERR_UNKNOWN_MSG_TYPE: that is the proof it passed
-    // validation.  ERR_SIGNATURE_MISMATCH means it was refused instead.
+    std::vector<std::string> accepted;
+    {
+        std::lock_guard<std::mutex> lock(relayed_mutex);
+        accepted = relayed_srcs;
+    }
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "only the two messages that passed validation are relayed on",
+        static_cast<std::size_t>(2), accepted.size());
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
         "a relayed message from an unknown originator cannot be verified and "
-        "should be accepted",
-        static_cast<int>(ERR_UNKNOWN_MSG_TYPE), reply_error_num[0]);
+        "is accepted on the relaying peer's word",
+        std::string("never-seen-node-id"), accepted[0]);
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
-        "a relayed message signed by its known originator should verify",
-        static_cast<int>(ERR_UNKNOWN_MSG_TYPE), reply_error_num[1]);
+        "a relayed message signed by its known originator verifies",
+        std::string("originator-node-id"), accepted[1]);
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
         "a relayed message signed by anyone but its originator must be refused",
-        static_cast<int>(ERR_SIGNATURE_MISMATCH), reply_error_num[2]);
+        static_cast<int>(ERR_SIGNATURE_MISMATCH), refusal_error_num.load());
+
+    mgr->stop();
+    listener.acceptor().close();
+}
+
+// An error_v1 is a reply, not a request.  Answering it with an error_v1 of our
+// own is how two nodes end up exchanging errors for as long as the connection
+// lasts: each reply is a fresh, correctly signed message with a current issue
+// time, so nothing in the validation path stops it.  The manager logs it and
+// sends nothing back, and the connection carries on working.
+void
+OutboundValidationSuite::testErrorV1IsNotAnsweredWithErrorV1()
+{
+    using namespace dqvn;
+
+    LoopbackListener listener;
+
+    ComponentState server_state = make_state("relay-node");
+    ComponentState client_state = make_state("test-client-id");
+
+    std::atomic<bool> got_pong(false);
+    std::atomic<int> pong_id(-1);
+
+    JoiningThread server_thread(
+        [&listener, &server_state, &got_pong, &pong_id]()
+        {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(listener.io());
+            listener.acceptor().accept(sock, ec);
+            if (ec)
+                return;
+            if (!serve_hello(sock, server_state))
+                return;
+
+            // An error_v1 such as a node sends when it refuses a message from
+            // this manager, addressed to the manager it is answering.
+            auto err = std::make_unique<ErrorPayload>();
+            err->origin = server_state.id();
+            err->inResponseTo = "refused-message-id";
+            err->errorNum = ERR_UNKNOWN_MSG_TYPE;
+            err->errorMsg = "unrecognized message type: nodeDiscoveryResp_v1";
+            const int64_t now = dqvn::now();
+            Message msg(std::move(err), server_state, "test-client-id",
+                        now + 30);
+            boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
+            if (ec)
+                return;
+
+            // Then a ping.  The answer to the ping must be the next frame on
+            // the wire: an error_v1 answering the error would arrive first,
+            // the manager answering in the order it reads.
+            auto ping = std::make_unique<PingPayload>();
+            ping->id = 4321;
+            Message ping_msg(std::move(ping), server_state, "test-client-id");
+            boost::asio::write(sock, boost::asio::buffer(ping_msg.serialize()),
+                               ec);
+            if (ec)
+                return;
+
+            const std::optional<std::string> line = read_frame_with_deadline(
+                sock, listener.io(), std::chrono::milliseconds(3000));
+            if (line) {
+                try {
+                    const Message resp = Message::deserialize(*line);
+                    if (resp.header().msgType == "pong_v1") {
+                        const auto& pong =
+                            static_cast<const PongPayload&>(resp.payload());
+                        got_pong.store(true);
+                        pong_id.store(pong.id);
+                    }
+                } catch (...) {
+                    // Not a pong, so the first frame was something else.
+                }
+            }
+            // Returning closes the socket, which lets the manager's read loop
+            // end and io.run() return.
+        });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-error-no-reply-test");
+    scratch.cache().add("test", listener.peer());
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
+
+    mgr->start(client_state,
+               ConnectionType::node,
+               "dqvn-ocm-error-no-reply-test",
+               nlohmann::json::object(),
+               0, 1, 60, 10, 0, 0, 0,
+               [](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                  std::string,
+                  std::string) {});
+
+    io.run();
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE(
+        "an error_v1 must not be answered with an error_v1: the frame after it "
+        "should be the pong answering the ping",
+        got_pong.load());
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "the connection is still usable after an error_v1",
+        4321, pong_id.load());
 
     mgr->stop();
     listener.acceptor().close();
