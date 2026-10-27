@@ -739,10 +739,19 @@ PeerConnection::handle_frame(const std::string& line)
                         << "\", shouldReconnect=" << (gb.shouldReconnect ? "true" : "false")
                         << ")";
             close();
+        } else if (msg_type == "error_v1") {
+            const auto& e = static_cast<const ErrorPayload&>(parsed->payload());
+            Log::warn() << "connection " << origin_
+                        << ": received error_v1 from " << e.origin
+                        << " (via " << remote_id_ << ")"
+                        << " (inResponseTo=\"" << e.inResponseTo << "\""
+                        << ", errorNum=" << e.errorNum
+                        << ", errorMsg=\"" << e.errorMsg << "\")";
+            // TODO: source route
         } else {
-            Log::debug() << "connection " << origin_
-                         << ": unhandled msgType " << msg_type
-                         << " in established, sending error_v1";
+            Log::warn() << "connection " << origin_
+                        << ": unhandled msgType " << msg_type
+                        << " in established, sending error_v1";
             send_error_v1(parsed->header().msgId,
                           ERR_UNKNOWN_MSG_TYPE,
                           "unrecognized message type: " + msg_type);

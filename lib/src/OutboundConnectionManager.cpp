@@ -1004,8 +1004,7 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
             return;
         }
     } else if (msg_type == "goodbye_v1") {
-        const auto& gb =
-            static_cast<const GoodbyePayload&>(msg->payload());
+        const auto& gb = static_cast<const GoodbyePayload&>(msg->payload());
         Log::info() << "outbound connection manager: "
                     << "received goodbye_v1 from " << remote_id_
                     << " (origin=" << gb.origin
@@ -1029,6 +1028,14 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
                     << " from " << msg->header().src;
         if (relay_callback_)
             relay_callback_(*msg);
+    } else if (msg_type == "error_v1") {
+        const auto& e = static_cast<const ErrorPayload&>(msg->payload());
+        Log::warn() << "outbound connection manager: received error_v1 from " << e.origin
+                    << "(via " << remote_id_ << ")"
+                    << " (inResponseTo=\"" << e.inResponseTo << "\""
+                    << ", errorNum=" << e.errorNum
+                    << ", errorMsg=\"" << e.errorMsg << "\")";
+        // TODO: source route
     } else {
         Log::warn() << "outbound connection manager: **unhandled** " << msg_type
                     << " from " << msg->header().src;
