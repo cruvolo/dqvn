@@ -1535,10 +1535,12 @@ Config::validate() const
                 || client["numNoncesTracked"].get<int>() < 0))
         throw std::runtime_error("\"client.numNoncesTracked\" must be a non-negative integer");
     if (client.contains("writeQueueMaxBytes")
-            && (!client["writeQueueMaxBytes"].is_number_integer() || client["writeQueueMaxBytes"].get<int>() <= 0))
+            && (!client["writeQueueMaxBytes"].is_number_integer()
+                || client["writeQueueMaxBytes"].get<int>() <= 0))
         throw std::runtime_error("\"client.writeQueueMaxBytes\" must be positive");
     if (client.contains("writeQueueMaxFrames")
-            && (!client["writeQueueMaxFrames"].is_number_integer() || client["writeQueueMaxFrames"].get<int>() <= 0))
+            && (!client["writeQueueMaxFrames"].is_number_integer()
+                || client["writeQueueMaxFrames"].get<int>() <= 0))
         throw std::runtime_error("\"client.writeQueueMaxFrames\" must be positive");
     if (client.contains("assumePort")) {
         if (!client["assumePort"].is_number_integer())
