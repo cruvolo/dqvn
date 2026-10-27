@@ -204,6 +204,21 @@ namespace dqvn::config
         int node_max_clients() const;
         void set_node_max_clients(int count);
 
+        // Maximum TTL accepted on incoming relayed frames.  Defaults from
+        // config-default.jsonc.
+        int node_max_ttl() const;
+        void set_node_max_ttl(int ttl);
+
+        // Number of recently seen message IDs retained in memory for duplicate
+        // detection.  Defaults from config-default.jsonc.
+        int node_num_message_ids_tracked() const;
+        void set_node_num_message_ids_tracked(int count);
+
+        // Number of recently seen nonces retained in memory for duplicate
+        // detection.  Defaults from config-default.jsonc.
+        int node_num_nonces_tracked() const;
+        void set_node_num_nonces_tracked(int count);
+
         // Seconds a closed node-to-node connection is retained in the tracked
         // connection table before it is erased.  Only a connection that
         // identified itself as a node is retained; a client connection, and an
@@ -267,6 +282,21 @@ namespace dqvn::config
         // Seconds between node discovery requests on client-to-node connections.
         int client_peer_discovery_interval() const;
         void set_client_peer_discovery_interval(int seconds);
+
+        // Initial TTL placed on outgoing multihop messages.  Defaults from
+        // config-default.jsonc.
+        int client_initial_ttl_multihop() const;
+        void set_client_initial_ttl_multihop(int ttl);
+
+        // Number of recently seen message IDs retained in memory for duplicate
+        // detection.  Defaults from config-default.jsonc.
+        int client_num_message_ids_tracked() const;
+        void set_client_num_message_ids_tracked(int count);
+
+        // Number of recently seen nonces retained in memory for duplicate
+        // detection.  Defaults from config-default.jsonc.
+        int client_num_nonces_tracked() const;
+        void set_client_num_nonces_tracked(int count);
 
         // Bound on the frames queued for the node while a write is in flight,
         // as for node.writeQueueMaxBytes / node.writeQueueMaxFrames.

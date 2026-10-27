@@ -619,6 +619,46 @@ Config::set_node_max_clients(int count)
 }
 
 int
+Config::node_max_ttl() const
+{
+    return document_["node"].value(
+        "maxTtl", default_document()["node"].value("maxTtl", 30));
+}
+
+void
+Config::set_node_max_ttl(int ttl)
+{
+    document_["node"]["maxTtl"] = ttl;
+}
+
+int
+Config::node_num_message_ids_tracked() const
+{
+    return document_["node"].value(
+        "numMessageIdsTracked",
+        default_document()["node"].value("numMessageIdsTracked", 8192));
+}
+
+void
+Config::set_node_num_message_ids_tracked(int count)
+{
+    document_["node"]["numMessageIdsTracked"] = count;
+}
+
+int
+Config::node_num_nonces_tracked() const
+{
+    return document_["node"].value(
+        "numNoncesTracked", default_document()["node"].value("numNoncesTracked", 8192));
+}
+
+void
+Config::set_node_num_nonces_tracked(int count)
+{
+    document_["node"]["numNoncesTracked"] = count;
+}
+
+int
 Config::node_closed_node_retention() const
 {
     return document_["node"].value(
@@ -830,6 +870,47 @@ void
 Config::set_client_peer_discovery_interval(int seconds)
 {
     document_["client"]["peerDiscoveryInterval"] = seconds;
+}
+
+int
+Config::client_initial_ttl_multihop() const
+{
+    return document_["client"].value(
+        "initialTtlMultihop",
+        default_document()["client"].value("initialTtlMultihop", 30));
+}
+
+void
+Config::set_client_initial_ttl_multihop(int ttl)
+{
+    document_["client"]["initialTtlMultihop"] = ttl;
+}
+
+int
+Config::client_num_message_ids_tracked() const
+{
+    return document_["client"].value(
+        "numMessageIdsTracked",
+        default_document()["client"].value("numMessageIdsTracked", 8192));
+}
+
+void
+Config::set_client_num_message_ids_tracked(int count)
+{
+    document_["client"]["numMessageIdsTracked"] = count;
+}
+
+int
+Config::client_num_nonces_tracked() const
+{
+    return document_["client"].value(
+        "numNoncesTracked", default_document()["client"].value("numNoncesTracked", 8192));
+}
+
+void
+Config::set_client_num_nonces_tracked(int count)
+{
+    document_["client"]["numNoncesTracked"] = count;
 }
 
 int
@@ -1378,6 +1459,17 @@ Config::validate() const
     if (node.contains("maxClients") &&
             (!node["maxClients"].is_number_integer() || node["maxClients"].get<int>() <= 0))
         throw std::runtime_error("\"node.maxClients\" must be positive");
+    if (node.contains("maxTtl") &&
+            (!node["maxTtl"].is_number_integer() || node["maxTtl"].get<int>() < 0))
+        throw std::runtime_error("\"node.maxTtl\" must be a non-negative integer");
+    if (node.contains("numMessageIdsTracked") &&
+            (!node["numMessageIdsTracked"].is_number_integer()
+                || node["numMessageIdsTracked"].get<int>() < 0))
+        throw std::runtime_error("\"node.numMessageIdsTracked\" must be a non-negative integer");
+    if (node.contains("numNoncesTracked") &&
+            (!node["numNoncesTracked"].is_number_integer()
+                || node["numNoncesTracked"].get<int>() < 0))
+        throw std::runtime_error("\"node.numNoncesTracked\" must be a non-negative integer");
     if (node.contains("closedNodeRetention") &&
             (!node["closedNodeRetention"].is_number_integer() || node["closedNodeRetention"].get<int>() < 0))
         throw std::runtime_error("\"node.closedNodeRetention\" must be non-negative");
@@ -1430,6 +1522,18 @@ Config::validate() const
             && (!client["peerDiscoveryInterval"].is_number_integer()
                 || client["peerDiscoveryInterval"].get<int>() <= 0))
         throw std::runtime_error("\"client.peerDiscoveryInterval\" must be a positive number of seconds");
+    if (client.contains("initialTtlMultihop")
+            && (!client["initialTtlMultihop"].is_number_integer()
+                || client["initialTtlMultihop"].get<int>() < 0))
+        throw std::runtime_error("\"client.initialTtlMultihop\" must be a non-negative integer");
+    if (client.contains("numMessageIdsTracked")
+            && (!client["numMessageIdsTracked"].is_number_integer()
+                || client["numMessageIdsTracked"].get<int>() < 0))
+        throw std::runtime_error("\"client.numMessageIdsTracked\" must be a non-negative integer");
+    if (client.contains("numNoncesTracked")
+            && (!client["numNoncesTracked"].is_number_integer()
+                || client["numNoncesTracked"].get<int>() < 0))
+        throw std::runtime_error("\"client.numNoncesTracked\" must be a non-negative integer");
     if (client.contains("writeQueueMaxBytes")
             && (!client["writeQueueMaxBytes"].is_number_integer() || client["writeQueueMaxBytes"].get<int>() <= 0))
         throw std::runtime_error("\"client.writeQueueMaxBytes\" must be positive");

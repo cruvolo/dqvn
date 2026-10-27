@@ -86,6 +86,9 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNodeWriteQueueLimits);
     CPPUNIT_TEST(testClientWriteQueueLimits);
     CPPUNIT_TEST(testWriteQueueLimitsZero);
+    CPPUNIT_TEST(testRelayLimitDefaults);
+    CPPUNIT_TEST(testRelayLimitRoundTrip);
+    CPPUNIT_TEST(testRelayLimitsInvalid);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -126,6 +129,9 @@ public:
     void testNodeWriteQueueLimits();
     void testClientWriteQueueLimits();
     void testWriteQueueLimitsZero();
+    void testRelayLimitDefaults();
+    void testRelayLimitRoundTrip();
+    void testRelayLimitsInvalid();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
@@ -863,4 +869,136 @@ ConfigSuite::testWriteQueueLimitsZero()
         "{ \"network\": \"test\", \"client\": { \"writeQueueMaxFrames\": 0 } }");
     CPPUNIT_ASSERT_THROW(
         dqvn::config::Config(client_frames.string()), std::runtime_error);
+}
+
+// The relay limits from bug #8 (node.maxTtl, node.numMessageIdsTracked,
+// node.numNoncesTracked, client.initialTtlMultihop,
+// client.numMessageIdsTracked, client.numNoncesTracked) come from
+// config-default.jsonc, and a partial file keeps those defaults for the fields
+// it omits.
+void
+ConfigSuite::testRelayLimitDefaults()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    dqvn::config::Config cfg(path.string());
+    CPPUNIT_ASSERT_EQUAL(30, cfg.node_max_ttl());
+    CPPUNIT_ASSERT_EQUAL(8192, cfg.node_num_message_ids_tracked());
+    CPPUNIT_ASSERT_EQUAL(8192, cfg.node_num_nonces_tracked());
+    CPPUNIT_ASSERT_EQUAL(30, cfg.client_initial_ttl_multihop());
+    CPPUNIT_ASSERT_EQUAL(8192, cfg.client_num_message_ids_tracked());
+    CPPUNIT_ASSERT_EQUAL(8192, cfg.client_num_nonces_tracked());
+
+    // A file that omits every relay limit still gets the defaults.
+    write_text(path, "{ \"network\": \"test\", \"node\": { \"maxNodes\": 12 } }");
+    dqvn::config::Config partial(path.string());
+    CPPUNIT_ASSERT_EQUAL(30, partial.node_max_ttl());
+    CPPUNIT_ASSERT_EQUAL(8192, partial.node_num_message_ids_tracked());
+    CPPUNIT_ASSERT_EQUAL(8192, partial.node_num_nonces_tracked());
+    CPPUNIT_ASSERT_EQUAL(30, partial.client_initial_ttl_multihop());
+    CPPUNIT_ASSERT_EQUAL(8192, partial.client_num_message_ids_tracked());
+    CPPUNIT_ASSERT_EQUAL(8192, partial.client_num_nonces_tracked());
+}
+
+// The relay limits round-trip through the setters and save()/load(), and an
+// explicit override in the file wins over the default.
+void
+ConfigSuite::testRelayLimitRoundTrip()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    dqvn::config::Config cfg(path.string());
+
+    cfg.set_node_max_ttl(12);
+    cfg.set_node_num_message_ids_tracked(64);
+    cfg.set_node_num_nonces_tracked(128);
+    cfg.set_client_initial_ttl_multihop(7);
+    cfg.set_client_num_message_ids_tracked(32);
+    cfg.set_client_num_nonces_tracked(16);
+    CPPUNIT_ASSERT_EQUAL(12, cfg.node_max_ttl());
+    CPPUNIT_ASSERT_EQUAL(64, cfg.node_num_message_ids_tracked());
+    CPPUNIT_ASSERT_EQUAL(128, cfg.node_num_nonces_tracked());
+    CPPUNIT_ASSERT_EQUAL(7, cfg.client_initial_ttl_multihop());
+    CPPUNIT_ASSERT_EQUAL(32, cfg.client_num_message_ids_tracked());
+    CPPUNIT_ASSERT_EQUAL(16, cfg.client_num_nonces_tracked());
+
+    cfg.save(path.string());
+    dqvn::config::Config loaded(path.string());
+    CPPUNIT_ASSERT_EQUAL(12, loaded.node_max_ttl());
+    CPPUNIT_ASSERT_EQUAL(64, loaded.node_num_message_ids_tracked());
+    CPPUNIT_ASSERT_EQUAL(128, loaded.node_num_nonces_tracked());
+    CPPUNIT_ASSERT_EQUAL(7, loaded.client_initial_ttl_multihop());
+    CPPUNIT_ASSERT_EQUAL(32, loaded.client_num_message_ids_tracked());
+    CPPUNIT_ASSERT_EQUAL(16, loaded.client_num_nonces_tracked());
+
+    // An override in the file overrides the default without the setter.
+    write_text(path,
+        "{ \"network\": \"test\", \"node\": { \"maxTtl\": 3 },"
+        "  \"client\": { \"initialTtlMultihop\": 4 } }");
+    dqvn::config::Config overridden(path.string());
+    CPPUNIT_ASSERT_EQUAL(3, overridden.node_max_ttl());
+    CPPUNIT_ASSERT_EQUAL(4, overridden.client_initial_ttl_multihop());
+}
+
+// A negative value or a non-integer value for any relay limit is rejected at
+// load time.  Zero is a valid, if restrictive, setting.
+void
+ConfigSuite::testRelayLimitsInvalid()
+{
+    struct BadSetting
+    {
+        const char* file;   // scratch filename
+        const char* text;   // configuration text
+    };
+
+    const BadSetting cases[] = {
+        { "bad-max-ttl-negative.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"maxTtl\": -1 } }" },
+        { "bad-max-ttl-float.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"maxTtl\": 1.5 } }" },
+        { "bad-max-ttl-string.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"maxTtl\": \"30\" } }" },
+        { "bad-node-msgids-negative.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"numMessageIdsTracked\": -1 } }" },
+        { "bad-node-msgids-float.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"numMessageIdsTracked\": 1.5 } }" },
+        { "bad-node-nonces-negative.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"numNoncesTracked\": -1 } }" },
+        { "bad-node-nonces-float.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"numNoncesTracked\": 2.5 } }" },
+        { "bad-client-ttl-negative.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"initialTtlMultihop\": -1 } }" },
+        { "bad-client-ttl-float.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"initialTtlMultihop\": 2.5 } }" },
+        { "bad-client-ttl-string.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"initialTtlMultihop\": \"30\" } }" },
+        { "bad-client-msgids-negative.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"numMessageIdsTracked\": -1 } }" },
+        { "bad-client-msgids-float.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"numMessageIdsTracked\": 3.5 } }" },
+        { "bad-client-nonces-negative.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"numNoncesTracked\": -1 } }" },
+        { "bad-client-nonces-float.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"numNoncesTracked\": 4.5 } }" },
+    };
+
+    for (const BadSetting& bad : cases) {
+        const fs::path path = scratch_dir() / bad.file;
+        write_text(path, bad.text);
+        CPPUNIT_ASSERT_THROW(
+            dqvn::config::Config(path.string()), std::runtime_error);
+    }
+
+    // Zero is allowed for every relay limit.
+    const fs::path zero_path = scratch_dir() / "zero-relay-limits.jsonc";
+    write_text(zero_path,
+        "{ \"network\": \"test\","
+        "  \"node\": { \"maxTtl\": 0, \"numMessageIdsTracked\": 0, \"numNoncesTracked\": 0 },"
+        "  \"client\": { \"initialTtlMultihop\": 0, \"numMessageIdsTracked\": 0,"
+        "                \"numNoncesTracked\": 0 } }");
+    dqvn::config::Config zero(zero_path.string());
+    CPPUNIT_ASSERT_EQUAL(0, zero.node_max_ttl());
+    CPPUNIT_ASSERT_EQUAL(0, zero.node_num_message_ids_tracked());
+    CPPUNIT_ASSERT_EQUAL(0, zero.node_num_nonces_tracked());
+    CPPUNIT_ASSERT_EQUAL(0, zero.client_initial_ttl_multihop());
+    CPPUNIT_ASSERT_EQUAL(0, zero.client_num_message_ids_tracked());
+    CPPUNIT_ASSERT_EQUAL(0, zero.client_num_nonces_tracked());
 }
