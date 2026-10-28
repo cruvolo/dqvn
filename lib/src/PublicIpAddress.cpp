@@ -67,7 +67,7 @@ namespace dqvn
             "2001:10::/28",     // ORCHID (RFC 4843, RFC 7343)
             "2001:20::/28",     // ORCHID (RFC 7343)
             "2001:db8::/32",    // documentation (RFC 3849)
-            "3ff0::/12",        // documentation; the wider /12 form
+            "3fff::/20",        // documentation
             "fe80::/10",        // link-local
             "fec0::/10",        // site-local (deprecated)
             "fc00::/7",         // unique-local (RFC 4193)
@@ -237,6 +237,7 @@ namespace dqvn
         io_context io;
         tcp::resolver resolver(io);
         beast::tcp_stream stream(io);
+        stream.expires_after(std::chrono::seconds(10));
 
         // ipify publishes no AAAA records; its entire purpose is to report the
         // external IPv4 address, so resolving over IPv4 is both sufficient and
