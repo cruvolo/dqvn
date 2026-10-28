@@ -47,6 +47,14 @@ namespace dqvn
 
     // Replace any invalid UTF-8 byte sequence in `s` with '?' so the result
     // is safe for nlohmann::json::dump() (which throws on non-UTF-8 input).
+    // Validity follows RFC 3629: overlong encodings (0xC0/0xC1 leads, 0xE0
+    // followed by 0x80..0x9F, 0xF0 followed by 0x80..0x8F), UTF-16 surrogate
+    // halves (0xED followed by 0xA0..0xBF), code points above U+10FFFF (0xF4
+    // followed by 0x90.. and the 0xF5..0xF7 leads), truncated sequences and
+    // stray continuation bytes are all invalid.  Replacement is per byte: a
+    // byte that does not start a well-formed sequence becomes '?', so an ASCII
+    // byte sitting where a continuation byte was expected is kept (C2 41
+    // becomes "?A") and the output is exactly as long as the input.
     std::string sanitize_utf8(const std::string& s);
 }
 

@@ -122,29 +122,91 @@ namespace dqvn
                    + msg.payload().to_json().dump(4));
     }
 
+    namespace
+    {
+        // True when the bytes at s[i] form one well-formed UTF-8 sequence as
+        // defined by RFC 3629.  On success `length` is set to its byte count;
+        // on failure it is left untouched.  The second byte is the one that
+        // carries the special cases: 0xE0 and 0xF0 must not encode an overlong
+        // form, 0xED must not encode a UTF-16 surrogate (U+D800..U+DFFF), and
+        // 0xF4 must not exceed U+10FFFF.  Rejecting those is what keeps
+        // nlohmann::json::dump() from throwing type_error.316 on the result.
+        bool
+        valid_utf8_sequence(const std::string& s, std::size_t i, std::size_t& length)
+        {
+            const unsigned char c = static_cast<unsigned char>(s[i]);
+            if (c <= 0x7F) {
+                length = 1;
+                return true;
+            }
+
+            std::size_t need = 0;
+            unsigned char second_lo = 0x80;
+            unsigned char second_hi = 0xBF;
+            if ((c & 0xE0) == 0xC0) {
+                // 2-byte form.  0xC0 and 0xC1 can only encode an overlong form
+                // (U+0000..U+007F), so they are not valid lead bytes.
+                if (c < 0xC2)
+                    return false;
+                need = 2;
+            } else if ((c & 0xF0) == 0xE0) {
+                // 3-byte form.  0xE0 0x80..0x9F is overlong; 0xED 0xA0..0xBF is
+                // a surrogate half.
+                need = 3;
+                if (c == 0xE0)
+                    second_lo = 0xA0;
+                else if (c == 0xED)
+                    second_hi = 0x9F;
+            } else if ((c & 0xF8) == 0xF0) {
+                // 4-byte form.  0xF0 0x80..0x8F is overlong; 0xF5..0xF7 encode
+                // above U+10FFFF and 0xF4 0x90.. exceeds it.
+                need = 4;
+                if (c == 0xF0)
+                    second_lo = 0x90;
+                else if (c > 0xF4)
+                    return false;
+                else if (c == 0xF4)
+                    second_hi = 0x8F;
+            } else {
+                // A stray continuation byte (0x80..0xBF) or an invalid lead
+                // byte (0xF8..0xFF).
+                return false;
+            }
+
+            if (i + need > s.size())
+                return false;
+            const unsigned char second = static_cast<unsigned char>(s[i + 1]);
+            if (second < second_lo || second > second_hi)
+                return false;
+            for (std::size_t j = 2; j < need; ++j)
+                if ((static_cast<unsigned char>(s[i + j]) & 0xC0) != 0x80)
+                    return false;
+
+            length = need;
+            return true;
+        }
+    }
+
     std::string
     sanitize_utf8(const std::string& s)
     {
+        // Each byte that does not begin a well-formed sequence becomes a single
+        // '?', so the output length always equals the input length.  A byte is
+        // judged only in its own position: if a lead byte's continuation bytes
+        // are wrong, the lead is replaced and scanning resumes at the next
+        // byte, so an ASCII byte sitting where a continuation byte was expected
+        // survives as itself.  Valid sequences are copied through unchanged.
         std::string out;
         out.reserve(s.size());
         for (std::size_t i = 0; i < s.size(); ) {
-            const unsigned char c = static_cast<unsigned char>(s[i]);
-            if (c <= 0x7F) { out += s[i]; ++i; continue; }
-            std::size_t need;
-            unsigned char min_val;
-            if ((c & 0xE0) == 0xC0) { need = 2; min_val = 0xC2; }
-            else if ((c & 0xF0) == 0xE0) { need = 3; min_val = 0xE0; }
-            else if ((c & 0xF8) == 0xF0) { need = 4; min_val = 0xF0; }
-            else { out += '?'; ++i; continue; }
-            if (c < min_val || i + need > s.size()) {
-                out += '?'; ++i; continue;
+            std::size_t length = 0;
+            if (valid_utf8_sequence(s, i, length)) {
+                out.append(s, i, length);
+                i += length;
+            } else {
+                out += '?';
+                ++i;
             }
-            bool ok = true;
-            for (std::size_t j = 1; j < need; ++j)
-                if ((static_cast<unsigned char>(s[i + j]) & 0xC0) != 0x80)
-                    { ok = false; break; }
-            if (ok) { out.append(s, i, need); i += need; }
-            else { out += '?'; ++i; }
         }
         return out;
     }

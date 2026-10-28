@@ -24,7 +24,7 @@ CPPFLAGS += $(LIB_BOOST_LOG_DEFS)
 dqvn-lib-test_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_profile.cpp \
 	test_platform_public_ip.cpp test_platform_diagnostic.cpp test_timestamp_qso.cpp \
 	test_log.cpp test_dqvn.cpp test_dqvn_crypto.cpp test_irc_client.cpp test_config.cpp \
-	test_peer_cache.cpp test_write_queue.cpp test_message_history.cpp \
+	test_peer_cache.cpp test_write_queue.cpp test_message_history.cpp test_util_utf8.cpp \
 	test_connection_manager_common.cpp test_connection_manager_connect.cpp \
 	test_connection_manager_handshake.cpp test_connection_manager_session.cpp \
 	test_connection_manager_validation.cpp test_connection_manager_discovery.cpp \
