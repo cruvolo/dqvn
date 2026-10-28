@@ -125,7 +125,7 @@ HashProfile
 HashProfile::get_for_timestamp(int64_t timestamp,
                                const std::vector<HashProfile>& profiles)
 {
-    struct tm tm_buf;
+    struct tm tm_buf = {};
     if (!Platform::instance().gmtime(timestamp, tm_buf)) {
         throw std::runtime_error("HashProfile::get_for_timestamp: cannot convert timestamp to UTC");
     }
