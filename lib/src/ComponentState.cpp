@@ -189,4 +189,20 @@ void ComponentState::set_network(const std::string& network)
     network_ = network;
 }
 
+MessageHistory& ComponentState::message_history()
+{
+    return message_history_;
+}
+
+const MessageHistory& ComponentState::message_history() const
+{
+    return message_history_;
+}
+
+void ComponentState::set_message_history_limits(int num_message_ids_tracked,
+                                                int num_nonces_tracked)
+{
+    message_history_.set_limits(num_message_ids_tracked, num_nonces_tracked);
+}
+
 } // namespace dqvn

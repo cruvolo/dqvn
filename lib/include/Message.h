@@ -5,6 +5,7 @@
 #define DQVN_MESSAGE_H
 
 #include "ComponentState.h"
+#include "MessageHistory.h"
 #include "crypto/KeyPair.h"
 
 #include <cstdint>
@@ -340,20 +341,59 @@ namespace dqvn
         // Checks everything validate_without_signature() checks, and that
         // verify() passes for `src_key`.  Throws std::invalid_argument on the
         // first check that fails.
+        //
+        // `received_from_id` is the id of the peer the message arrived from,
+        // as the connection's hello established it; it is the value seenBy's
+        // last entry must name.  Pass an empty string when the message did not
+        // arrive over an established connection (an outgoing message being
+        // checked locally, or a hello still in the handshake), which skips the
+        // seenBy check.
         void validate_incoming(const crypto::KeyPair& src_key,
-                               int max_clock_skew) const;
+                               int max_clock_skew,
+                               const std::string& received_from_id = "") const;
 
         // Validate the header and payload of a deserialized incoming message
         // without checking its signature: src != dest (when dest is not "*"),
-        // ttl > 0, the timestamps and expiry, the nonce, and
-        // payload_->validate().  The absolute difference between the current
-        // wall clock and issuedAt must not exceed `max_clock_skew` seconds.
+        // ttl > 0, the timestamps and expiry, the nonce, payload_->validate(),
+        // and seenBy (when received_from_id is non-empty).  The absolute
+        // difference between the current wall clock and issuedAt must not
+        // exceed `max_clock_skew` seconds.
+        //
+        // The ttl upper bound is deliberately not enforced here: a node that
+        // receives an oversized ttl still has to handle the message, and the
+        // bound is applied where it matters, when the message is relayed (see
+        // prepare_for_relay(), which reduces it to the configured maximum and
+        // logs a warning).
         //
         // For a message relayed from a third party whose public key is not
         // known, this is all that can be checked: there is no key to verify
         // the signature against.  The caller is responsible for having decided
         // that the message is acceptable anyway.
-        void validate_without_signature(int max_clock_skew) const;
+        void validate_without_signature(int max_clock_skew,
+                                        const std::string& received_from_id = "") const;
+
+        // Validate the "seenBy" header field: the field must be present and
+        // non-empty (the originator stamps its own id on the way out), and its
+        // last entry must name the peer that handed the message to this
+        // component -- `received_from_id`, the id the connection's hello
+        // established.  The message's own src is not a substitute: a message
+        // relayed from a third party arrives from the relaying node, not from
+        // its originator.  Throws ProtocolException(ERR_SEENBY_INVALID) when
+        // the field is absent, empty, or names another peer.  Called from
+        // validate_without_signature() and by a relay that stamps a message
+        // before forwarding it.
+        void validate_seenby(const std::string& received_from_id) const;
+
+        // Record this message's id and nonce as seen, so a repeat of either is
+        // refused.  A repeat within the tracked window throws
+        // ProtocolException(ERR_MESSAGEID_INVALID) or (ERR_NONCE_INVALID)
+        // respectively.  The history belongs to the component that accepted
+        // the message (see ComponentState::message_history()), so it spans
+        // frames and connections; it is in memory only, so a restart forgets
+        // what it had seen.  Called once per accepted inbound message, after
+        // its signature and header have been validated.  A tracked count of 0
+        // disables that field.
+        void remember_as_seen(MessageHistory& history) const;
 
         const MsgHeader& header() const { return header_; }
         MsgHeader& header_mutable() { return header_; }
@@ -366,7 +406,16 @@ namespace dqvn
         // appends the local node id to seenBy.  Does NOT re-sign: the signature
         // input does not include ttl, seenBy, or sourceRoute (see protocol.md),
         // so the original signature remains valid.
-        void prepare_for_relay(const std::string& local_node_id);
+        //
+        // A ttl greater than `max_ttl` is first reduced to `max_ttl` (and a
+        // WARN is logged) before the decrement for this hop, so an inbound ttl
+        // that slipped past validate_without_signature() -- or one stamped by
+        // a peer running a larger budget -- leaves here with `max_ttl - 1` and
+        // each further hop stays within the configured budget.  A `max_ttl` of
+        // 0 disables the clamp.  A ttl of 0 or less is never raised: such a
+        // message must not be forwarded at all.
+        void prepare_for_relay(const std::string& local_node_id,
+                               int max_ttl = 0);
 
     private:
         // Private default constructor: only used by deserialize() when the

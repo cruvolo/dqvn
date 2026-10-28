@@ -3,6 +3,7 @@
 
 #include "Message.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <stdexcept>
@@ -12,6 +13,7 @@
 
 #include "Base64.h"
 #include "Bytes.h"
+#include "Log.h"
 #include "ProtocolErrors.h"
 #include "Util.h"
 #include "crypto/Sha256.h"
@@ -908,9 +910,10 @@ Message::verify(const crypto::KeyPair& key) const
 
 void
 Message::validate_incoming(const crypto::KeyPair& src_key,
-                            int max_clock_skew) const
+                            int max_clock_skew,
+                            const std::string& received_from_id) const
 {
-    validate_without_signature(max_clock_skew);
+    validate_without_signature(max_clock_skew, received_from_id);
 
     // The signature must match the claimed origin.
     if (!verify(src_key)) {
@@ -919,7 +922,8 @@ Message::validate_incoming(const crypto::KeyPair& src_key,
 }
 
 void
-Message::validate_without_signature(int max_clock_skew) const
+Message::validate_without_signature(int max_clock_skew,
+                                    const std::string& received_from_id) const
 {
     // The message must not be addressed to itself (loopback), unless the
     // destination is the broadcast wildcard.
@@ -932,6 +936,14 @@ Message::validate_without_signature(int max_clock_skew) const
     if (header_.ttl <= 0) {
         throw ProtocolException(ERR_TTL_INVALID, "ttl must be positive");
     }
+
+    // seenBy names the hops the message has traversed, ending with the peer
+    // that handed it to us.  It cannot be trusted on its own (it is not
+    // signed), but it can be held to the connection the message arrived on;
+    // skipping the check when no peer id is supplied covers a hello or a
+    // locally built message.
+    if (!received_from_id.empty())
+        validate_seenby(received_from_id);
 
     // issuedAt must be a positive unix timestamp.
     if (header_.issuedAt <= 0) {
@@ -977,7 +989,40 @@ Message::validate_without_signature(int max_clock_skew) const
 }
 
 void
-Message::prepare_for_relay(const std::string& local_node_id)
+Message::validate_seenby(const std::string& received_from_id) const
+{
+    // seenBy is not signed, so it cannot be trusted on its own; what it can be
+    // checked against is the connection the message actually arrived on.  The
+    // originator seeds the list with its own id, and each hop appends its own,
+    // so a message this component is handed by peer P must end with P.
+    if (header_.seenBy.empty()) {
+        throw ProtocolException(
+            ERR_SEENBY_INVALID,
+            "seenBy is absent or empty; a message must name the hop that "
+            "handed it to this peer");
+    }
+    const std::string& last = header_.seenBy.back();
+    if (last != received_from_id) {
+        throw ProtocolException(
+            ERR_SEENBY_INVALID,
+            "seenBy names \"" + last + "\" as the last hop, but the message "
+            "arrived from \"" + received_from_id + "\"");
+    }
+}
+
+void
+Message::remember_as_seen(MessageHistory& history) const
+{
+    // The history is the accepting component's, not this object's: a Message
+    // lives only as long as the frame that produced it, so only the component
+    // can recognize a repeat that arrives later or on another connection.  It
+    // refuses a repeat of the id or the nonce within its tracked window.
+    history.record(header_.msgId, header_.nonce);
+}
+
+void
+Message::prepare_for_relay(const std::string& local_node_id,
+                           int max_ttl)
 {
     // A source-routed message names its remaining hops in sourceRoute, next
     // hop first.  When this node is that next hop, consume it so the message
@@ -987,6 +1032,22 @@ Message::prepare_for_relay(const std::string& local_node_id)
     if (!header_.sourceRoute.empty()
         && header_.sourceRoute.front() == local_node_id) {
         header_.sourceRoute.erase(header_.sourceRoute.begin());
+    }
+
+    // An inbound ttl above the configured budget is reduced to the budget
+    // before the decrement for this hop, so the message leaves here with
+    // max_ttl - 1 and every further hop stays within the budget.  Validation
+    // deliberately accepts an oversized ttl (the message still has to be
+    // handled), so this is where the bound is applied: a peer running a larger
+    // budget, or a forged ttl, cannot flood the mesh.  A max_ttl of 0 disables
+    // the clamp.  A ttl of 0 or less is never raised: a message with no hops
+    // left must not be forwarded at all.
+    if (max_ttl > 0 && header_.ttl > max_ttl) {
+        Log::warn() << "Message: relayed " << header_.msgType << " " << header_.msgId
+                    << " from peer " << header_.src << " has ttl " << header_.ttl
+                    << ", above the configured maximum of " << max_ttl
+                    << "; relaying it with ttl " << (max_ttl - 1);
+        header_.ttl = max_ttl;
     }
 
     // Decrement TTL, clamping at 0 so a zero-TTL relayed message is not

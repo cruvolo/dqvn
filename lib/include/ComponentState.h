@@ -4,6 +4,7 @@
 #ifndef DQVN_COMPONENTSTATE_H
 #define DQVN_COMPONENTSTATE_H
 
+#include "MessageHistory.h"
 #include "Peer.h"
 #include "PeerCache.h"
 #include "crypto/KeyPair.h"
@@ -156,10 +157,22 @@ namespace dqvn
         const std::string& comment() const;
         void set_comment(const std::string& comment);
 
+        // Recently accepted message ids and nonces for this component.  In memory only: a restart begins with an
+        // empty history.  See MessageHistory.
+        MessageHistory& message_history();
+        const MessageHistory& message_history() const;
+
+        // Set the history window sizes from the component's configuration (0
+        // disables a field).  See Config::node_num_message_ids_tracked() and
+        // its client counterpart.
+        void set_message_history_limits(int num_message_ids_tracked,
+                                        int num_nonces_tracked);
+
     protected:
         std::string id_;
         std::shared_ptr<crypto::KeyPair> keypair_;
         std::vector<Connection> connections_;
+        MessageHistory message_history_;
 
         // Next conn_id handed out by add_connection().  Starts at 1 so that 0
         // can mean "no id" (see Connection::conn_id).

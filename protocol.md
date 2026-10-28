@@ -133,10 +133,12 @@ Semantics:
 * `msgId`, `msgType`, `src`, `dest`, `payload` and `signature` must not be modified
 * `msgId` must not be reused, ever
 * `msgType` indicates the payload message type, e.g. `nodeHello_v1`
-* `ttl` must be decremented for each hop
+* `ttl` must be decremented for each hop; if the value is over a maximum value (configurable), then the relayed
+  message's `ttl` value may be significantly lower than the input message
 * `dest` may be `*` to indicate broadcast messages or initial hello to unknown connection
 * `sourceRoute`, if present, must be popped as the message traverses hop to hop
-* `seenBy` must be appended to as the message traverses the network
+* `seenBy` must be appended to as the message traverses the network.  The originator seeds it with its own id and
+  each hop appends its own, so the last entry must name the peer the message arrived from.
 * `issuedAt` is required and contains the unix timestamp of the message origination
 * `expiresAt` is optional and contains the unix timestamp when the message becomes invalid
 * `nonce` base64 of cyrptographically random sequence of 16 bytes, never to be reused
@@ -297,6 +299,9 @@ other problem.  Uses source routing.
 | 27 | `ERR_SIGNATURE_MISMATCH`   | signature does not match source key |
 | 28 | `ERR_PAYLOAD_INVALID`      | payload semantic validation failed |
 | 29 | `ERR_SRC_MISMATCH`         | src is not the identity of the peer on the connection |
+| 30 | `ERR_MESSAGEID_INVALID`    | msgId was already seen (duplicate or replay) |
+| 31 | `ERR_NONCE_INVALID`        | nonce was already seen (replay) |
+| 32 | `ERR_SEENBY_INVALID`       | seenBy is absent, empty, or its last entry is not the peer the message arrived from |
 | 40 | `ERR_NETWORK_MISMATCH`     | networkParams incompatible differences |
 | 41 | `ERR_HELLO_TIMEOUT`        | no valid hello received within timeout |
 | 42 | `ERR_CLIENT_AUTH_FAIL`     | client public key does not match stored TOFU identity |

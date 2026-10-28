@@ -457,6 +457,11 @@ test_connection_command(const po::variables_map& vm,
     // Build the client's ComponentState from the config identity.
     dqvn::ComponentState client_state(cfg.client_id());
     client_state.set_network(active->name);
+    // Remember recently accepted message ids and nonces so a duplicate or
+    // replay from the node is refused.  In memory only; 0 disables a field.
+    client_state.set_message_history_limits(
+        cfg.client_num_message_ids_tracked(),
+        cfg.client_num_nonces_tracked());
     if (!cfg.client_key_pair().empty()) {
         try {
             auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(

@@ -994,6 +994,7 @@ See [protocol.md](protocol.md).
 
  * Formalize messages for QSO submission
  * Client sends QSO submissions to node
+   * Uses initialTtlMultihop from config to set TTL
  * Node:
    * Accept messages for QSO submission, store QSO records in in-memory hash
      table

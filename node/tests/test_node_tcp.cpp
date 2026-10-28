@@ -73,6 +73,9 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNonUtf8FrameSendsErrorV1);
     CPPUNIT_TEST(testSignatureMismatchSendsErrorV1);
     CPPUNIT_TEST(testPayloadInvalidSendsErrorV1);
+    CPPUNIT_TEST(testDuplicateMessageIdSendsErrorV1);
+    CPPUNIT_TEST(testReplayedNonceSendsErrorV1);
+    CPPUNIT_TEST(testSeenByMismatchSendsErrorV1);
     CPPUNIT_TEST(testFramingErrorSendsGoodbyeV1);
     CPPUNIT_TEST(testSignalShutdownSendsGoodbyeV1);
     CPPUNIT_TEST(testPingPong);
@@ -1295,6 +1298,199 @@ public:
         CPPUNIT_ASSERT_EQUAL(sent_msg_id,
                              payload.at("inResponseTo").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(28, payload.at("errorNum").get<int>());
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // A msgId the node has already accepted is a duplicate: the same frame
+    // arriving twice must be refused with ERR_MESSAGEID_INVALID (30) rather
+    // than processed and relayed a second time.  The first copy is accepted
+    // and answered with a pong.
+    void testDuplicateMessageIdSendsErrorV1()
+    {
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 42;
+        dqvn::Message msg(std::move(ping), state);
+        const std::string wire = msg.serialize();
+        const std::string sent_msg_id = msg.header().msgId;
+
+        // The first copy is accepted: a pong comes back.
+        client.send_all(wire);
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("pong_v1"),
+                             hdr.at("msgType").get<std::string>());
+
+        // The byte-identical frame again: refused as a duplicate.
+        client.send_all(wire);
+        response = client.recv_line();
+        hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT_EQUAL(sent_msg_id,
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(30, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
+                                "already seen"));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // A frame whose nonce the node has already seen is a replay and must be
+    // refused with ERR_NONCE_INVALID (31).  Both msgId and nonce are part of
+    // the signed input, so a replaying peer cannot rewrite either without
+    // breaking the signature: the only replay that reaches the nonce check is
+    // the original frame arriving again, and the msgId window would refuse it
+    // first.  Shrink the msgId window to 1 and send a second message in
+    // between: the first message's msgId is evicted while its nonce is still
+    // tracked (the nonce window stays at its default), so the first frame can
+    // be replayed and the nonce check is what refuses it.
+    void testReplayedNonceSendsErrorV1()
+    {
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+        TempConfigHome home;
+        const std::string config_path = home.path() + "/replay-config.jsonc";
+        write_file(config_path,
+                   "{ \"node\": { \"numMessageIdsTracked\": 1 } }\n");
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path,
+             "--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 42;
+        dqvn::Message first(std::move(ping), state);
+        const std::string first_wire = first.serialize();
+        const std::string first_msg_id = first.header().msgId;
+
+        client.send_all(first_wire);
+        CPPUNIT_ASSERT_EQUAL(std::string("pong_v1"),
+                             nlohmann::json::parse(client.recv_line())
+                                 .at("msgType").get<std::string>());
+
+        // A second message pushes the first's msgId out of the 1-entry id
+        // window.  Its own nonce is tracked, but the first's nonce remains in
+        // the separate nonce window.
+        auto ping2 = std::make_unique<dqvn::PingPayload>();
+        ping2->id = 43;
+        dqvn::Message second(std::move(ping2), state);
+        client.send_all(second.serialize());
+        CPPUNIT_ASSERT_EQUAL(std::string("pong_v1"),
+                             nlohmann::json::parse(client.recv_line())
+                                 .at("msgType").get<std::string>());
+
+        // Replay the first frame byte for byte: its msgId was evicted, so the
+        // msgId check passes and the nonce check refuses it.
+        client.send_all(first_wire);
+        const nlohmann::json hdr =
+            nlohmann::json::parse(client.recv_line());
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT_EQUAL(first_msg_id,
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(31, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
+                                "nonce"));
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // A message whose seenBy does not end with the peer that handed it over is
+    // refused with ERR_SEENBY_INVALID (32).  A peer cannot attribute a frame to
+    // someone else by rewriting the unsigned field.
+    void testSeenByMismatchSendsErrorV1()
+    {
+        ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        client.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // A valid one-hop ping from this peer, then replace its seenBy with
+        // another hop's id.  seenBy is not signed, so the signature still
+        // verifies and the seenBy check is what refuses the frame.
+        dqvn::ComponentState state("test-client-id");
+        state.set_keypair(kp);
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 42;
+        dqvn::Message msg(std::move(ping), state);
+        nlohmann::json j = nlohmann::json::parse(msg.serialize());
+        j["seenBy"] = nlohmann::json::array({"some-other-hop"});
+        const std::string wire = j.dump() + "\n";
+        const std::string sent_msg_id = msg.header().msgId;
+
+        client.send_all(wire);
+
+        std::string response = client.recv_line();
+        nlohmann::json hdr = nlohmann::json::parse(response);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT_EQUAL(sent_msg_id,
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(32, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
+                                "seenBy"));
+
         client.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }

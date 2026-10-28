@@ -461,6 +461,14 @@ main(int argc, char* argv[])
             node_state->set_keypair(std::move(kp));
             node_state->set_network(active->name);
             node_state->set_comment(cfg.node_comment());
+            // The node's replay history: remember recently accepted message ids
+            // and nonces so a duplicate or replay is refused.  In memory only,
+            // so a restart begins empty; 0 in the configuration disables a
+            // field.  The history belongs to the node, not to a connection, so
+            // a repeat that arrives on another link is caught too.
+            node_state->set_message_history_limits(
+                cfg.node_num_message_ids_tracked(),
+                cfg.node_num_nonces_tracked());
             // Build the networkParams object for NodeHello from the active
             // network profile.  Uses Network::to_json() to capture all fields:
             // name, defaultNodePort, peerDiscoveryDNS, fallbackSeeds, irc,
@@ -742,18 +750,24 @@ main(int argc, char* argv[])
         // on a connection this node accepted or one it dialed.  Client
         // connections are not relay targets, and neither is the connection the
         // message arrived on: its peer is in seenBy.
+        // The node's configured TTL ceiling, read once: a relayed message may
+        // leave this node with at most max_ttl - 1, so a message that arrives
+        // with an oversized TTL (a peer running a larger budget, or a forged
+        // one) cannot flood the mesh.  0 disables the ceiling.
+        const int relay_max_ttl = cfg.node_max_ttl();
         auto relay_handler =
-            [&outbound_mgr, node_state, &server]
+            [&outbound_mgr, node_state, &server, relay_max_ttl]
             (dqvn::Message& msg)
             {
                 // Check TTL before preparing for the next hop.
                 if (msg.header().ttl <= 0)
                     return;
 
-                // Decrement TTL and append this node's id to seenBy.  The
-                // original signature remains valid: ttl and seenBy are not
-                // in the signature input per protocol.md.
-                msg.prepare_for_relay(node_state->id());
+                // Reduce an oversized TTL to the configured maximum (logging a
+                // warning), decrement for this hop, and append this node's id
+                // to seenBy.  The original signature remains valid: ttl and
+                // seenBy are not in the signature input per protocol.md.
+                msg.prepare_for_relay(node_state->id(), relay_max_ttl);
 
                 // Build exclusion set from seenBy (including the hop we
                 // just added) so no peer receives the same message twice.

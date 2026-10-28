@@ -211,7 +211,10 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
             // Relay one qso_v1 claiming `src` and signed by `kp`.  A broadcast
             // message is what a node relays onward, and being broadcast it is
             // relayable rather than one-hop, so it is not held to the identity
-            // of the peer it arrived from.
+            // of the peer it arrived from.  A real relay stamps its own id into
+            // seenBy as the last hop before forwarding (ttl and seenBy are not
+            // signed, so the originator's signature survives), and the manager
+            // requires the last entry to name the peer the frame arrived from.
             auto relay_one = [&](const std::string& src,
                                  const std::shared_ptr<crypto::KeyPair>& kp)
             {
@@ -227,6 +230,7 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
                 qso->signature = "callsign-signature";
                 qso->publicKey = "callsign-public-key";
                 Message msg(std::move(qso), origin);
+                msg.prepare_for_relay(relay_state.id());
                 boost::asio::write(sock, boost::asio::buffer(msg.serialize()),
                                    ec);
             };

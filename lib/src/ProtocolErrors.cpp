@@ -56,6 +56,9 @@ protocol_error_message(int err)
         {ERR_SIGNATURE_MISMATCH,    "Signature does not match source key"},
         {ERR_PAYLOAD_INVALID,       "Payload semantic validation failed"},
         {ERR_SRC_MISMATCH,          "Source does not match the connection peer identity"},
+        {ERR_MESSAGEID_INVALID,     "Message ID was already seen"},
+        {ERR_NONCE_INVALID,         "Nonce was already seen"},
+        {ERR_SEENBY_INVALID,        "seenBy does not name the peer the message arrived from"},
 
         // Protocol-level semantic errors
         {ERR_NETWORK_MISMATCH,      "Network parameters differ from local configuration"},

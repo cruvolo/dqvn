@@ -55,6 +55,9 @@ enum ProtocolError : int {
     ERR_SIGNATURE_MISMATCH = 27,      // signature does not match source key
     ERR_PAYLOAD_INVALID = 28,         // payload semantic validation failed
     ERR_SRC_MISMATCH = 29,            // src is not the identity of the peer on the connection
+    ERR_MESSAGEID_INVALID = 30,       // message ID was reused
+    ERR_NONCE_INVALID = 31,           // nonce was reused
+    ERR_SEENBY_INVALID = 32,          // incoming message peer doesn't match message's "seenBy" field
 
     // --- Protocol-level semantic errors (40-59) ---
     // Higher-level protocol negotiation errors that occur when two peers

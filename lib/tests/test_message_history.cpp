@@ -1,0 +1,496 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+
+// Unit tests for dqvn::MessageHistory (lib/src/MessageHistory.cpp) and the
+// Message-level checks that feed it: the seenBy validation (subtask j) and the
+// relay-time TTL clamp (subtask b).  Run via `make test`.
+//
+// The history is the bounded, in-memory set of recently accepted message ids
+// and nonces.  It exists so a duplicate frame (same msgId) or a replay (same
+// nonce in a new frame) is refused instead of being processed and relayed a
+// second time.  It holds no state on disk: a restart begins empty.
+
+#include <memory>
+#include <string>
+
+#include <ComponentState.h>
+#include <Message.h>
+#include <MessageHistory.h>
+#include <ProtocolErrors.h>
+
+#include "crypto/Ed25519KeyPair.h"
+
+#include <cppunit/extensions/HelperMacros.h>
+
+namespace
+{
+    // Build a one-hop Message signed by a fresh keypair for `id`.
+    dqvn::Message make_message(const dqvn::ComponentState& state,
+                               const std::string& dest = "*")
+    {
+        auto payload = std::make_unique<dqvn::PingPayload>();
+        payload->id = 1;
+        return dqvn::Message(std::move(payload), state, dest);
+    }
+
+    // Build a valid broadcast Message (ttl 30), which survives relay preparation
+    // with hops to spare.
+    dqvn::Message make_broadcast_message(const dqvn::ComponentState& state)
+    {
+        auto qso = std::make_unique<dqvn::QsoPayload>();
+        dqvn::HashedQsoVariant variant;
+        variant.matchHash = "match-hash";
+        variant.version = 1;
+        variant.payload = "payload";
+        variant.keypart = "keypart";
+        qso->hashedQsoVariants.push_back(variant);
+        qso->signature = "callsign-signature";
+        qso->publicKey = "callsign-public-key";
+        return dqvn::Message(std::move(qso), state, "*");
+    }
+
+    dqvn::ComponentState make_state(const std::string& id)
+    {
+        dqvn::ComponentState state(id);
+        state.set_keypair(
+            std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+                dqvn::crypto::Ed25519KeyPair::generate()));
+        return state;
+    }
+}
+
+// ---- MessageHistory -------------------------------------------------------
+
+class MessageHistorySuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(MessageHistorySuite);
+    CPPUNIT_TEST(testEmptyByDefault);
+    CPPUNIT_TEST(testRecordsIdsAndNonces);
+    CPPUNIT_TEST(testDuplicateMessageIdThrows);
+    CPPUNIT_TEST(testDuplicateNonceThrows);
+    CPPUNIT_TEST(testRefusedMessageLeavesHistoryUnchanged);
+    CPPUNIT_TEST(testWindowEvictsOldestId);
+    CPPUNIT_TEST(testWindowEvictsOldestNonce);
+    CPPUNIT_TEST(testIndependentIdAndNonceWindows);
+    CPPUNIT_TEST(testZeroDisablesTracking);
+    CPPUNIT_TEST(testLoweringLimitEvictsOldest);
+    CPPUNIT_TEST(testClearEmptiesHistory);
+    CPPUNIT_TEST(testEmptyValueIsNotTracked);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testEmptyByDefault();
+    void testRecordsIdsAndNonces();
+    void testDuplicateMessageIdThrows();
+    void testDuplicateNonceThrows();
+    void testRefusedMessageLeavesHistoryUnchanged();
+    void testWindowEvictsOldestId();
+    void testWindowEvictsOldestNonce();
+    void testIndependentIdAndNonceWindows();
+    void testZeroDisablesTracking();
+    void testLoweringLimitEvictsOldest();
+    void testClearEmptiesHistory();
+    void testEmptyValueIsNotTracked();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(MessageHistorySuite);
+
+void
+MessageHistorySuite::testEmptyByDefault()
+{
+    const dqvn::MessageHistory history;
+    CPPUNIT_ASSERT_EQUAL(0, history.num_message_ids_tracked());
+    CPPUNIT_ASSERT_EQUAL(0, history.num_nonces_tracked());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), history.message_id_count());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), history.nonce_count());
+}
+
+void
+MessageHistorySuite::testRecordsIdsAndNonces()
+{
+    dqvn::MessageHistory history(4, 4);
+    CPPUNIT_ASSERT_EQUAL(4, history.num_message_ids_tracked());
+    CPPUNIT_ASSERT_EQUAL(4, history.num_nonces_tracked());
+
+    history.record("id-1", "nonce-1");
+    history.record("id-2", "nonce-2");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), history.message_id_count());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), history.nonce_count());
+}
+
+// A repeated msgId is a duplicate frame and must be refused with
+// ERR_MESSAGEID_INVALID (30).
+void
+MessageHistorySuite::testDuplicateMessageIdThrows()
+{
+    dqvn::MessageHistory history(4, 4);
+    history.record("id-1", "nonce-1");
+
+    try {
+        history.record("id-1", "nonce-2");
+        CPPUNIT_FAIL("a repeated msgId was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_MESSAGEID_INVALID, e.error());
+        CPPUNIT_ASSERT_EQUAL(30, e.error_num());
+    }
+}
+
+// A repeated nonce in a new frame is a replay and must be refused with
+// ERR_NONCE_INVALID (31).
+void
+MessageHistorySuite::testDuplicateNonceThrows()
+{
+    dqvn::MessageHistory history(4, 4);
+    history.record("id-1", "nonce-1");
+
+    try {
+        history.record("id-2", "nonce-1");
+        CPPUNIT_FAIL("a repeated nonce was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_NONCE_INVALID, e.error());
+        CPPUNIT_ASSERT_EQUAL(31, e.error_num());
+    }
+}
+
+// A message refused for its nonce must not leave its fresh msgId behind: a
+// corrected retry carrying the same msgId would otherwise be refused as a
+// duplicate.
+void
+MessageHistorySuite::testRefusedMessageLeavesHistoryUnchanged()
+{
+    dqvn::MessageHistory history(4, 4);
+    history.record("id-1", "nonce-1");
+    const std::size_t ids_before = history.message_id_count();
+    const std::size_t nonces_before = history.nonce_count();
+
+    CPPUNIT_ASSERT_THROW(history.record("id-2", "nonce-1"),
+                         dqvn::ProtocolException);
+    CPPUNIT_ASSERT_EQUAL(ids_before, history.message_id_count());
+    CPPUNIT_ASSERT_EQUAL(nonces_before, history.nonce_count());
+
+    // The fresh msgId was not recorded, so the corrected retry succeeds.
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-2", "nonce-2"));
+}
+
+// The window holds the most recent N ids: the oldest is forgotten once a new
+// one arrives, so a value older than the window is accepted again.
+void
+MessageHistorySuite::testWindowEvictsOldestId()
+{
+    dqvn::MessageHistory history(2, 2);
+    history.record("id-1", "nonce-1");
+    history.record("id-2", "nonce-2");
+    CPPUNIT_ASSERT_THROW(history.record("id-1", "nonce-3"),
+                         dqvn::ProtocolException);
+
+    // id-3 pushes id-1 out of the window; id-2 is still held.
+    history.record("id-3", "nonce-3");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), history.message_id_count());
+    CPPUNIT_ASSERT_THROW(history.record("id-2", "nonce-4"),
+                         dqvn::ProtocolException);
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-1", "nonce-4"));
+}
+
+void
+MessageHistorySuite::testWindowEvictsOldestNonce()
+{
+    dqvn::MessageHistory history(2, 2);
+    history.record("id-1", "nonce-1");
+    history.record("id-2", "nonce-2");
+    CPPUNIT_ASSERT_THROW(history.record("id-3", "nonce-1"),
+                         dqvn::ProtocolException);
+
+    history.record("id-3", "nonce-3");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), history.nonce_count());
+    CPPUNIT_ASSERT_THROW(history.record("id-4", "nonce-2"),
+                         dqvn::ProtocolException);
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-4", "nonce-1"));
+}
+
+// The two windows are separate: a nonce window of 1 must not shorten the id
+// window of 4.
+void
+MessageHistorySuite::testIndependentIdAndNonceWindows()
+{
+    dqvn::MessageHistory history(4, 1);
+    history.record("id-1", "nonce-1");
+    history.record("id-2", "nonce-2");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), history.message_id_count());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), history.nonce_count());
+
+    // The id window still holds id-1; the nonce window has forgotten nonce-1.
+    CPPUNIT_ASSERT_THROW(history.record("id-1", "nonce-3"),
+                         dqvn::ProtocolException);
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-3", "nonce-1"));
+}
+
+// A tracked count of 0 disables that field: nothing is remembered and a repeat
+// is accepted.
+void
+MessageHistorySuite::testZeroDisablesTracking()
+{
+    dqvn::MessageHistory history(0, 0);
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-1", "nonce-1"));
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-1", "nonce-1"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), history.message_id_count());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), history.nonce_count());
+
+    // One field enabled and the other disabled: only the enabled one refuses.
+    dqvn::MessageHistory mixed(2, 0);
+    mixed.record("id-1", "nonce-1");
+    CPPUNIT_ASSERT_THROW(mixed.record("id-1", "nonce-2"),
+                         dqvn::ProtocolException);
+    CPPUNIT_ASSERT_NO_THROW(mixed.record("id-2", "nonce-1"));
+}
+
+// Lowering the window size evicts the oldest entries so the invariant "at most
+// N held" holds immediately, and the evicted ones are accepted again.
+void
+MessageHistorySuite::testLoweringLimitEvictsOldest()
+{
+    dqvn::MessageHistory history(4, 4);
+    history.record("id-1", "nonce-1");
+    history.record("id-2", "nonce-2");
+    history.record("id-3", "nonce-3");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(3), history.message_id_count());
+
+    history.set_limits(1, 1);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), history.message_id_count());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), history.nonce_count());
+
+    // Only the newest remains tracked; the older two were evicted.
+    CPPUNIT_ASSERT_THROW(history.record("id-3", "nonce-4"),
+                         dqvn::ProtocolException);
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-1", "nonce-1"));
+
+    // Setting a size to 0 clears that field.
+    history.set_limits(0, 0);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), history.message_id_count());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), history.nonce_count());
+}
+
+void
+MessageHistorySuite::testClearEmptiesHistory()
+{
+    dqvn::MessageHistory history(4, 4);
+    history.record("id-1", "nonce-1");
+    history.clear();
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), history.message_id_count());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), history.nonce_count());
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-1", "nonce-1"));
+}
+
+// An absent value is not a duplicate: a hello or a locally built message may
+// carry no id or nonce, and two of those must not collide.
+void
+MessageHistorySuite::testEmptyValueIsNotTracked()
+{
+    dqvn::MessageHistory history(4, 4);
+    CPPUNIT_ASSERT_NO_THROW(history.record("", ""));
+    CPPUNIT_ASSERT_NO_THROW(history.record("", ""));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), history.message_id_count());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), history.nonce_count());
+
+    // An empty value alongside a tracked one neither collides nor is recorded.
+    history.record("id-1", "nonce-1");
+    CPPUNIT_ASSERT_NO_THROW(history.record("", "nonce-2"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), history.message_id_count());
+}
+
+// ---- Message: seenBy validation and TTL clamp -----------------------------
+
+class MessageRelayValidationSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(MessageRelayValidationSuite);
+    CPPUNIT_TEST(testSeenByAbsentThrows);
+    CPPUNIT_TEST(testSeenByNamesOtherPeerThrows);
+    CPPUNIT_TEST(testSeenByNamesArrivingPeerPasses);
+    CPPUNIT_TEST(testSeenBySkippedWithoutPeerId);
+    CPPUNIT_TEST(testRememberAsSeenRecordsHistory);
+    CPPUNIT_TEST(testRememberAsSeenRefusesRepeat);
+    CPPUNIT_TEST(testRelayClampsOversizedTtl);
+    CPPUNIT_TEST(testRelayLeavesTtlAtMaxAlone);
+    CPPUNIT_TEST(testRelayWithoutMaxTtlDoesNotClamp);
+    CPPUNIT_TEST(testRelayZeroTtlIsNeverRaised);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testSeenByAbsentThrows();
+    void testSeenByNamesOtherPeerThrows();
+    void testSeenByNamesArrivingPeerPasses();
+    void testSeenBySkippedWithoutPeerId();
+    void testRememberAsSeenRecordsHistory();
+    void testRememberAsSeenRefusesRepeat();
+    void testRelayClampsOversizedTtl();
+    void testRelayLeavesTtlAtMaxAlone();
+    void testRelayWithoutMaxTtlDoesNotClamp();
+    void testRelayZeroTtlIsNeverRaised();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(MessageRelayValidationSuite);
+
+// A message whose seenBy was stripped must be refused: it cannot be attributed
+// to the connection it arrived on.
+void
+MessageRelayValidationSuite::testSeenByAbsentThrows()
+{
+    const dqvn::ComponentState state = make_state("node-origin");
+    dqvn::Message msg = make_message(state);
+    msg.header_mutable().seenBy.clear();
+
+    try {
+        msg.validate_seenby("node-relay");
+        CPPUNIT_FAIL("a message with an empty seenBy was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_SEENBY_INVALID, e.error());
+        CPPUNIT_ASSERT_EQUAL(32, e.error_num());
+    }
+}
+
+// A peer that strips its own id and presents another's must be refused.
+void
+MessageRelayValidationSuite::testSeenByNamesOtherPeerThrows()
+{
+    const dqvn::ComponentState state = make_state("node-origin");
+    dqvn::Message msg = make_message(state);
+    msg.header_mutable().seenBy.clear();
+    msg.header_mutable().seenBy.push_back("node-origin");
+    msg.header_mutable().seenBy.push_back("some-other-hop");
+
+    CPPUNIT_ASSERT_THROW(msg.validate_seenby("node-relay"),
+                         dqvn::ProtocolException);
+    CPPUNIT_ASSERT_THROW(msg.validate_without_signature(60, "node-relay"),
+                         dqvn::ProtocolException);
+}
+
+// The last seenBy entry names the peer the message arrived from: accepted.
+void
+MessageRelayValidationSuite::testSeenByNamesArrivingPeerPasses()
+{
+    const dqvn::ComponentState state = make_state("node-origin");
+    // A broadcast message starts at ttl 30, so it still has hops left after
+    // prepare_for_relay() decrements it for this hop.
+    dqvn::Message msg = make_broadcast_message(state);
+    msg.prepare_for_relay("node-relay");
+
+    CPPUNIT_ASSERT_EQUAL(std::string("node-relay"),
+                         msg.header().seenBy.back());
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_seenby("node-relay"));
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature(60, "node-relay"));
+}
+
+// An empty received_from_id skips the check: a hello or a locally built message
+// did not arrive over an established connection.
+void
+MessageRelayValidationSuite::testSeenBySkippedWithoutPeerId()
+{
+    const dqvn::ComponentState state = make_state("node-origin");
+    dqvn::Message msg = make_message(state);
+    msg.header_mutable().seenBy.clear();
+
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature(60));
+}
+
+// remember_as_seen records the message's id and nonce in the component's
+// history, so a later repeat is refused.
+void
+MessageRelayValidationSuite::testRememberAsSeenRecordsHistory()
+{
+    const dqvn::ComponentState state = make_state("node-origin");
+    dqvn::MessageHistory history(4, 4);
+
+    const dqvn::Message msg = make_message(state);
+    CPPUNIT_ASSERT(!msg.header().msgId.empty());
+    CPPUNIT_ASSERT(!msg.header().nonce.empty());
+    CPPUNIT_ASSERT_NO_THROW(msg.remember_as_seen(history));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), history.message_id_count());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), history.nonce_count());
+}
+
+void
+MessageRelayValidationSuite::testRememberAsSeenRefusesRepeat()
+{
+    const dqvn::ComponentState state = make_state("node-origin");
+    dqvn::MessageHistory history(4, 4);
+
+    // The same frame seen twice: a duplicate message id.
+    const dqvn::Message first = make_message(state);
+    first.remember_as_seen(history);
+
+    dqvn::Message duplicate = dqvn::Message::deserialize(first.serialize());
+    try {
+        duplicate.remember_as_seen(history);
+        CPPUNIT_FAIL("a duplicate frame was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_MESSAGEID_INVALID, e.error());
+    }
+
+    // A fresh frame carrying an already-seen nonce: a replay.
+    dqvn::Message replay = make_message(state);
+    replay.header_mutable().nonce = first.header().nonce;
+    try {
+        replay.remember_as_seen(history);
+        CPPUNIT_FAIL("a replayed nonce was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_NONCE_INVALID, e.error());
+    }
+}
+
+// Subtask b's worked example: a node configured with a maximum TTL of 30 that
+// receives ttl 99 relays the message with ttl 29.
+void
+MessageRelayValidationSuite::testRelayClampsOversizedTtl()
+{
+    const dqvn::ComponentState state = make_state("node-origin");
+    dqvn::Message msg = make_message(state);
+    msg.header_mutable().ttl = 99;
+
+    // Validation deliberately accepts an oversized ttl: the message still has
+    // to be handled, and the bound is applied when it is relayed.
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature(60));
+
+    msg.prepare_for_relay("node-relay", 30);
+    CPPUNIT_ASSERT_EQUAL(29, msg.header().ttl);
+}
+
+// A ttl at the maximum is not "over" it: it is only decremented for this hop.
+void
+MessageRelayValidationSuite::testRelayLeavesTtlAtMaxAlone()
+{
+    const dqvn::ComponentState state = make_state("node-origin");
+    dqvn::Message msg = make_message(state);
+    msg.header_mutable().ttl = 30;
+
+    msg.prepare_for_relay("node-relay", 30);
+    CPPUNIT_ASSERT_EQUAL(29, msg.header().ttl);
+
+    dqvn::Message below = make_message(state);
+    below.header_mutable().ttl = 5;
+    below.prepare_for_relay("node-relay", 30);
+    CPPUNIT_ASSERT_EQUAL(4, below.header().ttl);
+}
+
+// A max_ttl of 0 disables the clamp: the ttl is only decremented.
+void
+MessageRelayValidationSuite::testRelayWithoutMaxTtlDoesNotClamp()
+{
+    const dqvn::ComponentState state = make_state("node-origin");
+    dqvn::Message msg = make_message(state);
+    msg.header_mutable().ttl = 99;
+
+    msg.prepare_for_relay("node-relay");
+    CPPUNIT_ASSERT_EQUAL(98, msg.header().ttl);
+}
+
+// A message with no hops left must not be forwarded: the clamp never raises a
+// zero ttl.
+void
+MessageRelayValidationSuite::testRelayZeroTtlIsNeverRaised()
+{
+    const dqvn::ComponentState state = make_state("node-origin");
+    dqvn::Message msg = make_message(state);
+    msg.header_mutable().ttl = 0;
+
+    msg.prepare_for_relay("node-relay", 30);
+    CPPUNIT_ASSERT_EQUAL(0, msg.header().ttl);
+}

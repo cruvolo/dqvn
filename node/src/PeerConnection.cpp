@@ -631,11 +631,16 @@ PeerConnection::handle_frame(const std::string& line)
             return;
         }
 
+        // A message's seenBy must end with the peer that handed it to us; a
+        // message whose last hop is someone else -- or whose seenBy was
+        // stripped -- cannot be attributed to the connection it arrived on and
+        // is refused.  remote_id_ is that peer, established by its hello.  A
+        // hello is not relayed, so only the established dispatch checks this.
         try {
             if (from_peer) {
                 const crypto::Ed25519KeyPair peer_key =
                     crypto::Ed25519KeyPair::load_public_key_pem(remote_pubkey_pem_);
-                parsed->validate_incoming(peer_key, max_clock_skew_);
+                parsed->validate_incoming(peer_key, max_clock_skew_, remote_id_);
             } else {
                 // Relayed through a node-to-node link: the signature is the
                 // originator's, so verify it with the originator's own key.
@@ -643,7 +648,7 @@ PeerConnection::handle_frame(const std::string& line)
                 if (originator_key) {
                     const crypto::Ed25519KeyPair key =
                         crypto::Ed25519KeyPair::load_public_key_pem(*originator_key);
-                    parsed->validate_incoming(key, max_clock_skew_);
+                    parsed->validate_incoming(key, max_clock_skew_, remote_id_);
                 } else {
                     // No key for this originator, so the signature cannot be
                     // checked at all.  Accept the message on the strength of
@@ -653,7 +658,7 @@ PeerConnection::handle_frame(const std::string& line)
                                 << ": no public key for originator \"" << parsed->header().src
                                 << "\"; accepting the message relayed by " << remote_id_
                                 << " unverified";
-                    parsed->validate_without_signature(max_clock_skew_);
+                    parsed->validate_without_signature(max_clock_skew_, remote_id_);
                 }
             }
         } catch (const ProtocolException& e) {
@@ -663,6 +668,27 @@ PeerConnection::handle_frame(const std::string& line)
         } catch (const std::exception& e) {
             Log::warn() << "connection " << origin_ << ": message validation error: " << e.what();
             send_error_v1(parsed->header().msgId, ERR_INTERNAL, e.what());
+            return;
+        }
+
+        // Refuse a duplicate or replay: a msgId or nonce this node has already
+        // accepted must not be processed or relayed a second time.  The
+        // history belongs to the node (NodeState), so a repeat that arrives on
+        // another connection is refused as well.  An error_v1 is a reply and
+        // must never be answered with an error_v1 (each reply is a fresh
+        // message and the two nodes would spin), so a repeated one is dropped
+        // quietly instead of answered.
+        try {
+            parsed->remember_as_seen(node_.message_history());
+        } catch (const ProtocolException& e) {
+            if (msg_type == "error_v1") {
+                Log::warn() << "connection " << origin_
+                            << ": ignoring duplicate error_v1: " << e.what();
+                return;
+            }
+            Log::warn() << "connection " << origin_ << ": duplicate message refused: "
+                        << e.what();
+            send_error_v1(parsed->header().msgId, e.error_num(), e.what());
             return;
         }
 

@@ -920,12 +920,17 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
         return;
     }
 
+    // A message's seenBy must end with the peer that handed it to us; a
+    // message whose last hop is someone else -- or whose seenBy was stripped --
+    // cannot be attributed to the connection it arrived on and is refused.
+    // remote_id_ is that peer, established by its hello.  A hello is not
+    // relayed, so only the established dispatch checks this.
     try {
         if (from_peer) {
             const crypto::Ed25519KeyPair peer_key =
                 crypto::Ed25519KeyPair::load_public_key_pem(
                     remote_pubkey_pem_);
-            msg->validate_incoming(peer_key, maxClockSkew_);
+            msg->validate_incoming(peer_key, maxClockSkew_, remote_id_);
         } else {
             // Relayed through a node-to-node link: the signature is the
             // originator's, so verify it with the originator's own key.
@@ -935,7 +940,7 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
                 const crypto::Ed25519KeyPair key =
                     crypto::Ed25519KeyPair::load_public_key_pem(
                         *originator_key);
-                msg->validate_incoming(key, maxClockSkew_);
+                msg->validate_incoming(key, maxClockSkew_, remote_id_);
             } else {
                 // No key for this originator, so the signature cannot be
                 // checked at all.  Accept the message on the strength of the
@@ -945,7 +950,7 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
                             << "originator \"" << msg->header().src
                             << "\"; accepting the message relayed by "
                             << remote_id_ << " unverified";
-                msg->validate_without_signature(maxClockSkew_);
+                msg->validate_without_signature(maxClockSkew_, remote_id_);
             }
         }
     } catch (const ProtocolException& e) {
@@ -966,6 +971,27 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
                                + std::string(e.what()),
                                true, msg->header().msgId);
         return;
+    }
+
+    // Refuse a duplicate or replay: a msgId or nonce the component has already
+    // accepted must not be processed or relayed a second time.  The history
+    // belongs to the component (state_->message_history()), so a repeat that
+    // arrives on another connection is refused as well.  An error_v1 is a reply
+    // and must never be answered with an error_v1 (each reply is a fresh
+    // message and the two nodes would spin), so a repeated one is dropped
+    // quietly instead of answered.
+    if (state_ != nullptr) {
+        try {
+            msg->remember_as_seen(state_->message_history());
+        } catch (const ProtocolException& e) {
+            if (msg_type == "error_v1") {
+                Log::warn() << "outbound connection manager: ignoring duplicate error_v1: " << e.what();
+                return;
+            }
+            Log::warn() << "outbound connection manager: duplicate message refused: " << e.what();
+            send_error_v1(msg->header().msgId, e.error_num(), e.what());
+            return;
+        }
     }
 
     // A valid message from the peer resets the keepalive idle timer.
