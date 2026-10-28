@@ -288,11 +288,11 @@ namespace dqvn::crypto
             std::vector<uint8_t> priv = der_encode(pkey, true);
             std::vector<uint8_t> pub = der_encode(pkey, false);
             const int nbits = EVP_PKEY_bits(pkey);
-            if (nbits <= 0) {
-                EVP_PKEY_free(pkey);
+            // On failure the enclosing catch() owns the free; freeing here as
+            // well would double free pkey (it is not nulled first).
+            if (nbits <= 0)
                 throw std::runtime_error(KeyPair::openssl_error(
                     "crypto::RsaKeyPair: EVP_PKEY_bits failed"));
-            }
             const unsigned int bits = static_cast<unsigned int>(nbits);
             EVP_PKEY_free(pkey);
             pkey = nullptr;
@@ -325,11 +325,11 @@ namespace dqvn::crypto
         try {
             std::vector<uint8_t> pub = der_encode(pkey, false);
             const int nbits = EVP_PKEY_bits(pkey);
-            if (nbits <= 0) {
-                EVP_PKEY_free(pkey);
+            // On failure the enclosing catch() owns the free; freeing here as
+            // well would double free pkey (it is not nulled first).
+            if (nbits <= 0)
                 throw std::runtime_error(KeyPair::openssl_error(
                     "crypto::RsaKeyPair: EVP_PKEY_bits failed"));
-            }
             const unsigned int bits = static_cast<unsigned int>(nbits);
             EVP_PKEY_free(pkey);
             pkey = nullptr;
