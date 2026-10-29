@@ -32,9 +32,10 @@ namespace dqvn::crypto
 
         // The Argon2 parameters are the profile's: time cost is iterations,
         // memory cost is memory_mib expressed in KiB, and the lane count is
-        // parallelism.  The salt and the 32-byte (256-bit) output size match the
-        // POC (dqvn-poc/dqvn_generator.cpp, Argon2Params).
-        const uint32_t hash_len = 32;
+        // parallelism.  The salt and the 64-byte (512-bit) output size match the
+        // POC (dqvn-poc/dqvn_generator.cpp, Argon2Params).  The full raw hash
+        // is returned from this function.
+        const uint32_t hash_len = 64;
         // argon2's memory cost is a uint32_t count of KiB, so the profile's MiB
         // value must fit: memory_mib * 1024 silently wraps for a profile above
         // 4 TiB (memory_mib > 4194303), hashing with far less memory than

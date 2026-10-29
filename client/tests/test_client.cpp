@@ -772,10 +772,10 @@ public:
         // signature derive from that and the fixed key.  Any change to
         // normalization, hashing, or signing flips these and fails the test.
         CPPUNIT_ASSERT_EQUAL(
-            std::string("UuUovpwt-xxqKr3fISTg58OzMVF9rmW6Hp1BiF6Qvnk"),
+            std::string("fN26a18upbvVSoplCo5WXywlbTeyNnOLkzhdI7bCcCU"),
             sub["hashedQsoVariants"][0]["matchHash"].get<std::string>());
         CPPUNIT_ASSERT_EQUAL(
-            std::string("xRm1BxdREv8P5OWyg5yo1bKC58XhCSMSkLIzbq8gDvI"),
+            std::string("81OpdRxkLVYE3Le7MhrgclYghBCUmgkNi3wQoH4kuok"),
             sub["hashedQsoVariants"][0]["keypart"].get<std::string>());
         CPPUNIT_ASSERT_EQUAL(
             std::string("cvoBe06T36aGpl-kD0Rw4x_prawiML5eGJRV48gdVA8rzYOe8kgDVCG6jx0fGDbCB2lqc3WzarwJSJ8VttNjAA"),

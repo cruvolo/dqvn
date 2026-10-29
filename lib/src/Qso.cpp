@@ -561,17 +561,15 @@ namespace dqvn
             // that straddles a year boundary hashes each side under that year's
             // salt (the constant that must match between the two stations).
             const HashProfile profile = HashProfile::get_for_timestamp(ms.timestamp, profiles);
-            const std::vector<uint8_t> match_hash =
-                crypto::Hash::hash(ms.match_string, profile);
+            // The 512-bit long_hash returned by crypto::Hash::hash() is split into two parts.  The first part is
+            // the match_hash, which will be published.  The second part is the key, which is secret until a match
+            // is discovered and the two keyparts can be combined to recover the key.
+            const std::vector<uint8_t> long_hash = crypto::Hash::hash(ms.match_string, profile);
+            const std::vector<uint8_t> match_hash(long_hash.begin(), long_hash.begin() + 32); // first 256 bits
+            const std::vector<uint8_t> key(long_hash.begin() + 32, long_hash.end());          // 2nd half, 256 bits
+
             const std::string match_hash_b64 = Base64::encode_urlsafe(match_hash);
-
             Log::debug() << "match hash: " << match_hash_b64;
-
-            // key = SHA256(match_hash + "|" + match_string), as in the POC:
-            // the hash is published in the clear, but only a station that can
-            // produce the same match string can recompute the key.
-            const std::vector<uint8_t> key = crypto::Sha256::hash(
-                Bytes::from_string(match_hash_b64 + "|" + ms.match_string));
 
             const std::string encrypted_payload =
                 crypto::AesGcm::encrypt_b64(key, payload_bytes);

@@ -113,7 +113,7 @@ CryptoHashSuite::testKnownVector()
     const std::vector<uint8_t> out =
         dqvn::crypto::Hash::hash("K2CR|W1AW|20M|SSB|1767225600", poc_profile());
     CPPUNIT_ASSERT_EQUAL(
-        std::string("d920bd042532e22c7d7b4b9374e19d95bea6626ce5e86349740fc2797aaf518b"),
+        std::string("1f2431418f7887a340c018dbae5af4332016c84f66be4af5aa6c0accce967deb25a1fdb015f4a1ab907b8495ac2c38f9849d5d7ca0622d10e4dbcfea6db1f1ee"),
         dqvn::Bytes::to_hex(out));
 }
 
@@ -1654,19 +1654,19 @@ void
 QsoSubmissionSuite::testSubmissionStructure()
 {
     dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);    // 2026-08-10T14:30:59Z
-    q.set_awards({{"state", "CT"}});
-    const nlohmann::json sub = q.create_submission(kp, 3, 5, default_profiles());
+    dqvn::Qso q1("K1ABC", "W2DEF", "40m", "SSB", 1786372259);    // 2026-08-10T14:30:59Z
+    q1.set_awards({{"state", "CT"}});
+    const nlohmann::json sub1 = q1.create_submission(kp, 3, 5, default_profiles());
 
     // Top level: the per-bucket variants, the signature, and the public key.
-    CPPUNIT_ASSERT(sub.contains("hashedQsoVariants"));
-    CPPUNIT_ASSERT(sub.at("hashedQsoVariants").is_array());
-    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), sub.at("hashedQsoVariants").size());
-    CPPUNIT_ASSERT(sub.contains("signature"));
-    CPPUNIT_ASSERT(sub.contains("publicKey"));
+    CPPUNIT_ASSERT(sub1.contains("hashedQsoVariants"));
+    CPPUNIT_ASSERT(sub1.at("hashedQsoVariants").is_array());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), sub1.at("hashedQsoVariants").size());
+    CPPUNIT_ASSERT(sub1.contains("signature"));
+    CPPUNIT_ASSERT(sub1.contains("publicKey"));
 
     // publicKey is the keypair's SPKI PEM, exactly the form the POC publishes.
-    const std::string pub_pem = sub.at("publicKey").get<std::string>();
+    const std::string pub_pem = sub1.at("publicKey").get<std::string>();
     CPPUNIT_ASSERT_EQUAL(kp.public_key_pem(), pub_pem);
     CPPUNIT_ASSERT_EQUAL(ed25519_public_pem(kp.public_key()), pub_pem);
     const std::string begin_marker = "-----BEGIN PUBLIC KEY-----";
@@ -1675,13 +1675,13 @@ QsoSubmissionSuite::testSubmissionStructure()
 
     // The Ed25519 signature of the payload is 64 bytes: 86 URL-safe base64
     // chars without padding.
-    const std::string sig_b64 = sub.at("signature").get<std::string>();
+    const std::string sig_b64 = sub1.at("signature").get<std::string>();
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(86), sig_b64.size());
     check_urlsafe(sig_b64);
 
     // Each variant carries the match hash (32 bytes), the encrypted payload,
     // and one key fragment (32 bytes), all in the POC's wire format.
-    for (const nlohmann::json& variant : sub.at("hashedQsoVariants")) {
+    for (const nlohmann::json& variant : sub1.at("hashedQsoVariants")) {
         CPPUNIT_ASSERT(variant.contains("matchHash"));
         CPPUNIT_ASSERT(variant.contains("payload"));
         CPPUNIT_ASSERT(variant.contains("keypart"));
@@ -1694,28 +1694,45 @@ QsoSubmissionSuite::testSubmissionStructure()
         check_wire_payload(variant.at("payload").get<std::string>());
     }
 
-    // A peer who knows the match string can recompute the AES key directly
-    // from the published match hash (the fragments exist to keep *nodes* from
-    // decrypting, not the two stations): each variant must decrypt to the same
-    // signed QSO.  Variants and match strings are in the same bucket order.
-    const std::vector<dqvn::Qso::MatchString> strings = q.match_strings();
-    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), strings.size());
-    const nlohmann::json& variants = sub.at("hashedQsoVariants");
-    for (size_t i = 0; i < variants.size(); ++i) {
-        const std::string match_hash_b64 = variants[i].at("matchHash").get<std::string>();
-        const std::vector<uint8_t> key = dqvn::crypto::Sha256::hash(
-            dqvn::Bytes::from_string(match_hash_b64 + "|" + strings[i].match_string));
-        const std::vector<uint8_t> plaintext = dqvn::crypto::AesGcm::decrypt_b64(
-            key, variants[i].at("payload").get<std::string>());
-        const nlohmann::json dec = nlohmann::json::parse(dqvn::Bytes::to_string(plaintext));
-        CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), dec.at("my_call").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), dec.at("their_call").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(std::string("2026-08-10"), dec.at("utc_date").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(std::string("40m"), dec.at("band").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(std::string("SSB"), dec.at("mode").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(std::string("CT"),
-                             dec.at("awards").at("state").get<std::string>());
+    dqvn::crypto::Ed25519KeyPair kp2 = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::Qso q2("W2DEF", "K1ABC", "40m", "SSB", 1786372199);    // 2026-08-10T14:29:59Z -- 2 buckets overlap
+    q2.set_awards({{"state", "NY"}});
+    const nlohmann::json sub2 = q2.create_submission(kp2, 3, 5, default_profiles());
+
+    int matches = 0;
+    for (const nlohmann::json& v1 : sub1.at("hashedQsoVariants")) {
+        for (const nlohmann::json& v2 : sub2.at("hashedQsoVariants")) {
+            if (v1.at("matchHash").get<std::string>() == v2.at("matchHash").get<std::string>()) {
+                matches++;
+
+                // test key recovery and decode
+                const std::vector<uint8_t> keyfrag1 = dqvn::Base64::decode(v1.at("keypart").get<std::string>());
+                const std::vector<uint8_t> keyfrag2 = dqvn::Base64::decode(v2.at("keypart").get<std::string>());
+                const std::vector<uint8_t> key = dqvn::Bytes::xor_bytes(keyfrag1, keyfrag2);
+
+                const std::vector<uint8_t> plaintext1 =
+                    dqvn::crypto::AesGcm::decrypt_b64(key, v1.at("payload").get<std::string>());
+                const nlohmann::json dec1 = nlohmann::json::parse(dqvn::Bytes::to_string(plaintext1));
+                CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"),      dec1.at("my_call").get<std::string>());
+                CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"),      dec1.at("their_call").get<std::string>());
+                CPPUNIT_ASSERT_EQUAL(std::string("2026-08-10"), dec1.at("utc_date").get<std::string>());
+                CPPUNIT_ASSERT_EQUAL(std::string("40m"),        dec1.at("band").get<std::string>());
+                CPPUNIT_ASSERT_EQUAL(std::string("SSB"),        dec1.at("mode").get<std::string>());
+                CPPUNIT_ASSERT_EQUAL(std::string("CT"),         dec1.at("awards").at("state").get<std::string>());
+
+                const std::vector<uint8_t> plaintext2 =
+                    dqvn::crypto::AesGcm::decrypt_b64(key, v2.at("payload").get<std::string>());
+                const nlohmann::json dec2 = nlohmann::json::parse(dqvn::Bytes::to_string(plaintext2));
+                CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"),      dec2.at("my_call").get<std::string>());
+                CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"),      dec2.at("their_call").get<std::string>());
+                CPPUNIT_ASSERT_EQUAL(std::string("2026-08-10"), dec2.at("utc_date").get<std::string>());
+                CPPUNIT_ASSERT_EQUAL(std::string("40m"),        dec2.at("band").get<std::string>());
+                CPPUNIT_ASSERT_EQUAL(std::string("SSB"),        dec2.at("mode").get<std::string>());
+                CPPUNIT_ASSERT_EQUAL(std::string("NY"),         dec2.at("awards").at("state").get<std::string>());
+            }
+        }
     }
+    CPPUNIT_ASSERT_EQUAL(2, matches);
 }
 
 void
