@@ -60,6 +60,13 @@ namespace dqvn
         // placeholder such as %N (a monotonically increasing counter) or a
         // date placeholder (%Y%m%d, ...); without one a rotating backend keeps
         // reopening the same name.
+        //
+        // The sink's parent directory is created with mode 0755 and each file
+        // the backend opens is restricted to owner read/write (0600).  Without
+        // that, Boost.Log's own open (which honors only the process umask)
+        // would leave the file readable and writable according to the caller's
+        // umask -- typically 0644 in a foreground run, and 0644 on a file an
+        // older release created.
         struct FileSinkConfig
         {
             std::string path;            // log file path template

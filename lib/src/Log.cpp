@@ -19,6 +19,8 @@
 #include <boost/log/support/date_time.hpp>
 #include <boost/make_shared.hpp>
 
+#include "Platform.h"
+
 #include <filesystem>
 #include <iostream>
 #include <limits>
@@ -143,6 +145,49 @@ const struct GuardSinkInstaller
     }
 } g_guard_sink_installer;
 
+// The file-open handler for the file sink: it gives the log file the
+// owner-only mode (0600) the backend's open mode cannot express.
+//
+// Boost.Log's text_file_backend opens each log file itself, honoring only the
+// process umask -- often 0644 in a foreground run, and 0644 on a file an older
+// release created -- and its open handler is the only hook that sees the
+// underlying stream.  That handler receives just the std::ostream and not the
+// path, so this object remembers the backend and asks it for its current file
+// name (get_current_file_name(), which is valid from the moment the handler
+// runs).  It is a named class rather than a lambda so the state it captures is
+// declared and its behavior is visible in the debugger.
+//
+// operator() is called on the sink's own thread while the sink lock is held,
+// and it must not throw: an exception escaping it would propagate out of the
+// logging call (Boost.Log rethrows when no sink-level exception handler is
+// installed), and it must not log, since logging from inside a sink recurses.
+// Hence errors are swallowed.  The handler stays installed for the backend's
+// lifetime, which is the sink's, so the pointer is always valid when called.
+class LogFilePermissionSetter
+{
+public:
+    explicit LogFilePermissionSetter(
+        boost::log::sinks::text_file_backend* backend)
+        : backend_(backend)
+    {
+    }
+
+    void operator()(boost::log::sinks::text_file_backend::stream_type&) const
+    {
+        // Filesystem access can throw (get_current_file_name() converts a
+        // failed path conversion), so nothing may escape.
+        try {
+            const boost::filesystem::path current = backend_->get_current_file_name();
+            dqvn::Platform::instance().make_file_private(current.string());
+        } catch (...) {
+            // Best effort: the log file keeps the permissions the umask gave it.
+        }
+    }
+
+private:
+    boost::log::sinks::text_file_backend* backend_;
+};
+
 } // namespace
 
 Log::Stream::Stream(boost::log::record&& rec)
@@ -229,15 +274,13 @@ Log::init(const Config& config)
     if (config.file) {
         const FileSinkConfig& fc = *config.file;
 
-        // Create the log directory so the backend can open the file, and so
-        // the rotation collector has a target directory to scan.
+        // Create the log directory (0755, so it is traversable) so the backend
+        // can open the file, and so the rotation collector has a target
+        // directory to scan.
         const std::filesystem::path parent =
             std::filesystem::path(fc.path).parent_path();
         if (!parent.empty()) {
-            std::error_code ec;
-            std::filesystem::create_directories(parent, ec);
-            if (ec)
-                throw std::runtime_error("Log::init: cannot create log directory: " + ec.message());
+            dqvn::Platform::instance().create_directories(parent.string());
         }
 
         // rotation_size 0 means "never rotate" in FileSinkConfig, but Boost.Log
@@ -254,6 +297,14 @@ Log::init(const Config& config)
             boost::log::keywords::file_name = fc.path,
             boost::log::keywords::rotation_size = rotation_size,
             boost::log::keywords::auto_flush = fc.auto_flush);
+        // Boost.Log opens the file itself, with whatever mode its umask
+        // allows, and gives no way to pass a mode.  Its open handler runs right
+        // after each file is opened, on the sink's own thread inside the sink
+        // lock, so the log file is tightened to owner-only there and stays that
+        // way for every record.  The handler must not throw or log -- logging
+        // from inside a sink recurses -- so the permission change is the
+        // non-throwing form and a failure is swallowed rather than reported.
+        backend->set_open_handler(LogFilePermissionSetter(backend.get()));
         // Append to the log file on each startup instead of overwriting.
         backend->set_open_mode(std::ios_base::app);
 
