@@ -16,8 +16,13 @@
 #include <vector>
 
 #include "Config.h"
+#include "test_temp_dir.h"
 
 #include <cppunit/extensions/HelperMacros.h>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -46,6 +51,21 @@ read_text(const fs::path& path)
     return std::string((std::istreambuf_iterator<char>(in)),
                        std::istreambuf_iterator<char>());
 }
+
+#ifndef _WIN32
+// The permission bits of `path`, or 07777 on failure.  Permission assertions
+// are POSIX-only: Windows has no mode bits (only the read-only attribute).
+unsigned
+permission_bits(const fs::path& path)
+{
+    struct stat st {};
+    if (::stat(path.c_str(), &st) != 0)
+        return 07777;
+    return static_cast<unsigned>(st.st_mode & 07777);
+}
+#else
+# error "This test needs to be ported to this platform."
+#endif
 
 } // namespace
 
@@ -89,6 +109,8 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testRelayLimitDefaults);
     CPPUNIT_TEST(testRelayLimitRoundTrip);
     CPPUNIT_TEST(testRelayLimitsInvalid);
+    CPPUNIT_TEST(testConfigFileIsOwnerOnly);
+    CPPUNIT_TEST(testConfigWriteIsAtomic);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -132,6 +154,8 @@ public:
     void testRelayLimitDefaults();
     void testRelayLimitRoundTrip();
     void testRelayLimitsInvalid();
+    void testConfigFileIsOwnerOnly();
+    void testConfigWriteIsAtomic();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
@@ -1001,4 +1025,77 @@ ConfigSuite::testRelayLimitsInvalid()
     CPPUNIT_ASSERT_EQUAL(0, zero.client_initial_ttl_multihop());
     CPPUNIT_ASSERT_EQUAL(0, zero.client_num_message_ids_tracked());
     CPPUNIT_ASSERT_EQUAL(0, zero.client_num_nonces_tracked());
+}
+
+// The configuration file carries the node's and client's Ed25519 private keys,
+// so it must be owner-only (0600).  That has to hold both for the default file
+// written on first run and after save_identity() writes the generated keys,
+// and it must also tighten a file that was created world-readable before.
+void
+ConfigSuite::testConfigFileIsOwnerOnly()
+{
+#ifndef _WIN32
+    dqvn_test::TempDir scratch("dqvn-config-perm-");
+    const fs::path path = scratch.path() / "config.jsonc";
+
+    // First run: the default configuration is written 0600.
+    dqvn::config::Config cfg(path.string());
+    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+
+    // Identity generation writes the private key through save_identity(); the
+    // file stays 0600.
+    cfg.generate_node_identity(path.string());
+    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+
+    // Loading a file that already holds a private key tightens it even when
+    // nothing writes again: a node with an existing identity never rewrites
+    // the configuration, so the load path is the only place a legacy 0644
+    // file can be fixed.
+    CPPUNIT_ASSERT_EQUAL(0, ::chmod(path.c_str(), 0644));
+    CPPUNIT_ASSERT_EQUAL(0644u, permission_bits(path));
+    dqvn::config::Config loaded(path.string());
+    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+    (void)loaded;
+
+    // A file left world-readable (as earlier releases created it) is tightened
+    // by the next write rather than kept at 0644.
+    CPPUNIT_ASSERT_EQUAL(0, ::chmod(path.c_str(), 0644));
+    CPPUNIT_ASSERT_EQUAL(0644u, permission_bits(path));
+    cfg.save(path.string());
+    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+
+    // save_subscribe() writes through the same helper and is equally tight.
+    CPPUNIT_ASSERT_EQUAL(0, ::chmod(path.c_str(), 0644));
+    cfg.set_client_subscribe({"W1AW"});
+    cfg.save_subscribe(path.string());
+    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+#else
+# error "This test needs to be ported to this platform."
+#endif
+}
+
+// A save replaces the file atomically: no partial JSON is ever visible under
+// the final name, and no temporary is left behind.  This is what keeps a crash
+// or a full disk from destroying the identities stored in the file.
+void
+ConfigSuite::testConfigWriteIsAtomic()
+{
+    dqvn_test::TempDir scratch("dqvn-config-atomic-");
+    const fs::path path = scratch.path() / "config.jsonc";
+    dqvn::config::Config cfg(path.string());
+    cfg.set_callsign("K2CR");
+    cfg.save(path.string());
+
+    // The directory holds only the configuration file: the writer's mkstemp()
+    // temporary is renumbered over it before the call returns.
+    std::size_t entries = 0;
+    for (const auto& entry : fs::directory_iterator(scratch.path())) {
+        (void)entry;
+        ++entries;
+    }
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), entries);
+    CPPUNIT_ASSERT(fs::exists(path));
+    // The saved file is still complete, loadable JSON.
+    dqvn::config::Config reloaded(path.string());
+    CPPUNIT_ASSERT_EQUAL(std::string("K2CR"), reloaded.callsign());
 }

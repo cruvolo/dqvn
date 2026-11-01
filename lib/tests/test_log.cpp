@@ -5,6 +5,8 @@
 // optional ISO 8601 timestamps, the stdout/stderr console sink, and the
 // optional rotating file sink.
 
+#include <cstddef>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <regex>
@@ -14,8 +16,27 @@
 
 #include "Log.h"
 #include "Platform.h"
+#include "test_temp_dir.h"
 
 #include <cppunit/extensions/HelperMacros.h>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
+
+// The permission bits of `path`, or 07777 on failure.  Log-file permission
+// assertions are POSIX-only: Windows has no mode bits (only the read-only
+// attribute), so those tests are compiled out there.
+#ifndef _WIN32
+static unsigned
+permission_bits(const std::string& path)
+{
+    struct stat st {};
+    if (::stat(path.c_str(), &st) != 0)
+        return 07777;
+    return static_cast<unsigned>(st.st_mode & 07777);
+}
+#endif
 
 // A throwaway directory for log-file tests under the system temp directory.
 static std::string
@@ -78,6 +99,8 @@ class LogSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testResetStopsLogging);
     CPPUNIT_TEST(testBeforeInitLogsToStderr);
     CPPUNIT_TEST(testStringMethods);
+    CPPUNIT_TEST(testLogDirectoryPermissions);
+    CPPUNIT_TEST(testLogFilePermissions);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -93,6 +116,8 @@ public:
     void testResetStopsLogging();
     void testBeforeInitLogsToStderr();
     void testStringMethods();
+    void testLogDirectoryPermissions();
+    void testLogFilePermissions();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(LogSuite);
@@ -389,4 +414,72 @@ LogSuite::testStringMethods()
     CPPUNIT_ASSERT(contents.find("[warn] string warn") != std::string::npos);
     CPPUNIT_ASSERT(contents.find("[error] string error") != std::string::npos);
     CPPUNIT_ASSERT(contents.find("[fatal] string fatal") != std::string::npos);
+}
+
+// The log directory is created 0755 explicitly rather than left to the process
+// umask: a directory needs its execute bits to be traversable, and the daemon
+// runs with a restrictive umask that would otherwise make it 0700.
+void
+LogSuite::testLogDirectoryPermissions()
+{
+#ifndef _WIN32
+    // The log directory is created by Log::init (it does not exist yet), so
+    // this exercises the mode the library gives it.
+    dqvn_test::TempDir scratch("dqvn-log-perm-dir-");
+    const std::filesystem::path dir = scratch.path() / "logs";
+
+    Log::Config config;
+    config.iso_timestamps = false;
+    Log::FileSinkConfig file;
+    file.path = (dir / "perm-dir.log").string();
+    config.file = file;
+    Log::init(config);
+    Log::info() << "into a fresh directory";
+    Log::reset();
+
+    CPPUNIT_ASSERT(std::filesystem::is_directory(dir));
+    CPPUNIT_ASSERT_EQUAL(0755u, permission_bits(dir.string()));
+#else
+# error "This test needs to be ported to this platform."
+#endif
+}
+
+// Boost.Log opens the log file itself with the process umask, so the sink's
+// open handler tightens it to owner-only.  A pre-existing group/other-readable
+// file must be tightened on the next open, not left readable.
+void
+LogSuite::testLogFilePermissions()
+{
+#ifndef _WIN32
+    dqvn_test::TempDir scratch("dqvn-log-perm-file-");
+    const std::string path = (scratch.path() / "perm.log").string();
+
+    Log::Config config;
+    config.iso_timestamps = false;
+    Log::FileSinkConfig file;
+    file.path = path;
+    config.file = file;
+
+    Log::init(config);
+    Log::info() << "first run";
+    Log::reset();
+    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+
+    // Make it world-readable, as the old code would have left it, and confirm
+    // the next run through the same sink puts it back to 0600.
+    CPPUNIT_ASSERT_EQUAL(0, ::chmod(path.c_str(), 0644));
+    CPPUNIT_ASSERT_EQUAL(0644u, permission_bits(path));
+
+    Log::init(config);
+    Log::info() << "second run";
+    Log::reset();
+    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+
+    // Both runs' records survive: the open mode is still append.
+    const std::string contents = read_file(path);
+    CPPUNIT_ASSERT(contents.find("first run") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("second run") != std::string::npos);
+#else
+# error "This test needs to be ported to this platform."
+#endif
 }

@@ -20,7 +20,12 @@
 #include <ctime>
 #include <vector>
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
+
 #include "PeerCache.h"
+#include "test_temp_dir.h"
 #include "PublicIpAddress.h"
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -52,6 +57,19 @@ read_text(const fs::path& path)
     return std::string((std::istreambuf_iterator<char>(in)),
                        std::istreambuf_iterator<char>());
 }
+
+#ifndef _WIN32
+// The permission bits of `path`, or 07777 on failure.  Permission assertions
+// are POSIX-only: Windows has no mode bits (only the read-only attribute).
+unsigned
+permission_bits(const fs::path& path)
+{
+    struct stat st {};
+    if (::stat(path.c_str(), &st) != 0)
+        return 07777;
+    return static_cast<unsigned>(st.st_mode & 07777);
+}
+#endif
 
 // A peer at `address` on `port`, for constructing test expectations.
 dqvn::Peer
@@ -146,6 +164,8 @@ class PeerCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSetIdentityPubkeyNeverReplaces);
     CPPUNIT_TEST(testSetIdentityPubkeyAbsentId);
     CPPUNIT_TEST(testSetIdentityPubkeyPersistsAndReloads);
+    CPPUNIT_TEST(testCacheFileIsOwnerOnly);
+    CPPUNIT_TEST(testCacheWriteIsAtomic);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -224,6 +244,8 @@ public:
     void testSetIdentityPubkeyNeverReplaces();
     void testSetIdentityPubkeyAbsentId();
     void testSetIdentityPubkeyPersistsAndReloads();
+    void testCacheFileIsOwnerOnly();
+    void testCacheWriteIsAtomic();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(PeerCacheSuite);
@@ -1708,4 +1730,49 @@ PeerCacheSuite::testSetIdentityPubkeyPersistsAndReloads()
     CPPUNIT_ASSERT(info.has_value());
     CPPUNIT_ASSERT_EQUAL(std::string("key-a"), info->pubkey);
     CPPUNIT_ASSERT(reloaded.contains("test", peer));
+}
+
+// The peer cache records pinned peer public keys and addresses, so the file is
+// owner-only (0600), and a file left world-readable by an earlier release is
+// tightened on the next save.
+void
+PeerCacheSuite::testCacheFileIsOwnerOnly()
+{
+#ifndef _WIN32
+    dqvn_test::TempDir scratch("dqvn-peercache-perm-");
+    const fs::path path = scratch.path() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    CPPUNIT_ASSERT(cache.add("test", make_peer("10.9.9.9", 16230)));
+    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+
+    CPPUNIT_ASSERT_EQUAL(0, ::chmod(path.c_str(), 0644));
+    CPPUNIT_ASSERT(cache.add("test", make_peer("10.9.9.10", 16230)));
+    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+#else
+# error "This test needs to be ported to this platform."
+#endif
+}
+
+// A save replaces the file atomically: the JSON on disk is always complete and
+// no mkstemp() temporary is left behind.
+void
+PeerCacheSuite::testCacheWriteIsAtomic()
+{
+    dqvn_test::TempDir scratch("dqvn-peercache-atomic-");
+    const fs::path path = scratch.path() / "peer-cache.json";
+    {
+        dqvn::PeerCache cache(path.string());
+        CPPUNIT_ASSERT(cache.add("test", make_peer("10.9.9.11", 16230)));
+    }
+
+    // The directory holds only the cache file, and it parses as complete JSON.
+    std::size_t entries = 0;
+    for (const auto& entry : fs::directory_iterator(scratch.path())) {
+        (void)entry;
+        ++entries;
+    }
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), entries);
+
+    dqvn::PeerCache reloaded(path.string());
+    CPPUNIT_ASSERT(reloaded.contains("test", make_peer("10.9.9.11", 16230)));
 }
