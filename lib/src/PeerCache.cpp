@@ -13,8 +13,6 @@
 
 #include <algorithm>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
 #include <stdexcept>
 #include <ctime>
 #include <utility>
@@ -47,27 +45,6 @@ retry_backoff_seconds(int attempt_count)
 
 namespace
 {
-
-// Write `text` to `path`, creating the parent directory as needed.  Throws
-// std::runtime_error on failure.  Mirrors the write_file helper in Config.cpp.
-void
-write_file(const std::string& path, const std::string& text)
-{
-    const std::filesystem::path fs_path(path);
-    const std::filesystem::path parent = fs_path.parent_path();
-    if (!parent.empty()) {
-        std::error_code ec;
-        std::filesystem::create_directories(parent, ec);
-        if (ec)
-            throw std::runtime_error("PeerCache: cannot create cache directory: " + ec.message());
-    }
-    std::ofstream out(path, std::ios::binary);
-    if (!out)
-        throw std::runtime_error("PeerCache: cannot open " + path + " for writing");
-    out << text;
-    if (!out)
-        throw std::runtime_error("PeerCache: failed to write " + path);
-}
 
 // One JSON peer entry to a dqvn::Peer.  Throws nlohmann::json::exception
 // (missing key, wrong type) or boost::system::system_error (unparseable
@@ -457,7 +434,7 @@ PeerCache::save() const
         doc[network] = std::move(arr);
     }
     Log::debug() << "PeerCache: saving " << size() << " peers to " << path_;
-    write_file(path_, doc.dump(2) + "\n");
+    dqvn::Platform::instance().write_file_atomic(path_, doc.dump(2) + "\n");
 }
 
 std::map<Peer, PeerInfo>

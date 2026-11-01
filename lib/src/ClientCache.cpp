@@ -11,8 +11,6 @@
 #include <nlohmann/json.hpp>
 
 #include <filesystem>
-#include <fstream>
-#include <sstream>
 #include <stdexcept>
 #include <ctime>
 #include <utility>
@@ -24,29 +22,6 @@ namespace dqvn
 
 namespace
 {
-
-// Write `text` to `path`, creating the parent directory as needed.  Throws
-// std::runtime_error on failure.  Mirrors the write_file helper in PeerCache.cpp.
-void
-write_file(const std::string& path, const std::string& text)
-{
-    const std::filesystem::path fs_path(path);
-    const std::filesystem::path parent = fs_path.parent_path();
-    if (!parent.empty()) {
-        std::error_code ec;
-        std::filesystem::create_directories(parent, ec);
-        if (ec)
-            throw std::runtime_error("ClientCache: cannot create cache directory: "
-                                     + ec.message());
-    }
-    std::ofstream out(path, std::ios::binary);
-    if (!out)
-        throw std::runtime_error("ClientCache: cannot open " + path
-                                 + " for writing");
-    out << text;
-    if (!out)
-        throw std::runtime_error("ClientCache: failed to write " + path);
-}
 
 // Deserialize one client entry from JSON.  Missing fields default to
 // zero/empty for backward compatibility.
@@ -272,7 +247,7 @@ ClientCache::save() const
     }
     Log::debug() << "ClientCache: saving " << size() << " clients to "
                  << path_;
-    write_file(path_, doc.dump(2) + "\n");
+    dqvn::Platform::instance().write_file_atomic(path_, doc.dump(2) + "\n");
 }
 
 ClientInfo&
