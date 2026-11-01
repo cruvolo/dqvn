@@ -9,6 +9,7 @@
 
 #include "PublicIpAddress.h"
 
+#include <algorithm>
 #include <cstring>
 #include <cstdlib>
 #include <ctime>
@@ -65,6 +66,131 @@ namespace dqvn
         if (appdata == nullptr)
             throw std::runtime_error("WindowsPlatform::config_directory: APPDATA is not set");
         return (std::filesystem::path(appdata) / "dqvn").string();
+    }
+
+    // Windows access is governed by the access control list a new directory
+    // inherits from its parent, not by POSIX mode bits, so there is no 0755
+    // equivalent to set.  std::filesystem::create_directories creates each
+    // missing component and leaves existing ones (and their ACLs) alone.
+    void
+    WindowsPlatform::create_directories(const std::string& dir) const
+    {
+        if (dir.empty())
+            throw std::runtime_error("WindowsPlatform::create_directories: empty path");
+
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(dir), ec);
+        if (ec) {
+            throw std::runtime_error("WindowsPlatform::create_directories: cannot create "
+                                     + dir + ": " + ec.message());
+        }
+    }
+
+    // Write to a temporary in the destination directory, flush it, and replace
+    // the destination with MoveFileExA(MOVEFILE_REPLACE_EXISTING).  On NTFS that
+    // replacement is atomic, so a reader sees the complete old file or the
+    // complete new one and a failure before the replace leaves the old file
+    // untouched.  The new file inherits the directory's ACL.
+    void
+    WindowsPlatform::write_file_atomic(const std::string& path,
+                                       const std::string& text) const
+    {
+        const std::filesystem::path target(path);
+        const std::filesystem::path parent = target.parent_path();
+        if (!parent.empty())
+            create_directories(parent.string());
+
+        const std::string directory =
+            parent.empty() ? std::string(".") : parent.string();
+
+        // GetTempFileNameA creates a uniquely named zero-byte file in the
+        // destination directory.  The name need not be secret; the destination
+        // and its ACL are what matter.  A three-character prefix is used
+        // because that is all the API documents.
+        char temp_name[MAX_PATH + 1] = {0};
+        if (::GetTempFileNameA(directory.c_str(), "dqv", 0, temp_name) == 0) {
+            throw std::runtime_error(
+                "WindowsPlatform::write_file_atomic: GetTempFileNameA failed in "
+                + directory + ": error "
+                + std::to_string(static_cast<unsigned long>(::GetLastError())));
+        }
+
+        const HANDLE handle = ::CreateFileA(temp_name, GENERIC_WRITE, 0, nullptr,
+                                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                                            nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
+            const DWORD open_error = ::GetLastError();
+            ::DeleteFileA(temp_name);
+            throw std::runtime_error(
+                "WindowsPlatform::write_file_atomic: cannot open temporary file in "
+                + directory + ": error "
+                + std::to_string(static_cast<unsigned long>(open_error)));
+        }
+
+        bool written = true;
+        std::size_t offset = 0;
+        while (written && offset < text.size()) {
+            const DWORD chunk = static_cast<DWORD>(
+                std::min<std::size_t>(text.size() - offset,
+                                      static_cast<std::size_t>(1) << 30));
+            DWORD count = 0;
+            if (!::WriteFile(handle, text.data() + offset, chunk, &count, nullptr)
+                || count == 0) {
+                written = false;
+            } else {
+                offset += count;
+            }
+        }
+        if (written && !::FlushFileBuffers(handle))
+            written = false;
+        const DWORD write_error = written ? 0 : ::GetLastError();
+        ::CloseHandle(handle);
+        if (!written) {
+            ::DeleteFileA(temp_name);
+            throw std::runtime_error(
+                "WindowsPlatform::write_file_atomic: cannot write temporary file in "
+                + directory + ": error "
+                + std::to_string(static_cast<unsigned long>(write_error)));
+        }
+
+        if (::MoveFileExA(temp_name, path.c_str(),
+                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
+            const DWORD move_error = ::GetLastError();
+            ::DeleteFileA(temp_name);
+            throw std::runtime_error(
+                "WindowsPlatform::write_file_atomic: cannot replace " + path
+                + ": error "
+                + std::to_string(static_cast<unsigned long>(move_error)));
+        }
+    }
+
+    bool
+    WindowsPlatform::make_file_private(const std::string&) const
+    {
+        // FIXME TODO
+        // Windows has no per-file mode bits to set; access is governed by the
+        // ACL the file inherited from its directory.  There is nothing to
+        // tighten, so this reports success without changing anything.
+        return true;
+    }
+
+    bool
+    WindowsPlatform::file_is_private(const std::string&) const
+    {
+        // FIXME TODO
+        // Windows has no per-file mode bits; access is governed by the ACL the
+        // file inherited from its directory.  Report the file as private so a
+        // caller does not try to tighten a mode that does not exist.
+        return true;
+    }
+
+    bool
+    WindowsPlatform::is_root() const
+    {
+        // FIXME TODO
+        // An administrator token does not bypass file permissions the way POSIX
+        // root does, so there is no privileged-bypass case to report.
+        return false;
     }
 
     // Windows has no POSIX strptime, so this uses the standard-library

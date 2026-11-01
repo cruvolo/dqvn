@@ -72,6 +72,52 @@ namespace dqvn
         // std::runtime_error if the governing environment variable is not set.
         virtual std::string config_directory() const = 0;
 
+        // Create `dir` and any missing parent directories.  Each directory this
+        // call creates is given mode 0755 on POSIX: its owner may read, write,
+        // and search it, and other users may read and search it, so it can be
+        // traversed to reach the files inside but not modified.  A directory
+        // that already exists is not an error and keeps the permissions it
+        // has.  On Windows the directory inherits its access control list from
+        // its parent.  Throws std::runtime_error if a directory cannot be
+        // created or a path component exists as a non-directory.
+        virtual void create_directories(const std::string& dir) const = 0;
+
+        // Write `text` to `path` atomically and with owner-only access.  The
+        // text goes to a temporary file in the destination's directory, which
+        // is flushed to disk and then renamed over `path`, so a reader sees
+        // either the complete old file or the complete new file and a crash
+        // mid-write leaves the old file intact.  On POSIX the result has mode
+        // 0600 (owner read/write only); on Windows it inherits its directory's
+        // access control list.  The parent directory is created as needed.
+        // Throws std::runtime_error on failure; on failure `path` is left
+        // untouched and the temporary file is removed.
+        virtual void write_file_atomic(const std::string& path,
+                                       const std::string& text) const = 0;
+
+        // Restrict `path` to owner read/write access (mode 0600 on POSIX).
+        // Returns true on success and false on failure, leaving errno set on
+        // POSIX; this form does not throw, so it is usable where an exception
+        // is not allowed (the logging sink's file-open handler).  On Windows
+        // access is governed by the file's access control list, inherited from
+        // its directory, and there is no per-file mode to set, so this returns
+        // true without changing anything.
+        virtual bool make_file_private(const std::string& path) const = 0;
+
+        // True when `path` is accessible to its owner alone: on POSIX, when its
+        // permission bits grant nothing beyond owner read and write, so no
+        // group or other user can read or modify it.  On Windows, where access
+        // is governed by an access control list this layer does not inspect,
+        // this returns true, so callers do not try to tighten a file whose mode
+        // they cannot see.  A file that cannot be examined is reported as
+        // private, leaving a later open() to fail or succeed on its own.
+        virtual bool file_is_private(const std::string& path) const = 0;
+
+        // True when the process runs with superuser privileges: on POSIX, when
+        // its effective user ID is 0.  Windows returns false, since an
+        // administrator token does not bypass file permissions the way root
+        // does.  Tests use this to skip permission-denial cases root bypasses.
+        virtual bool is_root() const = 0;
+
         // Parse the leading portion of `input` as a timestamp described by
         // `format`, filling `result` with the broken-down time.  `format` uses
         // POSIX strptime(3) conversions (e.g. "%Y-%m-%d %H:%M:%S"); only the
@@ -153,14 +199,15 @@ namespace dqvn
 
         // Detach the process from the invoking terminal and run it as a
         // background daemon.  A daemon has no controlling terminal, runs from a
-        // stable working directory, inherits no umask, and holds no inherited
-        // file descriptors, so it survives the shell session that launched it.
+        // stable working directory, uses a restrictive umask rather than the
+        // caller's, and holds no inherited file descriptors, so it survives the
+        // shell session that launched it.
         //
         // Linux and macOS follow the classic POSIX recipe: fork and have the
         // parent exit, create a new session with setsid(), fork again so the
         // process is not a session leader (and so cannot reacquire a
-        // controlling terminal), chdir to "/", clear the umask, and close
-        // every file descriptor, reopening stdin, stdout, and stderr on
+        // controlling terminal), chdir to "/", set a restrictive umask, and
+        // close every file descriptor, reopening stdin, stdout, and stderr on
         // /dev/null.  On return the caller runs in the daemonized process with
         // its streams pointing at /dev/null.
         //

@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -45,6 +46,219 @@ namespace dqvn
     PosixPlatform::pid() const
     {
         return static_cast<int64_t>(::getpid());
+    }
+
+    namespace
+    {
+        // A mkstemp(3) temporary in the destination directory, removed on
+        // destruction unless commit() records that the caller renamed it into
+        // place.  The atomic writer uses this so every failure path -- a failed
+        // fchmod, write, fsync, close, or rename -- removes the temporary and
+        // leaves the destination untouched.
+        class ScopedTempFile
+        {
+        public:
+            // Create a unique temporary in `directory` and return its path in
+            // `name`.  mkstemp() creates the file 0600 regardless of the
+            // process umask.  Throws std::runtime_error if it cannot.
+            ScopedTempFile(const std::string& directory, std::string& name)
+                : name_(directory + "/.dqvn-tmp-XXXXXX")
+            {
+                fd_ = ::mkstemp(&name_[0]);
+                if (fd_ < 0) {
+                    throw std::runtime_error(
+                        "PosixPlatform::write_file_atomic: cannot create temporary file in "
+                        + directory + ": " + std::strerror(errno));
+                }
+                name = name_;
+            }
+
+            ~ScopedTempFile()
+            {
+                if (fd_ >= 0)
+                    ::close(fd_);
+                if (!committed_)
+                    ::unlink(name_.c_str());
+            }
+
+            ScopedTempFile(const ScopedTempFile&) = delete;
+            ScopedTempFile& operator=(const ScopedTempFile&) = delete;
+
+            int fd() const
+            {
+                return fd_;
+            }
+
+            // Close the file.  The descriptor is forgotten first so the
+            // destructor cannot close it a second time if close() reports an
+            // error; the temporary is still removed in that case.
+            void close()
+            {
+                const int fd = fd_;
+                fd_ = -1;
+                if (::close(fd) != 0) {
+                    throw std::runtime_error(
+                        "PosixPlatform::write_file_atomic: close " + name_ + ": "
+                        + std::strerror(errno));
+                }
+            }
+
+            // Keep the file: the caller has renamed it over the destination.
+            void commit()
+            {
+                committed_ = true;
+            }
+
+        private:
+            std::string name_;
+            int fd_ = -1;
+            bool committed_ = false;
+        };
+
+        // Write all of `text` to `fd`, retrying when a signal interrupts the
+        // call.  A write() of zero bytes with a nonzero count means the file
+        // system made no progress and would loop forever, so it is an error.
+        // Throws std::runtime_error on failure.
+        void
+        write_all(int fd, const std::string& text, const std::string& path)
+        {
+            std::size_t offset = 0;
+            while (offset < text.size()) {
+                const ssize_t n =
+                    ::write(fd, text.data() + offset, text.size() - offset);
+                if (n < 0) {
+                    if (errno == EINTR)
+                        continue;
+                    throw std::runtime_error(
+                        "PosixPlatform::write_file_atomic: write " + path + ": "
+                        + std::strerror(errno));
+                }
+                if (n == 0) {
+                    throw std::runtime_error(
+                        "PosixPlatform::write_file_atomic: short write to " + path);
+                }
+                offset += static_cast<std::size_t>(n);
+            }
+        }
+    }
+
+    // Create `dir` one component at a time.  mkdir() applies the process umask,
+    // and the daemon runs with a restrictive 0077, so each directory this call
+    // creates is chmod()ed to 0755 explicitly: its owner may read, write, and
+    // search it, and other users may read and search it (so it can be
+    // traversed) but not modify it.  An existing directory is left as it is,
+    // and a regular file where a directory is required is an error.
+    void
+    PosixPlatform::create_directories(const std::string& dir) const
+    {
+        if (dir.empty())
+            throw std::runtime_error("PosixPlatform::create_directories: empty path");
+
+        const std::filesystem::path path(dir);
+        std::filesystem::path current;
+        for (const std::filesystem::path& component : path) {
+            current /= component;
+            if (current == path.root_path())
+                continue;               // "/" always exists
+
+            if (::mkdir(current.c_str(), 0755) != 0) {
+                if (errno != EEXIST) {
+                    throw std::runtime_error(
+                        "PosixPlatform::create_directories: mkdir " + current.string()
+                        + ": " + std::strerror(errno));
+                }
+                struct stat st {};
+                if (::stat(current.c_str(), &st) != 0) {
+                    throw std::runtime_error(
+                        "PosixPlatform::create_directories: stat " + current.string()
+                        + ": " + std::strerror(errno));
+                }
+                if (!S_ISDIR(st.st_mode)) {
+                    throw std::runtime_error(
+                        "PosixPlatform::create_directories: " + current.string()
+                        + " exists and is not a directory");
+                }
+                continue;               // existing directory: keep its mode
+            }
+
+            // Only a directory this call created is widened; an existing one
+            // may have been given a deliberately narrower mode.
+            if (::chmod(current.c_str(), 0755) != 0) {
+                throw std::runtime_error(
+                    "PosixPlatform::create_directories: chmod " + current.string()
+                    + ": " + std::strerror(errno));
+            }
+        }
+    }
+
+    // Write `text` to a temporary file in the destination's directory, flush it
+    // to disk, close it, and rename() it over `path`.  rename() within one file
+    // system is atomic, so a reader sees either the complete old file or the
+    // complete new one, and a crash before the rename leaves the old file
+    // intact.  The temporary is created owner-only and stays that way, so the
+    // destination ends up 0600 as well.
+    void
+    PosixPlatform::write_file_atomic(const std::string& path,
+                                     const std::string& text) const
+    {
+        const std::filesystem::path target(path);
+        const std::filesystem::path parent = target.parent_path();
+        if (!parent.empty())
+            create_directories(parent.string());
+
+        const std::string directory =
+            parent.empty() ? std::string(".") : parent.string();
+        std::string temporary;
+        ScopedTempFile temp(directory, temporary);
+
+        if (::fchmod(temp.fd(), 0600) != 0) {
+            throw std::runtime_error("PosixPlatform::write_file_atomic: fchmod "
+                                     + temporary + ": " + std::strerror(errno));
+        }
+        write_all(temp.fd(), text, path);
+        if (::fsync(temp.fd()) != 0) {
+            throw std::runtime_error("PosixPlatform::write_file_atomic: fsync "
+                                     + temporary + ": " + std::strerror(errno));
+        }
+        temp.close();                   // on failure the temporary is removed
+
+        if (::rename(temporary.c_str(), path.c_str()) != 0) {
+            throw std::runtime_error("PosixPlatform::write_file_atomic: rename "
+                                     + temporary + " to " + path + ": "
+                                     + std::strerror(errno));
+        }
+        temp.commit();
+    }
+
+    // The non-throwing form, for callers that cannot handle an exception (the
+    // logging sink's file-open handler).  A failed chmod() leaves errno set for
+    // the caller to report if it chooses.
+    bool
+    PosixPlatform::make_file_private(const std::string& path) const
+    {
+        return ::chmod(path.c_str(), 0600) == 0;
+    }
+
+    // A file is private when its mode grants nothing beyond owner read and
+    // write, which is exactly what make_file_private() sets.  The check masks
+    // the file-type bits first so S_IFREG and friends cannot make an otherwise
+    // private file look shared.  A file that cannot be examined is reported as
+    // private, so the caller does not attempt a chmod() that would fail for the
+    // same reason.
+    bool
+    PosixPlatform::file_is_private(const std::string& path) const
+    {
+        struct stat st {};
+        if (::stat(path.c_str(), &st) != 0)
+            return true;
+        const mode_t kOwnerOnly = S_IRUSR | S_IWUSR;
+        return (st.st_mode & 07777 & ~kOwnerOnly) == 0;
+    }
+
+    bool
+    PosixPlatform::is_root() const
+    {
+        return ::geteuid() == 0;
     }
 
     // The BSD-origin timegm() extension is provided by both glibc and macOS
@@ -168,10 +382,10 @@ namespace dqvn
     // immediately; setsid() puts the child in a new session with no controlling
     // terminal; and the second fork guarantees the daemon is not a session
     // leader, so it can never reacquire a controlling terminal by opening a
-    // tty.  The daemon then runs from "/", inherits no umask, and holds no
-    // inherited file descriptors.  The forked parents use _exit() rather than
-    // exit() so they do not run atexit handlers or flush stdio buffers that
-    // belong to the daemon's own process state.
+    // tty.  The daemon then runs from "/", replaces the inherited umask with a
+    // restrictive one, and closes every inherited file descriptor.  The forked
+    // parents use _exit() rather than exit() so they do not run atexit handlers
+    // or flush stdio buffers that belong to the daemon's own process state.
     void
     PosixPlatform::daemonize() const
     {
@@ -198,8 +412,13 @@ namespace dqvn
                                      std::string(std::strerror(errno)));
 
         // Inheriting the caller's umask would give the daemon unpredictable
-        // file modes; clear it so the daemon's own mode arguments apply.
-        ::umask(0);
+        // file modes, so replace it with a restrictive one: anything the daemon
+        // creates without passing an explicit mode then defaults to owner-only.
+        // Code that needs a wider mode passes it explicitly (and, where the
+        // standard library applies the umask to a mode argument, sets it with
+        // chmod afterwards; see Platform::create_directories() and
+        // Platform::write_file_atomic()), so this floor does not mask those modes.
+        ::umask(0077);
 
         // Close every inherited descriptor.  sysconf(_SC_OPEN_MAX) reports the
         // current soft limit; cap the scan at a large-but-sane bound because a

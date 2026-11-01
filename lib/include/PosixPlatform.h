@@ -25,6 +25,12 @@ namespace dqvn
     public:
         std::string hostname() const override;
         int64_t pid() const override;
+        void create_directories(const std::string& dir) const override;
+        void write_file_atomic(const std::string& path,
+                               const std::string& text) const override;
+        bool make_file_private(const std::string& path) const override;
+        bool file_is_private(const std::string& path) const override;
+        bool is_root() const override;
         time_t timegm(struct tm& tm) const override;
         bool gmtime(int64_t timestamp, struct tm& result) const override;
         std::vector<std::string> public_ip_addresses() const override;

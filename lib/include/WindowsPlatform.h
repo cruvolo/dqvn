@@ -23,6 +23,12 @@ namespace dqvn
         std::string hostname() const override;
         int64_t pid() const override;
         std::string config_directory() const override;
+        void create_directories(const std::string& dir) const override;
+        void write_file_atomic(const std::string& path,
+                               const std::string& text) const override;
+        bool make_file_private(const std::string& path) const override;
+        bool file_is_private(const std::string& path) const override;
+        bool is_root() const override;
         size_t strptime(const std::string& input,
                         const std::string& format,
                         struct tm& result) const override;
