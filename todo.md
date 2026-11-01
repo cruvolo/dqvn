@@ -1,5 +1,7 @@
 # Design questions To Do
 
+[ ] move private keys out of config file
+[ ] configurable permissions on config files, logs, etc.
 [ ] change HashProfile first year/last year to first date/last date
 [ ] change HashProfile to have nested params everywhere, allows easier changes
     for a future hash algo that is not argon2id.
