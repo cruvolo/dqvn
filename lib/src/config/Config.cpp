@@ -5,7 +5,9 @@
 
 #include "Util.h"
 
+#include <cerrno>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -175,28 +177,24 @@ read_file(const std::string& path)
     return contents.str();
 }
 
-// Write `text` to `path`, creating the parent directory as needed.  Throws
-// std::runtime_error on failure.
-void
-write_file(const std::string& path, const std::string& text)
+// True when the document holds either identity private key.  Such a file must
+// be readable by its owner alone; a file without keys may be readable by
+// others deliberately, so it is left alone.
+bool
+key_present(const nlohmann::json& document, const char* parent, const char* key)
 {
-    const std::filesystem::path fs_path(path);
-    // A bare filename has no parent directory to create; create_directories("")
-    // would fail with an error, so only create a parent when one actually
-    // exists.
-    const std::filesystem::path parent = fs_path.parent_path();
-    if (!parent.empty()) {
-        std::error_code ec;
-        std::filesystem::create_directories(parent, ec);
-        if (ec)
-            throw std::runtime_error("Config: cannot create config directory: " + ec.message());
+    if (!document.contains(parent) || !document[parent].is_object()
+        || !document[parent].contains(key) || !document[parent][key].is_string()) {
+        return false;
     }
-    std::ofstream out(path, std::ios::binary);
-    if (!out)
-        throw std::runtime_error("Config: cannot open " + path + " for writing");
-    out << text;
-    if (!out)
-        throw std::runtime_error("Config: failed to write " + path);
+    return !document[parent][key].get<std::string>().empty();
+}
+
+bool
+document_has_private_key(const nlohmann::json& document)
+{
+    return key_present(document, "node", "nodeKeyPair")
+        || key_present(document, "client", "clientKeyPair");
 }
 
 // Map one config-file hash profile entry (nested "params" object) to a
@@ -312,7 +310,7 @@ Config::load(const std::string& path)
         throw std::runtime_error("Config: cannot check " + path + ": " + ec.message());
     if (!exists) {
         Log::info() << "Writing default configuration to " << path;
-        write_file(path, default_config_text());
+        dqvn::Platform::instance().write_file_atomic(path, default_config_text());
     }
 
     Log::info() << "Loading configuration from " << path;
@@ -346,6 +344,24 @@ Config::load(const std::string& path)
         throw std::runtime_error("Config: invalid configuration in " + path + ": " + e.what());
     }
 
+    // A configuration written by an earlier release may hold the private key
+    // in a world-readable file.  Writes through write_file_atomic() now create
+    // 0600 and the rename carries that mode to the destination, but a node
+    // that already has an identity never rewrites the file, so tighten it here
+    // as well.  Only files that actually carry a key are touched: a key-less
+    // configuration may have been made readable deliberately.  The platform
+    // decides whether the file is already owner-only; on Windows it always is,
+    // since access there is governed by the inherited ACL rather than a mode.
+    if (document_has_private_key(document_)
+        && !dqvn::Platform::instance().file_is_private(path)) {
+        if (dqvn::Platform::instance().make_file_private(path))
+            Log::warn() << "Config: tightened permissions on " << path
+                        << " (it held a private key and was readable by others)";
+        else
+            Log::warn() << "Config: cannot restrict permissions on " << path
+                        << ": " << std::strerror(errno);
+    }
+
     // Report the effective settings an operator looks for at startup.  The
     // log directory is the resolved path, %%CONFIGDIR%% expanded, since that is
     // what gets created and written to.
@@ -357,7 +373,7 @@ void
 Config::save(const std::string& path) const
 {
     Log::info() << "Saving configuration to " << path;
-    write_file(path, document_.dump(2) + "\n");
+    dqvn::Platform::instance().write_file_atomic(path, document_.dump(2) + "\n");
 }
 
 std::string
@@ -1128,7 +1144,7 @@ Config::save_subscribe(const std::string& path) const
     }
 
     if (modified)
-        write_file(path, text);
+        dqvn::Platform::instance().write_file_atomic(path, text);
 }
 
 std::string
@@ -1278,7 +1294,7 @@ Config::save_identity(const std::string& path) const
     }
 
     if (modified)
-        write_file(path, text);
+        dqvn::Platform::instance().write_file_atomic(path, text);
 }
 
 std::vector<Network>
