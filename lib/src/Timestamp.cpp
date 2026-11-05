@@ -44,6 +44,7 @@ namespace dqvn
             Platform& platform = Platform::instance();
             struct tm tm = {};
             for (size_t i = 0; i < nformats; ++i) {
+                tm = {};
                 if (platform.strptime(timestamp, formats[i], tm) != 0) {
                     // timegm() reports failure as (time_t)-1 with errno set, but
                     // (time_t)-1 is also the valid value for 1969-12-31 23:59:59
