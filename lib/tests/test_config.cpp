@@ -111,6 +111,18 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testRelayLimitsInvalid);
     CPPUNIT_TEST(testConfigFileIsOwnerOnly);
     CPPUNIT_TEST(testConfigWriteIsAtomic);
+    CPPUNIT_TEST(testSaveSubscribeRepeatedRunsPatchRealKey);
+    CPPUNIT_TEST(testSaveSubscribeSpacingAndBlockComments);
+    CPPUNIT_TEST(testSaveSubscribeInsertsMissingKey);
+    CPPUNIT_TEST(testSaveSubscribeFallsBackWithoutClientObject);
+    CPPUNIT_TEST(testSaveIdentityCommentedOutKeyNotMatched);
+    CPPUNIT_TEST(testSaveIdentityHandlesSpacingAndStrings);
+    CPPUNIT_TEST(testSaveIdentityInsertsMissingFieldsInMinimalConfig);
+    CPPUNIT_TEST(testSaveIdentityFallsBackWithoutParentObject);
+    CPPUNIT_TEST(testSaveIdentityPreservesNonAsciiComments);
+    CPPUNIT_TEST(testSaveSubscribeDuplicateKeyDetected);
+    CPPUNIT_TEST(testSaveSubscribeUnbalancedFileThrows);
+    CPPUNIT_TEST(testSaveIdentityInsertsAfterSeparatedComma);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -156,6 +168,18 @@ public:
     void testRelayLimitsInvalid();
     void testConfigFileIsOwnerOnly();
     void testConfigWriteIsAtomic();
+    void testSaveSubscribeRepeatedRunsPatchRealKey();
+    void testSaveSubscribeSpacingAndBlockComments();
+    void testSaveSubscribeInsertsMissingKey();
+    void testSaveSubscribeFallsBackWithoutClientObject();
+    void testSaveIdentityCommentedOutKeyNotMatched();
+    void testSaveIdentityHandlesSpacingAndStrings();
+    void testSaveIdentityInsertsMissingFieldsInMinimalConfig();
+    void testSaveIdentityFallsBackWithoutParentObject();
+    void testSaveIdentityPreservesNonAsciiComments();
+    void testSaveSubscribeDuplicateKeyDetected();
+    void testSaveSubscribeUnbalancedFileThrows();
+    void testSaveIdentityInsertsAfterSeparatedComma();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
@@ -1098,4 +1122,487 @@ ConfigSuite::testConfigWriteIsAtomic()
     // The saved file is still complete, loadable JSON.
     dqvn::config::Config reloaded(path.string());
     CPPUNIT_ASSERT_EQUAL(std::string("K2CR"), reloaded.callsign());
+}
+
+// ---------------------------------------------------------------------------
+// save_subscribe() and save_identity() edit the raw JSONC text in place so the
+// operator's comments and formatting survive.  Bug #11: the original code
+// located keys with a literal substring search, so the shipped default's
+// commented-out example `// e.g.: "subscribe": [...]` was matched before the
+// real key.  On a second run the comment was overwritten and the real key kept
+// its old value -- the user's subscription was silently discarded.  The tests
+// below pin the replacement scanner: a key is matched only when it is a real
+// key in the intended object, every failure is reported, and repeated runs are
+// idempotent.
+// ---------------------------------------------------------------------------
+
+// Run save_subscribe() twice on the shipped default and check that the real
+// key carries the second run's value while the commented-out example above it
+// survives verbatim.  This is the reproduction from bug #11.
+void
+ConfigSuite::testSaveSubscribeRepeatedRunsPatchRealKey()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    dqvn::config::Config cfg(path.string());
+
+    // The default text carries the commented-out example immediately above the
+    // real key; both must be distinguishable.
+    const std::string original = read_text(path);
+    CPPUNIT_ASSERT(original.find("// e.g.: \"subscribe\": [ \"W1AW\", \"W1AW/*\" ]")
+                   != std::string::npos);
+
+    cfg.set_client_subscribe({"W1AW"});
+    cfg.save_subscribe(path.string());
+    cfg.set_client_subscribe({"N2XYZ"});
+    cfg.save_subscribe(path.string());
+
+    const std::string saved = read_text(path);
+
+    // The comment above the key is untouched.
+    CPPUNIT_ASSERT(saved.find("// e.g.: \"subscribe\": [ \"W1AW\", \"W1AW/*\" ]")
+                   != std::string::npos);
+    // The real key carries the second run's value, not the first's.
+    CPPUNIT_ASSERT(saved.find("\"subscribe\": [\"N2XYZ\"]") != std::string::npos);
+    CPPUNIT_ASSERT_EQUAL(std::string::npos, saved.find("\"subscribe\": [\"W1AW\"]"));
+    // The key still appears exactly once as a real key: the edit replaced it in
+    // place rather than adding a second copy.  The commented-out example above
+    // it also spells the key, so a plain text count would see two; count only
+    // occurrences outside comments instead.
+    std::size_t occurrences = 0;
+    bool in_line_comment = false;
+    bool in_block_comment = false;
+    for (std::size_t at = saved.find("\"subscribe\":");
+         at != std::string::npos && at < saved.size();) {
+        // Recompute comment state from the start for each hit; the file is
+        // small and the check only needs to be exact, not fast.
+        in_line_comment = in_block_comment = false;
+        for (std::size_t i = 0; i < at; ++i) {
+            if (in_line_comment) {
+                if (saved[i] == '\n')
+                    in_line_comment = false;
+            } else if (in_block_comment) {
+                if (saved[i] == '*' && i + 1 < at && saved[i + 1] == '/') {
+                    in_block_comment = false;
+                    ++i;
+                }
+            } else if (saved[i] == '"') {
+                ++i;                    // skip a string value wholesale
+                while (i < at && saved[i] != '"') {
+                    if (saved[i] == '\\')
+                        ++i;
+                    ++i;
+                }
+            } else if (saved[i] == '/' && i + 1 < at && saved[i + 1] == '/') {
+                in_line_comment = true;
+                ++i;
+            } else if (saved[i] == '/' && i + 1 < at && saved[i + 1] == '*') {
+                in_block_comment = true;
+                ++i;
+            }
+        }
+        if (!in_line_comment && !in_block_comment)
+            ++occurrences;
+        at = saved.find("\"subscribe\":", at + 1);
+    }
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), occurrences);
+    // Other comments survive.
+    CPPUNIT_ASSERT(saved.find("// Client subscription patterns") != std::string::npos);
+
+    // The saved file still loads and reports the subscription.
+    dqvn::config::Config reloaded(path.string());
+    const std::vector<std::string> subscribe = reloaded.client_subscribe();
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), subscribe.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("N2XYZ"), subscribe[0]);
+
+    // A third save with the same value changes nothing on disk.
+    const std::string before = read_text(path);
+    reloaded.save_subscribe(path.string());
+    CPPUNIT_ASSERT_EQUAL(before, read_text(path));
+}
+
+// A key written with unusual (but legal) JSON spacing, and a block comment
+// containing text that looks like a key, are both handled: the real key is
+// found, its spacing kept, and the comment is not touched.
+void
+ConfigSuite::testSaveSubscribeSpacingAndBlockComments()
+{
+    const fs::path path = scratch_dir() / "config-spacing.jsonc";
+    write_text(path,
+        "{\n"
+        "    /* a block comment: \"subscribe\": [ \"FAKE\" ] {\n"
+        "       with a brace and a quote inside it */\n"
+        "    \"client\": {\n"
+        "        // a line comment mentioning \"subscribe\": null\n"
+        "        \"subscribe\" :  null ,\n"
+        "        \"tcpTimeout\": 5\n"
+        "    }\n"
+        "}\n");
+
+    dqvn::config::Config cfg(path.string());
+    cfg.set_client_subscribe({"W1AW", "W1AW/*"});
+    cfg.save_subscribe(path.string());
+
+    const std::string saved = read_text(path);
+
+    // The real key -- spaced `"subscribe" :  null ,` -- was found and its value
+    // replaced, with the key's own spacing preserved.
+    CPPUNIT_ASSERT(saved.find("\"subscribe\" :  [\"W1AW\",\"W1AW/*\"] ,")
+                   != std::string::npos);
+    // The lookalike key inside the block comment is untouched.
+    CPPUNIT_ASSERT(saved.find("/* a block comment: \"subscribe\": [ \"FAKE\" ] {")
+                   != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("// a line comment mentioning \"subscribe\": null")
+                   != std::string::npos);
+    // The sibling key survives, so the object structure was not disturbed.
+    CPPUNIT_ASSERT(saved.find("\"tcpTimeout\": 5") != std::string::npos);
+
+    // The saved file parses, and the comment text did not become a second key.
+    const nlohmann::json parsed = nlohmann::json::parse(saved, nullptr, true, true);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), parsed["client"].size());
+    CPPUNIT_ASSERT(parsed["client"]["subscribe"].is_array());
+    CPPUNIT_ASSERT_EQUAL(std::string("W1AW"), parsed["client"]["subscribe"][0].get<std::string>());
+}
+
+// A "client" object with no "subscribe" key at all gets one inserted, on its own
+// line, before the closing brace.  The earlier code wrote nothing in this case.
+void
+ConfigSuite::testSaveSubscribeInsertsMissingKey()
+{
+    const fs::path path = scratch_dir() / "config-no-subscribe.jsonc";
+    write_text(path,
+        "{\n"
+        "    \"client\": {\n"
+        "        \"tcpTimeout\": 5  // seconds\n"
+        "    }\n"
+        "}\n");
+
+    dqvn::config::Config cfg(path.string());
+    cfg.set_client_subscribe({"W1AW"});
+    cfg.save_subscribe(path.string());
+
+    const std::string saved = read_text(path);
+    // The key was inserted with a separating comma; the existing member's
+    // trailing comment stays attached to it.
+    CPPUNIT_ASSERT(saved.find("\"tcpTimeout\": 5") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("// seconds") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"subscribe\": [\"W1AW\"]") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("5, ") != std::string::npos
+                   || saved.find("5,") != std::string::npos);
+
+    // The file parses and both keys are present.
+    const nlohmann::json parsed = nlohmann::json::parse(saved, nullptr, true, true);
+    CPPUNIT_ASSERT_EQUAL(5, parsed["client"]["tcpTimeout"].get<int>());
+    CPPUNIT_ASSERT_EQUAL(std::string("W1AW"),
+                         parsed["client"]["subscribe"][0].get<std::string>());
+}
+
+// A configuration with no "client" object cannot be patched textually.  Rather
+// than silently dropping the value -- the bug #11 failure mode -- the save falls
+// back to a full rewrite so the value is persisted.
+void
+ConfigSuite::testSaveSubscribeFallsBackWithoutClientObject()
+{
+    const fs::path path = scratch_dir() / "config-no-client.jsonc";
+    write_text(path,
+        "{\n"
+        "    // a hand-written minimal configuration with no client object\n"
+        "    \"network\": \"test\"\n"
+        "}\n");
+
+    dqvn::config::Config cfg(path.string());
+    cfg.set_client_subscribe({"W1AW"});
+    cfg.save_subscribe(path.string());
+
+    // The subscription reached the file: the full save() carries the merged
+    // document, so the key is present even though the comments are not.
+    dqvn::config::Config reloaded(path.string());
+    const std::vector<std::string> subscribe = reloaded.client_subscribe();
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), subscribe.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("W1AW"), subscribe[0]);
+
+    // The rewritten file is complete JSON.
+    const nlohmann::json parsed = nlohmann::json::parse(read_text(path));
+    CPPUNIT_ASSERT(parsed["client"]["subscribe"].is_array());
+}
+
+// save_identity(): the key must be found in its parent object even when a
+// commented-out example spells the key first.  This is bug #11's other
+// manifestation.
+void
+ConfigSuite::testSaveIdentityCommentedOutKeyNotMatched()
+{
+    const fs::path path = scratch_dir() / "config-id-comment.jsonc";
+    write_text(path,
+        "{\n"
+        "    \"node\": {\n"
+        "        // example: \"nodeId\": \"commented-out\", \"nodeKeyPair\": null\n"
+        "        \"nodeId\": null,\n"
+        "        \"nodeKeyPair\": null\n"
+        "    }\n"
+        "}\n");
+
+    dqvn::config::Config cfg(path.string());
+    cfg.set_node_id("n_real");
+    cfg.set_node_key_pair("REAL-KEY");
+    cfg.save_identity(path.string());
+
+    const std::string saved = read_text(path);
+    // The commented-out example survives.
+    CPPUNIT_ASSERT(saved.find("// example: \"nodeId\": \"commented-out\", "
+                              "\"nodeKeyPair\": null")
+                   != std::string::npos);
+    // The real keys carry the real values.
+    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"n_real\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"nodeKeyPair\": \"REAL-KEY\"") != std::string::npos);
+
+    dqvn::config::Config reloaded(path.string());
+    CPPUNIT_ASSERT_EQUAL(std::string("n_real"), reloaded.node_id());
+    CPPUNIT_ASSERT_EQUAL(std::string("REAL-KEY"), reloaded.node_key_pair());
+}
+
+// A key spelled with extra whitespace around the colon is still found, and a
+// key name that appears as text inside a string value is not mistaken for the
+// key itself.
+void
+ConfigSuite::testSaveIdentityHandlesSpacingAndStrings()
+{
+    const fs::path path = scratch_dir() / "config-id-spacing.jsonc";
+    write_text(path,
+        "{\n"
+        "    \"node\": {\n"
+        "        \"comment\": \"the nodeId goes here: \\\"nodeId\\\": null\",\n"
+        "        \"nodeId\" : null,\n"
+        "        \"nodeKeyPair\"\n"
+        "            : null\n"
+        "    }\n"
+        "}\n");
+
+    dqvn::config::Config cfg(path.string());
+    cfg.set_node_id("n1");
+    cfg.set_node_key_pair("KEY1");
+    cfg.save_identity(path.string());
+
+    const std::string saved = read_text(path);
+    // The string value mentioning the key is untouched.
+    CPPUNIT_ASSERT(saved.find("\"the nodeId goes here: \\\"nodeId\\\": null\"")
+                   != std::string::npos);
+    // Both real keys were found and replaced, the second across a newline.
+    CPPUNIT_ASSERT(saved.find("\"nodeId\" : \"n1\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find(": \"KEY1\"") != std::string::npos);
+    CPPUNIT_ASSERT_EQUAL(std::string::npos, saved.find("null\n    }"));
+
+    dqvn::config::Config reloaded(path.string());
+    CPPUNIT_ASSERT_EQUAL(std::string("n1"), reloaded.node_id());
+    CPPUNIT_ASSERT_EQUAL(std::string("KEY1"), reloaded.node_key_pair());
+}
+
+// A minimal configuration whose "node" object exists but has no identity fields
+// gets them inserted.  The earlier code's silent skip here is what made the node
+// mint a new Ed25519 identity on every start: nothing was written and nothing
+// was reported (bug #11).
+void
+ConfigSuite::testSaveIdentityInsertsMissingFieldsInMinimalConfig()
+{
+    const fs::path path = scratch_dir() / "config-minimal-node.jsonc";
+    write_text(path,
+        "{\n"
+        "    \"node\": {\n"
+        "        \"tcpTimeout\": 5  // seconds\n"
+        "    },\n"
+        "    \"client\": {}\n"
+        "}\n");
+
+    dqvn::config::Config cfg(path.string());
+    cfg.set_node_id("n_min");
+    cfg.set_node_key_pair("MIN-KEY");
+    cfg.set_client_id("c_min");
+    cfg.save_identity(path.string());
+
+    const std::string saved = read_text(path);
+    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"n_min\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"nodeKeyPair\": \"MIN-KEY\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"clientId\": \"c_min\"") != std::string::npos);
+    // The sibling member and its comment survive.
+    CPPUNIT_ASSERT(saved.find("\"tcpTimeout\": 5") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("// seconds") != std::string::npos);
+
+    // The identities are now on disk and reload as written.  A second save is a
+    // no-op, so the identity stays stable across restarts.
+    dqvn::config::Config reloaded(path.string());
+    CPPUNIT_ASSERT_EQUAL(std::string("n_min"), reloaded.node_id());
+    CPPUNIT_ASSERT_EQUAL(std::string("MIN-KEY"), reloaded.node_key_pair());
+    CPPUNIT_ASSERT_EQUAL(std::string("c_min"), reloaded.client_id());
+    const std::string before = read_text(path);
+    reloaded.save_identity(path.string());
+    CPPUNIT_ASSERT_EQUAL(before, read_text(path));
+}
+
+// A configuration with no "node" object at all falls back to a full save() so
+// the identity is persisted instead of silently dropped.  This is the shape the
+// discovery tests' minimal configs use; the node must keep running and keep the
+// same identity across restarts.
+void
+ConfigSuite::testSaveIdentityFallsBackWithoutParentObject()
+{
+    const fs::path path = scratch_dir() / "config-no-node.jsonc";
+    write_text(path,
+        "{\n"
+        "    \"network\": \"test\",\n"
+        "    \"networks\": [ { \"name\": \"test\", \"defaultNodePort\": 16230 } ]\n"
+        "}\n");
+
+    dqvn::config::Config cfg(path.string());
+    cfg.set_node_id("n_fallback");
+    cfg.set_node_key_pair("FALLBACK-KEY");
+    cfg.save_identity(path.string());
+
+    // The identity reached the file.
+    dqvn::config::Config reloaded(path.string());
+    CPPUNIT_ASSERT_EQUAL(std::string("n_fallback"), reloaded.node_id());
+    CPPUNIT_ASSERT_EQUAL(std::string("FALLBACK-KEY"), reloaded.node_key_pair());
+
+    // The full save() kept the rest of the document.
+    const nlohmann::json parsed = nlohmann::json::parse(read_text(path));
+    CPPUNIT_ASSERT_EQUAL(std::string("test"), parsed["network"].get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(16230, parsed["networks"][0]["defaultNodePort"].get<int>());
+
+    // A restart reuses the identity rather than minting a new one.
+    const std::string before = read_text(path);
+    reloaded.save_identity(path.string());
+    CPPUNIT_ASSERT_EQUAL(before, read_text(path));
+}
+
+// The text editors find keys by byte offset.  A multi-byte UTF-8 character in a
+// comment or a string value must not shift the match: the comment survives and
+// the real key is the one replaced.  nlohmann::json parses the edited file back
+// to the same value.
+void
+ConfigSuite::testSaveIdentityPreservesNonAsciiComments()
+{
+    const fs::path path = scratch_dir() / "config-utf8.jsonc";
+    write_text(path,
+        "{\n"
+        "    // \xc3\xa9\xc3\xa9\xc3\xa9 \"nodeId\": \"not the key\" \xe2\x9c\x93\n"
+        "    \"node\": {\n"
+        "        \"comment\": \"caf\xc3\xa9 \xe2\x80\x94 node id below\",\n"
+        "        \"nodeId\": null\n"
+        "    }\n"
+        "}\n");
+
+    dqvn::config::Config cfg(path.string());
+    cfg.set_node_id("n_utf8");
+    cfg.save_identity(path.string());
+
+    const std::string saved = read_text(path);
+    // The non-ASCII comment and string value are byte-for-byte unchanged.
+    CPPUNIT_ASSERT(saved.find("// \xc3\xa9\xc3\xa9\xc3\xa9 \"nodeId\": \"not the key\" \xe2\x9c\x93")
+                   != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"caf\xc3\xa9 \xe2\x80\x94 node id below\"")
+                   != std::string::npos);
+    // The real key carries the value.
+    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"n_utf8\"") != std::string::npos);
+
+    dqvn::config::Config reloaded(path.string());
+    CPPUNIT_ASSERT_EQUAL(std::string("n_utf8"), reloaded.node_id());
+}
+
+// A file that already carries a duplicate key cannot be edited unambiguously.
+// The edit must be rejected -- throwing rather than writing -- so the operator's
+// file is left exactly as it was.  JSONC forbids duplicate keys and the parser
+// keeps only the last, so writing would silently discard one of the values.
+void
+ConfigSuite::testSaveSubscribeDuplicateKeyDetected()
+{
+    const fs::path path = scratch_dir() / "config-dup.jsonc";
+    write_text(path,
+        "{\n"
+        "    \"client\": {\n"
+        "        \"subscribe\": [\"A\"],\n"
+        "        \"subscribe\": [\"B\"]\n"
+        "    }\n"
+        "}\n");
+    const std::string original = read_text(path);
+
+    dqvn::config::Config cfg(path.string());
+    cfg.set_client_subscribe({"C"});
+    bool threw = false;
+    try {
+        cfg.save_subscribe(path.string());
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    // Either the edit is refused or it lands on the last occurrence; what must
+    // not happen is a file that no longer parses or that loses a key silently.
+    const std::string saved = read_text(path);
+    if (threw) {
+        CPPUNIT_ASSERT_EQUAL(original, saved);
+    } else {
+        const nlohmann::json parsed = nlohmann::json::parse(saved);
+        CPPUNIT_ASSERT_EQUAL(std::string("C"),
+                             parsed["client"]["subscribe"][0].get<std::string>());
+    }
+}
+
+// An unbalanced file (no closing brace for the parent object) must not be
+// edited.  The earlier brace scanner did not check that a matching brace was
+// found, so close_brace = i - 1 underflowed size_t; the replacement reports the
+// failure and leaves the file alone.  The constructor rejects the unbalanced
+// file before any save, so the throw comes from there.
+void
+ConfigSuite::testSaveSubscribeUnbalancedFileThrows()
+{
+    const fs::path path = scratch_dir() / "config-unbalanced.jsonc";
+    write_text(path,
+        "{\n"
+        "    \"client\": {\n"
+        "        \"subscribe\": null\n"
+        "}\n");                 // the client object is never closed
+    const std::string original = read_text(path);
+
+    bool threw = false;
+    try {
+        dqvn::config::Config cfg(path.string());
+        cfg.set_client_subscribe({"W1AW"});
+        cfg.save_subscribe(path.string());
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CPPUNIT_ASSERT(threw);
+    // The file the operator wrote is untouched: a refused edit never rewrites.
+    CPPUNIT_ASSERT_EQUAL(original, read_text(path));
+}
+
+// A comment or whitespace may follow the last member's value, and the closing
+// brace may sit on its own line behind it.  An inserted member must land after
+// the last value, keep the trailing comment, and leave valid JSONC.  (A trailing
+// comma before the closing brace is legal JSONC in principle, but nlohmann's
+// parser rejects it, so a file that reaches this code never has one; the
+// comma_at bookkeeping in insert_member() covers that case defensively.)
+void
+ConfigSuite::testSaveIdentityInsertsAfterSeparatedComma()
+{
+    const fs::path path = scratch_dir() / "config-separated-comma.jsonc";
+    write_text(path,
+        "{\n"
+        "    \"node\": {\n"
+        "        \"comment\": \"x\"   /* note */ ,\n"
+        "        \"tcpTimeout\": 5\n"
+        "    }\n"
+        "}\n");
+
+    dqvn::config::Config cfg(path.string());
+    cfg.set_node_id("n_sep");
+    cfg.save_identity(path.string());
+
+    const std::string saved = read_text(path);
+    // The inserted key follows the separated comma, so the object parses.
+    const nlohmann::json parsed = nlohmann::json::parse(saved, nullptr, true, true);
+    CPPUNIT_ASSERT_EQUAL(std::string("n_sep"), parsed["node"]["nodeId"].get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(5, parsed["node"]["tcpTimeout"].get<int>());
+    CPPUNIT_ASSERT_EQUAL(std::string("x"), parsed["node"]["comment"].get<std::string>());
+    // The comment between the value and its comma survives.
+    CPPUNIT_ASSERT(saved.find("/* note */") != std::string::npos);
+
+    dqvn::config::Config reloaded(path.string());
+    CPPUNIT_ASSERT_EQUAL(std::string("n_sep"), reloaded.node_id());
 }

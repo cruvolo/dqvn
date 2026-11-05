@@ -6,10 +6,12 @@
 #include "Util.h"
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -232,6 +234,475 @@ hash_profile_to_json(const dqvn::HashProfile& profile)
     params["salt"] = profile.salt;
     j["params"] = params;
     return j;
+}
+
+// ---------------------------------------------------------------------------
+// Comment-aware JSONC text patching
+//
+// save_identity() and save_subscribe() cannot use a full save(): that dumps the
+// merged document and strips every comment and the file's formatting.  So they
+// edit the raw text in place, replacing only the one key they own.  The edits
+// below are the replacement for an earlier literal-substring search over the
+// raw text, which had three defects (bug #11):
+//
+//   - a commented-out example such as the shipped default's
+//     `// e.g.: "subscribe": [ "W1AW", "W1AW/*" ]` is found before the real key,
+//     so the edit landed inside a comment and the real key kept its old value;
+//   - a literal search has no notion of scope, so a key of the same name in
+//     another object could be matched, and a key spelled `"subscribe" :` (legal
+//     JSON) was missed, producing a duplicate key;
+//   - the brace scanners were not comment-aware (a `"` or `{` inside a comment
+//     derailed them) and did not check that a matching brace was found, so an
+//     unbalanced file underflowed a size_t offset.
+//
+// The fix keeps text-level editing (comments and formatting survive) but drives
+// it from a small tokenizer that understands strings, escapes and both comment
+// forms, so a match is a real key in a real object, never a lookalike inside a
+// comment or a string.  Every failure to locate a key is reported rather than
+// silently skipped.
+// ---------------------------------------------------------------------------
+
+// A position range in the source text, [begin, end).
+struct Span
+{
+    std::size_t begin = 0;
+    std::size_t end = 0;
+};
+
+// One member of a parsed JSON object: its key, the span of its value, and the
+// span of the whole member (key through value).  An edit replaces the value span
+// and so leaves the key's spelling, its spacing and the neighbours' commas
+// untouched.
+struct JsonMember
+{
+    std::string key;
+    Span value;
+    Span whole;
+};
+
+// A parsed JSON object: its members in file order and the span between its
+// braces.  Parsing stops at the object's closing brace, so spans never extend
+// past the object's own scope.
+struct JsonObject
+{
+    Span inner;
+    std::vector<JsonMember> members;
+
+    // The member named `key`, or nullptr when the object has none.  A document
+    // with duplicate keys parses as a single object holding both members in
+    // order; JSONC forbids duplicates and the text editor rejects an edit that
+    // would create one.
+    const JsonMember* find(const std::string& key) const
+    {
+        for (const JsonMember& member : members) {
+            if (member.key == key)
+                return &member;
+        }
+        return nullptr;
+    }
+};
+
+// The characters JSONC treats as whitespace between tokens.
+inline bool
+json_space(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+// Advance past whitespace and comments.  On end of input leaves `pos` at
+// text.size().  An unterminated block comment is treated as running to the end
+// of the text, which is what the JSONC parser does with it as well.
+void
+skip_space_and_comments(const std::string& text, std::size_t& pos)
+{
+    while (pos < text.size()) {
+        if (json_space(text[pos])) {
+            ++pos;
+        } else if (text[pos] == '/' && pos + 1 < text.size()
+                   && text[pos + 1] == '/') {
+            pos += 2;
+            while (pos < text.size() && text[pos] != '\n')
+                ++pos;
+        } else if (text[pos] == '/' && pos + 1 < text.size()
+                   && text[pos + 1] == '*') {
+            pos += 2;
+            while (pos + 1 < text.size()
+                   && !(text[pos] == '*' && text[pos + 1] == '/')) {
+                ++pos;
+            }
+            pos = (pos + 1 < text.size()) ? pos + 2 : text.size();
+        } else {
+            break;
+        }
+    }
+}
+
+// Scan a JSON string starting at `pos`, which must be the opening quote.  On
+// success leaves `pos` just past the closing quote and returns true.  A string
+// may not contain a raw newline (JSON rule), so a newline before the closing
+// quote means the text is malformed and the scan fails.
+bool
+scan_string(const std::string& text, std::size_t& pos)
+{
+    if (pos >= text.size() || text[pos] != '"')
+        return false;
+    ++pos;
+    while (pos < text.size()) {
+        const char c = text[pos];
+        if (c == '\\') {
+            // The escaped character is consumed whatever it is, so a quote or
+            // backslash escape cannot end the string early.  A uXXXX escape is
+            // not decoded: the editor only needs to find the end of the
+            // string, and the parser has already validated the document.
+            pos += 2;
+            continue;
+        }
+        if (c == '"') {
+            ++pos;
+            return true;
+        }
+        if (c == '\n' || c == '\r')
+            return false;
+        ++pos;
+    }
+    return false;               // end of input inside a string
+}
+
+// Decode the JSON string literal occupying [begin, end) (quotes included) into
+// its unescaped value.  The text has already parsed as JSON, so this only needs
+// the escapes nlohmann::json accepts.  Throws std::runtime_error on malformed
+// input, which the editor reports as "cannot locate" rather than crashing.
+std::string
+decode_json_string(const std::string& text, Span span)
+{
+    // Round-tripping through the JSON parser is the simplest correct decoder
+    // and cannot disagree with how load() read the file.
+    return nlohmann::json::parse(text.substr(span.begin, span.end - span.begin))
+        .get<std::string>();
+}
+
+// Find the span of the JSON value starting at `pos`.  The value may be an
+// object, an array, a string, or a scalar literal (null, true, false, number);
+// nested objects and arrays are skipped as a whole, string- and
+// comment-aware, so a `,` or `}` inside them does not end the outer scan.  On
+// success leaves `pos` just past the value.  Returns an empty optional when the
+// value runs off the end of the text or is malformed.
+std::optional<Span>
+scan_value(const std::string& text, std::size_t pos)
+{
+    skip_space_and_comments(text, pos);
+    if (pos >= text.size())
+        return std::nullopt;
+    const std::size_t begin = pos;
+
+    const char first = text[pos];
+    if (first == '{' || first == '[') {
+        // Track both bracket kinds with their own counters: a `]` only closes
+        // an array and a `}` only closes an object, so the scan cannot be
+        // confused by mismatched nesting.
+        int brace = 0;
+        int bracket = 0;
+        while (pos < text.size()) {
+            const char c = text[pos];
+            if (c == '/' && pos + 1 < text.size()
+                && (text[pos + 1] == '/' || text[pos + 1] == '*')) {
+                skip_space_and_comments(text, pos);
+                continue;
+            }
+            if (c == '"') {
+                if (!scan_string(text, pos))
+                    return std::nullopt;
+                continue;
+            }
+            if (c == '{') {
+                ++brace;
+            } else if (c == '}') {
+                --brace;
+                if (brace == 0 && bracket == 0) {
+                    ++pos;
+                    return Span{begin, pos};
+                }
+                if (brace < 0)
+                    return std::nullopt;
+            } else if (c == '[') {
+                ++bracket;
+            } else if (c == ']') {
+                --bracket;
+                if (bracket == 0 && brace == 0) {
+                    ++pos;
+                    return Span{begin, pos};
+                }
+                if (bracket < 0)
+                    return std::nullopt;
+            }
+            ++pos;
+        }
+        return std::nullopt;    // unbalanced
+    }
+
+    if (first == '"') {
+        if (!scan_string(text, pos))
+            return std::nullopt;
+        return Span{begin, pos};
+    }
+
+    // A bare literal: null, true, false, or a number.  Read to the next
+    // structural or whitespace character; the parser has already validated it,
+    // so only the extent matters here.
+    while (pos < text.size() && !json_space(text[pos]) && text[pos] != ','
+           && text[pos] != '}' && text[pos] != ']') {
+        ++pos;
+    }
+    if (pos == begin)
+        return std::nullopt;
+    return Span{begin, pos};
+}
+
+// Parse the object whose opening brace is at text[pos].  Members are collected
+// in file order with their key and value spans.  Returns an empty optional on
+// malformed or unbalanced input.  On success leaves `pos` just past the closing
+// brace.
+std::optional<JsonObject>
+parse_object(const std::string& text, std::size_t pos)
+{
+    skip_space_and_comments(text, pos);
+    if (pos >= text.size() || text[pos] != '{')
+        return std::nullopt;
+
+    const std::size_t open = pos;
+    ++pos;
+    JsonObject object;
+
+    for (;;) {
+        skip_space_and_comments(text, pos);
+        if (pos >= text.size())
+            return std::nullopt;            // unbalanced: no closing brace
+        if (text[pos] == '}') {
+            object.inner = Span{open + 1, pos};
+            ++pos;
+            return object;
+        }
+        if (text[pos] != '"')
+            return std::nullopt;            // expected a member key
+
+        const std::size_t key_begin = pos;
+        if (!scan_string(text, pos))
+            return std::nullopt;
+        JsonMember member;
+        member.key = decode_json_string(text, Span{key_begin, pos});
+
+        skip_space_and_comments(text, pos);
+        if (pos >= text.size() || text[pos] != ':')
+            return std::nullopt;
+        ++pos;
+
+        const std::optional<Span> value = scan_value(text, pos);
+        if (!value)
+            return std::nullopt;
+        pos = value->end;
+        member.value = *value;
+        member.whole = Span{key_begin, value->end};
+        object.members.push_back(std::move(member));
+
+        // A comma separates members; a trailing comma before the closing brace
+        // is legal JSONC and is handled by the next loop iteration seeing `}`.
+        skip_space_and_comments(text, pos);
+        if (pos < text.size() && text[pos] == ',')
+            ++pos;
+    }
+}
+
+// Locate the top-level member named `key` in the raw JSONC text.  The scan is
+// comment- and string-aware, so a `"key":` inside a comment or a string value
+// is never matched.  Returns false when the text does not parse as an object or
+// the key is absent.  `member` is set only on success.
+bool
+find_top_level_member(const std::string& text, const std::string& key,
+                      JsonMember& member)
+{
+    std::size_t pos = 0;
+    const std::optional<JsonObject> root = parse_object(text, pos);
+    if (!root)
+        return false;
+    const JsonMember* found = root->find(key);
+    if (!found)
+        return false;
+    member = *found;
+    return true;
+}
+
+// Locate the object member named `key` within the top-level object `parent`.
+// Returns false when the parent object, or the key inside it, cannot be found.
+bool
+find_member_in_parent(const std::string& text, const std::string& parent,
+                      const std::string& key, JsonMember& member)
+{
+    std::size_t pos = 0;
+    const std::optional<JsonObject> root = parse_object(text, pos);
+    if (!root)
+        return false;
+    const JsonMember* parent_member = root->find(parent);
+    if (!parent_member)
+        return false;
+    const std::optional<JsonObject> parent_object =
+        parse_object(text, parent_member->value.begin);
+    if (!parent_object)
+        return false;
+    const JsonMember* found = parent_object->find(key);
+    if (!found)
+        return false;
+    member = *found;
+    return true;
+}
+
+// True when the raw text parses as a JSON object and its top-level member
+// `parent` is an object as well: the shape the text patchers need to edit a key
+// in place.  A file written by hand without the parent object (or whose parent
+// is not an object) cannot be patched textually without inventing structure, so
+// the callers fall back to a full save() and say so in the log.
+bool
+parent_object_is_patchable(const std::string& text, const std::string& parent)
+{
+    JsonMember member;
+    if (!find_top_level_member(text, parent, member))
+        return false;
+    return parse_object(text, member.value.begin).has_value();
+}
+
+// The leading indentation of the line the key starts on: "    " in
+// "    \"subscribe\": null".  Used to line an inserted member up with the
+// object's existing members.  Empty when the key does not start its line (it
+// shares a line with an earlier member), so the caller keeps its default indent.
+std::string
+line_indent(const std::string& text, std::size_t key_begin)
+{
+    std::size_t line_start = key_begin;
+    while (line_start > 0 && text[line_start - 1] != '\n')
+        --line_start;
+    std::size_t indent = line_start;
+    while (indent < key_begin && json_space(text[indent]))
+        ++indent;
+    if (indent != key_begin)
+        return std::string();
+    return text.substr(line_start, key_begin - line_start);
+}
+
+// True when [begin, end) holds only whitespace and comments: the object has no
+// members there.
+bool
+region_is_empty(const std::string& text, Span span)
+{
+    std::size_t pos = span.begin;
+    skip_space_and_comments(text, pos);
+    return pos >= span.end;
+}
+
+// Encode a value for insertion into the raw JSONC text.  Non-ASCII characters
+// are escaped so the file stays pure ASCII: the private key PEMs and the
+// subscription patterns are ASCII in practice, but a UTF-8 comment or callsign
+// reaching here must not turn the text's byte-vs-character offsets ambiguous.
+// nlohmann's parser reads \uXXXX back to the same characters on load.
+std::string
+encode_for_patching(const nlohmann::json& value)
+{
+    return value.dump(-1, ' ', true);
+}
+
+// Replace the value span of `member` in `text` with `encoded_value`, keeping the
+// key, its spacing and the surrounding formatting intact.  The key's own text is
+// copied verbatim, so a key written `"subscribe" : null` keeps its spacing.
+void
+replace_value(std::string& text, const JsonMember& member,
+              const std::string& encoded_value)
+{
+    text.replace(member.value.begin, member.value.end - member.value.begin,
+                 encoded_value);
+}
+
+// Insert a new member into the object whose inner span is `inner`, after its
+// last member (or as the only member when the object is empty).  The insertion
+// matches the surrounding style:
+//
+//   - the comma goes after the previous member's value when that member has no
+//     trailing comma yet; a trailing comma already in the text is reused, so a
+//     second one is never added;
+//   - a multi-line object gets the new member on its own line, indented like
+//     its existing members; a one-line object stays on one line.
+//
+// Returns the text with the member inserted.  An object whose members cannot be
+// walked leaves the text unchanged; the caller reports that as a failure.
+std::string
+insert_member(const std::string& text, Span inner, const std::string& key,
+              const std::string& encoded_value)
+{
+    const std::string member_text = "\"" + key + "\": " + encoded_value;
+
+    // A multi-line object is one whose content spans a newline.  New members
+    // are indented like the existing ones; an empty multi-line object uses four
+    // spaces, matching config-default.jsonc's style.
+    const bool multiline = text.find('\n', inner.begin) != std::string::npos
+        && text.find('\n', inner.begin) < inner.end;
+
+    if (region_is_empty(text, inner)) {
+        if (multiline)
+            return text.substr(0, inner.begin) + "\n    " + member_text
+                + text.substr(inner.begin);
+        return text.substr(0, inner.begin) + member_text + text.substr(inner.end);
+    }
+
+    // Walk the members to find the last one and the comma state after it.  The
+    // walk mirrors parse_object(); the document has already parsed as JSON.
+    std::size_t pos = inner.begin;
+    skip_space_and_comments(text, pos);
+    std::string indent = "    ";
+    {
+        const std::string candidate = line_indent(text, pos);
+        if (!candidate.empty())
+            indent = candidate;
+    }
+
+    JsonMember last;
+    bool have_last = false;
+    bool trailing_comma = false;
+    std::size_t comma_at = 0;   // position of the comma after the last member
+    while (pos < inner.end) {
+        const std::size_t key_begin = pos;
+        if (text[pos] != '"' || !scan_string(text, pos))
+            break;
+        skip_space_and_comments(text, pos);
+        if (pos >= inner.end || text[pos] != ':')
+            break;
+        ++pos;
+        const std::optional<Span> value = scan_value(text, pos);
+        if (!value)
+            break;
+        last.value = *value;
+        last.whole = Span{key_begin, value->end};
+        have_last = true;
+        // Record where the separator comma sits, not "one past the value": a
+        // comment or whitespace between the value and the comma is legal, so the
+        // comma's own position has to be tracked as the scan finds it.
+        pos = value->end;
+        skip_space_and_comments(text, pos);
+        comma_at = pos;
+        trailing_comma = false;
+        if (pos < inner.end && text[pos] == ',') {
+            trailing_comma = true;
+            ++pos;
+            skip_space_and_comments(text, pos);
+        }
+    }
+
+    if (!have_last)
+        return text;            // nothing to anchor to; caller reports it
+
+    // Insert right after the last member's separator.  When a trailing comma is
+    // already present the new member follows it; otherwise the comma is added
+    // first.  Either way the rest of the object -- comments after the last
+    // member, the closing brace's indentation -- follows the insertion unchanged.
+    const std::string separator = trailing_comma ? " " : (multiline ? ",\n" + indent : ", ");
+    const std::size_t at = trailing_comma ? comma_at + 1 : last.whole.end;
+    return text.substr(0, at) + separator + member_text + text.substr(at);
 }
 
 } // namespace
@@ -1024,127 +1495,78 @@ Config::clear_client_subscribe()
 void
 Config::save_subscribe(const std::string& path) const
 {
-    // Read the raw text so every comment and whitespace character is preserved.
-    std::string text = read_file(path);
-    bool modified = false;
-
+    // The merged document carries the default's "subscribe": null, so a null or
+    // absent value here means nothing was set through set_client_subscribe()
+    // and there is nothing to write.
     const nlohmann::json& client = document_["client"];
     if (!client.contains("subscribe") || client["subscribe"].is_null())
         return;
 
     const std::string key_name = "subscribe";
-    const std::string replacement =
-        "\"" + key_name + "\": " + client[key_name].dump();
+    const std::string encoded_value = encode_for_patching(client[key_name]);
 
-    // Case 1: Replace "subscribe": null with the new value.
-    const std::string null_pattern = "\"" + key_name + "\": null";
-    std::string::size_type pos = text.find(null_pattern);
-    if (pos != std::string::npos) {
-        text.replace(pos, null_pattern.size(), replacement);
-        modified = true;
-    } else {
-        // Case 2: "subscribe": null not found.  Look for the "client" parent
-        // object in the raw text, then search within its scope for an existing
-        // "subscribe": key to replace.
-        const std::string parent_str = "\"client\":";
-        std::string::size_type pk = text.find(parent_str);
-        if (pk != std::string::npos) {
-            pk += parent_str.size();
-            pk = text.find_first_not_of(" \t\n\r", pk);
-            if (pk != std::string::npos && text[pk] == '{') {
-                // Find the matching '}' for the client object with full brace,
-                // string, and escape-awareness.
-                int depth = 1;
-                bool in_str = false;
-                bool esc = false;
-                std::string::size_type close_brace = pk + 1;
-                for (; close_brace < text.size() && depth > 0; ++close_brace) {
-                    if (esc) { esc = false; continue; }
-                    if (text[close_brace] == '\\') { esc = true; continue; }
-                    if (text[close_brace] == '"') { in_str = !in_str; continue; }
-                    if (in_str) continue;
-                    if (text[close_brace] == '{') ++depth;
-                    else if (text[close_brace] == '}') --depth;
-                }
-                // close_brace is one past the matching '}'
-                const std::string::size_type close_brace_pos = close_brace - 1;
+    // Read the raw text so every comment and whitespace character is preserved.
+    const std::string text = read_file(path);
 
-                // Look for the existing "subscribe": key within the client scope.
-                const std::string inner = text.substr(pk + 1,
-                                                       close_brace_pos - pk - 1);
-                const std::string key_search = "\"" + key_name + "\":";
-                std::string::size_type key_at = inner.find(key_search);
-                if (key_at != std::string::npos) {
-                    // Found existing key.  Find the end of its value, then
-                    // replace from the key name through the value end.
-                    std::string::size_type val_start =
-                        key_at + key_search.size();
-                    val_start = inner.find_first_not_of(" \t\n\r", val_start);
-                    if (val_start != std::string::npos) {
-                        std::string::size_type val_end = val_start;
-                        if (inner.substr(val_start, 4) == "null") {
-                            val_end = val_start + 4;
-                        } else if (inner[val_start] == '[') {
-                            // Array: track bracket depth with string and
-                            // escape-awareness.
-                            int arr_depth = 1;
-                            bool arr_in_str = false;
-                            bool arr_esc = false;
-                            val_end = val_start + 1;
-                            for (; val_end < inner.size() && arr_depth > 0;
-                                 ++val_end) {
-                                if (arr_esc) { arr_esc = false; continue; }
-                                if (inner[val_end] == '\\')
-                                    { arr_esc = true; continue; }
-                                if (inner[val_end] == '"')
-                                    { arr_in_str = !arr_in_str; continue; }
-                                if (arr_in_str) continue;
-                                if (inner[val_end] == '[') ++arr_depth;
-                                else if (inner[val_end] == ']') --arr_depth;
-                            }
-                        }
-                        if (val_end > val_start) {
-                            // Replace the old "subscribe": <value> span
-                            // with the new replacement text.  key_at and
-                            // val_end are positions within `inner`, which is a
-                            // substring of text starting at pk+1.
-                            const std::string::size_type abs_start =
-                                pk + 1 + key_at;
-                            const std::string::size_type old_len =
-                                val_end - key_at;
-                            text.replace(abs_start, old_len, replacement);
-                            modified = true;
-                        }
-                    }
-                } else {
-                    // Case 3: "subscribe" key not found at all in the client
-                    // scope.  Insert before the closing brace with appropriate
-                    // comma handling.
-                    const std::string inner_trim =
-                        text.substr(pk + 1, close_brace_pos - pk - 1);
-                    const bool empty =
-                        inner_trim.find_first_not_of(" \t\n\r")
-                        == std::string::npos;
-                    std::string insertion = "\n    " + replacement;
-                    if (empty) {
-                        insertion += "\n";
-                    } else {
-                        const auto last_nw =
-                            inner_trim.find_last_not_of(" \t\n\r");
-                        if (last_nw == std::string::npos
-                            || inner_trim[last_nw] != ',')
-                            insertion = "," + insertion;
-                        insertion += "\n";
-                    }
-                    text.insert(close_brace_pos, insertion);
-                    modified = true;
-                }
-            }
-        }
+    // A configuration whose "client" object cannot be patched textually -- one
+    // written by hand without that object, or with it spelled as something
+    // other than an object -- falls back to a full save().  That loses the
+    // comments but records the subscription, which is the part that matters;
+    // the earlier literal-search code instead wrote nothing and said nothing.
+    // It is deliberately quiet: the client calls this after Log::init() has
+    // pointed the console sink at stdout, where the command's JSON result goes,
+    // and the configuration is a generated one whose comments carry no content.
+    if (!parent_object_is_patchable(text, "client")) {
+        save(path);
+        return;
     }
 
-    if (modified)
-        dqvn::Platform::instance().write_file_atomic(path, text);
+    // Edit the key inside the "client" object's own scope.  The scanner skips
+    // comments and strings, so the shipped default's commented-out example
+    // (`// e.g.: "subscribe": [ "W1AW", "W1AW/*" ]`) can no longer be mistaken
+    // for the key -- the defect in bug #11 -- and a key spelled
+    // `"subscribe" : null` is still found.
+    std::string edited = text;
+    JsonMember member;
+    if (find_member_in_parent(edited, "client", key_name, member)) {
+        // A member whose value is null was written as a placeholder; replacing
+        // it leaves the key and its spacing in place.  Any other value --
+        // including a stale one from an earlier run -- is replaced the same way.
+        replace_value(edited, member, encoded_value);
+    } else {
+        // The "client" object is present but the key is not: a hand-edited file
+        // may have removed it.  Insert it rather than dropping the value.
+        JsonMember parent;
+        const bool have_parent = find_top_level_member(edited, "client", parent);
+        const std::optional<JsonObject> parent_object = have_parent
+            ? parse_object(edited, parent.value.begin) : std::nullopt;
+        if (!parent_object)
+            throw std::runtime_error("Config: cannot save " + key_name + " to "
+                                     + path + ": cannot locate the end of the "
+                                             "\"client\" object");
+        edited = insert_member(edited, parent_object->inner, key_name, encoded_value);
+    }
+
+    // Reject an edit that would leave a duplicate key: JSONC forbids it and the
+    // configuration parser would keep only the last occurrence.  The edited text
+    // must still parse and must now hold the value the setter set.  Nothing is
+    // written in that case, so the file the operator has stays intact.
+    nlohmann::json check;
+    try {
+        check = parse_jsonc(edited);
+    } catch (const nlohmann::json::exception& e) {
+        throw std::runtime_error("Config: cannot save " + key_name + " to " + path
+                                 + ": the edit produced invalid JSON: " + e.what());
+    }
+    if (!check.contains("client") || !check["client"].is_object()
+        || !check["client"].contains(key_name)
+        || check["client"][key_name] != client[key_name]) {
+        throw std::runtime_error("Config: cannot save " + key_name + " to " + path
+                                 + ": the edit did not reach the key in the "
+                                   "\"client\" object");
+    }
+
+    dqvn::Platform::instance().write_file_atomic(path, edited);
 }
 
 std::string
@@ -1184,23 +1606,16 @@ Config::generate_client_identity(const std::string& path)
 void
 Config::save_identity(const std::string& path) const
 {
-    // Read the raw text so every comment and whitespace character is preserved.
-    std::string text = read_file(path);
-    bool modified = false;
-
-    // For each identity field that is non-null, replace `"key": null` (the
-    // default on-disk value) with the new JSON-encoded value.  The pattern is
-    // exact and unique; the trailing comma after null stays in place because it
-    // falls outside the matched string.  If the field already has a value on
-    // disk (from a prior run), find() returns npos and we skip it.
-    //
-    // If `"key": null` is not found but the field has a value, the key may be
-    // absent entirely (e.g. a hand-edited config that removed it).  In that
-    // case find the parent object in the raw text and insert the field before
-    // its closing brace.  A leading comma is added when the object already
-    // contains fields.
-    //
-    // Parent map and key pair, accessed only after the contains() guard.
+    // Each of the four identity fields is edited inside its own parent object's
+    // scope.  The scanner skips comments and strings, so a commented-out
+    // example or a mention of the key inside another string is never matched
+    // (bug #11's defect), and the key's value span is taken from the actual
+    // object rather than a fixed "key": null spelling.  A key that is absent
+    // from the raw text -- a hand-edited config, or a minimal one written by an
+    // operator -- is inserted into its parent object instead of being dropped
+    // silently.  That silent drop was bug #11's second defect: the node minted a
+    // new Ed25519 identity on every start because nothing was written and
+    // nothing was reported.
     auto safe_val = [&](const char* parent, const char* key) -> const nlohmann::json* {
         const nlohmann::json& m = document_.at(parent);
         if (m.contains(key) && !m[key].is_null())
@@ -1216,85 +1631,90 @@ Config::save_identity(const std::string& path) const
         { "clientKeyPair","client", safe_val("client", "clientKeyPair") },
     };
 
+    // Read the raw text so every comment and whitespace character is preserved.
+    std::string edited = read_file(path);
+    bool modified = false;
+    bool needs_fallback = false;
+
     for (const Field& f : fields) {
         if (!f.val)
-            continue;
-        const std::string pattern = std::string("\"") + f.key + "\": null";
-        const std::string::size_type pos = text.find(pattern);
-        if (pos != std::string::npos) {
-            const std::string replacement =
-                std::string("\"") + f.key + "\": " + f.val->dump();
-            text.replace(pos, pattern.size(), replacement);
+            continue;           // still null in the document: nothing to save
+
+        const std::string key_name = f.key;
+        const std::string parent_name = f.parent;
+        const std::string encoded_value = encode_for_patching(*f.val);
+
+        JsonMember member;
+        if (find_member_in_parent(edited, parent_name, key_name, member)) {
+            // The key is present in its parent object: replace its value,
+            // leaving the key's spelling and spacing untouched.  A prior run's
+            // value is replaced the same way as the default's null.
+            replace_value(edited, member, encoded_value);
             modified = true;
             continue;
         }
-        // Field not found as null in the raw text -- it may be absent
-        // entirely.  Find the parent object's scope and check whether the
-        // key already exists within it.  If it does, skip (no-op).  If it
-        // does not, insert the field before the closing brace.
-        //
-        // The scope check uses the content between the parent's braces
-        // rather than the global text.  This is more robust: a global
-        // text.find("\"key\":") can miss the key when the JSONC format
-        // separates the key name and colon with whitespace or newlines
-        // (valid JSON), or when the key name appears in a different scope.
-        const std::string parent_str = std::string("\"") + f.parent + "\":";
-        std::string::size_type pk = text.find(parent_str);
-        if (pk == std::string::npos)
-            continue;
-        pk += parent_str.size();
-        pk = text.find_first_not_of(" \t\n\r", pk);
-        if (pk == std::string::npos || text[pk] != '{')
-            continue;
 
-        // pk is at '{' -- find the matching '}' with brace/string awareness.
-        int depth = 1;
-        bool in_str = false;
-        bool esc = false;
-        std::string::size_type i = pk + 1;
-        for (; i < text.size() && depth > 0; ++i) {
-            if (esc) { esc = false; continue; }
-            if (text[i] == '\\') { esc = true; continue; }
-            if (text[i] == '"') { in_str = !in_str; continue; }
-            if (in_str) continue;
-            if (text[i] == '{') ++depth;
-            else if (text[i] == '}') --depth;
+        // The key is absent from its parent object.  Insert it, so the identity
+        // is actually persisted: skipping it silently is what minted a new node
+        // identity on every start.  A configuration with no such parent object
+        // cannot be patched textually without inventing structure, so it falls
+        // back to a full save() below.
+        if (!parent_object_is_patchable(edited, parent_name)) {
+            needs_fallback = true;
+            break;
         }
-        // i is one past the matching '}'
-        const std::string::size_type close_brace = i - 1;
-
-        // Check whether the key already exists within this parent object's
-        // scope.  Using the inner content (between braces) rather than a
-        // global text search prevents duplicates from:
-        //   - key:colon separated by whitespace or newlines
-        //   - cross-scope false matches
-        const std::string inner = text.substr(pk + 1, close_brace - pk - 1);
-        const std::string scope_check = std::string("\"") + f.key + "\":";
-        if (inner.find(scope_check) != std::string::npos)
-            continue;
-
-        // Key does not exist in the parent scope.  Insert before the closing
-        // brace.  If the object is empty (only whitespace between braces),
-        // no leading comma is needed.
-        const bool empty = inner.find_first_not_of(" \t\n\r") == std::string::npos;
-
-        std::string insertion = std::string("\n    \"") + f.key + "\": " + f.val->dump();
-        if (empty) {
-            insertion += "\n";
-        } else {
-            // If the last non-whitespace character is not a comma (JSONC
-            // trailing comma), add one before the new field.
-            const auto last_nw = inner.find_last_not_of(" \t\n\r");
-            if (last_nw == std::string::npos || inner[last_nw] != ',')
-                insertion = "," + insertion;
-            insertion += "\n";
+        JsonMember parent;
+        const bool have_parent = find_top_level_member(edited, parent_name, parent);
+        const std::optional<JsonObject> parent_object = have_parent
+            ? parse_object(edited, parent.value.begin) : std::nullopt;
+        if (!parent_object) {
+            needs_fallback = true;
+            break;
         }
-        text.insert(close_brace, insertion);
+        edited = insert_member(edited, parent_object->inner, key_name, encoded_value);
         modified = true;
     }
 
-    if (modified)
-        dqvn::Platform::instance().write_file_atomic(path, text);
+    // A configuration without the parent object (a hand-written minimal file)
+    // gets a full save(): the comments are lost, but the identity -- the part a
+    // peer's TOFU record depends on -- is persisted and stays stable across
+    // restarts.  The earlier literal-search code wrote nothing here and reported
+    // nothing, so the node minted a new identity on every start (bug #11).
+    // Deliberately quiet: the client calls this after Log::init() has pointed
+    // the console sink at stdout, where the command's JSON result goes.
+    if (needs_fallback) {
+        save(path);
+        return;
+    }
+
+    if (!modified)
+        return;                 // every field already present on disk
+
+    // The edits are textual, so verify they produced the document the setters
+    // asked for before replacing the operator's file.  A mismatch means an edit
+    // landed in the wrong place (a duplicate key or a missed scope); replacing
+    // the file with that would corrupt the identities it holds.
+    nlohmann::json check;
+    try {
+        check = parse_jsonc(edited);
+    } catch (const nlohmann::json::exception& e) {
+        throw std::runtime_error("Config: cannot save identity to " + path
+                                 + ": the edit produced invalid JSON: " + e.what());
+    }
+    for (const Field& f : fields) {
+        if (!f.val)
+            continue;
+        if (!check.contains(f.parent) || !check[f.parent].is_object()
+            || !check[f.parent].contains(f.key)
+            || check[f.parent][f.key] != *f.val) {
+            throw std::runtime_error(
+                "Config: cannot save " + std::string(f.key) + " to " + path
+                + ": the edit did not reach the key in the \""
+                + f.parent + "\" object");
+        }
+    }
+
+    dqvn::Platform::instance().write_file_atomic(path, edited);
 }
 
 std::vector<Network>

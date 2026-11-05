@@ -335,6 +335,16 @@ namespace dqvn::config
         // via --subscribe or --subscribe-strict on the command line.  Empty when
         // no subscriptions are configured.  Use save_subscribe() to persist
         // without losing file comments.
+        //
+        // save_subscribe() replaces only the "subscribe" key's value in the raw
+        // JSONC text, locating it inside the "client" object with a scan that
+        // skips comments and strings.  A commented-out example of the key in the
+        // shipped default is therefore never mistaken for the key itself.  A key
+        // absent from the text is inserted; a configuration with no "client"
+        // object to patch is saved with a full save(), which loses comments but
+        // keeps the value.  Throws std::runtime_error if the edit cannot be
+        // applied or the file cannot be read or written; the file is never
+        // rewritten with an edit that failed verification.
         std::vector<std::string> client_subscribe() const;
         void set_client_subscribe(const std::vector<std::string>& callsigns);
         void clear_client_subscribe();
@@ -370,9 +380,15 @@ namespace dqvn::config
         // clientId, clientKeyPair) to the config file, preserving all comments
         // and formatting via text-level replacement for just these keys.  The
         // rest of the file -- comments, whitespace, other fields -- is untouched.
-        // A full save() would strip the file's comments instead.  Skips fields
-        // that are still null.  Throws std::runtime_error if the file cannot be
-        // read or written.
+        // A full save() would strip the file's comments instead.  Keys are
+        // located with a scan that skips comments and strings, so a commented-out
+        // example is never mistaken for the key.  A field absent from its parent
+        // object is inserted there rather than skipped; a configuration whose
+        // parent object is absent cannot be patched textually and falls back to a
+        // full save() (comments lost, identity kept).  Skips fields that are
+        // still null.  Throws std::runtime_error if the edit cannot be applied or
+        // the file cannot be read or written; the file is never rewritten with an
+        // edit that failed verification.
         void save_identity(const std::string& path = config_path()) const;
 
     private:
