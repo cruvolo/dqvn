@@ -731,6 +731,7 @@ MessageSuite::testExpiresAt()
     // invalid expiresAt, equals issuedAt
     payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 3;
+    time = dqvn::now();
     const dqvn::Message msg3(std::move(payload), state, "*", time);
     const std::string wire3 = msg3.serialize();
     dqvn::Message m3 = dqvn::Message::deserialize(wire3);
