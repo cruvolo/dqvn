@@ -811,17 +811,22 @@ Message::Message(std::unique_ptr<MsgPayload> payload,
     header_.ttl = (s == MessageSemantics::one_hop) ? 1 : 30;
 
     // The payload is serialized to JSON, base64-encoded into header.payload.
+    // These are the exact bytes that travel on the wire, and the signature
+    // below covers them -- not a re-serialization of the payload object.
     const std::string payload_json = payload_->to_json().dump();
-    header_.payload = Base64::encode_urlsafe(Bytes::from_string(payload_json));
+    payload_bytes_ = Bytes::from_string(payload_json);
+    header_.payload = Base64::encode_urlsafe(payload_bytes_);
 
-    // Compute SHA-256 hash of the payload JSON for inclusion in the
-    // signature input.
+    // Compute SHA-256 hash of the transported payload bytes for inclusion in
+    // the signature input.
     const std::vector<uint8_t> payload_hash =
-        crypto::Sha256::hash(Bytes::from_string(payload_json));
+        crypto::Sha256::hash(payload_bytes_);
     const std::string payload_hash_b64 = Base64::encode_urlsafe(payload_hash);
 
-    // Per protocol.md: the signature is computed over canonicalized fields
-    // msgId|msgType|src|dest|issuedAt|expiresAt|nonce|hash(payload).
+    // Per protocol.md: the signature is computed over the fields
+    // msgId|msgType|src|dest|issuedAt|expiresAt|nonce|hash(payload), where
+    // hash(payload) is the SHA-256 over the transported payload bytes (the
+    // same bytes base64-encoded into header.payload).
     const std::string sig_input =
         header_.msgId + "|" + header_.msgType + "|" +
         header_.src + "|" + header_.dest + "|" +
@@ -855,18 +860,18 @@ Message::deserialize(const std::string& frame)
     // Instantiate the payload subclass for this message type.
     std::unique_ptr<MsgPayload> payload = payload_factory(header.msgType);
 
-    // Decode the base64 payload JSON and populate the payload object.
-    std::string payload_json;
+    // Decode the base64 payload JSON and populate the payload object.  The
+    // decoded bytes are kept: they are the bytes the signature covers.
+    std::vector<uint8_t> payload_bytes;
     try {
-        const std::vector<uint8_t> bytes = Base64::decode(header.payload);
-        payload_json = Bytes::to_string(bytes);
+        payload_bytes = Base64::decode(header.payload);
     } catch (const std::invalid_argument&) {
         throw ProtocolException(ERR_BAD_PAYLOAD_ENCODING, "payload is not valid base64");
     }
 
     nlohmann::json payload_doc;
     try {
-        payload_doc = nlohmann::json::parse(payload_json);
+        payload_doc = nlohmann::json::parse(Bytes::to_string(payload_bytes));
         payload->from_json(payload_doc);
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("payload is not valid JSON: ") + e.what());
@@ -875,6 +880,7 @@ Message::deserialize(const std::string& frame)
     Message msg;
     msg.header_ = std::move(header);
     msg.payload_ = std::move(payload);
+    msg.payload_bytes_ = std::move(payload_bytes);
     return msg;
 }
 
@@ -889,12 +895,16 @@ Message::verify(const crypto::KeyPair& key) const
 {
     // Reconstruct the signature input per protocol.md:
     //   msgId|msgType|src|dest|issuedAt|expiresAt|nonce|hash(payload)
-    // where hash(payload) is the base64-encoded SHA-256 of the canonical
-    // payload JSON.  nlohmann::json emits keys in deterministic order, so
-    // to_json().dump() matches the sender's payload JSON.
-    const std::string payload_json = payload_->to_json().dump();
+    // where hash(payload) is the base64-encoded SHA-256 of the payload bytes
+    // as they travel on the wire -- the bytes deserialize() decoded from
+    // header.payload (or the constructor base64-encoded into it).  The hash
+    // deliberately is NOT taken over a re-serialization of payload_: to_json()
+    // and from_json() are not exact inverses (an omitted optional field, a
+    // forced null, an added default, or a different key order all change the
+    // JSON), so hashing a re-serialization would reject legitimate messages
+    // from any implementation that lays its JSON out differently.
     const std::vector<uint8_t> payload_hash =
-        crypto::Sha256::hash(Bytes::from_string(payload_json));
+        crypto::Sha256::hash(payload_bytes_);
     const std::string payload_hash_b64 = Base64::encode_urlsafe(payload_hash);
 
     const std::string sig_input =

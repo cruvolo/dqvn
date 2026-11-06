@@ -330,10 +330,13 @@ namespace dqvn
         // Serialize to wire format: compact JSON + LF.
         std::string serialize() const;
 
-        // Verify that the payload signature matches `key`.  Reconstructs the
-        // payload JSON from the deserialized payload object (which must produce
-        // the same compact JSON as the sender's to_json()/dump()), decodes the
-        // signature from base64, and calls key.verify().  Returns true on
+        // Verify that the payload signature matches `key`.  The signature
+        // covers the payload *bytes* -- on an incoming message the bytes
+        // deserialize() decoded from header.payload, on an outgoing one the
+        // bytes the constructor encoded into it -- never a re-serialization of
+        // the payload object, which need not reproduce the sender's JSON
+        // (to_json() and from_json() are not exact inverses).  Decodes the
+        // signature from base64 and calls key.verify().  Returns true on
         // match, false on mismatch.  Throws on bad base64 in the signature.
         bool verify(const crypto::KeyPair& key) const;
 
@@ -424,6 +427,12 @@ namespace dqvn
 
         MsgHeader header_;
         std::unique_ptr<MsgPayload> payload_;
+
+        // The payload bytes as they travel on the wire: on the way out, the
+        // bytes base64-encoded into header.payload; on the way in, the bytes
+        // base64-decoded from it.  The signature covers hash() of exactly
+        // these bytes, never a re-serialization of payload_ (see verify()).
+        std::vector<uint8_t> payload_bytes_;
 
         static std::string generate_msg_id(const std::string& originator_id);
     };

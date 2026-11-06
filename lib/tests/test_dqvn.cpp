@@ -167,6 +167,9 @@ class MessageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPrepareForRelayKeepsForeignSourceRoute);
     CPPUNIT_TEST(testSignAndVerify);
     CPPUNIT_TEST(testTamperedPayloadFailsVerify);
+    CPPUNIT_TEST(testVerifyAcceptsOmittedOptionalField);
+    CPPUNIT_TEST(testVerifyAcceptsDifferentKeyOrder);
+    CPPUNIT_TEST(testVerifyBindsTransportedPayloadBytes);
     CPPUNIT_TEST(testTamperedHeaderFailsVerify);
     CPPUNIT_TEST(testIssuedAtSet);
     CPPUNIT_TEST(testExpiresAtOptional);
@@ -206,6 +209,9 @@ public:
     void testPrepareForRelayKeepsForeignSourceRoute();
     void testSignAndVerify();
     void testTamperedPayloadFailsVerify();
+    void testVerifyAcceptsOmittedOptionalField();
+    void testVerifyAcceptsDifferentKeyOrder();
+    void testVerifyBindsTransportedPayloadBytes();
     void testTamperedHeaderFailsVerify();
     void testIssuedAtSet();
     void testExpiresAtOptional();
@@ -241,6 +247,57 @@ make_test_state(const std::string& id)
         dqvn::crypto::Ed25519KeyPair::generate());
     cs.set_keypair(kp);
     return cs;
+}
+
+// Build a wire-format frame whose payload is exactly `payload_json` (the bytes
+// that travel, base64-encoded into header.payload) and whose signature is
+// computed over those bytes with `state`'s key.  This stands in for a peer
+// whose JSON serialization differs from this implementation's -- different key
+// order, omitted optional fields, or added whitespace -- while signing
+// correctly.  The signature covers the bytes given, so a correct verifier
+// accepts the frame whatever the payload parses to.
+static std::string
+make_signed_frame(const dqvn::ComponentState& state,
+                  const std::string& msg_id,
+                  const std::string& msg_type,
+                  const std::string& payload_json)
+{
+    const std::vector<uint8_t> payload_bytes =
+        dqvn::Bytes::from_string(payload_json);
+    const std::string payload_hash_b64 = dqvn::Base64::encode_urlsafe(
+        dqvn::crypto::Sha256::hash(payload_bytes));
+    const std::string nonce =
+        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(16, 0x5a));
+    const int64_t issued_at = dqvn::now();
+
+    nlohmann::json header;
+    header["msgId"] = msg_id;
+    header["msgType"] = msg_type;
+    header["src"] = state.id();
+    header["dest"] = "*";
+    header["seenBy"] = {state.id()};
+    header["issuedAt"] = issued_at;
+    header["nonce"] = nonce;
+    header["ttl"] = 1;
+    header["payload"] = dqvn::Base64::encode_urlsafe(payload_bytes);
+
+    const std::string sig_input =
+        msg_id + "|" + msg_type + "|" + state.id() + "|*|"
+        + std::to_string(issued_at) + "|0|" + nonce + "|" + payload_hash_b64;
+    header["signature"] = dqvn::Base64::encode_urlsafe(
+        state.keypair()->sign(dqvn::Bytes::from_string(sig_input)));
+    return header.dump() + "\n";
+}
+
+// Replace the base64 `payload` field of a wire frame, keeping the header (and
+// so the signature) untouched.
+static std::string
+replace_frame_payload(const std::string& wire, const std::string& payload_json)
+{
+    nlohmann::json frame = nlohmann::json::parse(wire);
+    frame["payload"] = dqvn::Base64::encode_urlsafe(
+        dqvn::Bytes::from_string(payload_json));
+    return frame.dump() + "\n";
 }
 
 void
@@ -616,6 +673,94 @@ MessageSuite::testTamperedPayloadFailsVerify()
     tampered["payload"] = payload_field;
     const dqvn::Message tampered_msg = dqvn::Message::deserialize(tampered.dump());
     CPPUNIT_ASSERT(!tampered_msg.verify(*state.keypair()));
+}
+
+// The signature covers the payload bytes that were transmitted, not a
+// re-serialization of the payload object.  A peer that omits an optional field
+// its own serializer would add (nodeHello_v1's "comment", which from_json
+// tolerates but to_json always emits) signs a payload this implementation
+// cannot reproduce byte for byte.  verify() must accept it: the bytes are
+// intact and the signature over them is correct.
+void
+MessageSuite::testVerifyAcceptsOmittedOptionalField()
+{
+    const dqvn::ComponentState state = make_test_state("node-omit");
+
+    // Built by hand: no "comment" key.  NodeHelloPayload::to_json() would add
+    // "comment":"" to this, so a verifier that hashed its own re-serialization
+    // would compute a different hash and reject a validly signed message.
+    const std::string payload_json =
+        R"({"id":"node-omit","userAgent":"dqvn/0.3.0",)"
+        R"("listeningOn":["tcp://1.2.3.4:16230"],"publicKey":"key"})";
+
+    const std::string wire = make_signed_frame(state, "omit-msg-1",
+                                               "nodeHello_v1", payload_json);
+    const dqvn::Message parsed = dqvn::Message::deserialize(wire);
+
+    // The parsed payload has the field defaulted, as from_json() intends.
+    const auto& p = dynamic_cast<const dqvn::NodeHelloPayload&>(parsed.payload());
+    CPPUNIT_ASSERT_EQUAL(std::string("node-omit"), p.id);
+    CPPUNIT_ASSERT(p.comment.empty());
+
+    // Re-serializing the parsed payload is NOT byte-identical to what arrived,
+    // which is precisely why the signature must not be checked against it.
+    CPPUNIT_ASSERT(dqvn::Bytes::to_string(
+                       dqvn::Base64::decode(parsed.header().payload))
+                   != p.to_json().dump());
+
+    CPPUNIT_ASSERT(parsed.verify(*state.keypair()));
+    CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), 3600));
+}
+
+// Key order is part of the transmitted bytes.  A peer whose serializer emits
+// keys in a different order (the POC's Python json.dumps, or nlohmann's
+// ordered_json) is still validly signed, and the signature must verify.
+void
+MessageSuite::testVerifyAcceptsDifferentKeyOrder()
+{
+    const dqvn::ComponentState state = make_test_state("node-order");
+
+    // "userAgent" before "id": not the order nlohmann's std::map-backed object
+    // type dumps (which sorts keys).
+    const std::string payload_json =
+        R"({"userAgent":"dqvn/0.3.0","id":"node-order",)"
+        R"("listeningOn":["tcp://1.2.3.4:16230"],"publicKey":"key"})";
+
+    const std::string wire = make_signed_frame(state, "order-msg-1",
+                                               "nodeHello_v1", payload_json);
+    const dqvn::Message parsed = dqvn::Message::deserialize(wire);
+
+    CPPUNIT_ASSERT_EQUAL(std::string("node-order"),
+                         dynamic_cast<const dqvn::NodeHelloPayload&>(parsed.payload()).id);
+    CPPUNIT_ASSERT(parsed.verify(*state.keypair()));
+    CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), 3600));
+}
+
+// The binding works the other way too: changing any byte of the transported
+// payload invalidates the signature even when the change parses to an equal
+// payload object -- here an added space, which nlohmann ignores but the
+// transmitted bytes carry.
+void
+MessageSuite::testVerifyBindsTransportedPayloadBytes()
+{
+    const dqvn::ComponentState state = make_test_state("node-bytes");
+
+    auto payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 7;
+    const dqvn::Message msg(std::move(payload), state, "*");
+    const std::string wire = msg.serialize();
+
+    // Sanity: the original verifies.
+    CPPUNIT_ASSERT(dqvn::Message::deserialize(wire).verify(*state.keypair()));
+
+    // The same payload with insignificant whitespace added still parses to the
+    // same object, but its bytes differ, so the sender's signature no longer
+    // covers them.
+    const std::string spaced = replace_frame_payload(wire, R"({"id": 7})");
+    const dqvn::Message tampered = dqvn::Message::deserialize(spaced);
+    CPPUNIT_ASSERT_EQUAL(uint64_t(7),
+                         dynamic_cast<const dqvn::PingPayload&>(tampered.payload()).id);
+    CPPUNIT_ASSERT(!tampered.verify(*state.keypair()));
 }
 
 void

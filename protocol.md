@@ -130,7 +130,7 @@ will be sent in that case.
 Semantics:
 
 * header may be altered as messages traverse from node to node
-* `msgId`, `msgType`, `src`, `dest`, `payload` and `signature` must not be modified
+* `msgId`, `msgType`, `src`, `dest`, `issuedAt`, `expiresAt`, `nonce`, `payload` and `signature` must not be modified
 * `msgId` must not be reused, ever
 * `msgType` indicates the payload message type, e.g. `nodeHello_v1`
 * `ttl` must be decremented for each hop; if the value is over a maximum value (configurable), then the relayed
@@ -151,6 +151,16 @@ Semantics:
   * expiresAt
   * nonce
   * hash(payload)
+
+  `hash(payload)` is the SHA-256 of the payload *bytes* as they travel on the
+  wire. That is, the bytes that are base64-encoded into the `payload` field, in
+  the exact order and form the sender wrote them.  It is not the hash of the
+  base64 value, nor a re-serialization of the decoded payload object.  JSON key
+  order, insignificant whitespace, and the presence or absence of optional
+  fields are all part of the signed bytes, so a receiver must hash exactly what
+  it base64-decoded rather than round-tripping through its own serializer.  The
+  signature therefore binds the transmitted payload: any change to those bytes
+  -- including one that parses to an equal object -- invalidates it.
 
 ```json
 {
