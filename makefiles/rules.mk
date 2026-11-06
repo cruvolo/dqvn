@@ -32,7 +32,7 @@ prep:
 subdirs:
 	@for dir in $(SUBDIRS); do \
 		echo $(MAKE) -C $$dir $(MAKECMDGOALS); \
-		$(MAKE) -C $$dir $(MAKECMDGOALS); \
+		$(MAKE) -C $$dir $(MAKECMDGOALS) || exit $$? ; \
 	done
 
 #
