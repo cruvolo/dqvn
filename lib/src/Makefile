@@ -17,6 +17,7 @@ SUBDIRS = config crypto
 LIBS=libdqvn$D
 
 INCPATH += ../include
+INCPATH += ../include/$(OUTDIR)
 INCPATH += $(INC_CRYPTO)
 INCPATH += $(INC_NLJSON)
 

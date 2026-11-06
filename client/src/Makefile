@@ -23,9 +23,10 @@ CPPFLAGS += $(LIB_BOOST_PROGRAM_OPTIONS_DEFS)
 # list any subdirectories to be traversed here
 #SUBDIRS =
 
-DERIVEDFILES=client_version.h
+DERIVEDFILES=$(OUTDIR)/client_version.h
+INCPATH += $(OUTDIR)
 
-client_version.h: $(TOPDIR)/$(OUTDIR)/stamp
+$(OUTDIR)/client_version.h: $(TOPDIR)/$(OUTDIR)/stamp
 	$(TOPDIR)/tools/version.pl $(BUILD) CLIENT dqvn-client $(TOPDIR)/$(OUTDIR)/stamp > $@
 
 # C or C++ program

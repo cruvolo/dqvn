@@ -11,6 +11,7 @@ include $(TOPDIR)/makefiles/lib/boost_program_options.mk
 include $(TOPDIR)/makefiles/lib/boost_asio.mk
 
 INCPATH += $(LIB_DQVN_INC)
+INCPATH += $(OUTDIR)
 
 # Program_options is a shared library; BOOST_PROGRAM_OPTIONS_DYN_LINK (from
 # boost_program_options.mk) selects the shared-library declarations and must
@@ -20,9 +21,9 @@ CPPFLAGS += $(LIB_BOOST_PROGRAM_OPTIONS_DEFS)
 # list any subdirectories to be traversed here
 #SUBDIRS =
 
-DERIVEDFILES=node_version.h
+DERIVEDFILES=$(OUTDIR)/node_version.h
 
-node_version.h: $(TOPDIR)/$(OUTDIR)/stamp
+$(OUTDIR)/node_version.h: $(TOPDIR)/$(OUTDIR)/stamp
 	$(TOPDIR)/tools/version.pl $(BUILD) NODE dqvn-node $(TOPDIR)/$(OUTDIR)/stamp > $@
 
 

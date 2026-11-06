@@ -4,9 +4,9 @@
 # initialization makefile
 include $(TOPDIR)/makefiles/start.mk
 
-DERIVEDFILES=libdqvn_version.h
+DERIVEDFILES=$(OUTDIR)/libdqvn_version.h
 
-libdqvn_version.h: $(TOPDIR)/$(OUTDIR)/stamp
+$(OUTDIR)/libdqvn_version.h: $(TOPDIR)/$(OUTDIR)/stamp
 	$(TOPDIR)/tools/version.pl $(BUILD) LIB libdqvn $(TOPDIR)/$(OUTDIR)/stamp > $@
 
 # include the main makefiles
