@@ -36,6 +36,7 @@ dqvn-client_CXXFILES = dqvn-client.cpp
 #dqvn-client_CFILES = file3.c file4.c
 dqvn-client_OBJS = $(dqvn-client_CFILES:.c=$O) $(dqvn-client_CXXFILES:.cpp=$O)
 dqvn-client_LIBS = $(LIB_DQVN) $(LIB_BOOST_PROGRAM_OPTIONS) $(LIB_BOOST_ASIO)
+dqvn-client_DEPS = $(LIB_DQVN_DEP)
 dqvn-client: $(dqvn-client_OBJS)
 
 # include the main makefiles

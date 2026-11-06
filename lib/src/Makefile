@@ -44,6 +44,12 @@ libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	WriteQueue.cpp
 
 libdqvn_OBJS = $(libdqvn_CFILES:.c=$O) $(libdqvn_CXXFILES:.cpp=$O)
+# The .so folds the two archives in with --whole-archive, so it must relink when
+# either changes.  They are file prerequisites, unlike _LIBS, which holds linker
+# flags; the "%$(D)" rule in rules.mk reads $(libdqvn_DEPS) (its stem for
+# libdqvn$D is "libdqvn").  lib/src/config and lib/src/crypto are in SUBDIRS, so
+# the sub-makes that build the archives run first.
+libdqvn_DEPS = $(LIB_DQVN_CONFIG_DEP) $(LIB_DQVN_CRYPTO_DEP)
 libdqvn_LIBS = $(LIB_DQVN_CONFIG) $(LIB_DQVN_CRYPTO) \
 	       $(LIB_CRYPTO) $(LIB_NLJSON) $(LIB_ARGON2) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
 # The Windows implementation of public_ip_addresses() enumerates interfaces

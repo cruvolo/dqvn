@@ -34,6 +34,7 @@ dqvn-node_CXXFILES = dqvn-node.cpp TcpServer.cpp NodeState.cpp PeerConnection.cp
 #dqvn-node_CFILES = file3.c file4.c
 dqvn-node_OBJS = $(dqvn-node_CFILES:.c=$O) $(dqvn-node_CXXFILES:.cpp=$O)
 dqvn-node_LIBS = $(LIB_DQVN) $(LIB_BOOST_PROGRAM_OPTIONS) $(LIB_BOOST_ASIO)
+dqvn-node_DEPS = $(LIB_DQVN_DEP)
 dqvn-node: $(dqvn-node_OBJS)
 
 # Run the node with the shared library findable.  The loader search path

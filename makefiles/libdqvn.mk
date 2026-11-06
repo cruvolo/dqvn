@@ -5,5 +5,15 @@ include $(TOPDIR)/makefiles/lib/nl_json.mk
 include $(TOPDIR)/makefiles/lib/crypto.mk
 
 LIB_DQVN_LDPATH = $(TOPDIR)/lib/src/$(OUTDIR)
+LIB_DQVN_DEP = $(LIB_DQVN_LDPATH)/libdqvn$D
+
 LIB_DQVN = -L$(LIB_DQVN_LDPATH) -ldqvn $(LIB_NLJSON) $(LIB_CRYPTO)
 LIB_DQVN_INC = $(TOPDIR)/lib/include/
+
+# archives are built by the config and crypto sub-makes (via subdirs).
+# claiming their paths with an empty recipe keeps the generic "%$(a)" rule in
+# rules.mk from matching them: that rule prepends $(outdir)/ to the target
+# without stripping the directory, so it would archive into
+# "$(outdir)/<absolute path>".  the order-only prerequisite runs the sub-makes
+# first, so the archives exist before the link.
+$(LIB_DQVN_DEP): | subdirs ;

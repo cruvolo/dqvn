@@ -4,6 +4,15 @@
 # rules.mk: GNU Makefile build rules
 #
 
+# Prerequisites below name per-target variables such as $($@_OBJS) and
+# $($*_OBJS).  $@ and $* have no value while the makefile is read, so without
+# secondary expansion those prerequisites would expand to nothing; the rules
+# would then have no prerequisites at all and never relink.  The doubled '$'
+# defers each expansion to the second (target-aware) pass.  Only the _OBJS and
+# _DEPS variables belong in prerequisite position: _LIBS holds linker flags
+# (-L..., -l...), which name no file and cannot be prerequisites.
+.SECONDEXPANSION:
+
 default: all
 all:
 	$(MAKE) prep
@@ -83,7 +92,7 @@ INCFLAGS = $(addprefix -I,$(INCPATH) .)
 CPPFLAGS += $(INCFLAGS)
 
 # executables:
-$(BUILDEXES): $($@_OBJS) $($@_LIBS)
+$(BUILDEXES): $$($$@_OBJS) $$($$@_DEPS)
 	@if [ "$(strip $($@_CXXFILES))" = "" ]; then \
 	echo $(LINKCMD) $(LDFLAGS) -o $(OUTDIR)/$@ \
 		$(addprefix $(OUTDIR)/,$($@_OBJS)) $($@_LIBS) ;\
@@ -96,7 +105,7 @@ $(BUILDEXES): $($@_OBJS) $($@_LIBS)
 		$(addprefix $(OUTDIR)/,$($@_OBJS)) $($@_LIBS);\
 	fi
 
-$(BUILDTESTS): $($@_OBJS) $($@_LIBS)
+$(BUILDTESTS): $$($$@_OBJS) $$($$@_DEPS)
 	@if [ "$(strip $($@_CXXFILES))" = "" ]; then \
 	echo $(LINKCMD) $(LDFLAGS) -o $(OUTDIR)/$@ \
 		$(addprefix $(OUTDIR)/,$($@_OBJS)) $($@_LIBS) ;\
@@ -110,7 +119,7 @@ $(BUILDTESTS): $($@_OBJS) $($@_LIBS)
 	fi
 
 # dynamic lib: use $D
-%$(D): $($*_OBJS) $($*_LIBS)
+%$(D): $$($$*_OBJS) $$($$*_DEPS)
 	@if [ "$(strip $($*_CXXFILES))" = "" ]; then \
 	echo $(LINKCMD) $(SOFLAGS) -o $(OUTDIR)/$@ \
 		$(addprefix $(OUTDIR)/, $($*_OBJS)) $($*_LIBS) ; \
@@ -124,7 +133,7 @@ $(BUILDTESTS): $($@_OBJS) $($@_LIBS)
 	fi
 
 # static lib: use $A
-%$(A): $($*_OBJS)
+%$(A): $$($$*_OBJS)
 	$(AR) $(ARCREATE) $(OUTDIR)/$@ $(addprefix $(OUTDIR)/, $($*_OBJS))
 
 exes: subdirs $(BUILDEXES)
