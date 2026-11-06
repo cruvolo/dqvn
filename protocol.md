@@ -459,6 +459,10 @@ Semantics: sent by node upon validated match, broadcast to all nodes; relayed
 to clients with matching subscriptions.  Nodes and clients will accumulate
 signatures and store them.
 
+Signatures are generated against the most-compact form of the JSON object
+`qsl`.  That is, without whitespace of any kind. e.g.
+`"qsl":{"qsoDateUtc":"2026-04-10","band": ...`
+
 ```json
 {
   "qsl": {
