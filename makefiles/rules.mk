@@ -26,6 +26,9 @@ prep:
 	$(MAKE) derived
 	$(MAKE) depend
 
+incremental:
+	$(MAKE) libs
+	$(MAKE) exes tests
 
 # recurse to subdirectories
 .PHONY: subdirs
