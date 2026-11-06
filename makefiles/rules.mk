@@ -183,7 +183,7 @@ tags:
 STAMPFILE=$(TOPDIR)/$(OUTDIR)/stamp
 .PHONY: stamp
 stamp:
-ifeq ($(PWD),$(TOPDIR))
+ifeq ($(CURDIR),$(TOPDIR))
 	$(MKDIRALL) $(TOPDIR)/$(OUTDIR)
 	$(TOPDIR)/tools/stamp.pl "$(VERSION)" $(STAMPFILE)
 endif
