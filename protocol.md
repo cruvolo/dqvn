@@ -179,6 +179,15 @@ Semantics:
 }
 ```
 
+A JSON object must not repeat a key, in the header or anywhere in the payload.
+Parsers disagree about which occurrence wins (nlohmann/json keeps the last, some
+keep the first), so a frame with a repeated key is resolved differently by
+different implementations: one party would validate a value and act on another.
+A repeated key within the same object is therefore a protocol error
+(`ERR_DUPE_JSON_KEY`), and the recipient must not act on the frame.  The same
+key name in two *different* objects -- two array elements, or the header and the
+payload -- is not a repeat and is legal.
+
 ## Node Hello `nodeHello_v1` payload
 
 Semantics: one hop, sent by listening node upon receiving a connection.  May
@@ -299,6 +308,7 @@ other problem.  Uses source routing.
 |  3 | `ERR_BAD_PAYLOAD_JSON`     | decoded payload is not valid JSON |
 |  4 | `ERR_MISSING_HEADER_FIELD` | a required header field is absent |
 |  5 | `ERR_BAD_FIELD`            | a field does not have the type expected |
+|  6 | `ERR_DUPE_JSON_KEY`        | a JSON object repeats a key |
 | 20 | `ERR_SRC_DEST_LOOPBACK`    | src and dest are identical for non-* |
 | 21 | `ERR_TTL_INVALID`          | TTL is zero or negative |
 | 22 | `ERR_ISSUEDAT_INVALID`     | issuedAt is not a positive timestamp |

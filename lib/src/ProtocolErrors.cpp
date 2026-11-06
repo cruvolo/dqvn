@@ -44,6 +44,7 @@ protocol_error_message(int err)
         {ERR_BAD_PAYLOAD_ENCODING,  "Payload is not valid base64"},
         {ERR_BAD_PAYLOAD_JSON,      "Decoded payload is not valid JSON"},
         {ERR_MISSING_HEADER_FIELD,  "Required header field is missing"},
+        {ERR_DUPE_JSON_KEY,         "JSON object contains a duplicate key"},
 
         // Message validation errors
         {ERR_SRC_DEST_LOOPBACK,     "Source and destination are identical"},
