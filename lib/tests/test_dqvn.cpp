@@ -21,6 +21,7 @@
 #include "Bytes.h"
 #include "ComponentState.h"
 #include "Message.h"
+#include "ProtocolErrors.h"
 #include "Qso.h"
 #include "Util.h"
 
@@ -178,6 +179,10 @@ class MessageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNonceUniqueness);
     CPPUNIT_TEST(testBadFrame);
     CPPUNIT_TEST(testUnknownMsgType);
+    CPPUNIT_TEST(testDuplicateHeaderKeyRejected);
+    CPPUNIT_TEST(testDuplicatePayloadKeyRejected);
+    CPPUNIT_TEST(testDuplicateNestedPayloadKeyRejected);
+    CPPUNIT_TEST(testRepeatedKeyInDistinctObjectsAccepted);
     CPPUNIT_TEST(testAllPayloadTypes);
     CPPUNIT_TEST(testValidateIncomingValid);
     CPPUNIT_TEST(testValidateIncomingBadSignature);
@@ -220,6 +225,10 @@ public:
     void testNonceUniqueness();
     void testBadFrame();
     void testUnknownMsgType();
+    void testDuplicateHeaderKeyRejected();
+    void testDuplicatePayloadKeyRejected();
+    void testDuplicateNestedPayloadKeyRejected();
+    void testRepeatedKeyInDistinctObjectsAccepted();
     void testAllPayloadTypes();
     void testValidateIncomingValid();
     void testValidateIncomingBadSignature();
@@ -958,6 +967,131 @@ MessageSuite::testUnknownMsgType()
     const std::string frame =
         R"({"msgId":"x","msgType":"bogus_v9","src":"a","dest":"*","issuedAt":1725300000,"nonce":"ABCD1234EFGH5678","ttl":1,"payload":"e30=","signature":"x"})";
     CPPUNIT_ASSERT_THROW(dqvn::Message::deserialize(frame), std::invalid_argument);
+}
+
+// A frame whose header object repeats a key is refused with ERR_DUPE_JSON_KEY.
+// The injected value would otherwise be the one acted on (nlohmann keeps the
+// last occurrence) while another implementation keeps the first, so the two
+// would disagree about which destination or source the message carries.
+void
+MessageSuite::testDuplicateHeaderKeyRejected()
+{
+    // The worked example from the report: dest named twice, the injected value
+    // first so that a first-wins parser would act on it.
+    const std::string frame =
+        R"({"msgId":"x","msgType":"ping_v1","src":"a",)"
+        R"("dest":"VICTIM","dest":"*",)"
+        R"("issuedAt":1725300000,"nonce":"ABCD1234EFGH5678","ttl":1,)"
+        R"("payload":"e30=","signature":"x"})";
+    try {
+        dqvn::Message::deserialize(frame);
+        CPPUNIT_FAIL("a frame with a duplicate dest key was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_DUPE_JSON_KEY, e.error());
+        CPPUNIT_ASSERT_EQUAL(6, e.error_num());
+        CPPUNIT_ASSERT(std::string(e.what()).find("dest") != std::string::npos);
+    }
+
+    // Two keys of the same name that are not the injected one are refused as
+    // well: the check is on the object's keys, not on a known field list.
+    const std::string nonce_twice =
+        R"({"msgId":"x","msgType":"ping_v1","src":"a","dest":"*",)"
+        R"("issuedAt":1725300000,"nonce":"ABCD1234EFGH5678","nonce":"ZZZZ","ttl":1,)"
+        R"("payload":"e30=","signature":"x"})";
+    CPPUNIT_ASSERT_THROW(dqvn::Message::deserialize(nonce_twice),
+                         dqvn::ProtocolException);
+}
+
+// The payload is parsed from base64-decoded bytes; a duplicate key there is
+// refused the same way, reported as the payload rather than the frame.
+void
+MessageSuite::testDuplicatePayloadKeyRejected()
+{
+    const dqvn::ComponentState state = make_test_state("node-dupe-payload");
+
+    // A pong_v1 with "id" twice: the two values differ, so which one wins is
+    // implementation-defined.
+    const std::string payload_json = R"({"id":1,"id":999})";
+
+    const std::string wire = make_signed_frame(state, "dupe-payload-1",
+                                               "pong_v1", payload_json);
+
+    // While the duplicate is present the frame is refused (the signature would
+    // still verify -- it covers the bytes, duplicates and all -- so the parse
+    // must be what stops it).
+    try {
+        dqvn::Message::deserialize(wire);
+        CPPUNIT_FAIL("a payload with a duplicate id key was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_DUPE_JSON_KEY, e.error());
+        CPPUNIT_ASSERT(std::string(e.what()).find("payload") != std::string::npos);
+        CPPUNIT_ASSERT(std::string(e.what()).find("id") != std::string::npos);
+    }
+
+    // The same frame with the duplicate removed and re-signed parses and
+    // verifies, so what the check above rejected is the duplicate key and not
+    // the hand-built frame.
+    const std::string clean = make_signed_frame(state, "dupe-payload-1",
+                                                "pong_v1", R"({"id":1})");
+    const dqvn::Message parsed = dqvn::Message::deserialize(clean);
+    CPPUNIT_ASSERT(parsed.verify(*state.keypair()));
+    CPPUNIT_ASSERT_EQUAL(uint64_t(1),
+                         dynamic_cast<const dqvn::PongPayload&>(parsed.payload()).id);
+}
+
+// The same key in two different objects is not a duplicate: siblings, array
+// elements, and the header and payload are separate scopes.  A legitimate
+// message that repeats a field name across scopes must still parse.
+void
+MessageSuite::testRepeatedKeyInDistinctObjectsAccepted()
+{
+    const dqvn::ComponentState state = make_test_state("node-distinct");
+
+    // Two nodeDiscoveryResp_v1 entries each carrying "id"/"userAgent": the
+    // payload's own object holds "nodes", and each node object repeats the
+    // same field names.  Nothing here is a duplicate key.
+    const std::string payload_json =
+        R"({"nodes":[)"
+        R"({"id":"n1","userAgent":"ua","listeningOn":["a:1"],"publicKey":"k1"},)"
+        R"({"id":"n2","userAgent":"ua","listeningOn":["b:2"],"publicKey":"k2"}]})";
+
+    const std::string wire = make_signed_frame(state, "distinct-1",
+                                               "nodeDiscoveryResp_v1", payload_json);
+    const dqvn::Message parsed = dqvn::Message::deserialize(wire);
+
+    const auto& p = dynamic_cast<const dqvn::NodeDiscoveryRespPayload&>(parsed.payload());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), p.nodes.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("n1"), p.nodes[0].id);
+    CPPUNIT_ASSERT_EQUAL(std::string("n2"), p.nodes[1].id);
+    CPPUNIT_ASSERT(parsed.verify(*state.keypair()));
+
+    // A message built and serialized normally is likewise unaffected.
+    auto ping = std::make_unique<dqvn::PingPayload>();
+    ping->id = 3;
+    const dqvn::Message msg(std::move(ping), state, "*");
+    CPPUNIT_ASSERT_NO_THROW(dqvn::Message::deserialize(msg.serialize()));
+}
+
+// A duplicate nested two objects deep in the payload is caught too, so the
+// scan follows the whole document rather than only its top level.
+void
+MessageSuite::testDuplicateNestedPayloadKeyRejected()
+{
+    const dqvn::ComponentState state = make_test_state("node-dupe-nested");
+
+    const std::string payload_json =
+        R"({"nodes":[{"id":"n1","userAgent":"ua","listeningOn":["a:1"],)"
+        R"("publicKey":"k1","publicKey":"k2"}]})";
+
+    const std::string wire = make_signed_frame(state, "dupe-nested-1",
+                                               "nodeDiscoveryResp_v1", payload_json);
+    try {
+        dqvn::Message::deserialize(wire);
+        CPPUNIT_FAIL("a nested duplicate publicKey key was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_DUPE_JSON_KEY, e.error());
+        CPPUNIT_ASSERT(std::string(e.what()).find("publicKey") != std::string::npos);
+    }
 }
 
 void

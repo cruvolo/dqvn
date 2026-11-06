@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <functional>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -137,6 +139,99 @@ opt_string_array(const nlohmann::json& j, const char* key)
         result.push_back(entry.get<std::string>());
     }
     return result;
+}
+
+// Parser callback that refuses an object which repeats a key.
+//
+// JSON permits a repeated key and implementations resolve it differently:
+// nlohmann keeps the last value, others keep the first.  That divergence is
+// dangerous for a signed message, because the value a peer acts on can then
+// differ from the value this component saw when it checked the signature --
+// the frame means one thing here and another there.  So a repeated key is
+// refused outright rather than left to each parser's convention.
+//
+// A key is a duplicate only within the object that directly contains it:
+// the same name in two sibling objects, or in two elements of an array,
+// is legal and unaffected.  The callback tracks the objects currently open,
+// one key set per level, and throws as soon as a key is repeated -- from
+// inside the parse, so the rest of the input is abandoned.
+//
+// The signature matches nlohmann::json::parser_callback_t, which invokes it
+// with the depth and value of every parse event.  Returning true alone would
+// keep the value; throwing is what stops the parse.
+class DuplicateKeyRejector
+{
+public:
+    // Thrown from inside the parse to abandon the input.  Carries the repeated
+    // key so the caller can build the protocol error once; it never escapes
+    // parse_rejecting_duplicate_keys().
+    class Duplicate : public std::exception
+    {
+    public:
+        explicit Duplicate(std::string key)
+            : key_(std::move(key))
+        {
+        }
+
+        const char* what() const noexcept override
+        {
+            return "duplicate JSON object key";
+        }
+
+        const std::string& key() const { return key_; }
+
+    private:
+        std::string key_;
+    };
+
+    bool operator()(int /*depth*/, nlohmann::json::parse_event_t event, nlohmann::json& parsed)
+    {
+        switch (event) {
+        case nlohmann::json::parse_event_t::object_start:
+            keys_by_depth_.emplace_back();
+            break;
+        case nlohmann::json::parse_event_t::object_end:
+            // Every object_start has a matching object_end on the way out of a
+            // well-formed document, so the stack does not underflow.  Guard
+            // anyway: a parse error can abandon the input mid-object.
+            if (!keys_by_depth_.empty())
+                keys_by_depth_.pop_back();
+            break;
+        case nlohmann::json::parse_event_t::key:
+            // Only an object key reaches here as a string; an array element
+            // that happens to be a string is a value event instead.
+            if (parsed.is_string()) {
+                const std::string& key = parsed.get_ref<const std::string&>();
+                if (!keys_by_depth_.back().insert(key).second)
+                    throw Duplicate(key);
+            }
+            break;
+        default:
+            break;
+        }
+        return true;
+    }
+
+private:
+    // One set of keys per open object, the innermost last.
+    std::vector<std::set<std::string>> keys_by_depth_;
+};
+
+// Parse `text` as a JSON document, rejecting any object that repeats a key.
+// `what` names the text for the error detail ("frame", "payload").  Throws the
+// same nlohmann exception a plain parse() throws for malformed input, and
+// ProtocolException(ERR_DUPE_JSON_KEY) for a repeated key.
+nlohmann::json
+parse_rejecting_duplicate_keys(const std::string& text, const char* what)
+{
+    DuplicateKeyRejector rejector;
+    try {
+        return nlohmann::json::parse(text, std::ref(rejector));
+    } catch (const DuplicateKeyRejector::Duplicate& e) {
+        throw ProtocolException(
+            ERR_DUPE_JSON_KEY,
+            std::string(what) + " repeats the key \"" + e.key() + "\"");
+    }
 }
 
 } // namespace
@@ -846,9 +941,10 @@ Message
 Message::deserialize(const std::string& frame)
 {
     // A single message is one compact JSON object; a trailing LF is tolerated.
+    // An object that repeats a key is refused: see parse_rejecting_duplicate_keys().
     nlohmann::json parsed;
     try {
-        parsed = nlohmann::json::parse(frame);
+        parsed = parse_rejecting_duplicate_keys(frame, "frame");
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("cannot parse frame: ") + e.what());
     }
@@ -871,7 +967,7 @@ Message::deserialize(const std::string& frame)
 
     nlohmann::json payload_doc;
     try {
-        payload_doc = nlohmann::json::parse(Bytes::to_string(payload_bytes));
+        payload_doc = parse_rejecting_duplicate_keys(Bytes::to_string(payload_bytes), "payload");
         payload->from_json(payload_doc);
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("payload is not valid JSON: ") + e.what());

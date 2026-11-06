@@ -298,6 +298,8 @@ PeerConnection::handle_frame(const std::string& line)
             // from the raw frame to give the peer a useful response.
             std::string msg_id;
             try {
+                // note: no need to use parse_rejecting_duplicate_keys() here,
+                // this is just for error reporting and error_v1 correlation
                 const nlohmann::json j = nlohmann::json::parse(line);
                 if (j.contains("msgId") && j["msgId"].is_string())
                     msg_id = j["msgId"].get<std::string>();
