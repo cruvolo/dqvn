@@ -12,14 +12,17 @@ namespace dqvn
 {
     // Parsing of timestamp strings into unix epoch seconds, ported from the
     // POC's parse_iso_timestamp() (dqvn-poc/dqvn_generator.cpp).  Parsing goes
-    // through the platform layer's strptime() and timegm(), so the accepted
-    // syntax is POSIX strptime's and, per the platform contract, any
-    // characters trailing the parsed fields are ignored.
+    // through the platform layer's strptime() and timegm(), but the input must
+    // match the documented syntax exactly: the shape is checked before
+    // strptime() runs and every format must consume the whole string, so a
+    // field of the wrong width, a trailing UTC offset, or any other extra text
+    // is rejected rather than silently reinterpreted (see parse_iso() and
+    // parse_adif() below).
     //
-    // Timestamps are always UTC; no timezone conversion is performed, and
-    // dates before the Unix epoch are represented as negative values.  A
-    // malformed string throws std::invalid_argument; an instant that cannot be
-    // represented throws std::runtime_error.
+    // Timestamps are always UTC; no timezone conversion is performed, dates
+    // before the Unix epoch are represented as negative values, and a UTC
+    // offset is not accepted.  A malformed string throws std::invalid_argument;
+    // an instant that cannot be represented throws std::runtime_error.
     class Timestamp
     {
     public:
@@ -27,7 +30,10 @@ namespace dqvn
         // seconds.  The "T" separator may be replaced with a space and the
         // trailing "Z" may be omitted, each independently: all four of
         // "2026-08-10T14:30:59Z", "2026-08-10 14:30:59Z", "2026-08-10T14:30:59",
-        // and "2026-08-10 14:30:59" are accepted.  Dates before 1970 are
+        // and "2026-08-10 14:30:59" are accepted.  Every field must be the
+        // width shown: "2026-08-10T14:3:5" and "26-08-10T14:30:59" are
+        // rejected, as is any trailing text, including a UTC offset such as the
+        // "-05:00" of "2026-04-10T12:01:00-05:00".  Dates before 1970 are
         // accepted and returned as negative values.
         static int64_t parse_iso(const std::string& timestamp);
 
@@ -36,7 +42,9 @@ namespace dqvn
         // "20260810143059" are both accepted.  The seconds field may be
         // omitted ("YYYYMMDD HHMM", space optional), in which case the seconds
         // are zero: "20260810 1430" and "202608101430" are both accepted.
-        // Dates before 1970 are accepted and returned as negative values.
+        // Every digit is required: "20260810 143" is rejected rather than read
+        // as 14:03, as is a second separator or any other extra text.  Dates
+        // before 1970 are accepted and returned as negative values.
         static int64_t parse_adif(const std::string& timestamp);
 
         // Quantize `timestamp` (unix epoch seconds, negative for dates before

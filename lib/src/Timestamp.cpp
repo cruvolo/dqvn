@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <ctime>
 #include <limits>
+#include <regex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -27,12 +28,32 @@ namespace dqvn
         constexpr unsigned int kMaxBuckets = 1001;
 
         // Shared parse-and-convert step, mirroring the POC's
-        // parse_iso_timestamp(): empty input and a string matching no format
-        // throw std::invalid_argument, and an instant timegm() cannot
-        // represent throws std::runtime_error.  Returns signed unix epoch
-        // seconds, so dates before 1970 come back negative.
+        // parse_iso_timestamp(): empty input, input of the wrong shape, and
+        // input matching no format throw std::invalid_argument; an instant
+        // timegm() cannot represent throws std::runtime_error.  Returns signed
+        // unix epoch seconds, so dates before 1970 come back negative.
+        //
+        // The shape of the input is checked twice, because neither check alone
+        // is sufficient:
+        //
+        //  * `shape` must match the whole input.  POSIX strptime() accepts one
+        //    or two digits for most numeric conversions and skips leading
+        //    whitespace, so "2026-08-10T14:3:5", "26-08-10T14:30:59",
+        //    "20260810 143", and " 2026-08-10T14:30:59" all convert without
+        //    error, each yielding a plausible but unintended instant (a
+        //    one-digit minute is read as a minute, a two-digit year as the year
+        //    26, and so on).  Only a pattern pins every field to its width.
+        //  * each format must consume the entire input.  strptime() stops at
+        //    the first character it cannot convert and reports that as
+        //    success, so a trailing UTC offset or any other suffix would
+        //    otherwise be dropped in silence: "2026-04-10T12:01:00-05:00"
+        //    would parse as 12:01:00Z, a five-hour error that for a late
+        //    evening QSO shifts the published UTC date by a full day.  Per
+        //    the platform contract the format need not consume the whole
+        //    string, so the count it returns is checked here.
         int64_t
         parse_with_formats(const std::string& timestamp,
+                           const std::regex& shape,
                            const char* const* formats,
                            size_t nformats,
                            const char* method)
@@ -41,24 +62,35 @@ namespace dqvn
                 throw std::invalid_argument(std::string("Timestamp::") + method +
                                             ": timestamp is empty");
 
+            if (!std::regex_match(timestamp, shape))
+                throw std::invalid_argument(std::string("Timestamp::") + method +
+                                            ": malformed timestamp '" + timestamp + "'");
+
             Platform& platform = Platform::instance();
             struct tm tm = {};
             for (size_t i = 0; i < nformats; ++i) {
                 tm = {};
-                if (platform.strptime(timestamp, formats[i], tm) != 0) {
-                    // timegm() reports failure as (time_t)-1 with errno set, but
-                    // (time_t)-1 is also the valid value for 1969-12-31 23:59:59
-                    // UTC, which must parse cleanly.  Clear errno first and treat
-                    // -1 as an error only when timegm() actually set it.
-                    errno = 0;
-                    const time_t t = platform.timegm(tm);
-                    if (t == static_cast<time_t>(-1) && errno != 0)
-                        throw std::runtime_error(std::string("Timestamp::") + method +
-                                                 ": timegm failed for timestamp '" +
-                                                 timestamp + "'");
-                    return static_cast<int64_t>(t);
-                }
+                // A format that converts only part of the input, or none of
+                // it, is not a match: the leftover text would be discarded.
+                if (platform.strptime(timestamp, formats[i], tm) != timestamp.size())
+                    continue;
+
+                // timegm() reports failure as (time_t)-1 with errno set, but
+                // (time_t)-1 is also the valid value for 1969-12-31 23:59:59
+                // UTC, which must parse cleanly.  Clear errno first and treat
+                // -1 as an error only when timegm() actually set it.
+                errno = 0;
+                const time_t t = platform.timegm(tm);
+                if (t == static_cast<time_t>(-1) && errno != 0)
+                    throw std::runtime_error(std::string("Timestamp::") + method +
+                                             ": timegm failed for timestamp '" +
+                                             timestamp + "'");
+                return static_cast<int64_t>(t);
             }
+
+            // The shape is right but no format converted it, which means a
+            // field value is out of range (e.g. month 13) rather than merely
+            // misfiled: strptime() fails the whole conversion in that case.
             throw std::invalid_argument(std::string("Timestamp::") + method +
                                         ": failed to parse timestamp '" + timestamp + "'");
         }
@@ -69,29 +101,38 @@ namespace dqvn
     {
         // The four accepted forms, one per (separator, trailing-Z) pair.  The
         // no-Z formats also accept a trailing "Z", which strptime simply does
-        // not consume.
+        // not consume; see the comment in parse_with_formats().  The shape
+        // check pins every field to the two-digit width the formats document,
+        // so the run-together forms strptime() would otherwise accept are
+        // rejected before it runs.
+        static const std::regex kIsoShape(
+            "^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}Z?$");
         static const char* const kIsoFormats[] = {
             "%Y-%m-%dT%H:%M:%SZ",
             "%Y-%m-%dT%H:%M:%S",
             "%Y-%m-%d %H:%M:%SZ",
             "%Y-%m-%d %H:%M:%S",
         };
-        return parse_with_formats(timestamp, kIsoFormats, 4, "parse_iso");
+        return parse_with_formats(timestamp, kIsoShape, kIsoFormats, 4, "parse_iso");
     }
 
     int64_t
     Timestamp::parse_adif(const std::string& timestamp)
     {
-        // POSIX strptime matches a space in the format against zero or more
-        // whitespace, so each format covers both the spaced and unspaced
-        // forms.  The seconds format must be tried first: with the HHMM
-        // format alone, an HHMMSS input would parse with its seconds silently
-        // ignored.
+        // The seconds field is optional, and POSIX strptime matches a space in
+        // the format against zero or more whitespace, so the two formats below
+        // cover both the spaced and unspaced forms.  The shape check pins the
+        // digits to their field widths and the separator to at most one space,
+        // so "20260810 143" -- which strptime reads as 14:03 -- is rejected
+        // rather than accepted.
+        static const std::regex kAdifShape("^[0-9]{8} ?[0-9]{4}([0-9]{2})?$");
+        // The seconds format must be tried first: with the HHMM format alone,
+        // an HHMMSS input would parse with its seconds silently ignored.
         static const char* const kAdifFormats[] = {
             "%Y%m%d %H%M%S",
             "%Y%m%d %H%M",
         };
-        return parse_with_formats(timestamp, kAdifFormats, 2, "parse_adif");
+        return parse_with_formats(timestamp, kAdifShape, kAdifFormats, 2, "parse_adif");
     }
 
     std::vector<int64_t>

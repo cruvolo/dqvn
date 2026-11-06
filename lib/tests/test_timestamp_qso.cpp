@@ -38,9 +38,13 @@ class TimestampSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testParseIsoVariants);
     CPPUNIT_TEST(testParseIsoPreEpoch);
     CPPUNIT_TEST(testParseIsoInvalidThrows);
+    CPPUNIT_TEST(testParseIsoRejectsShortFields);
+    CPPUNIT_TEST(testParseIsoRejectsTrailingText);
     CPPUNIT_TEST(testParseAdifVariants);
     CPPUNIT_TEST(testParseAdifPreEpoch);
     CPPUNIT_TEST(testParseAdifInvalidThrows);
+    CPPUNIT_TEST(testParseAdifRejectsShortFields);
+    CPPUNIT_TEST(testParseAdifRejectsTrailingText);
     CPPUNIT_TEST(testIsoAdifAgree);
     CPPUNIT_TEST(testGetTimestampBuckets);
     CPPUNIT_TEST(testGetTimestampBucketsPreEpoch);
@@ -58,9 +62,13 @@ public:
     void testParseIsoVariants();
     void testParseIsoPreEpoch();
     void testParseIsoInvalidThrows();
+    void testParseIsoRejectsShortFields();
+    void testParseIsoRejectsTrailingText();
     void testParseAdifVariants();
     void testParseAdifPreEpoch();
     void testParseAdifInvalidThrows();
+    void testParseAdifRejectsShortFields();
+    void testParseAdifRejectsTrailingText();
     void testIsoAdifAgree();
     void testGetTimestampBuckets();
     void testGetTimestampBucketsPreEpoch();
@@ -116,6 +124,70 @@ TimestampSuite::testParseIsoInvalidThrows()
 }
 
 void
+TimestampSuite::testParseIsoRejectsShortFields()
+{
+    // Unpadded fields are a distinct string from the documented format, so they
+    // are rejected.  Each of these converts without error in POSIX strptime(),
+    // which accepts one or two digits for most numeric conversions, and each
+    // would otherwise yield a plausible but unintended instant:
+    // "2026-08-10T14:3:5" as 14:03:05Z, and "26-08-10T14:30:59" as the year 26.
+    // The check must be on the field widths, not on whether strptime() failed.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-08-10T14:3:5"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-08-10T4:30:59"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-8-10T14:30:59"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-08-1T14:30:59"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("26-08-10T14:30:59"), std::invalid_argument);
+
+    // Leading whitespace is likewise skipped by strptime() and must not be
+    // accepted as part of the timestamp.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso(" 2026-08-10T14:30:59"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("\t2026-08-10T14:30:59"), std::invalid_argument);
+
+    // The unpadded forms that ARE documented stay accepted, so the check is on
+    // field width alone and not on the separators: the "T" may be a space, the
+    // trailing "Z" may be absent, and each of the four combinations parses to
+    // the same instant.
+    const int64_t expected = 1786372259;
+    CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_iso("2026-08-10T14:30:59Z"));
+    CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_iso("2026-08-10 14:30:59Z"));
+    CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_iso("2026-08-10T14:30:59"));
+    CPPUNIT_ASSERT_EQUAL(expected, dqvn::Timestamp::parse_iso("2026-08-10 14:30:59"));
+    // A double space is not one of the documented forms, even though strptime()
+    // would match a space in the format against any run of whitespace.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-08-10  14:30:59"), std::invalid_argument);
+}
+
+void
+TimestampSuite::testParseIsoRejectsTrailingText()
+{
+    // A UTC offset is NOT a UTC timestamp: "2026-04-10T12:01:00-05:00" is
+    // 17:01:00Z, so reading it as 12:01:00Z would be a five-hour error.
+    // strptime() converts the fields through the seconds and reports success
+    // while leaving the offset unconsumed, so the trailing text must be
+    // rejected rather than dropped.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-04-10T12:01:00-05:00"),
+                         std::invalid_argument);
+    // The date-shifting case is the reason this matters: 23:30:00-05:00 is
+    // 2026-04-11T04:30:00Z, so dropping the offset would publish the wrong UTC
+    // date, violating the "only the UTC date is published" invariant.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-04-10T23:30:00-05:00"),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-04-10T12:01:00+00:00"),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-04-10T12:01:00z"), std::invalid_argument);
+
+    // Any other trailing text is rejected too, not just an offset: a second
+    // timestamp, a fractional-seconds suffix, and a trailing newline.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-08-10T14:30:59 2026-08-11T00:00:00"),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-08-10T14:30:59.123"),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-08-10T14:30:59Zx"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-08-10T14:30:59\n"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_iso("2026-08-10T14:30:59 "), std::invalid_argument);
+}
+
+void
 TimestampSuite::testParseAdifVariants()
 {
     // Date and time, with or without the separating space, and with or
@@ -155,6 +227,53 @@ TimestampSuite::testParseAdifInvalidThrows()
     CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("2026081"), std::invalid_argument);
     CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("20261310 1430"), std::invalid_argument);
     CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("20260810 14"), std::invalid_argument);
+}
+
+void
+TimestampSuite::testParseAdifRejectsShortFields()
+{
+    // A short time field must be rejected, not padded: with the "HHMM" format
+    // POSIX strptime() happily converts "143" as hour 14 and minute 3, so this
+    // input used to be accepted as 14:03:00Z.  An hour is either followed by
+    // all four of its remaining digits or by none of them.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("20260810 143"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("20260810143"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("20260810 14305"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("2026081014305"), std::invalid_argument);
+
+    // A short date is rejected for the same reason: strptime() reads a
+    // seven-digit date as a valid date, so the width must be checked.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("2026081 1430"), std::invalid_argument);
+
+    // The exact-width forms stay accepted: both time lengths, with the space
+    // present or absent each time, all four mapping to one instant.
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1786372259),
+                         dqvn::Timestamp::parse_adif("20260810 143059"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1786372259),
+                         dqvn::Timestamp::parse_adif("20260810143059"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1786372200),
+                         dqvn::Timestamp::parse_adif("20260810 1430"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1786372200),
+                         dqvn::Timestamp::parse_adif("202608101430"));
+}
+
+void
+TimestampSuite::testParseAdifRejectsTrailingText()
+{
+    // strptime() stops at the first character it cannot convert and reports
+    // success, so trailing text the format does not cover must be rejected
+    // rather than dropped.  A datetime qualifier is the realistic case: "Z",
+    // ".5" for fractional seconds, and a second separator.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("20260810 1430Z"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("20260810 143059.5"),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("20260810  1430"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("20260810143059 "), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("20260810 1430\n"), std::invalid_argument);
+    // An ISO-formatted timestamp is not an ADIF one, even though its first
+    // eight characters are digits.
+    CPPUNIT_ASSERT_THROW(dqvn::Timestamp::parse_adif("2026-08-10 14:30:59"),
+                         std::invalid_argument);
 }
 
 void
