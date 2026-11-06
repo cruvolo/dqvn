@@ -791,9 +791,9 @@ QslPayload::validate() const
 {
     if (!qsl.is_object())
         return "qsl_v1: qsl is not a JSON object";
-    const auto it = qsl.find("matchDate");
+    const auto it = qsl.find("qsoDateUtc");
     if (it == qsl.end() || !it->is_string() || it->get<std::string>().empty())
-        return "qsl_v1: qsl.matchDate is missing or empty";
+        return "qsl_v1: qsl.qsoDateUtc is missing or empty";
     if (signedBy.empty())
         return "qsl_v1: signedBy array is empty";
     for (const SignedByEntry& e : signedBy) {

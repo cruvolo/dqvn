@@ -1219,7 +1219,7 @@ MessageSuite::testAllPayloadTypes()
     {
         // QslPayload
         auto p = std::make_unique<QslPayload>();
-        p->qsl = {{"matchDate", "2026-08-10"}, {"call1", "K1ABC"}, {"call2", "W2DEF"}};
+        p->qsl = {{"qsoDateUtc", "2026-08-10"}, {"call1", "K1ABC"}, {"call2", "W2DEF"}};
         SignedByEntry e;
         e.id = "node-1";
         e.signature = "node-sig";
@@ -1230,7 +1230,7 @@ MessageSuite::testAllPayloadTypes()
         CPPUNIT_ASSERT_EQUAL(std::string("qsl_v1"), parsed.header().msgType);
         const auto& qp = dynamic_cast<const QslPayload&>(parsed.payload());
         CPPUNIT_ASSERT(qp.qsl.is_object());
-        CPPUNIT_ASSERT_EQUAL(std::string("2026-08-10"), qp.qsl["matchDate"].get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(std::string("2026-08-10"), qp.qsl["qsoDateUtc"].get<std::string>());
         CPPUNIT_ASSERT_EQUAL(std::size_t(1), qp.signedBy.size());
         CPPUNIT_ASSERT_EQUAL(std::string("node-1"), qp.signedBy[0].id);
         CPPUNIT_ASSERT_EQUAL(std::string("node-sig"), qp.signedBy[0].signature);
@@ -1637,7 +1637,7 @@ MessageSuite::testValidatePayloads()
     {
         QslPayload p;
         CPPUNIT_ASSERT(!p.validate().empty());   // empty/not an object
-        p.qsl = {{"matchDate", "2026-08-10"}};
+        p.qsl = {{"qsoDateUtc", "2026-08-10"}};
         CPPUNIT_ASSERT(!p.validate().empty());   // no signedBy entries
         SignedByEntry e;
         e.id = "node-1";
