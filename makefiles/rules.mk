@@ -190,7 +190,6 @@ tags:
 # $(VERSION) comes from makefiles/version.mk
 #
 STAMPFILE=$(TOPDIR)/$(OUTDIR)/stamp
-.PHONY: stamp
 stamp:
 ifeq ($(CURDIR),$(TOPDIR))
 	$(MKDIRALL) $(TOPDIR)/$(OUTDIR)
