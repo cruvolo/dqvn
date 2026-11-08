@@ -6,3 +6,6 @@ License for each component varies.  See subdirectories:
 * [node](node/COPYING) - GPLv3 only
 
 Only the specified license is valid, not "or later versions".
+
+The project, when packaged together, is distributed under GPLv3.  See
+[COPYING](COPYING).
