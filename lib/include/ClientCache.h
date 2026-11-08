@@ -47,8 +47,21 @@ namespace dqvn
         // configuration directory (dqvn::Platform::config_directory()).
         static std::string cache_path();
 
-        // Load the cache from `path`, or from cache_path() if omitted.
-        explicit ClientCache(const std::string& path = cache_path());
+        // Load the cache from `path`, or from cache_path() if omitted.  With
+        // `save_interval_seconds` 0 (the default) every change is written to
+        // disk at once.  A caller that mutates the cache in bursts -- the node,
+        // whose update_last_message() runs for every message on a client
+        // connection -- passes a positive interval instead: a change arriving
+        // sooner than that after the previous write only marks the cache dirty,
+        // and the next change past the interval, a save(), or destruction
+        // performs the single write covering all of them.  A pending write is
+        // flushed by the destructor, so a clean shutdown always persists the
+        // latest state.
+        explicit ClientCache(const std::string& path = cache_path(),
+                             int save_interval_seconds = 0);
+
+        // Flush any pending coalesced write, then release the cache.
+        ~ClientCache();
 
         // Look up a client by id in `network`.  Returns the ClientInfo when
         // found, or nullopt when not known.
@@ -88,16 +101,23 @@ namespace dqvn
         // The total number of cached clients across all networks.
         std::size_t size() const;
 
-        // Write the cache to disk.  Called automatically by add(),
-        // update_last_seen(), update_last_message(), and remove() on change;
-        // public so callers can force a save (e.g. at shutdown).  Never throws:
-        // a failure to persist is logged as a warning and the in-memory state,
-        // which is authoritative, is kept, so a full or read-only cache
-        // directory cannot stop the node or client.
+        // Write the cache to disk, immediately and regardless of the save
+        // interval.  This is the forcing form of the coalescing described on
+        // the constructor; the mutators above call it indirectly through
+        // request_save().  Public so callers can force a save (e.g. at
+        // shutdown).  Never throws: a failure to persist is logged as a warning
+        // and the in-memory state, which is authoritative, is kept, so a full
+        // or read-only cache directory cannot stop the node or client.
         void save() const;
 
     private:
         void load();
+
+        // Persist the change a mutator just made, subject to the save interval:
+        // an immediate write when the interval is 0 or enough time has passed,
+        // otherwise a dirty mark that the next call past the interval, save(),
+        // or the destructor turns into one write.  Never throws.
+        void request_save() const;
 
         // Look up or create a mutable reference to the ClientInfo for `id`
         // in `network`.  Used only by update_last_seen() and
@@ -107,6 +127,16 @@ namespace dqvn
                                     const std::string& id);
 
         std::string path_;
+        // Minimum seconds between coalesced writes; 0 writes every change at
+        // once.  Set once by the constructor and never changed afterwards.
+        const int save_interval_seconds_ = 0;
+        // Unix time one write is next allowed.  next_save_at_ <= 0 means "write
+        // on the next change".
+        mutable int64_t next_save_at_ = 0;
+        // True when a change is waiting for the next allowed write.  Mutable
+        // because request_save() is const, and it is the const save() that
+        // clears the flag once the write lands.
+        mutable bool dirty_ = false;
         // True once a save() has failed, so the failure is reported once rather
         // than on every mutation; cleared when a save() succeeds again.
         // Mutable because save() is const.

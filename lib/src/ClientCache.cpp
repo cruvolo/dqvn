@@ -66,10 +66,33 @@ ClientCache::cache_path()
             / "client-info.json").string();
 }
 
-ClientCache::ClientCache(const std::string& path)
+ClientCache::ClientCache(const std::string& path, int save_interval_seconds)
     : path_(path)
+    , save_interval_seconds_(save_interval_seconds > 0 ? save_interval_seconds : 0)
 {
     load();
+}
+
+ClientCache::~ClientCache()
+{
+    // A coalesced change may still be pending; a clean shutdown must not lose
+    // it.  request_save() would honour the interval again, so write directly.
+    if (dirty_)
+        save();
+}
+
+void
+ClientCache::request_save() const
+{
+    // With no interval, and otherwise once the interval has elapsed, the write
+    // happens now.  In between, the change only marks the cache dirty: the next
+    // change past the interval, an explicit save(), or the destructor writes
+    // one file covering every change in the burst.
+    const int64_t now = dqvn::now();
+    if (save_interval_seconds_ <= 0 || next_save_at_ <= 0 || now >= next_save_at_)
+        save();
+    else
+        dirty_ = true;
 }
 
 void
@@ -164,7 +187,7 @@ ClientCache::add(const std::string& network, const ClientInfo& info)
     if (info.id.empty())
         return false;
     clients_[network][info.id] = info;
-    save();
+    request_save();
     return true;
 }
 
@@ -188,7 +211,7 @@ ClientCache::update_last_seen(const std::string& network,
     }
     id_it->second.lastAddress = address;
     id_it->second.lastMessage = ts;
-    save();
+    request_save();
 }
 
 void
@@ -209,7 +232,7 @@ ClientCache::update_last_message(const std::string& network,
         return;
     }
     id_it->second.lastMessage = ts;
-    save();
+    request_save();
 }
 
 bool
@@ -222,7 +245,7 @@ ClientCache::remove(const std::string& network, const std::string& id)
         return false;
     if (net_it->second.empty())
         clients_.erase(net_it);
-    save();
+    request_save();
     return true;
 }
 
@@ -247,14 +270,19 @@ ClientCache::save() const
     }
     Log::debug() << "ClientCache: saving " << size() << " clients to "
                  << path_;
+    // Retries are spaced like new changes, so an unwritable directory is not
+    // pounded once per mutation; only a successful write clears the pending
+    // flag.
+    next_save_at_ = dqvn::now() + save_interval_seconds_;
     try {
         dqvn::Platform::instance().write_file_atomic(path_, doc.dump(2) + "\n");
     } catch (const std::exception& e) {
         // The cache is derived state: failing to persist it must not take down
-        // the node or client, so the in-memory state stays authoritative and a
-        // later save() may well succeed.  update_last_message() runs on every
-        // message from a client connection, so the failure is logged once
-        // rather than once per call, which would otherwise flood the log.
+        // the node or client.  The in-memory state stays authoritative and the
+        // change stays pending, so a later save() retries it rather than
+        // dropping it.  update_last_message() runs on every message from a
+        // client connection, so the failure is logged once rather than once per
+        // call, which would otherwise flood the log.        dirty_ = true;
         if (!save_failed_) {
             save_failed_ = true;
             Log::warn() << "ClientCache: cannot write " << path_ << ": "
@@ -263,6 +291,7 @@ ClientCache::save() const
         }
         return;
     }
+    dirty_ = false;
     if (save_failed_) {
         save_failed_ = false;
         Log::info() << "ClientCache: writing " << path_ << " again";

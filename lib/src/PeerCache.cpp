@@ -228,10 +228,19 @@ PeerCache::cache_path()
             "peer-cache.json").string();
 }
 
-PeerCache::PeerCache(const std::string& path)
+PeerCache::PeerCache(const std::string& path, int save_interval_seconds)
     : path_(path)
+    , save_interval_seconds_(save_interval_seconds > 0 ? save_interval_seconds : 0)
 {
     load();
+}
+
+PeerCache::~PeerCache()
+{
+    // A coalesced change may still be pending; a clean shutdown must not lose
+    // it.  request_save() would honour the interval again, so write directly.
+    if (dirty_)
+        save();
 }
 
 void
@@ -355,7 +364,7 @@ PeerCache::add(const std::string& network, const Peer& peer)
     const auto result = peers_[network].insert({normalize(peer), PeerInfo{}});
     if (!result.second)
         return false;  // already cached: no state change, no write
-    save();
+    request_save();
     return true;
 }
 
@@ -405,8 +414,22 @@ PeerCache::remove(const std::string& network, const Peer& peer)
     it->second.erase(pit);
     if (it->second.empty())
         peers_.erase(it);
-    save();
+    request_save();
     return true;
+}
+
+void
+PeerCache::request_save() const
+{
+    // With no interval, and otherwise once the interval has elapsed, the write
+    // happens now.  In between, the change only marks the cache dirty: the next
+    // change past the interval, an explicit save(), or the destructor writes
+    // one file covering every change in the burst.
+    const int64_t now = dqvn::now();
+    if (save_interval_seconds_ <= 0 || next_save_at_ <= 0 || now >= next_save_at_)
+        save();
+    else
+        dirty_ = true;
 }
 
 void
@@ -440,15 +463,20 @@ PeerCache::save() const
         doc[network] = std::move(arr);
     }
     Log::debug() << "PeerCache: saving " << size() << " peers to " << path_;
+    // Retries are spaced like new changes, so an unwritable directory is not
+    // pounded once per mutation; only a successful write clears the pending
+    // flag.
+    next_save_at_ = dqvn::now() + save_interval_seconds_;
     try {
         dqvn::Platform::instance().write_file_atomic(path_, doc.dump(2) + "\n");
     } catch (const std::exception& e) {
         // The cache is derived state, never operator-authored configuration
         // (see the class comment), so failing to persist it must not take down
-        // the node or client: the in-memory state stays authoritative and a
-        // later save() may well succeed.  save() runs on every mutation, so the
-        // failure is logged once rather than once per call, which would
-        // otherwise flood the log.
+        // the node or client: the in-memory state stays authoritative and the
+        // change stays pending, so a later save() retries it rather than
+        // dropping it.  The failure is logged once rather than once per call,
+        // which would otherwise flood the log.
+        dirty_ = true;
         if (!save_failed_) {
             save_failed_ = true;
             Log::warn() << "PeerCache: cannot write " << path_ << ": "
@@ -456,6 +484,7 @@ PeerCache::save() const
         }
         return;
     }
+    dirty_ = false;
     if (save_failed_) {
         save_failed_ = false;
         Log::info() << "PeerCache: writing " << path_ << " again";
@@ -492,7 +521,7 @@ PeerCache::record_attempt(const std::string& network, const Peer& peer)
     info.lastAttempt = now;
     ++info.connectAttemptCount;
     info.nextRetryAt = now + retry_backoff_seconds(info.connectAttemptCount);
-    save();
+    request_save();
 }
 
 void
@@ -508,7 +537,7 @@ PeerCache::record_connect(const std::string& network, const Peer& peer)
     info.connectAttemptCount = 0;
     info.nextRetryAt = 0;
     ++info.connectSuccessCount;
-    save();
+    request_save();
 }
 
 PeerInfo&
@@ -522,10 +551,28 @@ PeerCache::peer_info_ref(const std::string& network, const Peer& peer)
     return it->second;
 }
 
+PeerInfo*
+PeerCache::cached_peer_info(const std::string& network, const Peer& peer)
+{
+    const auto net_it = peers_.find(network);
+    if (net_it == peers_.end())
+        return nullptr;
+    const auto peer_it = net_it->second.find(normalize(peer));
+    if (peer_it == net_it->second.end())
+        return nullptr;
+    return &peer_it->second;
+}
+
 void
 PeerCache::set_peer_id(const std::string& network, const Peer& peer,
                         const std::string& id)
 {
+    // Nothing to persist when a cached peer already carries this id.  A peer
+    // that is not cached yet still falls through and is created, as before.
+    if (const PeerInfo* info = cached_peer_info(network, peer);
+        info != nullptr && info->id == id)
+        return;
+
     PeerInfo& peer_info = peer_info_ref(network, peer);
 
     // Update the reverse index.  The normalized peer key acts as the index
@@ -548,31 +595,43 @@ PeerCache::set_peer_id(const std::string& network, const Peer& peer,
     }
 
     peer_info.id = id;
-    save();
+    request_save();
 }
 
 void
 PeerCache::set_peer_pubkey(const std::string& network, const Peer& peer,
                            const std::string& pubkey)
 {
+    // Nothing to persist when a cached peer already holds this value.  A peer
+    // that is not cached yet is still created, so the entry exists with the
+    // key set even when the value is technically unchanged (empty to empty).
+    if (const PeerInfo* info = cached_peer_info(network, peer);
+        info != nullptr && info->pubkey == pubkey)
+        return;
     peer_info_ref(network, peer).pubkey = pubkey;
-    save();
+    request_save();
 }
 
 void
 PeerCache::set_peer_comment(const std::string& network, const Peer& peer,
                             const std::string& comment)
 {
+    if (const PeerInfo* info = cached_peer_info(network, peer);
+        info != nullptr && info->comment == comment)
+        return;
     peer_info_ref(network, peer).comment = comment;
-    save();
+    request_save();
 }
 
 void
 PeerCache::set_peer_userAgent(const std::string& network, const Peer& peer,
                               const std::string& userAgent)
 {
+    if (const PeerInfo* info = cached_peer_info(network, peer);
+        info != nullptr && info->userAgent == userAgent)
+        return;
     peer_info_ref(network, peer).userAgent = userAgent;
-    save();
+    request_save();
 }
 
 void
@@ -598,7 +657,7 @@ PeerCache::set_peer_self(const std::string& network, const Peer& peer,
     if (!self)
         return;
     peer_info_ref(network, peer).self = true;
-    save();
+    request_save();
 }
 
 bool
@@ -617,7 +676,7 @@ PeerCache::add_identity(const std::string& network, const std::string& id,
     result.first->second.pubkey = pubkey;
     result.first->second.userAgent = userAgent;
     result.first->second.comment = comment;
-    save();
+    request_save();
     return true;
 }
 
@@ -698,7 +757,7 @@ PeerCache::remove_identity(const std::string& network,
         return false;
     if (it->second.empty())
         identities_.erase(it);
-    save();
+    request_save();
     return true;
 }
 
@@ -742,7 +801,7 @@ PeerCache::set_identity_userAgent(const std::string& network,
     if (info->userAgent == userAgent)
         return;   // unchanged: no write
     info->userAgent = userAgent;
-    save();
+    request_save();
 }
 
 void
@@ -758,7 +817,7 @@ PeerCache::set_identity_comment(const std::string& network,
     if (info->comment == comment)
         return;   // unchanged: no write
     info->comment = comment;
-    save();
+    request_save();
 }
 
 bool
@@ -775,7 +834,7 @@ PeerCache::set_identity_pubkey(const std::string& network,
     if (!info->pubkey.empty())
         return false;
     info->pubkey = pubkey;
-    save();
+    request_save();
     return true;
 }
 

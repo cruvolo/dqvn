@@ -59,6 +59,22 @@ read_text(const fs::path& path)
 }
 
 #ifndef _WIN32
+// The inode of `path`, or 0 when it cannot be examined.  A write to the cache
+// goes through Platform::write_file_atomic(), which renames a fresh temporary
+// over the destination, so a real write always changes the inode.  The
+// modification time cannot be used for this: its resolution is coarse enough
+// that two writes in quick succession carry the same timestamp, so an
+// assertion that the file is untouched would pass even when it was rewritten.
+// POSIX-only, like the permission assertions below.
+unsigned long long
+inode_of(const fs::path& path)
+{
+    struct stat st {};
+    if (::stat(path.c_str(), &st) != 0)
+        return 0;
+    return static_cast<unsigned long long>(st.st_ino);
+}
+
 // The permission bits of `path`, or 07777 on failure.  Permission assertions
 // are POSIX-only: Windows has no mode bits (only the read-only attribute).
 unsigned
@@ -166,6 +182,7 @@ class PeerCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSetIdentityPubkeyPersistsAndReloads);
     CPPUNIT_TEST(testCacheFileIsOwnerOnly);
     CPPUNIT_TEST(testCacheWriteIsAtomic);
+    CPPUNIT_TEST(testSetPeerFieldsUnchangedNoWrite);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -246,6 +263,7 @@ public:
     void testSetIdentityPubkeyPersistsAndReloads();
     void testCacheFileIsOwnerOnly();
     void testCacheWriteIsAtomic();
+    void testSetPeerFieldsUnchangedNoWrite();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(PeerCacheSuite);
@@ -1775,4 +1793,41 @@ PeerCacheSuite::testCacheWriteIsAtomic()
 
     dqvn::PeerCache reloaded(path.string());
     CPPUNIT_ASSERT(reloaded.contains("test", make_peer("10.9.9.11", 16230)));
+}
+
+// Setting a peer's id, pubkey, comment or userAgent to the value it already
+// holds writes nothing, so a repeated discovery response that reports the same
+// peer does not rewrite the file once per field.  A field that actually changes
+// still writes, and the value reaching disk is the changed one.
+void
+PeerCacheSuite::testSetPeerFieldsUnchangedNoWrite()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer peer = make_peer("203.0.113.9", 16230);
+    CPPUNIT_ASSERT(cache.add("test", peer));
+    cache.set_peer_id("test", peer, "node-a");
+    cache.set_peer_pubkey("test", peer, "KEY-A");
+    cache.set_peer_comment("test", peer, "comment-a");
+    cache.set_peer_userAgent("test", peer, "agent-a");
+
+    // Each setter is now given exactly the value already stored.
+    const unsigned long long inode = inode_of(path);
+    const std::string contents = read_text(path);
+    cache.set_peer_id("test", peer, "node-a");
+    cache.set_peer_pubkey("test", peer, "KEY-A");
+    cache.set_peer_comment("test", peer, "comment-a");
+    cache.set_peer_userAgent("test", peer, "agent-a");
+    CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
+    CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
+
+    // A changed value is still persisted, so the no-write path above cannot be
+    // hiding a dropped update.
+    cache.set_peer_comment("test", peer, "comment-b");
+    const std::optional<dqvn::PeerInfo> info = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("comment-b"), info->comment);
+    CPPUNIT_ASSERT_EQUAL(std::string("node-a"), info->id);
+    CPPUNIT_ASSERT_EQUAL(std::string("KEY-A"), info->pubkey);
+    CPPUNIT_ASSERT_EQUAL(std::string("agent-a"), info->userAgent);
 }

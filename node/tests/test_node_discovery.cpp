@@ -151,11 +151,14 @@ DiscoverySuite::testFallbackSeedsSeedPeerCache()
         "peer discovered: 203.0.113.9:16231 (fallback seed)", 3000));
     CPPUNIT_ASSERT(proc.wait_for_output(
         "peer discovered: [2001:db8::1]:16241 (fallback seed)", 3000));
+    // The node coalesces cache writes on its save interval, so the seeds are
+    // flushed to disk when it shuts down rather than the moment they are
+    // discovered.  Terminate first, then check the file the shutdown wrote.
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
                                           "203.0.113.9", 3000));
     CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
                                           "2001:db8::1", 3000));
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
 }
 
 // A malformed fallbackSeeds entry (no port, or an unbracketed IPv6 literal) is

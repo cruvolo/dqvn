@@ -44,6 +44,15 @@ using dqvn::Log;
 namespace
 {
 
+// Minimum seconds between peer/client cache writes.  The node mutates these
+// caches in bursts -- a discovery response inserts a peer and then sets several
+// identity fields on it, and the client cache is touched for every message on a
+// client connection -- and each write is a temp file, an fsync, and a rename,
+// so writing every change at once turns one message into a batch of disk
+// writes.  Changes within this window coalesce into a single write; the cache
+// destructors flush anything still pending when the node exits.
+constexpr int kCacheSaveIntervalSeconds = 5;
+
 // The node accepts only global options.  Unlike dqvn-client there is no
 // command word: the daemon has a single mode of operation, so the command
 // sub-options and the hidden positional "command" key are absent.
@@ -567,7 +576,15 @@ main(int argc, char* argv[])
         // connect to.  It is read here at startup so the node begins with every
         // previously known peer even when IRC discovery is off; nothing
         // consumes it yet (outbound connections arrive in a later milestone).
-        dqvn::PeerCache peer_cache;
+        //
+        // The node mutates these caches in bursts -- a discovery response
+        // inserts a peer and then sets up to four identity fields on it, and
+        // the client cache is touched for every message on a client connection
+        // -- and each write is an fsync(), so the writes are coalesced on the
+        // interval below.  The destructors flush whatever is still pending when
+        // the io_context loop returns, so a clean shutdown persists everything.
+        dqvn::PeerCache peer_cache(dqvn::PeerCache::cache_path(),
+                                   kCacheSaveIntervalSeconds);
         const std::set<dqvn::Peer> cached = peer_cache.peers(active->name);
         Log::info() << "Loaded " << peer_cache.size() << " cached peers, "
                     << cached.size() << " for network \"" << active->name << "\"";
@@ -575,7 +592,8 @@ main(int argc, char* argv[])
         // Load the client identity cache for TOFU enforcement on client
         // connections.  Separate from the peer cache so clients and peers
         // carry independent identity stores.
-        dqvn::ClientCache client_cache;
+        dqvn::ClientCache client_cache(dqvn::ClientCache::cache_path(),
+                                       kCacheSaveIntervalSeconds);
         Log::info() << "Loaded " << client_cache.size()
                     << " cached clients for network \"" << active->name << "\"";
 
