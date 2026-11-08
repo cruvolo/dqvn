@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <set>
 #include <string>
@@ -196,6 +197,8 @@ class MessageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testValidateIncomingExpiresAtNotExpired);
     CPPUNIT_TEST(testValidateIncomingExpiresAtExpired);
     CPPUNIT_TEST(testValidateIncomingExpiresAtZero);
+    CPPUNIT_TEST(testValidateIncomingExpiresAtOverflowRejected);
+    CPPUNIT_TEST(testValidateIncomingExpiresAtBound);
     CPPUNIT_TEST(testValidateIncomingPayloadInvalid);
     CPPUNIT_TEST(testValidatePayloads);
     CPPUNIT_TEST_SUITE_END();
@@ -242,6 +245,8 @@ public:
     void testValidateIncomingExpiresAtNotExpired();
     void testValidateIncomingExpiresAtExpired();
     void testValidateIncomingExpiresAtZero();
+    void testValidateIncomingExpiresAtOverflowRejected();
+    void testValidateIncomingExpiresAtBound();
     void testValidateIncomingPayloadInvalid();
     void testValidatePayloads();
 };
@@ -1477,6 +1482,128 @@ MessageSuite::testValidateIncomingExpiresAtZero()
     payload->id = 1;
     const Message msg(std::move(payload), state, "*");
     CPPUNIT_ASSERT_NO_THROW(msg.validate_incoming(*state.keypair(), 3600));
+}
+
+// Build a message whose expiresAt is `expires_at`, signed by `state`, and
+// return its wire frame.  expiresAt is attacker-controlled on the wire, so
+// this stands in for a peer that set the field to whatever it liked while
+// signing the message correctly (or, for validate_without_signature(), for a
+// relayed message whose signer is unknown).
+static std::string
+make_frame_with_expires_at(const dqvn::ComponentState& state, int64_t expires_at)
+{
+    auto payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 1;
+    const dqvn::Message msg(std::move(payload), state, "*", expires_at);
+    CPPUNIT_ASSERT_EQUAL(expires_at, msg.header().expiresAt);
+    return msg.serialize();
+}
+
+void
+MessageSuite::testValidateIncomingExpiresAtOverflowRejected()
+{
+    using namespace dqvn;
+
+    const ComponentState state = make_test_state("node-exp-overflow");
+
+    // A huge expiresAt satisfied the structural "expiresAt > issuedAt"
+    // requirement, so it reached the expiry test, which computed
+    // expiresAt + max_clock_skew and overflowed a signed 64-bit integer when
+    // expiresAt was near INT64_MAX.  That is undefined behavior (UBSan:
+    // "signed integer overflow: 9223372036854775807 + 60"), and it is
+    // remotely reachable: validate_without_signature() runs on a relayed
+    // message whose originator key is unknown, before any signature check.
+    // The field must instead be refused as structurally out of bounds, and
+    // the addition must never execute.
+    const std::vector<int64_t> absurd = {
+        std::numeric_limits<int64_t>::max(),
+        std::numeric_limits<int64_t>::max() - 1,
+        // The UBSan-reported case: expiresAt + 60 lands exactly one past
+        // INT64_MAX, i.e. "9223372036854775807 + 60" in the report.
+        std::numeric_limits<int64_t>::max() - 59,
+        // Too large for a unix timestamp by any measure, but large enough that
+        // the addition itself does not overflow -- the bound must reject it on
+        // its own, not merely as a side effect of the arithmetic.
+        std::numeric_limits<int64_t>::max() / 2,
+    };
+
+    for (const int64_t expires_at : absurd) {
+        const std::string wire = make_frame_with_expires_at(state, expires_at);
+        const Message parsed = Message::deserialize(wire);
+
+        // validate_without_signature() is the pre-signature path a relaying
+        // node takes for a message from an unknown originator.
+        try {
+            parsed.validate_without_signature(60);
+            CPPUNIT_FAIL("expiresAt " + std::to_string(expires_at)
+                         + " was accepted by validate_without_signature");
+        } catch (const ProtocolException& e) {
+            // The bounds check, not the expiry check: the expiry check is the
+            // one that overflows.  A message reported as expired here would
+            // mean the addition was reached.
+            CPPUNIT_ASSERT_EQUAL(ERR_EXPIRESAT_INVALID, e.error());
+            CPPUNIT_ASSERT_EQUAL(23, e.error_num());
+            CPPUNIT_ASSERT(std::string(e.what()).find("out of bounds")
+                           != std::string::npos);
+        }
+
+        // The same frame on the signature-checked path is refused the same way.
+        try {
+            parsed.validate_incoming(*state.keypair(), 60);
+            CPPUNIT_FAIL("expiresAt " + std::to_string(expires_at)
+                         + " was accepted by validate_incoming");
+        } catch (const ProtocolException& e) {
+            CPPUNIT_ASSERT_EQUAL(ERR_EXPIRESAT_INVALID, e.error());
+        }
+    }
+}
+
+void
+MessageSuite::testValidateIncomingExpiresAtBound()
+{
+    using namespace dqvn;
+
+    const ComponentState state = make_test_state("node-exp-bound");
+
+    // The largest accepted expiresAt is (1<<32)-1 == 4294967295 (2106-02-07),
+    // so the bound is inclusive: that value passes and one past it does not.
+    // Neither value overflows today, but the bound is what keeps a future
+    // expiresAt from ever reaching the addition in the expiry check.
+    const int64_t max_expires = (((int64_t)1) << 32) - 1;
+
+    const std::string ok_wire = make_frame_with_expires_at(state, max_expires);
+    const Message ok = Message::deserialize(ok_wire);
+    CPPUNIT_ASSERT_EQUAL(max_expires, ok.header().expiresAt);
+    CPPUNIT_ASSERT_NO_THROW(ok.validate_incoming(*state.keypair(), 60));
+    CPPUNIT_ASSERT_NO_THROW(ok.validate_without_signature(60));
+
+    const std::string over_wire =
+        make_frame_with_expires_at(state, max_expires + 1);
+    const Message over = Message::deserialize(over_wire);
+    try {
+        over.validate_incoming(*state.keypair(), 60);
+        CPPUNIT_FAIL("expiresAt one past the bound was accepted");
+    } catch (const ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(ERR_EXPIRESAT_INVALID, e.error());
+    }
+    CPPUNIT_ASSERT_THROW(over.validate_without_signature(60), ProtocolException);
+
+    // A past expiresAt that is still within the bound is caught by the
+    // structural checks above, never by the expiry check: the skew check
+    // already requires issuedAt > now - max_clock_skew, and expiresAt >
+    // issuedAt, so expiresAt + max_clock_skew > now always holds once both
+    // have passed.  (That makes ERR_MESSAGE_EXPIRED unreachable from here;
+    // asserted below so a future reordering of these checks is noticed.)
+    const int64_t past = dqvn::now() - 1;
+    const std::string past_wire = make_frame_with_expires_at(state, past);
+    const Message past_msg = Message::deserialize(past_wire);
+    CPPUNIT_ASSERT(past_msg.header().expiresAt < past_msg.header().issuedAt);
+    try {
+        past_msg.validate_without_signature(0);
+        CPPUNIT_FAIL("an in-bounds but already-past expiresAt was accepted");
+    } catch (const ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(ERR_EXPIRESAT_INVALID, e.error());
+    }
 }
 
 void

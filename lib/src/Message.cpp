@@ -1063,6 +1063,12 @@ Message::validate_without_signature(int max_clock_skew,
         throw ProtocolException(ERR_EXPIRESAT_INVALID, "expiresAt must be non-negative and greater than issuedAt");
     }
 
+    // (1<<32)-1 == 4294967295 == 2106-02-07 06:28:15 -- 80 years in the future
+    if (header_.expiresAt != 0 && (header_.expiresAt > ((((int64_t)1) << 32) - 1))) {
+        throw ProtocolException(ERR_EXPIRESAT_INVALID, "expiresAt out of bounds");
+    }
+    // TODO: configurable expiresAt maximum relative to current time?
+
     // Check that |now - issuedAt| does not exceed the max_clock_skew limit.
     // This prevents messages from the distant future or the far past (clock
     // skew or replay attacks).

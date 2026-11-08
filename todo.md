@@ -1,5 +1,6 @@
 # Design questions To Do
 
+[ ] configurable expiresAt maximum? Message::validate_without_signature()
 [ ] move private keys out of config file
 [ ] configurable permissions on config files, logs, etc.
 [ ] change HashProfile first year/last year to first date/last date
