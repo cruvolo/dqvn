@@ -140,7 +140,10 @@ namespace dqvn
                               const std::string& comment);
 
         // Write the cache to disk.  Called automatically by add()/remove() on
-        // change; public so callers can force a save (e.g. at shutdown).
+        // change; public so callers can force a save (e.g. at shutdown).  Never
+        // throws: a failure to persist is logged as a warning and the in-memory
+        // state, which is authoritative, is kept, so a full or read-only cache
+        // directory cannot stop the node or client.
         void save() const;
 
         // Add an identity-only record (no address/port known yet) to
@@ -214,6 +217,10 @@ namespace dqvn
                                     const std::string& id);
 
         std::string path_;
+        // True once a save() has failed, so the failure is reported once rather
+        // than on every mutation; cleared when a save() succeeds again.
+        // Mutable because save() is const.
+        mutable bool save_failed_ = false;
         std::map<std::string, std::map<Peer, PeerInfo>> peers_;
         // Identity-only records keyed by (network, node id).  These nodes are
         // known (id, pubkey, comment) but have no reachable address yet --

@@ -90,7 +90,10 @@ namespace dqvn
 
         // Write the cache to disk.  Called automatically by add(),
         // update_last_seen(), update_last_message(), and remove() on change;
-        // public so callers can force a save (e.g. at shutdown).
+        // public so callers can force a save (e.g. at shutdown).  Never throws:
+        // a failure to persist is logged as a warning and the in-memory state,
+        // which is authoritative, is kept, so a full or read-only cache
+        // directory cannot stop the node or client.
         void save() const;
 
     private:
@@ -104,6 +107,10 @@ namespace dqvn
                                     const std::string& id);
 
         std::string path_;
+        // True once a save() has failed, so the failure is reported once rather
+        // than on every mutation; cleared when a save() succeeds again.
+        // Mutable because save() is const.
+        mutable bool save_failed_ = false;
         // network -> id -> ClientInfo
         std::map<std::string, std::map<std::string, ClientInfo>> clients_;
     };

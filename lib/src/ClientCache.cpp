@@ -247,7 +247,26 @@ ClientCache::save() const
     }
     Log::debug() << "ClientCache: saving " << size() << " clients to "
                  << path_;
-    dqvn::Platform::instance().write_file_atomic(path_, doc.dump(2) + "\n");
+    try {
+        dqvn::Platform::instance().write_file_atomic(path_, doc.dump(2) + "\n");
+    } catch (const std::exception& e) {
+        // The cache is derived state: failing to persist it must not take down
+        // the node or client, so the in-memory state stays authoritative and a
+        // later save() may well succeed.  update_last_message() runs on every
+        // message from a client connection, so the failure is logged once
+        // rather than once per call, which would otherwise flood the log.
+        if (!save_failed_) {
+            save_failed_ = true;
+            Log::warn() << "ClientCache: cannot write " << path_ << ": "
+                        << e.what()
+                        << "; keeping the client cache in memory only";
+        }
+        return;
+    }
+    if (save_failed_) {
+        save_failed_ = false;
+        Log::info() << "ClientCache: writing " << path_ << " again";
+    }
 }
 
 ClientInfo&

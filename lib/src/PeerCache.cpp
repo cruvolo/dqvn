@@ -367,12 +367,18 @@ PeerCache::add(const std::string& network, const std::string& address,
     // Accept a bracketed IPv6 literal, e.g. "[::1]".
     if (text.size() >= 2 && text.front() == '[' && text.back() == ']')
         text = text.substr(1, text.size() - 2);
+
+    // Only address parsing is reported as an unparseable address.  The try
+    // deliberately stops before add(): a failure to persist the cache is not a
+    // bad address, and save() reports it itself.
+    boost::asio::ip::address parsed;
     try {
-        return add(network, Peer{boost::asio::ip::make_address(text), port});
+        parsed = boost::asio::ip::make_address(text);
     } catch (const std::exception& e) {
         throw std::invalid_argument("PeerCache: unparseable address \"" +
                                     address + "\": " + e.what());
     }
+    return add(network, Peer{parsed, port});
 }
 
 bool
@@ -434,7 +440,26 @@ PeerCache::save() const
         doc[network] = std::move(arr);
     }
     Log::debug() << "PeerCache: saving " << size() << " peers to " << path_;
-    dqvn::Platform::instance().write_file_atomic(path_, doc.dump(2) + "\n");
+    try {
+        dqvn::Platform::instance().write_file_atomic(path_, doc.dump(2) + "\n");
+    } catch (const std::exception& e) {
+        // The cache is derived state, never operator-authored configuration
+        // (see the class comment), so failing to persist it must not take down
+        // the node or client: the in-memory state stays authoritative and a
+        // later save() may well succeed.  save() runs on every mutation, so the
+        // failure is logged once rather than once per call, which would
+        // otherwise flood the log.
+        if (!save_failed_) {
+            save_failed_ = true;
+            Log::warn() << "PeerCache: cannot write " << path_ << ": "
+                        << e.what() << "; keeping the peer cache in memory only";
+        }
+        return;
+    }
+    if (save_failed_) {
+        save_failed_ = false;
+        Log::info() << "PeerCache: writing " << path_ << " again";
+    }
 }
 
 std::map<Peer, PeerInfo>
