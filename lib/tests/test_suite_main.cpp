@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
 
 // Test runner and minimal suites: SmokeSuite (harness verification) and
 // UtilSuite (random_alphanumeric).  Every test binary links libdqvn.so; the

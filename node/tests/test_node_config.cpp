@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
+// SPDX-License-Identifier: GPL-3.0-only
 //
 // Configuration loading, the --listenAddr/--listenPort overrides, and the
 // node identity generated on first startup.

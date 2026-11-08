@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
+// SPDX-License-Identifier: GPL-3.0-only
 //
 // The TOFU client identity cache: first-contact trust, reconnects with the
 // same and with a different key, and subscription cleanup on disconnect.

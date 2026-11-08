@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
 
 // A unique scratch directory for a unit test, removed when it goes out of
 // scope.

@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
 
 // Protocol error numbers for error_v1 payloads, the canonical English
 // error messages associated with each number, and a ProtocolException class

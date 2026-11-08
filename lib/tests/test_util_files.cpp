@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
 
 // Unit tests for the Platform file helpers: dqvn::Platform::create_directories(),
 // dqvn::Platform::write_file_atomic(), and dqvn::Platform::make_file_private().

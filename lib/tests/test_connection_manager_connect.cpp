@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
 
 // Dialing a peer: the connect and hello timers, and the connection state the
 // manager records while the handshake is in progress.

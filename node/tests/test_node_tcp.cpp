@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
+// SPDX-License-Identifier: GPL-3.0-only
 //
 // The node's TCP listener and wire protocol: the connections it accepts
 // and logs, and the error_v1/goodbye_v1 it answers with when a frame

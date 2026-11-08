@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
 
 // Unit tests for dqvn::PeerCache (lib/src/PeerCache.cpp, folded into
 // libdqvn.so), run via `make test` (cppunit).  The class keeps a per-network

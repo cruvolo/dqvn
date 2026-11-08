@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
 
 // Unit tests for dqvn::MessageHistory (lib/src/MessageHistory.cpp) and the
 // Message-level checks that feed it: the seenBy validation (subtask j) and the

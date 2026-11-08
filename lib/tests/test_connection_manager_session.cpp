@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
 
 // The established connection: keepalive ping/pong, the subscribeReq_v1 the
 // client sends after the handshake, how the manager reports the end of a

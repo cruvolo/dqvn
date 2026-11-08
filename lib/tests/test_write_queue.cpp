@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
 
 // Unit tests for dqvn::WriteQueue (lib/src/WriteQueue.cpp), folded into
 // libdqvn.so and run via `make test`.

@@ -2,6 +2,7 @@
 
 # (c)2026 Chris Ruvolo K2CR. All rights reserved.
 # License: 2-clause BSD
+# SPDX-License-Identifier: BSD-2-Clause
 #
 # get the OS
 

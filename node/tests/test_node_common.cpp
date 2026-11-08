@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
+// SPDX-License-Identifier: GPL-3.0-only
 //
 // Shared helpers for the dqvn-node black-box regression tests; see
 // test_node_common.h for the declarations.

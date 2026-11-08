@@ -1,5 +1,6 @@
 # (c)2026 Chris Ruvolo K2CR. All rights reserved.
 # License: 2-clause BSD
+# SPDX-License-Identifier: BSD-2-Clause
 
 LIB_DQVN_CRYPTO_LDPATH = $(TOPDIR)/lib/src/crypto/$(OUTDIR)
 LIB_DQVN_CRYPTO_DEP = $(LIB_DQVN_CRYPTO_LDPATH)/libdqvn_crypto$A

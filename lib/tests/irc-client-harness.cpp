@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
 
 // Command-line test harness for dqvn::IrcClient.  Connects to a real IRC
 // server (no TLS, as the client is a plain-TCP RFC 2812 client), joins the

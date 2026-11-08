@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
 
 // Unit tests for dqvn::HashProfile: the difficulty-ratchet profiles from
 // proposal.md (sourced from the default configuration's active network),

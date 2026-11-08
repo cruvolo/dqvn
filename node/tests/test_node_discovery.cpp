@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: GPLv3 only
+// SPDX-License-Identifier: GPL-3.0-only
 //
 // Peer discovery: how the node seeds its peer cache (DNS seeds,
 // fallback seeds, the IRC clients) and how --no-discovery and the

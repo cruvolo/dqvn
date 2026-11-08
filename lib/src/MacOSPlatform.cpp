@@ -1,5 +1,6 @@
 // (c)2026 Chris Ruvolo K2CR. All rights reserved.
 // License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
 
 // UNTESTED: this implementation is only built on macOS, which the Linux dev
 // environment and CI never do; its methods are not verified by the unit tests.
