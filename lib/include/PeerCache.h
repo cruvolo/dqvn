@@ -121,18 +121,20 @@ namespace dqvn
         // backoff for the new attempt count (see retry_backoff_seconds) so a
         // peer that keeps failing is retried less often but never permanently
         // excluded.  Creates the peer with default info if not already cached.
-        // Persists the change.
+        // Persists the change on the save interval (see save()).
         void record_attempt(const std::string& network, const Peer& peer);
 
         // Record a successful connection: increments connectSuccessCount and
         // updates both lastAttempt and lastConnect to now.  A success resets
         // the failure counter (connectAttemptCount) and clears nextRetryAt, so
         // the next attempt starts from the shortest backoff again.  Creates the
-        // peer with default info if not already cached.  Persists the change.
+        // peer with default info if not already cached.  Persists the change
+        // on the save interval (see save()).
         void record_connect(const std::string& network, const Peer& peer);
 
         // Set identity fields for `peer` in `network`.  Creates the peer with
-        // default info if not already cached.  Persists the change.
+        // default info if not already cached.  Persists the change on the
+        // save interval (see save()).
         void set_peer_id(const std::string& network, const Peer& peer,
                          const std::string& id);
         void set_peer_pubkey(const std::string& network, const Peer& peer,
@@ -144,8 +146,9 @@ namespace dqvn
         // never dialed: PeerSelection skips it and the node's outbound filter
         // rejects it, while the entry (with its identity) stays in the cache
         // and is still shared in nodeDiscoveryResp.  Creates the peer with
-        // default info if not already cached.  Persists the change; a call
-        // that does not change the flag writes nothing.
+        // default info if not already cached.  Persists the change on the
+        // save interval (see save()); a call that does not change the flag
+        // writes nothing.
         void set_peer_self(const std::string& network, const Peer& peer,
                            bool self);
         void set_peer_comment(const std::string& network, const Peer& peer,
@@ -155,9 +158,14 @@ namespace dqvn
         // interval.  This is the forcing form of the coalescing described on
         // the constructor; the mutators above call it indirectly through
         // request_save().  Public so callers can force a save (e.g. at
-        // shutdown).  Never throws: a failure to persist is logged as a warning
-        // and the in-memory state, which is authoritative, is kept, so a full
-        // or read-only cache directory cannot stop the node or client.
+        // shutdown), where "immediately" matters: an operator asking the node
+        // to exit should not have to wait out the interval.
+        //
+        // Persistence is best-effort and never throws.  The in-memory cache is
+        // authoritative: a write that fails (a full or read-only directory, a
+        // rename that cannot complete) is logged as a warning, the change stays
+        // pending so a later save retries it, and callers carry on with the
+        // state they already hold.  Nothing here can stop the node or client.
         void save() const;
 
         // Add an identity-only record (no address/port known yet) to
@@ -193,7 +201,8 @@ namespace dqvn
         // peer that carries this id.  These fields describe the component and
         // may change between connections, so unlike pubkey they are refreshed
         // on every hello.  An empty argument leaves the stored value alone.
-        // Does nothing when the id is not cached.  Persists the change.
+        // Does nothing when the id is not cached.  Persists the change on the
+        // save interval (see save()).
         void set_identity_userAgent(const std::string& network,
                                     const std::string& id,
                                     const std::string& userAgent);
@@ -339,9 +348,12 @@ namespace dqvn
     // Convenience: run DNS seeding (when `dns_hostname` is non-empty) and
     // fallback seeding (when `fallback_seeds` is non-empty) in a single call,
     // both best-effort and error-safe.  Each underlying function handles its
-    // own errors (unreachable resolver, malformed seed -- logged as a warning,
-    // never thrown), so callers need no try/catch.  Returns the total number
-    // of peers newly added by both methods.
+    // own errors (unreachable resolver, malformed seed -- logged as a warning)
+    // and peers are inserted through PeerCache::add(), whose write to disk is
+    // best-effort and never throws (see save()).  No failure here is reported
+    // by throwing, so a caller starting a node or client needs no try/catch and
+    // no seeding problem can keep it from running.  Returns the total number of
+    // peers newly added by both methods.
     std::size_t seed_peers(PeerCache& cache,
                            const std::string& network,
                            const std::string& dns_hostname,

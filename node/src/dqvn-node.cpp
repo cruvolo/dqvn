@@ -357,6 +357,13 @@ main(int argc, char* argv[])
         return EXIT_FAILURE;
     }
 
+    // Set immediately before the io_context loop starts, so the catch below can
+    // tell a failure while bringing the node up from one a handler raised while
+    // it was already serving.  The two need different reporting: after a
+    // successful start the node has logged its pid, config and network, so an
+    // exception escaping io.run() is a runtime fault, not a startup failure.
+    bool startup_complete = false;
+
     try {
         // The configuration's own info messages are emitted before Log::init
         // installs the real sinks, so the pre-init guard sink writes them to
@@ -806,11 +813,20 @@ main(int argc, char* argv[])
         // connections can relay what they receive.
         outbound_mgr.start();
 
+        // From here the node is up and serving; anything thrown from this point
+        // comes out of a handler rather than from startup.
+        startup_complete = true;
         io.run();
     } catch (const std::exception& e) {
         // After daemonize() stderr is /dev/null, so also report through the
-        // log; a failure here is otherwise invisible to the operator.
-        Log::fatal() << "node failed to start: " << e.what();
+        // log; a failure here is otherwise invisible to the operator.  The
+        // wording distinguishes a node that never came up from one that failed
+        // while running, which is what an exception escaping io.run() means
+        // once startup is complete: the operator reading the log needs to know
+        // whether the node was ever serving peers.
+        Log::fatal() << (startup_complete ? "node failed while running: "
+                                          : "node failed to start: ")
+                     << e.what();
         std::cerr << "error: " << e.what() << "\n";
         return EXIT_FAILURE;
     }

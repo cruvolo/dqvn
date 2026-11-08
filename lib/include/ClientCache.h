@@ -80,7 +80,8 @@ namespace dqvn
         // Update the lastAddress and lastMessage fields on an existing entry
         // for `network` and `id`.  The caller must already have verified that
         // the client's pubkey matches the stored value.  Does nothing when the
-        // id is not cached (logs a warning).  Persists the change.
+        // id is not cached (logs a warning).  Persists the change on the save
+        // interval (see save()).
         void update_last_seen(const std::string& network,
                               const std::string& id,
                               const std::string& address,
@@ -88,7 +89,7 @@ namespace dqvn
 
         // Update only the lastMessage timestamp on an existing entry, without
         // rewriting the address.  Does nothing when the id is not cached (logs
-        // a warning).  Persists the change.
+        // a warning).  Persists the change on the save interval (see save()).
         void update_last_message(const std::string& network,
                                  const std::string& id,
                                  int64_t ts);
@@ -105,9 +106,14 @@ namespace dqvn
         // interval.  This is the forcing form of the coalescing described on
         // the constructor; the mutators above call it indirectly through
         // request_save().  Public so callers can force a save (e.g. at
-        // shutdown).  Never throws: a failure to persist is logged as a warning
-        // and the in-memory state, which is authoritative, is kept, so a full
-        // or read-only cache directory cannot stop the node or client.
+        // shutdown), where "immediately" matters: an operator asking the node
+        // to exit should not have to wait out the interval.
+        //
+        // Persistence is best-effort and never throws.  The in-memory cache is
+        // authoritative: a write that fails (a full or read-only directory, a
+        // rename that cannot complete) is logged as a warning, the change stays
+        // pending so a later save retries it, and callers carry on with the
+        // state they already hold.  Nothing here can stop the node or client.
         void save() const;
 
     private:
