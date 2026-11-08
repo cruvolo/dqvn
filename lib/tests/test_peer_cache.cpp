@@ -323,12 +323,12 @@ PeerCacheSuite::testAddDuplicateNoStateChangeNoWrite()
     const dqvn::Peer peer = make_peer("127.0.0.1", 16230);
     CPPUNIT_ASSERT(cache.add("test", peer));
     CPPUNIT_ASSERT(fs::exists(path));
-    const fs::file_time_type mtime = fs::last_write_time(path);
+    const unsigned long long inode = inode_of(path);
     const std::string contents = read_text(path);
 
     CPPUNIT_ASSERT(!cache.add("test", peer));
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), cache.size());
-    CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
+    CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }
 
@@ -384,12 +384,12 @@ PeerCacheSuite::testRemoveAbsentNoWrite()
     dqvn::PeerCache cache(path.string());
     const dqvn::Peer peer = make_peer("10.0.0.5", 16230);
     CPPUNIT_ASSERT(cache.add("test", peer));
-    const fs::file_time_type mtime = fs::last_write_time(path);
+    const unsigned long long inode = inode_of(path);
     const std::string contents = read_text(path);
 
     CPPUNIT_ASSERT(!cache.remove("test", make_peer("10.0.0.6", 16230)));
     CPPUNIT_ASSERT(!cache.remove("nosuch", peer));
-    CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
+    CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }
 
@@ -706,13 +706,13 @@ PeerCacheSuite::testAddIrcPeersDedups()
                          dqvn::add_irc_peers(cache, "test", nicks,
                                              false, {}, "__"));
     CPPUNIT_ASSERT(fs::exists(path));
-    const fs::file_time_type mtime = fs::last_write_time(path);
+    const unsigned long long inode = inode_of(path);
     const std::string contents = read_text(path);
 
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
                          dqvn::add_irc_peers(cache, "test", nicks,
                                              false, {}, "__"));
-    CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
+    CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }
 
@@ -812,12 +812,12 @@ PeerCacheSuite::testAddDnsPeersDedups()
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
                          dqvn::add_dns_peers(cache, "test", "127.0.0.1", 16230));
     CPPUNIT_ASSERT(fs::exists(path));
-    const fs::file_time_type mtime = fs::last_write_time(path);
+    const unsigned long long inode = inode_of(path);
     const std::string contents = read_text(path);
 
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
                          dqvn::add_dns_peers(cache, "test", "127.0.0.1", 16230));
-    CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
+    CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }
 
@@ -875,12 +875,12 @@ PeerCacheSuite::testAddFallbackSeedsDedups()
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
                          dqvn::add_fallback_seeds(cache, "test", seeds));
     CPPUNIT_ASSERT(fs::exists(path));
-    const fs::file_time_type mtime = fs::last_write_time(path);
+    const unsigned long long inode = inode_of(path);
     const std::string contents = read_text(path);
 
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
                          dqvn::add_fallback_seeds(cache, "test", seeds));
-    CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
+    CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }
 
@@ -1235,11 +1235,11 @@ PeerCacheSuite::testAddIdentityDuplicate()
     dqvn::PeerCache cache(path.string());
     CPPUNIT_ASSERT(cache.add_identity("test", "dup-id"));
     CPPUNIT_ASSERT(fs::exists(path));
-    const fs::file_time_type mtime = fs::last_write_time(path);
+    const unsigned long long inode = inode_of(path);
     const std::string contents = read_text(path);
 
     CPPUNIT_ASSERT(!cache.add_identity("test", "dup-id"));
-    CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
+    CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }
 
@@ -1353,10 +1353,10 @@ PeerCacheSuite::testRemoveIdentity()
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), cache.size());
 
     // Removing an absent identity changes nothing.
-    const fs::file_time_type mtime = fs::last_write_time(path);
+    const unsigned long long inode = inode_of(path);
     CPPUNIT_ASSERT(!cache.remove_identity("test", "no-such"));
     // Second remove writes nothing (size is 0, no state change).
-    CPPUNIT_ASSERT(mtime == fs::last_write_time(path) ||
+    CPPUNIT_ASSERT(inode == inode_of(path) ||
                    !fs::exists(path));
 }
 
@@ -1545,10 +1545,10 @@ PeerCacheSuite::testSetPeerSelfUnchangedNoWrite()
     cache.add("test", peer);
     cache.set_peer_self("test", peer, true);
 
-    const fs::file_time_type mtime = fs::last_write_time(path);
+    const unsigned long long inode = inode_of(path);
     const std::string contents = read_text(path);
     cache.set_peer_self("test", peer, true);   // unchanged
-    CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
+    CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 
     // Clearing the flag on a peer that is not cached is a no-op.
@@ -1646,14 +1646,14 @@ PeerCacheSuite::testSetIdentityUserAgentAbsentIdNoWrite()
     dqvn::PeerCache cache(path.string());
     cache.add_identity("test", "node-a", "key-a", "agent-v1");
     CPPUNIT_ASSERT(fs::exists(path));
-    const fs::file_time_type mtime = fs::last_write_time(path);
+    const unsigned long long inode = inode_of(path);
     const std::string contents = read_text(path);
 
     cache.set_identity_userAgent("test", "no-such-id", "agent-v2");
     cache.set_identity_userAgent("test", "", "agent-v2");
     cache.set_identity_userAgent("test", "node-a", "");   // empty: no change
 
-    CPPUNIT_ASSERT(mtime == fs::last_write_time(path));
+    CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }
 
