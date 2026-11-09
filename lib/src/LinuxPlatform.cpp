@@ -22,6 +22,10 @@ namespace dqvn
     std::string
     LinuxPlatform::config_directory() const
     {
+        // The dqvn-specific override wins over every per-OS convention.
+        const std::string override_dir = config_directory_override();
+        if (!override_dir.empty())
+            return override_dir;
         // XDG Base Directory Specification: $XDG_CONFIG_HOME/dqvn, falling back
         // to $HOME/.config/dqvn.
         const char* xdg = std::getenv("XDG_CONFIG_HOME");

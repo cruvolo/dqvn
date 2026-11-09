@@ -59,6 +59,11 @@ namespace dqvn
     std::string
     WindowsPlatform::config_directory() const
     {
+        // The dqvn-specific override applies to every platform, so a caller
+        // that sets it gets the same location on Windows as elsewhere.
+        const std::string override_dir = config_directory_override();
+        if (!override_dir.empty())
+            return override_dir;
         // Roaming per-user application data.  %APPDATA% is set by the shell to
         // C:\Users\<name>\AppData\Roaming.  (SHGetKnownFolderPath with
         // FOLDERID_RoamingAppData is the API equivalent, but it needs the

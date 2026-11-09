@@ -23,6 +23,8 @@
     //    Linux: $XDG_CONFIG_HOME/dqvn/  --OR--  $HOME/.config/dqvn/
     //    MacOS: $HOME/Library/Application Support/dqvn/
     //    Windows: %APPDATA%\dqvn\
+    // A non-empty $DQVN_CONFIG_HOME overrides all three: the value is then
+    // $DQVN_CONFIG_HOME/dqvn/ on every platform.
     "logDir": "%%CONFIGDIR%%/logs",
 
     "tcpTimeout": 5,        // seconds - time to wait for a tcp connection to be established

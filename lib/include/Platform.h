@@ -68,10 +68,27 @@ namespace dqvn
         // Directory for dqvn's local configuration files: $HOME/.config/dqvn
         // on Linux (honoring $XDG_CONFIG_HOME per the XDG Base Directory
         // specification), %APPDATA%\dqvn on Windows, and
-        // $HOME/Library/Application Support/dqvn on macOS.  The directory may
-        // not exist yet; callers create it as needed.  Throws
-        // std::runtime_error if the governing environment variable is not set.
+        // $HOME/Library/Application Support/dqvn on macOS.  On every platform
+        // the dqvn-specific override config_directory_override() takes
+        // precedence when it is set.  The directory may not exist yet; callers
+        // create it as needed.  Throws std::runtime_error if the governing
+        // environment variable is not set.
         virtual std::string config_directory() const = 0;
+
+        // The dqvn-specific configuration-directory override, shared by every
+        // platform implementation: when $DQVN_CONFIG_HOME is set to a non-empty
+        // value, the configuration directory is $DQVN_CONFIG_HOME/dqvn, ahead of
+        // the platform's own convention (and ahead of $XDG_CONFIG_HOME, which
+        // only the Linux implementation consults).  Returns "" when the
+        // variable is unset or empty, so that an implementation falls back to
+        // its own convention.
+        //
+        // This is how a caller relocates everything dqvn stores per user -- the
+        // configuration file, the log directory, and the peer and client caches
+        // -- on a platform whose convention is not the caller's.  The tests use
+        // it to point a node or client at a scratch directory, so a test run
+        // never reads or writes the operator's real configuration directory.
+        static std::string config_directory_override();
 
         // Create `dir` and any missing parent directories.  Each directory this
         // call creates is given mode 0755 on POSIX: its owner may read, write,

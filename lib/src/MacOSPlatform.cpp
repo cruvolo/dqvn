@@ -25,6 +25,12 @@ namespace dqvn
     std::string
     MacOSPlatform::config_directory() const
     {
+        // The dqvn-specific override applies to every platform, so a caller
+        // that sets it gets the same location on macOS as elsewhere.
+        // $XDG_CONFIG_HOME is not a macOS convention and is not consulted here.
+        const std::string override_dir = config_directory_override();
+        if (!override_dir.empty())
+            return override_dir;
         // Apple's convention for per-user application data.
         const char* home = std::getenv("HOME");
         if (home == nullptr)

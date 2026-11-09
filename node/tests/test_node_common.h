@@ -490,7 +490,7 @@ bool contains(const std::string& haystack, const std::string& needle);
 // The IRC discovery nick that advertises a node at `address` on `port`.
 std::string discovery_nick(const std::string& address, uint16_t port);
 
-// Run the node with XDG_CONFIG_HOME pointed at `config_home`, then restore the
+// Run the node with DQVN_CONFIG_HOME pointed at `config_home`, then restore the
 // previous value of the variable (or unset it) once the node has finished.
 // This is the form every test that loads a configuration uses: the node gets a
 // private home (see TempConfigHome) instead of the operator's real config
@@ -506,7 +506,7 @@ CommandResult run_node_with_config_home(
 // it; see spawn_node_with_config_home.
 NodeProcess spawn_node(const std::vector<std::string>& args);
 
-// Spawn a live (long-running) node with XDG_CONFIG_HOME pointed at
+// Spawn a live (long-running) node with DQVN_CONFIG_HOME pointed at
 // `config_home`.  The child captures the variable at exec time, so the
 // parent's value is restored immediately after the spawn.  `config_home` must
 // outlive the returned process (declare the TempConfigHome before the

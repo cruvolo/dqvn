@@ -50,6 +50,30 @@ expected_os_name()
 #endif
 }
 
+// The text of environment variable `name`, or an empty optional when the
+// variable is unset.  Paired with env_assign(), this lets a test save the
+// variables it changes and put them back, so a failure part way through cannot
+// leak state into the tests that follow.
+static std::optional<std::string>
+env_value(const char* name)
+{
+    const char* value = std::getenv(name);
+    if (value == nullptr)
+        return std::nullopt;
+    return std::string(value);
+}
+
+// Give environment variable `name` the text of `value`, or unset it when
+// `value` is empty, matching what env_value() returns for an unset variable.
+static void
+env_assign(const char* name, const std::optional<std::string>& value)
+{
+    if (value.has_value())
+        ::setenv(name, value->c_str(), 1);
+    else
+        ::unsetenv(name);
+}
+
 class PlatformSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(PlatformSuite);
@@ -59,6 +83,7 @@ class PlatformSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPid);
     CPPUNIT_TEST(testConfigDirectory);
     CPPUNIT_TEST(testConfigDirectoryEnv);
+    CPPUNIT_TEST(testConfigDirectoryOverride);
     CPPUNIT_TEST(testStrptime);
     CPPUNIT_TEST(testTimegm);
     CPPUNIT_TEST(testPublicIpAddresses);
@@ -71,6 +96,7 @@ public:
     void testPid();
     void testConfigDirectory();
     void testConfigDirectoryEnv();
+    void testConfigDirectoryOverride();
     void testStrptime();
     void testTimegm();
     void testPublicIpAddresses();
@@ -118,9 +144,9 @@ void
 PlatformSuite::testConfigDirectory()
 {
     // The config directory is dqvn-specific and absolute on every platform
-    // (Linux XDG, macOS Application Support, Windows %APPDATA%), so this runs
-    // against whichever implementation is compiled in; only the Linux build is
-    // verified here.
+    // (Linux XDG, macOS Application Support, Windows %APPDATA%, or the
+    // dqvn-specific override), so this runs against whichever implementation is
+    // compiled in; only the Linux build is verified here.
     const std::string dir = dqvn::Platform::instance().config_directory();
     CPPUNIT_ASSERT(!dir.empty());
     CPPUNIT_ASSERT(std::filesystem::path(dir).is_absolute());
@@ -134,12 +160,17 @@ PlatformSuite::testConfigDirectoryEnv()
     // The governing environment variable differs per OS.  Only the __linux__
     // branch ($XDG_CONFIG_HOME with a $HOME/.config fallback) is exercised by
     // CI; the macOS ($HOME/Library/Application Support) and Windows (%APPDATA%)
-    // env behavior is untested, so those builds run this as a no-op.
+    // env behavior is untested, so those builds run this as a no-op.  The
+    // dqvn-specific override, which applies to every platform, is covered by
+    // testConfigDirectoryOverride.
 #ifdef __linux__
-    const bool had_xdg = (std::getenv("XDG_CONFIG_HOME") != nullptr);
-    const std::string saved_xdg = had_xdg ? std::string(std::getenv("XDG_CONFIG_HOME")) : std::string();
-    const bool had_home = (std::getenv("HOME") != nullptr);
-    const std::string saved_home = had_home ? std::string(std::getenv("HOME")) : std::string();
+    const std::optional<std::string> saved_xdg = env_value("XDG_CONFIG_HOME");
+    const std::optional<std::string> saved_home = env_value("HOME");
+    const std::optional<std::string> saved_override = env_value("DQVN_CONFIG_HOME");
+
+    // The dqvn-specific override outranks the XDG variable, so clear it to
+    // observe the XDG behavior.
+    ::unsetenv("DQVN_CONFIG_HOME");
 
     // $XDG_CONFIG_HOME wins when set.
     ::setenv("XDG_CONFIG_HOME", "/tmp/dqvn-xdg", 1);
@@ -160,13 +191,52 @@ PlatformSuite::testConfigDirectoryEnv()
     }
 
     // Restore the environment before asserting so a failure cannot leak state.
-    if (had_xdg) ::setenv("XDG_CONFIG_HOME", saved_xdg.c_str(), 1); else ::unsetenv("XDG_CONFIG_HOME");
-    if (had_home) ::setenv("HOME", saved_home.c_str(), 1); else ::unsetenv("HOME");
+    env_assign("XDG_CONFIG_HOME", saved_xdg);
+    env_assign("HOME", saved_home);
+    env_assign("DQVN_CONFIG_HOME", saved_override);
 
     CPPUNIT_ASSERT_EQUAL((std::filesystem::path("/tmp/dqvn-xdg") / "dqvn").string(), xdg_dir);
     CPPUNIT_ASSERT_EQUAL((std::filesystem::path("/tmp/dqvn-home") / ".config" / "dqvn").string(), home_dir);
     CPPUNIT_ASSERT(threw);
 #endif
+}
+
+void
+PlatformSuite::testConfigDirectoryOverride()
+{
+    // $DQVN_CONFIG_HOME is the dqvn-specific override of the configuration
+    // directory.  Unlike the per-OS conventions it applies on every platform,
+    // which is what lets the node and client tests point it at a scratch
+    // directory: a test run then writes its default config, node identity, peer
+    // cache, client cache, and log file there instead of in the operator's real
+    // config directory, on macOS and Windows just as on Linux.
+    const std::optional<std::string> saved_override = env_value("DQVN_CONFIG_HOME");
+    const std::optional<std::string> saved_xdg = env_value("XDG_CONFIG_HOME");
+
+    // A set, non-empty override names the parent of the dqvn directory, the
+    // shape $XDG_CONFIG_HOME has, and wins over the platform convention: here
+    // even the XDG variable, which the Linux build would otherwise consult,
+    // names somewhere else.
+    ::setenv("DQVN_CONFIG_HOME", "/tmp/dqvn-override", 1);
+    ::setenv("XDG_CONFIG_HOME", "/tmp/dqvn-xdg-loses", 1);
+    const std::string overridden = dqvn::Platform::instance().config_directory();
+
+    // An empty override counts as unset, so the platform convention applies.
+    ::setenv("DQVN_CONFIG_HOME", "", 1);
+    const std::string fallback = dqvn::Platform::instance().config_directory();
+
+    // Restore the environment before asserting so a failure cannot leak state.
+    env_assign("DQVN_CONFIG_HOME", saved_override);
+    env_assign("XDG_CONFIG_HOME", saved_xdg);
+
+    CPPUNIT_ASSERT_EQUAL((std::filesystem::path("/tmp/dqvn-override") / "dqvn").string(),
+                         overridden);
+    // The fallback is the platform's own location: absolute, named dqvn, and
+    // not the override.
+    CPPUNIT_ASSERT(std::filesystem::path(fallback).is_absolute());
+    CPPUNIT_ASSERT_EQUAL(std::string("dqvn"),
+                         std::filesystem::path(fallback).filename().string());
+    CPPUNIT_ASSERT(fallback != overridden);
 }
 
 void

@@ -8,8 +8,25 @@
 #include "MacOSPlatform.h"
 #include "WindowsPlatform.h"
 
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+
 namespace dqvn
 {
+    std::string
+    Platform::config_directory_override()
+    {
+        // $DQVN_CONFIG_HOME names the parent of the dqvn directory, the same
+        // shape $XDG_CONFIG_HOME has on Linux.  As with the XDG variable, an
+        // empty value counts as unset rather than naming the current directory,
+        // which would put dqvn's state in the working directory.
+        const char* home = std::getenv("DQVN_CONFIG_HOME");
+        if (home == nullptr || *home == '\0')
+            return std::string();
+        return (std::filesystem::path(home) / "dqvn").string();
+    }
+
     Platform&
     Platform::instance()
     {

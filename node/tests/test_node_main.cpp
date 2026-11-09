@@ -22,7 +22,7 @@
 // live node terminate it with SIGTERM (which the node's signal handler turns
 // into a clean shutdown), and the connection tests poke the listener over
 // IPv4 and IPv6 loopback and check the connect/data/disconnect log lines.
-// Every test that starts the node points XDG_CONFIG_HOME at a private
+// Every test that starts the node points DQVN_CONFIG_HOME at a private
 // temporary directory, so no test reads or writes the operator's real
 // configuration directory (its client cache, peer cache, or log file).
 //

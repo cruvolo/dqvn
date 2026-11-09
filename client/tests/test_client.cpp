@@ -190,18 +190,18 @@ run_client(const std::vector<std::string>& args)
     return run_command(argv);
 }
 
-// Run the client binary with XDG_CONFIG_HOME isolated to a throwaway
+// Run the client binary with DQVN_CONFIG_HOME isolated to a throwaway
 // directory, so a test can observe what the client writes (or does not write)
 // to its config home without touching the real one.
 CommandResult
-run_client_in_config_home(const std::string& xdg_config_home,
+run_client_in_config_home(const std::string& config_home,
                           const std::vector<std::string>& args)
 {
     std::vector<std::string> argv;
     argv.push_back(DQVN_CLIENT_BIN);
     argv.insert(argv.end(), args.begin(), args.end());
     const std::map<std::string, std::string> env = {
-        {"XDG_CONFIG_HOME", xdg_config_home}};
+        {"DQVN_CONFIG_HOME", config_home}};
     return run_command(argv, env);
 }
 
@@ -291,7 +291,7 @@ private:
     std::filesystem::path path_;
 };
 
-// A throwaway XDG_CONFIG_HOME directory: the client under test resolves its
+// A throwaway config home directory: the client under test resolves its
 // config home here instead of the real one.  Removed on destruction.
 class TempConfigHome
 {
@@ -962,7 +962,7 @@ void
 ConfigSuite::testVersionDoesNotCreateConfig()
 {
     // The version command must not touch the configuration: in a fresh,
-    // isolated XDG_CONFIG_HOME, no config home directory or default config file
+    // isolated config home, no config home directory or default config file
     // appears after it runs.
     TempConfigHome home;
     const CommandResult r = run_client_in_config_home(home.path(), {"version"});

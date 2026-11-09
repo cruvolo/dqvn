@@ -183,21 +183,21 @@ discovery_nick(const std::string& address, uint16_t port)
         boost::asio::ip::make_address(address), port, "dq__").nick;
 }
 
-// Run the node with XDG_CONFIG_HOME pointed at `config_home`, then restore the
+// Run the node with DQVN_CONFIG_HOME pointed at `config_home`, then restore the
 // previous value of the variable (or unset it) once the node has finished.
 CommandResult
 run_node_with_config_home(const std::vector<std::string>& args,
                           const std::string& config_home)
 {
-    const bool had = std::getenv("XDG_CONFIG_HOME") != nullptr;
+    const bool had = std::getenv("DQVN_CONFIG_HOME") != nullptr;
     const std::string previous =
-        had ? std::getenv("XDG_CONFIG_HOME") : std::string();
-    ::setenv("XDG_CONFIG_HOME", config_home.c_str(), 1);
+        had ? std::getenv("DQVN_CONFIG_HOME") : std::string();
+    ::setenv("DQVN_CONFIG_HOME", config_home.c_str(), 1);
     const CommandResult r = run_node(args);
     if (had)
-        ::setenv("XDG_CONFIG_HOME", previous.c_str(), 1);
+        ::setenv("DQVN_CONFIG_HOME", previous.c_str(), 1);
     else
-        ::unsetenv("XDG_CONFIG_HOME");
+        ::unsetenv("DQVN_CONFIG_HOME");
     return r;
 }
 
@@ -213,22 +213,22 @@ spawn_node(const std::vector<std::string>& args)
     return NodeProcess(argv);
 }
 
-// Spawn a live (long-running) node with XDG_CONFIG_HOME pointed at
+// Spawn a live (long-running) node with DQVN_CONFIG_HOME pointed at
 // `config_home`.  The child captures the variable at exec time, so the
 // parent's value is restored immediately after the spawn.
 NodeProcess
 spawn_node_with_config_home(const std::vector<std::string>& args,
                             const std::string& config_home)
 {
-    const bool had = std::getenv("XDG_CONFIG_HOME") != nullptr;
+    const bool had = std::getenv("DQVN_CONFIG_HOME") != nullptr;
     const std::string previous =
-        had ? std::getenv("XDG_CONFIG_HOME") : std::string();
-    ::setenv("XDG_CONFIG_HOME", config_home.c_str(), 1);
+        had ? std::getenv("DQVN_CONFIG_HOME") : std::string();
+    ::setenv("DQVN_CONFIG_HOME", config_home.c_str(), 1);
     NodeProcess proc = spawn_node(args);
     if (had)
-        ::setenv("XDG_CONFIG_HOME", previous.c_str(), 1);
+        ::setenv("DQVN_CONFIG_HOME", previous.c_str(), 1);
     else
-        ::unsetenv("XDG_CONFIG_HOME");
+        ::unsetenv("DQVN_CONFIG_HOME");
     return proc;
 }
 
