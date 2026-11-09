@@ -266,6 +266,15 @@ IrcClient::IrcClient(boost::asio::io_context& io, const Config& config)
 
 IrcClient::~IrcClient()
 {
+    // Clear the lifetime token first: every completion handler this object
+    // armed holds a copy of it, and cancelling a timer or closing the socket
+    // only *posts* each outstanding handler with operation_aborted -- it does
+    // not remove it from the io_context's queue.  A handler that runs after
+    // this destructor returns (a cancelled timer, a resolve or connect that
+    // completed, a read on the closed socket, or a write callback still held by
+    // a connection's WriteQueue) would otherwise dereference this freed
+    // object; with the token cleared it returns without touching anything.
+    lifetime_->alive = false;
     timer_.cancel();
     close_timer_.cancel();
     reclaim_timer_.cancel();
@@ -324,7 +333,10 @@ IrcClient::quit(const std::string& reason)
         }
         // Give the queued QUIT a moment to flush before closing the socket.
         close_timer_.expires_after(std::chrono::milliseconds(250));
-        close_timer_.async_wait([this](const boost::system::error_code& ec) {
+        std::shared_ptr<Lifetime> life = lifetime_;
+        close_timer_.async_wait([this, life](const boost::system::error_code& ec) {
+            if (!life->alive)
+                return;  // the client was destroyed while this timer waited
             if (ec)
                 return;
             Log::info() << "irc: disconnected after quit";
@@ -432,11 +444,14 @@ IrcClient::do_resolve()
     // Capture this attempt's socket so a resolve that a later attempt has
     // superseded is ignored rather than connecting the wrong socket.
     std::shared_ptr<boost::asio::ip::tcp::socket> sock = socket_;
+    std::shared_ptr<Lifetime> life = lifetime_;
     // Resolve the host to every address (IPv4 and IPv6); async_connect() then
     // tries them in order until one succeeds.
     resolver_.async_resolve(config_.server, std::to_string(config_.port),
-        [this, sock](const boost::system::error_code& ec,
-                     boost::asio::ip::tcp::resolver::results_type endpoints) {
+        [this, life, sock](const boost::system::error_code& ec,
+                           boost::asio::ip::tcp::resolver::results_type endpoints) {
+            if (!life->alive)
+                return;  // the client was destroyed while this resolve ran
             if (sock != socket_)
                 return;  // a superseded attempt's resolve; not ours to act on
             if (ec) {
@@ -454,9 +469,12 @@ IrcClient::do_connect(const boost::asio::ip::tcp::resolver::results_type& endpoi
     if (!socket_)
         return;
     std::shared_ptr<boost::asio::ip::tcp::socket> sock = socket_;
+    std::shared_ptr<Lifetime> life = lifetime_;
     boost::asio::async_connect(*sock, endpoints,
-        [this, sock](const boost::system::error_code& ec,
-                     const boost::asio::ip::tcp::endpoint& ep) {
+        [this, life, sock](const boost::system::error_code& ec,
+                           const boost::asio::ip::tcp::endpoint& ep) {
+            if (!life->alive)
+                return;  // the client was destroyed while this connect ran
             if (sock != socket_)
                 return;  // a superseded attempt's connect; not ours to act on
             if (ec) {
@@ -495,8 +513,11 @@ IrcClient::do_read()
     // buffer.  Holding the shared pointer also keeps the socket alive for the
     // read in flight.
     std::shared_ptr<boost::asio::ip::tcp::socket> sock = socket_;
+    std::shared_ptr<Lifetime> life = lifetime_;
     sock->async_read_some(boost::asio::buffer(read_chunk_),
-        [this, sock](const boost::system::error_code& ec, std::size_t n) {
+        [this, life, sock](const boost::system::error_code& ec, std::size_t n) {
+            if (!life->alive)
+                return;  // the client was destroyed while this read was in flight
             if (sock != socket_)
                 return;  // a superseded connection's read; not ours to act on
             if (ec) {
@@ -999,7 +1020,10 @@ void
 IrcClient::schedule_nick_reclaim()
 {
     reclaim_timer_.expires_after(config_.nick_reclaim_delay);
-    reclaim_timer_.async_wait([this](const boost::system::error_code& ec) {
+    std::shared_ptr<Lifetime> life = lifetime_;
+    reclaim_timer_.async_wait([this, life](const boost::system::error_code& ec) {
+        if (!life->alive)
+            return;  // the client was destroyed while this timer waited
         if (ec || stopping_ || !displaced_ || state_ != State::connected)
             return;
         attempt_nick_reclaim();
@@ -1036,8 +1060,16 @@ IrcClient::queue_line(const std::string& line)
     // so a second write is never armed on a socket that already has one.  A
     // frame whose socket has gone is dropped, with this callback invoked,
     // rather than buffered for the next connection.  See WriteQueue.
+    std::shared_ptr<Lifetime> life = lifetime_;
     writes_->send(socket_, std::move(out),
-        [this](const boost::system::error_code& ec, std::size_t /*n*/) {
+        [this, life](const boost::system::error_code& ec, std::size_t /*n*/) {
+            // The queue holds this callback until the frame is written or
+            // dropped, and it outlives this client whenever a write is in
+            // flight (the async_write completion holds the queue), so this can
+            // run after the client has been destroyed.  It must not read or
+            // write the client's state then.
+            if (!life->alive)
+                return;
             // operation_aborted means a deliberate close discarded the frame --
             // stop(), quit(), or a reconnect -- and no_buffer_space means the
             // frame was dropped at the queue bound.  Neither says the socket is
@@ -1071,7 +1103,10 @@ IrcClient::schedule_reconnect()
 {
     timer_.cancel();
     timer_.expires_after(current_backoff_);
-    timer_.async_wait([this](const boost::system::error_code& ec) {
+    std::shared_ptr<Lifetime> life = lifetime_;
+    timer_.async_wait([this, life](const boost::system::error_code& ec) {
+        if (!life->alive)
+            return;  // the client was destroyed while this timer waited
         if (ec || stopping_)
             return;
         Log::info() << "irc: reconnecting to " << config_.server << ":" << config_.port;
@@ -1093,7 +1128,10 @@ IrcClient::schedule_rejoin(const std::string& channel)
     }
     timer_.cancel();
     timer_.expires_after(kick_rejoin_backoff_);
-    timer_.async_wait([this, channel](const boost::system::error_code& ec) {
+    std::shared_ptr<Lifetime> life = lifetime_;
+    timer_.async_wait([this, life, channel](const boost::system::error_code& ec) {
+        if (!life->alive)
+            return;  // the client was destroyed while this timer waited
         if (ec || stopping_)
             return;
         if (state_ != State::connected)

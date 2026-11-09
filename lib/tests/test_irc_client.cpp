@@ -153,6 +153,11 @@ public:
     // Every complete line the client sent, across all connections, in order.
     std::vector<std::string> received;
 
+    // Connections accepted, across all connections.  A test that destroys a
+    // client and then runs the handlers left queued for it counts these to
+    // prove the destroyed client did not dial again.
+    int connections = 0;
+
     // Send a protocol line to the client (CRLF added).  Queued and written
     // serially.
     void send(const std::string& line)
@@ -179,6 +184,7 @@ private:
         acceptor_.async_accept([this](const boost::system::error_code& ec,
                                       boost::asio::ip::tcp::socket socket) {
             if (!ec) {
+                ++connections;
                 socket_ = std::make_shared<boost::asio::ip::tcp::socket>(std::move(socket));
                 do_read();
             }
@@ -295,6 +301,8 @@ class IrcClientSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testJoinWithMalformedNickOrChannelIgnored);
     CPPUNIT_TEST(testKickWithMalformedChannelDoesNotRejoin);
     CPPUNIT_TEST(testRemoteTextIsLogSafe);
+    CPPUNIT_TEST(testDestroyWithReadPending);
+    CPPUNIT_TEST(testDestroyWithReconnectTimerArmed);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -333,6 +341,8 @@ public:
     void testJoinWithMalformedNickOrChannelIgnored();
     void testKickWithMalformedChannelDoesNotRejoin();
     void testRemoteTextIsLogSafe();
+    void testDestroyWithReadPending();
+    void testDestroyWithReconnectTimerArmed();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(IrcClientSuite);
@@ -1645,4 +1655,84 @@ IrcClientSuite::testRemoteTextIsLogSafe()
     CPPUNIT_ASSERT(contents.find('\r') == std::string::npos);
     CPPUNIT_ASSERT(contents.find("?[31mred?") != std::string::npos);
     CPPUNIT_ASSERT(contents.find("second") == std::string::npos);
+}
+
+void
+IrcClientSuite::testDestroyWithReadPending()
+{
+    // A registered client always has a read outstanding.  Destroying it closes
+    // the socket, which completes that read with an error and leaves its
+    // handler queued in the io_context.  The handler runs after the client is
+    // gone, so it must behave as though the read never happened: it must not
+    // read the freed client's state, treat the aborted read as a disconnect, or
+    // reconnect on the destroyed client's behalf.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    script_registration(server.get(), "tester", false);
+
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    // A short reconnect delay, so a reconnect started by a queued handler would
+    // show up within the pump below.
+    cfg.reconnect_delay = std::chrono::milliseconds(50);
+    cfg.reconnect_max_delay = std::chrono::milliseconds(50);
+    {
+        IrcClient client(io, cfg);
+        client.start();
+        pump(io, std::chrono::seconds(1));
+        CPPUNIT_ASSERT(client.connected());
+        // The client is destroyed here, with its read outstanding and the
+        // handlers for this connection still queued in io.
+    }
+
+    const int connections = server->connections;
+    const std::size_t lines_sent = server->received.size();
+    pump(io, std::chrono::milliseconds(500));
+
+    // Nothing the destroyed client left queued may act on its behalf: no new
+    // connection to the server, and nothing sent on the connection it had.
+    CPPUNIT_ASSERT_EQUAL(connections, server->connections);
+    CPPUNIT_ASSERT_EQUAL(lines_sent, server->received.size());
+}
+
+void
+IrcClientSuite::testDestroyWithReconnectTimerArmed()
+{
+    // A client that has lost its connection has a reconnect timer armed.  The
+    // timer's handler holds the client, and cancel() only completes the wait
+    // with operation_aborted -- it stays queued.  Destroying the client before
+    // that handler runs must leave it with nothing to reconnect: the handler
+    // must not dial the server on behalf of the freed client.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    // The server hangs up as soon as the client registers, leaving the client
+    // disconnected with its reconnect timer armed.
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) == 0)
+            server->close_connection();
+    };
+
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    cfg.reconnect_delay = std::chrono::seconds(1);
+    cfg.reconnect_max_delay = std::chrono::seconds(1);
+    {
+        IrcClient client(io, cfg);
+        client.start();
+        pump(io, std::chrono::milliseconds(200));
+        CPPUNIT_ASSERT(!client.connected());
+        // The client is destroyed here with its reconnect timer still armed.
+    }
+
+    const int connections = server->connections;
+    // Well past the reconnect delay: the queued timer handler must not dial.
+    pump(io, std::chrono::milliseconds(1500));
+
+    CPPUNIT_ASSERT_EQUAL(connections, server->connections);
 }

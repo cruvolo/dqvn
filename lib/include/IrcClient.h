@@ -61,9 +61,21 @@ namespace dqvn
     // entries or drive terminal escapes in a console sink.
     //
     // Lifecycle: call start() to begin the connect/register/reconnect cycle
-    // and stop() or quit() to end it.  As with any Asio object, destroy an
-    // IrcClient only while its io_context is not running handlers for it
-    // (call stop()/quit() and stop the context first).
+    // and stop() or quit() to end it.  As with any Asio object, call stop() or
+    // quit() first and stop the io_context before destroying an instance.
+    //
+    // Destroying an instance whose io_context still holds queued handlers for
+    // it is nonetheless safe: every completion handler this class arms holds a
+    // shared lifetime token (see lifetime_), and the destructor clears that
+    // token, so a handler that runs afterwards returns without touching any of
+    // the client's state.  This matters because cancel() does not remove a
+    // handler -- it completes it with operation_aborted, which *posts* it to
+    // run later -- and because a frame queued for a connection with a write in
+    // flight is held by that connection's WriteQueue, which outlives this
+    // object.  This covers handlers that are queued behind the destructor, not
+    // ones already running: destroying an instance while another thread
+    // executes one of its handlers is still a data race, as for any Asio
+    // object.
     class IrcClient
     {
     public:
@@ -242,6 +254,25 @@ namespace dqvn
         State state_ = State::disconnected;
         bool started_ = false;
         bool stopping_ = false;
+
+        // Lifetime token for asynchronous handlers.
+        //
+        // Every completion handler this class arms -- a timer wait, the
+        // resolve, the connect, the socket read, and each queued write -- takes
+        // a copy of this token and returns without touching the client once the
+        // token's flag is clear.  The destructor clears the flag before it
+        // touches any other member, so a handler that the io_context still
+        // holds for a destroyed client finds nothing to act on.  (cancel()
+        // does not remove a handler: it completes it with operation_aborted,
+        // which leaves it queued to run.)  A handler holds the token by value,
+        // so the token outlives the client for as long as any handler that
+        // checks it does.
+        struct Lifetime
+        {
+            bool alive = true;
+        };
+        std::shared_ptr<Lifetime> lifetime_ = std::make_shared<Lifetime>();
+
         std::chrono::milliseconds current_backoff_;
         std::chrono::milliseconds kick_rejoin_backoff_;
 
