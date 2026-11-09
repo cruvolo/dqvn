@@ -21,6 +21,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+// mkdtemp() is in stdlib.h but not cstdlib on BSD systems
+#include <stdlib.h>
 
 namespace dqvn_test
 {
