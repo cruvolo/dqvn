@@ -198,8 +198,7 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
     std::atomic<int> refusal_error_num(-1);
 
     JoiningThread server_thread(
-        [&listener, &relay_state, &originator_state, &impostor_state,
-         &relayed_mutex, &relayed_srcs, &refusal_error_num]()
+        [&listener, &relay_state, &originator_state, &impostor_state, &refusal_error_num]()
         {
             boost::system::error_code ec;
             boost::asio::ip::tcp::socket sock(listener.io());
