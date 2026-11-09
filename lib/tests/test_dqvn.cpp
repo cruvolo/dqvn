@@ -35,6 +35,14 @@
 
 #include <cppunit/extensions/HelperMacros.h>
 
+#include "test_message_common.h"
+
+// The frame/state helpers live in test_message_common.h so the numeric-field
+// suite (test_message_numeric.cpp) shares them; bring them into scope here so
+// the existing call sites read unchanged.
+using dqvn_test::make_signed_frame;
+using dqvn_test::make_test_state;
+
 // ---- ComponentState -------------------------------------------------------
 
 class ComponentStateSuite : public CppUnit::TestFixture
@@ -253,56 +261,9 @@ public:
 
 CPPUNIT_TEST_SUITE_REGISTRATION(MessageSuite);
 
-// Build a ComponentState with a fresh Ed25519 keypair for signing tests.
-static dqvn::ComponentState
-make_test_state(const std::string& id)
-{
-    dqvn::ComponentState cs(id);
-    auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-        dqvn::crypto::Ed25519KeyPair::generate());
-    cs.set_keypair(kp);
-    return cs;
-}
-
-// Build a wire-format frame whose payload is exactly `payload_json` (the bytes
-// that travel, base64-encoded into header.payload) and whose signature is
-// computed over those bytes with `state`'s key.  This stands in for a peer
-// whose JSON serialization differs from this implementation's -- different key
-// order, omitted optional fields, or added whitespace -- while signing
-// correctly.  The signature covers the bytes given, so a correct verifier
-// accepts the frame whatever the payload parses to.
-static std::string
-make_signed_frame(const dqvn::ComponentState& state,
-                  const std::string& msg_id,
-                  const std::string& msg_type,
-                  const std::string& payload_json)
-{
-    const std::vector<uint8_t> payload_bytes =
-        dqvn::Bytes::from_string(payload_json);
-    const std::string payload_hash_b64 = dqvn::Base64::encode_urlsafe(
-        dqvn::crypto::Sha256::hash(payload_bytes));
-    const std::string nonce =
-        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(16, 0x5a));
-    const int64_t issued_at = dqvn::now();
-
-    nlohmann::json header;
-    header["msgId"] = msg_id;
-    header["msgType"] = msg_type;
-    header["src"] = state.id();
-    header["dest"] = "*";
-    header["seenBy"] = {state.id()};
-    header["issuedAt"] = issued_at;
-    header["nonce"] = nonce;
-    header["ttl"] = 1;
-    header["payload"] = dqvn::Base64::encode_urlsafe(payload_bytes);
-
-    const std::string sig_input =
-        msg_id + "|" + msg_type + "|" + state.id() + "|*|"
-        + std::to_string(issued_at) + "|0|" + nonce + "|" + payload_hash_b64;
-    header["signature"] = dqvn::Base64::encode_urlsafe(
-        state.keypair()->sign(dqvn::Bytes::from_string(sig_input)));
-    return header.dump() + "\n";
-}
+// make_test_state() and make_signed_frame() are defined in
+// test_message_common.h (namespace dqvn_test); see the using-declarations at
+// the top of this file.
 
 // Replace the base64 `payload` field of a wire frame, keeping the header (and
 // so the signature) untouched.

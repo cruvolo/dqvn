@@ -1,0 +1,93 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
+
+// Shared helpers for the dqvn::Message tests.
+//
+// These are unit tests for dqvn::Message and its payload classes
+// (lib/src/Message.cpp), folded into libdqvn.so and run via `make test`
+// (cppunit).  The suites are split by topic:
+//
+//   test_dqvn.cpp            wire format, payload round-trips, signing, and
+//                            the header/payload validation rules
+//   test_message_numeric.cpp the numeric JSON fields: type and range checks
+//
+// This header holds what the suites have in common: building a signed
+// ComponentState and a wire frame whose payload bytes are exactly the JSON
+// given.
+
+#ifndef DQVN_LIB_TEST_MESSAGE_COMMON_H
+#define DQVN_LIB_TEST_MESSAGE_COMMON_H
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "Base64.h"
+#include "Bytes.h"
+#include "ComponentState.h"
+#include "Util.h"
+
+#include "crypto/Ed25519KeyPair.h"
+#include "crypto/Sha256.h"
+
+#include <nlohmann/json.hpp>
+
+namespace dqvn_test
+{
+
+// Build a ComponentState with a fresh Ed25519 keypair for signing tests.
+inline dqvn::ComponentState
+make_test_state(const std::string& id)
+{
+    dqvn::ComponentState cs(id);
+    auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+        dqvn::crypto::Ed25519KeyPair::generate());
+    cs.set_keypair(kp);
+    return cs;
+}
+
+// Build a wire-format frame whose payload is exactly `payload_json` (the bytes
+// that travel, base64-encoded into header.payload) and whose signature is
+// computed over those bytes with `state`'s key.  This stands in for a peer
+// whose JSON serialization differs from this implementation's -- different key
+// order, omitted optional fields, or added whitespace -- while signing
+// correctly.  The signature covers the bytes given, so a correct verifier
+// accepts the frame whatever the payload parses to.
+inline std::string
+make_signed_frame(const dqvn::ComponentState& state,
+                  const std::string& msg_id,
+                  const std::string& msg_type,
+                  const std::string& payload_json)
+{
+    const std::vector<uint8_t> payload_bytes =
+        dqvn::Bytes::from_string(payload_json);
+    const std::string payload_hash_b64 = dqvn::Base64::encode_urlsafe(
+        dqvn::crypto::Sha256::hash(payload_bytes));
+    const std::string nonce =
+        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(16, 0x5a));
+    const int64_t issued_at = dqvn::now();
+
+    nlohmann::json header;
+    header["msgId"] = msg_id;
+    header["msgType"] = msg_type;
+    header["src"] = state.id();
+    header["dest"] = "*";
+    header["seenBy"] = {state.id()};
+    header["issuedAt"] = issued_at;
+    header["nonce"] = nonce;
+    header["ttl"] = 1;
+    header["payload"] = dqvn::Base64::encode_urlsafe(payload_bytes);
+
+    const std::string sig_input =
+        msg_id + "|" + msg_type + "|" + state.id() + "|*|"
+        + std::to_string(issued_at) + "|0|" + nonce + "|" + payload_hash_b64;
+    header["signature"] = dqvn::Base64::encode_urlsafe(
+        state.keypair()->sign(dqvn::Bytes::from_string(sig_input)));
+    return header.dump() + "\n";
+}
+
+} // namespace dqvn_test
+
+#endif // DQVN_LIB_TEST_MESSAGE_COMMON_H

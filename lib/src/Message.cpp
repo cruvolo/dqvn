@@ -8,8 +8,10 @@
 #include <chrono>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <set>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 #include <openssl/rand.h>
@@ -23,6 +25,91 @@
 
 namespace dqvn
 {
+
+namespace
+{
+
+// Convert one JSON number to a C++ integer type, rejecting anything that is
+// not an integer stored without loss.
+//
+// nlohmann's get<T>() is not a checked conversion: for a number_float value it
+// performs a bare static_cast to T (detail/conversions/from_json.hpp), which
+// silently truncates a fractional value, wraps a negative value converted to an
+// unsigned type, and is outright undefined behavior -- UBSan float-cast-overflow
+// -- when the double lies outside T's range.  It also throws nothing, so the
+// try/catch blocks around the callers never see it: a frame like
+// {"issuedAt":1.5} simply parses as 1 and is acted on.
+//
+// So the type is established first: the value must be a JSON integer (that is
+// number_integer or number_unsigned -- never a float, not even an integral one
+// such as 1e2), and its stored value must fit T.  A value outside T's range is
+// ERR_BAD_FIELD, the same error a wrong-typed field gets: the sender wrote
+// something this field cannot hold.
+//
+// `what` describes the field for the error detail; callers pass a phrase that
+// names the message type too when the bare field name would be ambiguous
+// ("field \"id\" of the ping_v1 payload").  `absent` is the error for a field
+// that is not there at all, which differs by scope: a missing header field is
+// ERR_MISSING_HEADER_FIELD, a missing payload field is ERR_BAD_PAYLOAD_JSON
+// (the payload the sender encoded does not carry what the type requires).
+template <typename T>
+T
+require_integer(const nlohmann::json& j,
+                const char* key,
+                const char* what,
+                ProtocolError absent)
+{
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null())
+        throw ProtocolException(
+            absent,
+            std::string("required numeric field \"") + key + "\" is absent");
+    if (!it->is_number_integer()) {
+        throw ProtocolException(
+            ERR_BAD_FIELD,
+            std::string(what) + " must be an integer, not a "
+            + (it->is_number() ? "floating-point number" : "non-number"));
+    }
+    if (it->is_number_unsigned()) {
+        const uint64_t v = it->get<uint64_t>();
+        if (v > static_cast<uint64_t>(std::numeric_limits<T>::max()))
+            throw ProtocolException(
+                ERR_BAD_FIELD,
+                std::string(what) + " is out of range: " + std::to_string(v));
+        return static_cast<T>(v);
+    }
+    const int64_t v = it->get<int64_t>();
+    // The bound is compared in the target's own signedness: casting T's
+    // limits to int64_t would be wrong for an unsigned T, whose max does not
+    // fit -- and a negative value can never satisfy an unsigned field.
+    if constexpr (std::is_signed<T>::value) {
+        if (v < static_cast<int64_t>(std::numeric_limits<T>::min())
+            || v > static_cast<int64_t>(std::numeric_limits<T>::max())) {
+            throw ProtocolException(
+                ERR_BAD_FIELD,
+                std::string(what) + " is out of range: " + std::to_string(v));
+        }
+    } else if (v < 0) {
+        throw ProtocolException(
+            ERR_BAD_FIELD,
+            std::string(what) + " is out of range: " + std::to_string(v));
+    }
+    return static_cast<T>(v);
+}
+
+// The optional counterpart: absent or null yields `dflt`, present must be a
+// range-checked integer (see require_integer()).
+template <typename T>
+T
+opt_integer(const nlohmann::json& j, const char* key, const char* what, T dflt)
+{
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null())
+        return dflt;
+    return require_integer<T>(j, key, what, ERR_BAD_FIELD);
+}
+
+} // namespace
 
 // ---------------------------------------------------------------------------
 // MsgHeader
@@ -59,9 +146,16 @@ MsgHeader::from_json(const nlohmann::json& j)
         h.msgType = j.at("msgType").get<std::string>();
         h.src = j.at("src").get<std::string>();
         h.dest = j.at("dest").get<std::string>();
-        h.issuedAt = j.at("issuedAt").get<int64_t>();
+        // The numeric header fields are range-checked rather than converted:
+        // nlohmann's get<int64_t>() would reinterpret a float or an
+        // out-of-range value without a word (see require_integer()).  The
+        // header is parsed before any signature check, so a peer's bad number
+        // must be refused here, not acted on.
+        h.issuedAt = require_integer<int64_t>(
+            j, "issuedAt", "header field \"issuedAt\"", ERR_MISSING_HEADER_FIELD);
         h.nonce = j.at("nonce").get<std::string>();
-        h.ttl = j.at("ttl").get<int>();
+        h.ttl = require_integer<int>(
+            j, "ttl", "header field \"ttl\"", ERR_MISSING_HEADER_FIELD);
         h.payload = j.at("payload").get<std::string>();
         h.signature = j.at("signature").get<std::string>();
         if (j.contains("sourceRoute") && j["sourceRoute"].is_array())
@@ -69,7 +163,8 @@ MsgHeader::from_json(const nlohmann::json& j)
         if (j.contains("seenBy") && j["seenBy"].is_array())
             h.seenBy = j["seenBy"].get<std::vector<std::string>>();
         if (j.contains("expiresAt") && !j["expiresAt"].is_null())
-            h.expiresAt = j["expiresAt"].get<int64_t>();
+            h.expiresAt = require_integer<int64_t>(
+                j, "expiresAt", "header field \"expiresAt\"", ERR_MISSING_HEADER_FIELD);
     } catch (const nlohmann::json::type_error& e) {
         throw ProtocolException(ERR_BAD_FIELD, std::string("wrong type on header field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
@@ -111,17 +206,6 @@ opt_bool(const nlohmann::json& j, const char* key, bool dflt)
     if (!it->is_boolean())
         throw ProtocolException(ERR_BAD_FIELD, std::string("field \"") + key + "\" must be a boolean");
     return it->get<bool>();
-}
-
-int
-opt_int(const nlohmann::json& j, const char* key, int dflt)
-{
-    const auto it = j.find(key);
-    if (it == j.end() || it->is_null())
-        return dflt;
-    if (!it->is_number_integer())
-        throw ProtocolException(ERR_BAD_FIELD, std::string("field \"") + key + "\" must be an integer");
-    return it->get<int>();
 }
 
 std::vector<std::string>
@@ -342,7 +426,10 @@ void
 PingPayload::from_json(const nlohmann::json& j)
 {
     try {
-        id = j.at("id").get<uint64_t>();
+        // A ping id is unsigned: read it as one, so a negative or fractional
+        // value is refused rather than wrapped into an id no pong can name.
+        id = require_integer<uint64_t>(
+            j, "id", "ping_v1 payload \"id\"", ERR_BAD_PAYLOAD_JSON);
     } catch (const nlohmann::json::type_error& e) {
         throw ProtocolException(ERR_BAD_FIELD, std::string("ping_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
@@ -368,7 +455,9 @@ void
 PongPayload::from_json(const nlohmann::json& j)
 {
     try {
-        id = j.at("id").get<uint64_t>();
+        // Unsigned and range-checked: see PingPayload::from_json().
+        id = require_integer<uint64_t>(
+            j, "id", "pong_v1 payload \"id\"", ERR_BAD_PAYLOAD_JSON);
     } catch (const nlohmann::json::type_error& e) {
         throw ProtocolException(ERR_BAD_FIELD, std::string("pong_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
@@ -406,7 +495,8 @@ ErrorPayload::from_json(const nlohmann::json& j)
     try {
         origin = j.at("origin").get<std::string>();
         inResponseTo = opt_string(j, "inResponseTo");
-        errorNum = j.at("errorNum").get<int>();
+        errorNum = require_integer<int>(
+            j, "errorNum", "error_v1 payload \"errorNum\"", ERR_BAD_PAYLOAD_JSON);
         errorMsg = j.at("errorMsg").get<std::string>();
     } catch (const nlohmann::json::type_error& e) {
         throw ProtocolException(ERR_BAD_FIELD, std::string("error_v1 payload bad field: ") + e.what());
@@ -482,7 +572,8 @@ void
 NodeDiscoveryReqPayload::from_json(const nlohmann::json& j)
 {
     try {
-        reqCount = opt_int(j, "reqCount", 32);
+        reqCount = opt_integer<int>(
+            j, "reqCount", "nodeDiscoveryReq_v1 payload \"reqCount\"", 32);
     } catch (const nlohmann::json::type_error& e) {
         throw ProtocolException(ERR_BAD_FIELD, std::string("nodeDiscoveryReq_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
@@ -601,7 +692,15 @@ SubscribeReqPayload::from_json(const nlohmann::json& j)
 {
     try {
         callsigns = opt_string_array(j, "callsigns");
-        after = opt_int(j, "after", 0);
+        // after is a unix timestamp, so it is read at full width: through an
+        // int it would silently narrow a value past 2038.
+        after = opt_integer<int64_t>(j, "after", "subscribeReq_v1 payload \"after\"", 0);
+    } catch (const ProtocolException&) {
+        // Already a protocol error with the right code (ERR_BAD_FIELD, or
+        // ERR_BAD_PAYLOAD_JSON from a field reader); rethrow it unchanged
+        // rather than letting the std::invalid_argument base class below
+        // rewrite its code.
+        throw;
     } catch (const std::invalid_argument& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("subscribeReq_v1 payload: ") + e.what());
     }
@@ -628,6 +727,11 @@ SubscribeRespPayload::from_json(const nlohmann::json& j)
 {
     try {
         callsigns = opt_string_array(j, "callsigns");
+    } catch (const ProtocolException&) {
+        // A field reader already reported the right protocol error; rethrow it,
+        // rather than let the std::invalid_argument base class below rewrite
+        // its code to ERR_BAD_PAYLOAD_JSON.
+        throw;
     } catch (const std::invalid_argument& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("subscribeResp_v1 payload: ") + e.what());
     }
@@ -662,7 +766,8 @@ HashedQsoVariant::from_json(const nlohmann::json& j)
     HashedQsoVariant v;
     try {
         v.matchHash = j.at("matchHash").get<std::string>();
-        v.version = opt_int(j, "version", 0);
+        v.version = opt_integer<int>(
+            j, "version", "qso_v1 hashedQsoVariant \"version\"", 0);
         v.payload = j.at("payload").get<std::string>();
         v.keypart = j.at("keypart").get<std::string>();
     } catch (const nlohmann::json::type_error& e) {
