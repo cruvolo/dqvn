@@ -47,6 +47,19 @@ namespace dqvn
     // validated at construction, and outbound lines are clamped to the RFC
     // 2812 512-octet limit.
     //
+    // Remote input is treated as hostile throughout.  Every outbound line is
+    // checked at the single point it is queued, so nothing received -- a CTCP
+    // request, a nickname, a channel name, a PING token -- can inject a CR, LF
+    // or NUL and append commands of its own to a line this client sends; the
+    // values that would are refused where they enter (see the CR/LF/NUL
+    // checks in the implementation) rather than escaped.  A server-assigned
+    // nick that is not a plausible nickname is refused instead of adopted, so
+    // the server cannot steer the commands this client later sends, and the
+    // number of tracked channels and the length of each tracked NAMES list are
+    // both capped.  Text that reaches a log record is rendered with every
+    // non-printable byte replaced, so remote data cannot forge or split log
+    // entries or drive terminal escapes in a console sink.
+    //
     // Lifecycle: call start() to begin the connect/register/reconnect cycle
     // and stop() or quit() to end it.  As with any Asio object, destroy an
     // IrcClient only while its io_context is not running handlers for it
@@ -57,10 +70,14 @@ namespace dqvn
         // Connection and behavior configuration.  Validated in the
         // constructor: `server` and `nick` must be nonempty, `channel`, when
         // set, must start with '#', '&', '+', or '!', `port` must be nonzero,
-        // and the identity/channel strings must contain no spaces or CR/LF
-        // (they are spliced into IRC commands verbatim, so this prevents
+        // and the identity/channel strings must contain no spaces, NUL or
+        // CR/LF (they are spliced into IRC commands verbatim, so this prevents
         // protocol injection).  `realname` is the exception: it is the trailing
-        // parameter of USER, so spaces are allowed (only CR/LF are rejected).
+        // parameter of USER, so spaces are allowed (only NUL and CR/LF are
+        // rejected).  `user_modes` and `version_string` are spliced into the
+        // MODE command and the CTCP VERSION reply, so they too may carry
+        // neither NUL nor CR/LF; spaces in the version string are legal, as it
+        // is a trailing parameter.
         struct Config
         {
             std::string server;                       // hostname or IP address
@@ -114,7 +131,9 @@ namespace dqvn
         void stop();
 
         // Send QUIT, allow the pending writes to flush, then close.  Stops
-        // reconnecting.  Safe to call from a handler.
+        // reconnecting.  Safe to call from a handler.  A `reason` carrying NUL,
+        // CR or LF would break out of the QUIT line, so it is discarded (with
+        // an error logged) and the client still disconnects.
         void quit(const std::string& reason = std::string());
 
         // True once registered (RPL_WELCOME received) and the socket is open.
@@ -135,14 +154,17 @@ namespace dqvn
 
         // Outbound messages.  send_raw() takes a complete IRC line without a
         // trailing CRLF and throws std::invalid_argument if the line contains
-        // CR or LF.  Messages are queued and written serially; the queue is
-        // dropped while not connected.  Text sent while a line exceeds the RFC
-        // 2812 limit is truncated with a warning.
+        // NUL, CR or LF.  Messages are queued and written serially; the queue
+        // is dropped while not connected.  A line that exceeds the RFC 2812
+        // limit is truncated with a warning.
         void send_raw(const std::string& line);
         void send_privmsg(const std::string& target, const std::string& text);
         void send_notice(const std::string& target, const std::string& text);
+        // send_action() frames its text as CTCP, so a SOH in it throws as well.
         void send_action(const std::string& target, const std::string& text);
         void join_channel(const std::string& channel);   // throws if not a channel target
+        // part_channel()'s reason is a trailing parameter, so spaces are legal
+        // in it; NUL, CR or LF throw (see quit() for why they cannot be sent).
         void part_channel(const std::string& channel, const std::string& reason = std::string());
         void set_user_mode(const std::string& modes);    // e.g. "+i"
 

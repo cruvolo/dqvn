@@ -11,6 +11,8 @@
 
 #include "IrcClient.h"
 
+#include "test_temp_dir.h"
+
 #include <Log.h>
 
 #include <boost/asio/buffer.hpp>
@@ -77,12 +79,35 @@ count_prefix(const std::vector<std::string>& lines, const std::string& prefix)
     return n;
 }
 
-// A private temp directory for the Log file-sink tests, removed and recreated
-// per use (the same approach as the LogSuite tests in test_dqvn.cpp).
-std::string
-temp_log_dir()
+// The CTCP framing byte (SOH) and NUL, named so the crafted lines in the
+// injection tests below read as protocol rather than as bare escapes.
+const std::string kCtcpSoh(1, '\001');
+const std::string kNul(1, '\0');
+
+// True if any recorded line carries a C0 control byte (CR, LF, NUL, SOH, ESC,
+// ...).  The mock strips the framing CRLF from what it records, so a control
+// byte in a recorded line is one the client should never have put there.  The
+// tests that use this deliberately provoke no legitimate CTCP reply, so a SOH
+// would itself be a failure.
+bool
+any_line_has_control(const std::vector<std::string>& lines)
 {
-    return (std::filesystem::temp_directory_path() / "dqvn-irc-test").string();
+    for (const std::string& line : lines) {
+        for (const char c : line) {
+            if (static_cast<unsigned char>(c) < 0x20)
+                return true;
+        }
+    }
+    return false;
+}
+
+// Path to a log file inside the given scratch directory.  Each Log file-sink
+// test makes its own randomized (mkdtemp) directory, so two test runs on one
+// host never share a log file.
+std::string
+log_file_path(const dqvn_test::TempDir& dir, const std::string& name)
+{
+    return (dir.path() / name).string();
 }
 
 std::string
@@ -253,6 +278,23 @@ class IrcClientSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testMessagesIgnored);
     CPPUNIT_TEST(testIsupportNicklenTooLong);
     CPPUNIT_TEST(testIsupportNicklenFits);
+    CPPUNIT_TEST(testCtcpPingRejectsCrInjection);
+    CPPUNIT_TEST(testCtcpVersionRejectsBadSender);
+    CPPUNIT_TEST(testCtcpPingRejectsSohAndNul);
+    CPPUNIT_TEST(testPingRejectsCrInjection);
+    CPPUNIT_TEST(testInboundLineWithEmbeddedCrIsDropped);
+    CPPUNIT_TEST(testInboundLineWithNulIsDropped);
+    CPPUNIT_TEST(testQuitReasonWithCrIsRefused);
+    CPPUNIT_TEST(testSendRawAndPartRejectLineBreaks);
+    CPPUNIT_TEST(testMalformedWelcomeNickIsRefused);
+    CPPUNIT_TEST(testMalformedNickChangeIsIgnored);
+    CPPUNIT_TEST(testNamesListRejectsMalformedChannel);
+    CPPUNIT_TEST(testNamesListDropsMalformedNicks);
+    CPPUNIT_TEST(testNamesListIsCapped);
+    CPPUNIT_TEST(testCtcpVersionRejectsMultiTargetSender);
+    CPPUNIT_TEST(testJoinWithMalformedNickOrChannelIgnored);
+    CPPUNIT_TEST(testKickWithMalformedChannelDoesNotRejoin);
+    CPPUNIT_TEST(testRemoteTextIsLogSafe);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -274,6 +316,23 @@ public:
     void testMessagesIgnored();
     void testIsupportNicklenTooLong();
     void testIsupportNicklenFits();
+    void testCtcpPingRejectsCrInjection();
+    void testCtcpVersionRejectsBadSender();
+    void testCtcpPingRejectsSohAndNul();
+    void testPingRejectsCrInjection();
+    void testInboundLineWithEmbeddedCrIsDropped();
+    void testInboundLineWithNulIsDropped();
+    void testQuitReasonWithCrIsRefused();
+    void testSendRawAndPartRejectLineBreaks();
+    void testMalformedWelcomeNickIsRefused();
+    void testMalformedNickChangeIsIgnored();
+    void testNamesListRejectsMalformedChannel();
+    void testNamesListDropsMalformedNicks();
+    void testNamesListIsCapped();
+    void testCtcpVersionRejectsMultiTargetSender();
+    void testJoinWithMalformedNickOrChannelIgnored();
+    void testKickWithMalformedChannelDoesNotRejoin();
+    void testRemoteTextIsLogSafe();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(IrcClientSuite);
@@ -318,6 +377,16 @@ IrcClientSuite::testConfigValidation()
     IrcClient::Config crlf_realname = base;
     crlf_realname.realname = "bad\r\nrealname";
     CPPUNIT_ASSERT_THROW(IrcClient(io, crlf_realname), std::invalid_argument);
+    IrcClient::Config nul_realname = base;
+    nul_realname.realname = "bad" + kNul + "realname";
+    CPPUNIT_ASSERT_THROW(IrcClient(io, nul_realname), std::invalid_argument);
+    // user_modes and version_string are spliced into outbound commands too.
+    IrcClient::Config crlf_modes = base;
+    crlf_modes.user_modes = "+i\r\nQUIT";
+    CPPUNIT_ASSERT_THROW(IrcClient(io, crlf_modes), std::invalid_argument);
+    IrcClient::Config crlf_version = base;
+    crlf_version.version_string = "v1\r\nQUIT";
+    CPPUNIT_ASSERT_THROW(IrcClient(io, crlf_version), std::invalid_argument);
 
     // A valid configuration constructs without throwing.
     CPPUNIT_ASSERT_NO_THROW(IrcClient(io, base));
@@ -891,8 +960,8 @@ IrcClientSuite::testIsupportNicklenTooLong()
     // A server advertising NICKLEN=4 must not pass silently when our nick is
     // longer (6 characters): the client logs a WARN.  Capture the log through
     // a file sink (as the LogSuite tests do) and assert on its contents.
-    std::filesystem::remove_all(temp_log_dir());
-    const std::string path = temp_log_dir() + "/nicklen.log";
+    dqvn_test::TempDir scratch("dqvn-irc-nicklen-");
+    const std::string path = log_file_path(scratch, "nicklen.log");
 
     dqvn::Log::Config log_config;
     log_config.iso_timestamps = false;
@@ -935,8 +1004,8 @@ IrcClientSuite::testIsupportNicklenFits()
 {
     // A server advertising NICKLEN=12 comfortably fits our 6-character nick,
     // so no WARN is emitted.
-    std::filesystem::remove_all(temp_log_dir());
-    const std::string path = temp_log_dir() + "/nicklen_ok.log";
+    dqvn_test::TempDir scratch("dqvn-irc-nicklen-ok-");
+    const std::string path = log_file_path(scratch, "nicklen_ok.log");
 
     dqvn::Log::Config log_config;
     log_config.iso_timestamps = false;
@@ -970,4 +1039,610 @@ IrcClientSuite::testIsupportNicklenFits()
 
     CPPUNIT_ASSERT(contents.find("NICKLEN is 12") != std::string::npos);
     CPPUNIT_ASSERT(contents.find("[warn]") == std::string::npos);
+}
+
+void
+IrcClientSuite::testCtcpPingRejectsCrInjection()
+{
+    // A CTCP PING whose echoed argument carries a CR would, unanswered, let the
+    // sender append a second protocol line to the client's reply -- a forged
+    // PRIVMSG from this client.  The crafted line is malformed, so the client
+    // must not emit the reply (nor anything else carrying the injected text).
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        server->send(":irc.test 001 tester :Welcome");
+        server->send(":evil!u@h PRIVMSG #chan :" + kCtcpSoh + "PING x\rPRIVMSG #victim :spoofed"
+                     + kCtcpSoh);
+    };
+
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    IrcClient client(io, cfg);
+    client.start();
+    pump(io, std::chrono::seconds(1));
+
+    CPPUNIT_ASSERT(!contains(server->received, "spoofed"));
+    CPPUNIT_ASSERT(!contains(server->received, "PRIVMSG #victim"));
+    CPPUNIT_ASSERT(!any_line_has_control(server->received));
+    CPPUNIT_ASSERT(client.connected());
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testCtcpVersionRejectsBadSender()
+{
+    // The reply is addressed to the request's prefix, which is entirely remote
+    // controlled.  A sender that is not a plausible nick (here one carrying the
+    // ':' that would turn the reply's target into a trailing parameter) must
+    // not be answered; an absent prefix means there is nobody to answer.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        server->send(":irc.test 001 tester :Welcome");
+        server->send(":bad:nick!u@h PRIVMSG tester :" + kCtcpSoh + "VERSION" + kCtcpSoh);
+        server->send("PRIVMSG tester :" + kCtcpSoh + "VERSION" + kCtcpSoh);
+    };
+
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    cfg.version_string = "test-irc-1.0";
+    IrcClient client(io, cfg);
+    client.start();
+    pump(io, std::chrono::seconds(1));
+
+    CPPUNIT_ASSERT(!contains(server->received, "VERSION test-irc-1.0"));
+    CPPUNIT_ASSERT(client.connected());
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testCtcpPingRejectsSohAndNul()
+{
+    // A SOH inside the echoed argument would end the CTCP frame early within
+    // the reply line, and a NUL makes the whole inbound line malformed.  Neither
+    // may produce a reply, and no line the client sends may carry a NUL.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        server->send(":irc.test 001 tester :Welcome");
+        server->send(":bob!u@h PRIVMSG tester :" + kCtcpSoh + "PING a" + kCtcpSoh + "b"
+                     + kCtcpSoh);
+        server->send(":bob!u@h PRIVMSG tester :" + kCtcpSoh + "PING a" + kNul + "b" + kCtcpSoh);
+    };
+
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    IrcClient client(io, cfg);
+    client.start();
+    pump(io, std::chrono::seconds(1));
+
+    CPPUNIT_ASSERT(!contains(server->received, "PING a"));
+    CPPUNIT_ASSERT(!any_line_has_control(server->received));
+    CPPUNIT_ASSERT(client.connected());
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testPingRejectsCrInjection()
+{
+    // A PING token is echoed verbatim in the PONG's trailing parameter.  One
+    // that carries a CR must be refused rather than answered, or the sender
+    // gets a second protocol line appended to the PONG.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        server->send(":irc.test 001 tester :Welcome");
+        server->send("PING :deadbeef\rQUIT");
+        server->send("PING :still-alive");
+    };
+
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    IrcClient client(io, cfg);
+    client.start();
+    pump(io, std::chrono::seconds(1));
+
+    // The malformed PING is not answered; the well-formed one still is, so the
+    // client is alive and answering pings as before.
+    CPPUNIT_ASSERT(!contains(server->received, "deadbeef"));
+    CPPUNIT_ASSERT(!any_line_has_control(server->received));
+    CPPUNIT_ASSERT(contains(server->received, "PONG :still-alive"));
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testInboundLineWithEmbeddedCrIsDropped()
+{
+    // An inbound line is one protocol message: a CR inside it is not framing and
+    // no legitimate message carries one.  It is dropped whole, so nothing
+    // downstream can be tempted to carry it into an outbound line.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        server->send(":irc.test 001 tester :Welcome");
+        server->send(":bob!u@h PRIVMSG tester :hello\rworld");
+        server->send("PING :still-alive");
+    };
+
+    bool callback_fired = false;
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    IrcClient client(io, cfg);
+    client.set_user_join_callback([&](const std::string&, const std::string&) {
+        callback_fired = true;
+    });
+    client.start();
+    pump(io, std::chrono::seconds(1));
+
+    CPPUNIT_ASSERT(!callback_fired);
+    CPPUNIT_ASSERT(client.connected());
+    CPPUNIT_ASSERT(contains(server->received, "PONG :still-alive"));
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testInboundLineWithNulIsDropped()
+{
+    // A NUL is not legal anywhere in an IRC message; a line carrying one is
+    // refused rather than parsed, so no NUL can reach a log, a callback, or an
+    // outbound line.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        server->send(":irc.test 001 tester :Welcome");
+        server->send(":bob!u@h PRIVMSG tester :hel" + kNul + "lo");
+        server->send("PING :still-alive");
+    };
+
+    bool callback_fired = false;
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    IrcClient client(io, cfg);
+    client.set_nicklist_callback([&](const std::string&, const std::vector<std::string>&) {
+        callback_fired = true;
+    });
+    client.start();
+    pump(io, std::chrono::seconds(1));
+
+    CPPUNIT_ASSERT(!callback_fired);
+    CPPUNIT_ASSERT(client.connected());
+    CPPUNIT_ASSERT(!any_line_has_control(server->received));
+    CPPUNIT_ASSERT(contains(server->received, "PONG :still-alive"));
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testQuitReasonWithCrIsRefused()
+{
+    // quit()'s reason is a trailing parameter of QUIT.  A reason carrying a CR
+    // must not be sent, but the client must still disconnect: the caller asked
+    // for a quit, and refusing the reason may not turn into refusing that.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    script_registration(server.get(), "tester", false);
+
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    IrcClient client(io, cfg);
+    client.start();
+    pump(io, std::chrono::milliseconds(500));
+    CPPUNIT_ASSERT(client.connected());
+
+    client.quit("bye\rQUIT :again");
+    pump(io, std::chrono::milliseconds(500));
+
+    CPPUNIT_ASSERT(contains(server->received, "QUIT"));
+    CPPUNIT_ASSERT(!contains(server->received, "bye"));
+    CPPUNIT_ASSERT(!contains(server->received, "again"));
+    CPPUNIT_ASSERT(!any_line_has_control(server->received));
+    CPPUNIT_ASSERT(!client.connected());
+}
+
+void
+IrcClientSuite::testSendRawAndPartRejectLineBreaks()
+{
+    // The public senders reject the line-break bytes outright, so a caller that
+    // builds a line from remote data cannot inject one by accident.
+    boost::asio::io_context io;
+    IrcClient::Config cfg;
+    cfg.server = "irc.test";
+    cfg.nick = "tester";
+    IrcClient client(io, cfg);
+
+    CPPUNIT_ASSERT_THROW(client.send_raw("PRIVMSG x :a\rb"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(client.send_raw("PRIVMSG x :a\nb"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(client.send_raw("PRIVMSG x :a" + kNul + "b"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(client.part_channel("#test", "reason\rQUIT"), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(client.part_channel("#test", "reason" + kNul), std::invalid_argument);
+    // send_action frames its text as CTCP, so the framing SOH is refused too.
+    CPPUNIT_ASSERT_THROW(client.send_action("#test", "waves" + kCtcpSoh + "ACTION x"),
+                         std::invalid_argument);
+
+    // A reason with spaces is legal: it is a trailing parameter.
+    CPPUNIT_ASSERT_NO_THROW(client.part_channel("#test", "good bye"));
+    CPPUNIT_ASSERT_NO_THROW(client.part_channel("#test"));
+}
+
+void
+IrcClientSuite::testMalformedWelcomeNickIsRefused()
+{
+    // RPL_WELCOME's first parameter is the nick this client adopts and later
+    // splices into outbound commands.  A server that hands out one that is not
+    // a plausible nick must not be obeyed: registration fails and the
+    // connection goes away, rather than the client sending commands built from
+    // the server's chosen bytes.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        server->send(":irc.test 001 bad:nick :Welcome to the Internet Relay Network");
+    };
+
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    // A user mode and a channel are configured, so a client that adopted the
+    // server's nick would go on to send "MODE bad:nick +i" and "JOIN #test";
+    // neither may appear.
+    cfg.user_modes = "+i";
+    cfg.channel = "#test";
+    cfg.reconnect_delay = std::chrono::milliseconds(5000);
+    IrcClient client(io, cfg);
+    client.start();
+    pump(io, std::chrono::seconds(1));
+
+    CPPUNIT_ASSERT(!client.connected());
+    CPPUNIT_ASSERT(!contains(server->received, "MODE"));
+    CPPUNIT_ASSERT(!contains(server->received, "JOIN"));
+    CPPUNIT_ASSERT(!contains(server->received, "bad:nick"));
+}
+
+void
+IrcClientSuite::testMalformedNickChangeIsIgnored()
+{
+    // A NICK change for our own nick arrives from the server; the new value
+    // would be spliced into later commands.  A malformed one is ignored, and
+    // the nick the client reports stays what it was.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        server->send(":irc.test 001 tester :Welcome");
+        server->send(":tester!u@h NICK bad:nick");
+        server->send("PING :still-alive");
+    };
+
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    IrcClient client(io, cfg);
+    client.start();
+    pump(io, std::chrono::seconds(1));
+
+    CPPUNIT_ASSERT_EQUAL(std::string("tester"), client.nick());
+    CPPUNIT_ASSERT(!contains(server->received, "bad:nick"));
+    CPPUNIT_ASSERT(client.connected());
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testNamesListRejectsMalformedChannel()
+{
+    // 353's channel is server-controlled and is both a map key here and a
+    // command target when the client later joins.  One that is not a channel
+    // (and so would inject a parameter) is refused, and no list completes.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        server->send(":irc.test 001 tester :Welcome");
+        server->send(":irc.test 353 tester = notachannel :alice bob");
+        server->send(":irc.test 366 tester notachannel :End of /NAMES list.");
+    };
+
+    bool nicklist_fired = false;
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    IrcClient client(io, cfg);
+    client.set_nicklist_callback([&](const std::string&, const std::vector<std::string>&) {
+        nicklist_fired = true;
+    });
+    client.start();
+    pump(io, std::chrono::seconds(1));
+
+    CPPUNIT_ASSERT(!nicklist_fired);
+    CPPUNIT_ASSERT(client.connected());
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testNamesListDropsMalformedNicks()
+{
+    // The nick list reaches application callbacks (and, in the node, an
+    // identity decoder), so a name that is not a plausible nick is dropped
+    // while the legitimate names around it are kept.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    script_registration(server.get(), "tester", false);
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) == 0)
+            server->send(":irc.test 001 tester :Welcome");
+        else if (line.rfind("JOIN ", 0) == 0) {
+            server->send(":irc.test 353 tester = #test :alice bad:nick bob");
+            server->send(":irc.test 366 tester #test :End of /NAMES list.");
+        }
+    };
+
+    std::vector<std::string> got_nicks;
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    cfg.channel = "#test";
+    IrcClient client(io, cfg);
+    client.set_nicklist_callback([&](const std::string& /*channel*/,
+                                     const std::vector<std::string>& nicks) {
+        got_nicks = nicks;
+    });
+    client.start();
+    pump(io, std::chrono::seconds(1));
+
+    CPPUNIT_ASSERT(got_nicks == std::vector<std::string>({"alice", "bob"}));
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testNamesListIsCapped()
+{
+    // A server that streams 353 replies without ever sending 366 must not be
+    // able to grow the client's memory without bound: the accumulated list
+    // stops at the cap, and the completed list handed to the callback is that
+    // bounded list.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) == 0) {
+            server->send(":irc.test 001 tester :Welcome");
+            return;
+        }
+        if (line.rfind("JOIN ", 0) != 0)
+            return;
+        // 60 lines of 100 names each is 6000 names, well past the 4096 cap.
+        for (int block = 0; block < 60; ++block) {
+            std::string names;
+            for (int i = 0; i < 100; ++i) {
+                if (!names.empty())
+                    names += ' ';
+                names += "n" + std::to_string(block * 100 + i);
+            }
+            server->send(":irc.test 353 tester = #test :" + names);
+        }
+        server->send(":irc.test 366 tester #test :End of /NAMES list.");
+    };
+
+    std::size_t got = 0;
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    cfg.channel = "#test";
+    IrcClient client(io, cfg);
+    client.set_nicklist_callback([&](const std::string& /*channel*/,
+                                     const std::vector<std::string>& nicks) {
+        got = nicks.size();
+    });
+    client.start();
+    pump(io, std::chrono::seconds(2));
+
+    CPPUNIT_ASSERT_EQUAL(std::size_t(4096), got);
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testCtcpVersionRejectsMultiTargetSender()
+{
+    // A sender carrying a ',' would turn the reply's target into a list of
+    // targets, sending the CTCP reply somewhere the requester chose; one
+    // carrying a space would split it into two parameters.  Neither is a nick,
+    // so neither is answered.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        server->send(":irc.test 001 tester :Welcome");
+        server->send(":bob,#evil!u@h PRIVMSG tester :" + kCtcpSoh + "VERSION" + kCtcpSoh);
+        server->send(":bad nick!u@h PRIVMSG tester :" + kCtcpSoh + "VERSION" + kCtcpSoh);
+    };
+
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    cfg.version_string = "test-irc-1.0";
+    IrcClient client(io, cfg);
+    client.start();
+    pump(io, std::chrono::seconds(1));
+
+    CPPUNIT_ASSERT(!contains(server->received, "VERSION test-irc-1.0"));
+    CPPUNIT_ASSERT(!contains(server->received, "#evil"));
+    CPPUNIT_ASSERT(client.connected());
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testJoinWithMalformedNickOrChannelIgnored()
+{
+    // The JOIN nick reaches the application's join callback and the channel is
+    // recorded, so a JOIN whose nick is not a nick, or whose channel is not a
+    // channel, is ignored rather than reported.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        server->send(":irc.test 001 tester :Welcome");
+        server->send(":bad:nick!u@h JOIN :#test");
+        server->send(":alice!u@h JOIN :notachannel");
+    };
+
+    bool join_fired = false;
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    IrcClient client(io, cfg);
+    client.set_user_join_callback([&](const std::string&, const std::string&) {
+        join_fired = true;
+    });
+    client.start();
+    pump(io, std::chrono::seconds(1));
+
+    CPPUNIT_ASSERT(!join_fired);
+    CPPUNIT_ASSERT(client.connected());
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testKickWithMalformedChannelDoesNotRejoin()
+{
+    // A KICK of our nick triggers a rejoin of the channel it names, and that
+    // name is spliced into a JOIN.  A name that is not a channel is refused, so
+    // no JOIN is queued at all.
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        server->send(":irc.test 001 tester :Welcome");
+        server->send(":irc.test KICK notachannel tester :go away");
+    };
+
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    cfg.kick_rejoin_delay = std::chrono::milliseconds(100);
+    IrcClient client(io, cfg);
+    client.start();
+    pump(io, std::chrono::seconds(1));
+
+    // No channel was configured, so the only JOIN that could appear is the
+    // rejoin this KICK would have scheduled.
+    CPPUNIT_ASSERT(!contains(server->received, "JOIN"));
+    CPPUNIT_ASSERT(client.connected());
+
+    client.stop();
+}
+
+void
+IrcClientSuite::testRemoteTextIsLogSafe()
+{
+    // Remote text reaches log records (message bodies, nicknames, channels), so
+    // a byte that is not printable ASCII must be rendered as '?' rather than
+    // written through: an ESC would drive terminal escapes in a console sink,
+    // and CR/LF would forge or split entries in a file sink.
+    dqvn_test::TempDir scratch("dqvn-irc-logsafe-");
+    const std::string path = log_file_path(scratch, "logsafe.log");
+
+    dqvn::Log::Config log_config;
+    log_config.iso_timestamps = false;
+    log_config.min_severity = dqvn::Severity::debug;
+    dqvn::Log::FileSinkConfig file;
+    file.path = path;
+    log_config.file = file;
+    dqvn::Log::init(log_config);
+
+    boost::asio::io_context io;
+    auto server = std::make_shared<MockIrcServer>(io);
+    server->start();
+    server->on_line = [server = server.get()](const std::string& line) {
+        if (line.rfind("NICK ", 0) != 0)
+            return;
+        server->send(":irc.test 001 tester :Welcome");
+        server->send(":bob!u@h PRIVMSG tester :\x1b[31mred\xff");
+        // The embedded CR makes this line malformed: it is dropped, and the
+        // drop must not put the line's text into the log either.
+        server->send(":bob!u@h PRIVMSG tester :first\rsecond");
+    };
+
+    IrcClient::Config cfg;
+    cfg.server = "127.0.0.1";
+    cfg.port = server->port();
+    cfg.nick = "tester";
+    IrcClient client(io, cfg);
+    client.start();
+    pump(io, std::chrono::seconds(1));
+    client.stop();
+
+    dqvn::Log::reset();
+    const std::string contents = read_file(path);
+
+    CPPUNIT_ASSERT(contents.find('\x1b') == std::string::npos);
+    CPPUNIT_ASSERT(contents.find('\xff') == std::string::npos);
+    CPPUNIT_ASSERT(contents.find('\r') == std::string::npos);
+    CPPUNIT_ASSERT(contents.find("?[31mred?") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("second") == std::string::npos);
 }
