@@ -832,14 +832,14 @@ unnecessary network traffic to the other nodes.
 In order to scale to hundreds of millions of QSOs, nodes will self-organize
 into shards by bitmasks on the match hash.
 
-<!-- Shard state will consist of two
-values, the shard bitmask and the shard value, which both operate on the MSB
-of the hash.  So bitmask 0x00 would cover the entire network.  But bitmask
-0x80 would shard the network into two pieces, one piece with shard value 0x00
-and the other with shard value 0x80.  Likewise consider a bitmask of 0xC0,
-which would shard the network into four pieces.  See the following table: -->
+Shard state will consist of two values, the shard bitmask and the shard value,
+which both operate on the MSB of the hash.  So bitmask 0x00 would cover the
+entire network.  But bitmask 0x80 would shard the network into two pieces, one
+piece with shard value 0x00 and the other with shard value 0x80.  Likewise
+consider a bitmask of 0xC0, which would shard the network into four pieces.
+See the following table:
 
-<!-- | Pieces | bitmask hex (binary) | shard value hex (binary) |
+| Pieces | bitmask hex (binary) | shard value hex (binary) |
 | -----: | -------------------: | -----------------------: |
 |      1 |      0x00 (00000000) |          0x00 (00000000) |
 |      2 |      0x80 (10000000) |          0x00 (00000000) |
@@ -847,21 +847,29 @@ which would shard the network into four pieces.  See the following table: -->
 |      4 |      0xC0 (11000000) |          0x00 (00000000) |
 |      4 |      0xC0 (11000000) |          0x40 (01000000) |
 |      4 |      0xC0 (11000000) |          0x80 (10000000) |
-|      4 |      0xC0 (11000000) |          0xC0 (11000000) | -->
+|      4 |      0xC0 (11000000) |          0xC0 (11000000) |
+|      8 |      0xE0 (11100000) |          0x00 (00000000) |
+|      8 |      0xE0 (11100000) |          0x20 (00100000) |
+|      8 |      0xE0 (11100000) |          0x40 (01000000) |
+|      8 |      0xE0 (11100000) |          0x60 (01100000) |
+|      8 |      0xE0 (11100000) |          0x80 (10000000) |
+|      8 |      0xE0 (11100000) |          0xA0 (10100000) |
+|      8 |      0xE0 (11100000) |          0xC0 (11000000) |
+|      8 |      0xE0 (11100000) |          0xE0 (11100000) |
 
-<!-- When the number of peers within a shard meets a threshold, the shard may split
+When the number of peers within a shard meets a threshold, the shard may split
 into two groups, and the peers will choose at random whether to join the bit
-`0` shard or the bit `1` shard. -->
+`0` shard or the bit `1` shard.
 
-<!-- If too few nodes exist in a shard, the shards may join together. -->
+If too few nodes exist in a shard, the shards may join together.
 
-<!-- When the sharding becomes unbalanced within the network, nodes may move
-between shards. -->
+When the sharding becomes unbalanced within the network, nodes may move
+between shards.
 
-<!-- Sharding decisions must occur by vote on the network. -->
+Sharding decisions must occur by vote on the network.
 
-<!-- For synchronization after a sharding change, nodes must connect directly to
-a node in the target shard. -->
+For synchronization after a sharding change, nodes must connect directly to
+a node in the target shard.
 
 Initial versions will not support sharding.
 
