@@ -21,12 +21,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <map>
 #include <set>
 #include <sstream>
@@ -1383,10 +1385,11 @@ SubscribeSuite::testSubscribeReqAddressedToConnectedNode()
                             "subscribeReq_v1 sent to " + fake_node_id));
 }
 
-// Report each test's outcome on stdout as it runs: "PASS <name>" or
-// "FAIL <name>".  Detailed failure diagnostics are printed at the end by the
-// CompilerOutputter.  Mirrors the library's test suite so the two share
-// output conventions.
+// Report each test's outcome on stdout as it runs: the test's duration in
+// seconds (three decimals, right-aligned on the decimal point), its PASS/FAIL
+// status, and the test name.  Detailed failure diagnostics are printed at the
+// end by the CompilerOutputter.  Mirrors the library's test suite so the two
+// share output conventions.
 class VerboseProgressListener : public CppUnit::TestListener
 {
 public:
@@ -1398,6 +1401,7 @@ public:
     void startTest(CppUnit::Test*) override
     {
         failed_ = false;
+        start_ = std::chrono::steady_clock::now();
     }
 
     void addFailure(const CppUnit::TestFailure&) override
@@ -1407,20 +1411,31 @@ public:
 
     void endTest(CppUnit::Test* test) override
     {
-        if (color_) {
-            // Standard Linux ANSI escapes: 31 = red, 32 = green, 0 = reset.
-            const char* status =
-                failed_ ? "\033[31;1mFAIL\033[0m" : "\033[32;1mPASS\033[0m";
-            std::cout << status << ' ' << test->getName() << std::endl;
-        } else {
-            std::cout << (failed_ ? "FAIL " : "PASS ")
-                      << test->getName() << std::endl;
+        const double seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count();
+
+        // Standard Linux ANSI escapes: 31 = red, 32 = green, 0 = reset.
+        const char* status =
+            failed_ ? "\033[31;1mFAIL\033[0m" : "\033[32;1mPASS\033[0m";
+        if (!color_) {
+            status = failed_ ? "FAIL" : "PASS";
         }
+
+        // The duration column is 7 wide: three decimals plus three integer
+        // digits ("999.999"), which is past any test's runtime, so every line's
+        // decimal point lines up.  A local stream carries the fixed-point
+        // formatting so it does not linger on std::cout for later output.
+        std::ostringstream duration;
+        duration << std::fixed << std::setprecision(3) << std::setw(7) << seconds;
+
+        std::cout << '[' << status << "] " << duration.str() << 's'
+                  << ' ' << test->getName() << std::endl;
     }
 
 private:
     bool failed_ = false;
     bool color_ = false;
+    std::chrono::steady_clock::time_point start_;
 };
 
 int
