@@ -334,7 +334,7 @@ key (below).
 
 ```
 match_string = "call1|call2|band|mode|bucket_timestamp"
-raw_hash = argon2id(match_string, SALT_LTE_2026)
+raw_hash = argon2id(match_string, "SALT_LTE_2026_OsF28YVFuHHpraRI")
 matching_hash = raw_hash[ 0, 32]
 matching_key  = raw_hash[33, 64]
 ```
@@ -354,14 +354,14 @@ memory required to run the hash.
 As such, the following hash parameters are proposed, based on timestamp bucket
 date, with relative computation time per hash:
 
-| bucket date | algo          | salt(constant)  | iterations | memory (MiB) | threads | relative time (approximate) |
-| ----------: | ------------: | --------------: | ---------: | -----------: | ------: | --------------------------: |
-|     <= 2026 | argon2id v1.3 | `SALT_LTE_2026` |          2 |          512 |       4 |                        1.0x |
-|        2027 | argon2id v1.3 |  `SALT_EQ_2027` |          3 |          512 |       4 |                       1.32x |
-|        2028 | argon2id v1.3 |  `SALT_EQ_2028` |          2 |          768 |       4 |                       1.47x |
-|        2029 | argon2id v1.3 |  `SALT_EQ_2029` |          3 |          768 |       4 |                       1.92x |
-|        2030 | argon2id v1.3 |  `SALT_EQ_2030` |          2 |         1024 |       4 |                       1.94x |
-|        2031 | argon2id v1.3 |  `SALT_EQ_2031` |          3 |         1024 |       4 |                       2.54x |
+| bucket date | algo          | salt(constant)           | iterations | memory (MiB) | threads | relative time (approximate) |
+| ----------: | ------------: | -----------------------: | ---------: | -----------: | ------: | --------------------------: |
+|     <= 2026 | argon2id v1.3 | `SALT_LTE_2026_OsF28...` |          2 |          512 |       4 |                        1.0x |
+|        2027 | argon2id v1.3 |  `SALT_EQ_2027_oc1TA...` |          3 |          512 |       4 |                       1.32x |
+|        2028 | argon2id v1.3 |  `SALT_EQ_2028_L4sLl...` |          2 |          768 |       4 |                       1.47x |
+|        2029 | argon2id v1.3 |  `SALT_EQ_2029_P4AsL...` |          3 |          768 |       4 |                       1.92x |
+|        2030 | argon2id v1.3 |  `SALT_EQ_2030_FxEqC...` |          2 |         1024 |       4 |                       1.94x |
+|        2031 | argon2id v1.3 |  `SALT_EQ_2031_tHxq1...` |          3 |         1024 |       4 |                       2.54x |
 
 This represents a doubling of difficulty in 4 years, which matches the
 historical single-threaded performance speedup of general-purpose consumer
