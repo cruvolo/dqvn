@@ -1023,13 +1023,15 @@ See [protocol.md](protocol.md).
  * Clients receive QSL records and store
  * New nodes synchronize QSLs from existing nodes
 
-### Milestone 7: ADIF, LoTW integration
+### Milestone 7: ADIF, LoTW integration, NAT traversal
 
  * Clients to import signed keys from LoTW
  * Nodes to recognize signed LoTW keys as trusted
  * Nodes only sign QSL records when both sides are trusted
  * Nodes to published QSL records as "untrusted" if insufficient trust
  * Clients load ADIF logs for QSO submissions
+ * NAT traversal: UPnP IGD, NAT PMP, PCP (RFC 6887), TURN relays
+ * ***Early access release***
 
 ### Milestone 8: Peer network resilience, trust model
 
@@ -1062,7 +1064,7 @@ See [protocol.md](protocol.md).
 ### Milestone 11: Cross-platform deployments/builds, Alpha release
 
  * Docker container for node
- * Debian builds for node, client (amd64/arm64)
+ * Debian package builds for node, client (amd64/arm64)
  * Support for MacOS command line (needs maintainer)
  * Support for Win64 command line (needs maintainer)
  * ***ALPHA RELEASE***
@@ -1074,9 +1076,9 @@ See [protocol.md](protocol.md).
  * Client queries nodes for QSL information
  * Nodes respond to QSL queries
 
-### Milestone 13: Web API
+### Milestone 13: REST API, web interface
 
- * Design HTTP/JSON API for querying QSL records, award status, node
+ * Design HTTP/JSON REST API for querying QSL records, award status, node
    status/health, network status/health
  * Implement a lightweight web interface to query the API
 
@@ -1091,10 +1093,11 @@ See [protocol.md](protocol.md).
    available memory
  * Security audit
 
-### Milestone 15: Public Beta on the `test` network
+### Milestone 15: Public Beta #1 on the `test` network
 
  * Extensive documentation
  * Binaries and deployments tested
+ * dqvn.org domain registration and test dns seeds, irc host?
  * ***BETA RELEASE***
 
 ### Milestone 16: Learn lessons from beta
@@ -1107,6 +1110,7 @@ See [protocol.md](protocol.md).
  * Deploy a few nodes hosted in different places
  * Publish hardware and software requirements for nodes and clients
  * Network monitoring, logging, required hooks
+ * dqvn.org `main` dns seeds
 
 ### Release 1.0 on `main` network
 
