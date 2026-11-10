@@ -454,7 +454,7 @@ Signatures are generated against the most-compact form of the JSON object
     "qsoDateUtc": "2026-04-10",
     "band": "20m",
     "mode": "SSB",
-    "callA": {
+    "call1": {
       "callsign": "K1ABC",
       "awards": {
         "dxccName": "United States of America",
@@ -467,7 +467,7 @@ Signatures are generated against the most-compact form of the JSON object
         "grid6": "FN31gh"
       }
     },
-    "callB": {
+    "call2": {
       "callsign": "W2DEF",
       "awards":  {
         "dxccName": "United States of America",
@@ -493,6 +493,7 @@ Signatures are generated against the most-compact form of the JSON object
       "signature": <base64>
       "publicKey": <pem>
     },
+    ...
   ]
 }
 ```
