@@ -27,12 +27,10 @@ namespace
         dqvn::ComponentState origin(originator_id);
         origin.set_keypair(signing_kp);
         auto qso = std::make_unique<dqvn::QsoPayload>();
-        dqvn::HashedQsoVariant variant;
-        variant.matchHash = "match-hash";
-        variant.version = 1;
-        variant.payload = "payload";
-        variant.keypart = "keypart";
-        qso->hashedQsoVariants.push_back(variant);
+        qso->matchHash = "match-hash";
+        qso->version = 1;
+        qso->payload = "payload";
+        qso->keypart = "keypart";
         qso->signature = "callsign-signature";
         qso->publicKey = "callsign-public-key";
         dqvn::Message msg(std::move(qso), origin);

@@ -221,12 +221,10 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
                 ComponentState origin(src);
                 origin.set_keypair(kp);
                 auto qso = std::make_unique<QsoPayload>();
-                HashedQsoVariant variant;
-                variant.matchHash = "match-hash";
-                variant.version = 1;
-                variant.payload = "payload";
-                variant.keypart = "keypart";
-                qso->hashedQsoVariants.push_back(variant);
+                qso->matchHash = "match-hash";
+                qso->version = 1;
+                qso->payload = "payload";
+                qso->keypart = "keypart";
                 qso->signature = "callsign-signature";
                 qso->publicKey = "callsign-public-key";
                 Message msg(std::move(qso), origin);

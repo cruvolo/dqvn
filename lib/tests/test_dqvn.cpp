@@ -1164,21 +1164,22 @@ MessageSuite::testAllPayloadTypes()
     {
         // QsoPayload
         auto p = std::make_unique<QsoPayload>();
-        HashedQsoVariant v;
-        v.matchHash = "abcdef123456";
-        v.version = 1;
-        v.payload = "base64payload";
-        v.keypart = "keyfragment";
-        p->hashedQsoVariants.push_back(v);
+        p->matchHash = "abcdef123456";
+        p->version = 1;
+        p->payload = "base64payload";
+        p->keypart = "keyfragment";
         p->signature = "callsign-sig";
         p->publicKey = "callsign-pubkey";
+
         const Message msg(std::move(p), state, "*");
         const Message parsed = Message::deserialize(msg.serialize());
         CPPUNIT_ASSERT_EQUAL(std::string("qso_v1"), parsed.header().msgType);
         const auto& qp = dynamic_cast<const QsoPayload&>(parsed.payload());
-        CPPUNIT_ASSERT_EQUAL(std::size_t(1), qp.hashedQsoVariants.size());
-        CPPUNIT_ASSERT_EQUAL(std::string("abcdef123456"), qp.hashedQsoVariants[0].matchHash);
-        CPPUNIT_ASSERT_EQUAL(1, qp.hashedQsoVariants[0].version);
+
+        CPPUNIT_ASSERT_EQUAL(std::string("abcdef123456"), qp.matchHash);
+        CPPUNIT_ASSERT_EQUAL(1, qp.version);
+        CPPUNIT_ASSERT_EQUAL(std::string("base64payload"), qp.payload);
+        CPPUNIT_ASSERT_EQUAL(std::string("keyfragment"), qp.keypart);
         CPPUNIT_ASSERT_EQUAL(std::string("callsign-sig"), qp.signature);
         CPPUNIT_ASSERT_EQUAL(std::string("callsign-pubkey"), qp.publicKey);
     }
@@ -1710,11 +1711,9 @@ MessageSuite::testValidatePayloads()
     {
         QsoPayload p;
         CPPUNIT_ASSERT(!p.validate().empty());   // empty
-        HashedQsoVariant v;
-        v.matchHash = "hash";
-        v.payload = "payload";
-        v.keypart = "keypart";
-        p.hashedQsoVariants.push_back(v);
+        p.matchHash = "hash";
+        p.payload = "payload";
+        p.keypart = "keypart";
         p.signature = "sig";
         p.publicKey = "pubkey";
         CPPUNIT_ASSERT(p.validate().empty());

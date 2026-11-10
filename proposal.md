@@ -456,35 +456,40 @@ key = keypartA XOR keypartB
 
 ### Final construction
 
-The submitted QSO record should also include the public key, and the signature of
-the QSO record.  Here is a shortened example:
+The submitted QSO records should also include the public key, and the signature
+of the QSO record.  There will be one record for each timestamp bucket.
+Shortened examples follow.  Note that the `signature` and `publicKey` fields
+are identical for each.
 
 ```json
 {
-  "hashed_qso_variants": [
-    {
-      "matchHash": "q9zCHTV9HegMCTI98NkjzJIpG3KQtSA5eq1x8PdrEkQ",
-      "payload": "fk7EE-IMIZCij0mEm_-t8A:m2oNs01....hx3IASBCAo:DJDPQqUndudZ4tvB1M37Bg",
-      "keypart": "dn--DOZ55eIj1W7U-NnSi0nBYJZahoaYctDQJwVYzPs"
-    },
-    {
-      "matchHash": "-Onp_sNhQHOTTNfziWvhi1lpe7BWKqdFP_Ii9ztNPTc",
-      "payload": "T3CZEczUhbO8MtqwSWVTfw:nk7UVcCY...y_m5n7eI:A6vnZxql4g5EiOTjlJr0yA",
-      "keypart": "xZ1lvlI6h9vyDhSxm6GaylTyoxXAJUl9Ouywu03y5AE"
-    },
-    {
-      "matchHash": "qdXA35CZY1BsP-dZrH322FooURO8yut3I1_FlU4gmmY",
-      "payload": "g8wW1jMoHsmj_J1E8ajlKA:x3qCOGfv...t4uG7yqu:KRPWaVWTsgbGjzfbYFIyzQ",
-      "keypart": "HrgMjoCUIHn89FU-jjOnhZjfFHE8BpBl4z-FIFewDi8"
-    }
-  ],
+  "matchHash": "q9zCHTV9HegMCTI98NkjzJIpG3KQtSA5eq1x8PdrEkQ",
+  "payload": "fk7EE-IMIZCij0mEm_-t8A:m2oNs01....hx3IASBCAo:DJDPQqUndudZ4tvB1M37Bg",
+  "keypart": "dn--DOZ55eIj1W7U-NnSi0nBYJZahoaYctDQJwVYzPs",
   "signature": "9TAJ4IoXiQtSO8FOuaXO0b9d8OrleAL0Ay7cCXGUVOKAomvzMcCBVsyhw1TW-XEPBmlPnZsUqIShlAzWQnkSCg",
   "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPsXiVKmWtX/ovCIwymtFoEtzuDthWKq+CknOawA7wSI=\n-----END PUBLIC KEY-----\n"
 }
 ```
 
-Note, the wire format of this will likely change at some point.  This is just
-a proof-of-concept.
+```json
+{
+  "matchHash": "-Onp_sNhQHOTTNfziWvhi1lpe7BWKqdFP_Ii9ztNPTc",
+  "payload": "T3CZEczUhbO8MtqwSWVTfw:nk7UVcCY...y_m5n7eI:A6vnZxql4g5EiOTjlJr0yA",
+  "keypart": "xZ1lvlI6h9vyDhSxm6GaylTyoxXAJUl9Ouywu03y5AE",
+  "signature": "9TAJ4IoXiQtSO8FOuaXO0b9d8OrleAL0Ay7cCXGUVOKAomvzMcCBVsyhw1TW-XEPBmlPnZsUqIShlAzWQnkSCg",
+  "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPsXiVKmWtX/ovCIwymtFoEtzuDthWKq+CknOawA7wSI=\n-----END PUBLIC KEY-----\n"
+}
+```
+
+```json
+{
+  "matchHash": "qdXA35CZY1BsP-dZrH322FooURO8yut3I1_FlU4gmmY",
+  "payload": "g8wW1jMoHsmj_J1E8ajlKA:x3qCOGfv...t4uG7yqu:KRPWaVWTsgbGjzfbYFIyzQ",
+  "keypart": "HrgMjoCUIHn89FU-jjOnhZjfFHE8BpBl4z-FIFewDi8",
+  "signature": "9TAJ4IoXiQtSO8FOuaXO0b9d8OrleAL0Ay7cCXGUVOKAomvzMcCBVsyhw1TW-XEPBmlPnZsUqIShlAzWQnkSCg",
+  "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPsXiVKmWtX/ovCIwymtFoEtzuDthWKq+CknOawA7wSI=\n-----END PUBLIC KEY-----\n"
+}
+```
 
 ## Part 5: Known weaknesses
 

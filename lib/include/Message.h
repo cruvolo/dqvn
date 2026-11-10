@@ -249,18 +249,6 @@ namespace dqvn
         std::vector<std::string> callsigns;
     };
 
-    // One entry in the qso_v1 payload's "hashedQsoVariants" array.
-    struct HashedQsoVariant
-    {
-        std::string matchHash;
-        int version = 0;
-        std::string payload;
-        std::string keypart;
-
-        nlohmann::json to_json() const;
-        static HashedQsoVariant from_json(const nlohmann::json& j);
-    };
-
     // qso_v1: QSO submission from a client.  Semantics: broadcast.
     class QsoPayload : public MsgPayload
     {
@@ -272,7 +260,10 @@ namespace dqvn
         void from_json(const nlohmann::json& j) override;
         std::string validate() const override;
 
-        std::vector<HashedQsoVariant> hashedQsoVariants;
+        std::string matchHash;
+        int version = 0;
+        std::string payload;
+        std::string keypart;
         std::string signature;   // callsign-level signature (not the message signature)
         std::string publicKey;   // callsign public key
     };

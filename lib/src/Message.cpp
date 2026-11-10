@@ -746,46 +746,18 @@ SubscribeRespPayload::validate() const
 }
 
 // ---------------------------------------------------------------------------
-// HashedQsoVariant / QsoPayload
+// QsoPayload
 // ---------------------------------------------------------------------------
 
+
 nlohmann::json
-HashedQsoVariant::to_json() const
+QsoPayload::to_json() const
 {
     nlohmann::json j;
     j["matchHash"] = matchHash;
     j["version"] = version;
     j["payload"] = payload;
     j["keypart"] = keypart;
-    return j;
-}
-
-HashedQsoVariant
-HashedQsoVariant::from_json(const nlohmann::json& j)
-{
-    HashedQsoVariant v;
-    try {
-        v.matchHash = j.at("matchHash").get<std::string>();
-        v.version = opt_integer<int>(
-            j, "version", "qso_v1 hashedQsoVariant \"version\"", 0);
-        v.payload = j.at("payload").get<std::string>();
-        v.keypart = j.at("keypart").get<std::string>();
-    } catch (const nlohmann::json::type_error& e) {
-        throw ProtocolException(ERR_BAD_FIELD, std::string("qso_v1 hashedQsoVariant bad field: ") + e.what());
-    } catch (const nlohmann::json::exception& e) {
-        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("qso_v1 hashedQsoVariant: ") + e.what());
-    }
-    return v;
-}
-
-nlohmann::json
-QsoPayload::to_json() const
-{
-    nlohmann::json j;
-    nlohmann::json variants = nlohmann::json::array();
-    for (const HashedQsoVariant& v : hashedQsoVariants)
-        variants.push_back(v.to_json());
-    j["hashedQsoVariants"] = variants;
     j["signature"] = signature;
     j["publicKey"] = publicKey;
     return j;
@@ -795,13 +767,10 @@ void
 QsoPayload::from_json(const nlohmann::json& j)
 {
     try {
-        const nlohmann::json& arr = j.at("hashedQsoVariants");
-        if (!arr.is_array())
-            throw ProtocolException(ERR_BAD_PAYLOAD_JSON, "qso_v1 payload: \"hashedQsoVariants\" must be an array");
-        hashedQsoVariants.clear();
-        hashedQsoVariants.reserve(arr.size());
-        for (const nlohmann::json& entry : arr)
-            hashedQsoVariants.push_back(HashedQsoVariant::from_json(entry));
+        matchHash = j.at("matchHash").get<std::string>();
+        version = opt_integer<int>(j, "version", "qso_v1 payload: \"version\"", 0);
+        payload = j.at("payload").get<std::string>();
+        keypart = j.at("keypart").get<std::string>();
         signature = j.at("signature").get<std::string>();
         publicKey = j.at("publicKey").get<std::string>();
     } catch (const nlohmann::json::type_error& e) {
@@ -814,20 +783,23 @@ QsoPayload::from_json(const nlohmann::json& j)
 std::string
 QsoPayload::validate() const
 {
-    if (hashedQsoVariants.empty())
-        return "qso_v1: hashedQsoVariants is empty";
+    // structure validation:
+    if (matchHash.empty())
+        return "qso_v1: matchHash is empty";
+    if (payload.empty())
+        return "qso_v1: payload is empty";
+    if (keypart.empty())
+        return "qso_v1: keypart is empty";
     if (signature.empty())
         return "qso_v1: signature is empty";
     if (publicKey.empty())
         return "qso_v1: publicKey is empty";
-    for (const HashedQsoVariant& v : hashedQsoVariants) {
-        if (v.matchHash.empty())
-            return "qso_v1: variant has empty matchHash";
-        if (v.payload.empty())
-            return "qso_v1: variant has empty payload";
-        if (v.keypart.empty())
-            return "qso_v1: variant has empty keypart";
-    }
+    // semantic validation:
+    // TODO: verify base64 decodes properly
+    // TODO: verify keyPart size, hash size
+    // TODO: verify publicKey is valid
+    // TODO: verify structure of payload (GCM tags, etc.)
+    // TODO: verify signature length??  is this constant?
     return "";
 }
 

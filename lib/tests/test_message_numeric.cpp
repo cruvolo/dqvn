@@ -235,15 +235,16 @@ MessageNumericSuite::testPayloadNumericFieldsRejectFloats()
         {"ping_v1", R"({"id":1e30})", R"({"id":1})", "id"},
         {"error_v1",
          R"({"origin":"n","errorNum":5.5,"errorMsg":"x"})",
-         R"({"origin":"n","errorNum":5,"errorMsg":"x"})", "errorNum"},
+         R"({"origin":"n","errorNum":5,"errorMsg":"x"})",
+         "errorNum"},
         {"subscribeReq_v1",
          R"({"callsigns":["K1ABC"],"after":1.5})",
-         R"({"callsigns":["K1ABC"],"after":1})", "after"},
+         R"({"callsigns":["K1ABC"],"after":1})",
+         "after"},
         {"qso_v1",
-         R"({"hashedQsoVariants":[{"matchHash":"h","version":1.5,"payload":"p","keypart":"k"}],)"
-         R"("signature":"s","publicKey":"k"})",
-         R"({"hashedQsoVariants":[{"matchHash":"h","version":1,"payload":"p","keypart":"k"}],)"
-         R"("signature":"s","publicKey":"k"})", "version"},
+            R"({"signature":"s","publicKey":"k","matchHash":"h","version":1.5,"payload":"p","keypart":"k"})",
+            R"({"signature":"s","publicKey":"k","matchHash":"h","version":1,"payload":"p","keypart":"k"})",
+            "version"},
     };
 
     for (const PayloadCase& c : cases) {

@@ -423,30 +423,15 @@ callsigns that the node believes the client is currently subscribed to.
 ## QSO Submission `qso_v1` payload
 
 Semantics: sent by client, broadcast to all nodes.  Nodes will accumulate qsos
-and store them for possible future hash collisions.
+and store them for possible future hash collisions.  One logged contact will
+generate one of these for each timestamp bucket.  So at least three per QSO.
 
 ```json
 {
-  "hashedQsoVariants": [
-    {
-      "matchHash": "q9zCHTV9HegMCTI98NkjzJIpG3KQtSA5eq1x8PdrEkQ",
-      "version": 0,
-      "payload": "fk7EE-IMIZCij0mEm_-t8A:m2oNs01....hx3IASBCAo:DJDPQqUndudZ4tvB1M37Bg",
-      "keypart": "dn--DOZ55eIj1W7U-NnSi0nBYJZahoaYctDQJwVYzPs"
-    },
-    {
-      "matchHash": "-Onp_sNhQHOTTNfziWvhi1lpe7BWKqdFP_Ii9ztNPTc",
-      "version": 0,
-      "payload": "T3CZEczUhbO8MtqwSWVTfw:nk7UVcCY...y_m5n7eI:A6vnZxql4g5EiOTjlJr0yA",
-      "keypart": "xZ1lvlI6h9vyDhSxm6GaylTyoxXAJUl9Ouywu03y5AE"
-    },
-    {
-      "matchHash": "qdXA35CZY1BsP-dZrH322FooURO8yut3I1_FlU4gmmY",
-      "version": 0,
-      "payload": "g8wW1jMoHsmj_J1E8ajlKA:x3qCOGfv...t4uG7yqu:KRPWaVWTsgbGjzfbYFIyzQ",
-      "keypart": "HrgMjoCUIHn89FU-jjOnhZjfFHE8BpBl4z-FIFewDi8"
-    }
-  ],
+  "matchHash": "q9zCHTV9HegMCTI98NkjzJIpG3KQtSA5eq1x8PdrEkQ",
+  "version": 0,
+  "payload": "fk7EE-IMIZCij0mEm_-t8A:m2oNs01....hx3IASBCAo:DJDPQqUndudZ4tvB1M37Bg",
+  "keypart": "dn--DOZ55eIj1W7U-NnSi0nBYJZahoaYctDQJwVYzPs"
   "signature": "9TAJ4IoXiQtSO8FOuaXO0b9d8OrleAL0Ay7cCXGUVOKAomvzMcCBVsyhw1TW-XEPBmlPnZsUqIShlAzWQnkSCg",
   "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPsXiVKmWtX/ovCIwymtFoEtzuDthWKq+CknOawA7wSI=\n-----END PUBLIC KEY-----\n"
 }

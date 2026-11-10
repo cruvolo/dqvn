@@ -39,12 +39,10 @@ namespace
     dqvn::Message make_broadcast_message(const dqvn::ComponentState& state)
     {
         auto qso = std::make_unique<dqvn::QsoPayload>();
-        dqvn::HashedQsoVariant variant;
-        variant.matchHash = "match-hash";
-        variant.version = 1;
-        variant.payload = "payload";
-        variant.keypart = "keypart";
-        qso->hashedQsoVariants.push_back(variant);
+        qso->matchHash = "match-hash";
+        qso->version = 1;
+        qso->payload = "payload";
+        qso->keypart = "keypart";
         qso->signature = "callsign-signature";
         qso->publicKey = "callsign-public-key";
         return dqvn::Message(std::move(qso), state, "*");
