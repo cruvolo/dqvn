@@ -238,8 +238,10 @@ public:
                    "] }\n");
 
         // A short selection interval, so the periodic selection pass fires
-        // inside the test; the default (300s) never would.
-        const std::string config_path = write_capacity_config(home, 3, 4, 4);
+        // inside the test; the default (300s) never would.  One second is
+        // enough: the pass it triggers is the only one the test waits on, and
+        // the test costs at least that interval.
+        const std::string config_path = write_capacity_config(home, 3, 4, 1);
         NodeProcess proc = spawn_node_with_config_home(
             {"--config", config_path, "--foreground", "--logstderr", "--debug",
              "--no-discovery", "--listenPort", std::to_string(kTestPort)},
@@ -618,10 +620,12 @@ RelaySuite::testSubscribeReqAnsweredByNodeAndNotRelayed()
     CPPUNIT_ASSERT_EQUAL(std::string("subscribeResp_v1"),
                          resp.at("msgType").get<std::string>());
 
-    // Being one-hop, it is not forwarded to the other node connection.
+    // Being one-hop, it is not forwarded to the other node connection.  The
+    // wait only has to outlast the node's handling of the request it has
+    // already answered, so a short one keeps the negative assertion cheap.
     bool relayed = true;
     try {
-        other_node.recv_line();
+        other_node.recv_line(250);
     } catch (const std::exception&) {
         relayed = false;
     }

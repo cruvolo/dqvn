@@ -333,6 +333,14 @@ public:
     // within the poll timeout.
     std::string recv_line()
     {
+        return recv_line(kDefaultRecvTimeoutMs);
+    }
+
+    // As recv_line(), with an explicit poll timeout.  The tests that assert a
+    // frame did *not* arrive pass a short one: the wait is what the assertion
+    // costs, and nothing can make a frame the node never sends appear later.
+    std::string recv_line(int timeout_ms)
+    {
         // Search the existing buffer for a newline first.
         for (;;) {
             const std::size_t nl = recv_buf_.find('\n');
@@ -345,7 +353,7 @@ public:
             struct pollfd pfd;
             pfd.fd = fd_;
             pfd.events = POLLIN;
-            const int pret = ::poll(&pfd, 1, 3000);
+            const int pret = ::poll(&pfd, 1, timeout_ms);
             if (pret < 0)
                 throw std::runtime_error("TcpClient: poll() failed");
             if (pret == 0)
@@ -357,6 +365,10 @@ public:
             recv_buf_.append(buf, static_cast<std::size_t>(n));
         }
     }
+
+    // The default poll timeout for recv_line(): generous, since the peer is a
+    // real process on loopback and the wait only has to outlast its scheduling.
+    static constexpr int kDefaultRecvTimeoutMs = 3000;
 
 private:
     int fd_ = -1;
@@ -469,6 +481,170 @@ private:
     int listen_fd_ = -1;
     int conn_fd_ = -1;
     std::string recv_buf_;
+};
+
+// An IRC server on loopback for the discovery tests: the node under test is
+// configured to use it as its network's IRC server, dials it, and registers.
+//
+// The library's IRC mock cannot serve these tests: it shares an io_context
+// with the client under test, while the client here is a separate process.  So
+// this is the same shape as FakePeerServer -- a listening socket the test
+// drives -- with the little IRC protocol the registration needs.
+//
+// Binding port 0 and reading the assignment back (rather than picking a free
+// port and then binding it) keeps a second test on the same host from taking
+// the port in between.  The conversation is played inline by the test, so
+// there is no server thread: accept_one(), wait_for_line(), and send_line()
+// are called in the order the node's client reaches each step.
+class IrcStubServer
+{
+public:
+    IrcStubServer()
+    {
+        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (listen_fd_ < 0)
+            throw std::runtime_error("IrcStubServer: socket() failed");
+        const int one = 1;
+        ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        sockaddr_in sa{};
+        sa.sin_family = AF_INET;
+        sa.sin_port = htons(0);
+        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (::bind(listen_fd_, reinterpret_cast<const sockaddr*>(&sa),
+                   sizeof(sa)) != 0) {
+            const int e = errno;
+            ::close(listen_fd_);
+            listen_fd_ = -1;
+            throw std::runtime_error("IrcStubServer: bind() failed: " +
+                                     std::string(std::strerror(e)));
+        }
+        if (::listen(listen_fd_, 4) != 0) {
+            ::close(listen_fd_);
+            listen_fd_ = -1;
+            throw std::runtime_error("IrcStubServer: listen() failed");
+        }
+        sockaddr_in bound{};
+        socklen_t bound_len = sizeof(bound);
+        if (::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&bound),
+                          &bound_len) != 0) {
+            ::close(listen_fd_);
+            listen_fd_ = -1;
+            throw std::runtime_error("IrcStubServer: getsockname() failed");
+        }
+        port_ = ntohs(bound.sin_port);
+    }
+
+    ~IrcStubServer()
+    {
+        close();
+        if (listen_fd_ >= 0)
+            ::close(listen_fd_);
+    }
+
+    // The port the node should be configured to use as its IRC server port.
+    uint16_t port() const { return port_; }
+
+    // Accept the node's IRC client, waiting up to timeout_ms.  Returns false
+    // on timeout.
+    bool accept_one(int timeout_ms)
+    {
+        struct pollfd pfd;
+        pfd.fd = listen_fd_;
+        pfd.events = POLLIN;
+        if (::poll(&pfd, 1, timeout_ms) <= 0)
+            return false;
+        conn_fd_ = ::accept(listen_fd_, nullptr, nullptr);
+        return conn_fd_ >= 0;
+    }
+
+    // Read lines until one contains `needle`, or timeout_ms elapses; returns
+    // whether it appeared.  Every line read is recorded, so the test can
+    // assert on the rest of the conversation afterwards.
+    bool wait_for_line(const std::string& needle, int timeout_ms)
+    {
+        const int step_ms = 20;
+        for (int elapsed = 0; elapsed < timeout_ms; elapsed += step_ms) {
+            std::string line;
+            if (!recv_line(step_ms, line))
+                continue;
+            if (line.find(needle) != std::string::npos)
+                return true;
+        }
+        return false;
+    }
+
+    // The lines the client has sent, in order.
+    const std::vector<std::string>& received() const { return received_; }
+
+    // Send one CRLF-terminated line to the client.
+    void send_line(const std::string& line)
+    {
+        const std::string framed = line + "\r\n";
+        std::size_t off = 0;
+        while (off < framed.size()) {
+            const ssize_t n = ::send(conn_fd_, framed.data() + off,
+                                     framed.size() - off, MSG_NOSIGNAL);
+            if (n < 0)
+                throw std::runtime_error("IrcStubServer: send() failed");
+            off += static_cast<std::size_t>(n);
+        }
+    }
+
+    // Answer a registration with RPL_WELCOME and the end-of-MOTD numeric, the
+    // two lines that make the client consider itself registered and join its
+    // channel.
+    void welcome(const std::string& nick)
+    {
+        send_line(":irc.test 001 " + nick + " :Welcome to the Internet Relay Network " + nick);
+        send_line(":irc.test 376 " + nick + " :End of MOTD");
+    }
+
+    void close()
+    {
+        if (conn_fd_ >= 0) {
+            ::close(conn_fd_);
+            conn_fd_ = -1;
+        }
+    }
+
+private:
+    // Read one line, waiting up to timeout_ms for it.  Returns false when the
+    // timeout expires with no complete line, rather than throwing: the caller
+    // polls with a deadline of its own.
+    bool recv_line(int timeout_ms, std::string& line)
+    {
+        for (;;) {
+            const std::size_t nl = recv_buf_.find('\n');
+            if (nl != std::string::npos) {
+                line = recv_buf_.substr(0, nl);
+                recv_buf_.erase(0, nl + 1);
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+                if (!line.empty())
+                    received_.push_back(line);
+                return true;
+            }
+            struct pollfd pfd;
+            pfd.fd = conn_fd_;
+            pfd.events = POLLIN;
+            const int pret = ::poll(&pfd, 1, timeout_ms);
+            if (pret < 0)
+                throw std::runtime_error("IrcStubServer: poll() failed");
+            if (pret == 0)
+                return false;
+            char buf[4096];
+            const ssize_t n = ::recv(conn_fd_, buf, sizeof(buf), 0);
+            if (n <= 0)
+                return false;
+            recv_buf_.append(buf, static_cast<std::size_t>(n));
+        }
+    }
+
+    int listen_fd_ = -1;
+    int conn_fd_ = -1;
+    uint16_t port_ = 0;
+    std::string recv_buf_;
+    std::vector<std::string> received_;
 };
 
 // Run argv (argv[0] is the program path), capture stdout/stderr and the exit

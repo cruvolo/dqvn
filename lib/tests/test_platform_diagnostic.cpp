@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <csignal>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 
@@ -61,9 +62,29 @@ DiagnosticTriggerSuite::testWindowsStubThrows()
 
 #else
 
-// The waits are generous on purpose: the signal is delivered within the same
-// process, so the only latency is the reactor noticing it.
+// The cap on a wait for the reactor to notice a signal.  The signal is
+// delivered within the same process, so the latency is a reactor turn, but the
+// wait itself is bounded by this in case the handler never runs.
 static const std::chrono::milliseconds kSignalWait(500);
+
+// Run the loop in short slices until `done` is true or `ms` elapses.  The
+// trigger re-arms after every delivery, so a single run_for() would always
+// wait out its whole window; slicing lets the tests return as soon as their
+// expectation holds (and the destroy test still stops at its cap).
+static bool
+run_until(boost::asio::io_context& io,
+          std::chrono::milliseconds ms,
+          const std::function<bool()>& done)
+{
+    const std::chrono::milliseconds step(5);
+    for (std::chrono::milliseconds waited(0); waited <= ms; waited += step) {
+        if (done())
+            return true;
+        io.restart();
+        io.run_for(step);
+    }
+    return done();
+}
 
 // A SIGUSR1 delivered to the process runs the handler once.
 void
@@ -76,7 +97,7 @@ DiagnosticTriggerSuite::testSigusr1InvokesHandler()
             io, [&fired] { ++fired; });
 
     ::raise(SIGUSR1);
-    io.run_for(kSignalWait);
+    run_until(io, kSignalWait, [&fired] { return fired >= 1; });
     CPPUNIT_ASSERT_EQUAL(1, fired);
 }
 
@@ -92,12 +113,11 @@ DiagnosticTriggerSuite::testTriggerRearms()
             io, [&fired] { ++fired; });
 
     ::raise(SIGUSR1);
-    io.run_for(kSignalWait);
+    run_until(io, kSignalWait, [&fired] { return fired >= 1; });
     CPPUNIT_ASSERT_EQUAL(1, fired);
 
-    io.restart();
     ::raise(SIGUSR1);
-    io.run_for(kSignalWait);
+    run_until(io, kSignalWait, [&fired] { return fired >= 2; });
     CPPUNIT_ASSERT_EQUAL(2, fired);
 }
 
@@ -116,11 +136,13 @@ DiagnosticTriggerSuite::testDestroyCancelsTrigger()
             io, [&fired] { ++fired; });
 
     ::raise(SIGUSR1);
-    io.run_for(kSignalWait);
+    run_until(io, kSignalWait, [&fired] { return fired >= 1; });
     CPPUNIT_ASSERT_EQUAL(1, fired);
 
     trigger.reset();
 
+    // With the trigger gone the loop has no work left, so this run returns
+    // well before the cap; the cap is what the assertion measures against.
     io.restart();
     const std::chrono::steady_clock::time_point start =
         std::chrono::steady_clock::now();

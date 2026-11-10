@@ -1412,8 +1412,12 @@ PeerConnection::relay_message(const Message& msg)
 void
 PeerConnection::start_keepalive_timer()
 {
-    // Arm the keepalive timer to fire every 10 seconds.
-    keepalive_timer_.expires_after(std::chrono::seconds(10));
+    // Arm the keepalive timer for the next poll.  See
+    // KeepaliveController::poll_interval_seconds(): ten seconds with the
+    // default windows, and the tightest configured window when a deployment
+    // (or a test) configures shorter ones.
+    keepalive_timer_.expires_after(
+        std::chrono::seconds(keepalive_.poll_interval_seconds()));
     keepalive_timer_.async_wait(
         [this, self = shared_from_this()](
             const boost::system::error_code& ec) {

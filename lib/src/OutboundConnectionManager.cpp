@@ -1735,7 +1735,8 @@ OutboundConnectionManager::start_keepalive_timer()
         return;
 
     auto self = shared_from_this();
-    keepalive_timer_.expires_after(std::chrono::seconds(10));
+    keepalive_timer_.expires_after(
+        std::chrono::seconds(keepalive_.poll_interval_seconds()));
     keepalive_timer_.async_wait(
         [this, self](const boost::system::error_code& ec) {
             on_keepalive_timer(ec);

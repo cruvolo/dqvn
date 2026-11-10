@@ -84,4 +84,19 @@ KeepaliveController::is_pong_expired(int64_t now)
     return (now - ping_sent_at_) >= pong_timeout_;
 }
 
+int
+KeepaliveController::poll_interval_seconds() const
+{
+    // Start from the default tick and shorten it to the tightest enabled
+    // window, so no enabled window can be noticed later than it expires.
+    // A window of 0 is disabled and does not constrain the tick.
+    const int windows[] = {idle_interval_, idle_timeout_, pong_timeout_};
+    int interval = 10;
+    for (const int window : windows) {
+        if (window > 0)
+            interval = std::min(interval, window);
+    }
+    return interval;
+}
+
 } // namespace dqvn

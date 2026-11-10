@@ -29,8 +29,9 @@ namespace dqvn
 //   2. Call on_ping_received(now) when a ping_v1 arrives; use the returned
 //      id for the pong_v1 response.
 //   3. Call on_pong_received(id) when a pong_v1 arrives.
-//   4. On a periodic timer (~10s tick), call check_send_ping(now) and
-//      is_pong_expired(now) to drive outgoing keepalive probes.
+//   4. On a periodic timer, call check_send_ping(now) and
+//      is_pong_expired(now) to drive outgoing keepalive probes; the interval
+//      to arm it with is poll_interval_seconds().
 //      is_pong_expired must be checked first -- if true, close the
 //      connection immediately (no goodbye message per protocol spec).
 class KeepaliveController
@@ -73,6 +74,13 @@ public:
     // pong_timeout has elapsed since the ping was sent.  The caller must
     // close the connection without sending a goodbye message.
     bool is_pong_expired(int64_t now);
+
+    // How often the owner should call check_send_ping()/is_pong_expired().
+    // Ten seconds suits the default windows (60/90/30), but a deployment that
+    // configures shorter ones would otherwise wait out a whole tick before
+    // noticing a ping is due or a pong has expired, so the tick tracks the
+    // shortest enabled window.  Never more than ten seconds.
+    int poll_interval_seconds() const;
 
 private:
     int idle_interval_ = 60;

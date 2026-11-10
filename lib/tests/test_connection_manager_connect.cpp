@@ -48,13 +48,17 @@ OutboundConnectSuite::testOutboundHelloTimeout()
 
     // Accept one connection and hold it open without sending anything.  The
     // OCM's hello timer should fire and close its side.
-    JoiningThread server_thread([&listener]() {
+    std::atomic<bool> release_server(false);
+    JoiningThread server_thread([&listener, &release_server]() {
         boost::system::error_code ec;
         boost::asio::ip::tcp::socket sock(listener.io());
         listener.acceptor().accept(sock, ec);
         if (!ec) {
-            // Keep the socket open to sustain the TCP connection.
-            std::this_thread::sleep_for(std::chrono::seconds(5));
+            // Keep the socket open to sustain the TCP connection until the
+            // test is done with it, rather than for a fixed interval that
+            // would also be the test's floor.
+            while (!release_server.load())
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
     });
 
@@ -120,10 +124,11 @@ OutboundConnectSuite::testOutboundHelloTimeout()
                            handler_socket_null);
 
     // Clean up: stop the manager and close the acceptor so the server
-    // thread's accept-or-sleep path finishes promptly.
+    // thread's accept path finishes promptly.
     mgr->stop();
     listener.acceptor().close();
 
+    release_server.store(true);
     server_thread.join();
 }
 

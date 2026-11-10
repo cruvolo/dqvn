@@ -362,14 +362,17 @@ process_terminated(long pid)
            line[close_paren + 2] == 'Z';
 }
 
-// Poll until the daemonized node `pid` has terminated (exited, or zombie if
-// init never reaps), or timeout_ms elapses.  On timeout, escalate to SIGKILL
-// and poll a little longer.  Used to reap a daemonized node, which
-// double-forks away from the spawning test process and so cannot be
-// waitpid()ed.
+// Ask the daemonized node `pid` to shut down with SIGTERM, then poll until it
+// has terminated (exited, or zombie if init never reaps) or timeout_ms
+// elapses.  On timeout, escalate to SIGKILL and poll a little longer.  Used to
+// reap a daemonized node, which double-forks away from the spawning test
+// process and so cannot be waitpid()ed.  The SIGTERM is what the node's
+// handler turns into a clean shutdown; without it the wait would always run
+// out its whole timeout before the SIGKILL.
 bool
 wait_for_process_gone(long pid, int timeout_ms)
 {
+    ::kill(static_cast<pid_t>(pid), SIGTERM);
     const int step_ms = 25;
     for (int elapsed = 0; elapsed < timeout_ms; elapsed += step_ms) {
         if (process_terminated(pid))
@@ -772,12 +775,12 @@ recv_goodbye_payload(TcpClient& client)
 }
 
 // Drain the node's own nodeHello_v1 from an already-connected client, then
-// send a hello of `msg_type` back.  A brief pause lets the node's hello land
-// before the drain; recv_line() preserves any bytes past the first newline.
+// send a hello of `msg_type` back.  The drain blocks until the greeting
+// arrives, so no fixed pause is needed; recv_line() preserves any bytes past
+// the first newline for the caller's later reads.
 void
 answer_hello(TcpClient& client, const std::string& msg_type)
 {
-    ::usleep(300 * 1000);
     client.recv_line();
     client.send_line(make_hello_frame(msg_type));
 }

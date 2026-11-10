@@ -69,30 +69,57 @@ DiscoverySuite::testNoDiscoverySuppressesPeers()
 void
 DiscoverySuite::testDiscoveryAttemptsPeers()
 {
-    // The default starts one IRC client per public address.  On a host whose
-    // public addresses cannot be determined, the node warns that discovery is
-    // disabled instead; either outcome proves the discovery path ran without
-    // crashing the node.  A private config home keeps this run out of the
-    // operator's real config directory, and starting from an empty peer cache
-    // keeps it from dialing the peers cached there.
+    // The node's IRC peer discovery, exercised against an IRC server on
+    // loopback instead of the network's real one.  The node was pointed at a
+    // public server before, which made this test depend on the runner's
+    // network: the public-address lookup behind it (api.ipify.org) is rate
+    // limited, so the node could take up to its ten-second timeout to fall
+    // back to "no advertised identity" -- past this test's wait -- and every
+    // run joined a real channel with a test node's nick.  A local stub keeps
+    // the whole path deterministic and offline.
+    //
+    // advertiseAddr stands in for the detected public address (and keeps the
+    // lookup out of the test), and the network profile has neither
+    // peerDiscoveryDNS nor fallbackSeeds, so the only thing the node talks to
+    // is the stub.
+    IrcStubServer irc;
+
     TempConfigHome home;
+    const std::string config_path = home.path() + "/discovery-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\",\n"
+               "  \"node\": { \"advertiseAddr\": [ \"203.0.113.9:16230\" ] },\n"
+               "  \"networks\": [\n"
+               "    { \"name\": \"test\", \"defaultNodePort\": 16230,\n"
+               "      \"irc\": { \"server\": \"127.0.0.1\", \"serverPort\": "
+                   + std::to_string(irc.port()) + ",\n"
+               "                \"channel\": \"#dqvn-peers-test\" } }\n"
+               "  ]\n"
+               "}\n");
+
     NodeProcess proc = spawn_node_with_config_home(
-        {"--foreground", "--logstderr", "--debug",
+        {"--config", config_path, "--foreground", "--logstderr", "--debug",
          "--listenPort", std::to_string(kTestPort)},
         home.path());
-    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 6000));
-    CPPUNIT_ASSERT(proc.wait_for_output("irc peer client", 8000) ||
-                   proc.wait_for_output("irc peer discovery disabled", 8000));
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
 
-    // A shutdown that does not complete reports nothing about why unless the
-    // node's own output is surfaced, so surface it.
-    const int exit_code = proc.terminate(2000);
-    if (exit_code != 0) {
-        const std::string log = proc.err();
-        CPPUNIT_FAIL("node did not shut down cleanly (exit "
-                     + std::to_string(exit_code) + "); node log tail:\n"
-                     + (log.size() > 4000 ? log.substr(log.size() - 4000) : log));
-    }
+    // The node starts one IRC client per advertised address, registered under
+    // the nick that encodes that address and port.
+    const std::string nick = discovery_nick("203.0.113.9", 16230);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "irc peer client for 203.0.113.9:16230 as nick " + nick
+            + " joining #dqvn-peers-test",
+        3000));
+
+    // And the client completes the registration against the server: NICK and
+    // USER, then the JOIN its welcome releases.
+    CPPUNIT_ASSERT(irc.accept_one(5000));
+    CPPUNIT_ASSERT(irc.wait_for_line("NICK " + nick, 5000));
+    CPPUNIT_ASSERT(irc.wait_for_line("USER ", 5000));
+    irc.welcome(nick);
+    CPPUNIT_ASSERT(irc.wait_for_line("JOIN #dqvn-peers-test", 5000));
+
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
 }
 
 void

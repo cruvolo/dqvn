@@ -185,12 +185,12 @@ public:
     void testHelloTimeout()
     {
         // Connect to the node but do not send a valid hello response.  With
-        // a short helloTimeout (2s) the hello timer should fire and close
-        // the connection within seconds.
+        // a short helloTimeout (1s) the hello timer should fire and close
+        // the connection quickly.
         TempConfigHome home;
         const std::string config_path = home.path() + "/hello-timeout-config.jsonc";
         write_file(config_path,
-                   "{ \"node\": { \"helloTimeout\": 2 } }\n");
+                   "{ \"node\": { \"helloTimeout\": 1 } }\n");
         NodeProcess proc = spawn_node_with_config_home(
             {"--config", config_path, "--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
              std::to_string(kTestPort)},
@@ -205,9 +205,9 @@ public:
         ::usleep(200 * 1000);
         client.read_some(discard, sizeof(discard));
 
-        // With helloTimeout=2, the node should log "hello timeout" and close
-        // within about 2-3 seconds.
-        CPPUNIT_ASSERT(proc.wait_for_output("hello timeout", 4000));
+        // With helloTimeout=1, the node should log "hello timeout" and close
+        // within about 1-2 seconds.
+        CPPUNIT_ASSERT(proc.wait_for_output("hello timeout", 3000));
         CPPUNIT_ASSERT(proc.wait_for_output("closed", 2000));
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }

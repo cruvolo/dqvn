@@ -56,6 +56,16 @@ pump(boost::asio::io_context& io, std::chrono::milliseconds ms)
     io.stop();
 }
 
+// The cap on a wait for a condition that only needs the loop to run: the mock
+// server and the client share one io_context on loopback, so the exchange
+// completes in microseconds.  This cap is what such a test costs when the
+// condition never becomes true, so tests should use the tightest one that is
+// still comfortable on a loaded CI machine, and prefer a specific helper
+// (wait_for_received, wait_for_received_count) over a bare pump().  The tests
+// with no condition to wait on -- the ones asserting something did *not*
+// happen -- pay this in full, which is what keeps it modest.
+const std::chrono::milliseconds kSettleTimeout(250);
+
 // True if any received line contains `needle`.
 bool
 contains(const std::vector<std::string>& lines, const std::string& needle)
@@ -261,6 +271,87 @@ script_registration(MockIrcServer* server, const std::string& nick, bool join_na
     };
 }
 
+// Drive the loop until `done` reports true, or `ms` elapses.  The loop is
+// pumped in small steps so the condition is re-checked as responses arrive
+// rather than only at the end of the window, and a condition that is already
+// true returns at once -- which is what makes the common case cheap.  The
+// value of `ms` is therefore the cap on a failing test's wait, not its cost
+// when it passes.
+bool
+pump_until(boost::asio::io_context& io,
+           std::chrono::milliseconds ms,
+           const std::function<bool()>& done)
+{
+    const std::chrono::milliseconds step(10);
+    for (std::chrono::milliseconds waited(0); waited <= ms; waited += step) {
+        if (done())
+            return true;
+        io.restart();
+        io.run_for(step);
+        io.stop();
+    }
+    return done();
+}
+
+// Settle the loop briefly: run it for the short window a scripted exchange
+// needs, for the tests that assert on what the client did (or did not) send
+// rather than on a specific line arriving.  See kSettleTimeout.
+void
+settle(boost::asio::io_context& io)
+{
+    pump(io, kSettleTimeout);
+}
+
+// Drive the loop until the mock server has received a line containing
+// `needle`, or kSettleTimeout elapses; returns whether it appeared.  The
+// common case is a test waiting for one specific reply, which this returns
+// from as soon as it arrives instead of waiting out a fixed window.
+bool
+wait_for_received(boost::asio::io_context& io,
+                  const MockIrcServer& server,
+                  const std::string& needle)
+{
+    return pump_until(io, kSettleTimeout, [&server, &needle] {
+        return contains(server.received, needle);
+    });
+}
+
+// As wait_for_received, for a count of lines starting with `prefix`: the tests
+// that expect a message to be sent (or not sent) more than once.
+bool
+wait_for_received_count(boost::asio::io_context& io,
+                        const MockIrcServer& server,
+                        const std::string& prefix,
+                        int want)
+{
+    return pump_until(io, kSettleTimeout, [&server, &prefix, want] {
+        return count_prefix(server.received, prefix) >= want;
+    });
+}
+
+// Drive the loop until the client reports itself connected, or kSettleTimeout
+// elapses.  A registration completes as soon as the mock answers, so this is
+// cheaper than pumping a window sized for a slow CI machine.
+bool
+wait_for_connected(boost::asio::io_context& io, const IrcClient& client)
+{
+    return pump_until(io, kSettleTimeout, [&client] {
+        return client.connected();
+    });
+}
+
+// Drive the loop until the client reports itself disconnected.  Used by the
+// quit() test, which has to let the queued QUIT flush before the socket closes.
+bool
+wait_for_disconnected(boost::asio::io_context& io,
+                      const IrcClient& client,
+                      std::chrono::milliseconds ms)
+{
+    return pump_until(io, ms, [&client] {
+        return !client.connected();
+    });
+}
+
 } // namespace
 
 class IrcClientSuite : public CppUnit::TestFixture
@@ -427,7 +518,9 @@ IrcClientSuite::testConnectRegisterJoin()
         got_nicks = nicks;
     });
     client.start();
-    pump(io, std::chrono::seconds(1));
+    pump_until(io, kSettleTimeout, [&nicklist_fired] {
+        return nicklist_fired;
+    });
 
     CPPUNIT_ASSERT(client.connected());
     CPPUNIT_ASSERT(count_prefix(server->received, "NICK tester") == 1);
@@ -462,7 +555,7 @@ IrcClientSuite::testPingVariants()
     cfg.nick = "tester";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "PONG :second-token");
 
     CPPUNIT_ASSERT(contains(server->received, "PONG"));
     CPPUNIT_ASSERT(contains(server->received, "PONG :second-token"));
@@ -489,7 +582,7 @@ IrcClientSuite::testPingPong()
     cfg.nick = "tester";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "PONG :deadbeef");
 
     CPPUNIT_ASSERT(contains(server->received, "PONG :deadbeef"));
 
@@ -519,7 +612,7 @@ IrcClientSuite::testNickList()
         got_nicks = nicks;
     });
     client.start();
-    pump(io, std::chrono::seconds(1));
+    pump_until(io, kSettleTimeout, [&got_nicks] { return !got_nicks.empty(); });
 
     CPPUNIT_ASSERT(got_nicks == std::vector<std::string>({"alice", "bob", "carol"}));
 
@@ -555,7 +648,7 @@ IrcClientSuite::testUserJoin()
         join_nick = nick;
     });
     client.start();
-    pump(io, std::chrono::seconds(1));
+    pump_until(io, kSettleTimeout, [&join_fired] { return join_fired; });
 
     CPPUNIT_ASSERT(join_fired);
     CPPUNIT_ASSERT_EQUAL(std::string("#test"), join_channel);
@@ -584,7 +677,7 @@ IrcClientSuite::testCtcpVersion()
     cfg.version_string = "test-irc-1.0";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "NOTICE bob :\001VERSION test-irc-1.0\001");
 
     CPPUNIT_ASSERT(contains(server->received, "NOTICE bob :\001VERSION test-irc-1.0\001"));
 
@@ -610,7 +703,7 @@ IrcClientSuite::testCtcpPing()
     cfg.nick = "tester";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "NOTICE bob :\001PING 1234567890\001");
 
     // The client must echo the CTCP PING token unchanged.
     CPPUNIT_ASSERT(contains(server->received, "NOTICE bob :\001PING 1234567890\001"));
@@ -639,7 +732,7 @@ IrcClientSuite::testKickRejoin()
     cfg.kick_rejoin_delay = std::chrono::milliseconds(100);
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received_count(io, *server, "JOIN #test", 2);
 
     // Initial auto-join plus the rejoin after the kick.
     CPPUNIT_ASSERT(count_prefix(server->received, "JOIN #test") >= 2);
@@ -662,13 +755,13 @@ IrcClientSuite::testUserMode()
     cfg.user_modes = "+i";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "MODE tester +i");
 
     CPPUNIT_ASSERT(contains(server->received, "MODE tester +i"));
 
     // The set_user_mode() method sends the same command on demand.
     client.set_user_mode("+w");
-    pump(io, std::chrono::milliseconds(250));
+    wait_for_received(io, *server, "MODE tester +w");
     CPPUNIT_ASSERT(contains(server->received, "MODE tester +w"));
 
     client.stop();
@@ -698,7 +791,13 @@ IrcClientSuite::testDisconnectReconnect()
             server->close_connection();
     });
 
-    pump(io, std::chrono::milliseconds(1500));
+    // The closer timer above is what drives this test, so the cap has to cover
+    // its 200ms plus the client's reconnect delay; the wait ends as soon as the
+    // second registration lands rather than at the cap.
+    pump_until(io, std::chrono::milliseconds(1500), [&server, &client] {
+        return count_prefix(server->received, "NICK tester") >= 2 &&
+               client.connected();
+    });
 
     CPPUNIT_ASSERT(count_prefix(server->received, "NICK tester") >= 2);
     CPPUNIT_ASSERT(client.connected());
@@ -748,7 +847,15 @@ IrcClientSuite::testNickFallbackReclaimOnQuit()
             server->send(":tester!user@host QUIT :Ping timeout: 120 seconds");
     });
 
-    pump(io, std::chrono::seconds(1));
+    // Wait for the reclaim the ghost's QUIT triggers.  The client's nick
+    // starts out as the preferred one, so the nick alone is not a signal:
+    // require the fallback NICK to have been sent *and* the reclaim to have
+    // followed it.  (count_prefix matches the "NICK tester_" fallback too,
+    // hence the 3.)
+    pump_until(io, std::chrono::seconds(1), [&server] {
+        return contains(server->received, "NICK tester_") &&
+               count_prefix(server->received, "NICK tester") >= 3;
+    });
 
     // Registration NICK, then one reclaim NICK triggered by the ghost QUIT.
     // Plus since this is a substring of the fallback nick, need to add one.
@@ -798,7 +905,17 @@ IrcClientSuite::testNickFallbackReclaimPolling()
     cfg.nick_reclaim_delay = std::chrono::milliseconds(100);
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+
+    // Wait for the successful poll: the first poll is refused and the second
+    // reclaims the nick, so the server sees three "NICK tester" lines (the
+    // initial one, the refused poll, and the successful one).  The third line
+    // alone is not enough -- the mock answers it with the NICK change that
+    // completes the reclaim -- so the client's own nick is part of the
+    // condition, once the fallback registration has proved it was displaced.
+    pump_until(io, std::chrono::seconds(1), [&server, &client] {
+        return count_prefix(server->received, "NICK tester") >= 3 &&
+               client.nick() == "tester";
+    });
 
     // Registration NICK plus the polling reclaim NICKs.
     CPPUNIT_ASSERT(count_prefix(server->received, "NICK tester") >= 2);
@@ -853,7 +970,14 @@ IrcClientSuite::testNickFallbackReconnectPrefersOriginal()
         }
     });
 
-    pump(io, std::chrono::milliseconds(1500));
+    // Wait for the second connection's registration: the reconnected client
+    // is on the preferred nick once the server has seen three "NICK tester"
+    // lines (the first connection's refused attempt, its fallback, then the
+    // second connection's success).  The nick alone is not a signal, since it
+    // starts out as the preferred one.
+    pump_until(io, std::chrono::milliseconds(1500), [&server] {
+        return count_prefix(server->received, "NICK tester") >= 3;
+    });
 
     // One NICK tester on each connection, and the client is back on the
     // preferred nick.
@@ -909,7 +1033,9 @@ IrcClientSuite::testMultipleInstances()
 
     client_a.start();
     client_b.start();
-    pump(io, std::chrono::milliseconds(1500));
+    pump_until(io, kSettleTimeout, [&a_ready, &b_ready] {
+        return a_ready && b_ready;
+    });
 
     CPPUNIT_ASSERT(a_ready);
     CPPUNIT_ASSERT(b_ready);
@@ -955,7 +1081,7 @@ IrcClientSuite::testMessagesIgnored()
         any_callback_fired = true;
     });
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "PONG :still-alive");
 
     CPPUNIT_ASSERT(client.connected());
     CPPUNIT_ASSERT(contains(server->received, "PONG :still-alive"));
@@ -997,7 +1123,7 @@ IrcClientSuite::testIsupportNicklenTooLong()
     cfg.nick = "tester"; // 6 characters, longer than the advertised NICKLEN=4
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    settle(io);
     client.stop();
 
     dqvn::Log::reset();
@@ -1041,7 +1167,7 @@ IrcClientSuite::testIsupportNicklenFits()
     cfg.nick = "tester"; // 6 characters, within NICKLEN=12
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    settle(io);
     client.stop();
 
     dqvn::Log::reset();
@@ -1067,6 +1193,10 @@ IrcClientSuite::testCtcpPingRejectsCrInjection()
         server->send(":irc.test 001 tester :Welcome");
         server->send(":evil!u@h PRIVMSG #chan :" + kCtcpSoh + "PING x\rPRIVMSG #victim :spoofed"
                      + kCtcpSoh);
+        // A well-formed ping last, so the test can wait for its pong as proof
+        // the crafted line above has been processed (rather than asserting on
+        // nothing having happened yet).
+        server->send("PING :still-alive");
     };
 
     IrcClient::Config cfg;
@@ -1075,11 +1205,12 @@ IrcClientSuite::testCtcpPingRejectsCrInjection()
     cfg.nick = "tester";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "PONG :still-alive");
 
     CPPUNIT_ASSERT(!contains(server->received, "spoofed"));
     CPPUNIT_ASSERT(!contains(server->received, "PRIVMSG #victim"));
     CPPUNIT_ASSERT(!any_line_has_control(server->received));
+    CPPUNIT_ASSERT(contains(server->received, "PONG :still-alive"));
     CPPUNIT_ASSERT(client.connected());
 
     client.stop();
@@ -1101,6 +1232,9 @@ IrcClientSuite::testCtcpVersionRejectsBadSender()
         server->send(":irc.test 001 tester :Welcome");
         server->send(":bad:nick!u@h PRIVMSG tester :" + kCtcpSoh + "VERSION" + kCtcpSoh);
         server->send("PRIVMSG tester :" + kCtcpSoh + "VERSION" + kCtcpSoh);
+        // A well-formed ping last, so the wait below proves both crafted
+        // lines above have been processed.
+        server->send("PING :still-alive");
     };
 
     IrcClient::Config cfg;
@@ -1110,9 +1244,10 @@ IrcClientSuite::testCtcpVersionRejectsBadSender()
     cfg.version_string = "test-irc-1.0";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "PONG :still-alive");
 
     CPPUNIT_ASSERT(!contains(server->received, "VERSION test-irc-1.0"));
+    CPPUNIT_ASSERT(contains(server->received, "PONG :still-alive"));
     CPPUNIT_ASSERT(client.connected());
 
     client.stop();
@@ -1134,6 +1269,9 @@ IrcClientSuite::testCtcpPingRejectsSohAndNul()
         server->send(":bob!u@h PRIVMSG tester :" + kCtcpSoh + "PING a" + kCtcpSoh + "b"
                      + kCtcpSoh);
         server->send(":bob!u@h PRIVMSG tester :" + kCtcpSoh + "PING a" + kNul + "b" + kCtcpSoh);
+        // A well-formed ping last, so the wait below proves both crafted lines
+        // above have been processed.
+        server->send("PING :still-alive");
     };
 
     IrcClient::Config cfg;
@@ -1142,10 +1280,11 @@ IrcClientSuite::testCtcpPingRejectsSohAndNul()
     cfg.nick = "tester";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "PONG :still-alive");
 
     CPPUNIT_ASSERT(!contains(server->received, "PING a"));
     CPPUNIT_ASSERT(!any_line_has_control(server->received));
+    CPPUNIT_ASSERT(contains(server->received, "PONG :still-alive"));
     CPPUNIT_ASSERT(client.connected());
 
     client.stop();
@@ -1174,7 +1313,7 @@ IrcClientSuite::testPingRejectsCrInjection()
     cfg.nick = "tester";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "PONG :still-alive");
 
     // The malformed PING is not answered; the well-formed one still is, so the
     // client is alive and answering pings as before.
@@ -1212,7 +1351,7 @@ IrcClientSuite::testInboundLineWithEmbeddedCrIsDropped()
         callback_fired = true;
     });
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "PONG :still-alive");
 
     CPPUNIT_ASSERT(!callback_fired);
     CPPUNIT_ASSERT(client.connected());
@@ -1248,7 +1387,7 @@ IrcClientSuite::testInboundLineWithNulIsDropped()
         callback_fired = true;
     });
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "PONG :still-alive");
 
     CPPUNIT_ASSERT(!callback_fired);
     CPPUNIT_ASSERT(client.connected());
@@ -1275,11 +1414,13 @@ IrcClientSuite::testQuitReasonWithCrIsRefused()
     cfg.nick = "tester";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::milliseconds(500));
-    CPPUNIT_ASSERT(client.connected());
+    CPPUNIT_ASSERT(wait_for_connected(io, client));
 
     client.quit("bye\rQUIT :again");
-    pump(io, std::chrono::milliseconds(500));
+    // quit() holds the socket open briefly so the queued QUIT can flush before
+    // the close, so the wait has to cover that timer (250ms) with room to
+    // spare; it ends as soon as the client reports the disconnect.
+    CPPUNIT_ASSERT(wait_for_disconnected(io, client, std::chrono::seconds(1)));
 
     CPPUNIT_ASSERT(contains(server->received, "QUIT"));
     CPPUNIT_ASSERT(!contains(server->received, "bye"));
@@ -1342,7 +1483,7 @@ IrcClientSuite::testMalformedWelcomeNickIsRefused()
     cfg.reconnect_delay = std::chrono::milliseconds(5000);
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    settle(io);
 
     CPPUNIT_ASSERT(!client.connected());
     CPPUNIT_ASSERT(!contains(server->received, "MODE"));
@@ -1373,7 +1514,7 @@ IrcClientSuite::testMalformedNickChangeIsIgnored()
     cfg.nick = "tester";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "PONG :still-alive");
 
     CPPUNIT_ASSERT_EQUAL(std::string("tester"), client.nick());
     CPPUNIT_ASSERT(!contains(server->received, "bad:nick"));
@@ -1409,7 +1550,7 @@ IrcClientSuite::testNamesListRejectsMalformedChannel()
         nicklist_fired = true;
     });
     client.start();
-    pump(io, std::chrono::seconds(1));
+    settle(io);
 
     CPPUNIT_ASSERT(!nicklist_fired);
     CPPUNIT_ASSERT(client.connected());
@@ -1448,7 +1589,7 @@ IrcClientSuite::testNamesListDropsMalformedNicks()
         got_nicks = nicks;
     });
     client.start();
-    pump(io, std::chrono::seconds(1));
+    pump_until(io, kSettleTimeout, [&got_nicks] { return !got_nicks.empty(); });
 
     CPPUNIT_ASSERT(got_nicks == std::vector<std::string>({"alice", "bob"}));
 
@@ -1498,7 +1639,7 @@ IrcClientSuite::testNamesListIsCapped()
         got = nicks.size();
     });
     client.start();
-    pump(io, std::chrono::seconds(2));
+    pump_until(io, std::chrono::milliseconds(500), [&got] { return got != 0; });
 
     CPPUNIT_ASSERT_EQUAL(std::size_t(4096), got);
 
@@ -1521,6 +1662,9 @@ IrcClientSuite::testCtcpVersionRejectsMultiTargetSender()
         server->send(":irc.test 001 tester :Welcome");
         server->send(":bob,#evil!u@h PRIVMSG tester :" + kCtcpSoh + "VERSION" + kCtcpSoh);
         server->send(":bad nick!u@h PRIVMSG tester :" + kCtcpSoh + "VERSION" + kCtcpSoh);
+        // A well-formed ping last, so the wait below proves both crafted lines
+        // above have been processed.
+        server->send("PING :still-alive");
     };
 
     IrcClient::Config cfg;
@@ -1530,7 +1674,7 @@ IrcClientSuite::testCtcpVersionRejectsMultiTargetSender()
     cfg.version_string = "test-irc-1.0";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "PONG :still-alive");
 
     CPPUNIT_ASSERT(!contains(server->received, "VERSION test-irc-1.0"));
     CPPUNIT_ASSERT(!contains(server->received, "#evil"));
@@ -1554,6 +1698,9 @@ IrcClientSuite::testJoinWithMalformedNickOrChannelIgnored()
         server->send(":irc.test 001 tester :Welcome");
         server->send(":bad:nick!u@h JOIN :#test");
         server->send(":alice!u@h JOIN :notachannel");
+        // A well-formed ping last, so the wait below proves both JOINs above
+        // have been processed.
+        server->send("PING :still-alive");
     };
 
     bool join_fired = false;
@@ -1566,7 +1713,7 @@ IrcClientSuite::testJoinWithMalformedNickOrChannelIgnored()
         join_fired = true;
     });
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "PONG :still-alive");
 
     CPPUNIT_ASSERT(!join_fired);
     CPPUNIT_ASSERT(client.connected());
@@ -1588,6 +1735,9 @@ IrcClientSuite::testKickWithMalformedChannelDoesNotRejoin()
             return;
         server->send(":irc.test 001 tester :Welcome");
         server->send(":irc.test KICK notachannel tester :go away");
+        // A well-formed ping last, so the wait below proves the KICK above has
+        // been processed.
+        server->send("PING :still-alive");
     };
 
     IrcClient::Config cfg;
@@ -1597,7 +1747,7 @@ IrcClientSuite::testKickWithMalformedChannelDoesNotRejoin()
     cfg.kick_rejoin_delay = std::chrono::milliseconds(100);
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "PONG :still-alive");
 
     // No channel was configured, so the only JOIN that could appear is the
     // rejoin this KICK would have scheduled.
@@ -1636,6 +1786,9 @@ IrcClientSuite::testRemoteTextIsLogSafe()
         // The embedded CR makes this line malformed: it is dropped, and the
         // drop must not put the line's text into the log either.
         server->send(":bob!u@h PRIVMSG tester :first\rsecond");
+        // A well-formed ping last, so the wait below proves both crafted lines
+        // above have been processed and logged.
+        server->send("PING :still-alive");
     };
 
     IrcClient::Config cfg;
@@ -1644,7 +1797,7 @@ IrcClientSuite::testRemoteTextIsLogSafe()
     cfg.nick = "tester";
     IrcClient client(io, cfg);
     client.start();
-    pump(io, std::chrono::seconds(1));
+    wait_for_received(io, *server, "PONG :still-alive");
     client.stop();
 
     dqvn::Log::reset();
@@ -1682,7 +1835,7 @@ IrcClientSuite::testDestroyWithReadPending()
     {
         IrcClient client(io, cfg);
         client.start();
-        pump(io, std::chrono::seconds(1));
+        CPPUNIT_ASSERT(wait_for_connected(io, client));
         CPPUNIT_ASSERT(client.connected());
         // The client is destroyed here, with its read outstanding and the
         // handlers for this connection still queued in io.
@@ -1690,6 +1843,9 @@ IrcClientSuite::testDestroyWithReadPending()
 
     const int connections = server->connections;
     const std::size_t lines_sent = server->received.size();
+    // Long enough for the short reconnect delay above to fire if a queued
+    // handler wrongly reconnected; the assertions below are on absence, so
+    // this one has to be waited out rather than ended early.
     pump(io, std::chrono::milliseconds(500));
 
     // Nothing the destroyed client left queued may act on its behalf: no new
@@ -1725,13 +1881,16 @@ IrcClientSuite::testDestroyWithReconnectTimerArmed()
     {
         IrcClient client(io, cfg);
         client.start();
-        pump(io, std::chrono::milliseconds(200));
+        // Let the registration and the server's immediate hangup land, so the
+        // client is disconnected with its reconnect timer armed.
+        pump_until(io, kSettleTimeout, [&client] { return !client.connected(); });
         CPPUNIT_ASSERT(!client.connected());
         // The client is destroyed here with its reconnect timer still armed.
     }
 
     const int connections = server->connections;
     // Well past the reconnect delay: the queued timer handler must not dial.
+    // The assertion is on absence, so this window has to be waited out.
     pump(io, std::chrono::milliseconds(1500));
 
     CPPUNIT_ASSERT_EQUAL(connections, server->connections);
