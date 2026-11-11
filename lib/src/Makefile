@@ -39,7 +39,7 @@ libdqvn_CXXFILES_wsl = WindowsPlatform.cpp
 
 libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	libdqvn.cpp Base64.cpp Bytes.cpp ClientCache.cpp ComponentState.cpp HashProfile.cpp \
-	IrcClient.cpp KeepaliveController.cpp Log.cpp Message.cpp MessageHistory.cpp \
+	Identity.cpp IrcClient.cpp KeepaliveController.cpp Log.cpp Message.cpp MessageHistory.cpp \
 	OutboundConnectionManager.cpp PeerCache.cpp Platform.cpp \
 	ProtocolErrors.cpp PublicIpAddress.cpp Qso.cpp Timestamp.cpp Util.cpp \
 	WriteQueue.cpp
