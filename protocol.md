@@ -352,9 +352,22 @@ when an *immediate* reconnection is warranted.
 
 Semantics: one hop, sent by client or node after Hello handshake and periodically.
 
-```json
+The sharding fields are optional; leaving them out is equivalent to 0x0000,
+0x0000 (all nodes).  Both are unsigned 16-bit values, written as an integer
+from 0 to 65535, since JSON doesn't support hexadecimal or binary values.
+
+shardBitmask selects the most significant bits of the match hash and shardValue
+is what those bits must equal, so the only valid masks are those whose set bits
+run from the MSB down without a gap (0x0000, 0x8000, 0xC000, 0xE000, 0xF000,
+0xF800, 0xFC00, 0xFE00, 0xFF00, 0xFF80, 0xFFC0, 0xFFE0, 0xFFF0, 0xFFF8, 0xFFFC,
+0xFFFE, 0xFFFF), and shardValue may only set bits that shardBitmask selects.
+See the table in proposal.md "Sharding".
+
+```jsonc
 {
-  "reqCount": 32
+  "reqCount": 32,
+  "shardBitmask": 65520,   /* 0xFFF0: the top twelve bits of the hash */
+  "shardValue": 65520      /* 0xFFF0: those bits read all ones */
 }
 ```
 
@@ -363,7 +376,12 @@ Semantics: one hop, sent by client or node after Hello handshake and periodicall
 
 Semantics: one hop, sent by node in response to Node discovery request.
 
-```json
+The sharding fields are optional; leaving them out is equivalent to 0x0000,
+0x0000 (all nodes).  Each entry carries the shard that node serves, in the same
+form as the request.  A node that does not shard advertises 0x0000, 0x0000 and
+answers with its whole peer cache.
+
+```jsonc
 {
   "nodes": [
     {
@@ -371,18 +389,23 @@ Semantics: one hop, sent by node in response to Node discovery request.
       "userAgent": "dqvn_node v0.0.1",
       "comment": "administered by CALLSIGN",
       "listeningOn": [ "129.21.3.103:16230", "[2600:0420:f5:59::73]:16230" ],
-      "publicKey": <PEM base64>
+      "publicKey": <PEM base64>,
+      "shardBitmask": 61440,   /* 0xF000: the top four bits of the hash */
+      "shardValue": 16384      /* 0x4000: those bits read 0100 */
     },
     {
       "id": "<id2>",
       "userAgent": "dqvn_node v0.0.1",
       "comment": "administered by CALLSIGN",
       "listeningOn": [ "129.21.3.104:16230", "[2600:0420:f5:59::88]:16230" ],
-      "publicKey": <PEM base64>
+      "publicKey": <PEM base64>,
+      "shardBitmask": 61440,   /* 0xF000 */
+      "shardValue": 32768      /* 0x8000: those bits read 1000 */
     },
   ]
 }
 ```
+
 
 ## Client subscription request `subscribeReq_v1` payload
 

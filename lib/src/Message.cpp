@@ -226,6 +226,47 @@ opt_string_array(const nlohmann::json& j, const char* key)
     return result;
 }
 
+// A shard bitmask selects a contiguous run of the most significant bits of the
+// match hash, so the only masks that name a shard are a run of ones starting at
+// the MSB: 0x0000 (no sharding, the whole hash space), 0x8000, 0xC000, ...,
+// 0xFFF0, 0xFFF8, 0xFFFC, 0xFFFE and 0xFFFF -- one per shard depth in
+// proposal.md "Sharding".  Any other value has a zero bit above a one (0x2000,
+// 0x00FF, 0xA000), which would describe a non-contiguous slice of the hash
+// space that no shard covers.
+bool
+is_valid_shard_bitmask(uint16_t bitmask)
+{
+    for (int dropped = 0; dropped <= 16; ++dropped) {
+        if (bitmask == static_cast<uint16_t>(0xFFFFu << dropped))
+            return true;
+    }
+    return false;
+}
+
+// Check a shard bitmask/value pair, the pair that appears both in a
+// nodeDiscoveryReq_v1 payload and in each node entry of a nodeDiscoveryResp_v1
+// payload.  Returns the rejection message (naming the message type in `what`),
+// or "" for a valid shard.
+//
+// The value must stay inside the mask: the mask defines which pieces of the
+// hash space exist, and the value names one of them, so a value bit outside the
+// mask names a piece the mask does not define.  It would also let one shard be
+// spelled two ways (0xC000/0x4000 and 0xC000/0x4001), which two peers could
+// then disagree about while both are describing the same shard.
+std::string
+check_shard_state(const char* what, uint16_t bitmask, uint16_t value)
+{
+    if (!is_valid_shard_bitmask(bitmask)) {
+        return std::string(what)
+            + ": shardBitmask invalid; only most significant bits may be 1";
+    }
+    if ((value & static_cast<uint16_t>(~bitmask)) != 0) {
+        return std::string(what)
+            + ": shardValue invalid; only bits set in shardBitmask may be 1";
+    }
+    return "";
+}
+
 // Parser callback that refuses an object which repeats a key.
 //
 // JSON permits a repeated key and implementations resolve it differently:
@@ -565,6 +606,8 @@ NodeDiscoveryReqPayload::to_json() const
 {
     nlohmann::json j;
     j["reqCount"] = reqCount;
+    j["shardBitmask"] = shardBitmask;
+    j["shardValue"] = shardValue;
     return j;
 }
 
@@ -572,8 +615,15 @@ void
 NodeDiscoveryReqPayload::from_json(const nlohmann::json& j)
 {
     try {
-        reqCount = opt_integer<int>(
-            j, "reqCount", "nodeDiscoveryReq_v1 payload \"reqCount\"", 32);
+        reqCount = opt_integer<int>(j, "reqCount", "nodeDiscoveryReq_v1 payload \"reqCount\"", 32);
+        shardBitmask = opt_integer<uint16_t>(j,
+                                             "shardBitmask",
+                                             "nodeDiscoveryReq_v1 payload \"shardBitmask\"",
+                                             0x0000);
+        shardValue = opt_integer<uint16_t>(j,
+                                           "shardValue",
+                                           "nodeDiscoveryReq_v1 payload \"shardValue\"",
+                                           0x0000);
     } catch (const nlohmann::json::type_error& e) {
         throw ProtocolException(ERR_BAD_FIELD, std::string("nodeDiscoveryReq_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
@@ -588,7 +638,7 @@ NodeDiscoveryReqPayload::validate() const
         return "nodeDiscoveryReq_v1: reqCount must be >= 1";
     if (reqCount > 256)
         return "nodeDiscoveryReq_v1: reqCount must be <= 256";
-    return "";
+    return check_shard_state("nodeDiscoveryReq_v1", shardBitmask, shardValue);
 }
 
 // ---------------------------------------------------------------------------
@@ -608,6 +658,8 @@ NodeInfo::to_json() const
         j["comment"] = comment;
     if (!publicKey.empty())
         j["publicKey"] = publicKey;
+    j["shardBitmask"] = shardBitmask;
+    j["shardValue"] = shardValue;
     return j;
 }
 
@@ -621,6 +673,14 @@ NodeInfo::from_json(const nlohmann::json& j)
         n.comment = opt_string(j, "comment");
         n.listeningOn = j.at("listeningOn").get<std::vector<std::string>>();
         n.publicKey = opt_string(j, "publicKey");
+        n.shardBitmask = opt_integer<uint16_t>(j,
+                                               "shardBitmask",
+                                               "nodeDiscoveryResp_v1 node \"shardBitmask\"",
+                                               0x0000);
+        n.shardValue = opt_integer<uint16_t>(j,
+                                             "shardValue",
+                                             "nodeDiscoveryResp_v1 node \"shardValue\"",
+                                             0x0000);
     } catch (const nlohmann::json::type_error& e) {
         throw ProtocolException(ERR_BAD_FIELD, std::string("nodeDiscoveryResp_v1 node bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
@@ -670,6 +730,10 @@ NodeDiscoveryRespPayload::validate() const
             return "nodeDiscoveryResp_v1: node has publicKey but no id";
         if (!n.id.empty() && n.publicKey.empty())
             return "nodeDiscoveryResp_v1: node has id but no publicKey";
+        const std::string shard_error =
+            check_shard_state("nodeDiscoveryResp_v1", n.shardBitmask, n.shardValue);
+        if (!shard_error.empty())
+            return shard_error;
     }
     return "";
 }
@@ -742,6 +806,7 @@ SubscribeRespPayload::validate() const
 {
     if (callsigns.empty())
         return "subscribeResp_v1: callsigns array is empty";
+    // TODO: are callsigns valid?  simple regexp should work.
     return "";
 }
 

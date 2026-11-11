@@ -45,6 +45,8 @@ class MessageNumericSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPayloadIntegerFieldsRangeChecked);
     CPPUNIT_TEST(testSubscribeAfterKeepsFullWidth);
     CPPUNIT_TEST(testPayloadNumericFieldMissing);
+    CPPUNIT_TEST(testShardFieldsTypeAndRangeChecked);
+    CPPUNIT_TEST(testShardFieldsDefaultWhenAbsent);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -55,6 +57,8 @@ public:
     void testPayloadIntegerFieldsRangeChecked();
     void testSubscribeAfterKeepsFullWidth();
     void testPayloadNumericFieldMissing();
+    void testShardFieldsTypeAndRangeChecked();
+    void testShardFieldsDefaultWhenAbsent();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(MessageNumericSuite);
@@ -388,6 +392,155 @@ MessageNumericSuite::testPayloadNumericFieldMissing()
         CPPUNIT_ASSERT_EQUAL(ERR_BAD_PAYLOAD_JSON, e.error());
         CPPUNIT_ASSERT_EQUAL(3, e.error_num());
         CPPUNIT_ASSERT(std::string(e.what()).find("id") != std::string::npos);
+    }
+}
+
+// The shard fields of the two discovery messages are unsigned 16-bit values, so
+// they are read through the same checked reader as every other numeric field: a
+// float or a non-number is refused as a wrong type, and a negative value or one
+// past 65535 as out of range, rather than being truncated or wrapped.  Both ends
+// of the 16-bit range parse.
+//
+// The shard pair is the same in both messages, so the shape of the payload
+// around it is the only difference between the cases below.  What the pair
+// means -- which masks and mask/value pairs are a shard at all -- is validated
+// in test_message_shard.cpp; nothing here reaches validate().
+static std::string
+shard_payload(const char* msg_type, const char* bitmask_json, const char* value_json)
+{
+    const std::string pair = std::string("\"shardBitmask\":") + bitmask_json
+        + ",\"shardValue\":" + value_json;
+    if (std::string(msg_type) == "nodeDiscoveryReq_v1")
+        return "{\"reqCount\":8," + pair + "}";
+    return std::string("{\"nodes\":[{\"listeningOn\":[\"tcp://1.2.3.4:16230\"],")
+        + pair + "}]}";
+}
+
+void
+MessageNumericSuite::testShardFieldsTypeAndRangeChecked()
+{
+    using namespace dqvn;
+
+    const ComponentState state = make_test_state("node-shard-num");
+
+    // One spelling per way a 16-bit field can be got wrong: a float (fractional
+    // and whole), a negative number, and values past the range, including ones
+    // that would wrap if the field were read as a wider type.  A string is a
+    // number of the wrong JSON type.
+    struct BadValue
+    {
+        const char* json;
+        const char* what;
+    };
+    const BadValue bad_values[] = {
+        {"1.5", "a fractional float"},
+        {"61440.0", "a whole float"},
+        {"-1", "a negative value"},
+        {"-32768", "a negative value below the 16-bit range"},
+        {"65536", "one past the 16-bit range"},
+        {"4294967296", "a value that would wrap a 32-bit read"},
+        {"18446744073709551616", "a value past every integer type"},
+        {"\"61440\"", "a string"},
+    };
+
+    for (const char* msg_type : {"nodeDiscoveryReq_v1", "nodeDiscoveryResp_v1"}) {
+        for (const char* field : {"shardBitmask", "shardValue"}) {
+            const bool is_mask = std::string(field) == "shardBitmask";
+
+            for (const BadValue& bad : bad_values) {
+                // The other field is left at a legal 0xF000/0x0000 pair.
+                const std::string payload = is_mask
+                    ? shard_payload(msg_type, bad.json, "0")
+                    : shard_payload(msg_type, "61440", bad.json);
+                const std::string wire = make_signed_frame(
+                    state, "shard-num", msg_type, payload);
+                try {
+                    Message::deserialize(wire);
+                    CPPUNIT_FAIL(std::string(msg_type) + " " + field + " = "
+                                 + bad.json + " (" + bad.what + ") was accepted");
+                } catch (const ProtocolException& e) {
+                    CPPUNIT_ASSERT_EQUAL(ERR_BAD_FIELD, e.error());
+                    CPPUNIT_ASSERT_EQUAL(5, e.error_num());
+                    CPPUNIT_ASSERT(std::string(e.what()).find(field)
+                                   != std::string::npos);
+                }
+            }
+
+            // Both ends of the 16-bit range are in range, so they parse: 0 and
+            // 65535, plus 65520 -- the 0xFFF0 mask and value the widened fields
+            // exist for.  A legal spelling of the same payload parses too, which
+            // is what makes the rejections above about the value alone.
+            for (const char* good : {"0", "65535", "65520"}) {
+                const std::string payload = is_mask
+                    ? shard_payload(msg_type, good, "0")
+                    : shard_payload(msg_type, "65535", good);
+                const std::string wire = make_signed_frame(
+                    state, "shard-num-ok", msg_type, payload);
+                CPPUNIT_ASSERT_NO_THROW(Message::deserialize(wire));
+            }
+        }
+    }
+
+    // The parsed value is the 16-bit number that was sent, at full width: 0xFFF0
+    // comes back unchanged rather than truncated to a byte, and each field lands
+    // in its own member.
+    const std::string wire = make_signed_frame(
+        state, "shard-num-width", "nodeDiscoveryReq_v1",
+        shard_payload("nodeDiscoveryReq_v1", "65520", "65520"));
+    const Message parsed = Message::deserialize(wire);
+    const auto& np = dynamic_cast<const NodeDiscoveryReqPayload&>(parsed.payload());
+    CPPUNIT_ASSERT_EQUAL(0xFFF0u, static_cast<unsigned>(np.shardBitmask));
+    CPPUNIT_ASSERT_EQUAL(0xFFF0u, static_cast<unsigned>(np.shardValue));
+
+    // The maximum is the maximum: 0xFFFF is a mask the proposal allows and
+    // 0xFFFF is one of its pieces, and neither may be narrowed to 0xFF.
+    const std::string max_wire = make_signed_frame(
+        state, "shard-num-max", "nodeDiscoveryReq_v1",
+        shard_payload("nodeDiscoveryReq_v1", "65535", "65535"));
+    const Message max_parsed = Message::deserialize(max_wire);
+    const auto& max_p = dynamic_cast<const NodeDiscoveryReqPayload&>(max_parsed.payload());
+    CPPUNIT_ASSERT_EQUAL(0xFFFFu, static_cast<unsigned>(max_p.shardBitmask));
+    CPPUNIT_ASSERT_EQUAL(0xFFFFu, static_cast<unsigned>(max_p.shardValue));
+}
+
+// The shard fields are optional on the wire: protocol.md states that leaving
+// them out is equivalent to 0x0000, 0x0000 (all nodes), so a peer that predates
+// them -- or one that spells them as null -- must parse to that default rather
+// than be refused for a field the message type does not require.
+void
+MessageNumericSuite::testShardFieldsDefaultWhenAbsent()
+{
+    using namespace dqvn;
+
+    const ComponentState state = make_test_state("node-shard-default");
+
+    // nodeDiscoveryReq_v1, with the pair absent and with it explicitly null.
+    const char* req_payloads[] = {
+        R"({"reqCount":8})",
+        R"({"reqCount":8,"shardBitmask":null,"shardValue":null})",
+    };
+    for (const char* json : req_payloads) {
+        const Message parsed = Message::deserialize(
+            make_signed_frame(state, "shard-default-req", "nodeDiscoveryReq_v1", json));
+        const auto& p = dynamic_cast<const NodeDiscoveryReqPayload&>(parsed.payload());
+        CPPUNIT_ASSERT_EQUAL(8, p.reqCount);
+        CPPUNIT_ASSERT_EQUAL(0x0000u, static_cast<unsigned>(p.shardBitmask));
+        CPPUNIT_ASSERT_EQUAL(0x0000u, static_cast<unsigned>(p.shardValue));
+    }
+
+    // The same default in each node entry of nodeDiscoveryResp_v1.
+    const char* resp_payloads[] = {
+        R"({"nodes":[{"listeningOn":["tcp://1.2.3.4:16230"]}]})",
+        R"({"nodes":[{"listeningOn":["tcp://1.2.3.4:16230"],)"
+        R"("shardBitmask":null,"shardValue":null}]})",
+    };
+    for (const char* json : resp_payloads) {
+        const Message parsed = Message::deserialize(
+            make_signed_frame(state, "shard-default-resp", "nodeDiscoveryResp_v1", json));
+        const auto& p = dynamic_cast<const NodeDiscoveryRespPayload&>(parsed.payload());
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), p.nodes.size());
+        CPPUNIT_ASSERT_EQUAL(0x0000u, static_cast<unsigned>(p.nodes[0].shardBitmask));
+        CPPUNIT_ASSERT_EQUAL(0x0000u, static_cast<unsigned>(p.nodes[0].shardValue));
     }
 }
 

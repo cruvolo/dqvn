@@ -190,6 +190,12 @@ namespace dqvn
         std::string validate() const override;
 
         int reqCount = 32;
+        // The shard the requester wants nodes from: shardBitmask selects the
+        // most significant bits of the match hash and shardValue is what those
+        // bits must equal.  0x0000/0x0000 asks for every node (proposal.md
+        // "Sharding").
+        uint16_t shardBitmask = 0x0000;
+        uint16_t shardValue = 0x0000;
     };
 
     // One entry in the nodeDiscoveryResp_v1 payload's "nodes" array.
@@ -200,6 +206,11 @@ namespace dqvn
         std::string comment;
         std::vector<std::string> listeningOn;
         std::string publicKey;
+        // The shard this node serves, in the same bitmask/value form as the
+        // request.  0x0000/0x0000 covers the whole hash space, which is what a
+        // node that does not shard (any release before 2.0) advertises.
+        uint16_t shardBitmask = 0x0000;
+        uint16_t shardValue = 0x0000;
 
         nlohmann::json to_json() const;
         static NodeInfo from_json(const nlohmann::json& j);

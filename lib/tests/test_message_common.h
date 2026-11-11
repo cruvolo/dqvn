@@ -11,6 +11,7 @@
 //   test_dqvn.cpp            wire format, payload round-trips, signing, and
 //                            the header/payload validation rules
 //   test_message_numeric.cpp the numeric JSON fields: type and range checks
+//   test_message_shard.cpp   the shard fields of the two discovery messages
 //
 // This header holds what the suites have in common: building a signed
 // ComponentState and a wire frame whose payload bytes are exactly the JSON
