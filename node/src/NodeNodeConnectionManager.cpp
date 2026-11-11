@@ -4,6 +4,7 @@
 
 #include "NodeNodeConnectionManager.h"
 
+#include <Identity.h>
 #include <Log.h>
 #include <Util.h>
 
@@ -522,16 +523,23 @@ NodeNodeConnectionManager::set_relay_callback(RelayCallback cb)
 std::optional<std::string>
 NodeNodeConnectionManager::originator_pubkey(const std::string& id) const
 {
-    if (id.empty())
+    // Dispatch on the id's namespace, not on cache order: a client id is
+    // looked up in the client cache and nowhere else, a node id in the peer
+    // cache and nowhere else.  An entry filed under an id of the wrong kind
+    // is therefore unreachable, and lookup order stops being load-bearing.
+    const std::optional<ConnectionType> type = dqvn::identity_type(id);
+    if (!type)
         return std::nullopt;
 
-    // A client identity (learned by TOFU when it connected), then a node
-    // identity (learned when the peer was discovered or connected).
-    if (const std::optional<dqvn::ClientInfo> client =
-            client_cache_.client_info(network_, id)) {
-        if (!client->pubkey.empty())
-            return client->pubkey;
+    if (*type == ConnectionType::client) {
+        if (const std::optional<dqvn::ClientInfo> client =
+                client_cache_.client_info(network_, id)) {
+            if (!client->pubkey.empty())
+                return client->pubkey;
+        }
+        return std::nullopt;
     }
+
     if (const std::optional<PeerInfo> peer =
             peer_cache_.identity_info(network_, id)) {
         if (!peer->pubkey.empty())

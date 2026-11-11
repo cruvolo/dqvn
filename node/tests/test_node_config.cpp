@@ -7,6 +7,8 @@
 
 #include "test_node_common.h"
 
+#include <Identity.h>
+
 #include <cppunit/extensions/HelperMacros.h>
 
 using namespace dqvn_node_test;
@@ -376,8 +378,8 @@ IdentitySuite::testNodeIdentityPersistsAcrossRestarts()
 void
 IdentitySuite::testNodeIdentityPrefix()
 {
-    // The node ID must start with 'n' (the node identity prefix) followed by
-    // 15 alphanumeric characters.
+    // The node ID must be namespaced as a node id: the "N_" prefix followed by
+    // 15 alphanumeric characters (see Identity.h).
     TempConfigHome home;
     NodeProcess proc = spawn_node_with_config_home(
         {"--foreground", "--logstderr", "--debug", "--no-discovery",
@@ -385,14 +387,16 @@ IdentitySuite::testNodeIdentityPrefix()
         home.path());
     CPPUNIT_ASSERT(proc.wait_for_output("generated new node identity", 3000));
     const std::string config_path = home.path() + "/dqvn/config.jsonc";
-    CPPUNIT_ASSERT(wait_for_file_contains(config_path, "\"nodeId\": \"", 2000));
+    CPPUNIT_ASSERT(wait_for_file_contains(config_path, "\"nodeId\": \"N_", 2000));
     CPPUNIT_ASSERT_EQUAL(0, proc.terminate(6000));
     const std::string raw = read_file(config_path);
     const nlohmann::json cfg = nlohmann::json::parse(raw, nullptr, true, true);
     const std::string node_id = cfg["node"]["nodeId"].get<std::string>();
-    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(16), node_id.size());
-    CPPUNIT_ASSERT_EQUAL('n', node_id[0]);
-    // All characters must be alphanumeric.
-    for (char c : node_id)
-        CPPUNIT_ASSERT(::isalnum(static_cast<unsigned char>(c)));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2 + dqvn::kIdBodyGeneratedLength), node_id.size());
+    CPPUNIT_ASSERT_EQUAL(std::string(dqvn::kNodeIdPrefix),
+                         node_id.substr(0, std::string(dqvn::kNodeIdPrefix).size()));
+    CPPUNIT_ASSERT(dqvn::is_valid_node_id(node_id));
+    // The body after the prefix must be alphanumeric.
+    for (std::size_t i = std::string(dqvn::kNodeIdPrefix).size(); i < node_id.size(); ++i)
+        CPPUNIT_ASSERT(::isalnum(static_cast<unsigned char>(node_id[i])));
 }

@@ -5,6 +5,7 @@
 #include "PeerConnection.h"
 
 #include <ClientCache.h>
+#include <Identity.h>
 #include <Log.h>
 #include <Message.h>
 #include <PeerCache.h>
@@ -366,19 +367,121 @@ PeerConnection::handle_frame(const std::string& line)
                 return;
             }
 
-            // A nodeHello presenting this node's own id means the connection
+            // A hello presenting this node's own id means the connection
             // leads back to us (we dialed our own address).  Drop it at once:
             // do not record identity, do not establish.  The listening side
             // has already sent its greeting on accept, so there is no second
             // hello to suppress here; the connecting side refuses before it
             // sends its hello, and this is the backstop for the self path it
-            // misses.
-            if (msg_type == "nodeHello_v1" && remote_id_ == node_.id()) {
+            // misses.  This applies to any hello, not just nodeHello_v1: a
+            // clientHello must not be able to claim this node's id either.
+            if (remote_id_ == node_.id()) {
                 Log::warn() << "connection " << origin_
-                            << ": received nodeHello_v1 with this node's own id "
+                            << ": received " << msg_type << " with this node's own id "
                             << remote_id_ << "; dropping self-connection";
                 close();
                 return;
+            }
+
+            // The id checks run here, in one place, before either per-type
+            // branch touches any state.  A refused hello must record no peer
+            // identity, leave no client runtime state, and write no cache
+            // entry, so these checks cannot live inside the branches below.
+            // The payload id must agree with the header src (the id the rest
+            // of the node keys on), the id must be valid in the namespace of
+            // the hello that presents it, and an id already known in the
+            // other namespace is refused outright -- a client may not claim a
+            // node's id, nor a node a client's.
+            const std::string& payload_id = msg_type == "nodeHello_v1"
+                ? static_cast<const NodeHelloPayload&>(parsed->payload()).id
+                : static_cast<const ClientHelloPayload&>(parsed->payload()).id;
+            if (payload_id != remote_id_) {
+                Log::warn() << "connection " << origin_
+                            << ": " << msg_type << " payload id \"" << payload_id
+                            << "\" does not match header src \"" << remote_id_
+                            << "\"; refusing hello";
+                send_error_and_goodbye_and_close(
+                    parsed->header().msgId,
+                    ERR_ID_INVALID,
+                    "hello payload id \"" + payload_id
+                        + "\" does not match header src \"" + remote_id_ + "\"",
+                    "id mismatch: payload id and header src differ",
+                    false);
+                return;
+            }
+
+            const std::string id_network = node_.network();
+            // An id that is not a valid component id at all is malformed
+            // (ERR_ID_INVALID); a valid id that names the other kind of
+            // component is a type mismatch (ERR_ID_TYPE_MISMATCH).  The two
+            // are reported distinctly so a peer can tell a bad id string from
+            // an id used in the wrong place.
+            if (!dqvn::is_valid_id(remote_id_)) {
+                Log::warn() << "connection " << origin_
+                            << ": " << msg_type << " id \"" << remote_id_
+                            << "\" is not a valid component id; refusing hello";
+                send_error_and_goodbye_and_close(
+                    parsed->header().msgId,
+                    ERR_ID_INVALID,
+                    msg_type + " id \"" + remote_id_
+                        + "\" is not a valid component id (\"N_\" for a node, "
+                          "\"C_\" for a client, then 1-32 alphanumerics)",
+                    "invalid component id",
+                    false);
+                return;
+            }
+            if (msg_type == "nodeHello_v1") {
+                if (!dqvn::is_valid_node_id(remote_id_)) {
+                    Log::warn() << "connection " << origin_
+                                << ": nodeHello_v1 id \"" << remote_id_
+                                << "\" names a client, not a node; refusing hello";
+                    send_error_and_goodbye_and_close(
+                        parsed->header().msgId,
+                        ERR_ID_TYPE_MISMATCH,
+                        "nodeHello_v1 id \"" + remote_id_
+                            + "\" names a client, not a node",
+                        "id type mismatch: node hello carries a client id",
+                        false);
+                    return;
+                }
+                if (client_cache_.client_info(id_network, remote_id_)) {
+                    Log::warn() << "connection " << origin_
+                                << ": nodeHello_v1 id \"" << remote_id_
+                                << "\" is a known client id; refusing hello";
+                    send_error_and_goodbye_and_close(
+                        parsed->header().msgId,
+                        ERR_ID_TYPE_MISMATCH,
+                        "nodeHello_v1 id \"" + remote_id_ + "\" is a known client id",
+                        "id type mismatch: node id names a client",
+                        false);
+                    return;
+                }
+            } else {
+                if (!dqvn::is_valid_client_id(remote_id_)) {
+                    Log::warn() << "connection " << origin_
+                                << ": clientHello_v1 id \"" << remote_id_
+                                << "\" names a node, not a client; refusing hello";
+                    send_error_and_goodbye_and_close(
+                        parsed->header().msgId,
+                        ERR_ID_TYPE_MISMATCH,
+                        "clientHello_v1 id \"" + remote_id_
+                            + "\" names a node, not a client",
+                        "id type mismatch: client hello carries a node id",
+                        false);
+                    return;
+                }
+                if (peer_cache_.identity_info(id_network, remote_id_)) {
+                    Log::warn() << "connection " << origin_
+                                << ": clientHello_v1 id \"" << remote_id_
+                                << "\" is a known node id; refusing hello";
+                    send_error_and_goodbye_and_close(
+                        parsed->header().msgId,
+                        ERR_ID_TYPE_MISMATCH,
+                        "clientHello_v1 id \"" + remote_id_ + "\" is a known node id",
+                        "id type mismatch: client id names a node",
+                        false);
+                    return;
+                }
             }
 
             // Capture the peer's public key from the hello payload so
@@ -915,17 +1018,24 @@ PeerConnection::peer_type() const
 std::optional<std::string>
 PeerConnection::originator_pubkey(const std::string& id) const
 {
-    if (id.empty())
+    // Dispatch on the id's namespace, not on cache order: a client id is
+    // looked up in the client cache and nowhere else, a node id in the peer
+    // cache and nowhere else.  An entry filed under an id of the wrong kind
+    // is therefore unreachable, and lookup order stops being load-bearing.
+    const std::optional<ConnectionType> type = dqvn::identity_type(id);
+    if (!type)
         return std::nullopt;
 
     const std::string network = node_.network();
 
-    // A client identity (learned by TOFU when it connected), then a node
-    // identity (learned when the peer was discovered or connected).
-    if (const std::optional<dqvn::ClientInfo> client = client_cache_.client_info(network, id)) {
-        if (!client->pubkey.empty())
-            return client->pubkey;
+    if (*type == ConnectionType::client) {
+        if (const std::optional<dqvn::ClientInfo> client = client_cache_.client_info(network, id)) {
+            if (!client->pubkey.empty())
+                return client->pubkey;
+        }
+        return std::nullopt;
     }
+
     if (const std::optional<PeerInfo> peer = peer_cache_.identity_info(network, id)) {
         if (!peer->pubkey.empty())
             return peer->pubkey;

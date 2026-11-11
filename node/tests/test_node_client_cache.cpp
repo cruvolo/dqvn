@@ -26,6 +26,7 @@ class ClientCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testReconnectSameKey);
     CPPUNIT_TEST(testReconnectDifferentKey);
     CPPUNIT_TEST(testSubscribeAndDisconnectCleansSubscriptions);
+    CPPUNIT_TEST(testClientHelloCannotClaimANodeId);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -235,11 +236,69 @@ public:
         // Close the connection and verify cleanup logs.
         client.close();
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "removed all subscriptions for client test-client-id", 3000));
+            std::string("removed all subscriptions for client ") + kTestClientId,
+            3000));
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "removed runtime state for client test-client-id", 3000));
+            std::string("removed runtime state for client ") + kTestClientId,
+            3000));
 
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // An id is namespaced by the kind of component it names: "N_" for a node,
+    // "C_" for a client.  A clientHello_v1 presenting an id from the node
+    // namespace -- here the same id make_hello_frame() puts in a
+    // nodeHello_v1 -- is refused, so it can never be filed in the client
+    // cache under a node's id.  The hello is rejected before any state is
+    // touched: the connection does not establish and no client-cache entry is
+    // written.
+    void testClientHelloCannotClaimANodeId()
+    {
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+        CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
+
+        // A clientHello_v1 whose id is one a node uses.
+        const std::string claimed_id = kTestNodeId;
+        const ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+        ::dqvn::ComponentState state(claimed_id);
+        state.set_keypair(kp);
+
+        auto ch = std::make_unique<::dqvn::ClientHelloPayload>();
+        ch->id = claimed_id;
+        ch->userAgent = std::string("dqvn-test ") + ::dqvn::library_version();
+        ch->publicKey = kp->public_key_pem();
+        ::dqvn::Message msg(::std::move(ch), state);
+        client.send_all(msg.serialize());
+
+        // The node refuses the hello: the id is a valid node id, so the
+        // answer says it names the wrong kind of component --
+        // ERR_ID_TYPE_MISMATCH (34) -- followed by a goodbye_v1.
+        const auto both = recv_error_and_goodbye_payloads(client);
+        CPPUNIT_ASSERT_EQUAL(34, both.first.at("errorNum").get<int>());
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+
+        // The connection never established, and the claimed id was not filed
+        // in the client cache.
+        CPPUNIT_ASSERT_MESSAGE(
+            "a refused clientHello must not establish",
+            !contains(proc.err(), "hello_wait -> established"));
+        const std::string cache =
+            read_file(home.path() + "/dqvn/client-info.json");
+        CPPUNIT_ASSERT_MESSAGE(
+            "the node id must not be in the client cache: " + cache,
+            cache.find("\"" + claimed_id + "\"") == std::string::npos);
     }
 };
 

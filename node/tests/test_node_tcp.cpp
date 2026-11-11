@@ -37,6 +37,21 @@ namespace
         msg.prepare_for_relay(relay_id);
         return msg.serialize();
     }
+
+    // A clientHello_v1 presenting an explicit id and key.
+    std::string make_client_hello_as(
+        const std::string& client_id,
+        const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp)
+    {
+        dqvn::ComponentState state(client_id);
+        state.set_keypair(kp);
+        auto ch = std::make_unique<dqvn::ClientHelloPayload>();
+        ch->id = client_id;
+        ch->userAgent = std::string("dqvn-test ") + dqvn::library_version();
+        ch->publicKey = kp->public_key_pem();
+        dqvn::Message msg(std::move(ch), state);
+        return msg.serialize();
+    }
 }
 
 // Suite for the node's TCP listener (on a dynamically selected port): the node
@@ -62,6 +77,7 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSrcMismatchSendsErrorV1);
     CPPUNIT_TEST(testNodeToNodeSrcCheckAppliesToOneHopOnly);
     CPPUNIT_TEST(testRelayedMessageVerifiedAgainstOriginatorKey);
+    CPPUNIT_TEST(testClientCannotClaimANodeIdOrShadowItsKey);
     CPPUNIT_TEST(testErrorV1IsNotAnsweredWithErrorV1);
     CPPUNIT_TEST(testStalledPeerIsClosedAfterQueueFills);
     CPPUNIT_TEST(testTtlNonPositiveSendsErrorV1);
@@ -874,6 +890,87 @@ public:
                 "a relayed message signed by anyone but its originator must be "
                 "refused",
                 27, payload.at("errorNum").get<int>());
+        }
+
+        relay.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // An id is namespaced by the kind of component it names: "N_" for a node,
+    // "C_" for a client.  A client cannot claim a known node's id, so it
+    // cannot shadow that node's cached key: the clientHello is refused, the
+    // peer cache's key for the node still stands, the genuine node's relayed
+    // messages verify, and messages forged in the node's name are refused.
+    void testClientCannotClaimANodeIdOrShadowItsKey()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_capacity_config(home, 8, 8);
+
+        // The node already knows a peer node's key, as a discovery response
+        // leaves it: an identity-only record with no address to dial.
+        auto peer_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+        write_identity_peer_cache(home.path(), "N_peernodea",
+                                  peer_kp->public_key_pem(), "peer node");
+
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--debug",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // A client claims that node's id, with a key of its own.  The node
+        // refuses the hello: the id is a valid node id, so the answer says it
+        // names the wrong kind of component -- ERR_ID_TYPE_MISMATCH (34) --
+        // followed by a goodbye_v1.  Nothing is pinned to the node's id.
+        auto attacker_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+        {
+            TcpClient client(AF_INET, kTestPort);
+            CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
+            client.send_all(make_client_hello_as("N_peernodea", attacker_kp));
+            const auto both = recv_error_and_goodbye_payloads(client);
+            CPPUNIT_ASSERT_EQUAL(34, both.first.at("errorNum").get<int>());
+            ::usleep(300 * 1000);
+        }
+
+        // The relay hop: a node-to-node connection, which is what carries a
+        // message attributed to a third-party originator.
+        auto relay_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+        TcpClient relay(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(contains(relay.recv_line(), "nodeHello_v1"));
+        relay.send_line(make_node_hello_as("N_relaynode", relay_kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established (nodeHello_v1", 3000));
+
+        // The genuine node's message, signed by the key the node has cached
+        // for that node: it verifies and is relayed on.
+        relay.send_all(make_relayed_qso_frame("N_relaynode", "N_peernodea",
+                                              peer_kp));
+        CPPUNIT_ASSERT_MESSAGE(
+            "the genuine node's own message should verify and be relayed",
+            proc.wait_for_output("relaying qso_v1 from N_peernodea", 2000));
+
+        // A message claiming that node's id but signed by the claimant's key:
+        // refused, because the peer cache's key for the node is still the
+        // genuine one.
+        relay.send_all(make_relayed_qso_frame("N_relaynode", "N_peernodea",
+                                              attacker_kp));
+        {
+            const nlohmann::json hdr =
+                nlohmann::json::parse(relay.recv_line());
+            CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                                 hdr.at("msgType").get<std::string>());
+            const std::vector<uint8_t> raw =
+                dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+            const nlohmann::json payload =
+                nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+            // 27 is ERR_SIGNATURE_MISMATCH.
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                "a message forged in the node's name must be refused", 27,
+                payload.at("errorNum").get<int>());
         }
 
         relay.close();
