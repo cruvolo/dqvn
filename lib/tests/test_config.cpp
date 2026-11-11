@@ -568,9 +568,9 @@ ConfigSuite::testNodeIdentityGettersAndSetters()
     CPPUNIT_ASSERT_EQUAL(std::string(), cfg.node_key_pair());
 
     // Set values.
-    cfg.set_node_id("abc-123");
+    cfg.set_node_id("N_node1");
     cfg.set_node_key_pair("-----BEGIN PRIVATE KEY-----\nABC\n-----END PRIVATE KEY-----");
-    CPPUNIT_ASSERT_EQUAL(std::string("abc-123"), cfg.node_id());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_node1"), cfg.node_id());
     CPPUNIT_ASSERT_EQUAL(std::string("-----BEGIN PRIVATE KEY-----\nABC\n-----END PRIVATE KEY-----"),
                          cfg.node_key_pair());
 
@@ -585,7 +585,7 @@ ConfigSuite::testNodeIdentityGettersAndSetters()
     CPPUNIT_ASSERT_EQUAL(std::string::npos, saved.find("\"nodeId\": null"));
     CPPUNIT_ASSERT_EQUAL(std::string::npos, saved.find("\"nodeKeyPair\": null"));
     // New values present.
-    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"abc-123\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"N_node1\"") != std::string::npos);
     CPPUNIT_ASSERT(saved.find("-----BEGIN PRIVATE KEY-----") != std::string::npos);
     // The PEM newline is JSON-escaped as \n in the file.
     CPPUNIT_ASSERT(saved.find("\\nABC\\n") != std::string::npos);
@@ -609,13 +609,13 @@ ConfigSuite::testClientIdentityGettersAndSetters()
     CPPUNIT_ASSERT_EQUAL(std::string(), cfg.client_key_pair());
 
     // Set and save.
-    cfg.set_client_id("client-uuid");
+    cfg.set_client_id("C_client1");
     cfg.set_client_key_pair("-----BEGIN EC KEY-----\nXYZ\n-----END EC KEY-----");
     cfg.save_identity(path.string());
 
     const std::string saved = read_text(path);
     CPPUNIT_ASSERT_EQUAL(std::string::npos, saved.find("\"clientId\": null"));
-    CPPUNIT_ASSERT(saved.find("\"clientId\": \"client-uuid\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"clientId\": \"C_client1\"") != std::string::npos);
     CPPUNIT_ASSERT(saved.find("-----BEGIN EC KEY-----") != std::string::npos);
     // Comments intact.
     CPPUNIT_ASSERT(saved.find("//") != std::string::npos);
@@ -636,9 +636,9 @@ ConfigSuite::testSaveIdentityPreservesComments()
     CPPUNIT_ASSERT(original.find("\"irc.geekshed.net\"") != std::string::npos);
 
     // Populate all four identity fields and save.
-    cfg.set_node_id("n1");
+    cfg.set_node_id("N_node1");
     cfg.set_node_key_pair("node-key-pem");
-    cfg.set_client_id("c1");
+    cfg.set_client_id("C_client1");
     cfg.set_client_key_pair("client-key-pem");
     cfg.save_identity(path.string());
 
@@ -649,8 +649,8 @@ ConfigSuite::testSaveIdentityPreservesComments()
     CPPUNIT_ASSERT_EQUAL(std::string::npos, saved.find("\"clientId\": null"));
 
     // The new identity values appear.
-    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"n1\"") != std::string::npos);
-    CPPUNIT_ASSERT(saved.find("\"clientId\": \"c1\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"N_node1\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"clientId\": \"C_client1\"") != std::string::npos);
 
     // Everything else is unchanged: unchanged keys should still exist.
     CPPUNIT_ASSERT(saved.find("\"network\": \"test\"") != std::string::npos);
@@ -679,16 +679,16 @@ ConfigSuite::testSaveIdentityAddsMissingFields()
         "}\n");
 
     dqvn::config::Config cfg(path.string());
-    cfg.set_node_id("n_test");
+    cfg.set_node_id("N_test");
     cfg.set_node_key_pair("test-node-key");
-    cfg.set_client_id("c_test");
+    cfg.set_client_id("C_test");
     cfg.set_client_key_pair("test-client-key");
     cfg.save_identity(path.string());
 
     const std::string saved = read_text(path);
-    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"n_test\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"N_test\"") != std::string::npos);
     CPPUNIT_ASSERT(saved.find("\"nodeKeyPair\": \"test-node-key\"") != std::string::npos);
-    CPPUNIT_ASSERT(saved.find("\"clientId\": \"c_test\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"clientId\": \"C_test\"") != std::string::npos);
     CPPUNIT_ASSERT(saved.find("\"clientKeyPair\": \"test-client-key\"") != std::string::npos);
 
     // Non-identity code comments survive.
@@ -1343,7 +1343,7 @@ ConfigSuite::testSaveIdentityCommentedOutKeyNotMatched()
         "}\n");
 
     dqvn::config::Config cfg(path.string());
-    cfg.set_node_id("n_real");
+    cfg.set_node_id("N_real");
     cfg.set_node_key_pair("REAL-KEY");
     cfg.save_identity(path.string());
 
@@ -1353,11 +1353,11 @@ ConfigSuite::testSaveIdentityCommentedOutKeyNotMatched()
                               "\"nodeKeyPair\": null")
                    != std::string::npos);
     // The real keys carry the real values.
-    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"n_real\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"N_real\"") != std::string::npos);
     CPPUNIT_ASSERT(saved.find("\"nodeKeyPair\": \"REAL-KEY\"") != std::string::npos);
 
     dqvn::config::Config reloaded(path.string());
-    CPPUNIT_ASSERT_EQUAL(std::string("n_real"), reloaded.node_id());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_real"), reloaded.node_id());
     CPPUNIT_ASSERT_EQUAL(std::string("REAL-KEY"), reloaded.node_key_pair());
 }
 
@@ -1379,7 +1379,7 @@ ConfigSuite::testSaveIdentityHandlesSpacingAndStrings()
         "}\n");
 
     dqvn::config::Config cfg(path.string());
-    cfg.set_node_id("n1");
+    cfg.set_node_id("N_node1");
     cfg.set_node_key_pair("KEY1");
     cfg.save_identity(path.string());
 
@@ -1388,12 +1388,12 @@ ConfigSuite::testSaveIdentityHandlesSpacingAndStrings()
     CPPUNIT_ASSERT(saved.find("\"the nodeId goes here: \\\"nodeId\\\": null\"")
                    != std::string::npos);
     // Both real keys were found and replaced, the second across a newline.
-    CPPUNIT_ASSERT(saved.find("\"nodeId\" : \"n1\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"nodeId\" : \"N_node1\"") != std::string::npos);
     CPPUNIT_ASSERT(saved.find(": \"KEY1\"") != std::string::npos);
     CPPUNIT_ASSERT_EQUAL(std::string::npos, saved.find("null\n    }"));
 
     dqvn::config::Config reloaded(path.string());
-    CPPUNIT_ASSERT_EQUAL(std::string("n1"), reloaded.node_id());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_node1"), reloaded.node_id());
     CPPUNIT_ASSERT_EQUAL(std::string("KEY1"), reloaded.node_key_pair());
 }
 
@@ -1414,15 +1414,15 @@ ConfigSuite::testSaveIdentityInsertsMissingFieldsInMinimalConfig()
         "}\n");
 
     dqvn::config::Config cfg(path.string());
-    cfg.set_node_id("n_min");
+    cfg.set_node_id("N_min");
     cfg.set_node_key_pair("MIN-KEY");
-    cfg.set_client_id("c_min");
+    cfg.set_client_id("C_min");
     cfg.save_identity(path.string());
 
     const std::string saved = read_text(path);
-    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"n_min\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"N_min\"") != std::string::npos);
     CPPUNIT_ASSERT(saved.find("\"nodeKeyPair\": \"MIN-KEY\"") != std::string::npos);
-    CPPUNIT_ASSERT(saved.find("\"clientId\": \"c_min\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"clientId\": \"C_min\"") != std::string::npos);
     // The sibling member and its comment survive.
     CPPUNIT_ASSERT(saved.find("\"tcpTimeout\": 5") != std::string::npos);
     CPPUNIT_ASSERT(saved.find("// seconds") != std::string::npos);
@@ -1430,9 +1430,9 @@ ConfigSuite::testSaveIdentityInsertsMissingFieldsInMinimalConfig()
     // The identities are now on disk and reload as written.  A second save is a
     // no-op, so the identity stays stable across restarts.
     dqvn::config::Config reloaded(path.string());
-    CPPUNIT_ASSERT_EQUAL(std::string("n_min"), reloaded.node_id());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_min"), reloaded.node_id());
     CPPUNIT_ASSERT_EQUAL(std::string("MIN-KEY"), reloaded.node_key_pair());
-    CPPUNIT_ASSERT_EQUAL(std::string("c_min"), reloaded.client_id());
+    CPPUNIT_ASSERT_EQUAL(std::string("C_min"), reloaded.client_id());
     const std::string before = read_text(path);
     reloaded.save_identity(path.string());
     CPPUNIT_ASSERT_EQUAL(before, read_text(path));
@@ -1453,13 +1453,13 @@ ConfigSuite::testSaveIdentityFallsBackWithoutParentObject()
         "}\n");
 
     dqvn::config::Config cfg(path.string());
-    cfg.set_node_id("n_fallback");
+    cfg.set_node_id("N_fallback");
     cfg.set_node_key_pair("FALLBACK-KEY");
     cfg.save_identity(path.string());
 
     // The identity reached the file.
     dqvn::config::Config reloaded(path.string());
-    CPPUNIT_ASSERT_EQUAL(std::string("n_fallback"), reloaded.node_id());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_fallback"), reloaded.node_id());
     CPPUNIT_ASSERT_EQUAL(std::string("FALLBACK-KEY"), reloaded.node_key_pair());
 
     // The full save() kept the rest of the document.
@@ -1491,7 +1491,7 @@ ConfigSuite::testSaveIdentityPreservesNonAsciiComments()
         "}\n");
 
     dqvn::config::Config cfg(path.string());
-    cfg.set_node_id("n_utf8");
+    cfg.set_node_id("N_utf8");
     cfg.save_identity(path.string());
 
     const std::string saved = read_text(path);
@@ -1501,10 +1501,10 @@ ConfigSuite::testSaveIdentityPreservesNonAsciiComments()
     CPPUNIT_ASSERT(saved.find("\"caf\xc3\xa9 \xe2\x80\x94 node id below\"")
                    != std::string::npos);
     // The real key carries the value.
-    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"n_utf8\"") != std::string::npos);
+    CPPUNIT_ASSERT(saved.find("\"nodeId\": \"N_utf8\"") != std::string::npos);
 
     dqvn::config::Config reloaded(path.string());
-    CPPUNIT_ASSERT_EQUAL(std::string("n_utf8"), reloaded.node_id());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_utf8"), reloaded.node_id());
 }
 
 // A file that already carries a duplicate key cannot be edited unambiguously.
@@ -1592,18 +1592,18 @@ ConfigSuite::testSaveIdentityInsertsAfterSeparatedComma()
         "}\n");
 
     dqvn::config::Config cfg(path.string());
-    cfg.set_node_id("n_sep");
+    cfg.set_node_id("N_sep");
     cfg.save_identity(path.string());
 
     const std::string saved = read_text(path);
     // The inserted key follows the separated comma, so the object parses.
     const nlohmann::json parsed = nlohmann::json::parse(saved, nullptr, true, true);
-    CPPUNIT_ASSERT_EQUAL(std::string("n_sep"), parsed["node"]["nodeId"].get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_sep"), parsed["node"]["nodeId"].get<std::string>());
     CPPUNIT_ASSERT_EQUAL(5, parsed["node"]["tcpTimeout"].get<int>());
     CPPUNIT_ASSERT_EQUAL(std::string("x"), parsed["node"]["comment"].get<std::string>());
     // The comment between the value and its comma survives.
     CPPUNIT_ASSERT(saved.find("/* note */") != std::string::npos);
 
     dqvn::config::Config reloaded(path.string());
-    CPPUNIT_ASSERT_EQUAL(std::string("n_sep"), reloaded.node_id());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_sep"), reloaded.node_id());
 }

@@ -42,7 +42,7 @@ OutboundSessionSuite::testOutboundPingPong()
     LoopbackListener listener;
 
     // Server keypair for signing both the hello and the ping.
-    ComponentState server_state = make_state("ping-server-id");
+    ComponentState server_state = make_state("N_pingserver1");
 
     // Shared flag to confirm pong was received with the correct id.
     std::atomic<bool> pong_ok(false);
@@ -109,7 +109,7 @@ OutboundSessionSuite::testOutboundPingPong()
     ScratchPeerCache scratch("dqvn-ocm-ping-test");
     scratch.cache().add("test", listener.peer());
 
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
@@ -161,7 +161,7 @@ OutboundSessionSuite::testSubscribeReqSentAfterHandshake()
     // subscribeReq_v1 arrives from the client after the handshake completes.
     LoopbackListener listener;
 
-    ComponentState server_state = make_state("test-server-id");
+    ComponentState server_state = make_state("N_testserver1");
 
     std::atomic<bool> subscribe_received(false);
     std::string subscribe_payload_json;
@@ -224,7 +224,7 @@ OutboundSessionSuite::testSubscribeReqSentAfterHandshake()
     ScratchPeerCache scratch("dqvn-ocm-sub-test");
     scratch.cache().add("test", listener.peer());
 
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
@@ -298,7 +298,7 @@ OutboundSessionSuite::testSubscribeReqSentAfterHandshake()
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
         "subscribeReq_v1 must be addressed to the connected node, got \""
             + subscribe_dest + "\"",
-        std::string("test-server-id"), subscribe_dest);
+        std::string("N_testserver1"), subscribe_dest);
     CPPUNIT_ASSERT(subscribe_dest != "*");
 
     // Clean up.
@@ -318,7 +318,7 @@ OutboundSessionSuite::testDisconnectHandlerOnPeerClose()
     // capacity the connection held.
     LoopbackListener listener;
 
-    ComponentState server_state = make_state("disconnect-server-id");
+    ComponentState server_state = make_state("N_disconnectserver1");
 
     JoiningThread server_thread([&listener, &server_state]() {
         boost::system::error_code ec;
@@ -338,7 +338,7 @@ OutboundSessionSuite::testDisconnectHandlerOnPeerClose()
     ScratchPeerCache scratch("dqvn-ocm-disconnect-test");
     scratch.cache().add("test", listener.peer());
 
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
@@ -396,7 +396,7 @@ OutboundSessionSuite::testSendMessageAfterDisconnectIsSafe()
     // socket; it must report "not connected" through the write callback.
     LoopbackListener listener;
 
-    ComponentState server_state = make_state("goodbye-server-id");
+    ComponentState server_state = make_state("N_goodbyeserver1");
 
     JoiningThread server_thread([&listener, &server_state]() {
         boost::system::error_code ec;
@@ -423,7 +423,7 @@ OutboundSessionSuite::testSendMessageAfterDisconnectIsSafe()
     ScratchPeerCache scratch("dqvn-ocm-send-after-close-test");
     scratch.cache().add("test", listener.peer());
 
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
@@ -489,7 +489,7 @@ OutboundSessionSuite::testStuffedQueueStillClosesOnPongTimeout()
 
     LoopbackListener listener;
 
-    ComponentState server_state = make_state("stalled-server-id");
+    ComponentState server_state = make_state("N_stalledserver1");
 
     std::atomic<bool> release_server(false);
     std::atomic<bool> saw_close(false);
@@ -525,7 +525,7 @@ OutboundSessionSuite::testStuffedQueueStillClosesOnPongTimeout()
     ScratchPeerCache scratch("dqvn-ocm-stuffed-queue-test");
     scratch.cache().add("test", listener.peer());
 
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");

@@ -91,7 +91,8 @@ public:
         const std::string reply = make_hello_frame("nodeHello_v1");
         client.send_line(reply);
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "hello_wait -> established (nodeHello_v1, id=test-client-id)", 3000));
+            std::string("hello_wait -> established (nodeHello_v1, id=")
+                + kTestNodeId + ")", 3000));
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 
@@ -114,7 +115,8 @@ public:
         const std::string reply = make_hello_frame("clientHello_v1");
         client.send_line(reply);
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "hello_wait -> established (clientHello_v1, id=test-client-id)", 3000));
+            std::string("hello_wait -> established (clientHello_v1, id=")
+                + kTestClientId + ")", 3000));
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 
@@ -236,7 +238,8 @@ public:
 
         // Drain for a bit to let both connections' hello sends appear.
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "hello_wait -> established (clientHello_v1, id=test-client-id)", 3000));
+            std::string("hello_wait -> established (clientHello_v1, id=")
+                + kTestClientId + ")", 3000));
 
         // Count "sending nodeHello_v1" occurrences across both stdout and
         // stderr (with --logstderr all node output goes to stderr).
@@ -708,18 +711,18 @@ public:
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
         client.recv_line();
-        client.send_line(make_node_hello_as("new-node-id", test_keypair()));
+        client.send_line(make_node_hello_as("N_newnodeid", test_keypair()));
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "hello_wait -> established (nodeHello_v1, id=new-node-id)", 3000));
+            "hello_wait -> established (nodeHello_v1, id=N_newnodeid)", 3000));
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "first contact for node new-node-id", 3000));
+            "first contact for node N_newnodeid", 3000));
 
         // The identity and its key are written to the peer cache, with no
         // address: an inbound peer's address:port is not necessarily one this
         // node could dial back.
         const std::string cache = read_file(home.path() + "/dqvn/peer-cache.json");
         CPPUNIT_ASSERT_MESSAGE("peer cache missing the pinned identity: " + cache,
-                               contains(cache, "\"id\": \"new-node-id\""));
+                               contains(cache, "\"id\": \"N_newnodeid\""));
         CPPUNIT_ASSERT(contains(cache, "-----BEGIN PUBLIC KEY-----"));
         CPPUNIT_ASSERT(contains(cache, "\"address\": null"));
 
@@ -739,9 +742,9 @@ public:
             TcpClient client(AF_INET, kTestPort);
             CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
             client.recv_line();
-            client.send_line(make_node_hello_as("known-node-id", test_keypair()));
+            client.send_line(make_node_hello_as("N_knownnodeid", test_keypair()));
             CPPUNIT_ASSERT(proc.wait_for_output(
-                "hello_wait -> established (nodeHello_v1, id=known-node-id)",
+                "hello_wait -> established (nodeHello_v1, id=N_knownnodeid)",
                 3000));
         }
         ::usleep(300 * 1000);
@@ -750,9 +753,9 @@ public:
             TcpClient client(AF_INET, kTestPort);
             CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
             client.recv_line();
-            client.send_line(make_node_hello_as("known-node-id", test_keypair()));
+            client.send_line(make_node_hello_as("N_knownnodeid", test_keypair()));
             CPPUNIT_ASSERT(wait_for_output_count(
-                proc, "hello_wait -> established (nodeHello_v1, id=known-node-id)",
+                proc, "hello_wait -> established (nodeHello_v1, id=N_knownnodeid)",
                 2, 3000));
         }
 
@@ -765,7 +768,7 @@ public:
     // never establishes and nothing is recorded for it.
     void testKnownIdDifferentKeyRejected()
     {
-        // The key pinned for "pinned-node-id" on first contact.
+        // The key pinned for "N_pinnednodeid" on first contact.
         const auto pinned_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
             dqvn::crypto::Ed25519KeyPair::generate());
         // A different key the impostor presents for the same id.
@@ -773,7 +776,7 @@ public:
             dqvn::crypto::Ed25519KeyPair::generate());
 
         TempConfigHome home;
-        write_identity_peer_cache(home.path(), "pinned-node-id",
+        write_identity_peer_cache(home.path(), "N_pinnednodeid",
                                   pinned_key->public_key_pem(),
                                   "already known");
         NodeProcess proc = spawn(home);
@@ -781,7 +784,7 @@ public:
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
         client.recv_line();
-        client.send_line(make_node_hello_as("pinned-node-id", other_key));
+        client.send_line(make_node_hello_as("N_pinnednodeid", other_key));
 
         // ERR_NODE_AUTH_FAIL (43) followed by goodbye_v1 with shouldReconnect
         // false: a key mismatch is not a transient condition worth redialing.
@@ -790,10 +793,10 @@ public:
         CPPUNIT_ASSERT_EQUAL(false, goodbye.at("shouldReconnect").get<bool>());
 
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "TOFU violation for node pinned-node-id", 3000));
+            "TOFU violation for node N_pinnednodeid", 3000));
         CPPUNIT_ASSERT_MESSAGE(
             "the impostor's hello established a connection",
-            !contains(proc.err(), "id=pinned-node-id"));
+            !contains(proc.err(), "id=N_pinnednodeid"));
 
         // The pinned key is untouched by the attempt.
         const std::string cache = read_file(home.path() + "/dqvn/peer-cache.json");
@@ -820,7 +823,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
         client.recv_line();
         client.send_line(make_node_hello_signed_by_other(
-            "forged-node-id", presented_key, signing_key));
+            "N_forgednodeid", presented_key, signing_key));
 
         // ERR_SIGNATURE_MISMATCH (27): the payload's key did not sign the
         // frame.  The connection is refused and no identity is pinned.
@@ -832,11 +835,11 @@ public:
             "failed validation", 3000));
         CPPUNIT_ASSERT_MESSAGE(
             "a hello with an unproven key was established",
-            !contains(proc.err(), "id=forged-node-id"));
+            !contains(proc.err(), "id=N_forgednodeid"));
 
         const std::string cache = read_file(home.path() + "/dqvn/peer-cache.json");
         CPPUNIT_ASSERT_MESSAGE("the forged key was pinned: " + cache,
-                               !contains(cache, "forged-node-id"));
+                               !contains(cache, "N_forgednodeid"));
 
         client.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
@@ -862,15 +865,15 @@ public:
         TcpClient genuine(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
         genuine.recv_line();
-        genuine.send_line(make_node_hello_as("victim-node-id", genuine_key));
+        genuine.send_line(make_node_hello_as("N_victimnodeid", genuine_key));
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "hello_wait -> established (nodeHello_v1, id=victim-node-id)", 3000));
+            "hello_wait -> established (nodeHello_v1, id=N_victimnodeid)", 3000));
 
         // The impostor connects and claims the same id with its own key.
         TcpClient impostor(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
         impostor.recv_line();
-        impostor.send_line(make_node_hello_as("victim-node-id", impostor_key));
+        impostor.send_line(make_node_hello_as("N_victimnodeid", impostor_key));
 
         const auto [err, goodbye] = recv_error_and_goodbye_payloads(impostor);
         CPPUNIT_ASSERT_EQUAL(43, err.at("errorNum").get<int>());
@@ -883,7 +886,7 @@ public:
 
         // The genuine connection is still usable: a signed ping is answered
         // with a pong.
-        dqvn::ComponentState state("victim-node-id");
+        dqvn::ComponentState state("N_victimnodeid");
         state.set_keypair(genuine_key);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 4242;

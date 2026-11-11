@@ -259,12 +259,12 @@ public:
 
         CPPUNIT_ASSERT_MESSAGE("node did not dial the first seeded peer",
                                peer_a.accept_one(5000));
-        peer_a.send_all(make_node_hello_as("fake-node-a", test_keypair()));
+        peer_a.send_all(make_node_hello_as("N_fakenodea", test_keypair()));
         CPPUNIT_ASSERT(contains(peer_a.recv_line(5000), "nodeHello_v1"));
 
         CPPUNIT_ASSERT_MESSAGE("node did not dial the second seeded peer",
                                peer_b.accept_one(5000));
-        peer_b.send_all(make_node_hello_as("fake-node-b", peer_b_key));
+        peer_b.send_all(make_node_hello_as("N_fakenodeb", peer_b_key));
         CPPUNIT_ASSERT(contains(peer_b.recv_line(5000), "nodeHello_v1"));
 
         // Both outbound connections establish and are tracked.
@@ -369,7 +369,7 @@ public:
         // filling the single node slot.
         CPPUNIT_ASSERT_MESSAGE("node did not dial the seeded peer",
                                peer.accept_one(5000));
-        peer.send_all(make_node_hello_as("fake-node-a", test_keypair()));
+        peer.send_all(make_node_hello_as("N_fakenodea", test_keypair()));
         CPPUNIT_ASSERT(contains(peer.recv_line(5000), "nodeHello_v1"));
         CPPUNIT_ASSERT(wait_for_output_count(proc, established, 1, 5000));
 
@@ -382,7 +382,7 @@ public:
         CPPUNIT_ASSERT_MESSAGE(
             "node did not refill the slot freed by the dropped connection",
             peer.accept_one(5000));
-        peer.send_all(make_node_hello_as("fake-node-a", test_keypair()));
+        peer.send_all(make_node_hello_as("N_fakenodea", test_keypair()));
         CPPUNIT_ASSERT(contains(peer.recv_line(5000), "nodeHello_v1"));
         CPPUNIT_ASSERT_MESSAGE(
             "second outbound connection did not establish",
@@ -445,7 +445,7 @@ public:
 
         // The surviving connection is fully usable: a signed ping is answered
         // with a pong.
-        dqvn::ComponentState state("test-client-id");
+        dqvn::ComponentState state(kTestNodeId);
         state.set_keypair(test_keypair());
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 4242;
@@ -490,7 +490,7 @@ public:
                                fake.accept_one(5000));
 
         // The connecting side waits for the listening peer's hello, so the
-        // fake peer sends its nodeHello_v1 first (id "test-node-id", the id
+        // fake peer sends its nodeHello_v1 first (id kTestNodeId, the id
         // make_node_hello_with_network presents), then reads the node's reply.
         fake.send_all(
             make_node_hello_with_network(test_network_params(), test_keypair()));
@@ -533,7 +533,7 @@ public:
             false, goodbye.at("shouldReconnect").get<bool>());
 
         // The surviving inbound connection is usable: ping answered with pong.
-        dqvn::ComponentState state("test-node-id");
+        dqvn::ComponentState state(kTestNodeId);
         state.set_keypair(test_keypair());
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 77;
@@ -599,7 +599,7 @@ RelaySuite::testSubscribeReqAnsweredByNodeAndNotRelayed()
     // A second node connection that must not see the request.
     TcpClient other_node(AF_INET, kTestPort);
     CPPUNIT_ASSERT(contains(other_node.recv_line(), "nodeHello_v1"));
-    other_node.send_line(make_node_hello_as("node-2", test_keypair()));
+    other_node.send_line(make_node_hello_as("N_node2", test_keypair()));
 
     client.send_line(make_hello_frame("clientHello_v1"));
     CPPUNIT_ASSERT(wait_for_output_count(
@@ -607,7 +607,7 @@ RelaySuite::testSubscribeReqAnsweredByNodeAndNotRelayed()
 
     // The client subscribes, addressing the request to the node it is
     // connected to rather than to the broadcast wildcard.
-    dqvn::ComponentState state("test-client-id");
+    dqvn::ComponentState state(kTestClientId);
     state.set_keypair(test_keypair());
     auto sub = std::make_unique<dqvn::SubscribeReqPayload>();
     sub->callsigns.push_back("K2CR");

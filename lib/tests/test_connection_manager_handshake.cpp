@@ -48,7 +48,7 @@ OutboundHandshakeSuite::testPubkeyMismatchSendsErrorV1()
     //   key B -- stored in the PeerCache as the previously-seen key (TOFU)
     auto wrong_kp = crypto::Ed25519KeyPair::generate();    // key B
 
-    ComponentState server_state = make_state("test-peer-id");   // key A
+    ComponentState server_state = make_state("N_testpeer1");   // key A
 
     std::atomic<bool> error_ok(false);
 
@@ -105,7 +105,7 @@ OutboundHandshakeSuite::testPubkeyMismatchSendsErrorV1()
     // On receiving the hello the TOFU check fires and sends error_v1.
     scratch.cache().set_peer_pubkey("test", peer, wrong_kp.public_key_pem());
 
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
@@ -165,7 +165,7 @@ OutboundHandshakeSuite::testNodeHelloAdvertisesNetworkAndListeningOn()
     // node-to-node links never come up.
     LoopbackListener listener;
 
-    ComponentState server_state = make_state("peer-node-id");
+    ComponentState server_state = make_state("N_peernode1");
 
     // What the server observed in the manager's hello reply.
     std::atomic<bool> got_reply(false);
@@ -225,7 +225,7 @@ OutboundHandshakeSuite::testNodeHelloAdvertisesNetworkAndListeningOn()
     const Peer peer = listener.peer();
     scratch.cache().add("test", peer);
 
-    ComponentState state = make_state("test-node-id");
+    ComponentState state = make_state("N_testnode1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
@@ -272,7 +272,7 @@ OutboundHandshakeSuite::testSelfHelloDroppedBeforeReply()
 
     // The fake peer presents the same id as the connecting manager: a
     // self-connection from the manager's point of view.
-    const std::string shared_id = "self-node-id";
+    const std::string shared_id = "N_selfnode1";
     ComponentState server_state = make_state(shared_id);
 
     std::atomic<bool> got_reply(false);

@@ -97,7 +97,7 @@ static dqvn::NodeHelloPayload
 make_shard_node_hello(uint16_t mask, uint16_t value)
 {
     dqvn::NodeHelloPayload p;
-    p.id = "node-shard-hello";
+    p.id = "N_nodeshardhello";
     p.userAgent = "dqvn-node v0.0.1";
     p.listeningOn.push_back("tcp://5.6.7.8:16230");
     p.publicKey = "key";
@@ -111,7 +111,7 @@ MessageShardSuite::testShardRoundTrip()
 {
     using namespace dqvn;
 
-    const ComponentState state = make_test_state("node-shard-trip");
+    const ComponentState state = make_test_state("N_nodeshardtrip");
 
     // Request: mask 0xFFF0, value 0xFFF0 -- the last of the 4096 pieces of a
     // twelve-bit split, and the deepest pair that leaves any bits unset.
@@ -141,14 +141,14 @@ MessageShardSuite::testShardRoundTrip()
     {
         auto p = std::make_unique<NodeDiscoveryRespPayload>();
         NodeInfo n1;
-        n1.id = "node-shard-a";
+        n1.id = "N_nodesharda";
         n1.publicKey = "key-a";
         n1.listeningOn = {"tcp://5.6.7.8:16230"};
         n1.shardBitmask = 0xC000;
         n1.shardValue = 0x4000;
         p->nodes.push_back(n1);
         NodeInfo n2;
-        n2.id = "node-shard-b";
+        n2.id = "N_nodeshardb";
         n2.publicKey = "key-b";
         n2.listeningOn = {"tcp://5.6.7.9:16230"};
         n2.shardBitmask = 0xC000;
@@ -176,7 +176,7 @@ MessageShardSuite::testShardRoundTrip()
     // split protocol.md shows for this message.
     {
         auto p = std::make_unique<NodeHelloPayload>();
-        p->id = "node-shard-hello";
+        p->id = "N_nodeshardhello";
         p->userAgent = "dqvn-node v0.0.1";
         p->comment = "administered by CALLSIGN";
         p->listeningOn = {"tcp://5.6.7.8:16230"};
@@ -200,7 +200,7 @@ MessageShardSuite::testShardRoundTrip()
         CPPUNIT_ASSERT_EQUAL(0x4000u, static_cast<unsigned>(hp.shardValue));
         // Nothing acts on the pair yet, so the rest of the payload is unaffected
         // by carrying it.
-        CPPUNIT_ASSERT_EQUAL(std::string("node-shard-hello"), hp.id);
+        CPPUNIT_ASSERT_EQUAL(std::string("N_nodeshardhello"), hp.id);
         CPPUNIT_ASSERT_EQUAL(std::string("tcp://5.6.7.8:16230"), hp.listeningOn[0]);
         CPPUNIT_ASSERT_EQUAL(std::string("test"),
                              hp.networkParams.at("name").get<std::string>());
@@ -391,7 +391,7 @@ MessageShardSuite::testInvalidShardRefusedOnTheWire()
 {
     using namespace dqvn;
 
-    const ComponentState state = make_test_state("node-shard-wire");
+    const ComponentState state = make_test_state("N_nodeshardwire");
 
     struct FrameCase
     {
@@ -420,7 +420,7 @@ MessageShardSuite::testInvalidShardRefusedOnTheWire()
         // A node hello whose value sets bits the mask does not select: under
         // 0xF000 the pieces are 0x0000, 0x1000, ... 0xF000, not 0x0F00.
         {"nodeHello_v1",
-         R"({"id":"n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
+         R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
          R"("publicKey":"k","shardBitmask":61440,"shardValue":3840})",
          "shardValue"},
     };
@@ -449,11 +449,11 @@ MessageShardSuite::testInvalidShardRefusedOnTheWire()
          "shardBitmask"},
         {"nodeDiscoveryReq_v1", R"({"reqCount":8})", "shardBitmask"},
         {"nodeHello_v1",
-         R"({"id":"n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
+         R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
          R"("publicKey":"k","shardBitmask":61440,"shardValue":16384})",
          "shardBitmask"},
         {"nodeHello_v1",
-         R"({"id":"n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
+         R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
          R"("publicKey":"k"})",
          "shardBitmask"},
         {"nodeDiscoveryResp_v1",

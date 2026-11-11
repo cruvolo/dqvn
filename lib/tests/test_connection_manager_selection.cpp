@@ -69,7 +69,7 @@ OutboundPeerSelectionSuite::testTargetPeerIsDialed()
     // `other`.
     scratch.cache().record_attempt("test", target);
 
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
@@ -118,7 +118,7 @@ OutboundPeerSelectionSuite::testTargetPeerOutOfRetriesIsNotDialed()
                       unused_loopback_port()};
     scratch.cache().add("test", target);
 
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
@@ -168,7 +168,7 @@ OutboundPeerSelectionSuite::testFailedAttemptClosesConnectionSlot()
                     unused_loopback_port()};
     scratch.cache().add("test", peer);
 
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
@@ -353,7 +353,7 @@ OutboundPeerSelectionSuite::testCachePeerInBackoffNotDialed()
     CPPUNIT_ASSERT(before.has_value());
     CPPUNIT_ASSERT(before->connectAttemptCount == 1);
 
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");

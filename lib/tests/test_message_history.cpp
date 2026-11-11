@@ -333,12 +333,12 @@ CPPUNIT_TEST_SUITE_REGISTRATION(MessageRelayValidationSuite);
 void
 MessageRelayValidationSuite::testSeenByAbsentThrows()
 {
-    const dqvn::ComponentState state = make_state("node-origin");
+    const dqvn::ComponentState state = make_state("N_nodeorigin");
     dqvn::Message msg = make_message(state);
     msg.header_mutable().seenBy.clear();
 
     try {
-        msg.validate_seenby("node-relay");
+        msg.validate_seenby("N_noderelay");
         CPPUNIT_FAIL("a message with an empty seenBy was accepted");
     } catch (const dqvn::ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(dqvn::ERR_SEENBY_INVALID, e.error());
@@ -350,15 +350,15 @@ MessageRelayValidationSuite::testSeenByAbsentThrows()
 void
 MessageRelayValidationSuite::testSeenByNamesOtherPeerThrows()
 {
-    const dqvn::ComponentState state = make_state("node-origin");
+    const dqvn::ComponentState state = make_state("N_nodeorigin");
     dqvn::Message msg = make_message(state);
     msg.header_mutable().seenBy.clear();
-    msg.header_mutable().seenBy.push_back("node-origin");
-    msg.header_mutable().seenBy.push_back("some-other-hop");
+    msg.header_mutable().seenBy.push_back("N_nodeorigin");
+    msg.header_mutable().seenBy.push_back("N_someotherhop");
 
-    CPPUNIT_ASSERT_THROW(msg.validate_seenby("node-relay"),
+    CPPUNIT_ASSERT_THROW(msg.validate_seenby("N_noderelay"),
                          dqvn::ProtocolException);
-    CPPUNIT_ASSERT_THROW(msg.validate_without_signature(60, "node-relay"),
+    CPPUNIT_ASSERT_THROW(msg.validate_without_signature(60, "N_noderelay"),
                          dqvn::ProtocolException);
 }
 
@@ -366,16 +366,16 @@ MessageRelayValidationSuite::testSeenByNamesOtherPeerThrows()
 void
 MessageRelayValidationSuite::testSeenByNamesArrivingPeerPasses()
 {
-    const dqvn::ComponentState state = make_state("node-origin");
+    const dqvn::ComponentState state = make_state("N_nodeorigin");
     // A broadcast message starts at ttl 30, so it still has hops left after
     // prepare_for_relay() decrements it for this hop.
     dqvn::Message msg = make_broadcast_message(state);
-    msg.prepare_for_relay("node-relay");
+    msg.prepare_for_relay("N_noderelay");
 
-    CPPUNIT_ASSERT_EQUAL(std::string("node-relay"),
+    CPPUNIT_ASSERT_EQUAL(std::string("N_noderelay"),
                          msg.header().seenBy.back());
-    CPPUNIT_ASSERT_NO_THROW(msg.validate_seenby("node-relay"));
-    CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature(60, "node-relay"));
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_seenby("N_noderelay"));
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature(60, "N_noderelay"));
 }
 
 // An empty received_from_id skips the check: a hello or a locally built message
@@ -383,7 +383,7 @@ MessageRelayValidationSuite::testSeenByNamesArrivingPeerPasses()
 void
 MessageRelayValidationSuite::testSeenBySkippedWithoutPeerId()
 {
-    const dqvn::ComponentState state = make_state("node-origin");
+    const dqvn::ComponentState state = make_state("N_nodeorigin");
     dqvn::Message msg = make_message(state);
     msg.header_mutable().seenBy.clear();
 
@@ -395,7 +395,7 @@ MessageRelayValidationSuite::testSeenBySkippedWithoutPeerId()
 void
 MessageRelayValidationSuite::testRememberAsSeenRecordsHistory()
 {
-    const dqvn::ComponentState state = make_state("node-origin");
+    const dqvn::ComponentState state = make_state("N_nodeorigin");
     dqvn::MessageHistory history(4, 4);
 
     const dqvn::Message msg = make_message(state);
@@ -409,7 +409,7 @@ MessageRelayValidationSuite::testRememberAsSeenRecordsHistory()
 void
 MessageRelayValidationSuite::testRememberAsSeenRefusesRepeat()
 {
-    const dqvn::ComponentState state = make_state("node-origin");
+    const dqvn::ComponentState state = make_state("N_nodeorigin");
     dqvn::MessageHistory history(4, 4);
 
     // The same frame seen twice: a duplicate message id.
@@ -440,7 +440,7 @@ MessageRelayValidationSuite::testRememberAsSeenRefusesRepeat()
 void
 MessageRelayValidationSuite::testRelayClampsOversizedTtl()
 {
-    const dqvn::ComponentState state = make_state("node-origin");
+    const dqvn::ComponentState state = make_state("N_nodeorigin");
     dqvn::Message msg = make_message(state);
     msg.header_mutable().ttl = 99;
 
@@ -448,7 +448,7 @@ MessageRelayValidationSuite::testRelayClampsOversizedTtl()
     // to be handled, and the bound is applied when it is relayed.
     CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature(60));
 
-    msg.prepare_for_relay("node-relay", 30);
+    msg.prepare_for_relay("N_noderelay", 30);
     CPPUNIT_ASSERT_EQUAL(29, msg.header().ttl);
 }
 
@@ -456,16 +456,16 @@ MessageRelayValidationSuite::testRelayClampsOversizedTtl()
 void
 MessageRelayValidationSuite::testRelayLeavesTtlAtMaxAlone()
 {
-    const dqvn::ComponentState state = make_state("node-origin");
+    const dqvn::ComponentState state = make_state("N_nodeorigin");
     dqvn::Message msg = make_message(state);
     msg.header_mutable().ttl = 30;
 
-    msg.prepare_for_relay("node-relay", 30);
+    msg.prepare_for_relay("N_noderelay", 30);
     CPPUNIT_ASSERT_EQUAL(29, msg.header().ttl);
 
     dqvn::Message below = make_message(state);
     below.header_mutable().ttl = 5;
-    below.prepare_for_relay("node-relay", 30);
+    below.prepare_for_relay("N_noderelay", 30);
     CPPUNIT_ASSERT_EQUAL(4, below.header().ttl);
 }
 
@@ -473,11 +473,11 @@ MessageRelayValidationSuite::testRelayLeavesTtlAtMaxAlone()
 void
 MessageRelayValidationSuite::testRelayWithoutMaxTtlDoesNotClamp()
 {
-    const dqvn::ComponentState state = make_state("node-origin");
+    const dqvn::ComponentState state = make_state("N_nodeorigin");
     dqvn::Message msg = make_message(state);
     msg.header_mutable().ttl = 99;
 
-    msg.prepare_for_relay("node-relay");
+    msg.prepare_for_relay("N_noderelay");
     CPPUNIT_ASSERT_EQUAL(98, msg.header().ttl);
 }
 
@@ -486,10 +486,10 @@ MessageRelayValidationSuite::testRelayWithoutMaxTtlDoesNotClamp()
 void
 MessageRelayValidationSuite::testRelayZeroTtlIsNeverRaised()
 {
-    const dqvn::ComponentState state = make_state("node-origin");
+    const dqvn::ComponentState state = make_state("N_nodeorigin");
     dqvn::Message msg = make_message(state);
     msg.header_mutable().ttl = 0;
 
-    msg.prepare_for_relay("node-relay", 30);
+    msg.prepare_for_relay("N_noderelay", 30);
     CPPUNIT_ASSERT_EQUAL(0, msg.header().ttl);
 }

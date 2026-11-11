@@ -93,7 +93,7 @@ OutboundValidationSuite::testSrcMismatchRejected()
     // identity.  It must be refused with ERR_SRC_MISMATCH instead.
     LoopbackListener listener;
 
-    ComponentState server_state = make_state("mismatch-server-id");
+    ComponentState server_state = make_state("N_mismatchserver1");
 
     std::atomic<int> error_num(-1);
 
@@ -109,7 +109,7 @@ OutboundValidationSuite::testSrcMismatchRejected()
 
             // A ping signed with this connection's key but claiming a
             // different originator.
-            ComponentState impostor("some-other-id");
+            ComponentState impostor("N_someother1");
             impostor.set_keypair(server_state.keypair());
             auto ping = std::make_unique<PingPayload>();
             ping->id = 5;
@@ -148,7 +148,7 @@ OutboundValidationSuite::testSrcMismatchRejected()
     ScratchPeerCache scratch("dqvn-ocm-src-mismatch-test");
     scratch.cache().add("test", listener.peer());
 
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
@@ -187,9 +187,9 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
     LoopbackListener listener;
 
     // The peer on the wire, and the originator of the relayed messages.
-    ComponentState relay_state = make_state("relay-node");
-    ComponentState originator_state = make_state("originator-node-id");
-    ComponentState impostor_state = make_state("impostor-node-id");
+    ComponentState relay_state = make_state("N_relaynode");
+    ComponentState originator_state = make_state("N_originatornode");
+    ComponentState impostor_state = make_state("N_impostornode1");
 
     // The accepted messages, in the order the manager handed them to the relay
     // callback, and the error number the refused one was answered with.
@@ -235,7 +235,7 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
 
             // The accepted messages are answered with nothing; the refused one
             // gets an error_v1, so it goes last.
-            relay_one("never-seen-node-id", impostor_state.keypair());
+            relay_one("N_neverseennode", impostor_state.keypair());
             relay_one(originator_state.id(), originator_state.keypair());
             relay_one(originator_state.id(), impostor_state.keypair());
             if (ec)
@@ -267,10 +267,10 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
     // The originator's key is in the peer cache (an identity-only record), so
     // the manager can verify a message relayed from it.
     CPPUNIT_ASSERT(scratch.cache().add_identity(
-        "test", "originator-node-id",
+        "test", "N_originatornode",
         originator_state.keypair()->public_key_pem()));
 
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
@@ -310,10 +310,10 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
         "a relayed message from an unknown originator cannot be verified and "
         "is accepted on the relaying peer's word",
-        std::string("never-seen-node-id"), accepted[0]);
+        std::string("N_neverseennode"), accepted[0]);
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
         "a relayed message signed by its known originator verifies",
-        std::string("originator-node-id"), accepted[1]);
+        std::string("N_originatornode"), accepted[1]);
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
         "a relayed message signed by anyone but its originator must be refused",
         static_cast<int>(ERR_SIGNATURE_MISMATCH), refusal_error_num.load());
@@ -334,8 +334,8 @@ OutboundValidationSuite::testErrorV1IsNotAnsweredWithErrorV1()
 
     LoopbackListener listener;
 
-    ComponentState server_state = make_state("relay-node");
-    ComponentState client_state = make_state("test-client-id");
+    ComponentState server_state = make_state("N_relaynode");
+    ComponentState client_state = make_state("C_testclient1");
 
     std::atomic<bool> got_pong(false);
     std::atomic<int> pong_id(-1);
@@ -359,7 +359,7 @@ OutboundValidationSuite::testErrorV1IsNotAnsweredWithErrorV1()
             err->errorNum = ERR_UNKNOWN_MSG_TYPE;
             err->errorMsg = "unrecognized message type: nodeDiscoveryResp_v1";
             const int64_t now = dqvn::now();
-            Message msg(std::move(err), server_state, "test-client-id",
+            Message msg(std::move(err), server_state, "C_testclient1",
                         now + 30);
             boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
             if (ec)
@@ -370,7 +370,7 @@ OutboundValidationSuite::testErrorV1IsNotAnsweredWithErrorV1()
             // the manager answering in the order it reads.
             auto ping = std::make_unique<PingPayload>();
             ping->id = 4321;
-            Message ping_msg(std::move(ping), server_state, "test-client-id");
+            Message ping_msg(std::move(ping), server_state, "C_testclient1");
             boost::asio::write(sock, boost::asio::buffer(ping_msg.serialize()),
                                ec);
             if (ec)

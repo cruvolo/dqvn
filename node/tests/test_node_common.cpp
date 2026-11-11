@@ -571,13 +571,16 @@ make_hello_frame(const std::string& msg_type,
 {
     if (!kp)
         kp = test_keypair();
-    dqvn::ComponentState state("test-client-id");
+    // The header src and the payload id must agree, and the id must be valid
+    // in the namespace of the hello that presents it.
+    const std::string id = msg_type == "nodeHello_v1" ? kTestNodeId : kTestClientId;
+    dqvn::ComponentState state(id);
     state.set_keypair(kp);
 
     std::unique_ptr<dqvn::MsgPayload> payload;
     if (msg_type == "nodeHello_v1") {
         auto nh = std::make_unique<dqvn::NodeHelloPayload>();
-        nh->id = "test-node-id";
+        nh->id = id;
         nh->userAgent = std::string("dqvn-test ") + dqvn::library_version();
         nh->publicKey = kp->public_key_pem();
         nh->listeningOn.push_back("127.0.0.1:16230");
@@ -587,7 +590,7 @@ make_hello_frame(const std::string& msg_type,
         payload = std::move(nh);
     } else {
         auto ch = std::make_unique<dqvn::ClientHelloPayload>();
-        ch->id = "test-client-id";
+        ch->id = id;
         ch->userAgent = std::string("dqvn-test ") + dqvn::library_version();
         ch->publicKey = kp->public_key_pem();
         payload = std::move(ch);
@@ -607,11 +610,11 @@ make_node_hello_with_network(const nlohmann::json& network_params,
 {
     if (!kp)
         kp = test_keypair();
-    dqvn::ComponentState state("test-node-id");
+    dqvn::ComponentState state(kTestNodeId);
     state.set_keypair(kp);
 
     auto nh = std::make_unique<dqvn::NodeHelloPayload>();
-    nh->id = "test-node-id";
+    nh->id = kTestNodeId;
     nh->userAgent = std::string("dqvn-test ") + dqvn::library_version();
     nh->publicKey = kp->public_key_pem();
     nh->listeningOn.push_back("127.0.0.1:16230");
@@ -623,7 +626,7 @@ make_node_hello_with_network(const nlohmann::json& network_params,
 
 // Build a valid wire-format nodeHello_v1 frame presenting an explicit node id
 // and key.  Tests that stand up more than one fake peer node use this: two
-// peers both presenting test-node-id would be resolved as duplicates of each
+// peers both presenting kTestNodeId would be resolved as duplicates of each
 // other instead of counting as two separate connections.
 std::string
 make_node_hello_as(const std::string& node_id,

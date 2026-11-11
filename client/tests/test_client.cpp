@@ -1283,7 +1283,7 @@ SubscribeSuite::testSubscribeReqAddressedToConnectedNode()
                                           &sa_len));
     const uint16_t fake_port = ntohs(sa.sin_port);
 
-    const std::string fake_node_id = "fake-node-id";
+    const std::string fake_node_id = "N_fakenode";
     auto kp = dqvn::crypto::Ed25519KeyPair::generate();
 
     std::atomic<bool> subscribe_seen(false);

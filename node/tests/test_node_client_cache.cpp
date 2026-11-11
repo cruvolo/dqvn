@@ -52,7 +52,8 @@ public:
 
         // The first contact with this identity should log the trust decision.
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "first contact for client test-client-id, trusting pubkey",
+            std::string("first contact for client ") + kTestClientId
+                + ", trusting pubkey",
             2000));
 
         client.close();
@@ -211,7 +212,7 @@ public:
             "hello_wait -> established", 3000));
 
         // Build and send subscribeReq_v1, addressed to the node (one-hop).
-        ::dqvn::ComponentState state("test-client-id");
+        ::dqvn::ComponentState state(kTestClientId);
         state.set_keypair(kp);
 
         auto sub = ::std::make_unique<::dqvn::SubscribeReqPayload>();

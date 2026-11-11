@@ -376,11 +376,11 @@ make_established_fixture()
 {
     auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
         dqvn::crypto::Ed25519KeyPair::generate());
-    dqvn::ComponentState state("fuzzer-client-id");
+    dqvn::ComponentState state("C_fuzzerclientid");
     state.set_keypair(kp);
 
     auto ch = std::make_unique<dqvn::ClientHelloPayload>();
-    ch->id = "fuzzer-client-id";
+    ch->id = "C_fuzzerclientid";
     ch->userAgent = std::string("dqvn-fuzzer ") + dqvn::library_version();
     ch->comment = "fuzz testing client";
     ch->publicKey = kp->public_key_pem();
@@ -907,7 +907,7 @@ test_established_attack(const ParsedTarget& target)
 
     switch (v) {
         case 0: { // Unknown msgType
-            dqvn::ComponentState state("fuzzer-client-id");
+            dqvn::ComponentState state("C_fuzzerclientid");
             state.set_keypair(fixture.keypair);
             auto pong = std::make_unique<dqvn::PingPayload>();
             pong->id = rand_int(1, 999999);
@@ -917,7 +917,7 @@ test_established_attack(const ParsedTarget& target)
             break;
         }
         case 1: { // nodeDiscoveryReq_v1 but with negative reqCount
-            dqvn::ComponentState state("fuzzer-client-id");
+            dqvn::ComponentState state("C_fuzzerclientid");
             state.set_keypair(fixture.keypair);
             auto nd = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
             const int req_count = rand_int(-100, 0);
@@ -929,7 +929,7 @@ test_established_attack(const ParsedTarget& target)
             break;
         }
         case 2: { // nodeDiscoveryReq_v1 with huge reqCount
-            dqvn::ComponentState state("fuzzer-client-id");
+            dqvn::ComponentState state("C_fuzzerclientid");
             state.set_keypair(fixture.keypair);
             auto nd = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
             const int req_count = rand_int(100000, 1000000);
@@ -941,7 +941,7 @@ test_established_attack(const ParsedTarget& target)
             break;
         }
         case 3: { // Message with TTL=0 (should fail validate_incoming)
-            dqvn::ComponentState state("fuzzer-client-id");
+            dqvn::ComponentState state("C_fuzzerclientid");
             state.set_keypair(fixture.keypair);
             auto nd = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
             nd->reqCount = 5;
@@ -954,7 +954,7 @@ test_established_attack(const ParsedTarget& target)
                 std::vector<uint8_t>(16, 0));
             frame = "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
                     "\"msgType\":\"nodeDiscoveryReq_v1\","
-                    "\"src\":\"fuzzer-client-id\",\"dest\":\"*\","
+                    "\"src\":\"C_fuzzerclientid\",\"dest\":\"*\","
                     "\"issuedAt\":" + now + ",\"ttl\":0,"
                     "\"nonce\":\"" + nonce + "\","
                     "\"payload\":\"eyJxZXFDbnVudENRb2VudENRYW50iOjIxMDALCg==\","
@@ -963,7 +963,7 @@ test_established_attack(const ParsedTarget& target)
             break;
         }
         case 4: { // src = dest loopback
-            dqvn::ComponentState state("fuzzer-client-id");
+            dqvn::ComponentState state("C_fuzzerclientid");
             state.set_keypair(fixture.keypair);
             auto nd = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
             nd->reqCount = 5;
@@ -976,7 +976,7 @@ test_established_attack(const ParsedTarget& target)
                 std::vector<uint8_t>(16, 0));
             frame = "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
                     "\"msgType\":\"nodeDiscoveryReq_v1\","
-                    "\"src\":\"fuzzer-client-id\",\"dest\":\"fuzzer-client-id\","
+                    "\"src\":\"C_fuzzerclientid\",\"dest\":\"C_fuzzerclientid\","
                     "\"issuedAt\":" + now + ",\"ttl\":10,"
                     "\"nonce\":\"" + nonce + "\","
                     "\"payload\":\"eyJxZXFDbnVudENRb2VudENRYW50iOjIxMDALCg==\","
@@ -986,7 +986,7 @@ test_established_attack(const ParsedTarget& target)
         }
         case 5: { // Wrong signature (valid key, mismatched data)
             // Build a valid message with fixture, then corrupt the signature.
-            dqvn::ComponentState state("fuzzer-client-id");
+            dqvn::ComponentState state("C_fuzzerclientid");
             state.set_keypair(fixture.keypair);
             auto nd = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
             nd->reqCount = rand_int(1, 100);
@@ -1007,7 +1007,7 @@ test_established_attack(const ParsedTarget& target)
         }
         case 6: { // Wrong keypair (valid signature from different key)
             auto other_kp = dqvn::crypto::Ed25519KeyPair::generate();
-            dqvn::ComponentState state("fuzzer-client-id");
+            dqvn::ComponentState state("C_fuzzerclientid");
             state.set_keypair(std::make_shared<dqvn::crypto::Ed25519KeyPair>(other_kp));
             auto nd = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
             nd->reqCount = rand_int(1, 100);
@@ -1044,7 +1044,7 @@ test_established_attack(const ParsedTarget& target)
             break;
         }
         case 9: { // Empty nonce
-            dqvn::ComponentState state("fuzzer-client-id");
+            dqvn::ComponentState state("C_fuzzerclientid");
             state.set_keypair(fixture.keypair);
             auto nd = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
             nd->reqCount = rand_int(1, 100);
@@ -1066,7 +1066,7 @@ test_established_attack(const ParsedTarget& target)
                 std::vector<uint8_t>(16, 0));
             frame = "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
                     "\"msgType\":\"nodeDiscoveryReq_v1\","
-                    "\"src\":\"fuzzer-client-id\",\"dest\":\"*\","
+                    "\"src\":\"C_fuzzerclientid\",\"dest\":\"*\","
                     "\"issuedAt\":" + past + ",\"ttl\":10,"
                     "\"nonce\":\"" + nonce + "\","
                     "\"payload\":\"eyJxZXFDbnVudENRb2VudENRYW50iOjIxMDALCg==\","
@@ -1080,7 +1080,7 @@ test_established_attack(const ParsedTarget& target)
                 std::vector<uint8_t>(16, 0));
             frame = "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
                     "\"msgType\":\"nodeDiscoveryReq_v1\","
-                    "\"src\":\"fuzzer-client-id\",\"dest\":\"*\","
+                    "\"src\":\"C_fuzzerclientid\",\"dest\":\"*\","
                     "\"issuedAt\":" + now + ",\"ttl\":10,"
                     "\"nonce\":\"" + nonce + "\","
                     "\"payload\":\"" + huge_b64 + "\","
@@ -1094,7 +1094,7 @@ test_established_attack(const ParsedTarget& target)
                 std::vector<uint8_t>(16, 0));
             frame = "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
                     "\"msgType\":\"nodeDiscoveryReq_v1\","
-                    "\"src\":\"fuzzer-client-id\",\"dest\":\"*\","
+                    "\"src\":\"C_fuzzerclientid\",\"dest\":\"*\","
                     "\"issuedAt\":" + now + ",\"expiresAt\":1,\"ttl\":10,"
                     "\"nonce\":\"" + nonce + "\","
                     "\"payload\":\"eyJxZXFDbnVudENRb2VudENRYW50iOjIxMDALCg==\","
@@ -1110,7 +1110,7 @@ test_established_attack(const ParsedTarget& target)
                 std::vector<uint8_t>(16, 1));
             frame = "{\"msgId\":\"" + shared_id + "\","
                     "\"msgType\":\"nodeDiscoveryReq_v1\","
-                    "\"src\":\"fuzzer-client-id\",\"dest\":\"*\","
+                    "\"src\":\"C_fuzzerclientid\",\"dest\":\"*\","
                     "\"issuedAt\":" + now + ",\"expiresAt\":" + now + ",\"ttl\":10,"
                     "\"nonce\":\"" + nonce1 + "\","
                     "\"payload\":\"eyJxZXFDbnVudENRb2VudENRYW50iOjIxMDALCg==\","
@@ -2266,7 +2266,7 @@ test_node_hello_type_mutation(const ParsedTarget& target)
 {
     const std::string now = std::to_string(dqvn::now());
     const std::string expires_at = std::to_string(dqvn::now() + 3600);
-    const std::string node_id = "fz-node-" + rand_alphanum(8);
+    const std::string node_id = "N_fznode" + rand_alphanum(8);
 
     std::vector<uint8_t> raw_nonce(16);
     for (std::size_t i = 0; i < raw_nonce.size(); ++i)

@@ -223,7 +223,7 @@ MessageNumericSuite::testPayloadNumericFieldsRejectFloats()
 {
     using namespace dqvn;
 
-    const ComponentState state = make_test_state("node-num-float");
+    const ComponentState state = make_test_state("N_nodenumfloat");
 
     struct PayloadCase
     {
@@ -238,8 +238,8 @@ MessageNumericSuite::testPayloadNumericFieldsRejectFloats()
         // 1e30 is the UBSan float-cast-overflow case.
         {"ping_v1", R"({"id":1e30})", R"({"id":1})", "id"},
         {"error_v1",
-         R"({"origin":"n","errorNum":5.5,"errorMsg":"x"})",
-         R"({"origin":"n","errorNum":5,"errorMsg":"x"})",
+         R"({"origin":"N_n","errorNum":5.5,"errorMsg":"x"})",
+         R"({"origin":"N_n","errorNum":5,"errorMsg":"x"})",
          "errorNum"},
         {"subscribeReq_v1",
          R"({"callsigns":["K1ABC"],"after":1.5})",
@@ -280,7 +280,7 @@ MessageNumericSuite::testPayloadIntegerFieldsRangeChecked()
 {
     using namespace dqvn;
 
-    const ComponentState state = make_test_state("node-num-range");
+    const ComponentState state = make_test_state("N_nodenumrange");
 
     // A negative ping/pong id can never match a generated one (a counter
     // starting at 1), so it must be refused rather than wrapped.
@@ -321,7 +321,7 @@ MessageNumericSuite::testPayloadIntegerFieldsRangeChecked()
     // errorNum is an int: one past INT_MAX must not wrap negative, which the
     // "errorNum must be non-zero" check would not have caught on its own.
     const std::string big_errnum =
-        R"({"origin":"n","errorNum":4294967297,"errorMsg":"x"})";
+        R"({"origin":"N_n","errorNum":4294967297,"errorMsg":"x"})";
     try {
         Message::deserialize(
             make_signed_frame(state, "num-range-err", "error_v1", big_errnum));
@@ -341,7 +341,7 @@ MessageNumericSuite::testSubscribeAfterKeepsFullWidth()
 {
     using namespace dqvn;
 
-    const ComponentState state = make_test_state("node-after-width");
+    const ComponentState state = make_test_state("N_nodeafterwidth");
 
     // A post-2038 timestamp that does not fit an int.
     const int64_t beyond_2038 = 3000000000LL;   // 2065-01-24
@@ -381,7 +381,7 @@ MessageNumericSuite::testPayloadNumericFieldMissing()
 {
     using namespace dqvn;
 
-    const ComponentState state = make_test_state("node-num-missing");
+    const ComponentState state = make_test_state("N_nodenummissing");
 
     const std::string wire =
         make_signed_frame(state, "num-missing", "ping_v1", R"({})");
@@ -413,7 +413,7 @@ shard_payload(const char* msg_type, const char* bitmask_json, const char* value_
     if (std::string(msg_type) == "nodeDiscoveryReq_v1")
         return "{\"reqCount\":8," + pair + "}";
     if (std::string(msg_type) == "nodeHello_v1") {
-        return std::string("{\"id\":\"n\",\"userAgent\":\"ua\",")
+        return std::string("{\"id\":\"N_n\",\"userAgent\":\"ua\",")
             + "\"listeningOn\":[\"tcp://1.2.3.4:16230\"],\"publicKey\":\"k\","
             + pair + "}";
     }
@@ -426,7 +426,7 @@ MessageNumericSuite::testShardFieldsTypeAndRangeChecked()
 {
     using namespace dqvn;
 
-    const ComponentState state = make_test_state("node-shard-num");
+    const ComponentState state = make_test_state("N_nodeshardnum");
 
     // One spelling per way a 16-bit field can be got wrong: a float (fractional
     // and whole), a negative number, and values past the range, including ones
@@ -518,7 +518,7 @@ MessageNumericSuite::testShardFieldsDefaultWhenAbsent()
 {
     using namespace dqvn;
 
-    const ComponentState state = make_test_state("node-shard-default");
+    const ComponentState state = make_test_state("N_nodesharddefault");
 
     // nodeDiscoveryReq_v1, with the pair absent and with it explicitly null.
     const char* req_payloads[] = {
@@ -552,16 +552,16 @@ MessageNumericSuite::testShardFieldsDefaultWhenAbsent()
     // And in nodeHello_v1, which is the message a peer written before the fields
     // sends first: absence there must never cost a connection.
     const char* hello_payloads[] = {
-        R"({"id":"n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
+        R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
         R"("publicKey":"k"})",
-        R"({"id":"n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
+        R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
         R"("publicKey":"k","shardBitmask":null,"shardValue":null})",
     };
     for (const char* json : hello_payloads) {
         const Message parsed = Message::deserialize(
             make_signed_frame(state, "shard-default-hello", "nodeHello_v1", json));
         const auto& p = dynamic_cast<const NodeHelloPayload&>(parsed.payload());
-        CPPUNIT_ASSERT_EQUAL(std::string("n"), p.id);
+        CPPUNIT_ASSERT_EQUAL(std::string("N_n"), p.id);
         CPPUNIT_ASSERT_EQUAL(0x0000u, static_cast<unsigned>(p.shardBitmask));
         CPPUNIT_ASSERT_EQUAL(0x0000u, static_cast<unsigned>(p.shardValue));
     }

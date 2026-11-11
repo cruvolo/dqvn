@@ -64,6 +64,13 @@ namespace dqvn_node_test
 // running node on the default port (16230).
 extern uint16_t kTestPort;
 
+// The ids the shared hello builders present.  Ids are namespaced by kind:
+// "N_" names a node, "C_" names a client, and the body is alphanumeric.  The
+// header src and the payload id of every frame the harness builds agree, as
+// the node requires.
+inline constexpr const char* kTestNodeId = "N_testnode1";
+inline constexpr const char* kTestClientId = "C_testclient1";
+
 // The result of running a command: its exit code, the pid of the spawned
 // child, plus the captured stdout/stderr.
 struct CommandResult

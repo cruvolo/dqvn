@@ -36,7 +36,7 @@ OutboundDiscoverySuite::testPeerDiscoveryTimer()
     // request should arrive within the peerDiscoveryInterval.
     LoopbackListener listener;
 
-    ComponentState server_state = make_state("peer-node-id");
+    ComponentState server_state = make_state("N_peernode1");
 
     std::atomic<bool> discovery_received(false);
 
@@ -94,7 +94,7 @@ OutboundDiscoverySuite::testPeerDiscoveryTimer()
     ScratchPeerCache scratch("dqvn-ocm-disc-test");
     scratch.cache().add("test", listener.peer());
 
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
@@ -153,7 +153,7 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
     // merges the peers into the PeerCache.
     LoopbackListener listener;
 
-    ComponentState server_state = make_state("peer-node-id");
+    ComponentState server_state = make_state("N_peernode1");
 
     JoiningThread server_thread(
         [&listener, &server_state]() {
@@ -182,7 +182,7 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
 
                 // Peer 1: addressable node with all identity fields.
                 NodeInfo n1;
-                n1.id = "peer-one-id";
+                n1.id = "N_peerone1";
                 n1.userAgent = "peer-one-agent";
                 n1.comment = "peer one comment";
                 n1.publicKey =
@@ -191,7 +191,7 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
 
                 // Peer 2: node with identity + address.
                 NodeInfo n2;
-                n2.id = "peer-two-id";
+                n2.id = "N_peertwo1";
                 n2.userAgent = "peer-two-agent";
                 n2.comment = "peer two comment";
                 n2.publicKey =
@@ -201,7 +201,7 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
                 // Peer 3: duplicate of peer 1 (same address) -- should not
                 // be added a second time.
                 NodeInfo n3;
-                n3.id = "peer-one-id";
+                n3.id = "N_peerone1";
                 n3.userAgent = "peer-one-agent-v2";
                 n3.comment = "peer one updated";
                 n3.publicKey =
@@ -214,7 +214,7 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
 
                 const int64_t now = dqvn::now();
                 Message msg(std::move(resp), server_state,
-                            "test-client-id", now + 30);
+                            "C_testclient1", now + 30);
                 const std::string wire = msg.serialize();
                 boost::asio::write(sock, boost::asio::buffer(wire), ec);
             }
@@ -226,7 +226,7 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
     const Peer server_peer = listener.peer();
     scratch.cache().add("test", server_peer);
 
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
@@ -268,7 +268,7 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
     auto info1 = scratch.cache().peer_info("test", peer1);
     CPPUNIT_ASSERT_MESSAGE("peer1 should be in address cache",
                            info1.has_value());
-    CPPUNIT_ASSERT_EQUAL(std::string("peer-one-id"), info1->id);
+    CPPUNIT_ASSERT_EQUAL(std::string("N_peerone1"), info1->id);
     CPPUNIT_ASSERT_EQUAL(std::string("peer-one-agent"), info1->userAgent);
     CPPUNIT_ASSERT_EQUAL(std::string("peer one comment"), info1->comment);
     CPPUNIT_ASSERT_MESSAGE("peer1 pubkey should be non-empty",
@@ -276,8 +276,8 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
 
     // Verify Peer 2 was added.
     CPPUNIT_ASSERT_MESSAGE("peer2 identity should be in cache",
-                           scratch.cache().has_identity("test", "peer-two-id"));
-    auto info2 = scratch.cache().identity_info("test", "peer-two-id");
+                           scratch.cache().has_identity("test", "N_peertwo1"));
+    auto info2 = scratch.cache().identity_info("test", "N_peertwo1");
     CPPUNIT_ASSERT_MESSAGE("peer2 identity info should exist",
                            info2.has_value());
     CPPUNIT_ASSERT_EQUAL(std::string("peer-two-agent"), info2->userAgent);

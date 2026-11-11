@@ -303,7 +303,7 @@ public:
         // Build a properly signed subscribeReq_v1 message and verify the
         // node handles it by returning subscribeResp_v1 with the confirmed
         // subscription list.
-        dqvn::ComponentState state("test-client-id");
+        dqvn::ComponentState state(kTestClientId);
         state.set_keypair(shared_kp);
 
         auto sub = std::make_unique<dqvn::SubscribeReqPayload>();
@@ -482,13 +482,13 @@ public:
         // ERR_SRC_DEST_LOOPBACK (20).  src has to stay the identity the
         // connection established, or ERR_SRC_MISMATCH would be reported
         // first.
-        dqvn::ComponentState state("test-client-id");
+        dqvn::ComponentState state(kTestClientId);
         state.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
         dqvn::Message msg(std::move(ping), state);
         nlohmann::json j = nlohmann::json::parse(msg.serialize());
-        j["dest"] = "test-client-id";
+        j["dest"] = kTestClientId;
         const std::string wire = j.dump() + "\n";
         const std::string sent_msg_id = msg.header().msgId;
 
@@ -538,7 +538,7 @@ public:
 
         // A ping_v1 signed with this connection's key, but claiming a
         // different originator.
-        dqvn::ComponentState impostor("some-other-client-id");
+        dqvn::ComponentState impostor("C_someotherclientid");
         impostor.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 7;
@@ -565,7 +565,7 @@ public:
 
         // The same for a subscribeReq_v1 claiming another client's identity:
         // refused, and no subscription is registered for it.
-        dqvn::ComponentState victim("victim-client-id");
+        dqvn::ComponentState victim("C_victimclientid");
         victim.set_keypair(kp);
         auto sub = std::make_unique<dqvn::SubscribeReqPayload>();
         sub->callsigns.push_back("K2CR");
@@ -590,10 +590,10 @@ public:
         // A connection with a client is never a relay path, so the check
         // holds for every message, not only one-hop ones: a source-routed
         // error_v1 (not one-hop) claiming another node is refused too.
-        dqvn::ComponentState foreign_node("some-other-node-id");
+        dqvn::ComponentState foreign_node("N_someothernodeid");
         foreign_node.set_keypair(kp);
         auto err = std::make_unique<dqvn::ErrorPayload>();
-        err->origin = "some-other-node-id";
+        err->origin = "N_someothernodeid";
         err->errorNum = 1;
         err->errorMsg = "test";
         dqvn::Message err_msg(std::move(err), foreign_node);
@@ -636,12 +636,12 @@ public:
 
         std::string hello = node.recv_line();
         CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
-        node.send_line(make_node_hello_as("relay-node", kp));
+        node.send_line(make_node_hello_as("N_relaynode", kp));
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established", 3000));
 
         // One-hop, foreign src: refused.
-        dqvn::ComponentState impostor("some-other-client-id");
+        dqvn::ComponentState impostor("C_someotherclientid");
         impostor.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 7;
@@ -668,11 +668,11 @@ public:
         auto originator_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
             dqvn::crypto::Ed25519KeyPair::generate());
         node.send_all(make_relayed_qso_frame(
-            "relay-node", "originator-node-id", originator_kp));
+            "N_relaynode", "N_originatornodeid", originator_kp));
         CPPUNIT_ASSERT_MESSAGE(
             "a relayed message should not be refused for its src on a "
             "node-to-node link",
-            proc.wait_for_output("relaying qso_v1 from originator-node-id",
+            proc.wait_for_output("relaying qso_v1 from N_originatornodeid",
                                  2000));
 
         node.close();
@@ -729,7 +729,7 @@ public:
         JoiningThread peer_thread([&peer, &stop_peer]() {
             if (!peer.accept_one(10000))
                 return;
-            peer.send_all(make_node_hello_as("fake-peer-id", test_keypair()));
+            peer.send_all(make_node_hello_as("N_fakepeerid", test_keypair()));
             try {
                 peer.recv_line(5000);
             } catch (const std::exception&) {
@@ -761,7 +761,7 @@ public:
         // Ask for discovery responses and then read none of them: enough of
         // them to fill the socket buffers on both sides, so the frames after
         // that have to queue.
-        dqvn::ComponentState state("test-client-id");
+        dqvn::ComponentState state(kTestClientId);
         state.set_keypair(test_keypair());
         for (int i = 0; i < 200; ++i) {
             auto req = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
@@ -819,7 +819,7 @@ public:
             dqvn::crypto::Ed25519KeyPair::generate());
         TcpClient relay(AF_INET, kTestPort);
         CPPUNIT_ASSERT(contains(relay.recv_line(), "nodeHello_v1"));
-        relay.send_line(make_node_hello_as("relay-node", relay_kp));
+        relay.send_line(make_node_hello_as("N_relaynode", relay_kp));
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established (nodeHello_v1", 3000));
 
@@ -831,7 +831,7 @@ public:
             [&](const std::string& originator_id,
                 const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_kp)
             {
-                relay.send_all(make_relayed_qso_frame("relay-node",
+                relay.send_all(make_relayed_qso_frame("N_relaynode",
                                                       originator_id,
                                                       signing_kp));
             };
@@ -841,24 +841,25 @@ public:
 
         // Signed by the originator whose key the node learned at clientHello:
         // it verifies, and the message is processed (and so relayed on).
-        relay_qso("test-client-id", client_kp);
+        relay_qso(kTestClientId, client_kp);
         CPPUNIT_ASSERT_MESSAGE(
             "a relayed message signed by its known originator should verify",
-            proc.wait_for_output("relaying qso_v1 from test-client-id", 2000));
+            proc.wait_for_output(
+                std::string("relaying qso_v1 from ") + kTestClientId, 2000));
 
         // Originator never seen: nothing to verify against, so it is accepted
         // and the condition is logged.
-        relay_qso("never-seen-client-id", other_kp);
+        relay_qso("C_neverseenclientid", other_kp);
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "no public key for originator \"never-seen-client-id\"", 2000));
+            "no public key for originator \"C_neverseenclientid\"", 2000));
         CPPUNIT_ASSERT_MESSAGE(
             "a relayed message from an unknown originator should be accepted",
-            proc.wait_for_output("relaying qso_v1 from never-seen-client-id",
+            proc.wait_for_output("relaying qso_v1 from C_neverseenclientid",
                                  2000));
 
         // Claiming a known originator but signed by another key: refused,
         // which is what verifying against the originator buys.
-        relay_qso("test-client-id", other_kp);
+        relay_qso(kTestClientId, other_kp);
         {
             const nlohmann::json hdr =
                 nlohmann::json::parse(relay.recv_line());
@@ -902,16 +903,16 @@ public:
         CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
         const std::string node_id =
             nlohmann::json::parse(hello).at("src").get<std::string>();
-        peer.send_line(make_node_hello_as("relay-node", kp));
+        peer.send_line(make_node_hello_as("N_relaynode", kp));
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established (nodeHello_v1", 3000));
 
         // The peer reports an error, addressed to the node it is connected to,
         // as a node does when it refuses a message from this one.
-        dqvn::ComponentState relay("relay-node");
+        dqvn::ComponentState relay("N_relaynode");
         relay.set_keypair(kp);
         auto err = std::make_unique<dqvn::ErrorPayload>();
-        err->origin = "relay-node";
+        err->origin = "N_relaynode";
         err->inResponseTo = "refused-message-id";
         err->errorNum = 1;              // ERR_UNKNOWN_MSG_TYPE
         err->errorMsg = "unrecognized message type: nodeDiscoveryResp_v1";
@@ -920,7 +921,7 @@ public:
 
         // It is logged...
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "received error_v1 from relay-node", 2000));
+            "received error_v1 from N_relaynode", 2000));
         CPPUNIT_ASSERT(proc.running());
 
         // ...and nothing is sent for it.  A ping follows, and the frame the
@@ -968,7 +969,7 @@ public:
             "hello_wait -> established", 3000));
 
         // Build a valid ping_v1 message, modify ttl to 0.
-        dqvn::ComponentState state("test-client-id");
+        dqvn::ComponentState state(kTestClientId);
         state.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
@@ -1017,7 +1018,7 @@ public:
             "hello_wait -> established", 3000));
 
         // Build a valid ping_v1 message, modify issuedAt to 0.
-        dqvn::ComponentState state("test-client-id");
+        dqvn::ComponentState state(kTestClientId);
         state.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
@@ -1066,7 +1067,7 @@ public:
             "hello_wait -> established", 3000));
 
         // Build a valid ping_v1 message, modify expiresAt to -2.
-        dqvn::ComponentState state("test-client-id");
+        dqvn::ComponentState state(kTestClientId);
         state.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
@@ -1116,7 +1117,7 @@ public:
 
         // Build a valid ping_v1 message, modify issuedAt to 1000 (far
         // past, way beyond the default 60s clock skew).
-        dqvn::ComponentState state("test-client-id");
+        dqvn::ComponentState state(kTestClientId);
         state.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
@@ -1165,7 +1166,7 @@ public:
             "hello_wait -> established", 3000));
 
         // Build a valid ping_v1 message, modify nonce to empty.
-        dqvn::ComponentState state("test-client-id");
+        dqvn::ComponentState state(kTestClientId);
         state.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
@@ -1223,7 +1224,7 @@ public:
         // Build a valid ping_v1 message signed with msg_kp (different
         // from hello_kp).  All header fields are valid; validate_incoming
         // passes steps 1-7 but fails at step 8 (signature mismatch).
-        dqvn::ComponentState state("test-client-id");
+        dqvn::ComponentState state(kTestClientId);
         state.set_keypair(msg_kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
@@ -1275,7 +1276,7 @@ public:
         // payload passes deserialize (from_json accepts any reqCount)
         // but NodeDiscoveryReqPayload::validate() returns false for
         // reqCount < 1, triggering ERR_PAYLOAD_INVALID (28).
-        dqvn::ComponentState state("test-client-id");
+        dqvn::ComponentState state(kTestClientId);
         state.set_keypair(kp);
         auto req = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
         req->reqCount = 0;
@@ -1325,7 +1326,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established", 3000));
 
-        dqvn::ComponentState state("test-client-id");
+        dqvn::ComponentState state(kTestClientId);
         state.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
@@ -1393,7 +1394,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established", 3000));
 
-        dqvn::ComponentState state("test-client-id");
+        dqvn::ComponentState state(kTestClientId);
         state.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
@@ -1464,13 +1465,13 @@ public:
         // A valid one-hop ping from this peer, then replace its seenBy with
         // another hop's id.  seenBy is not signed, so the signature still
         // verifies and the seenBy check is what refuses the frame.
-        dqvn::ComponentState state("test-client-id");
+        dqvn::ComponentState state(kTestClientId);
         state.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
         dqvn::Message msg(std::move(ping), state);
         nlohmann::json j = nlohmann::json::parse(msg.serialize());
-        j["seenBy"] = nlohmann::json::array({"some-other-hop"});
+        j["seenBy"] = nlohmann::json::array({"N_someotherhop"});
         const std::string wire = j.dump() + "\n";
         const std::string sent_msg_id = msg.header().msgId;
 
@@ -1687,7 +1688,7 @@ public:
             "hello_wait -> established", 3000));
 
         // Build a signed ping_v1 message with id=42.
-        dqvn::ComponentState state("test-client-id");
+        dqvn::ComponentState state(kTestClientId);
         state.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;

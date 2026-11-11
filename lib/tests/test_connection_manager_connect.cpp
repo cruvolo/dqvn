@@ -73,7 +73,7 @@ OutboundConnectSuite::testOutboundHelloTimeout()
 
     // A keypair is needed for message signing, even though no message will
     // actually be signed in this test.
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     // Create the io_context and OutboundConnectionManager.
     boost::asio::io_context io;
@@ -144,7 +144,7 @@ OutboundConnectSuite::testTcpTimeoutCancelledOnConnect()
     LoopbackListener listener;
 
     // Server keypair and state for building a signed hello.
-    ComponentState server_state = make_state("peer-node-id");
+    ComponentState server_state = make_state("N_peernode1");
 
     // Run the accept in a background thread: accept, build a valid
     // NodeHello_v1, and send it over the socket.
@@ -165,7 +165,7 @@ OutboundConnectSuite::testTcpTimeoutCancelledOnConnect()
     scratch.cache().add("test", listener.peer());
 
     // Client identity.
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
@@ -219,7 +219,7 @@ OutboundConnectSuite::testConnectionStateTransitions()
     // hello, exactly like testTcpTimeoutCancelledOnConnect.
     LoopbackListener listener;
 
-    ComponentState server_state = make_state("peer-node-id");
+    ComponentState server_state = make_state("N_peernode1");
 
     JoiningThread server_thread([&listener, &server_state]() {
         boost::system::error_code ec;
@@ -236,7 +236,7 @@ OutboundConnectSuite::testConnectionStateTransitions()
     ScratchPeerCache scratch("dqvn-ocm-state-test");
     scratch.cache().add("test", listener.peer());
 
-    ComponentState state = make_state("test-client-id");
+    ComponentState state = make_state("C_testclient1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
