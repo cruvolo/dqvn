@@ -26,6 +26,8 @@ this hazard. Fix: add `catch (const std::exception&)` (and ideally `catch (...)`
 
 **DONE**
 
+---
+
 **2. Inbound hello is never validated or authenticated -- node/client identity spoofing, eviction of real peers, on-disk cache poisoning.**
 Reported as HIGH/CRITICAL by ~6 reviewers. The `hello_wait` branch (`node/src/PeerConnection.cpp:310-481`) takes
 `remote_id_` from the unsigned header `src` (`:320`) and `remote_pubkey_pem_` from the peer-supplied
@@ -45,6 +47,8 @@ id->pubkey against the peer cache before recording identity.
 
 **DONE**
 
+---
+
 **3. `Config::validate()` reads possibly-absent keys with const `operator[]` -- abort in debug, UB in ship.**
 Reported as CRITICAL/HIGH by ~4 reviewers. `lib/src/config/Config.cpp:1353-1355` (`node_val`) and `:1405-1407`
 (`client_val`) return `document_["node"][key]`/`document_["client"][key]` via nlohmann's const `operator[]`, which
@@ -58,6 +62,8 @@ present" is false for null overrides.
 
 **DONE**
 
+---
+
 **4. `client/src/dqvn-client.cpp:436` dereferences a disengaged `std::optional` -- UB.**
 Reported as CRITICAL/HIGH by ~4 reviewers. The guard at `:429` is `if (!discovery_disabled && (force_discovery ||
 (!has_success && active)))`; with `--discovery` (or the `discovery` command) and a configured `network` name
@@ -67,6 +73,8 @@ matching no `networks[]` profile, the `force_discovery` short-circuit makes the 
 Reproduced with the built binary.
 
 **DONE**
+
+---
 
 **5. `IrcClient` write path: `pop_front()` on an already-cleared deque and a dangling `async_write` buffer -- UB.**
 Reported as HIGH by ~4 reviewers. `lib/src/IrcClient.cpp:807-810` arms `async_write` on
@@ -98,6 +106,8 @@ returns -- no re-arm, no error, no close, so the read loop is silently dead. Fix
 
 **DONE**
 
+---
+
 **7. `error_v1` is answered with an `error_v1` -- endless error exchange between two nodes.**
 Reported as HIGH by ~2 reviewers. `node/src/PeerConnection.cpp:652-658`: the established-state dispatch has no
 `error_v1` case, so a received `error_v1` falls into the `else` and is answered with `send_error_v1(...,
@@ -107,6 +117,8 @@ it. Both nodes spin indefinitely. Any ordinary protocol error (a rejected relay,
 type such as `nodeDiscoveryResp_v1`) starts it. Fix: add an explicit `error_v1` case that only logs.
 
 **DONE**
+
+---
 
 **8. Relay: `ttl` unbounded, no msgId dedup, `seenBy` unsigned and strippable -- broadcast storm.**
 Reported as HIGH by ~4 reviewers. `node/src/dqvn-node.cpp:745-768` builds the exclusion set only from the
@@ -132,6 +144,8 @@ and sign `ttl`.
 
 **DONE**
 
+---
+
 **9. Relay of a message from an unknown originator is accepted with no signature check.**
 Reported as HIGH by ~3 reviewers. `node/src/PeerConnection.cpp:538-549` calls only
 `parsed->validate_without_signature()` when no cached key exists for the originator. The comment says this is
@@ -141,6 +155,8 @@ it lets spoofed `qso_v1`/`qsl_v1` enter and propagate. Fix: restrict the unverif
 or track per-connection originator keys and require at least one verified hop.
 
 **NOT A BUG** This is correctly excluded from onehop messages.  See OutboundConnectionManager.cpp lines 897-922.
+
+---
 
 **10. Private key persisted to a world-readable/writable file.**
 Reported as HIGH/MEDIUM by ~3 reviewers. `lib/src/config/Config.cpp:181-200` (`write_file`) opens with
@@ -165,6 +181,8 @@ now sets umask 0077 instead of 0, so anything created without an explicit mode i
 `test_util_files.cpp`, `test_client_cache.cpp`, `test_config.cpp`, `test_peer_cache.cpp` and `test_log.cpp`
 assert the modes and the atomic replacement.
 
+---
+
 **11. Config raw-text editing: commented-out key is matched first; edits silently lost or applied in the wrong scope.**
 Reported as HIGH/MEDIUM by ~3 reviewers. `lib/src/config/Config.cpp:928-1051` (`save_subscribe`) locates keys with
 literal substring search over raw JSONC text. The shipped default (`lib/src/config/DefaultConfig.h` /
@@ -183,6 +201,8 @@ silent no-op.
 
 **DONE**
 
+---
+
 **12. `AesGcm` payload key is derivable without paying the Argon2id work factor.**
 Reported as HIGH by 1 reviewer (crypto core). `lib/src/Qso.cpp:573-574`: the AES-256-GCM key is
 `SHA256(match_hash_b64 + "|" + match_string)`, while `matchHash` is published in the clear two lines later
@@ -192,6 +212,8 @@ oracle. The scheme's hardness is supposed to rest on Argon2id; this bypasses it.
 (inherited, not a port error). Fix: derive the key from the Argon2-hardened secret alone.
 
 **DONE** -- key derivation changed to using secret argon2id output directly
+
+---
 
 **13. The blind-matching secret (`match_string`) is written to the debug log.**
 Reported as HIGH by 1-2 reviewers. `lib/src/Qso.cpp:502`: `Log::debug() << "matchString: " <<
@@ -203,6 +225,8 @@ full "opaque" submission content and the value needed by #12. Also flagged: `Qso
 **NOT A BUG** -- the client has access to all the QSO details.  the user running the client does too, so there is
 no information leakage.
 
+---
+
 **14. Both published key fragments reconstruct the key without a match.**
 Reported as MEDIUM/HIGH by 1-2 reviewers. `lib/src/Qso.cpp:583-592`: `keyfrag1 = HMAC(key, "dqvn_keyfrag_v1|" +
 match_string)`, `keyfrag2 = key XOR keyfrag1`, one fragment published per side. Once both operators submit, the
@@ -213,6 +237,8 @@ it explicitly or bind each fragment to the submitter's signing key.
 **NOT A BUG** -- We want a node to decrypt once there is a matchHash collision.  Once that occurs, a qsl_v1 message
 is published with the details, including the plaintext.  This qsl is then public record.
 
+---
+
 **15. Double free of `EVP_PKEY` on the RSA PEM error path.** Reported as HIGH/MEDIUM/LOW by ~4 reviewers.
 `lib/src/crypto/RsaKeyPair.cpp:291-295` and `:328-332` (`load_private_key_pem`/`load_public_key_pem`): the `nbits
 <= 0` branch calls `EVP_PKEY_free(pkey)` and throws without nulling `pkey`, then the enclosing `catch (...)` frees
@@ -221,6 +247,8 @@ by commit 3916ee5 (keypair refactor). Reachability is low (`EVP_PKEY_bits` retur
 rare) but the code is unambiguously wrong. Fix: delete the in-branch frees or set `pkey = nullptr`.
 
 **DONE**
+
+---
 
 **16. `Timestamp` parsing silently accepts malformed input and UTC offsets as UTC.**
 Reported as MEDIUM/HIGH by ~3 reviewers. `lib/src/Timestamp.cpp:34-63` (`parse_with_formats`) treats any non-zero
@@ -233,6 +261,8 @@ rejects these outright. Note that macOS `strptime()` has different behavior from
 Fix: validate the exact input shape independently of `strptime`.
 
 **DONE**
+
+---
 
 **17. Message signature covers a re-serialization of the payload, not the transmitted bytes -- legitimate messages rejected.**
 Reported as HIGH/MEDIUM by ~3 reviewers. `lib/src/Message.cpp:861-864` recomputes the hash from
@@ -269,6 +299,8 @@ The two error paths that re-parse a rejected frame to recover `msgId` for their 
 they run only on a frame that has already been refused, and all they take from it is the `msgId` to correlate the
 error response.  The check belongs where a message is actually accepted, which is `deserialize()`.
 
+---
+
 **18. `qsl_v1` payload field name mismatch: `matchDate` vs protocol's `qsoDateUtc`.**
 Reported as HIGH by 1-2 reviewers. `lib/src/Message.cpp:665-667`: `QslPayload::validate()` requires
 `qsl.matchDate`, but `protocol.md:439` defines the field as `qsoDateUtc`. Every protocol-conformant `qsl_v1` is
@@ -278,6 +310,8 @@ alias).
 
 **DONE**
 
+---
+
 **19. `Qso::create_submission()` omits the `version` field its own serializer adds.**
 Reported as HIGH by 1-2 reviewers. `lib/src/Qso.cpp:589-593` builds each variant without `"version"`, but
 `HashedQsoVariant::to_json()` (`lib/src/Message.cpp:531`) always emits it and `protocol.md:404-427` requires it.
@@ -285,6 +319,10 @@ The function is documented as producing "the wire-format QSO submission", so a `
 re-serialized with `"version":0` on receipt and (per #17) fails signature verification. The POC generator
 (`dqvn-poc/dqvn_generator.py` ~line 181, `dqvn_generator.cpp:855-858`) also omits it. Fix: set `variant["version"]
 = 0`.
+
+TODO NOW
+
+---
 
 **20. `make test` and `make exes` cannot build from a clean tree; `subdirs` masks sub-make failures so `make`/`make test` report success on a broken tree.**
 Reported as HIGH by ~3 reviewers. (a) `makefiles/rules.mk:23-27`: the `subdirs` recipe is a single shell loop whose
@@ -302,6 +340,8 @@ Part 1: `make test` and `make exes` do not build libraries by design; **NOT A BU
 
 Part 2: Make subdirs now will exit when a sub-make fails. **DONE**
 
+---
+
 **21. Build prerequisites use automatic variables that do not expand -- stale relinks and a `-j` link race.**
 Reported as MEDIUM-HIGH by ~2 reviewers. `makefiles/rules.mk:86,99,113`: `$(BUILDEXES): $($@_OBJS) $($@_LIBS)` and
 `%$(D): $($*_OBJS) $($*_LIBS)` put `$@`/`$*` in prerequisite position, where they are not expanded (no
@@ -315,6 +355,8 @@ link before the archives exist (the reporter could not reproduce the race in 25 
 
 **DONE**
 
+---
+
 **22. `stamp` is guarded on the ambient `$(PWD)`, so `make -C`/unset-PWD builds cannot generate version headers.**
 Reported as MEDIUM-HIGH by ~2 reviewers. `makefiles/rules.mk:183-189`: `ifeq ($(PWD),$(TOPDIR))` is evaluated at
 parse time against the inherited environment. Verified: `make -C /home/claude/dqvn stamp` from another directory
@@ -326,6 +368,8 @@ macOS/BSD) and on unquoted `pwd`.
 
 **DONE**
 
+---
+
 **23. Build is not idempotent; generated version headers live in the source tree.**
 Reported as MEDIUM/LOW by ~2 reviewers. `stamp` is `.PHONY` and `tools/stamp.pl` rewrites the stamp
 unconditionally, so the generated version headers are newer every run. Verified: two consecutive `make -j8` with no
@@ -335,6 +379,8 @@ version headers) write into the source tree rather than `$(OUTDIR)`, so `debug` 
 same files.
 
 **DONE**
+
+---
 
 **24. Cache persistence: non-atomic rewrite, exceptions thrown from async handlers, and per-message disk churn.**
 Reported as MEDIUM/HIGH by ~4 reviewers. `PeerCache::save()`/`write_file` (`lib/src/PeerCache.cpp:429-461`,
@@ -370,6 +416,8 @@ without adding, or clamp/reject an unreasonable `expiresAt`.
 
 **DONE**
 
+---
+
 **26. Numeric JSON fields parsed without integer-type/range checks -- UB and semantic corruption.**
 Reported as MEDIUM by ~4 reviewers. `lib/src/Message.cpp:62` (`issuedAt`), `:64` (`ttl`), `:72` (`expiresAt`),
 `:241`/`:265` (ping/pong `id`), `:409` (`errorNum`) use raw `get<int64_t>()`/`get<int>()`/`get<uint64_t>()` with no
@@ -382,12 +430,16 @@ returning `ERR_BAD_PAYLOAD_JSON`/`ERR_BAD_FIELD`.
 
 **DONE**
 
+---
+
 **27. `SubscribeReqPayload::after` is `int64_t` but parsed as `int` -- post-2038 truncation.**
 Reported as MEDIUM/LOW by ~3 reviewers. `lib/src/Message.cpp:482` uses `opt_int(j, "after", 0)` for a field
 declared `int64_t` (`lib/include/Message.h:233`). Reproduced: `4102444800` -> `-192522496`, so the "only QSLs after
 this time" filter is silently inverted or disabled. Fix: add `opt_int64()` and use it.
 
 **DONE**
+
+---
 
 **28. Client and node identities share one id namespace but two caches; the client cache is consulted first.**
 Reported as MEDIUM by ~2 reviewers. `node/src/PeerConnection.cpp:792-813` and
@@ -397,6 +449,69 @@ Reported as MEDIUM by ~2 reviewers. `node/src/PeerConnection.cpp:792-813` and
 attacker's key for relayed messages attributed to that node -- correctly signed messages from the real node are
 rejected and attacker-forged ones pass. Fix: separate the id spaces, or check the peer cache/node table first and
 reject a clientHello claiming a known node id.
+
+**VERIFIED (reproduced end to end) -- FIXED**
+
+Reproduced with two throwaway repro tests against the live node: a `clientHello_v1` presenting a node-namespace id
+is accepted as a client identity and pinned in `client-info.json`; and with the peer cache already holding
+`peer-node-a` -> key A, a client claiming that id with key B makes the node refuse the genuine node's relayed
+`qso_v1` with `ERR_SIGNATURE_MISMATCH` (27) while accepting and relaying the one signed by key B. Current line
+numbers: `node/src/PeerConnection.cpp:358` (`remote_id_` = header `src`, both hello types), `:376` (the self-id
+gate is gated on `nodeHello_v1` only, so a client may claim this node's own id), `:511-561` (client hello branch:
+TOFU against `client_cache_` only), `:916-933` / `NodeNodeConnectionManager.cpp:523-540` /
+`OutboundConnectionManager.cpp:351-365` (client cache first, then peer cache), `:650` (relayed messages verified
+with that key). The same hole exists in three more places: a `nodeHello_v1` claiming a client's id is advertised
+to third parties as a node (`PeerConnection.cpp:803-805` reads `peer_cache_` only); a hello's payload `id` and
+header `src` were never required to agree (`:358` inbound vs `OutboundConnectionManager.cpp:1378` outbound); and
+nothing ties the presented kind of hello to the dialer's expectation (`OutboundConnectionManager.cpp:1368`).
+
+Plan agreed with the maintainer: make the namespace part of the id's syntax and enforce it, rather than relying on
+cache ordering or on caches never being poisoned.
+
+1. `lib/include/Identity.h` + `lib/src/Identity.cpp`: the grammar, in one place. `N_` = node, `C_` = client, then
+   1..32 characters from `[A-Za-z0-9]`; one spelling per namespace (lowercase `n_`/`c_` are not ids). No further
+   prefixes are reserved now. `generate_node_id()`/`generate_client_id()` (15-character body, as before),
+   `is_valid_node_id()`, `is_valid_client_id()`, `is_valid_id()`, and `identity_type()` returning
+   `std::optional<ConnectionType>` -- the dispatch every id-keyed lookup uses.
+2. New protocol errors `ERR_ID_INVALID` (33) and `ERR_ID_TYPE_MISMATCH` (34) in `ProtocolErrors.h`, mirrored in
+   protocol.md's table.
+3. Validation at every boundary: `Message::validate_without_signature()` checks the format of `src`, `dest` (unless
+   `*`), every `sourceRoute` entry and every `seenBy` entry -- all in *either* namespace, since a source-routed
+   message's final hop may name a client and `seenBy`'s originator may be a client. `NodeHelloPayload::validate()`
+   requires a node id and `ClientHelloPayload::validate()` a client id; `NodeDiscoveryRespPayload::validate()`
+   requires every `nodes[].id` to be a node id, which is what stops a client id being adopted as a node by third
+   parties. Both hello paths additionally require the payload `id` to equal the header `src`; the node's self-id
+   gate now covers any hello, and the dial path requires the peer to present a `nodeHello_v1`.
+4. `originator_pubkey()` in all three places dispatches on `identity_type()`: a client id is looked up in the
+   client store, a node id in the peer store, and never the other way round, so a poisoned entry in the wrong
+   cache is unreachable and lookup order stops being load-bearing.
+5. Config: the generators emit the namespaced ids and `Config::validate()` rejects a `nodeId`/`clientId` whose
+   prefix does not match its field and a `nodeId` equal to the `clientId`, so a bad identity fails at startup
+   instead of producing frames every peer refuses.
+6. Tests: identity grammar and classification; header/hello id validation; the inverted regression tests for the
+   two repros above (client hello refused, genuine node key still trusted, forged message refused); a dialed peer
+   answering `clientHello_v1` refused; a hello whose payload id differs from its header src refused; config
+   validation of prefixes; plus all test fixtures moved into the new grammar.
+
+Not fixed by this, and worth its own item if it matters: first-contact impersonation of a node id the node has
+never met (TOFU binds id -> key on first use, so a prefix cannot help; that is the M8 LoTW/web-of-trust work).
+
+Status: implemented as planned above; lib (547), client (29) and node (112) suites all green. The grammar lives in
+`lib/include/Identity.h`/`lib/src/Identity.cpp` with `lib/tests/test_identity.cpp`; message and hello-payload
+validation in `lib/src/Message.cpp` (`lib/tests/test_message_identity.cpp`); the dial path in
+`lib/src/OutboundConnectionManager.cpp`; the node's hello path and both node-side `originator_pubkey()` lookups in
+`node/src/PeerConnection.cpp` and `node/src/NodeNodeConnectionManager.cpp`; generation and validation in
+`lib/src/config/Config.cpp`. The two repros became inverted regression tests (`testClientHelloCannotClaimANodeId`,
+`testClientCannotClaimANodeIdOrShadowItsKey`), and the rule reported on the wire is `ERR_ID_INVALID` (33) for a
+malformed id and `ERR_ID_TYPE_MISMATCH` (34) for a valid id of the wrong kind, on both the inbound and outbound
+paths.
+
+Migration: an existing `nodeId`/`clientId` in the old flat form (for example `cAbC123dEfG456hIj`) is now refused
+by `Config::validate()`, so a component carrying one exits at startup with a message naming the field. Clearing the
+field lets it regenerate in the new form; a fresh node id only costs its cached TOFU pins (peers re-TOFU on next
+contact), and there is no stored QSO/QSL data to lose yet. Best done before Release 1.0 rather than after.
+
+---
 
 **29. Client subscription and runtime state are keyed by client id, not by connection -- cross-connection wipe and permanent leaks.**
 Reported as MEDIUM by ~5 reviewers. `node/src/PeerConnection.cpp:1370-1375`: `close()` calls
@@ -410,6 +525,10 @@ connection's globs stay in `glob_to_clients_`/`client_to_globs_` forever; repeat
 connection and the index grows without bound. Also an empty `remote_id_` leaves a permanent
 `client_runtime_states_[""]` entry. Fix: key state by `conn_id`, and remove subscriptions regardless of peer type.
 
+TODO NOW
+
+---
+
 **30. No cap on concurrent (including pre-hello) connections.**
 Reported as MEDIUM by ~3 reviewers. `node/src/TcpServer.cpp:249-357`: `do_accept` never checks a count (by design
 per its comment) and `PeerConnection::has_capacity()` counts only `established` connections. A peer can open an
@@ -419,6 +538,8 @@ per-connection overhead is memory/fd exhaustion that `node.maxNodes`/`maxClients
 concurrently tracked connections (and/or per-source-address) and drop excess accepts.
 
 **NOT A BUG**
+
+---
 
 **31. `maxNodes` is not enforced for in-flight outbound dials; the same peer can be dialed concurrently.**
 Reported as MEDIUM by ~2 reviewers. `node/src/NodeNodeConnectionManager.cpp:167-169`: `available = max_nodes_ -
@@ -430,6 +551,8 @@ full of peers that accept TCP but never send a hello, the node opens far more th
 once. Duplicate tracked entries also make `find_open_connection_id(peer)` ambiguous, so
 `close_outbound()`/`on_outbound_disconnected()`/`stop()` can mark or remove the wrong slot.
 
+---
+
 **32. Capacity semantics disagree: `max_nodes == 0` means "unlimited" everywhere except the dialer.**
 Reported as MEDIUM/LOW by ~4 reviewers. `TcpServer.h:58-63`/`:76-79` and
 `PeerConnection.h:241`/`PeerConnection::has_capacity` document 0 as unlimited and the constructors default to 0,
@@ -437,6 +560,8 @@ but `NodeNodeConnectionManager.cpp:167-176` computes `available = max_nodes_ - c
 capacity, dial nothing" -- the exact opposite. `Config::validate()` (`lib/src/config/Config.cpp:1372`) rejects
 `maxNodes <= 0`, so it is not reachable from the daemon config, but the manager contradicts its own callers'
 contract and any direct/test construction with 0.
+
+---
 
 **33. `OutboundConnectionManager`: stale completion handlers and timer cancellations tear down subsequent attempts.**
 Reported as HIGH/MEDIUM by ~4 reviewers. (a) `fail_attempt()` (`:1749-1795`) closes and resets `socket_`
@@ -452,6 +577,8 @@ tcp-timeout expiry land in the same reactor wakeup, the queued timer handler clo
 expiry handler is queued. Fix: a per-attempt generation counter captured by every handler (this also fixes log
 attribution).
 
+---
+
 **34. `OutboundConnectionManager`: `read_buf_` is never cleared between attempts.**
 Reported as MEDIUM by ~2 reviewers. `fail_attempt()` leaves bytes already read into the streambuf, so the next
 attempt's `async_read_until` completes immediately from the leftover and `std::getline` parses the previous
@@ -459,6 +586,8 @@ connection's bytes as the new peer's hello. Trigger: peer A sends two or more fr
 invalid hello plus another frame); the second frame is fed to peer B's hello path, producing a wrong
 `remote_id_`/pubkey or a spurious `send_error_v1`, or writing the wrong identity into the cache. Fix:
 `read_buf_.consume(read_buf_.size())` at the start of each attempt and in `finish_close`.
+
+---
 
 **35. `OutboundConnectionManager` contract mismatches.**
 Reported as MEDIUM/LOW by ~4 reviewers. (a) `stop()` is documented as "Safe to call from any thread (posts through
@@ -476,6 +605,8 @@ post-succeed branch sends `goodbye_v1` with `shouldReconnect = true` (`:228-230`
 away. (e) `maxRetries_ = maxRetries;` (`:192`) assigns an `int` to a `uint32_t`, so a negative value becomes
 4294967295 and the per-pass attempt budget never trips.
 
+---
+
 **36. `OutboundConnectionManager` send paths and the node's handlers are unguarded.**
 Reported as MEDIUM by ~3 reviewers. `Message` construction/serialization inside io handlers is wrapped in try/catch
 in `send_error_v1()`/`send_goodbye_and_close()` but not in the pong reply (`:999`), the discovery request
@@ -492,6 +623,8 @@ try/catch (an invalid-UTF-8 comment/networkParams string makes `dump()` throw), 
 (`relay_callback_(*parsed)`) and `:589` (`send_message(resp)`) are unguarded while their neighbours at
 `:601`/`:615` are wrapped.
 
+---
+
 **37. `IrcClient` completion handlers capture raw `this` and can outlive the object.**
 Reported as MEDIUM/LOW by ~2 reviewers. Every handler is `[this](...)`; the class is not `enable_shared_from_this`.
 `quit()` arms `close_timer_.async_wait([this]...)`, and `~IrcClient()` calls `cancel()`, which *posts* the handler
@@ -501,6 +634,8 @@ Same for the reconnect/rejoin/reclaim timers. Fix: capture a `weak_ptr`, make th
 or `poll()` after `stop()` before destruction.
 
 **DONE**
+
+---
 
 **38. `ComponentState::connection_by_id()` hands out raw pointers into a `std::vector` that mutation invalidates.**
 Reported as MEDIUM/LOW by ~2 reviewers. `lib/src/ComponentState.cpp:66-76` returns `&conn` from `connections_`;
@@ -513,12 +648,16 @@ dereferenced after the erasing call, so this is a latent use-after-free rather t
 vector -- exactly the container whose reallocation invalidates the pointers. Fix: return an id/index and document
 the invalidation.
 
+---
+
 **39. `RSA` key size validated on generation but not on load.**
 Reported as MEDIUM by ~2 reviewers. `lib/src/crypto/RsaKeyPair.cpp:140-142` enforces `1024 <= bits <= 4096`, but
 `from_public_key` (`:109-135`) and `load_public_key_pem` (`:322-342`) and the private-key loaders accept whatever
 `EVP_PKEY_bits()` reports. A peer-supplied public-key PEM used for verify-only could be a 512-bit key
 (weak/forgeable) or an extremely large key (disproportionately expensive verify). `kMinRsaBits = 1024` (`:23`) is
 itself below current guidance. Fix: apply the bound in all loaders and raise the minimum to 2048.
+
+---
 
 **40. `KeyPair::verify` throws on malformed signatures instead of returning false; base64 errors are misreported.**
 Reported as MEDIUM/LOW by ~4 reviewers. `lib/src/crypto/KeyPair.cpp:134-137` throws `std::runtime_error` when
@@ -533,6 +672,8 @@ error-taxonomy/robustness issue. Also `ProtocolException` derives from `std::inv
 ProtocolException&)` does not cover the bare throws. Fix: return false for signature mismatch and normalize the
 base64 error type.
 
+---
+
 **41. `Config::validate()` does not cover several fields its getters read; getters throw `json::type_error`.**
 Reported as MEDIUM by ~2 reviewers. `lib/src/config/Config.cpp:379-382` (`callsign`), `:649-654`
 (`node_comment_raw`), `:677-684` (`node_id`), `:692-699` (`node_key_pair`), `:708-714` (`client_assume_port`),
@@ -542,6 +683,8 @@ Reported as MEDIUM by ~2 reviewers. `lib/src/config/Config.cpp:379-382` (`callsi
 contracts promise (`Config.h:99-101`). Also `lib/include/Config.h:285-286` declares
 `client_connect_timeout()`/`set_client_connect_timeout()` that are never defined anywhere -- an undefined-reference
 link error for any caller (dead API; `validate()` has no corresponding check).
+
+---
 
 **42. `TcpServer` accept loop: no "listener closed" guard and a spinning error re-arm.**
 Reported as HIGH/MEDIUM by ~3 reviewers. `node/src/TcpServer.cpp:249-357`: the only way the loop terminates is
@@ -557,6 +700,8 @@ time, producing repeated failures, one warn log per iteration, no backoff, 100% 
 on `acceptor_.is_open()` either. Fix: add a `closed_` flag checked before the re-arm and before constructing a
 `PeerConnection`, and classify errors so only `try_again`/`would_block`/`too_many_opens`/`system_error` are treated
 as transient.
+
+---
 
 **43. `PeerConnection`: phantom tracked slots, closing-state pinning, and a `shared_ptr` cycle.**
 Reported as MEDIUM/LOW by ~4 reviewers. (a) `~PeerConnection` (`:65-77`) closes the socket and clears the write
@@ -578,6 +723,8 @@ returns before `record_peer_identity()`, so a rejected node is left in the track
 check-then-act with no reservation and no strand anywhere in TcpServer/PeerConnection -- safe only while the node
 runs a single io thread.
 
+---
+
 **44. `sanitize_utf8()` lets invalid UTF-8 through.**
 Reported as MEDIUM/LOW by ~3 reviewers. `lib/src/Util.cpp:125-150` checks only the lead byte's shape (`c <
 min_val`) and that continuation bytes are `10xxxxxx`; it never rejects the RFC 3629 special cases: `E0 80..9F`
@@ -596,6 +743,8 @@ byte, so output length always equals input length. New `lib/tests/test_util_utf8
 safely, and fuzzes with nlohmann::json::dump() as the independent validity authority. Verified against the pre-fix
 code: all seven reported sequences were dump-unsafe there and are safe now.
 
+---
+
 **45. `KeepaliveController`: idle baseline never initialised; `idlePingInterval == 0` not honoured; pong matching is dead code.**
 Reported as MEDIUM/LOW by ~4 reviewers. `lib/src/KeepaliveController.cpp:60`: `last_activity_at_` starts at 0 and
 `notify_received()` is only called for messages dispatched through `dispatch_established` -- never at handshake
@@ -611,6 +760,8 @@ a peer that keeps sending suppresses `is_pong_expired()` indefinitely. Also `Pee
 reports `established` while the connection is pong-expired and about to close. Fix: seed `last_activity_at_` at
 establishment, honour `idlePingInterval == 0`, and either drive `pong_wait` or drop it from the guard.
 
+---
+
 **46. `WriteQueue::on_written()` error path notifies later frames before the failed one.**
 Reported as MEDIUM/LOW by ~3 reviewers. `lib/src/WriteQueue.cpp:134-153`: on error the remaining frames are drained
 and their callbacks invoked at `:143-146`, then `frame.on_write(ec, n)` runs at `:149-150` -- reverse queue order
@@ -618,6 +769,8 @@ relative to the successful path. A re-entrant `send()` from one of those callbac
 failed frame's owner is told (`start_next()` at `:152` then no-ops because `writing_` is already true). Accounting
 stays consistent, so this is a contract/ordering wart rather than corruption. Fix: invoke the failed frame's
 callback before draining the tail, or document the ordering.
+
+---
 
 **47. `PeerCache` reverse-index consistency.**
 Reported as MEDIUM/LOW by ~3 reviewers. (a) `set_peer_id()` (`:533-546`): `auto& id_map = id_to_peer_[network];`
@@ -629,6 +782,8 @@ remain in `peers_`, so `identity_info()`/`identities()` report one arbitrarily; 
 (`:542-546`) erases the old id from the index without checking that the mapping belongs to *this* peer. (c)
 `remove_identity()` clears only `identities_`, not the `id_to_peer_` index. (d) `irc_peer_from_nick()` accepts port
 0. Fix: index by `(id, Peer)`, skip duplicate-id entries with a warning, and clear both indexes.
+
+---
 
 **48. `Base64` passes `size_t` lengths to libcrypto `int` parameters with no bound check.**
 Reported as MEDIUM/LOW by ~3 reviewers. `lib/src/Base64.cpp:43` (`BIO_write`), `:138` (`BIO_new_mem_buf`), `:152`
@@ -642,12 +797,16 @@ decode maps `-`/`_` and `+`/`/` interchangeably and accepts non-canonical traili
 decode to `0x41`), so wire fields are malleable without changing their decoded value. Fix: add the `INT_MAX` guard
 and check the full write length.
 
+---
+
 **49. `Util::read_file` tests the wrong stream; `Config` read path same.**
 Reported as MEDIUM/LOW by ~2 reviewers. `lib/src/Util.cpp:69-73` and `lib/src/config/Config.cpp:171-175`: `contents
 << in.rdbuf(); if (in.bad())` -- the streambuf insertion sets `failbit` on the *destination* `ostringstream`, not
 on `in`, so a read failure after some bytes returns a silently truncated string. A truncated config is then
 reported as a parse error instead of a read error. Fix: check `in` and the destination's state, or read with an
 explicit loop.
+
+---
 
 **50. `random_alphanumeric()` uses one shared non-CSPRNG engine, racy if multi-threaded.**
 Reported as MEDIUM/LOW by ~3 reviewers. `lib/src/Util.cpp:29-51`: `static std::mt19937 rng(std::random_device{}())`
@@ -658,6 +817,8 @@ identities. Latent today (single io thread per process). Fix: `thread_local`, or
 libcrypto for identities.
 
 **NOT A BUG** node and client are single-threaded except for argon2id generation on client.
+
+---
 
 **51. IRC protocol (CR) injection via CTCP replies and `quit()`'s reason.**
 Reported as MEDIUM/LOW by ~3 reviewers. `lib/src/IrcClient.cpp:739` (VERSION reply), `:742` (PING reply), `:592`
@@ -670,6 +831,8 @@ Also `quit(reason)` (`:225-245`) splices an unvalidated reason into `queue_line(
 same check. Latent today (current callers pass literals). Fix: reject CR/LF in these arguments.
 
 **DONE**
+
+---
 
 **52. `dqvn-node.cpp` destruction-order inversion and leaked-context hazards.**
 Reported as MEDIUM/LOW by ~2 reviewers. `irc_clients` is declared at `:505` and `peer_cache` at `:562`; C++
@@ -684,6 +847,8 @@ still holds their handlers, and `~NodeNodeConnectionManager::stop()` issues good
 context. Anything that later restarts or un-leaks that context will hit use-after-free. Fix: declare `irc_clients`
 after the caches (or stop/destroy the IRC clients first).
 
+---
+
 **53. SIGINT/SIGTERM wait is armed once and never re-armed.**
 Reported as MEDIUM/LOW by ~2 reviewers. `dqvn-node.cpp:511-514`: `signals.async_wait([...](const error_code& ec,
 int signum) { if (ec) return; ... })` -- if the wait ever completes with `ec` set, the node neither shuts down nor
@@ -693,6 +858,8 @@ so this is defensive-only. Fix: re-arm (or `io.stop()`) on the error path. Also 
 `close_all()` (`:525`) before `io.stop()` (`:545`), leaving a 200 ms window in which the accept handler can re-arm
 against a closed acceptor (see #42).
 
+---
+
 **54. `NodeState` has no synchronization and hands out raw pointers.**
 Reported as MEDIUM/LOW by ~2 reviewers. `connections_`, `closers_`, `glob_to_clients_`, `client_to_globs_`,
 `client_runtime_states_` are all mutated from connection handlers with no mutex. Safe only because the daemon runs
@@ -700,6 +867,8 @@ a single `io.run()` and the only other thread-touching service (the Asio resolve
 assumption the code neither enforces nor documents. Adding a second `io.run()` thread, or moving the diagnostic
 dump off io, turns every container into a data race. `NodeState::client_runtime_state()` (`NodeState.cpp:246-253`)
 returns a raw pointer into `client_runtime_states_`, invalidated by any add/remove for the same id.
+
+---
 
 **55. `Qso`/POC interop divergences.**
 Reported as MEDIUM/LOW by ~2 reviewers. (a) `lib/include/Qso.h:158` claims the output is "byte-compatible with the
@@ -716,6 +885,8 @@ logged with stray whitespace on one side never matches and `Qso::validate()` (`:
 `validate()`, so a band/mode that `normalize()` could not map onto the ADIF enumerations is still hashed and
 published though it can never validate.
 
+---
+
 **56. `HashProfile::get_for_timestamp()` reads an uninitialized `struct tm`.**
 Reported as MEDIUM/LOW by ~2 reviewers. `lib/src/HashProfile.cpp:127`: `struct tm tm_buf;` is used at `:128-131`
 without initialization (`tm_buf.tm_year` read at `:131`). Benign today because both platform `gmtime`
@@ -724,6 +895,8 @@ implementations fill the whole struct, but inconsistent with `Timestamp.cpp:44`/
 `struct tm tm_buf = {};`.
 
 **FIXED**
+
+---
 
 **57. `WindowsPlatform`: Winsock refcount leak and a daemonize marker failure mode.**
 Reported as LOW/MEDIUM by ~2 reviewers. (a) `WindowsPlatform.cpp:191-197`: `WSAStartup()` is called on every
@@ -742,6 +915,8 @@ and private key PEM relative to the CWD, and because `daemonize()` chdirs to "/"
 `/.config/dqvn` while the pre-fork process read from the start directory -- the identity written before and after
 the fork can diverge.
 
+---
+
 **58. `PosixPlatform`: unchecked `dup2`/`close`, list leaks on the throw path, and `umask(0)`.**
 Reported as LOW/MEDIUM by ~3 reviewers. `lib/src/PosixPlatform.cpp:237-241`: the three `dup2()` calls and the
 `close()` calls are unchecked, contrary to the project's convention; a failed `dup2` leaves the daemon with
@@ -750,6 +925,8 @@ at `:227-228` already closed fds 0-2, so the diagnostic goes to a closed stream.
 and `:160-178`: `freeifaddrs(list)`/`freeaddrinfo(list)` are reached only on the normal path, so a `std::bad_alloc`
 from `addresses.push_back` leaks the OS-allocated list; same shape in `WindowsPlatform.cpp:120-171`. `:217`:
 `umask(0)` is never restored and no daemon write path passes a mode (see #10).
+
+---
 
 **59. `PublicIpAddress`: over-broad IPv6 prefix and an unbounded ipify fetch.**
 Reported as LOW/MEDIUM by ~2 reviewers. (a) `lib/src/PublicIpAddress.cpp:70`: `"3ff0::/12"` is labelled the IPv6
@@ -772,9 +949,13 @@ issue was **retracted** by a later reviewer as hallucinated -- no such function 
 `ClientInfo` for an unknown id, contradicting the comment. Private and unused today, but a lookup would create a
 bogus empty-id entry that `save()` serializes and `add()` refuses to correct.
 
+---
+
 **61. `ProtocolErrors::protocol_error_message()` returns an empty string for an unknown code.**
 `lib/src/ProtocolErrors.cpp:73-76`: `what()` becomes `"[7] : detail"` -- no canonical text, so a wire error cannot
 be reconstructed from the local code alone. The map currently covers all `ERR_*` in the header.
+
+---
 
 **62. Missing `.PHONY` declarations.**
 Reported by ~2 reviewers. `makefiles/rules.mk:7,8,14,130,151,168` (`all`, `default`, `prep`, `libs`, `exes`,
@@ -782,6 +963,8 @@ Reported by ~2 reviewers. `makefiles/rules.mk:7,8,14,130,151,168` (`all`, `defau
 `Makefile:14,16` (`run`, `stop`, `run-node`, `stop-node`) omit `.PHONY`. A file or directory with one of these
 names makes the target a no-op; `objs`/`libs`/`run` are plausible directory names. Verified with a synthetic
 makefile: a file named `all` makes make report `'all' is up to date` and skip the entire build.
+
+---
 
 **63. `OUTDIR` is a prerequisite with no rule; `depend`/`objs`/`libs`/`exes` fail on a fresh tree.**
 Reported by ~2 reviewers. `makefiles/rules.mk:214`: `depend: $(OUTDIR) ...` names `$(OUTDIR)` but no rule creates
@@ -791,11 +974,15 @@ the directory prints `No rule to make target 'out/<build>-<os>'`. There is no or
 preprocessing run silently omits that unit's header list from `out/.../depend` -- later edits to those headers no
 longer force a recompile.
 
+---
+
 **64. "BUILD not set" guard exists only in `outdirs`.**
 `makefiles/rules.mk:36-40`. `test`/`objs`/`depend`/`libs`/`exes` do not depend on it, so `make BUILD= libs` uses
 `OUTDIR=out/-linux` and fails later with a confusing compiler/linker error. Also `makefiles/os.sh` yields "unknown"
 for an unrecognized `uname -s`, after which `start.mk:17` includes a nonexistent `makefiles/unknown.mk`, producing
 a confusing include error.
+
+---
 
 **65. `wsl` (win64) build cannot link.**
 Reported as MEDIUM by ~2 reviewers. (a) `makefiles/rules.mk:87-110` with `client/src/Makefile:33,39`,
@@ -808,11 +995,15 @@ platform suffix (`dqvn-node$E`) so the target is `dqvn-node.exe`, but the per-ta
 wsl the Config and crypto archives are omitted from the `libdqvn` link -- unresolved symbols in the DLL. A `_wsl`
 entry mirroring `_linux` is all that is missing.
 
+---
+
 **66. `makefiles/lib/*.mk` run `pkgconf` with no error check.**
 `nl_json.mk:8-9`, `crypto.mk:9-10`, `argon2.mk:8-9`, `cppunit.mk:8-9`: a missing `pkgconf`/package silently yields
 empty flags and a much later link error. Related: the Linux CI install step
 (`.github/workflows/buildAction.yml:37`) does not install `pkgconf`/`pkg-config` although the build shells out to
 it (the macOS step at `:41` and the dev Dockerfile do).
+
+---
 
 **67. Shell script defects.**
 Reported by ~2 reviewers. (a) `decode.sh:1` is `#/bin/sh` (missing `!`) -- not a valid shebang, `execve` fails with
@@ -825,9 +1016,13 @@ DeepSeek `sk-f601...`). The file is untracked and excluded by the *parent* `/hom
 in git history, but the repo's own `.gitignore` does not cover it -- moving or copying it into the tree would
 commit the secrets.
 
+---
+
 **68. CI workflows do not gate pull requests.**
 `.github/workflows/check_whitespace.yml:4` and `check_crlf.yml:4` use `on: push` only, unlike `buildAction.yml`
 (`push` + `pull_request`), so the whitespace/CRLF checks do not run on PRs.
+
+---
 
 **69. Test suite: non-hermetic, tautological, and timing-dependent assertions.**
 Reported by ~2 reviewers. (a) `client/tests/test_client.cpp` `SubmissionSuite` (`:641`,`:695`,`:756`) and
