@@ -330,6 +330,8 @@ other problem.  Uses source routing.
 | 30 | `ERR_MESSAGEID_INVALID`    | msgId was already seen (duplicate or replay) |
 | 31 | `ERR_NONCE_INVALID`        | nonce was already seen (replay) |
 | 32 | `ERR_SEENBY_INVALID`       | seenBy is absent, empty, or its last entry is not the peer the message arrived from |
+| 33 | `ERR_ID_INVALID`           | an id is malformed, or a hello's payload id and header src disagree |
+| 34 | `ERR_ID_TYPE_MISMATCH`     | a valid id names the wrong kind of component here |
 | 40 | `ERR_NETWORK_MISMATCH`     | networkParams incompatible differences |
 | 41 | `ERR_HELLO_TIMEOUT`        | no valid hello received within timeout |
 | 42 | `ERR_CLIENT_AUTH_FAIL`     | client public key does not match stored TOFU identity |
