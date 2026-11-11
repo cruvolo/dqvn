@@ -18,6 +18,7 @@
 
 #include "Base64.h"
 #include "Bytes.h"
+#include "Identity.h"
 #include "Log.h"
 #include "ProtocolErrors.h"
 #include "Util.h"
@@ -360,6 +361,16 @@ parse_rejecting_duplicate_keys(const std::string& text, const char* what)
     }
 }
 
+// The detail for an id that failed validation: names the field, quotes the
+// value, and says what an id looks like, so a log or a peer's error report
+// says which field was wrong and why.
+std::string
+invalid_id_detail(const std::string& field, const std::string& value)
+{
+    return field + " \"" + value + "\" is not a valid component id "
+           "(\"N_\" for a node, \"C_\" for a client, then 1-32 alphanumeric characters)";
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -418,6 +429,12 @@ NodeHelloPayload::validate() const
         return "nodeHello_v1: publicKey is empty";
     if (listeningOn.empty())
         return "nodeHello_v1: listeningOn is empty";
+    // A node hello may only claim a node id: the id names the namespace whose
+    // cache the peer will be filed in, so a client id here would file a node
+    // under a client's name.
+    if (!is_valid_node_id(id))
+        return "nodeHello_v1: id \"" + id + "\" is not a valid node id "
+               "(\"N_\" then 1-32 alphanumeric characters)";
     return check_shard_state("nodeHello_v1", shardBitmask, shardValue);
 }
 
@@ -458,6 +475,11 @@ ClientHelloPayload::validate() const
         return "clientHello_v1: id is empty";
     if (publicKey.empty())
         return "clientHello_v1: publicKey is empty";
+    // A client hello may only claim a client id, for the same reason a node
+    // hello may only claim a node id.
+    if (!is_valid_client_id(id))
+        return "clientHello_v1: id \"" + id + "\" is not a valid client id "
+               "(\"C_\" then 1-32 alphanumeric characters)";
     return "";
 }
 
@@ -740,6 +762,11 @@ NodeDiscoveryRespPayload::validate() const
             return "nodeDiscoveryResp_v1: node has publicKey but no id";
         if (!n.id.empty() && n.publicKey.empty())
             return "nodeDiscoveryResp_v1: node has id but no publicKey";
+        // A discovery response advertises nodes, so an id it carries must be
+        // a node id; a client id here would seed a peer cache with a client.
+        if (!n.id.empty() && !is_valid_node_id(n.id))
+            return "nodeDiscoveryResp_v1: node id \"" + n.id + "\" is not a valid node id "
+                   "(\"N_\" then 1-32 alphanumeric characters)";
         const std::string shard_error =
             check_shard_state("nodeDiscoveryResp_v1", n.shardBitmask, n.shardValue);
         if (!shard_error.empty())
@@ -1188,6 +1215,34 @@ Message::validate_without_signature(int max_clock_skew,
     // destination is the broadcast wildcard.
     if (header_.dest != "*" && header_.src == header_.dest) {
         throw ProtocolException(ERR_SRC_DEST_LOOPBACK, "src and dest are identical");
+    }
+
+    // Every id-bearing header field must be a syntactically valid component
+    // id.  An id is used as a cache key and written to logs, so a malformed
+    // one must be refused here, before it can reach either as an unvalidated
+    // string.  src and dest may name either kind of component; so may a
+    // sourceRoute entry (its last hop may be a client) and a seenBy entry
+    // (its first is the originator, which may be a client).
+    if (!is_valid_id(header_.src)) {
+        throw ProtocolException(ERR_ID_INVALID, invalid_id_detail("src", header_.src));
+    }
+    if (header_.dest != "*" && !is_valid_id(header_.dest)) {
+        throw ProtocolException(ERR_ID_INVALID, invalid_id_detail("dest", header_.dest));
+    }
+    for (std::size_t i = 0; i < header_.sourceRoute.size(); ++i) {
+        if (!is_valid_id(header_.sourceRoute[i])) {
+            throw ProtocolException(
+                ERR_ID_INVALID,
+                invalid_id_detail("sourceRoute[" + std::to_string(i) + "]",
+                                  header_.sourceRoute[i]));
+        }
+    }
+    for (std::size_t i = 0; i < header_.seenBy.size(); ++i) {
+        if (!is_valid_id(header_.seenBy[i])) {
+            throw ProtocolException(
+                ERR_ID_INVALID,
+                invalid_id_detail("seenBy[" + std::to_string(i) + "]", header_.seenBy[i]));
+        }
     }
 
     // A zero or negative TTL could not have been set by a well-behaved

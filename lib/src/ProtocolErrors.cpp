@@ -61,6 +61,8 @@ protocol_error_message(int err)
         {ERR_MESSAGEID_INVALID,     "Message ID was already seen"},
         {ERR_NONCE_INVALID,         "Nonce was already seen"},
         {ERR_SEENBY_INVALID,        "seenBy does not name the peer the message arrived from"},
+        {ERR_ID_INVALID,            "Component id is malformed or does not match the message identity"},
+        {ERR_ID_TYPE_MISMATCH,      "Component id names the wrong kind of component"},
 
         // Protocol-level semantic errors
         {ERR_NETWORK_MISMATCH,      "Network parameters differ from local configuration"},

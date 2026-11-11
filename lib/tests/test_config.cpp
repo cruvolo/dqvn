@@ -83,6 +83,12 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testHashProfilesFromNestedParams);
     CPPUNIT_TEST(testNetworkRoundTrip);
     CPPUNIT_TEST(testBadConfigThrows);
+    CPPUNIT_TEST(testNodeIdRejectsClientPrefix);
+    CPPUNIT_TEST(testClientIdRejectsNodePrefix);
+    CPPUNIT_TEST(testNodeAndClientIdMustDiffer);
+    CPPUNIT_TEST(testValidNamespacedIdsAccepted);
+    CPPUNIT_TEST(testNodeIdWithoutPrefixRejected);
+    CPPUNIT_TEST(testIdBodyTooLongRejected);
     CPPUNIT_TEST(testLogDirPlaceholderResolved);
     CPPUNIT_TEST(testAdvertiseAddrOptional);
     CPPUNIT_TEST(testNodeCommentCallsignSubstitution);
@@ -140,6 +146,12 @@ public:
     void testHashProfilesFromNestedParams();
     void testNetworkRoundTrip();
     void testBadConfigThrows();
+    void testNodeIdRejectsClientPrefix();
+    void testClientIdRejectsNodePrefix();
+    void testNodeAndClientIdMustDiffer();
+    void testValidNamespacedIdsAccepted();
+    void testNodeIdWithoutPrefixRejected();
+    void testIdBodyTooLongRejected();
     void testLogDirPlaceholderResolved();
     void testAdvertiseAddrOptional();
     void testNodeCommentCallsignSubstitution();
@@ -418,6 +430,76 @@ ConfigSuite::testBadConfigThrows()
 
     write_text(path, "{ \"network\": \"test\", \"node\": { \"advertiseAddr\": "
                      "[\"1.2.3.4:16230\", 5] } }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+}
+
+// Ids are namespaced by component kind: a node id must carry the "N_" prefix,
+// so a client id in node.nodeId is rejected at load time rather than producing
+// frames every peer refuses.
+void
+ConfigSuite::testNodeIdRejectsClientPrefix()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    write_text(path, "{ \"node\": { \"nodeId\": \"C_client1\" } }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+}
+
+// The converse: a node id in client.clientId is rejected.
+void
+ConfigSuite::testClientIdRejectsNodePrefix()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    write_text(path, "{ \"client\": { \"clientId\": \"N_node1\" } }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+}
+
+// The two identity fields must not name the same component.
+void
+ConfigSuite::testNodeAndClientIdMustDiffer()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    write_text(path,
+               "{ \"node\": { \"nodeId\": \"N_same\" }, "
+               "  \"client\": { \"clientId\": \"N_same\" } }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+}
+
+// A correctly namespaced pair loads and reads back through the getters.
+void
+ConfigSuite::testValidNamespacedIdsAccepted()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    write_text(path,
+               "{ \"node\": { \"nodeId\": \"N_node1\" }, "
+               "  \"client\": { \"clientId\": \"C_client1\" } }");
+    dqvn::config::Config cfg(path.string());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_node1"), cfg.node_id());
+    CPPUNIT_ASSERT_EQUAL(std::string("C_client1"), cfg.client_id());
+}
+
+// An id with no namespace prefix is rejected: the prefix is what says which
+// kind of component may claim the id.
+void
+ConfigSuite::testNodeIdWithoutPrefixRejected()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    write_text(path, "{ \"node\": { \"nodeId\": \"node1\" } }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+}
+
+// The body after the prefix is bounded: 33 characters is too long, 32 is fine.
+void
+ConfigSuite::testIdBodyTooLongRejected()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    const std::string body32(32, 'a');
+    const std::string body33(33, 'a');
+
+    write_text(path, "{ \"node\": { \"nodeId\": \"N_" + body32 + "\" } }");
+    dqvn::config::Config cfg(path.string());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_") + body32, cfg.node_id());
+
+    write_text(path, "{ \"node\": { \"nodeId\": \"N_" + body33 + "\" } }");
     CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
 }
 

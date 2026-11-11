@@ -39,6 +39,14 @@ uniquely on the network.  The ID will be used in the src/dest fields of the
 header, in source routing, seenBy, etc.  The key pair will be used for the
 signature.
 
+An ID is namespaced by the kind of component it names: a node ID begins with
+`N_`, a client ID with `C_`, and the rest is 1 to 32 alphanumeric characters
+(`A-Z`, `a-z`, `0-9`).  The prefix says what kind of component may claim the
+ID, so the two namespaces are disjoint.  A hello whose payload `id` differs
+from its header `src`, or whose ID is in the other namespace, is refused.  IDs
+appear in the `src`, `dest`, `sourceRoute`, and `seenBy` header fields and in
+`msgId`.
+
 ### Framing
 
 Each message is a single JSON object, serialized compactly (no whitespace

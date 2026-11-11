@@ -249,6 +249,13 @@ public:
     // Must be set before start().
     void set_originator_key_lookup(OriginatorKeyLookup lookup);
 
+    // The public key (PEM) known for the identity `id`: through the installed
+    // OriginatorKeyLookup when one is set, otherwise this manager's own peer
+    // cache.  nullopt when the key is not known.  The lookup dispatches on the
+    // id's namespace: this manager's cache holds node identities only, so a
+    // client id is never looked up there.
+    std::optional<std::string> originator_pubkey(const std::string& id) const;
+
     // True when between start() and a successful or exhausted callback.
     bool running() const { return running_; }
 
@@ -390,11 +397,6 @@ private:
 
     // Succeed: record the connect in cache, invoke the handler, stop.
     void succeed(const std::string& remote_id);
-
-    // The public key (PEM) known for the identity `id`: through the installed
-    // OriginatorKeyLookup when one is set, otherwise this manager's own peer
-    // cache.  nullopt when the key is not known.
-    std::optional<std::string> originator_pubkey(const std::string& id) const;
 
     // Close the socket, drop anything still queued for it, and report the end
     // of the connection to the owner.  Called once the goodbye queued by

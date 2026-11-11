@@ -20,6 +20,7 @@
 
 #include "Base64.h"
 #include "DefaultConfig.h"
+#include "Identity.h"
 #include "Log.h"
 #include "Platform.h"
 
@@ -1570,20 +1571,16 @@ Config::save_subscribe(const std::string& path) const
     dqvn::Platform::instance().write_file_atomic(path, edited);
 }
 
-std::string
-Config::generate_id(const char* prefix)
-{
-    return std::string(prefix) + dqvn::random_alphanumeric(15);
-}
-
 void
 Config::generate_node_identity(const std::string& path)
 {
-    // On first startup the node has no identity: generate a random
-    // alphanumeric ID and an Ed25519 signing keypair, persist them to the
-    // config file (preserving comments via save_identity()), and log what
-    // was generated.  The caller must have initialized Log first.
-    const std::string id = generate_id("n");
+    // On first startup the node has no identity: generate a fresh node id
+    // ("N_" followed by random alphanumerics) and an Ed25519 signing keypair,
+    // persist them to the config file (preserving comments via
+    // save_identity()), and log what was generated.  The id is namespaced by
+    // component kind so a client can never claim it (see Identity.h).  The
+    // caller must have initialized Log first.
+    const std::string id = dqvn::generate_node_id();
     Log::info() << "generated new node identity: " << id;
     const crypto::Ed25519KeyPair keypair = crypto::Ed25519KeyPair::generate();
     const std::string pem = keypair.private_key_pem();
@@ -1595,7 +1592,9 @@ Config::generate_node_identity(const std::string& path)
 void
 Config::generate_client_identity(const std::string& path)
 {
-    const std::string id = generate_id("c");
+    // A fresh client id ("C_" followed by random alphanumerics), namespaced so
+    // a node can never claim it (see Identity.h).
+    const std::string id = dqvn::generate_client_id();
     Log::info() << "generated new client identity: " << id;
     const crypto::Ed25519KeyPair keypair = crypto::Ed25519KeyPair::generate();
     const std::string pem = keypair.private_key_pem();
@@ -1985,6 +1984,33 @@ Config::validate() const
         const int port = client["assumePort"].get<int>();
         if (port < 1 || port > 65535)
             throw std::runtime_error("\"client.assumePort\" must be in 1-65535");
+    }
+
+    // Identity ids are namespaced by component kind: a node id begins with
+    // "N_" and a client id with "C_", so an id says what may claim it (see
+    // Identity.h).  An absent, null, or empty id is the first-run state that
+    // generates one; anything else must be valid in its own namespace, and the
+    // two must not name the same component.
+    if (node.contains("nodeId") && node["nodeId"].is_string()
+            && client.contains("clientId") && client["clientId"].is_string()
+            && !node["nodeId"].get<std::string>().empty()
+            && node["nodeId"].get<std::string>() == client["clientId"].get<std::string>())
+        throw std::runtime_error("\"node.nodeId\" and \"client.clientId\" must not be the same id");
+    if (node.contains("nodeId") && !node["nodeId"].is_null()) {
+        if (!node["nodeId"].is_string())
+            throw std::runtime_error("\"node.nodeId\" must be a string");
+        const std::string id = node["nodeId"].get<std::string>();
+        if (!id.empty() && !dqvn::is_valid_node_id(id))
+            throw std::runtime_error(
+                "\"node.nodeId\" must be a node id (\"N_\" followed by 1-32 alphanumeric characters)");
+    }
+    if (client.contains("clientId") && !client["clientId"].is_null()) {
+        if (!client["clientId"].is_string())
+            throw std::runtime_error("\"client.clientId\" must be a string");
+        const std::string id = client["clientId"].get<std::string>();
+        if (!id.empty() && !dqvn::is_valid_client_id(id))
+            throw std::runtime_error(
+                "\"client.clientId\" must be a client id (\"C_\" followed by 1-32 alphanumeric characters)");
     }
 
     // If present and non-null, subscribe must be an array of strings.

@@ -64,6 +64,16 @@ namespace
             line.pop_back();
         return line;
     }
+
+    // An installed originator key lookup that knows one client id.  Used to
+    // show that the owner's resolver is consulted before the manager's own
+    // peer cache, and for ids of either namespace.
+    std::optional<std::string> lookup_client_key(const std::string& id)
+    {
+        if (id == "C_cachedclient1")
+            return std::string("lookup-key");
+        return std::nullopt;
+    }
 }
 
 class OutboundValidationSuite : public CppUnit::TestFixture
@@ -72,12 +82,14 @@ class OutboundValidationSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSrcMismatchRejected);
     CPPUNIT_TEST(testRelayedMessageVerifiedAgainstOriginatorKey);
     CPPUNIT_TEST(testErrorV1IsNotAnsweredWithErrorV1);
+    CPPUNIT_TEST(testOriginatorPubkeyDispatchesOnNamespace);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testSrcMismatchRejected();
     void testRelayedMessageVerifiedAgainstOriginatorKey();
     void testErrorV1IsNotAnsweredWithErrorV1();
+    void testOriginatorPubkeyDispatchesOnNamespace();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundValidationSuite);
@@ -425,4 +437,59 @@ OutboundValidationSuite::testErrorV1IsNotAnsweredWithErrorV1()
 
     mgr->stop();
     listener.acceptor().close();
+}
+
+void
+OutboundValidationSuite::testOriginatorPubkeyDispatchesOnNamespace()
+{
+    using namespace dqvn;
+
+    // The originator key lookup dispatches on the id's namespace.  This
+    // manager's peer cache holds node identities only, so a node id is looked
+    // up there and a client id is not -- even when the cache happens to hold
+    // an entry under that exact string.  Consulting the cache for any id is
+    // the ordering bug that let an id of one kind reach an entry of the other.
+    ScratchPeerCache scratch("dqvn-ocm-originator-pubkey-test");
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(
+        io, scratch.cache(), "test");
+
+    // A node id: the cached key is returned.
+    const std::string node_key =
+        crypto::Ed25519KeyPair::generate().public_key_pem();
+    scratch.cache().add_identity("test", "N_cachednode1", node_key);
+    const std::optional<std::string> node_result =
+        mgr->originator_pubkey("N_cachednode1");
+    CPPUNIT_ASSERT_MESSAGE("a cached node id has a key", node_result.has_value());
+    CPPUNIT_ASSERT_EQUAL(node_key, *node_result);
+
+    // A client id: never looked up in the node peer cache, even though an
+    // entry of that name exists.
+    const std::string client_key =
+        crypto::Ed25519KeyPair::generate().public_key_pem();
+    scratch.cache().add_identity("test", "C_cachedclient1", client_key);
+    CPPUNIT_ASSERT_MESSAGE(
+        "a client id is not looked up in the node peer cache",
+        !mgr->originator_pubkey("C_cachedclient1").has_value());
+
+    // A malformed id names nothing, even with a cache entry under that exact
+    // string.
+    scratch.cache().add_identity("test", "not-an-id", client_key);
+    CPPUNIT_ASSERT_MESSAGE(
+        "a malformed id names nothing",
+        !mgr->originator_pubkey("not-an-id").has_value());
+
+    // An unknown node id has no key.
+    CPPUNIT_ASSERT_MESSAGE(
+        "an unknown node id has no key",
+        !mgr->originator_pubkey("N_unknownnode1").has_value());
+
+    // An installed lookup is the first choice, for either namespace: the
+    // owner's resolver covers both caches.
+    mgr->set_originator_key_lookup(lookup_client_key);
+    const std::optional<std::string> lookup_result =
+        mgr->originator_pubkey("C_cachedclient1");
+    CPPUNIT_ASSERT_MESSAGE("the installed lookup is consulted",
+                           lookup_result.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("lookup-key"), *lookup_result);
 }

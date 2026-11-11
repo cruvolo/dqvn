@@ -6,6 +6,7 @@
 
 #include <Base64.h>
 #include <Bytes.h>
+#include <Identity.h>
 #include <Log.h>
 #include <Message.h>
 #include <ProtocolErrors.h>
@@ -353,10 +354,22 @@ OutboundConnectionManager::originator_pubkey(const std::string& id) const
     if (id.empty())
         return std::nullopt;
 
+    // The installed lookup is the owner's own resolver (a node covers both its
+    // peer and client caches there), so it is the first and only choice when
+    // present.
     if (originator_key_lookup_)
         return originator_key_lookup_(id);
 
-    // No lookup installed: the manager's own peer cache is all it has.
+    // No lookup installed: the manager's own peer cache is all it has, and
+    // that cache holds node identities only.  Dispatch on the id's namespace
+    // instead of consulting the cache for whatever id arrived: a client id
+    // must not be looked up here at all, and an id that is not valid names
+    // nothing.  The old order -- try the cache for any id -- is what let an
+    // id of one kind reach an entry of the other in the shared namespace.
+    const std::optional<ConnectionType> kind = dqvn::identity_type(id);
+    if (!kind || *kind != ConnectionType::node)
+        return std::nullopt;
+
     if (const std::optional<PeerInfo> peer = cache_.identity_info(network_, id)) {
         if (!peer->pubkey.empty())
             return peer->pubkey;
@@ -744,8 +757,9 @@ OutboundConnectionManager::on_message_read(const boost::system::error_code& ec,
     // A node-to-node peer that presents this component's own identity is this
     // node reaching itself: its own advertised address was cached as a peer.
     // Drop the connection now -- before sending our nodeHello_v1 response --
-    // and mark the peer so it is never dialed again.  (A client's id never
-    // matches a node's, so the node gate keeps this inert on the client path.)
+    // and mark the peer so it is never dialed again.  The client path cannot
+    // reach this gate: Identity.h gives nodes and clients disjoint id
+    // namespaces, so a client id can never equal a node id.
     if (type_ == ConnectionType::node
         && remote_type_ == ConnectionType::node
         && state_ != nullptr
@@ -1381,6 +1395,52 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
     // ProtocolException is thrown later in this function (e.g. on pubkey
     // mismatch).  fail_attempt() clears it on cleanup.
     remote_id_ = remote_id;
+
+    // A hello carries its identity twice: the payload's "id" and the frame
+    // header's "src".  They must name the same component.  A hello that
+    // claims two identities has no single identity to trust, and the two ends
+    // of a connection must not read the id from different fields.
+    const std::string& header_src = msg.header().src;
+    if (remote_id != header_src) {
+        throw ProtocolException(ERR_ID_INVALID,
+            "hello payload id \"" + remote_id
+            + "\" does not match header src \"" + header_src + "\"");
+    }
+
+    // An id that is not a valid component id at all is refused as malformed;
+    // a valid id that names the other kind of component is a type mismatch.
+    // The inbound node path draws the same distinction, so a peer sees one
+    // error number per rule whichever end refuses it.
+    if (!is_valid_id(remote_id)) {
+        throw ProtocolException(ERR_ID_INVALID,
+            "hello carries id \"" + remote_id
+            + "\", which is not a valid component id");
+    }
+
+    // The id's namespace must match the hello type: a nodeHello_v1 names a
+    // node and a clientHello_v1 names a client.  Without this a client could
+    // present a node's id (or a node a client's id) and have it filed in the
+    // other kind's cache.
+    if (msg_type == "nodeHello_v1") {
+        if (!is_valid_node_id(remote_id)) {
+            throw ProtocolException(ERR_ID_TYPE_MISMATCH,
+                "nodeHello_v1 carries id \"" + remote_id
+                + "\", which names a client, not a node");
+        }
+    } else if (!is_valid_client_id(remote_id)) {
+        throw ProtocolException(ERR_ID_TYPE_MISMATCH,
+            "clientHello_v1 carries id \"" + remote_id
+            + "\", which names a node, not a client");
+    }
+
+    // This manager only ever dials a node: both a node and a client dial a
+    // node, and a node answers with nodeHello_v1.  A peer that answers with
+    // clientHello_v1 is not the kind of component this connection is for.
+    if (msg_type == "clientHello_v1") {
+        throw ProtocolException(ERR_ID_TYPE_MISMATCH,
+            "dialed peer answered with clientHello_v1 (id \"" + remote_id
+            + "\"); this manager dials nodes");
+    }
 
     Log::debug() << "outbound connection manager: hello from " << remote_id;
 

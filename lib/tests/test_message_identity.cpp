@@ -1,0 +1,297 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
+//
+// The component-id checks on the wire: every id-bearing header field must be a
+// valid id in one of the two namespaces, and each hello (and a discovery
+// response's node entries) must name the kind of component it claims to be.
+// These tests pin where the checks fire and which error they report, so a
+// malformed or wrong-namespace id cannot reach an id-keyed lookup or a log.
+
+#include <cppunit/extensions/HelperMacros.h>
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "Message.h"
+#include "ProtocolErrors.h"
+
+#include "test_message_common.h"
+
+using dqvn_test::make_test_state;
+
+// A valid one-hop message from `state`, used as the base for header mutations.
+static dqvn::Message
+make_ping_message(const dqvn::ComponentState& state)
+{
+    auto payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 1;
+    return dqvn::Message(std::move(payload), state, "*");
+}
+
+// ---------------------------------------------------------------------------
+// MessageIdentitySuite: id validation in the header and the hello payloads
+// ---------------------------------------------------------------------------
+
+class MessageIdentitySuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(MessageIdentitySuite);
+    CPPUNIT_TEST(testValidSrcAccepted);
+    CPPUNIT_TEST(testMalformedSrcRefused);
+    CPPUNIT_TEST(testDestWildcardAccepted);
+    CPPUNIT_TEST(testMalformedDestRefused);
+    CPPUNIT_TEST(testSourceRouteAcceptsEitherNamespace);
+    CPPUNIT_TEST(testMalformedSourceRouteRefused);
+    CPPUNIT_TEST(testSeenByAcceptsClientOriginator);
+    CPPUNIT_TEST(testMalformedSeenByRefused);
+    CPPUNIT_TEST(testNodeHelloRequiresNodeId);
+    CPPUNIT_TEST(testClientHelloRequiresClientId);
+    CPPUNIT_TEST(testDiscoveryRespRequiresNodeIds);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testValidSrcAccepted();
+    void testMalformedSrcRefused();
+    void testDestWildcardAccepted();
+    void testMalformedDestRefused();
+    void testSourceRouteAcceptsEitherNamespace();
+    void testMalformedSourceRouteRefused();
+    void testSeenByAcceptsClientOriginator();
+    void testMalformedSeenByRefused();
+    void testNodeHelloRequiresNodeId();
+    void testClientHelloRequiresClientId();
+    void testDiscoveryRespRequiresNodeIds();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(MessageIdentitySuite);
+
+void
+MessageIdentitySuite::testValidSrcAccepted()
+{
+    // Either namespace is a valid src: a node and a client both originate
+    // messages.
+    const dqvn::ComponentState node = make_test_state("N_node1");
+    CPPUNIT_ASSERT_NO_THROW(make_ping_message(node).validate_without_signature(3600));
+
+    const dqvn::ComponentState client = make_test_state("C_client1");
+    CPPUNIT_ASSERT_NO_THROW(make_ping_message(client).validate_without_signature(3600));
+}
+
+void
+MessageIdentitySuite::testMalformedSrcRefused()
+{
+    const dqvn::ComponentState state = make_test_state("N_node1");
+
+    const std::vector<std::string> bad = {
+        "",                                         // empty
+        "test-node-id",                             // no prefix
+        "n_abc",                                    // lowercase prefix
+        "N_",                                       // bare prefix, empty body
+        "N_" + std::string(33, 'a'),                // body one over the bound
+        "N_a_b",                                    // underscore in the body
+        "N_a-b",                                    // dash in the body
+        "X_abc",                                    // unknown prefix
+    };
+
+    for (const std::string& id : bad) {
+        dqvn::Message msg = make_ping_message(state);
+        msg.header_mutable().src = id;
+        try {
+            msg.validate_without_signature(3600);
+            CPPUNIT_FAIL("src \"" + id + "\" was accepted");
+        } catch (const dqvn::ProtocolException& e) {
+            CPPUNIT_ASSERT_EQUAL(dqvn::ERR_ID_INVALID, e.error());
+            CPPUNIT_ASSERT_EQUAL(33, e.error_num());
+            CPPUNIT_ASSERT(std::string(e.what()).find("src") != std::string::npos);
+        }
+    }
+}
+
+void
+MessageIdentitySuite::testDestWildcardAccepted()
+{
+    // The broadcast wildcard is not an id and must stay accepted.
+    const dqvn::ComponentState state = make_test_state("N_node1");
+    dqvn::Message msg = make_ping_message(state);
+    CPPUNIT_ASSERT_EQUAL(std::string("*"), msg.header().dest);
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature(3600));
+
+    // A concrete destination in either namespace is accepted too.
+    dqvn::Message to_client = make_ping_message(state);
+    to_client.header_mutable().dest = "C_client1";
+    CPPUNIT_ASSERT_NO_THROW(to_client.validate_without_signature(3600));
+}
+
+void
+MessageIdentitySuite::testMalformedDestRefused()
+{
+    const dqvn::ComponentState state = make_test_state("N_node1");
+
+    const std::vector<std::string> bad = {
+        "",
+        "test-node-id",
+        "n_abc",
+        "N_",
+        "C_",
+        "N_a_b",
+        "N_" + std::string(33, 'a'),
+    };
+
+    for (const std::string& id : bad) {
+        dqvn::Message msg = make_ping_message(state);
+        msg.header_mutable().dest = id;
+        try {
+            msg.validate_without_signature(3600);
+            CPPUNIT_FAIL("dest \"" + id + "\" was accepted");
+        } catch (const dqvn::ProtocolException& e) {
+            CPPUNIT_ASSERT_EQUAL(dqvn::ERR_ID_INVALID, e.error());
+            CPPUNIT_ASSERT_EQUAL(33, e.error_num());
+            CPPUNIT_ASSERT(std::string(e.what()).find("dest") != std::string::npos);
+        }
+    }
+}
+
+void
+MessageIdentitySuite::testSourceRouteAcceptsEitherNamespace()
+{
+    // The final hop of a source route may name a client, so a route entry is
+    // held to the either-namespace check, not the node-only one.
+    const dqvn::ComponentState state = make_test_state("N_nodeorigin");
+    auto payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 1;
+    const std::vector<std::string> route = {"N_nodeb", "C_clientc"};
+    dqvn::Message msg(std::move(payload), state, "C_clientc", 0, route);
+
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature(3600));
+}
+
+void
+MessageIdentitySuite::testMalformedSourceRouteRefused()
+{
+    const dqvn::ComponentState state = make_test_state("N_nodeorigin");
+    auto payload = std::make_unique<dqvn::PingPayload>();
+    payload->id = 1;
+    const std::vector<std::string> route = {"N_nodeb", "bad-id"};
+    dqvn::Message msg(std::move(payload), state, "N_nodec", 0, route);
+
+    try {
+        msg.validate_without_signature(3600);
+        CPPUNIT_FAIL("a malformed sourceRoute entry was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_ID_INVALID, e.error());
+        CPPUNIT_ASSERT_EQUAL(33, e.error_num());
+        CPPUNIT_ASSERT(std::string(e.what()).find("sourceRoute[1]")
+                       != std::string::npos);
+    }
+}
+
+void
+MessageIdentitySuite::testSeenByAcceptsClientOriginator()
+{
+    // seenBy's first entry is the originator, which may be a client; later
+    // entries are the relaying nodes.
+    const dqvn::ComponentState state = make_test_state("N_nodehop");
+    dqvn::Message msg = make_ping_message(state);
+    msg.header_mutable().seenBy = {"C_clientorigin", "N_nodehop"};
+
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature(3600, "N_nodehop"));
+
+    // A node originator is accepted the same way.
+    dqvn::Message node_origin = make_ping_message(state);
+    node_origin.header_mutable().seenBy = {"N_nodeorigin", "N_nodehop"};
+    CPPUNIT_ASSERT_NO_THROW(
+        node_origin.validate_without_signature(3600, "N_nodehop"));
+}
+
+void
+MessageIdentitySuite::testMalformedSeenByRefused()
+{
+    const dqvn::ComponentState state = make_test_state("N_nodehop");
+    dqvn::Message msg = make_ping_message(state);
+    msg.header_mutable().seenBy = {"N_nodeorigin", "bad-id"};
+
+    // No received_from_id, so the seenBy-hop check is skipped and the id check
+    // is what must fire.
+    try {
+        msg.validate_without_signature(3600);
+        CPPUNIT_FAIL("a malformed seenBy entry was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_ID_INVALID, e.error());
+        CPPUNIT_ASSERT_EQUAL(33, e.error_num());
+        CPPUNIT_ASSERT(std::string(e.what()).find("seenBy[1]")
+                       != std::string::npos);
+    }
+}
+
+void
+MessageIdentitySuite::testNodeHelloRequiresNodeId()
+{
+    dqvn::NodeHelloPayload p;
+    p.userAgent = "dqvn/0.3.0";
+    p.listeningOn = {"tcp://1.2.3.4:16230"};
+    p.publicKey = "key";
+
+    p.id = "N_node1";
+    CPPUNIT_ASSERT(p.validate().empty());
+
+    // A client id is a valid id but the wrong kind for a node hello.
+    p.id = "C_client1";
+    CPPUNIT_ASSERT(!p.validate().empty());
+
+    // The same refusal on the message path, as ERR_PAYLOAD_INVALID.
+    const dqvn::ComponentState state = make_test_state("N_node1");
+    auto payload = std::make_unique<dqvn::NodeHelloPayload>(p);
+    dqvn::Message msg(std::move(payload), state, "*");
+    try {
+        msg.validate_without_signature(3600);
+        CPPUNIT_FAIL("a nodeHello_v1 claiming a client id was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_PAYLOAD_INVALID, e.error());
+    }
+}
+
+void
+MessageIdentitySuite::testClientHelloRequiresClientId()
+{
+    dqvn::ClientHelloPayload p;
+    p.userAgent = "dqvn/0.3.0";
+    p.publicKey = "key";
+
+    p.id = "C_client1";
+    CPPUNIT_ASSERT(p.validate().empty());
+
+    // A node id is a valid id but the wrong kind for a client hello.
+    p.id = "N_node1";
+    CPPUNIT_ASSERT(!p.validate().empty());
+
+    const dqvn::ComponentState state = make_test_state("C_client1");
+    auto payload = std::make_unique<dqvn::ClientHelloPayload>(p);
+    dqvn::Message msg(std::move(payload), state, "*");
+    try {
+        msg.validate_without_signature(3600);
+        CPPUNIT_FAIL("a clientHello_v1 claiming a node id was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_PAYLOAD_INVALID, e.error());
+    }
+}
+
+void
+MessageIdentitySuite::testDiscoveryRespRequiresNodeIds()
+{
+    dqvn::NodeDiscoveryRespPayload p;
+    dqvn::NodeInfo n;
+    n.listeningOn = {"tcp://1.2.3.4:16230"};
+    n.publicKey = "key";
+    n.id = "N_node1";
+    p.nodes.push_back(n);
+    CPPUNIT_ASSERT(p.validate().empty());
+
+    // A discovery response advertises nodes, so a client id is refused.
+    p.nodes[0].id = "C_client1";
+    CPPUNIT_ASSERT(!p.validate().empty());
+
+    // A malformed id is refused as well.
+    p.nodes[0].id = "node-1";
+    CPPUNIT_ASSERT(!p.validate().empty());
+}
