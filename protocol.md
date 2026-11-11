@@ -205,13 +205,21 @@ differences), there should be an error and the connection should terminate.  If
 there are other differences to networkParams, the differences should be logged
 at "warn" levels and the connection should continue.
 
-```json
+The sharding fields are optional and hold the same 16-bit bitmask/value pair as
+the discovery messages (`nodeDiscoveryReq_v1`, below); leaving them out is
+equivalent to 0x0000, 0x0000, which is what a node that does not shard sends.
+Nothing acts on the pair yet: it travels so that sharding can arrive in 2.0
+without another wire format change.
+
+```jsonc
 {
   "id": "<id>",
   "userAgent": "dqvn-node v0.0.1",
   "comment": "Welcome to DQVN node, administered by CALLSIGN; see qrz.com for contact info",
   "listeningOn": [ "129.21.3.103:16230", "[2600:0420:f5:59::73]:16230" ],
   "publicKey": <PEM base64>,
+  "shardBitmask": 61440,   /* 0xF000: the top four bits of the hash */
+  "shardValue": 16384,     /* 0x4000: those bits read 0100 */
   "networkParams": {
     "name": "test",
     "defaultNodePort": 16230,

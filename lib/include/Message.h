@@ -95,6 +95,13 @@ namespace dqvn
         std::string comment;
         std::vector<std::string> listeningOn;
         std::string publicKey;
+        // The shard this node serves, in the same bitmask/value form as the
+        // discovery messages.  0x0000/0x0000 covers the whole hash space, which
+        // is what a node that does not shard (any release before 2.0)
+        // advertises.  Nothing sets or reads the pair yet: it travels so that
+        // 2.0 can shard without a wire format change.
+        uint16_t shardBitmask = 0x0000;
+        uint16_t shardValue = 0x0000;
         nlohmann::json networkParams;   // the whole networkParams object
     };
 

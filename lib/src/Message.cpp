@@ -375,6 +375,8 @@ NodeHelloPayload::to_json() const
     j["comment"] = comment;
     j["listeningOn"] = listeningOn;
     j["publicKey"] = publicKey;
+    j["shardBitmask"] = shardBitmask;
+    j["shardValue"] = shardValue;
     if (!networkParams.is_null())
         j["networkParams"] = networkParams;
     return j;
@@ -389,6 +391,14 @@ NodeHelloPayload::from_json(const nlohmann::json& j)
         comment = opt_string(j, "comment");
         listeningOn = j.at("listeningOn").get<std::vector<std::string>>();
         publicKey = j.at("publicKey").get<std::string>();
+        shardBitmask = opt_integer<uint16_t>(j,
+                                             "shardBitmask",
+                                             "nodeHello_v1 payload \"shardBitmask\"",
+                                             0x0000);
+        shardValue = opt_integer<uint16_t>(j,
+                                           "shardValue",
+                                           "nodeHello_v1 payload \"shardValue\"",
+                                           0x0000);
     } catch (const nlohmann::json::type_error& e) {
         throw ProtocolException(ERR_BAD_FIELD, std::string("nodeHello_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
@@ -408,7 +418,7 @@ NodeHelloPayload::validate() const
         return "nodeHello_v1: publicKey is empty";
     if (listeningOn.empty())
         return "nodeHello_v1: listeningOn is empty";
-    return "";
+    return check_shard_state("nodeHello_v1", shardBitmask, shardValue);
 }
 
 // ---------------------------------------------------------------------------

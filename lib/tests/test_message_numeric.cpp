@@ -395,16 +395,16 @@ MessageNumericSuite::testPayloadNumericFieldMissing()
     }
 }
 
-// The shard fields of the two discovery messages are unsigned 16-bit values, so
-// they are read through the same checked reader as every other numeric field: a
-// float or a non-number is refused as a wrong type, and a negative value or one
-// past 65535 as out of range, rather than being truncated or wrapped.  Both ends
-// of the 16-bit range parse.
+// The shard fields carried by nodeHello_v1 and the two discovery messages are
+// unsigned 16-bit values, so they are read through the same checked reader as
+// every other numeric field: a float or a non-number is refused as a wrong type,
+// and a negative value or one past 65535 as out of range, rather than being
+// truncated or wrapped.  Both ends of the 16-bit range parse.
 //
-// The shard pair is the same in both messages, so the shape of the payload
-// around it is the only difference between the cases below.  What the pair
-// means -- which masks and mask/value pairs are a shard at all -- is validated
-// in test_message_shard.cpp; nothing here reaches validate().
+// The shard pair is the same in all three messages, so the shape of the payload
+// around it is the only difference between the cases below.  What the pair means
+// -- which masks and mask/value pairs are a shard at all -- is validated in
+// test_message_shard.cpp; nothing here reaches validate().
 static std::string
 shard_payload(const char* msg_type, const char* bitmask_json, const char* value_json)
 {
@@ -412,6 +412,11 @@ shard_payload(const char* msg_type, const char* bitmask_json, const char* value_
         + ",\"shardValue\":" + value_json;
     if (std::string(msg_type) == "nodeDiscoveryReq_v1")
         return "{\"reqCount\":8," + pair + "}";
+    if (std::string(msg_type) == "nodeHello_v1") {
+        return std::string("{\"id\":\"n\",\"userAgent\":\"ua\",")
+            + "\"listeningOn\":[\"tcp://1.2.3.4:16230\"],\"publicKey\":\"k\","
+            + pair + "}";
+    }
     return std::string("{\"nodes\":[{\"listeningOn\":[\"tcp://1.2.3.4:16230\"],")
         + pair + "}]}";
 }
@@ -443,7 +448,8 @@ MessageNumericSuite::testShardFieldsTypeAndRangeChecked()
         {"\"61440\"", "a string"},
     };
 
-    for (const char* msg_type : {"nodeDiscoveryReq_v1", "nodeDiscoveryResp_v1"}) {
+    for (const char* msg_type : {"nodeDiscoveryReq_v1", "nodeDiscoveryResp_v1",
+                                 "nodeHello_v1"}) {
         for (const char* field : {"shardBitmask", "shardValue"}) {
             const bool is_mask = std::string(field) == "shardBitmask";
 
@@ -541,6 +547,23 @@ MessageNumericSuite::testShardFieldsDefaultWhenAbsent()
         CPPUNIT_ASSERT_EQUAL(std::size_t(1), p.nodes.size());
         CPPUNIT_ASSERT_EQUAL(0x0000u, static_cast<unsigned>(p.nodes[0].shardBitmask));
         CPPUNIT_ASSERT_EQUAL(0x0000u, static_cast<unsigned>(p.nodes[0].shardValue));
+    }
+
+    // And in nodeHello_v1, which is the message a peer written before the fields
+    // sends first: absence there must never cost a connection.
+    const char* hello_payloads[] = {
+        R"({"id":"n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
+        R"("publicKey":"k"})",
+        R"({"id":"n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
+        R"("publicKey":"k","shardBitmask":null,"shardValue":null})",
+    };
+    for (const char* json : hello_payloads) {
+        const Message parsed = Message::deserialize(
+            make_signed_frame(state, "shard-default-hello", "nodeHello_v1", json));
+        const auto& p = dynamic_cast<const NodeHelloPayload&>(parsed.payload());
+        CPPUNIT_ASSERT_EQUAL(std::string("n"), p.id);
+        CPPUNIT_ASSERT_EQUAL(0x0000u, static_cast<unsigned>(p.shardBitmask));
+        CPPUNIT_ASSERT_EQUAL(0x0000u, static_cast<unsigned>(p.shardValue));
     }
 }
 
