@@ -145,8 +145,12 @@ Semantics:
   message's `ttl` value may be significantly lower than the input message
 * `dest` may be `*` to indicate broadcast messages or initial hello to unknown connection
 * `sourceRoute`, if present, must be popped as the message traverses hop to hop
-* `seenBy` must be appended to as the message traverses the network.  The originator seeds it with its own id and
-  each hop appends its own, so the last entry must name the peer the message arrived from.
+* `seenBy` must be appended to as the message traverses the network.  The
+  originator seeds it with its own id and each hop appends its own, so the last
+  entry must always name the component that last handled the message -- the peer
+  it arrived from, at the moment it is received, and the sender, at the moment
+  it is sent.  A message that would return to a component already named in
+  `seenBy` is a routing loop: it must not be relayed and is dropped.
 * `issuedAt` is required and contains the unix timestamp of the message origination
 * `expiresAt` is optional and contains the unix timestamp when the message becomes invalid
 * `nonce` base64 of cyrptographically random sequence of 16 bytes, never to be reused
@@ -169,6 +173,12 @@ Semantics:
   it base64-decoded rather than round-tripping through its own serializer.  The
   signature therefore binds the transmitted payload: any change to those bytes
   -- including one that parses to an equal object -- invalidates it.
+
+A sender must validate its own outbound frames before putting them on the
+wire.  The frame must carry well-formed `src`, `dest`, and `seenBy` ids, a
+`ttl` greater than zero, a non-empty `nonce` and `signature`, and a payload
+that is valid for its message type, and `seenBy` must end with the sender's own
+id.
 
 ```json
 {
@@ -399,6 +409,10 @@ The sharding fields are optional; leaving them out is equivalent to 0x0000,
 0x0000 (all nodes).  Each entry carries the shard that node serves, in the same
 form as the request.  A node that does not shard advertises 0x0000, 0x0000 and
 answers with its whole peer cache.
+
+A node with no peers to offer answers with an empty `nodes` array.  That is a
+valid response, not a reason to omit the response: the requester was promised a
+reply and must not be left waiting for one.
 
 ```jsonc
 {
