@@ -320,7 +320,7 @@ re-serialized with `"version":0` on receipt and (per #17) fails signature verifi
 (`dqvn-poc/dqvn_generator.py` ~line 181, `dqvn_generator.cpp:855-858`) also omits it. Fix: set `variant["version"]
 = 0`.
 
-TODO NOW
+**DONE.** `Qso::create_submissions()` now emits one flat `qso_v1` payload per bucket, each with `"version": 0`.
 
 ---
 
@@ -884,6 +884,9 @@ logged with stray whitespace on one side never matches and `Qso::validate()` (`:
 `lib/src/Qso.cpp:520-529`: `create_submission()` checks only that band/mode are non-empty and never calls
 `validate()`, so a band/mode that `normalize()` could not map onto the ADIF enumerations is still hashed and
 published though it can never validate.
+
+Response: POC is now out of date.  Ignore the POC.  The local c++ code has superseded it.  However, the
+leading/trailing whitespace on the mode is an issue.  And the call to validate().  Those are **FIXED**
 
 ---
 
