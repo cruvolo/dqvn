@@ -70,6 +70,12 @@ PeerConnection::~PeerConnection()
     hello_timer_.cancel();
     keepalive_timer_.cancel();
 
+    // Backstop for the per-connection client state: close() normally removes it, but a connection destroyed
+    // without close() (an abrupt shutdown, or an owner dropping its last reference) must not leave a subscription
+    // or runtime-state entry behind.  Both calls are no-ops when close() already ran.
+    node_.remove_all_client_subscriptions(conn_id_);
+    node_.remove_client_runtime_state(conn_id_);
+
     // If the connection is still open when destroyed, close the socket
     // (e.g. the object was owned by a local that went out of scope).  Queued
     // frames are dropped with it.
@@ -626,9 +632,10 @@ PeerConnection::handle_frame(const std::string& line)
                 // identity in the tracked slot.
                 record_peer_identity(ConnectionType::client, hello.userAgent, hello.comment);
 
-                // Create runtime state for this client immediately so it
-                // exists before any subscribeReq can arrive.
-                node_.add_client_runtime_state(remote_id_);
+                // Create runtime state for this client immediately so it exists before any subscribeReq can
+                // arrive.  Keyed by this connection, so a second connection presenting the same client id keeps
+                // its own state.
+                node_.add_client_runtime_state(conn_id_, remote_id_);
 
                 // TOFU check: look up this client's identity in the
                 // persisted cache.
@@ -1138,11 +1145,11 @@ PeerConnection::handle_subscribe_req(const Message& msg)
         static_cast<const SubscribeReqPayload&>(msg.payload());
     const int64_t now = dqvn::now();
 
-    // Replace the subscriber's subscription set in the node's index: clear
-    // the old globs first, then add each new pattern.
-    node_.remove_all_client_subscriptions(subscriber);
+    // Replace this connection's subscription set in the node's index: clear the old globs first, then add each new
+    // pattern.  The index is keyed by conn_id, so a second connection presenting the same client id is unaffected.
+    node_.remove_all_client_subscriptions(conn_id_);
     for (const std::string& glob : sub_req.callsigns)
-        node_.add_client_subscription(subscriber, glob);
+        node_.add_client_subscription(conn_id_, glob);
 
     // Refresh the runtime state of the connected client (created at
     // clientHello).  This cannot normally fail: a message is only handled
@@ -1150,7 +1157,7 @@ PeerConnection::handle_subscribe_req(const Message& msg)
     // one-hop request always comes from the client whose runtime state
     // exists.  The branch is kept as a defense in depth, and the subscription
     // is recorded in the index above either way.
-    auto* rt = node_.client_runtime_state(subscriber);
+    auto* rt = node_.client_runtime_state(conn_id_);
     if (rt) {
         rt->subscriptions = sub_req.callsigns;
     } else {
@@ -1616,19 +1623,13 @@ PeerConnection::close()
 
     Log::info() << "connection " << origin_ << ": closed";
 
-    // Clean up subscription tracking and runtime state for a connection that
-    // completed a clientHello.  An accepted connection is tracked as a client
-    // until its hello proves otherwise, so the recorded identity is what marks
-    // a real client here: a connection that never sent a usable hello has no
-    // subscriptions or runtime state to clean up.  The tracked entry may
-    // already be gone (its owner removed it), in which case there is nothing to
-    // do either.
-    const Connection* slot = node_.connection_by_id(conn_id_);
-    if (slot && slot->type == ConnectionType::client && slot->peer_info
-        && !remote_id_.empty()) {
-        node_.remove_all_client_subscriptions(remote_id_);
-        node_.remove_client_runtime_state(remote_id_);
-    }
+    // Clean up this connection's subscription tracking and runtime state.  Both are keyed by conn_id, so this
+    // removes exactly this connection's entries and never another connection's, even when two connections present
+    // the same client id.  The calls are unconditional: a connection that never subscribed, or never completed a
+    // clientHello, has nothing to remove and both are no-ops.  Removing regardless of the recorded peer type also
+    // means a subscription that somehow reached the index from a non-client connection cannot outlive it.
+    node_.remove_all_client_subscriptions(conn_id_);
+    node_.remove_client_runtime_state(conn_id_);
 
     node_.remove_connection(conn_id_);
 

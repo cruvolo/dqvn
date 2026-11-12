@@ -291,6 +291,20 @@ TcpServer::do_accept()
                 tracked.peer.address = addr;
                 tracked.peer.port = remote.port();
             }
+
+            // Record the local endpoint too, so the tracked connection carries the full TCP 4-tuple.  A node
+            // listening on several addresses sees the same remote host arrive on different local addresses; the
+            // local side tells those connections apart, which is what per-host abuse tracking needs.
+            boost::system::error_code local_ec;
+            const boost::asio::ip::tcp::endpoint local = socket.local_endpoint(local_ec);
+            if (!local_ec) {
+                boost::asio::ip::address addr = local.address();
+                if (addr.is_v6() && addr.to_v6().is_v4_mapped())
+                    addr = boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped, addr.to_v6());
+                tracked.local.address = addr;
+                tracked.local.port = local.port();
+            }
+
             // The remote dialed this node: mark the direction so the diagnostic
             // dump can distinguish accepted connections from dialed ones.
             tracked.inbound = true;

@@ -169,44 +169,40 @@ NodeState::count_established(ConnectionType type) const
 // ---------------------------------------------------------------------------
 
 void
-NodeState::add_client_subscription(const std::string& client_id,
-                                    const std::string& glob)
+NodeState::add_client_subscription(uint64_t conn_id, const std::string& glob)
 {
-    if (glob.empty())
+    if (glob.empty() || conn_id == 0)
         return;
-    glob_to_clients_[glob].insert(client_id);
-    client_to_globs_[client_id].insert(glob);
-    Log::debug() << "node: added subscription " << glob << " for client "
-                 << client_id;
+    glob_to_connections_[glob].insert(conn_id);
+    connection_to_globs_[conn_id].insert(glob);
+    Log::debug() << "node: added subscription " << glob << " for connection " << conn_id;
 }
 
 void
-NodeState::remove_all_client_subscriptions(const std::string& client_id)
+NodeState::remove_all_client_subscriptions(uint64_t conn_id)
 {
-    // Remove this client from every glob's client set, then drop the glob
-    // entry when its set empties.
-    const auto client_it = client_to_globs_.find(client_id);
-    if (client_it != client_to_globs_.end()) {
-        for (const std::string& glob : client_it->second) {
-            const auto glob_it = glob_to_clients_.find(glob);
-            if (glob_it != glob_to_clients_.end()) {
-                glob_it->second.erase(client_id);
+    // Remove this connection from every glob's connection set, then drop the glob entry when its set empties.
+    const auto conn_it = connection_to_globs_.find(conn_id);
+    if (conn_it != connection_to_globs_.end()) {
+        for (const std::string& glob : conn_it->second) {
+            const auto glob_it = glob_to_connections_.find(glob);
+            if (glob_it != glob_to_connections_.end()) {
+                glob_it->second.erase(conn_id);
                 if (glob_it->second.empty())
-                    glob_to_clients_.erase(glob_it);
+                    glob_to_connections_.erase(glob_it);
             }
         }
-        client_to_globs_.erase(client_it);
+        connection_to_globs_.erase(conn_it);
     }
-    Log::debug() << "node: removed all subscriptions for client "
-                 << client_id;
+    Log::debug() << "node: removed all subscriptions for connection " << conn_id;
 }
 
-std::set<std::string>
-NodeState::clients_for_glob(const std::string& glob) const
+std::set<uint64_t>
+NodeState::connections_for_glob(const std::string& glob) const
 {
-    const auto it = glob_to_clients_.find(glob);
-    if (it == glob_to_clients_.end())
-        return std::set<std::string>();
+    const auto it = glob_to_connections_.find(glob);
+    if (it == glob_to_connections_.end())
+        return std::set<uint64_t>();
     return it->second;
 }
 
@@ -215,39 +211,40 @@ NodeState::clients_for_glob(const std::string& glob) const
 // ---------------------------------------------------------------------------
 
 void
-NodeState::add_client_runtime_state(const std::string& client_id)
+NodeState::add_client_runtime_state(uint64_t conn_id, const std::string& client_id)
 {
-    // Creating a second entry for the same client id is a no-op; the state
-    // may already exist if the client says clientHello more than once on the
-    // same connection, or between connections that share an id (the latter
-    // should not happen -- the connection-level state tracks per-connection
-    // identity -- but is handled gracefully).
-    if (client_runtime_states_.count(client_id)) {
-        Log::debug() << "node: client runtime state already exists for "
-                     << client_id << ", reusing";
+    if (conn_id == 0)
+        return;
+
+    // Creating a second entry for the same connection is a no-op; the state may already exist if the client says
+    // clientHello more than once on the same connection.  Two connections presenting the same client id get
+    // separate entries, which is the point of keying by conn_id.
+    const auto [it, inserted] = client_runtime_states_.try_emplace(conn_id);
+    if (!inserted) {
+        Log::debug() << "node: client runtime state already exists for connection " << conn_id << ", reusing";
         return;
     }
-    client_runtime_states_[client_id] = ClientRuntimeState{};
-    Log::debug() << "node: created runtime state for client " << client_id;
+    it->second.client_id = client_id;
+    Log::debug() << "node: created runtime state for client " << client_id << " on connection " << conn_id;
 }
 
 void
-NodeState::remove_client_runtime_state(const std::string& client_id)
+NodeState::remove_client_runtime_state(uint64_t conn_id)
 {
-    const auto it = client_runtime_states_.find(client_id);
+    const auto it = client_runtime_states_.find(conn_id);
     if (it == client_runtime_states_.end()) {
-        Log::debug() << "node: no runtime state to remove for client "
-                     << client_id;
+        Log::debug() << "node: no runtime state to remove for connection " << conn_id;
         return;
     }
+    const std::string client_id = it->second.client_id;
     client_runtime_states_.erase(it);
-    Log::debug() << "node: removed runtime state for client " << client_id;
+    Log::debug() << "node: removed runtime state for client " << client_id << " on connection " << conn_id;
 }
 
 NodeState::ClientRuntimeState*
-NodeState::client_runtime_state(const std::string& client_id)
+NodeState::client_runtime_state(uint64_t conn_id)
 {
-    const auto it = client_runtime_states_.find(client_id);
+    const auto it = client_runtime_states_.find(conn_id);
     if (it == client_runtime_states_.end())
         return nullptr;
     return &it->second;

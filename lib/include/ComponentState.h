@@ -51,6 +51,14 @@ namespace dqvn
     // timestamps track the exchange of nodeDiscoveryReq/Resp messages.
     struct Connection {
         Peer peer;
+
+        // The local address:port this connection is bound to, when known.  Together with `peer` it forms the TCP
+        // 4-tuple (remote address, remote port, local address, local port) that identifies the connection
+        // independently of any protocol identity.  A node listens on several addresses, so the local side
+        // distinguishes connections that arrive on different listeners from the same remote host.  Left at
+        // 0.0.0.0:0 when the owner did not record it.
+        Peer local;
+
         std::optional<PeerInfo> peer_info;
         ConnectionType type = ConnectionType::node;
         ConnectionState state = ConnectionState::disconnected;

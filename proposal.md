@@ -1052,9 +1052,22 @@ See [protocol.md](protocol.md).
 ### Milestone 9: Award submissions
 
  * Client has location/award configurations, saved locally
+ * ADIF parsing pulls location/award information from QSO records
  * Client QSO submissions have location data used for awards (DXCC, Zones,
    Grids, State/Province, County, IOTA, SOTA, POTA, etc.)
- * QSL records publish award data
+ * Client publishes award data based on QSL records, with signatures
+   * DXCC
+   * DXCC per band
+   * DXCC per mode (phone/cw/digital)
+   * CQ WAZ
+   * CQ WPX
+   * WAS
+   * WAS per band
+   * WAS per mode
+   * VUCC grids
+   * VUCC per band
+   * FFMA
+   * County hunters
 
 ### Milestone 10: Versioned QSO submissions
 
@@ -1069,7 +1082,7 @@ See [protocol.md](protocol.md).
 ### Milestone 11: Cross-platform deployments/builds, Alpha release
 
  * Docker container for node
- * Debian package builds for node, client (amd64/arm64)
+ * Debian package builds for lib, node, client (amd64/arm64)
  * Support for MacOS command line (needs maintainer)
  * Support for Win64 command line (needs maintainer)
  * ***ALPHA RELEASE***
