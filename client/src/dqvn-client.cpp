@@ -465,16 +465,21 @@ test_connection_command(const po::variables_map& vm,
     client_state.set_message_history_limits(
         cfg.client_num_message_ids_tracked(),
         cfg.client_num_nonces_tracked());
-    if (!cfg.client_key_pair().empty()) {
-        try {
-            auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-                dqvn::crypto::Ed25519KeyPair::load_private_key_pem(
-                    cfg.client_key_pair()));
-            client_state.set_keypair(std::move(kp));
-        } catch (const std::exception& e) {
-            Log::warn() << "test-connection: failed to load client keypair: "
-                        << e.what();
-        }
+    // Every DQVN client message is signed, and clientHello_v1 carries the client's public key, so a
+    // client without a usable signing keypair would send a hello the node must reject.  Both an absent
+    // keypair and one that cannot be loaded are configuration errors: fail before any connection attempt
+    // rather than warn and continue.
+    if (cfg.client_key_pair().empty()) {
+        Log::fatal() << "test-connection: no client keypair configured; clientHello_v1 requires a signing keypair";
+        return EXIT_FAILURE;
+    }
+    try {
+        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::load_private_key_pem(cfg.client_key_pair()));
+        client_state.set_keypair(std::move(kp));
+    } catch (const std::exception& e) {
+        Log::fatal() << "test-connection: failed to load client keypair: " << e.what();
+        return EXIT_FAILURE;
     }
 
     // Create an io_context and run the outbound connection manager.
