@@ -22,6 +22,7 @@ if (not defined $ENV{'TOPDIR'} or $ENV{'TOPDIR'} eq "") {
 # read branch and repo status from 'git status -s -b':
 my $branch;
 my $remote;
+my $branchstatus = "";
 my $isDirty = 0;
 open (GITSTATUS, "git -C \"\$TOPDIR\" status -s -b |");
 while (<GITSTATUS>) {
@@ -29,11 +30,12 @@ while (<GITSTATUS>) {
     print "error: no commits\n";
     exit 1;
   }
-  if (/^## (\w+)\.\.\.([\w\/]+)\b$/) {
-    ($branch, $remote) = ($1, $2);
+  if (/^## (\w+)\.\.\.([\w\/]+)\b\s*(.*)$/) {
+    ($branch, $remote, $branchstatus) = ($1, $2, $3);
   } elsif (/^## (.*?)$/) {
     $branch = $1;
-    $remote = undef;
+    $remote = "";
+    $branchstatus = "";
   }
   $isDirty = 1 if /^[MAD]/ or /^.[MAD]/;
 }
@@ -63,6 +65,7 @@ open(STAMP, '>', $stampfile) or die "Unable to open $stampfile for writing.";
 print STAMP "VERSION=$version\n";
 print STAMP "BRANCH=$branch\n";
 print STAMP "TRACKING=$remote\n";
+print STAMP "BRANCHSTATUS=$branchstatus\n";
 print STAMP "COMMIT=$commit\n";
 print STAMP "DIRTY=$isDirty\n";
 print STAMP "OS=$os\n";

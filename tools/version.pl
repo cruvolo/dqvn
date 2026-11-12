@@ -19,7 +19,7 @@ if (not -r $stampfile) {
   exit 1;
 }
 
-my ($branch, $tracking, $version, $commit, $dirty, $os, $timestamp, $user, $host);
+my ($branch, $tracking, $branchstatus, $version, $commit, $dirty, $os, $timestamp, $user, $host);
 
 open(STAMP, '<', $stampfile);
 while(<STAMP>) {
@@ -28,6 +28,8 @@ while(<STAMP>) {
     $branch = $1;
   } elsif (/^TRACKING=(.*)$/) {
     $tracking = $1;
+  } elsif (/^BRANCHSTATUS=(.*)$/) {
+    $branchstatus = $1;
   } elsif (/^VERSION=(.*)$/) {
     $version = $1;
   } elsif (/^COMMIT=(.*)$/) {
@@ -53,6 +55,7 @@ print STDOUT "// generated file. do not commit. do not edit.\n";
 print STDOUT "#define DQVN_${compprefix}_VER_VERSION \"$version\"\n";
 print STDOUT "#define DQVN_${compprefix}_VER_BRANCH \"$branch\"\n";
 print STDOUT "#define DQVN_${compprefix}_VER_TRACKING \"$tracking\"\n";
+print STDOUT "#define DQVN_${compprefix}_VER_BRANCHSTATUS \"$branchstatus\"\n";
 print STDOUT "#define DQVN_${compprefix}_VER_COMMIT \"$commit\"\n";
 print STDOUT "#define DQVN_${compprefix}_VER_DIRTY \"$dirty\"\n";
 print STDOUT "#define DQVN_${compprefix}_VER_OS \"$os\"\n";
@@ -61,6 +64,6 @@ print STDOUT "#define DQVN_${compprefix}_VER_USER \"$user\"\n";
 print STDOUT "#define DQVN_${compprefix}_VER_HOST \"$host\"\n";
 print STDOUT "#define DQVN_${compprefix}_VER_BUILDTYPE \"$buildtype\"\n";
 print STDOUT "#define DQVN_${compprefix}_VER_COMPONENT \"$compname\"\n";
-print STDOUT "#define DQVN_${compprefix}_BUILD \"$compname $version $branch (from $tracking) $commit ($dirty) $timestamp by $user\@$host ($os: $buildtype)\"\n";
+print STDOUT "#define DQVN_${compprefix}_BUILD \"$compname $version $branch (from $tracking)($branchstatus) $commit ($dirty) $timestamp by $user\@$host ($os: $buildtype)\"\n";
 
 exit 0;
