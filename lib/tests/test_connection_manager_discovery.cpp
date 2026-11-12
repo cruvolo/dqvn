@@ -444,8 +444,7 @@ OutboundDiscoverySuite::testDiscoveryRespConflictingClaimNotApplied()
     const auto second_key = crypto::Ed25519KeyPair::generate();
 
     JoiningThread server_thread(
-        [&listener, &server_state, &pinned_key, &claim_key, &first_key,
-         &second_key]() {
+        [&listener, &server_state, &claim_key, &second_key]() {
             boost::system::error_code ec;
             boost::asio::ip::tcp::socket sock(listener.io());
             listener.acceptor().accept(sock, ec);
