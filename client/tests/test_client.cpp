@@ -1391,6 +1391,83 @@ SubscribeSuite::testSubscribeReqAddressedToConnectedNode()
                             "subscribeReq_v1 sent to " + fake_node_id));
 }
 
+// Suite for the client's required signing keypair.  Every DQVN client message
+// is signed, and clientHello_v1 carries the public key, so test-connection
+// must refuse a client with no usable keypair before opening a connection
+// instead of warning and sending a hello the node rejects.  Each test seeds a
+// peer in the cache (the command stops for a missing peer before it checks the
+// keypair) and points it at loopback on a port nothing listens on, so a
+// connection attempt would be visible in the output rather than reach a real
+// node.
+class TestConnectionKeypairSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(TestConnectionKeypairSuite);
+    CPPUNIT_TEST(testNoKeypairFatal);
+    CPPUNIT_TEST(testUnloadableKeypairFatal);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testNoKeypairFatal();
+    void testUnloadableKeypairFatal();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(TestConnectionKeypairSuite);
+
+namespace
+{
+
+// Seed one cached peer for network "test", so test-connection passes its
+// peer check and reaches the keypair check.
+void
+seed_test_peer(const TempConfigHome& home)
+{
+    std::filesystem::create_directories(home.path() + "/dqvn");
+    std::ofstream cache(home.path() + "/dqvn/peer-cache.json");
+    cache << "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": 16231 } ] }\n";
+}
+
+} // namespace
+
+void
+TestConnectionKeypairSuite::testNoKeypairFatal()
+{
+    // A client whose config names an id but carries no clientKeyPair has no
+    // signing key (the client only generates an identity when the id is
+    // absent), so the command fails with a fatal error before connecting.
+    const TempConfigFile cfg(
+        "{ \"client\": { \"clientId\": \"C_testclient1\" } }\n");
+    const TempConfigHome home;
+    seed_test_peer(home);
+    const CommandResult r = run_client_in_config_home(
+        home.path(),
+        {"test-connection", "--config", cfg.path(), "--no-discovery"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.out, "[fatal]"));
+    CPPUNIT_ASSERT(contains(r.out, "no client keypair configured"));
+    // No connection was attempted: the manager never started.
+    CPPUNIT_ASSERT(!contains(r.out, "outbound connection manager: attempting"));
+}
+
+void
+TestConnectionKeypairSuite::testUnloadableKeypairFatal()
+{
+    // A clientKeyPair that is present but cannot be loaded is a configuration
+    // error, not a warning: there is no public key to put in the hello, so the
+    // command fails with a fatal error before connecting.
+    const TempConfigFile cfg(
+        "{ \"client\": { \"clientId\": \"C_testclient1\",\n"
+        "                \"clientKeyPair\": \"not a private key\" } }\n");
+    const TempConfigHome home;
+    seed_test_peer(home);
+    const CommandResult r = run_client_in_config_home(
+        home.path(),
+        {"test-connection", "--config", cfg.path(), "--no-discovery"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.out, "[fatal]"));
+    CPPUNIT_ASSERT(contains(r.out, "failed to load client keypair"));
+    CPPUNIT_ASSERT(!contains(r.out, "outbound connection manager: attempting"));
+}
+
 // Report each test's outcome on stdout as it runs: the test's duration in
 // seconds (three decimals, right-aligned on the decimal point), its PASS/FAIL
 // status, and the test name.  Detailed failure diagnostics are printed at the
