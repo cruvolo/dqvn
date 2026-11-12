@@ -103,6 +103,30 @@ namespace dqvn
         bool add(const std::string& network, const std::string& address,
                  uint16_t port);
 
+        // Add `peer` to `network` and merge the identity fields learned for it
+        // from a peer exchange (a nodeDiscoveryResp_v1 entry, for example).  A
+        // peer cached from a bare address -- an IRC nick, a DNS seed, a
+        // fallback seed -- carries no identity at all, and this is how such an
+        // entry acquires the id and key that a later dial holds the peer at
+        // that address to.  An address already cached is updated in place, so
+        // nothing already known is lost.
+        //
+        // The merge only ever fills fields in, never replaces them: the id and
+        // the public key are pinned on first use (TOFU), and the descriptive
+        // fields (userAgent, comment) are set only when the entry has none.
+        // A value that contradicts what the cache already holds -- a different
+        // id for an address already identified, or a key that disagrees with
+        // the one pinned for the id -- is a conflicting claim rather than an
+        // update: it is logged at warning level and left unapplied.
+        //
+        // Returns true when the cache changed.
+        bool add_with_identity(const std::string& network,
+                               const Peer& peer,
+                               const std::string& id,
+                               const std::string& pubkey,
+                               const std::string& userAgent,
+                               const std::string& comment);
+
         // Remove `peer` from `network`'s set.  Returns true and writes the
         // cache to disk when the peer was present; returns false and writes
         // nothing when it was not.  A network whose set empties is dropped.

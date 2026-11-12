@@ -422,9 +422,39 @@ NodeNodeConnectionManager::on_connection_result(
         return;
     }
 
-    // The peer the socket actually reaches: the outbound manager does its own
-    // peer selection, so its candidate -- not the peer this manager picked --
-    // is authoritative for identity attribution.
+    // Last line of defence behind the outbound manager's own identity checks
+    // (OutboundConnectionManager::parse_hello_response): the id a dialed peer
+    // answers with must be the id this node has for the peer it dialed.  It is
+    // redundant while those checks hold, which is the point: it is what keeps
+    // a future change to the dial path from turning an outbound link into a
+    // connection to a node it is not, and it accounts for any identity the
+    // cache gains between the hello and here.  Everything this node sends over
+    // such a link -- and the identity duplicate resolution acts on -- is
+    // addressed by that id.
+    const std::optional<PeerInfo> intended = peer_cache_.peer_info(network_,
+                                                                   peer);
+    if (intended && !intended->id.empty() && intended->id != remote_id) {
+        Log::error() << "node-to-node connection manager: dialed "
+                     << dqvn::format_address_port(
+                            peer.address.to_string(), peer.port)
+                     << " expecting " << intended->id
+                     << " but the peer answered as " << remote_id
+                     << "; closing the connection";
+        // TODO: demote the trust in this peer.  It answered a dial for one
+        // identity as another, so neither the peer nor the id it presented
+        // may be treated as verified.  Trust scoring is future work
+        // (proposal.md M8); until it lands the connection is only refused
+        // and the conflict logged.
+        close_outbound(ocm, peer,
+                       "peer identity mismatch: expected " + intended->id
+                           + ", hello presented " + remote_id);
+        schedule_selection();
+        return;
+    }
+
+    // The outbound manager dials the peer this manager chose (see
+    // set_target_peer), so the peer recorded here is the one the socket
+    // reaches.
     const std::optional<Peer> actual = ocm->current_peer();
     const Peer effective_peer = actual ? *actual : peer;
 
@@ -434,9 +464,9 @@ NodeNodeConnectionManager::on_connection_result(
                        effective_peer.address.to_string(), effective_peer.port)
                 << " (id=" << remote_id << ")";
 
-    // Fill in the handle that was tracked when this attempt started.  (The
-    // outbound manager's own selection, not this manager's pick, is what the
-    // connection actually reaches, so the peer recorded then is updated here.)
+    // Fill in the handle that was tracked when this attempt started, with the
+    // peer the outbound manager reports it reached (the one this manager
+    // chose and handed to set_target_peer).
     const auto handle_it = std::find_if(
         outbound_.begin(), outbound_.end(),
         [&ocm](const OutboundHandle& h) { return h.ocm == ocm; });

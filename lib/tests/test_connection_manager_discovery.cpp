@@ -17,11 +17,15 @@ class OutboundDiscoverySuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(OutboundDiscoverySuite);
     CPPUNIT_TEST(testPeerDiscoveryTimer);
     CPPUNIT_TEST(testDiscoveryRespMergedIntoCache);
+    CPPUNIT_TEST(testDiscoveryRespIdentifiesBareAddress);
+    CPPUNIT_TEST(testDiscoveryRespConflictingClaimNotApplied);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testPeerDiscoveryTimer();
     void testDiscoveryRespMergedIntoCache();
+    void testDiscoveryRespIdentifiesBareAddress();
+    void testDiscoveryRespConflictingClaimNotApplied();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundDiscoverySuite);
@@ -291,6 +295,282 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
                            scratch.cache().contains("test", server_peer));
 
     // Clean up.
+    mgr->stop();
+    listener.acceptor().close();
+}
+
+void
+OutboundDiscoverySuite::testDiscoveryRespIdentifiesBareAddress()
+{
+    using namespace dqvn;
+
+    // A peer held only as an address -- learned from an IRC nick, a DNS seed
+    // or a fallback seed -- is anonymous, so a dial to it has no identity to
+    // hold it to.  A discovery response naming the node at that address must
+    // attach the identity to the entry already cached for it; discarding the
+    // fields because the address is already known leaves the peer anonymous
+    // for good.
+    LoopbackListener listener;
+
+    ComponentState server_state = make_state("N_peernode1");
+
+    const Peer bare_peer{boost::asio::ip::make_address("127.0.0.1"), 9997};
+    const auto bare_key = crypto::Ed25519KeyPair::generate();
+
+    JoiningThread server_thread(
+        [&listener, &server_state, &bare_key]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(listener.io());
+            listener.acceptor().accept(sock, ec);
+            if (ec)
+                return;
+
+            if (!send_hello(sock, server_state, "test-server",
+                            {listener.address()}))
+                return;
+
+            // Read the client hello response: the manager does not start the
+            // established read loop until its own hello is written.
+            {
+                boost::asio::streambuf buf;
+                boost::asio::read_until(sock, buf, '\n', ec);
+                if (ec)
+                    return;
+            }
+
+            auto resp = std::make_unique<NodeDiscoveryRespPayload>();
+            NodeInfo named;
+            named.id = "N_barepeer1";
+            named.userAgent = "bare-peer-agent";
+            named.comment = "bare peer comment";
+            named.publicKey = bare_key.public_key_pem();
+            named.listeningOn.push_back("127.0.0.1:9997");
+            resp->nodes.push_back(named);
+
+            const int64_t now = dqvn::now();
+            Message msg(std::move(resp), server_state, "C_testclient1",
+                        now + 30);
+            boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
+        });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-discovery-bare-address-test");
+    const Peer server_peer = listener.peer();
+    scratch.cache().add("test", server_peer);
+    // The bare entry the response will identify.
+    scratch.cache().add("test", bare_peer);
+
+    ComponentState state = make_state("C_testclient1");
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(
+        io, scratch.cache(), "test");
+
+    // Dial the listener, not whichever cached peer selection would pick.
+    mgr->set_target_peer(server_peer);
+
+    LogCapture log(Severity::warn);
+
+    bool handler_called = false;
+    std::string handler_error;
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-discovery-bare-test",
+               nlohmann::json::object(),
+               0, 1, 60, 10, 0, 0, 0,
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                   std::string,
+                   std::string error) {
+                   handler_called = true;
+                   handler_error = std::move(error);
+               });
+
+    io.run();
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called", handler_called);
+    CPPUNIT_ASSERT_MESSAGE("handler error should be empty: " + handler_error,
+                           handler_error.empty());
+
+    // The bare entry gained the identity the response names for its address.
+    const std::optional<PeerInfo> info =
+        scratch.cache().peer_info("test", bare_peer);
+    CPPUNIT_ASSERT_MESSAGE("the bare address is still cached", info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_barepeer1"), info->id);
+    CPPUNIT_ASSERT_EQUAL(bare_key.public_key_pem(), info->pubkey);
+    CPPUNIT_ASSERT_EQUAL(std::string("bare-peer-agent"), info->userAgent);
+    CPPUNIT_ASSERT_EQUAL(std::string("bare peer comment"), info->comment);
+
+    // The id now resolves to it, so a dial to that address can hold the peer
+    // to the node the network says is there.
+    const std::optional<PeerInfo> by_id =
+        scratch.cache().identity_info("test", "N_barepeer1");
+    CPPUNIT_ASSERT_MESSAGE("the id resolves to the address entry",
+                           by_id.has_value());
+    CPPUNIT_ASSERT_EQUAL(bare_key.public_key_pem(), by_id->pubkey);
+
+    CPPUNIT_ASSERT_MESSAGE(
+        "identifying a bare address logged a conflict: " + log.text(),
+        log.text().find("peer cache:") == std::string::npos);
+
+    mgr->stop();
+    listener.acceptor().close();
+}
+
+void
+OutboundDiscoverySuite::testDiscoveryRespConflictingClaimNotApplied()
+{
+    using namespace dqvn;
+
+    // A discovery response is a third party's account of who is at an address,
+    // and it can contradict what the cache already holds.  Two contradictions
+    // are possible, and neither may be applied: a claim that a bare address
+    // hosts an id the cache has pinned elsewhere to a different key, and a
+    // claim that an address already identified as one node hosts another.  In
+    // both cases the conflicting claim is refused and logged.
+    LoopbackListener listener;
+
+    ComponentState server_state = make_state("N_peernode1");
+
+    const Peer claimed_known_peer{boost::asio::ip::make_address("127.0.0.1"),
+                                  9996};
+    const Peer claimed_other_peer{boost::asio::ip::make_address("127.0.0.1"),
+                                  9995};
+    const auto pinned_key = crypto::Ed25519KeyPair::generate();
+    const auto claim_key = crypto::Ed25519KeyPair::generate();
+    const auto first_key = crypto::Ed25519KeyPair::generate();
+    const auto second_key = crypto::Ed25519KeyPair::generate();
+
+    JoiningThread server_thread(
+        [&listener, &server_state, &pinned_key, &claim_key, &first_key,
+         &second_key]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(listener.io());
+            listener.acceptor().accept(sock, ec);
+            if (ec)
+                return;
+
+            if (!send_hello(sock, server_state, "test-server",
+                            {listener.address()}))
+                return;
+
+            {
+                boost::asio::streambuf buf;
+                boost::asio::read_until(sock, buf, '\n', ec);
+                if (ec)
+                    return;
+            }
+
+            auto resp = std::make_unique<NodeDiscoveryRespPayload>();
+
+            // A bare address claimed as an id the cache pinned elsewhere.
+            NodeInfo known;
+            known.id = "N_knownpeer1";
+            known.publicKey = claim_key.public_key_pem();
+            known.listeningOn.push_back("127.0.0.1:9996");
+
+            // An address already identified as "N_firstpeer1", claimed as
+            // another node.
+            NodeInfo other;
+            other.id = "N_secondpeer1";
+            other.publicKey = second_key.public_key_pem();
+            other.listeningOn.push_back("127.0.0.1:9995");
+
+            resp->nodes.push_back(known);
+            resp->nodes.push_back(other);
+
+            const int64_t now = dqvn::now();
+            Message msg(std::move(resp), server_state, "C_testclient1",
+                        now + 30);
+            boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
+        });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-discovery-conflict-test");
+    const Peer server_peer = listener.peer();
+    scratch.cache().add("test", server_peer);
+
+    // The id the first claim names is already pinned to another key.
+    scratch.cache().add_identity("test", "N_knownpeer1",
+                                 pinned_key.public_key_pem());
+    scratch.cache().add("test", claimed_known_peer);
+
+    // The second claim's address is already identified as another node.
+    scratch.cache().add("test", claimed_other_peer);
+    scratch.cache().set_peer_id("test", claimed_other_peer, "N_firstpeer1");
+    scratch.cache().set_peer_pubkey("test", claimed_other_peer,
+                                    first_key.public_key_pem());
+
+    ComponentState state = make_state("C_testclient1");
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(
+        io, scratch.cache(), "test");
+
+    mgr->set_target_peer(server_peer);
+
+    LogCapture log(Severity::warn);
+
+    bool handler_called = false;
+    std::string handler_error;
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-discovery-conflict-test",
+               nlohmann::json::object(),
+               0, 1, 60, 10, 0, 0, 0,
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                   std::string,
+                   std::string error) {
+                   handler_called = true;
+                   handler_error = std::move(error);
+               });
+
+    io.run();
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called", handler_called);
+    CPPUNIT_ASSERT_MESSAGE("handler error should be empty: " + handler_error,
+                           handler_error.empty());
+
+    const std::string logged = log.text();
+
+    // The bare address was not identified by a claim that contradicts the pin
+    // held for that id, and it gained no key either.
+    const std::optional<PeerInfo> conflicting =
+        scratch.cache().peer_info("test", claimed_known_peer);
+    CPPUNIT_ASSERT_MESSAGE("the claimed address is still cached",
+                           conflicting.has_value());
+    CPPUNIT_ASSERT_MESSAGE("a conflicting id claim was applied",
+                           conflicting->id.empty());
+    CPPUNIT_ASSERT_MESSAGE("a conflicting key claim was applied",
+                           conflicting->pubkey.empty());
+    CPPUNIT_ASSERT_MESSAGE(
+        "the conflicting id claim was not logged: " + logged,
+        logged.find("already pinned to a different public key")
+            != std::string::npos);
+
+    // The pinned identity keeps the key it had.
+    const std::optional<PeerInfo> pinned =
+        scratch.cache().identity_info("test", "N_knownpeer1");
+    CPPUNIT_ASSERT_MESSAGE("the pinned identity is still cached",
+                           pinned.has_value());
+    CPPUNIT_ASSERT_EQUAL(pinned_key.public_key_pem(), pinned->pubkey);
+
+    // The entry already identified as another node keeps its identity.
+    const std::optional<PeerInfo> identified =
+        scratch.cache().peer_info("test", claimed_other_peer);
+    CPPUNIT_ASSERT_MESSAGE("the identified address is still cached",
+                           identified.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_firstpeer1"), identified->id);
+    CPPUNIT_ASSERT_EQUAL(first_key.public_key_pem(), identified->pubkey);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the claim for an identified address was not logged: " + logged,
+        logged.find("is already identified as") != std::string::npos);
+
     mgr->stop();
     listener.acceptor().close();
 }

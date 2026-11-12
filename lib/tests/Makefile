@@ -25,7 +25,8 @@ dqvn-lib-test_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_pro
 	test_platform_public_ip.cpp test_platform_diagnostic.cpp test_timestamp_qso.cpp \
 	test_log.cpp test_dqvn.cpp test_message_numeric.cpp test_message_shard.cpp \
 	test_dqvn_crypto.cpp test_irc_client.cpp \
-	test_config.cpp test_peer_cache.cpp test_write_queue.cpp test_message_history.cpp \
+	test_config.cpp test_peer_cache.cpp test_peer_cache_identity.cpp \
+	test_write_queue.cpp test_message_history.cpp \
 	test_util_utf8.cpp test_util_files.cpp test_client_cache.cpp test_identity.cpp \
 	test_message_identity.cpp \
 	test_connection_manager_common.cpp test_connection_manager_connect.cpp \

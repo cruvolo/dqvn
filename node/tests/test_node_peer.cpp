@@ -903,3 +903,297 @@ public:
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(NodeHelloTofuSuite);
+
+// ---------------------------------------------------------------------------
+// OutboundDialIdentitySuite: the identity a dialed peer must answer with
+// ---------------------------------------------------------------------------
+// A dial goes to an address the cache says belongs to a node, and the peer that
+// answers must be that node.  The outbound manager holds the hello to the id
+// cached for the address and to the key the cache holds for the id the hello
+// presents; the node layer repeats the address check as a backstop.  Without
+// the by-id check, a peer at an address held only as an IP could claim the id
+// of a node the cache already knows -- one the node may be connected to -- with
+// a key of its own, and duplicate resolution would then tear down the genuine
+// connection to that node.
+//
+// These tests assert the outcome -- the connection is refused, nothing is
+// recorded for it, and the identity the cache holds is unchanged.  The node
+// layer's own backstop is unreachable while the outbound manager's checks hold
+// (they read the same cache, and the manager's run first), so it is covered by
+// inspection rather than by a test that could not reach it.
+class OutboundDialIdentitySuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(OutboundDialIdentitySuite);
+    CPPUNIT_TEST(testOutboundDialRefusesContradictingId);
+    CPPUNIT_TEST(testOutboundDialRefusesImpostorClaimingKnownId);
+    CPPUNIT_TEST(testOutboundDialRefusesIdLearnedMidHandshake);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    // Escape a PEM for embedding in a JSON string.
+    static std::string json_escape(const std::string& s)
+    {
+        std::string out;
+        for (char c : s) {
+            if (c == '\n')
+                out += "\\n";
+            else if (c == '"')
+                out += "\\\"";
+            else if (c == '\\')
+                out += "\\\\";
+            else
+                out += c;
+        }
+        return out;
+    }
+
+    // The address the node dials is cached with the id of the node that is
+    // supposed to be there.  A peer answering as a different node is refused,
+    // and the address keeps the identity it had.
+    void testOutboundDialRefusesContradictingId()
+    {
+        const uint16_t fake_port = pick_free_port();
+        FakePeerServer peer(fake_port);
+
+        TempConfigHome home;
+        std::filesystem::create_directories(home.path() + "/dqvn");
+        write_file(home.path() + "/dqvn/peer-cache.json",
+                   "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
+                       + std::to_string(fake_port)
+                       + ", \"id\": \"N_expectedpeerid\" } ] }\n");
+
+        JoiningThread peer_thread([&peer]() {
+            if (!peer.accept_one(10000))
+                return;
+            // Answer as a different node than the one the cache expects.
+            peer.send_all(make_node_hello_as("N_actualpeerid", test_keypair()));
+            // The node refuses the hello and closes; nothing more is read.
+            try {
+                peer.recv_line(5000);
+            } catch (const std::exception&) {
+            }
+        });
+
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery",
+             "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // The dial is refused against the id the cache holds for the address.
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "cache has id \"N_expectedpeerid\"", 10000));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello says \"N_actualpeerid\"", 10000));
+
+        // Nothing was established, and the address keeps the identity it had.
+        CPPUNIT_ASSERT_MESSAGE(
+            "the contradicting hello established a connection",
+            !contains(proc.err(),
+                      "established outbound connection to 127.0.0.1:"
+                          + std::to_string(fake_port)));
+        const std::string cache =
+            read_file(home.path() + "/dqvn/peer-cache.json");
+        CPPUNIT_ASSERT_MESSAGE("the expected id was lost: " + cache,
+                               contains(cache, "N_expectedpeerid"));
+        CPPUNIT_ASSERT_MESSAGE("the answering id was recorded: " + cache,
+                               !contains(cache, "N_actualpeerid"));
+
+        peer_thread.join();
+        peer.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // The address the node dials carries no identity at all (it was learned
+    // from an IRC nick, a DNS seed or a fallback seed), while the id the peer
+    // claims is one the cache already knows, pinned to another key.  The
+    // impostor is refused, the pin is untouched, and no connection is
+    // established under the victim's id.
+    void testOutboundDialRefusesImpostorClaimingKnownId()
+    {
+        const uint16_t fake_port = pick_free_port();
+        FakePeerServer peer(fake_port);
+
+        const auto victim_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+
+        TempConfigHome home;
+        std::filesystem::create_directories(home.path() + "/dqvn");
+        write_file(home.path() + "/dqvn/peer-cache.json",
+                   "{ \"test\": [\n"
+                   "  { \"address\": null, \"port\": null,\n"
+                   "    \"id\": \"N_victimnodeid\",\n"
+                   "    \"pubkey\": \""
+                       + json_escape(victim_key->public_key_pem())
+                       + "\",\n"
+                   "    \"comment\": \"already known\" },\n"
+                   "  { \"address\": \"127.0.0.1\", \"port\": "
+                       + std::to_string(fake_port) + " }\n"
+                   "] }\n");
+
+        JoiningThread peer_thread([&peer]() {
+            if (!peer.accept_one(10000))
+                return;
+            // The impostor claims the known node's id with its own key.
+            peer.send_all(make_node_hello_as("N_victimnodeid", test_keypair()));
+            try {
+                peer.recv_line(5000);
+            } catch (const std::exception&) {
+            }
+        });
+
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery",
+             "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // The hello is refused because the id it presents is pinned to
+        // another key.
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "presented a public key that differs from the one cached for that "
+            "id", 10000));
+
+        CPPUNIT_ASSERT_MESSAGE(
+            "the impostor's hello established a connection",
+            !contains(proc.err(),
+                      "established outbound connection to 127.0.0.1:"
+                          + std::to_string(fake_port)));
+
+        // The pin is untouched and the impostor's key was not recorded.
+        const std::string cache =
+            read_file(home.path() + "/dqvn/peer-cache.json");
+        CPPUNIT_ASSERT_MESSAGE("the pinned key was lost: " + cache,
+                               contains(cache,
+                                        json_escape(
+                                            victim_key->public_key_pem())));
+        CPPUNIT_ASSERT_MESSAGE("the impostor's key was recorded: " + cache,
+                               !contains(cache,
+                                         json_escape(
+                                             test_keypair()->public_key_pem())));
+
+        peer_thread.join();
+        peer.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // The cache can learn which node is at an address while the handshake to
+    // it is in flight: here a discovery response on another connection names
+    // it.  The hello that arrives afterwards contradicts that identity, and it
+    // must be refused against what the cache knows now -- not accepted because
+    // the dial started before the identity was learned, and not allowed to
+    // overwrite the fresher identity with what it claims.
+    void testOutboundDialRefusesIdLearnedMidHandshake()
+    {
+        uint16_t first_port = pick_free_port();
+        uint16_t second_port = pick_free_port();
+        while (second_port == first_port)
+            second_port = pick_free_port();
+
+        FakePeerServer first(first_port);
+        FakePeerServer second(second_port);
+
+        const auto expected_key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+
+        TempConfigHome home;
+        std::filesystem::create_directories(home.path() + "/dqvn");
+        write_file(home.path() + "/dqvn/peer-cache.json",
+                   "{ \"test\": [\n"
+                   "  { \"address\": \"127.0.0.1\", \"port\": "
+                       + std::to_string(first_port) + " },\n"
+                   "  { \"address\": \"127.0.0.1\", \"port\": "
+                       + std::to_string(second_port) + " }\n"
+                   "] }\n");
+
+        std::atomic<bool> stop(false);
+
+        // The first peer completes its handshake and then tells the node which
+        // node is at the second peer's address.
+        JoiningThread first_thread(
+            [&first, &expected_key, &second_port, &stop]() {
+                if (!first.accept_one(10000))
+                    return;
+                first.send_all(make_node_hello_as("N_firstpeerid",
+                                                  test_keypair()));
+                try {
+                    first.recv_line(5000);
+                } catch (const std::exception&) {
+                    return;
+                }
+
+                auto resp = std::make_unique<dqvn::NodeDiscoveryRespPayload>();
+                dqvn::NodeInfo named;
+                named.id = "N_expectedpeerid";
+                named.publicKey = expected_key->public_key_pem();
+                named.listeningOn.push_back("127.0.0.1:"
+                                            + std::to_string(second_port));
+                resp->nodes.push_back(named);
+
+                dqvn::ComponentState state("N_firstpeerid");
+                state.set_keypair(test_keypair());
+                dqvn::Message msg(std::move(resp), state);
+                first.send_all(msg.serialize());
+
+                // Hold the connection open so the node does not start another
+                // selection pass while the second handshake is in flight.
+                for (int i = 0; i < 100 && !stop.load(); ++i)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            });
+
+        // The second peer answers late, as a different node than the one the
+        // discovery response named for its address.
+        JoiningThread second_thread([&second]() {
+            if (!second.accept_one(10000))
+                return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+            second.send_all(make_node_hello_as("N_otherpeerid",
+                                               test_keypair()));
+            try {
+                second.recv_line(5000);
+            } catch (const std::exception&) {
+            }
+        });
+
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery",
+             "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // The hello is refused against the identity the cache learned while
+        // the handshake was in flight.
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "cache has id \"N_expectedpeerid\"", 15000));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello says \"N_otherpeerid\"", 15000));
+
+        CPPUNIT_ASSERT_MESSAGE(
+            "the contradicting hello was recorded as established",
+            !contains(proc.err(),
+                      "established outbound connection to 127.0.0.1:"
+                          + std::to_string(second_port)));
+
+        stop.store(true);
+        first_thread.join();
+        second_thread.join();
+        first.close();
+        second.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+
+        // A clean shutdown flushes the cache's coalesced write, so what the
+        // node persisted is what it held: the identity learned while the
+        // handshake was in flight, not the one the refused hello claimed.
+        const std::string cache =
+            read_file(home.path() + "/dqvn/peer-cache.json");
+        CPPUNIT_ASSERT_MESSAGE("the learned id was lost: " + cache,
+                               contains(cache, "N_expectedpeerid"));
+        CPPUNIT_ASSERT_MESSAGE("the answering id was recorded: " + cache,
+                               !contains(cache, "N_otherpeerid"));
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(OutboundDialIdentitySuite);

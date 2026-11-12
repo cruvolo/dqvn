@@ -308,7 +308,10 @@ private:
 
     // Handle a nodeDiscoveryResp_v1 message: decode the payload and merge peer
     // information into the PeerCache (addressable peers and identity-only
-    // records).
+    // records).  An address already cached keeps what it has and gains the
+    // identity the response names for it, so a peer first learned as a bare
+    // address (an IRC nick, a DNS seed, a fallback seed) stops being anonymous
+    // (see PeerCache::add_with_identity).
     void handle_nodeDiscoveryResp(const Message& msg);
 
     // Handle a subscribeResp_v1 message: compare the callsign patterns the peer
@@ -335,9 +338,13 @@ private:
                                 const std::string& in_response_to = "");
 
     // Parse the peer's hello message and extract the remote id.
-    // Validates the message (signature, timestamps, etc.) and checks the
-    // peer's identity against the cache.  Returns the remote id on success;
-    // throws on parse, validation, or identity-mismatch failure.
+    // Validates the message (signature, timestamps, etc.), checks the peer's
+    // identity against the cache, and pins the key of an id that is known
+    // without one.  The identity checks are the id the hello presents against
+    // the key the cache holds for that id (TOFU, mirroring the node's inbound
+    // path) and, when the candidate peer is cached, the id and key cached for
+    // the address that was dialed.  Returns the remote id on success; throws
+    // on parse, validation, or identity-mismatch failure.
     std::string parse_hello_response(const std::string& line);
 
     // Update the ConnectionState for the current candidate peer in the

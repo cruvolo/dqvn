@@ -392,6 +392,102 @@ PeerCache::add(const std::string& network, const std::string& address,
 }
 
 bool
+PeerCache::add_with_identity(const std::string& network,
+                             const Peer& peer,
+                             const std::string& id,
+                             const std::string& pubkey,
+                             const std::string& userAgent,
+                             const std::string& comment)
+{
+    // A peer that was not cached yet is a change whatever else follows; one
+    // that was already there changes only if a field is filled in below.
+    bool changed = add(network, peer);
+
+    // Read the entry back after add() so the fields below are judged from the
+    // state the cache actually holds.
+    const std::optional<PeerInfo> info = peer_info(network, peer);
+    if (!info)
+        return changed;
+
+    const std::string where =
+        format_address_port(peer.address.to_string(), peer.port);
+
+    // The id is only ever filled in, never replaced, and a claim that
+    // contradicts the identity the cache already holds is not applied at all:
+    // the address is left unidentified rather than bound to an id (and a key)
+    // of a node this peer has not proved itself to be.
+    bool refused = false;
+    if (!id.empty()) {
+        if (info->id.empty()) {
+            // A key already pinned for this id is the trusted copy: a claim
+            // naming that id with a different key is one of two nodes that
+            // cannot both be it.
+            const std::optional<PeerInfo> known = identity_info(network, id);
+            if (known && !known->pubkey.empty() && !pubkey.empty()
+                && known->pubkey != pubkey) {
+                Log::warn() << "peer cache: node " << id << " is already "
+                            << "pinned to a different public key; ignoring "
+                            << "the claim for " << where;
+                // TODO: demote the trust in this peer: it claims an id the
+                // cache binds to another key, so it must not be trusted as
+                // that node, and the existing pin must not be treated as
+                // verified until the conflict is resolved.  Trust scoring is
+                // future work (proposal.md M8); until it lands the
+                // conflicting claim is only refused and logged.
+                refused = true;
+            } else {
+                set_peer_id(network, peer, id);
+                changed = true;
+            }
+        } else if (info->id != id) {
+            Log::warn() << "peer cache: " << where
+                        << " is already identified as " << info->id
+                        << "; ignoring a claim that it is " << id;
+            // TODO: demote the trust in this peer: it claims an id that
+            // contradicts the one already bound to its address.  Trust
+            // scoring is future work (proposal.md M8); until it lands the
+            // conflicting claim is only refused and logged.
+            refused = true;
+        }
+    }
+
+    if (!refused) {
+        // The public key is pinned on first use (TOFU): it is stored when the
+        // entry has none, and a later claim that disagrees is refused, never
+        // substituted.
+        if (info->pubkey.empty()) {
+            if (!pubkey.empty()) {
+                set_peer_pubkey(network, peer, pubkey);
+                changed = true;
+            }
+        } else if (!pubkey.empty() && info->pubkey != pubkey) {
+            Log::warn() << "peer cache: " << where
+                        << " already has a public key; ignoring a claim that "
+                        << "replaces it";
+            // TODO: demote the trust in this peer: it presents a key that
+            // contradicts the one pinned for the address.  Trust scoring is
+            // future work (proposal.md M8); until it lands the conflicting
+            // claim is only refused and logged.
+        }
+
+        // The descriptive fields say what the component reports about itself
+        // and may legitimately change between connections, so a handshake
+        // refreshes them; a peer exchange is a third party's account of them,
+        // and it only fills in what the cache does not have.
+        if (info->userAgent.empty() && !userAgent.empty()) {
+            set_peer_userAgent(network, peer, userAgent);
+            changed = true;
+        }
+        if (info->comment.empty() && !comment.empty()) {
+            set_peer_comment(network, peer, comment);
+            changed = true;
+        }
+    }
+
+    return changed;
+}
+
+bool
 PeerCache::remove(const std::string& network, const Peer& peer)
 {
     const auto it = peers_.find(network);
@@ -590,7 +686,18 @@ PeerCache::set_peer_id(const std::string& network, const Peer& peer,
         if (id_map.empty())
             id_to_peer_.erase(network);
     } else if (!peer_info.id.empty() && id != peer_info.id) {
-        // Changing from one non-empty id to another.
+        // Changing from one non-empty id to another: the address now answers
+        // for a different node than the one the cache bound to it.  Nothing
+        // here can tell a corrected entry from a claim that took an id over,
+        // so the change is made and the conflict reported, rather than
+        // rejected behind a caller that has already decided to make it.
+        Log::warn() << "peer cache: re-identifying "
+                    << format_address_port(peer.address.to_string(), peer.port)
+                    << " from " << peer_info.id << " to " << id;
+        // TODO: demote the trust in this peer: the id bound to this address
+        // changed, so neither identity may be treated as verified until the
+        // conflict is resolved.  Trust scoring is future work (proposal.md
+        // M8); until it lands the change is made and the conflict logged.
         id_map.erase(peer_info.id);
         id_map[id] = key;
     }
@@ -671,8 +778,23 @@ PeerCache::add_identity(const std::string& network, const std::string& id,
         return false;
     auto& inner = identities_[network];
     const auto result = inner.insert({id, PeerInfo{}});
-    if (!result.second)
+    if (!result.second) {
+        // Already cached: nothing is replaced (the key pinned on first use is
+        // the trusted copy), but a first-contact record for a known id that
+        // carries a different key is conflicting information about that node.
+        if (!pubkey.empty() && !result.first->second.pubkey.empty()
+            && result.first->second.pubkey != pubkey) {
+            Log::warn() << "peer cache: node " << id << " is already pinned "
+                        << "to a different public key; keeping the pinned key";
+            // TODO: demote the trust in this peer: it presents an id the cache
+            // binds to another key, so it must not be trusted as that node,
+            // and the existing pin must not be treated as verified until the
+            // conflict is resolved.  Trust scoring is future work
+            // (proposal.md M8); until it lands the conflicting claim is only
+            // refused and logged.
+        }
         return false;  // already cached: no state change, no write
+    }
     result.first->second.id = id;
     result.first->second.pubkey = pubkey;
     result.first->second.userAgent = userAgent;

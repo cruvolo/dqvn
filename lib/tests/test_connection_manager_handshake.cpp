@@ -97,6 +97,10 @@ class OutboundHandshakeSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testDialedPeerClientHelloRefused);
     CPPUNIT_TEST(testHelloPayloadIdMismatchRefused);
     CPPUNIT_TEST(testHelloWrongNamespaceRefused);
+    CPPUNIT_TEST(testHelloIdDiffersFromCachedIdRefused);
+    CPPUNIT_TEST(testKnownIdWithDifferentKeyRefused);
+    CPPUNIT_TEST(testKnownIdWithoutKeyPinsKey);
+    CPPUNIT_TEST(testRefusedHelloDoesNotPinKey);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -106,6 +110,10 @@ public:
     void testDialedPeerClientHelloRefused();
     void testHelloPayloadIdMismatchRefused();
     void testHelloWrongNamespaceRefused();
+    void testHelloIdDiffersFromCachedIdRefused();
+    void testKnownIdWithDifferentKeyRefused();
+    void testKnownIdWithoutKeyPinsKey();
+    void testRefusedHelloDoesNotPinKey();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundHandshakeSuite);
@@ -583,6 +591,290 @@ OutboundHandshakeSuite::testHelloWrongNamespaceRefused()
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal is ERR_ID_TYPE_MISMATCH: " + log,
         log.find("[34]") != std::string::npos);
+
+    listener.acceptor().close();
+}
+
+void
+OutboundHandshakeSuite::testHelloIdDiffersFromCachedIdRefused()
+{
+    using namespace dqvn;
+
+    // The address was dialed because the cache says which node is at it.  A
+    // peer answering from that address as a different node is not that node:
+    // the hello is refused, and the address keeps the identity the cache had
+    // for it, so every later attempt is held to the same expectation.
+    LoopbackListener listener;
+    ComponentState server_state = make_state("N_peeraswered1");
+
+    JoiningThread server_thread([&listener, &server_state]() {
+        serve_refused_hello(
+            listener,
+            [&server_state](boost::asio::ip::tcp::socket& sock) {
+                return send_hello(sock, server_state, "ocm-test-server",
+                                  {"127.0.0.1:16230"});
+            });
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-cached-id-mismatch-test");
+    const Peer peer = listener.peer();
+    scratch.cache().add("test", peer);
+    scratch.cache().set_peer_id("test", peer, "N_peerexpected1");
+
+    ComponentState state = make_state("C_testclient1");
+    bool handler_called = false;
+    const std::string log = run_refused_hello(scratch, state, handler_called);
+
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal names the id cached for the dialed address: " + log,
+        log.find("N_peerexpected1") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal names the id the peer answered with: " + log,
+        log.find("N_peeraswered1") != std::string::npos);
+
+    // The address keeps the identity it had: the peer that answered did not
+    // get to replace it.
+    const std::optional<PeerInfo> info =
+        scratch.cache().peer_info("test", peer);
+    CPPUNIT_ASSERT_MESSAGE("the dialed address is still cached",
+                           info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_peerexpected1"), info->id);
+
+    listener.acceptor().close();
+}
+
+void
+OutboundHandshakeSuite::testKnownIdWithDifferentKeyRefused()
+{
+    using namespace dqvn;
+
+    // The dialed address carries no identity at all: it was learned from an
+    // IRC nick, a DNS seed or a fallback seed, so the check against the cached
+    // entry for the address has nothing to compare.  The id the peer presents
+    // is one the cache already knows, pinned there to another key, so this
+    // peer cannot be that node wherever it answers from: the hello is refused
+    // with ERR_NODE_AUTH_FAIL and nothing from it is recorded for the address.
+    LoopbackListener listener;
+    const auto other_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState server_state = make_state("N_peerknownal1");
+
+    std::atomic<bool> error_ok(false);
+
+    JoiningThread server_thread([&listener, &server_state, &error_ok]() {
+        boost::system::error_code ec;
+        boost::asio::ip::tcp::socket sock(listener.io());
+        listener.acceptor().accept(sock, ec);
+        if (ec)
+            return;
+
+        if (!send_hello(sock, server_state, "ocm-test-server",
+                        {"127.0.0.1:16230"}))
+            return;
+
+        // The refusal is reported to the peer as error_v1 carrying
+        // ERR_NODE_AUTH_FAIL (43) before the connection is dropped.
+        boost::asio::streambuf read_buf;
+        boost::asio::read_until(sock, read_buf, '\n', ec);
+        if (ec)
+            return;
+        std::istream is(&read_buf);
+        std::string line;
+        std::getline(is, line);
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.empty())
+            return;
+        try {
+            const Message resp = Message::deserialize(line);
+            if (resp.header().msgType != "error_v1")
+                return;
+            const std::string json_str = [&]() {
+                const std::vector<uint8_t> bytes =
+                    Base64::decode(resp.header().payload);
+                return Bytes::to_string(bytes);
+            }();
+            const nlohmann::json j = nlohmann::json::parse(json_str);
+            if (j.contains("errorNum") && j["errorNum"].is_number_integer()
+                && j["errorNum"].get<int>() == ERR_NODE_AUTH_FAIL) {
+                error_ok.store(true);
+            }
+        } catch (const std::exception&) {
+        }
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-known-id-key-mismatch-test");
+    const Peer peer = listener.peer();
+    scratch.cache().add("test", peer);
+    // The id is known from an earlier contact and pinned to another key.
+    scratch.cache().add_identity("test", "N_peerknownal1",
+                                 other_kp.public_key_pem());
+
+    ComponentState state = make_state("C_testclient1");
+    bool handler_called = false;
+    const std::string log = run_refused_hello(scratch, state, handler_called);
+
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal is the by-id key mismatch: " + log,
+        log.find("presented a public key that differs from the one cached for "
+                 "that id") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(
+        "error_v1 with ERR_NODE_AUTH_FAIL should have been received",
+        error_ok.load());
+
+    // The refused hello identified nothing: the address stays anonymous and
+    // the identity pinned for the id is untouched.
+    const std::optional<PeerInfo> info =
+        scratch.cache().peer_info("test", peer);
+    CPPUNIT_ASSERT_MESSAGE("the dialed address is still cached",
+                           info.has_value());
+    CPPUNIT_ASSERT_MESSAGE("the refused hello identified the address",
+                           info->id.empty());
+    CPPUNIT_ASSERT_MESSAGE("the refused hello pinned a key for the address",
+                           info->pubkey.empty());
+    const std::optional<PeerInfo> known =
+        scratch.cache().identity_info("test", "N_peerknownal1");
+    CPPUNIT_ASSERT_MESSAGE("the known identity is still cached",
+                           known.has_value());
+    CPPUNIT_ASSERT_EQUAL(other_kp.public_key_pem(), known->pubkey);
+
+    listener.acceptor().close();
+}
+
+void
+OutboundHandshakeSuite::testKnownIdWithoutKeyPinsKey()
+{
+    using namespace dqvn;
+
+    // An id learned from a peer exchange carries no key when the response that
+    // named it had none.  The first hello from that id pins the key it
+    // presents, exactly as the node's inbound path pins it, so both ends of a
+    // link bind the id to a key the same way.
+    LoopbackListener listener;
+    ComponentState server_state = make_state("N_peerknownal1");
+
+    std::atomic<bool> got_reply(false);
+
+    JoiningThread server_thread([&listener, &server_state, &got_reply]() {
+        boost::system::error_code ec;
+        boost::asio::ip::tcp::socket sock(listener.io());
+        listener.acceptor().accept(sock, ec);
+        if (ec)
+            return;
+        if (!send_hello(sock, server_state, "ocm-test-server",
+                        {listener.address()}))
+            return;
+
+        // The manager answers with its own hello once it has accepted ours.
+        boost::asio::streambuf buf;
+        boost::asio::read_until(sock, buf, '\n', ec);
+        got_reply.store(!ec);
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-known-id-pin-test");
+    const Peer peer = listener.peer();
+    scratch.cache().add("test", peer);
+    scratch.cache().add_identity("test", "N_peerknownal1");
+
+    ComponentState state = make_state("C_testclient1");
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(
+        io, scratch.cache(), "test");
+
+    bool connected = false;
+    std::string remote_id;
+    std::string error_msg;
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-known-id-pin-test",
+               nlohmann::json::object(),
+               0, 1, 60, 10, 0, 0, 0,
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                   std::string id,
+                   std::string error) {
+                   remote_id = std::move(id);
+                   error_msg = std::move(error);
+                   connected = error_msg.empty();
+               });
+
+    io.run();
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the handshake succeeded: " + error_msg, connected);
+    CPPUNIT_ASSERT_EQUAL(std::string("N_peerknownal1"), remote_id);
+    CPPUNIT_ASSERT_MESSAGE("the peer read the manager's hello reply",
+                           got_reply.load());
+
+    const std::optional<PeerInfo> known =
+        scratch.cache().identity_info("test", "N_peerknownal1");
+    CPPUNIT_ASSERT_MESSAGE("the known id is still cached", known.has_value());
+    CPPUNIT_ASSERT_EQUAL(server_state.keypair()->public_key_pem(),
+                         known->pubkey);
+
+    mgr->stop();
+    listener.acceptor().close();
+}
+
+void
+OutboundHandshakeSuite::testRefusedHelloDoesNotPinKey()
+{
+    using namespace dqvn;
+
+    // A hello that is refused must leave nothing behind.  Here the id it
+    // presents is known without a key, so the by-id check passes, but the
+    // address dialed is cached as a different node, so the hello is refused:
+    // the key it presented must not be pinned for the id it claimed.
+    LoopbackListener listener;
+    ComponentState server_state = make_state("N_peerknownal1");
+
+    JoiningThread server_thread([&listener, &server_state]() {
+        serve_refused_hello(
+            listener,
+            [&server_state](boost::asio::ip::tcp::socket& sock) {
+                return send_hello(sock, server_state, "ocm-test-server",
+                                  {"127.0.0.1:16230"});
+            });
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-refused-hello-pin-test");
+    const Peer peer = listener.peer();
+    scratch.cache().add("test", peer);
+    scratch.cache().set_peer_id("test", peer, "N_otherexpected1");
+    scratch.cache().add_identity("test", "N_peerknownal1");
+
+    ComponentState state = make_state("C_testclient1");
+    bool handler_called = false;
+    const std::string log = run_refused_hello(scratch, state, handler_called);
+
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal is the address id mismatch: " + log,
+        log.find("N_otherexpected1") != std::string::npos);
+
+    // The refused hello pinned no key for the id it claimed.
+    const std::optional<PeerInfo> known =
+        scratch.cache().identity_info("test", "N_peerknownal1");
+    CPPUNIT_ASSERT_MESSAGE("the known identity is still cached",
+                           known.has_value());
+    CPPUNIT_ASSERT_MESSAGE("a refused hello pinned a key for the id it claimed",
+                           known->pubkey.empty());
 
     listener.acceptor().close();
 }

@@ -1127,21 +1127,18 @@ OutboundConnectionManager::handle_nodeDiscoveryResp(const Message& msg)
             }
             const Peer peer = *parsed;
 
-            // Add to cache if new.
-            if (!cache_.add(network_, peer))
-                continue;
-
-            // Set identity fields from the discovery response.
-            if (!node.id.empty())
-                cache_.set_peer_id(network_, peer, node.id);
-            if (!node.publicKey.empty())
-                cache_.set_peer_pubkey(network_, peer, node.publicKey);
-            if (!node.userAgent.empty())
-                cache_.set_peer_userAgent(network_, peer, node.userAgent);
-            if (!node.comment.empty())
-                cache_.set_peer_comment(network_, peer, node.comment);
-
-            ++added;
+            // Merge the entry rather than adding it: a peer we already have
+            // from an IRC nick, a DNS seed or a fallback seed is cached with
+            // no identity at all, and the id and key this response names for
+            // its address are what a later dial holds that peer to.  Adding it
+            // and skipping the fields when it is already cached (which is what
+            // this used to do) left such a peer permanently anonymous.  A
+            // claim that contradicts what the cache already holds is logged as
+            // a warning by the cache and is not applied.
+            if (cache_.add_with_identity(network_, peer, node.id,
+                                         node.publicKey, node.userAgent,
+                                         node.comment))
+                ++added;
         }
     }
 
@@ -1644,12 +1641,45 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
             "hello validation failed for " + remote_id + ": " + e.what());
     }
 
-    // Check the peer's identity against the cache.  If the cache already
-    // knows this peer's id or public key, they must match what we received.
-    // If the cache does not yet have them, store them.
+    // The id this hello presents may already be known to us even when the
+    // address we dialed is not: the cache binds an id to a public key on first
+    // use, and a peer presenting a known id with a different key is not that
+    // node, wherever it answers from.  Checking only the candidate's cached
+    // entry (below) is not enough -- an address learned from an IRC nick, a
+    // DNS seed or a fallback seed carries no identity, so a peer at such an
+    // address could otherwise claim the id of a node we already know, or are
+    // connected to, and have that identity recorded against its address.  The
+    // node's inbound path refuses the same claim (PeerConnection), and this is
+    // its mirror on the dial path.
+    const std::optional<PeerInfo> known = cache_.identity_info(network_,
+                                                               remote_id);
+    if (known && !known->pubkey.empty() && known->pubkey != pubkey_pem) {
+        throw ProtocolException(ERR_NODE_AUTH_FAIL,
+            "peer id \"" + remote_id + "\" presented a public key that "
+            "differs from the one cached for that id");
+    }
+
+    // TOFU: an id known without a key -- one learned from a peer exchange that
+    // carried no publicKey -- has the key this hello presents pinned to it
+    // here, exactly as the node's inbound path pins it, so both ends of a link
+    // bind the id the same way.  The pin is made only once every identity
+    // check below has passed: a hello that is refused must not leave a key
+    // behind for the id it claimed.
+    const bool pin_known_key = known && known->pubkey.empty();
+
+    // Check the peer's identity against the cache entry for the address that
+    // was dialed.  If the cache already knows this peer's id or public key,
+    // they must match what we received; if it does not yet have them, store
+    // them.  The entry is read as it stands now rather than as it stood when
+    // the attempt started: the cache can learn the peer's identity while the
+    // handshake is in flight (a discovery response arriving on another
+    // connection, say), and the hello must be held to what is known now, not
+    // have the fresher identity overwritten by what the dial started with.
     if (current_candidate_) {
-        const PeerInfo& cached = current_candidate_->second;
         const Peer& peer = current_candidate_->first;
+        const std::optional<PeerInfo> cached_now = cache_.peer_info(network_,
+                                                                   peer);
+        const PeerInfo cached = cached_now.value_or(PeerInfo{});
 
         if (!cached.id.empty() && cached.id != remote_id) {
             throw std::invalid_argument(
@@ -1697,6 +1727,14 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
                          << remote_id << ": \"" << remote_userAgent << "\"";
             cache_.set_peer_userAgent(network_, peer, remote_userAgent);
         }
+    }
+
+    // Every identity check has passed, so the key this hello presented may be
+    // pinned for an id that was known without one (see above).
+    if (pin_known_key) {
+        Log::debug() << "outbound connection manager: pinning the public key "
+                     << "for known id " << remote_id;
+        cache_.set_identity_pubkey(network_, remote_id, pubkey_pem);
     }
 
     return remote_id;
