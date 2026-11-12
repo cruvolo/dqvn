@@ -71,6 +71,7 @@ protocol_error_message(int err)
         {ERR_NODE_AUTH_FAIL,        "Node authentication failed: public key mismatch"},
         {ERR_TOO_MANY_NODES,        "Node connection limit reached"},
         {ERR_TOO_MANY_CLIENTS,      "Client connection limit reached"},
+        {ERR_UNEXPECTED_MSG_TYPE,   "Message type is not valid on this connection"},
 
         // Internal / resource errors
         {ERR_INTERNAL,              "Internal server error"},

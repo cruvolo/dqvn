@@ -1105,6 +1105,27 @@ PeerConnection::reject_over_capacity(const std::string& msg_id,
 void
 PeerConnection::handle_subscribe_req(const Message& msg)
 {
+    // A subscription belongs to a client, and a client is the only peer that
+    // sends subscribeReq_v1.  A node-to-node link never carries one: nodes do
+    // not subscribe, and a node that relayed a client's request would be
+    // asking this node to deliver that client's notices to the relaying node.
+    // Refuse it rather than record a subscription that no client connection
+    // owns -- such an entry would never be cleaned up, since teardown only
+    // removes the state of a client connection.
+    //
+    // TODO: other message types are likewise only valid from one kind of
+    // peer.  Apply the same ERR_UNEXPECTED_MSG_TYPE refusal to them once each
+    // is reviewed.
+    if (peer_type() == ConnectionType::node) {
+        Log::warn() << "connection " << origin_
+                    << ": subscribeReq_v1 from node " << remote_id_
+                    << " is not valid on a node-to-node connection; refusing";
+        send_error_v1(msg.header().msgId,
+                      ERR_UNEXPECTED_MSG_TYPE,
+                      "subscribeReq_v1 is not valid on a node-to-node connection");
+        return;
+    }
+
     // The subscription belongs to the message's originator.  A subscribeReq
     // is one-hop: the client addresses it to the node it is connected to, so
     // src is the client on this connection.

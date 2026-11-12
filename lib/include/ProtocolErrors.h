@@ -73,6 +73,7 @@ enum ProtocolError : int {
     ERR_NODE_AUTH_FAIL = 43,          // node public key does not match stored TOFU identity
     ERR_TOO_MANY_NODES = 44,          // node connection limit (node.maxNodes) reached
     ERR_TOO_MANY_CLIENTS = 45,        // client connection limit (node.maxClients) reached
+    ERR_UNEXPECTED_MSG_TYPE = 46,     // message type is not valid on this kind of connection
 
     // --- Internal / resource errors (60-79) ---
     // The recipient encountered an internal condition (not the sender's

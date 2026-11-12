@@ -346,6 +346,7 @@ other problem.  Uses source routing.
 | 43 | `ERR_NODE_AUTH_FAIL`       | node public key does not match stored TOFU identity |
 | 44 | `ERR_TOO_MANY_NODES`       | node connection limit (`node.maxNodes`) reached |
 | 45 | `ERR_TOO_MANY_CLIENTS`     | client connection limit (`node.maxClients`) reached |
+| 46 | `ERR_UNEXPECTED_MSG_TYPE`  | message type is not valid on this kind of connection |
 | 60 | `ERR_INTERNAL`             | unspecified internal error |
 | 61 | `ERR_RATE_LIMITED`         | too many requests / rate limited |
 
