@@ -74,6 +74,29 @@ namespace
             return std::string("lookup-key");
         return std::nullopt;
     }
+
+    // An installed originator key lookup that knows one node id and the public key it was built with.  This is the
+    // resolver an owner installs to cover caches the manager cannot see, so a key it returns must be used to
+    // verify a relayed message, not merely noted as present.
+    class OneNodeKeyLookup
+    {
+    public:
+        OneNodeKeyLookup(std::string id, std::string pubkey_pem)
+            : id_(std::move(id)), pubkey_pem_(std::move(pubkey_pem))
+        {
+        }
+
+        std::optional<std::string> operator()(const std::string& id) const
+        {
+            if (id == id_)
+                return pubkey_pem_;
+            return std::nullopt;
+        }
+
+    private:
+        std::string id_;
+        std::string pubkey_pem_;
+    };
 }
 
 class OutboundValidationSuite : public CppUnit::TestFixture
@@ -81,6 +104,7 @@ class OutboundValidationSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(OutboundValidationSuite);
     CPPUNIT_TEST(testSrcMismatchRejected);
     CPPUNIT_TEST(testRelayedMessageVerifiedAgainstOriginatorKey);
+    CPPUNIT_TEST(testKnownOriginatorKeyFromLookupRefusesBadRelayedSignature);
     CPPUNIT_TEST(testErrorV1IsNotAnsweredWithErrorV1);
     CPPUNIT_TEST(testOriginatorPubkeyDispatchesOnNamespace);
     CPPUNIT_TEST_SUITE_END();
@@ -88,6 +112,7 @@ class OutboundValidationSuite : public CppUnit::TestFixture
 public:
     void testSrcMismatchRejected();
     void testRelayedMessageVerifiedAgainstOriginatorKey();
+    void testKnownOriginatorKeyFromLookupRefusesBadRelayedSignature();
     void testErrorV1IsNotAnsweredWithErrorV1();
     void testOriginatorPubkeyDispatchesOnNamespace();
 };
@@ -329,6 +354,149 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
         "a relayed message signed by anyone but its originator must be refused",
         static_cast<int>(ERR_SIGNATURE_MISMATCH), refusal_error_num.load());
+
+    mgr->stop();
+    listener.acceptor().close();
+}
+
+// The originator key can also come from the owner's resolver rather than the
+// manager's own peer cache: a node installs a lookup that covers its node and
+// client caches, and a key it returns must be used to verify a relayed
+// message.  This locks in the known-key half of the audit: with that key
+// present, a message signed by its originator is accepted and a message whose
+// signature is bad -- even though it names a known originator -- is refused
+// with ERR_SIGNATURE_MISMATCH rather than falling back to the unverified path.
+void
+OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignature()
+{
+    using namespace dqvn;
+
+    LoopbackListener listener;
+
+    ComponentState relay_state = make_state("N_relaynode");
+    ComponentState originator_state = make_state("N_originatornode");
+    ComponentState impostor_state = make_state("N_impostornode1");
+
+    std::mutex relayed_mutex;
+    std::vector<std::string> relayed_srcs;
+    std::atomic<int> refusal_error_num(-1);
+
+    JoiningThread server_thread(
+        [&listener, &relay_state, &originator_state, &impostor_state,
+         &refusal_error_num]()
+        {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(listener.io());
+            listener.acceptor().accept(sock, ec);
+            if (ec)
+                return;
+            if (!serve_hello(sock, relay_state))
+                return;
+
+            // Relay one qso_v1 claiming `src` and signed by `kp`, with the
+            // relaying node's id appended as the last hop.
+            auto relay_one = [&](const std::string& src,
+                                 const std::shared_ptr<crypto::KeyPair>& kp)
+            {
+                ComponentState origin(src);
+                origin.set_keypair(kp);
+                auto qso = std::make_unique<QsoPayload>();
+                qso->matchHash = "match-hash";
+                qso->version = 1;
+                qso->payload = "payload";
+                qso->keypart = "keypart";
+                qso->signature = "callsign-signature";
+                qso->publicKey = "callsign-public-key";
+                Message msg(std::move(qso), origin);
+                msg.prepare_for_relay(relay_state.id());
+                boost::asio::write(sock, boost::asio::buffer(msg.serialize()),
+                                   ec);
+            };
+
+            // The valid one first and the bad one last: the bad one is
+            // answered with error_v1, and that reply must be the frame read
+            // below.
+            relay_one(originator_state.id(), originator_state.keypair());
+            relay_one(originator_state.id(), impostor_state.keypair());
+            if (ec)
+                return;
+
+            const std::optional<std::string> line = read_frame_with_deadline(
+                sock, listener.io(), std::chrono::milliseconds(3000));
+            if (line) {
+                try {
+                    const Message resp = Message::deserialize(*line);
+                    if (resp.header().msgType == "error_v1") {
+                        const auto& e =
+                            static_cast<const ErrorPayload&>(resp.payload());
+                        refusal_error_num.store(e.errorNum);
+                    }
+                } catch (...) {
+                    // refusal_error_num stays -1
+                }
+            }
+        });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-relay-lookup-verify-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_testclient1");
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(
+        io, scratch.cache(), "test");
+
+    // The only source of the originator's key is the resolver: the peer cache
+    // above holds the relaying peer's address and no identity for the
+    // originator, so a fallback to validate_without_signature() would accept
+    // the bad signature and leave the count at one.
+    mgr->set_originator_key_lookup(OneNodeKeyLookup(
+        originator_state.id(), originator_state.keypair()->public_key_pem()));
+
+    mgr->set_relay_callback(
+        [&relayed_mutex, &relayed_srcs](Message& msg) {
+            std::lock_guard<std::mutex> lock(relayed_mutex);
+            relayed_srcs.push_back(msg.header().src);
+        });
+
+    LogCapture log(Severity::info);
+
+    mgr->start(state,
+               ConnectionType::node,
+               "dqvn-ocm-relay-lookup-verify-test",
+               nlohmann::json::object(),
+               0, 1, 60, 10, 0, 0, 0,
+               [](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                  std::string,
+                  std::string) {});
+
+    io.run();
+    server_thread.join();
+
+    const std::string logged = log.text();
+
+    std::vector<std::string> accepted;
+    {
+        std::lock_guard<std::mutex> lock(relayed_mutex);
+        accepted = relayed_srcs;
+    }
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "only the correctly signed message is relayed on",
+        static_cast<std::size_t>(1), accepted.size());
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "a relayed message signed by its known originator verifies",
+        std::string("N_originatornode"), accepted[0]);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "a relayed message with a known originator key and a bad signature "
+        "must be refused with ERR_SIGNATURE_MISMATCH",
+        static_cast<int>(ERR_SIGNATURE_MISMATCH), refusal_error_num.load());
+    CPPUNIT_ASSERT_MESSAGE(
+        "the known originator key must be used, not skipped as unknown: "
+            + logged,
+        logged.find("no public key for originator") == std::string::npos);
 
     mgr->stop();
     listener.acceptor().close();

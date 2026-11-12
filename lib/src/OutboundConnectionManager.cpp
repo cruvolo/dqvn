@@ -1013,6 +1013,15 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
         }
     }
 
+    // A message that already names this component has come back around: that is a routing loop, and loops are not
+    // allowed.  Drop it rather than handling or relaying it.  Message history catches a repeated msgId or nonce
+    // above, but this check is explicit and still works when history is disabled.
+    if (state_ != nullptr && msg->has_seen(state_->id())) {
+        Log::warn() << "outbound connection manager: dropping " << msg_type << " " << msg->header().msgId
+                    << " from " << msg->header().src << ": routing loop (seenBy already names this component)";
+        return;
+    }
+
     // A valid message from the peer resets the keepalive idle timer.
     const int64_t now = dqvn::now();
     keepalive_.notify_received(now);
@@ -1214,6 +1223,15 @@ OutboundConnectionManager::send_error_v1(const std::string& in_response_to,
                                           int error_num,
                                           const std::string& error_msg)
 {
+    // A frame is addressed to the peer, so reply only once its identity is known from the hello.  Before that,
+    // `dest` would be empty and there is no id for inResponseTo either: the error is logged and the frame is
+    // suppressed rather than written with a bogus destination.
+    if (remote_id_.empty()) {
+        Log::warn() << "outbound connection manager: suppressing error_v1 (err=" << error_num << " \""
+                    << sanitize_utf8(error_msg) << "\"): peer id not yet known";
+        return;
+    }
+
     auto payload = std::make_unique<ErrorPayload>();
     payload->origin = state_->id();
     payload->inResponseTo = in_response_to;
@@ -1242,6 +1260,19 @@ OutboundConnectionManager::send_goodbye_and_close(
     bool shouldReconnect,
     const std::string& in_response_to)
 {
+    // A goodbye is addressed to the peer, so it can only be sent once the hello has established that identity.
+    // Before then `dest` would be empty and there is no id for inResponseTo: log the reason and close without a
+    // frame, rather than writing one with a bogus destination.
+    if (remote_id_.empty()) {
+        Log::warn() << "outbound connection manager: suppressing goodbye_v1 (reason=\"" << sanitize_utf8(reason)
+                    << "\"): peer id not yet known";
+        closing_ = true;
+        cancel_discovery_timer();
+        cancel_keepalive_timer();
+        finish_close(reason);
+        return;
+    }
+
     Log::info() << "outbound connection manager: sending goodbye_v1"
                 << " (shouldReconnect=" << (shouldReconnect ? "true" : "false")
                 << ", reason=\"" << sanitize_utf8(reason) << "\")"

@@ -753,8 +753,8 @@ NodeDiscoveryRespPayload::from_json(const nlohmann::json& j)
 std::string
 NodeDiscoveryRespPayload::validate() const
 {
-    if (nodes.empty())
-        return "nodeDiscoveryResp_v1: nodes array is empty";
+    // An empty list is a valid answer: a node with no peers to offer replies with an empty nodes array rather than
+    // withholding the response the requester is waiting for (protocol.md "Node discovery response").
     for (const NodeInfo& n : nodes) {
         if (n.listeningOn.empty())
             return "nodeDiscoveryResp_v1: node has no listeningOn addresses";
@@ -1340,6 +1340,12 @@ Message::remember_as_seen(MessageHistory& history) const
     history.record(header_.msgId, header_.nonce);
 }
 
+bool
+Message::has_seen(const std::string& id) const
+{
+    return std::find(header_.seenBy.begin(), header_.seenBy.end(), id) != header_.seenBy.end();
+}
+
 void
 Message::prepare_for_relay(const std::string& local_node_id,
                            int max_ttl)
@@ -1375,12 +1381,10 @@ Message::prepare_for_relay(const std::string& local_node_id,
     if (header_.ttl > 0)
         --header_.ttl;
 
-    // Append the local node's id to seenBy unless already present (e.g. a
-    // loop caused the message to return to a node that already saw it).
-    if (std::find(header_.seenBy.begin(), header_.seenBy.end(), local_node_id)
-        == header_.seenBy.end()) {
-        header_.seenBy.push_back(local_node_id);
-    }
+    // Append the local node's id to seenBy unconditionally: the last entry must name the component that last
+    // handled the message.  A caller that finds the local id already present has a loop on its hands and must drop
+    // the message instead of relaying it (see has_seen()).
+    header_.seenBy.push_back(local_node_id);
 
     // No re-signing needed: ttl and seenBy are NOT part of the signature
     // input per protocol.md (see Message constructor for the canonicalized

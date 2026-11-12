@@ -568,10 +568,14 @@ class RelaySuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(RelaySuite);
     CPPUNIT_TEST(testSubscribeReqAnsweredByNodeAndNotRelayed);
+    CPPUNIT_TEST(testZeroTtlRelayNotForwarded);
+    CPPUNIT_TEST(testLoopedRelayNotForwarded);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testSubscribeReqAnsweredByNodeAndNotRelayed();
+    void testZeroTtlRelayNotForwarded();
+    void testLoopedRelayNotForwarded();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(RelaySuite);
@@ -634,5 +638,148 @@ RelaySuite::testSubscribeReqAnsweredByNodeAndNotRelayed()
 
     client.close();
     other_node.close();
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+namespace
+{
+    // A well-formed qso_v1 frame as a node-to-node hop carries it, with the
+    // caller choosing the ttl it arrives with.  The originator signs it and
+    // `relay_id` is stamped as the last seenBy hop, exactly as a node that
+    // forwarded it would have left it.
+    std::string make_relayed_qso_frame_with_ttl(const std::string& relay_id,
+                                                int ttl)
+    {
+        dqvn::ComponentState origin("N_originatornode");
+        origin.set_keypair(test_keypair());
+        auto qso = std::make_unique<dqvn::QsoPayload>();
+        qso->matchHash = "match-hash";
+        qso->version = 1;
+        qso->payload = "payload";
+        qso->keypart = "keypart";
+        qso->signature = "callsign-signature";
+        qso->publicKey = "callsign-public-key";
+        dqvn::Message msg(std::move(qso), origin);
+        msg.prepare_for_relay(relay_id);
+        // prepare_for_relay() decremented the constructor's ttl; set the exact
+        // value the receiving node will see.  ttl is not part of the signature
+        // input, so this does not invalidate it.
+        msg.header_mutable().ttl = ttl;
+        return msg.serialize();
+    }
+
+    // A relayed qso_v1 whose seenBy already contains `already_seen`, the node
+    // under test.  The frame is otherwise valid, so the only reason to drop it
+    // is the routing loop.
+    std::string make_looped_qso_frame(const std::string& relay_id,
+                                      const std::string& already_seen)
+    {
+        dqvn::ComponentState origin("N_originatornode");
+        origin.set_keypair(test_keypair());
+        auto qso = std::make_unique<dqvn::QsoPayload>();
+        qso->matchHash = "match-hash";
+        qso->version = 1;
+        qso->payload = "payload";
+        qso->keypart = "keypart";
+        qso->signature = "callsign-signature";
+        qso->publicKey = "callsign-public-key";
+        dqvn::Message msg(std::move(qso), origin);
+        msg.prepare_for_relay(relay_id);
+        // Insert the visited node before the final hop, so seenBy stays
+        // well-formed (last entry is the peer handing it over) while naming a
+        // node the message has already passed through.
+        msg.header_mutable().seenBy.insert(
+            msg.header().seenBy.end() - 1, already_seen);
+        return msg.serialize();
+    }
+}
+
+// A message that arrives with only one hop left must not be forwarded: after
+// the node decrements ttl for this hop the value is zero, and a zero-ttl frame
+// would be rejected by every receiver.  The node stays up.
+void
+RelaySuite::testZeroTtlRelayNotForwarded()
+{
+    TempConfigHome home;
+    const std::string config_path = write_capacity_config(home, 8, 8);
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--config", config_path, "--foreground", "--logstderr", "--debug",
+         "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        " port " + std::to_string(kTestPort), 3000));
+
+    // The relaying peer and a second node connection that must not receive
+    // the frame.
+    TcpClient relay(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(contains(relay.recv_line(), "nodeHello_v1"));
+    relay.send_line(make_node_hello_as("N_relaynode", test_keypair()));
+
+    TcpClient observer(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(contains(observer.recv_line(), "nodeHello_v1"));
+    observer.send_line(make_node_hello_as("N_observernode", test_keypair()));
+    CPPUNIT_ASSERT(wait_for_output_count(
+        proc, "hello_wait -> established", 2, 3000));
+
+    relay.send_all(make_relayed_qso_frame_with_ttl("N_relaynode", 1));
+
+    // The node handles the message (it logs the relay decision) but must not
+    // forward it with no hops left.
+    CPPUNIT_ASSERT(proc.wait_for_output("no ttl remaining", 3000));
+    bool forwarded = true;
+    try {
+        observer.recv_line(300);
+    } catch (const std::exception&) {
+        forwarded = false;
+    }
+    CPPUNIT_ASSERT_MESSAGE("a zero-ttl message was forwarded", !forwarded);
+    CPPUNIT_ASSERT(proc.running());
+
+    relay.close();
+    observer.close();
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+// A message whose seenBy already names the node has travelled a loop.  Loops
+// are not allowed: the node drops it instead of handling or relaying it.
+void
+RelaySuite::testLoopedRelayNotForwarded()
+{
+    TempConfigHome home;
+    const std::string config_path = write_capacity_config(home, 8, 8);
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--config", config_path, "--foreground", "--logstderr", "--debug",
+         "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        " port " + std::to_string(kTestPort), 3000));
+
+    TcpClient relay(AF_INET, kTestPort);
+    const std::string hello = relay.recv_line();
+    CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+    const std::string node_id =
+        nlohmann::json::parse(hello).at("src").get<std::string>();
+    relay.send_line(make_node_hello_as("N_relaynode", test_keypair()));
+
+    TcpClient observer(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(contains(observer.recv_line(), "nodeHello_v1"));
+    observer.send_line(make_node_hello_as("N_observernode", test_keypair()));
+    CPPUNIT_ASSERT(wait_for_output_count(
+        proc, "hello_wait -> established", 2, 3000));
+
+    relay.send_all(make_looped_qso_frame("N_relaynode", node_id));
+
+    CPPUNIT_ASSERT(proc.wait_for_output("routing loop", 3000));
+    bool forwarded = true;
+    try {
+        observer.recv_line(300);
+    } catch (const std::exception&) {
+        forwarded = false;
+    }
+    CPPUNIT_ASSERT_MESSAGE("a looped message was forwarded", !forwarded);
+    CPPUNIT_ASSERT(proc.running());
+
+    relay.close();
+    observer.close();
     CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
 }

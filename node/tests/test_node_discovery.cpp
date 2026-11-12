@@ -31,6 +31,8 @@ class DiscoverySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testAdvertiseAddrOverridesPublicIps);
     CPPUNIT_TEST(testAdvertiseAddrV6WithOwnPort);
     CPPUNIT_TEST(testAdvertiseAddrInvalidFatal);
+    CPPUNIT_TEST(testHalfIdentityNotAdvertised);
+    CPPUNIT_TEST(testEmptyCacheAnswersEmptyDiscoveryResp);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -43,6 +45,16 @@ public:
     void testAdvertiseAddrOverridesPublicIps();
     void testAdvertiseAddrV6WithOwnPort();
     void testAdvertiseAddrInvalidFatal();
+    void testHalfIdentityNotAdvertised();
+    void testEmptyCacheAnswersEmptyDiscoveryResp();
+
+private:
+    // Connect to the node under test, complete the client handshake, send one
+    // nodeDiscoveryReq_v1 for `req_count` peers, and return the decoded nodes
+    // array of the nodeDiscoveryResp_v1 it answers with.  `proc` is the live
+    // node spawned by the caller.
+    static nlohmann::json request_discovery(NodeProcess& proc,
+                                            int req_count = 32);
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(DiscoverySuite);
@@ -338,4 +350,129 @@ DiscoverySuite::testAdvertiseAddrInvalidFatal()
     CPPUNIT_ASSERT_EQUAL(1, r2.exit_code);
     CPPUNIT_ASSERT(contains(r2.err, "advertiseAddr"));
     CPPUNIT_ASSERT(r2.out.empty());
+}
+
+nlohmann::json
+DiscoverySuite::request_discovery(NodeProcess& proc, int req_count)
+{
+    TcpClient client(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+    // Drain the node's greeting hello_v1: its src is the id a one-hop message
+    // must name, though a discovery request may also be broadcast.
+    const std::string hello = client.recv_line();
+    CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+    const std::string node_id =
+        nlohmann::json::parse(hello).at("src").get<std::string>();
+
+    // Complete the handshake, then send one signed discovery request.
+    client.send_line(make_hello_frame("clientHello_v1"));
+    CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+    dqvn::ComponentState state(kTestClientId);
+    state.set_keypair(test_keypair());
+    auto req = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
+    req->reqCount = req_count;
+    dqvn::Message msg(std::move(req), state, node_id);
+    client.send_all(msg.serialize());
+
+    // The node answers with nodeDiscoveryResp_v1.  Read frames until it
+    // arrives so an unrelated keepalive cannot be mistaken for the answer.
+    for (int i = 0; i < 10; ++i) {
+        const std::string line = client.recv_line();
+        const nlohmann::json hdr = nlohmann::json::parse(line);
+        if (hdr.at("msgType").get<std::string>() != "nodeDiscoveryResp_v1")
+            continue;
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT(payload.contains("nodes"));
+        CPPUNIT_ASSERT(payload.at("nodes").is_array());
+        return payload.at("nodes");
+    }
+    CPPUNIT_FAIL("node did not answer the discovery request");
+    return nlohmann::json();
+}
+
+// A cached peer can carry an id without a key: the node knows which node lives
+// at that address but has not handshaken with it.  Advertising that half
+// identity would produce a response its own validator rejects ("node has id
+// but no publicKey"), so the response must downgrade the entry to address
+// information only -- listeningOn kept, id and descriptive fields dropped.
+void
+DiscoverySuite::testHalfIdentityNotAdvertised()
+{
+    // 203.0.113.0/24 is TEST-NET-3 (RFC 5737), so the node's outbound dial to
+    // the cached peer cannot reach anything local.
+    const std::string half_addr = "203.0.113.9";
+    const std::string half_port = "16231";
+
+    TempConfigHome home;
+    std::filesystem::create_directories(home.path() + "/dqvn");
+    write_file(home.path() + "/dqvn/peer-cache.json",
+               "{ \"test\": [\n"
+               "  { \"address\": \"" + half_addr + "\", \"port\": " + half_port + ",\n"
+               "    \"id\": \"N_halfidentity1\",\n"
+               "    \"comment\": \"known by id only\" }\n"
+               "] }\n");
+
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--foreground", "--logstderr", "--debug", "--no-discovery",
+         "--listenPort", std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+
+    const nlohmann::json nodes = request_discovery(proc);
+
+    // The seeded entry must be present, so the test cannot pass on an empty
+    // response, and must carry the address without the identity.
+    bool found = false;
+    for (const nlohmann::json& node : nodes) {
+        const std::string where = half_addr + ":" + half_port;
+        bool advertises_where = false;
+        for (const nlohmann::json& listen : node.at("listeningOn"))
+            if (listen.get<std::string>() == where)
+                advertises_where = true;
+        if (!advertises_where)
+            continue;
+        found = true;
+        CPPUNIT_ASSERT_MESSAGE("a half identity must not be advertised",
+                               !node.contains("id"));
+        CPPUNIT_ASSERT(!node.contains("publicKey"));
+        CPPUNIT_ASSERT(!node.contains("userAgent"));
+        CPPUNIT_ASSERT(!node.contains("comment"));
+    }
+    CPPUNIT_ASSERT_MESSAGE("the cached peer was not advertised at all", found);
+
+    // Every entry in the response is still a valid NodeInfo: no id without a
+    // key and no key without an id.
+    for (const nlohmann::json& node : nodes) {
+        const std::string id = node.value("id", std::string());
+        const std::string key = node.value("publicKey", std::string());
+        CPPUNIT_ASSERT_EQUAL(id.empty(), key.empty());
+    }
+    CPPUNIT_ASSERT(proc.running());
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+}
+
+// A node with no peers still answers a discovery request: an empty nodes array
+// is the valid answer, and the requester is not left waiting for a reply it
+// was promised.  The node stays up afterwards.
+void
+DiscoverySuite::testEmptyCacheAnswersEmptyDiscoveryResp()
+{
+    TempConfigHome home;
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--foreground", "--logstderr", "--debug", "--no-discovery",
+         "--listenPort", std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+
+    const nlohmann::json nodes = request_discovery(proc);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), nodes.size());
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "no peers to return in nodeDiscoveryResp", 2000));
+    CPPUNIT_ASSERT(proc.running());
+    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
 }

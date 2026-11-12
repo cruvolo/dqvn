@@ -30,6 +30,7 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testCustomConfigListenAddr);
     CPPUNIT_TEST(testBindAddressNotLocal);
     CPPUNIT_TEST(testMissingNetworkProfileFatal);
+    CPPUNIT_TEST(testMissingNodeKeypairFatal);
     CPPUNIT_TEST(testBadConfigRejected);
     CPPUNIT_TEST_SUITE_END();
 
@@ -39,6 +40,7 @@ public:
     void testCustomConfigListenAddr();
     void testBindAddressNotLocal();
     void testMissingNetworkProfileFatal();
+    void testMissingNodeKeypairFatal();
     void testBadConfigRejected();
 };
 
@@ -134,6 +136,37 @@ ConfigSuite::testMissingNetworkProfileFatal()
     CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
     CPPUNIT_ASSERT(contains(r.err, "network profile"));
     CPPUNIT_ASSERT(r.out.empty());
+}
+
+void
+ConfigSuite::testMissingNodeKeypairFatal()
+{
+    // nodeHello_v1 requires a signing keypair and at least one advertised
+    // listening address, and every node message is signed.  A configuration
+    // that names a node id but carries no nodeKeyPair leaves the node with no
+    // keypair for its hello, so startup must fail with a fatal log instead of
+    // serving.  (The keypair load itself raises the error before the
+    // listeningOn check that follows it; both are part of the same
+    // hello-readiness requirement.)
+    //
+    // The listeningOn-empty half of that check cannot be forced
+    // deterministically offline: listeningOn comes from node.advertiseAddr
+    // (an empty list is already rejected while the configuration loads, so it
+    // is never empty) or from the host's detected public addresses, which
+    // depend on the machine's interfaces and the network-dependent ipify
+    // fallback.  This test therefore covers the keypair-absent path.
+    TempConfigHome home;
+    const std::string config_path = home.path() + "/missing-keypair-config.jsonc";
+    write_file(config_path,
+               "{ \"network\": \"test\", \"node\": { \"nodeId\": \"N_testnode1\" } }\n");
+    const CommandResult r = run_node_with_config_home(
+        {"--config", config_path, "--foreground", "--logstderr", "--no-discovery"},
+        home.path());
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "node failed to start"));
+    CPPUNIT_ASSERT(contains(r.err, "PEM_read_bio_PrivateKey"));
+    // The node never got as far as serving: no listener came up.
+    CPPUNIT_ASSERT(!contains(r.err, "tcp listener listening on"));
 }
 
 void

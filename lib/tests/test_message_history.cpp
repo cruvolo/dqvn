@@ -311,6 +311,9 @@ class MessageRelayValidationSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testRelayLeavesTtlAtMaxAlone);
     CPPUNIT_TEST(testRelayWithoutMaxTtlDoesNotClamp);
     CPPUNIT_TEST(testRelayZeroTtlIsNeverRaised);
+    CPPUNIT_TEST(testHasSeenReportsListedId);
+    CPPUNIT_TEST(testRelayAppendsLocalIdUnconditionally);
+    CPPUNIT_TEST(testHasSeenFlagsLoopedRelay);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -324,6 +327,9 @@ public:
     void testRelayLeavesTtlAtMaxAlone();
     void testRelayWithoutMaxTtlDoesNotClamp();
     void testRelayZeroTtlIsNeverRaised();
+    void testHasSeenReportsListedId();
+    void testRelayAppendsLocalIdUnconditionally();
+    void testHasSeenFlagsLoopedRelay();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(MessageRelayValidationSuite);
@@ -492,4 +498,64 @@ MessageRelayValidationSuite::testRelayZeroTtlIsNeverRaised()
 
     msg.prepare_for_relay("N_noderelay", 30);
     CPPUNIT_ASSERT_EQUAL(0, msg.header().ttl);
+}
+
+// has_seen() is a lookup on seenBy: the originator is there from construction,
+// a node that has not handled the message is not.
+void
+MessageRelayValidationSuite::testHasSeenReportsListedId()
+{
+    const dqvn::ComponentState state = make_state("N_nodeorigin");
+    dqvn::Message msg = make_message(state);
+
+    CPPUNIT_ASSERT(msg.has_seen("N_nodeorigin"));
+    CPPUNIT_ASSERT(!msg.has_seen("N_noderelay"));
+
+    // An unrelated id that merely shares a prefix is not a match.
+    CPPUNIT_ASSERT(!msg.has_seen("N_node"));
+
+    msg.header_mutable().seenBy.clear();
+    CPPUNIT_ASSERT(!msg.has_seen("N_nodeorigin"));
+}
+
+// prepare_for_relay() appends the local id every time, even when it is already
+// present: the caller, not this method, is responsible for dropping a loop.
+// Relaying the same node id twice therefore grows seenBy by two entries.
+void
+MessageRelayValidationSuite::testRelayAppendsLocalIdUnconditionally()
+{
+    const dqvn::ComponentState state = make_state("N_nodeorigin");
+    dqvn::Message msg = make_broadcast_message(state);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), msg.header().seenBy.size());
+
+    msg.prepare_for_relay("N_noderelay");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), msg.header().seenBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_noderelay"), msg.header().seenBy.back());
+
+    // The same node id again: appended once more, not deduplicated.
+    msg.prepare_for_relay("N_noderelay");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(3), msg.header().seenBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_noderelay"), msg.header().seenBy.back());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_noderelay"), msg.header().seenBy[1]);
+}
+
+// A message whose seenBy already names the node is a routing loop.  The relay
+// handler checks has_seen() before prepare_for_relay() and drops it; this test
+// exercises the check the handler performs on both the first and a repeat
+// relay.
+void
+MessageRelayValidationSuite::testHasSeenFlagsLoopedRelay()
+{
+    const dqvn::ComponentState state = make_state("N_nodeorigin");
+    dqvn::Message msg = make_broadcast_message(state);
+
+    // The originator itself must never relay its own message back out.
+    CPPUNIT_ASSERT(msg.has_seen("N_nodeorigin"));
+
+    // A first relay from another node is not a loop.
+    CPPUNIT_ASSERT(!msg.has_seen("N_noderelay"));
+    msg.prepare_for_relay("N_noderelay");
+
+    // The message returning to that node is a loop and must be dropped.
+    CPPUNIT_ASSERT(msg.has_seen("N_noderelay"));
 }

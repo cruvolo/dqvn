@@ -697,6 +697,26 @@ main(int argc, char* argv[])
             node_state->set_listening_on(addrs);
         }
 
+        // nodeHello_v1 requires a signing keypair, a public key, and at least
+        // one listening address (NodeHelloPayload::validate() rejects an empty
+        // entry), and every node message is signed.  A node that cannot supply
+        // both would put an invalid hello on the wire the first time a peer
+        // connects, so fail here, before the listener starts, instead of
+        // serving frames its own validator rejects.  The keypair is normally
+        // present (it is loaded or generated above) and the listening addresses
+        // come from node.advertiseAddr or the detected public addresses; this
+        // check catches a configuration or environment defect in either.
+        if (!node_state->keypair() || node_state->listening_on().empty()) {
+            Log::fatal() << "cannot start: nodeHello_v1 requires a signing keypair "
+                            "and at least one advertised listening address (keypair "
+                         << (node_state->keypair() ? "present" : "missing")
+                         << ", " << node_state->listening_on().size()
+                         << " listening address(es))";
+            std::cerr << "error: nodeHello_v1 requires a signing keypair and at "
+                         "least one advertised listening address\n";
+            return EXIT_FAILURE;
+        }
+
         // Seed the peer cache from DNS and fallback seeds before IRC
         // discovery.  Both are best-effort and gated by --no-discovery: DNS
         // and fallback errors are handled internally (logged as warnings,
@@ -794,11 +814,34 @@ main(int argc, char* argv[])
                 if (msg.header().ttl <= 0)
                     return;
 
+                // Drop a message whose seenBy already names this node: it has
+                // traveled a routing loop and must not be forwarded again.
+                // prepare_for_relay() appends the local id unconditionally, so
+                // relaying it here would record a loop as a legitimate hop.
+                if (msg.has_seen(node_state->id())) {
+                    Log::debug() << "dropping looped " << msg.header().msgType
+                                 << " " << msg.header().msgId << " from "
+                                 << msg.header().src << ": " << node_state->id()
+                                 << " is already in seenBy";
+                    return;
+                }
+
                 // Reduce an oversized TTL to the configured maximum (logging a
                 // warning), decrement for this hop, and append this node's id
-                // to seenBy.  The original signature remains valid: ttl and
-                // seenBy are not in the signature input per protocol.md.
+                // to seenBy unconditionally.  The original signature remains
+                // valid: ttl and seenBy are not in the signature input per
+                // protocol.md.
                 msg.prepare_for_relay(node_state->id(), relay_max_ttl);
+
+                // A message that arrived with ttl 1 has no hops left after the
+                // decrement above.  The message may still be consumed locally,
+                // but it must not be forwarded: validate_* rejects a ttl of 0.
+                if (msg.header().ttl <= 0) {
+                    Log::debug() << "not forwarding " << msg.header().msgType
+                                 << " " << msg.header().msgId << " from "
+                                 << msg.header().src << ": no ttl remaining";
+                    return;
+                }
 
                 // Build exclusion set from seenBy (including the hop we
                 // just added) so no peer receives the same message twice.

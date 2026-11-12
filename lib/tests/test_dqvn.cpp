@@ -525,11 +525,11 @@ MessageSuite::testPrepareForRelayTtlAndSeenBy()
     CPPUNIT_ASSERT_EQUAL(std::string("N_noderelay"),
                          msg.header().seenBy.back());
 
-    // A message that loops back to a node it already passed through must not
-    // record that node twice.
+    // A second pass through the same node records it again: prepare_for_relay() appends unconditionally, and the
+    // caller is responsible for dropping a message whose seenBy already names it (see has_seen()).
     msg.prepare_for_relay("N_noderelay");
-    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2),
-                         msg.header().seenBy.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(3), msg.header().seenBy.size());
+    CPPUNIT_ASSERT(msg.has_seen("N_noderelay"));
 
     // TTL clamps at 0 rather than going negative.
     while (msg.header().ttl > 0)
@@ -1671,7 +1671,9 @@ MessageSuite::testValidatePayloads()
     // NodeDiscoveryRespPayload
     {
         NodeDiscoveryRespPayload p;
-        CPPUNIT_ASSERT(!p.validate().empty());   // empty
+        // An empty response is valid: a node with no peers answers with an
+        // empty list rather than withholding the reply.
+        CPPUNIT_ASSERT(p.validate().empty());
         // node with listeningOn only (no id/publicKey) is valid
         NodeInfo n;
         n.listeningOn.push_back("tcp://5.6.7.8:16230");

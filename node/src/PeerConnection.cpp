@@ -805,6 +805,21 @@ PeerConnection::handle_frame(const std::string& line)
             return;
         }
 
+        // A message whose seenBy already names this node is one that has
+        // travelled a loop and come back.  It is dropped rather than processed
+        // or relayed again: a loop must not be allowed to circle the network.
+        // The duplicate-message check above catches a repeat msgId or nonce,
+        // but this check stands on its own and still works when message
+        // history is disabled.
+        if (parsed->has_seen(node_.id())) {
+            Log::warn() << "connection " << origin_
+                        << ": dropping " << msg_type
+                        << " " << parsed->header().msgId
+                        << " from " << parsed->header().src
+                        << ": routing loop (seenBy already names this node)";
+            return;
+        }
+
         // Dispatch messages received in the established state.
         // Every valid received message resets the keepalive idle timer.
         const int64_t now = dqvn::now();
@@ -983,7 +998,10 @@ PeerConnection::handle_discovery_req(const Message& msg)
     if (count == 0) {
         Log::debug() << "connection " << origin_
                      << ": no peers to return in nodeDiscoveryResp";
-        // Still send a response with an empty nodes list.
+        // Still send a response with an empty nodes list: an empty list is the
+        // valid answer for a node with no peers to offer (protocol.md "Node
+        // discovery response"), and suppressing it would leave the requester
+        // waiting for a reply it was promised.
     }
 
     // Build the response payload.
@@ -992,6 +1010,25 @@ PeerConnection::handle_discovery_req(const Message& msg)
     for (std::size_t i = 0; i < count; ++i) {
         const Consolidated& c = consolidated[sorted[i].second];
         resp->nodes.push_back(c.node_info);
+    }
+
+    // A cached entry may be partial: it can carry an id without a key (learned
+    // from an address the node has not handshaken with) or a key without an id
+    // (an anonymous peer).  The response must never carry half an identity, so
+    // normalize every entry here: an identity needs both parts.  Without an
+    // id, the key and the descriptive fields go; with an id but no key, the id
+    // goes and only the listening address remains.  A full identity is left
+    // unchanged.
+    for (NodeInfo& node_info : resp->nodes) {
+        if (node_info.id.empty()) {
+            node_info.publicKey.clear();
+            node_info.userAgent.clear();
+            node_info.comment.clear();
+        } else if (node_info.publicKey.empty()) {
+            node_info.id.clear();
+            node_info.userAgent.clear();
+            node_info.comment.clear();
+        }
     }
 
     const auto now = dqvn::now();
@@ -1388,6 +1425,17 @@ PeerConnection::send_error_v1(const std::string& in_response_to,
                                int error_num,
                                const std::string& error_msg)
 {
+    // A frame is addressed to the peer, so reply only once its hello has
+    // established that identity.  Before then `dest` would be empty and there
+    // is no id for inResponseTo either: log the detail and suppress the frame
+    // rather than write one with a bogus destination.
+    if (remote_id_.empty()) {
+        Log::warn() << "connection " << origin_
+                    << ": suppressing error_v1 (err=" << error_num << " \""
+                    << error_msg << "\"): peer id not yet known";
+        return;
+    }
+
     try {
         auto payload = std::make_unique<ErrorPayload>();
         payload->origin = node_.id();
@@ -1459,6 +1507,18 @@ PeerConnection::send_goodbye_and_close(const std::string& reason,
         return;
 
     set_state(ConnectionState::closing);
+
+    // A goodbye is addressed to the peer, so it can only be sent once the
+    // hello has established that identity.  Before then `dest` would be empty
+    // and there is no id for inResponseTo: log the reason and close without a
+    // frame, rather than writing one with a bogus destination.
+    if (remote_id_.empty()) {
+        Log::warn() << "connection " << origin_
+                    << ": suppressing goodbye_v1 (reason=\"" << reason
+                    << "\"): peer id not yet known";
+        close();
+        return;
+    }
 
     Log::info() << "connection " << origin_
                 << ": sending goodbye_v1 (shouldReconnect="

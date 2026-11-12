@@ -412,6 +412,11 @@ namespace dqvn
         MsgHeader& header_mutable() { return header_; }
         const MsgPayload& payload() const { return *payload_; }
 
+        // True when `id` appears in the message's seenBy list, which means the component `id` has already handled
+        // this message.  A component must not relay a message it has already seen: a repeat is a routing loop, and
+        // loops are not allowed (protocol.md "Header").
+        bool has_seen(const std::string& id) const;
+
         // Prepare the message for relay to the next hop.  When the head of
         // sourceRoute names this node, pops that hop (protocol.md: sourceRoute
         // "must be popped as the message traverses hop to hop"); a route
@@ -419,6 +424,10 @@ namespace dqvn
         // appends the local node id to seenBy.  Does NOT re-sign: the signature
         // input does not include ttl, seenBy, or sourceRoute (see protocol.md),
         // so the original signature remains valid.
+        //
+        // The local id is appended unconditionally, so seenBy's last entry is always the component that last
+        // handled the message.  The caller must check has_seen(local_node_id) first and drop the message instead
+        // of relaying it: appending an id already in the list would record a loop as if it were a legitimate hop.
         //
         // A ttl greater than `max_ttl` is first reduced to `max_ttl` (and a
         // WARN is logged) before the decrement for this hop, so an inbound ttl

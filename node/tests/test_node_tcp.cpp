@@ -94,6 +94,7 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testFramingErrorSendsGoodbyeV1);
     CPPUNIT_TEST(testSignalShutdownSendsGoodbyeV1);
     CPPUNIT_TEST(testPingPong);
+    CPPUNIT_TEST(testEmptyDiscoveryResponseIsValid);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1806,6 +1807,90 @@ public:
             nlohmann::json::parse(std::string(raw.begin(), raw.end()));
         CPPUNIT_ASSERT(payload.contains("id"));
         CPPUNIT_ASSERT_EQUAL(42, payload.at("id").get<int>());
+
+        client.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // A node with an empty peer cache answers a discovery request with an
+    // empty nodes array.  That is the valid answer (protocol.md "Node
+    // discovery response"), not a frame to withhold: the requester gets the
+    // reply it was promised, the frame passes the payload validator on the way
+    // out, and the node stays up serving the connection.
+    void testEmptyDiscoveryResponseIsValid()
+    {
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        // Drain the node's greeting, then complete the handshake.
+        const std::string hello = client.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        const std::string node_id =
+            nlohmann::json::parse(hello).at("src").get<std::string>();
+        client.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        // A signed, one-hop discovery request for a handful of peers.
+        dqvn::ComponentState state(kTestClientId);
+        state.set_keypair(test_keypair());
+        auto req = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
+        req->reqCount = 8;
+        dqvn::Message msg(std::move(req), state, node_id);
+        client.send_all(msg.serialize());
+
+        // Read frames until the response arrives (a keepalive may interleave).
+        nlohmann::json payload;
+        bool got_response = false;
+        for (int i = 0; i < 10 && !got_response; ++i) {
+            const std::string line = client.recv_line();
+            const nlohmann::json hdr = nlohmann::json::parse(line);
+            if (hdr.at("msgType").get<std::string>() != "nodeDiscoveryResp_v1")
+                continue;
+            const std::vector<uint8_t> raw =
+                dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+            payload = nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+            got_response = true;
+        }
+        CPPUNIT_ASSERT_MESSAGE("no nodeDiscoveryResp_v1 was sent",
+                               got_response);
+
+        // An empty array is present and empty, not a missing or null field.
+        CPPUNIT_ASSERT(payload.contains("nodes"));
+        CPPUNIT_ASSERT(payload.at("nodes").is_array());
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0),
+                             payload.at("nodes").size());
+
+        // The payload is the one the validator accepts: an empty list is a
+        // valid answer, so the frame the node produced would pass its own
+        // outbound rules.
+        dqvn::NodeDiscoveryRespPayload decoded;
+        decoded.from_json(payload);
+        CPPUNIT_ASSERT_EQUAL(std::string(""), decoded.validate());
+
+        // The connection is still served: a ping gets its pong, so the empty
+        // response did not take the node or the connection down.
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 7;
+        dqvn::Message ping_msg(std::move(ping), state);
+        client.send_all(ping_msg.serialize());
+        bool got_pong = false;
+        for (int i = 0; i < 10 && !got_pong; ++i) {
+            const std::string line = client.recv_line();
+            const nlohmann::json hdr = nlohmann::json::parse(line);
+            if (hdr.at("msgType").get<std::string>() == "pong_v1")
+                got_pong = true;
+        }
+        CPPUNIT_ASSERT_MESSAGE("the node stopped serving after the empty response",
+                               got_pong);
+        CPPUNIT_ASSERT(proc.running());
 
         client.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
