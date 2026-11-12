@@ -15,6 +15,8 @@
 
 #include <stdexcept>
 #include <utility>
+#include <string>
+#include <string_view>
 
 using dqvn::Log;
 
@@ -87,6 +89,20 @@ namespace dqvn
                     result.push_back(c);
             }
             return result;
+        }
+
+        // Trim leading and trailing whitespace only
+        constexpr std::string_view
+        trim(std::string_view str) noexcept {
+            constexpr std::string_view whitespace = " \t\n\r\f\v";
+
+            const auto first = str.find_first_not_of(whitespace);
+            if (first == std::string_view::npos) {
+                return {}; // String contains only whitespace
+            }
+
+            const auto last = str.find_last_not_of(whitespace);
+            return str.substr(first, last - first + 1);
         }
 
         // The amateur radio band names, exactly as ADIF 3.1.7 enumerates them
@@ -284,21 +300,21 @@ namespace dqvn
         std::string
         normalize_mode(const std::string& mode)
         {
-            const std::string upper = to_upper(mode);
+            const std::string clean { trim(to_upper(mode)) };
             for (const char* name : kAdifModes) {
-                if (upper == name) {
-                    Log::debug() << "Normalized " << mode << " to " << upper;
-                    return upper;
+                if (clean == name) {
+                    Log::debug() << "Normalized " << mode << " to " << clean;
+                    return clean;
                 }
             }
             for (const auto& entry : kSubmodeToMode) {
-                if (upper == entry[0]) {
+                if (clean == entry[0]) {
                     Log::debug() << "Normalized " << mode << " to " << entry[1];
                     return entry[1];
                 }
             }
-            Log::debug() << "Normalized " << mode << " to " << upper;
-            return upper;
+            Log::debug() << "Normalized " << mode << " to " << clean;
+            return clean;
         }
 
         // Whether `band` is one of the canonical ADIF band values.  After
@@ -536,8 +552,11 @@ namespace dqvn
         // every bucket, so fail with a clear message instead of letting
         // get_for_timestamp() throw an opaque out_of_range below.
         if (profiles.empty())
-            throw std::invalid_argument(
-                "Qso::create_submission: no hash profiles configured");
+            throw std::invalid_argument("Qso::create_submission: no hash profiles configured");
+
+        // TODO: make this message more specific. maybe throw from within validate()
+        if (!validate())
+            throw std::invalid_argument("Qso::create_submission: qso data failed validation");
 
         // The payload each variant encrypts: the two callsigns, the UTC date
         // (never the time -- proposal.md "Blind matching"), the band and mode,
