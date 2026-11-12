@@ -257,6 +257,11 @@ dump_diagnostics(const dqvn::node::NodeState& state,
             << (conn.inbound ? "in " : "out ")
             << connection_type_name(conn.type) << " "
             << connection_state_name(conn.state) << " " << peer_addr;
+        // The local side of the 4-tuple, when the owner recorded it.  It distinguishes connections from the same
+        // remote host that arrived on different local listeners.
+        if (conn.local.port != 0) {
+            oss << " local=" << dqvn::format_address_port(conn.local.address.to_string(), conn.local.port);
+        }
         if (conn.peer_info)
             oss << " id=" << conn.peer_info->id;
         Log::info() << oss.str();

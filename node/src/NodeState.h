@@ -33,7 +33,14 @@ namespace dqvn::node
         // In-memory runtime state for a connected client.  Created during
         // clientHello processing and removed on disconnect.  Subscriptions
         // are the glob patterns the client wants to receive QSL notices for.
+        //
+        // The state is keyed by the connection's stable conn_id, not by the client id: two live connections may
+        // present the same client id (a client that reconnects before the old socket is reaped, or a peer
+        // replaying an id), and id-keyed state would let either connection's teardown wipe the other's
+        // subscriptions.  The id the client presented is kept here for logging and for resolving a subscription
+        // back to the client it belongs to.
         struct ClientRuntimeState {
+            std::string client_id;
             std::vector<std::string> subscriptions;
             std::vector<std::string> route;   // source route for multi-hop responses
         };
@@ -137,38 +144,39 @@ namespace dqvn::node
         }
 
         // --- Client subscription index ---
-        // Register a subscription glob for a client id.  That client will
-        // receive QSL notices whose callsign matches this glob.  Updates
-        // both the forward (glob -> set of client ids) and reverse (client
-        // id -> set of globs) indices.
-        void add_client_subscription(const std::string& client_id,
-                                     const std::string& glob);
+        // Register a subscription glob for the connection `conn_id`.  That connection's client will receive QSL
+        // notices whose callsign matches this glob.  Updates both the forward (glob -> set of conn ids) and
+        // reverse (conn id -> set of globs) indices.
+        //
+        // The index is keyed by conn_id, not by client id: two live connections may present the same client id,
+        // and each has its own subscription set.  Keying by id would let one connection's subscribeReq replace, or
+        // its teardown wipe, the other's.
+        void add_client_subscription(uint64_t conn_id, const std::string& glob);
 
-        // Remove all subscription entries for `client_id` from both indices.
-        // Called on subscribeReq (to replace the old subscription set) and
-        // on disconnect.
-        void remove_all_client_subscriptions(const std::string& client_id);
+        // Remove all subscription entries for `conn_id` from both indices.  Called on subscribeReq (to replace the
+        // old subscription set) and on disconnect.  A no-op when the connection has no subscriptions.
+        void remove_all_client_subscriptions(uint64_t conn_id);
 
-        // The set of client ids that are subscribed to a given glob, or an
-        // empty set when no client is watching that pattern.
-        std::set<std::string> clients_for_glob(const std::string& glob) const;
+        // The set of connection ids subscribed to a given glob, or an empty set when no connection is watching
+        // that pattern.  A caller that needs the client id behind a connection resolves it through
+        // client_runtime_state().
+        std::set<uint64_t> connections_for_glob(const std::string& glob) const;
 
         // --- Client runtime state lifecycle ---
-        // Create a runtime state entry for a newly connected client.  Must
-        // be called during clientHello processing, before any subscribeReq
+        // Create a runtime state entry for a newly connected client, keyed by its connection id and recording the
+        // client id it presented.  Must be called during clientHello processing, before any subscribeReq
         // can arrive.
-        void add_client_runtime_state(const std::string& client_id);
+        void add_client_runtime_state(uint64_t conn_id, const std::string& client_id);
 
-        // Remove the runtime state entry for a disconnected client.  Caller
-        // should also call remove_all_client_subscriptions() beforehand.
-        void remove_client_runtime_state(const std::string& client_id);
+        // Remove the runtime state entry for a disconnected connection.  A no-op when the connection never had
+        // one.  Caller should also call remove_all_client_subscriptions() beforehand.
+        void remove_client_runtime_state(uint64_t conn_id);
 
-        // Look up the runtime state for a connected client.  Returns null
-        // when the client is not known (not connected or state was already
-        // removed).  The returned pointer is valid until the next call to
-        // remove_client_runtime_state or add_client_runtime_state for the
-        // same id.  May return null; caller must check.
-        ClientRuntimeState* client_runtime_state(const std::string& client_id);
+        // Look up the runtime state for a connected client by connection id.  Returns null when the connection is
+        // not known (never a client, or state was already removed).  The returned pointer is valid until the next
+        // call to remove_client_runtime_state or add_client_runtime_state for the same connection.  May return
+        // null; caller must check.
+        ClientRuntimeState* client_runtime_state(uint64_t conn_id);
 
     private:
         std::vector<std::string> listening_on_;
@@ -180,17 +188,16 @@ namespace dqvn::node
         // is dropped when the connection is removed.
         std::map<uint64_t, ConnectionCloser> closers_;
 
-        // Client subscription index.  glob_to_clients_ maps each subscription
-        // glob pattern to the set of client ids that should receive QSL
-        // notices for matching callsigns.  client_to_globs_ is the reverse
-        // map, enabling fast cleanup on disconnect without scanning the
-        // entire forward index.
-        std::map<std::string, std::set<std::string>> glob_to_clients_;
-        std::map<std::string, std::set<std::string>> client_to_globs_;
+        // Client subscription index.  glob_to_connections_ maps each subscription glob pattern to the set of
+        // connection ids that should receive QSL notices for matching callsigns.  connection_to_globs_ is the
+        // reverse map, enabling fast cleanup on disconnect without scanning the entire forward index.  Both are
+        // keyed by conn_id so two connections presenting the same client id stay independent.
+        std::map<std::string, std::set<uint64_t>> glob_to_connections_;
+        std::map<uint64_t, std::set<std::string>> connection_to_globs_;
 
-        // Per-connected-client runtime state.  Entry exists from clientHello
-        // until disconnect.  Keyed by client id.
-        std::map<std::string, ClientRuntimeState> client_runtime_states_;
+        // Per-connected-client runtime state.  Entry exists from clientHello until disconnect.  Keyed by conn_id;
+        // the client id the connection presented is recorded inside the entry.
+        std::map<uint64_t, ClientRuntimeState> client_runtime_states_;
     };
 
 } // namespace dqvn::node

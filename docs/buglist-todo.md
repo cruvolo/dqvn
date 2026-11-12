@@ -525,7 +525,18 @@ connection's globs stay in `glob_to_clients_`/`client_to_globs_` forever; repeat
 connection and the index grows without bound. Also an empty `remote_id_` leaves a permanent
 `client_runtime_states_[""]` entry. Fix: key state by `conn_id`, and remove subscriptions regardless of peer type.
 
-TODO NOW
+**DONE.** Subscription and runtime state are now keyed by `conn_id` (`NodeState::add_client_subscription`,
+`remove_all_client_subscriptions`, `connections_for_glob`, `add_client_runtime_state`,
+`remove_client_runtime_state`, `client_runtime_state` all take a `uint64_t conn_id`; the client id the
+connection presented is recorded inside `ClientRuntimeState`). `PeerConnection::close()` removes this
+connection's entries unconditionally, and the destructor repeats the removal as a backstop, so a connection
+destroyed without `close()` cannot leak. `handle_subscribe_req` now refuses a request on a node-to-node
+connection with the new `ERR_UNEXPECTED_MSG_TYPE` (46), so a node can no longer create an entry that teardown
+would never remove; a TODO there notes that other message types need the same per-peer-type review. The
+tracked `Connection` also carries the local endpoint (`Connection::local`), recorded on both the accept and
+dial paths, so the full TCP 4-tuple is available for per-host abuse tracking and shown in the diagnostic dump.
+Regression tests: `testTwoConnectionsSameClientIdKeepSeparateState` and
+`testNodeConnectionSubscribeReqRefused`.
 
 ---
 

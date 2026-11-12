@@ -1946,6 +1946,17 @@ OutboundConnectionManager::set_current_state(ConnectionState s)
         fresh.peer = peer;
         fresh.type = type_;
         fresh.state = s;
+        // Record the local endpoint when the socket is up, so the tracked connection carries the full TCP
+        // 4-tuple.  Before the connect completes there is no local endpoint yet; it is filled in on the next
+        // state update.
+        if (socket_ && socket_->is_open()) {
+            boost::system::error_code local_ec;
+            const boost::asio::ip::tcp::endpoint local = socket_->local_endpoint(local_ec);
+            if (!local_ec) {
+                fresh.local.address = local.address();
+                fresh.local.port = local.port();
+            }
+        }
         const uint64_t conn_id = state_->add_connection(std::move(fresh));
         conn = state_->connection_by_id(conn_id);
         Log::debug() << "connection state: "
@@ -1960,6 +1971,16 @@ OutboundConnectionManager::set_current_state(ConnectionState s)
                      << " " << static_cast<int>(conn->state)
                      << " -> " << static_cast<int>(s);
         conn->state = s;
+        // The entry was created before the connect completed, so its local endpoint is still unset.  Fill it
+        // in now that the socket is bound.
+        if (conn->local.port == 0 && socket_ && socket_->is_open()) {
+            boost::system::error_code local_ec;
+            const boost::asio::ip::tcp::endpoint local = socket_->local_endpoint(local_ec);
+            if (!local_ec) {
+                conn->local.address = local.address();
+                conn->local.port = local.port();
+            }
+        }
     }
 
     // The attempt is finished: stamp the close time so the retention purge can

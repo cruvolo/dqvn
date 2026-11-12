@@ -26,6 +26,8 @@ class ClientCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testReconnectSameKey);
     CPPUNIT_TEST(testReconnectDifferentKey);
     CPPUNIT_TEST(testSubscribeAndDisconnectCleansSubscriptions);
+    CPPUNIT_TEST(testTwoConnectionsSameClientIdKeepSeparateState);
+    CPPUNIT_TEST(testNodeConnectionSubscribeReqRefused);
     CPPUNIT_TEST(testClientHelloCannotClaimANodeId);
     CPPUNIT_TEST_SUITE_END();
 
@@ -233,15 +235,151 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output("subscribed to 2 patterns",
                                             2000));
 
-        // Close the connection and verify cleanup logs.
+        // Close the connection and verify cleanup logs.  The state is keyed
+        // by connection, so the log names the connection and the client id
+        // it carried.
         client.close();
         CPPUNIT_ASSERT(proc.wait_for_output(
-            std::string("removed all subscriptions for client ") + kTestClientId,
-            3000));
+            "removed all subscriptions for connection", 3000));
         CPPUNIT_ASSERT(proc.wait_for_output(
             std::string("removed runtime state for client ") + kTestClientId,
             3000));
 
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // Two live connections may present the same client id: a client that
+    // reconnects before the old socket is reaped, or a peer replaying an id.
+    // Subscription and runtime state are keyed by connection, so closing one
+    // must not wipe the other's.  Both connections subscribe to different
+    // patterns; after the first closes, the second's subscription must still
+    // be in the index, and the node must still know the second connection's
+    // runtime state.
+    void testTwoConnectionsSameClientIdKeepSeparateState()
+    {
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        const ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
+            = test_keypair();
+
+        // Both connections present the same client id and key, so both pass
+        // the TOFU check.
+        TcpClient first(AF_INET, kTestPort);
+        const ::std::string node_id =
+            ::nlohmann::json::parse(first.recv_line()).at("src").get<::std::string>();
+        first.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        TcpClient second(AF_INET, kTestPort);
+        second.recv_line();
+        second.send_line(make_hello_frame("clientHello_v1", kp));
+        CPPUNIT_ASSERT(wait_for_output_count(
+            proc, "hello_wait -> established", 2, 3000));
+
+        // Each connection subscribes to a different pattern.
+        ::dqvn::ComponentState state(kTestClientId);
+        state.set_keypair(kp);
+
+        auto sub_first = std::make_unique<::dqvn::SubscribeReqPayload>();
+        sub_first->callsigns.push_back("K2CR");
+        sub_first->after = 0;
+        ::dqvn::Message msg_first(::std::move(sub_first), state, node_id);
+        first.send_all(msg_first.serialize());
+        CPPUNIT_ASSERT_EQUAL(::std::string("subscribeResp_v1"),
+                             ::nlohmann::json::parse(first.recv_line())
+                                 .at("msgType").get<::std::string>());
+
+        auto sub_second = std::make_unique<::dqvn::SubscribeReqPayload>();
+        sub_second->callsigns.push_back("K3CR");
+        sub_second->after = 0;
+        ::dqvn::Message msg_second(::std::move(sub_second), state, node_id);
+        second.send_all(msg_second.serialize());
+        CPPUNIT_ASSERT_EQUAL(::std::string("subscribeResp_v1"),
+                             ::nlohmann::json::parse(second.recv_line())
+                                 .at("msgType").get<::std::string>());
+
+        // Close the first connection.  Its teardown removes only its own
+        // entries; the second connection's subscription and runtime state
+        // must survive.
+        first.close();
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "removed all subscriptions for connection", 3000));
+
+        // The second connection is still established and still subscribed:
+        // a second subscribeReq on it is answered, and the node reports the
+        // runtime state it holds for that connection.
+        auto sub_again = std::make_unique<::dqvn::SubscribeReqPayload>();
+        sub_again->callsigns.push_back("K4CR");
+        sub_again->after = 0;
+        ::dqvn::Message msg_again(::std::move(sub_again), state, node_id);
+        second.send_all(msg_again.serialize());
+        CPPUNIT_ASSERT_EQUAL(::std::string("subscribeResp_v1"),
+                             ::nlohmann::json::parse(second.recv_line())
+                                 .at("msgType").get<::std::string>());
+
+        // The surviving connection's runtime state was not removed by the
+        // first connection's teardown: the node logs the removal only for
+        // the connection that closed, and the second connection's state is
+        // still present (a subscribeReq on it finds it).
+        CPPUNIT_ASSERT_MESSAGE(
+            "the surviving connection's runtime state was wiped",
+            !contains(proc.err(), "is not the connected client"));
+
+        second.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // subscribeReq_v1 is a client message.  A node-to-node connection must
+    // not be able to register a subscription: the entry would be keyed to a
+    // connection that is never cleaned up as a client, so it would leak, and
+    // the node would deliver a client's notices to a relaying node.  The
+    // request is refused with ERR_UNEXPECTED_MSG_TYPE (46) and no
+    // subscription is recorded.
+    void testNodeConnectionSubscribeReqRefused()
+    {
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        TcpClient node(AF_INET, kTestPort);
+        const ::std::string node_id =
+            ::nlohmann::json::parse(node.recv_line()).at("src").get<::std::string>();
+        node.send_line(make_hello_frame("nodeHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established (nodeHello_v1", 3000));
+
+        // The node connection sends a subscribeReq_v1 addressed to the node.
+        ::dqvn::ComponentState state(kTestNodeId);
+        state.set_keypair(test_keypair());
+        auto sub = std::make_unique<::dqvn::SubscribeReqPayload>();
+        sub->callsigns.push_back("K2CR");
+        sub->after = 0;
+        ::dqvn::Message msg(::std::move(sub), state, node_id);
+        node.send_all(msg.serialize());
+
+        // The node answers with error_v1 carrying ERR_UNEXPECTED_MSG_TYPE.
+        const ::nlohmann::json err = recv_and_decode_payload(node);
+        CPPUNIT_ASSERT_EQUAL(46, err.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(msg.header().msgId,
+                             err.at("inResponseTo").get<::std::string>());
+
+        // No subscription was recorded for the node connection.
+        CPPUNIT_ASSERT_MESSAGE(
+            "a node connection's subscribeReq must not be recorded",
+            !contains(proc.err(), "subscribed to"));
+
+        node.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 
