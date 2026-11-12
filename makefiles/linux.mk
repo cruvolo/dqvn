@@ -26,6 +26,8 @@ O:=.o
 E:=
 
 CFLAGS += -fPIC -Wall -Wextra -Wpedantic -Werror
+# on low memory systems (size/speed compile-time tradeoff):
+# CFLAGS += --param ggc-min-expand=10 --param ggc-min-heapsize=8192
 CXXFLAGS += -xc++ -std=c++17
 
 #LDFLAGS += -L$(ISVINSTDIR)/lib
