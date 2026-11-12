@@ -341,46 +341,47 @@ is_base64url(const std::string& s)
     return true;
 }
 
-// A valid submission document parsed from the client's stdout: three QSO
-// variants, each with a URL-safe base64 matchHash, an AES payload of the form
-// iv:ciphertext:tag, and a keypart, plus the Ed25519 signature and SPKI PEM
-// public key.
+// A valid submission document parsed from the client's stdout: a JSON array of
+// three flat qso_v1 payloads (one per timestamp bucket), each with a URL-safe
+// base64 matchHash, an AES payload of the form iv:ciphertext:tag, a keypart,
+// and the Ed25519 signature and SPKI PEM public key.
 void
-check_submission_shape(const nlohmann::json& sub)
+check_submission_shape(const nlohmann::json& subs)
 {
-    CPPUNIT_ASSERT(sub.is_object());
-    CPPUNIT_ASSERT(sub.contains("hashedQsoVariants"));
-    CPPUNIT_ASSERT(sub["hashedQsoVariants"].is_array());
-    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3),
-                         sub["hashedQsoVariants"].size());
+    CPPUNIT_ASSERT(subs.is_array());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), subs.size());
 
-    for (const auto& variant : sub["hashedQsoVariants"]) {
-        CPPUNIT_ASSERT(variant.is_object());
-        CPPUNIT_ASSERT(variant.contains("matchHash"));
-        CPPUNIT_ASSERT(is_base64url(variant["matchHash"].get<std::string>()));
-        CPPUNIT_ASSERT(variant.contains("payload"));
-        CPPUNIT_ASSERT(variant.contains("keypart"));
-        CPPUNIT_ASSERT(is_base64url(variant["keypart"].get<std::string>()));
+    for (const auto& sub : subs) {
+        CPPUNIT_ASSERT(sub.is_object());
+        // The payload is flat: no nested variants array.
+        CPPUNIT_ASSERT(!sub.contains("hashedQsoVariants"));
+        CPPUNIT_ASSERT(sub.contains("matchHash"));
+        CPPUNIT_ASSERT(is_base64url(sub["matchHash"].get<std::string>()));
+        CPPUNIT_ASSERT(sub.contains("version"));
+        CPPUNIT_ASSERT_EQUAL(0, sub["version"].get<int>());
+        CPPUNIT_ASSERT(sub.contains("payload"));
+        CPPUNIT_ASSERT(sub.contains("keypart"));
+        CPPUNIT_ASSERT(is_base64url(sub["keypart"].get<std::string>()));
 
         // The payload is base64url iv:ciphertext:tag, three segments.
-        const std::string payload = variant["payload"].get<std::string>();
+        const std::string payload = sub["payload"].get<std::string>();
         size_t sep_count = 0;
         for (char c : payload)
             sep_count += (c == ':');
         CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), sep_count);
         CPPUNIT_ASSERT(is_base64url(payload.substr(0, payload.find(':'))));
         CPPUNIT_ASSERT(is_base64url(payload.substr(payload.rfind(':') + 1)));
+
+        CPPUNIT_ASSERT(sub.contains("signature"));
+        // Ed25519 signatures are 64 bytes; unpadded URL-safe base64 is 86 chars.
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(86),
+                             sub["signature"].get<std::string>().size());
+        CPPUNIT_ASSERT(is_base64url(sub["signature"].get<std::string>()));
+
+        CPPUNIT_ASSERT(sub.contains("publicKey"));
+        CPPUNIT_ASSERT(contains(sub["publicKey"].get<std::string>(),
+                                "-----BEGIN PUBLIC KEY-----"));
     }
-
-    CPPUNIT_ASSERT(sub.contains("signature"));
-    // Ed25519 signatures are 64 bytes; unpadded URL-safe base64 is 86 chars.
-    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(86),
-                         sub["signature"].get<std::string>().size());
-    CPPUNIT_ASSERT(is_base64url(sub["signature"].get<std::string>()));
-
-    CPPUNIT_ASSERT(sub.contains("publicKey"));
-    CPPUNIT_ASSERT(contains(sub["publicKey"].get<std::string>(),
-                            "-----BEGIN PUBLIC KEY-----"));
 }
 
 // The canonical QSO used by the golden-values test: a fixed key, fixed
@@ -388,7 +389,7 @@ check_submission_shape(const nlohmann::json& sub)
 // publicKey are all deterministic for a given QSO and key, so the exact bytes
 // can be checked against captured values.
 void
-run_canonical_submission(const std::string& keyfile, CommandResult& result)
+run_canonical_submissions(const std::string& keyfile, CommandResult& result)
 {
     result = run_client({
         "test-submission",
@@ -669,31 +670,29 @@ public:
         const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
         CommandResult r1;
         CommandResult r2;
-        run_canonical_submission(key.path(), r1);
-        run_canonical_submission(key.path(), r2);
+        run_canonical_submissions(key.path(), r1);
+        run_canonical_submissions(key.path(), r2);
         CPPUNIT_ASSERT_EQUAL(0, r1.exit_code);
         CPPUNIT_ASSERT_EQUAL(0, r2.exit_code);
 
         const nlohmann::json a = nlohmann::json::parse(r1.out);
         const nlohmann::json b = nlohmann::json::parse(r2.out);
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), a.size());
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), b.size());
 
         // matchHash, keypart, signature, and publicKey are deterministic.
-        CPPUNIT_ASSERT_EQUAL(a["signature"], b["signature"]);
-        CPPUNIT_ASSERT_EQUAL(a["publicKey"], b["publicKey"]);
         for (size_t i = 0; i < 3; ++i) {
-            CPPUNIT_ASSERT_EQUAL(a["hashedQsoVariants"][i]["matchHash"],
-                                 b["hashedQsoVariants"][i]["matchHash"]);
-            CPPUNIT_ASSERT_EQUAL(a["hashedQsoVariants"][i]["keypart"],
-                                 b["hashedQsoVariants"][i]["keypart"]);
+            CPPUNIT_ASSERT_EQUAL(a[i]["signature"], b[i]["signature"]);
+            CPPUNIT_ASSERT_EQUAL(a[i]["publicKey"], b[i]["publicKey"]);
+            CPPUNIT_ASSERT_EQUAL(a[i]["matchHash"], b[i]["matchHash"]);
+            CPPUNIT_ASSERT_EQUAL(a[i]["keypart"], b[i]["keypart"]);
         }
 
         // The payload is AES-GCM with a fresh random IV each run, so it must
-        // differ between runs for at least one variant.
+        // differ between runs for at least one submission.
         bool any_different = false;
-        for (size_t i = 0; i < 3 && !any_different; ++i) {
-            any_different = a["hashedQsoVariants"][i]["payload"] !=
-                            b["hashedQsoVariants"][i]["payload"];
-        }
+        for (size_t i = 0; i < 3 && !any_different; ++i)
+            any_different = a[i]["payload"] != b[i]["payload"];
         CPPUNIT_ASSERT(any_different);
     }
 
@@ -740,10 +739,10 @@ public:
 
         std::set<std::string> hashes_a;
         std::set<std::string> hashes_b;
-        for (const auto& v : sub_a["hashedQsoVariants"])
-            hashes_a.insert(v["matchHash"].get<std::string>());
-        for (const auto& v : sub_b["hashedQsoVariants"])
-            hashes_b.insert(v["matchHash"].get<std::string>());
+        for (const auto& sub : sub_a)
+            hashes_a.insert(sub["matchHash"].get<std::string>());
+        for (const auto& sub : sub_b)
+            hashes_b.insert(sub["matchHash"].get<std::string>());
 
         std::vector<std::string> common;
         for (const std::string& h : hashes_a)
@@ -754,8 +753,8 @@ public:
 
         // The keys are different, so each side's keypart/signature/publicKey
         // differ; only the hashes collide.
-        CPPUNIT_ASSERT(sub_a["signature"] != sub_b["signature"]);
-        CPPUNIT_ASSERT(sub_a["publicKey"] != sub_b["publicKey"]);
+        CPPUNIT_ASSERT(sub_a[0]["signature"] != sub_b[0]["signature"]);
+        CPPUNIT_ASSERT(sub_a[0]["publicKey"] != sub_b[0]["publicKey"]);
     }
 
     void testGoldenValues()
@@ -767,10 +766,12 @@ public:
             "000102030405060708090a0b0c0d0e0f"
             "101112131415161718191a1b1c1d1e1f"));
         CommandResult r;
-        run_canonical_submission(key.path(), r);
+        run_canonical_submissions(key.path(), r);
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT_MESSAGE(r.err, r.err.empty());
-        const nlohmann::json sub = nlohmann::json::parse(r.out);
+        const nlohmann::json subs = nlohmann::json::parse(r.out);
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), subs.size());
+        const nlohmann::json& sub = subs[0];
 
         // Golden values captured from a clean build.  matchHash is the POC-
         // verified Argon2id of "k1abc|w2def|20m|ssb|<bucket>"; keypart and
@@ -778,10 +779,10 @@ public:
         // normalization, hashing, or signing flips these and fails the test.
         CPPUNIT_ASSERT_EQUAL(
             std::string("fN26a18upbvVSoplCo5WXywlbTeyNnOLkzhdI7bCcCU"),
-            sub["hashedQsoVariants"][0]["matchHash"].get<std::string>());
+            sub["matchHash"].get<std::string>());
         CPPUNIT_ASSERT_EQUAL(
             std::string("81OpdRxkLVYE3Le7MhrgclYghBCUmgkNi3wQoH4kuok"),
-            sub["hashedQsoVariants"][0]["keypart"].get<std::string>());
+            sub["keypart"].get<std::string>());
         CPPUNIT_ASSERT_EQUAL(
             std::string("cvoBe06T36aGpl-kD0Rw4x_prawiML5eGJRV48gdVA8rzYOe8kgDVCG6jx0fGDbCB2lqc3WzarwJSJ8VttNjAA"),
             sub["signature"].get<std::string>());
@@ -944,7 +945,7 @@ ConfigSuite::testConfigOptionAccepted()
         "--keyfile", key.path(),
     });
     CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
-    CPPUNIT_ASSERT(contains(r.out, "hashedQsoVariants"));
+    CPPUNIT_ASSERT(contains(r.out, "matchHash"));
     CPPUNIT_ASSERT(contains(r.err, "Loading configuration from"));
 }
 
@@ -1004,8 +1005,8 @@ public:
 void
 ConfigSubmissionSuite::testNumBucketsControlsVariants()
 {
-    // numBuckets in the active network drives the number of variants: one
-    // bucket (no clock-skew tolerance) yields exactly one variant.
+    // numBuckets in the active network drives the number of submissions: one
+    // bucket (no clock-skew tolerance) yields exactly one submission.
     const TempConfigFile cfg(network_config(5, 1, kStandardSalt2026));
     const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
     const CommandResult r = run_client({
@@ -1017,8 +1018,7 @@ ConfigSubmissionSuite::testNumBucketsControlsVariants()
     });
     CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
     const nlohmann::json sub = nlohmann::json::parse(r.out);
-    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
-                         sub["hashedQsoVariants"].size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), sub.size());
 }
 
 void
@@ -1029,7 +1029,7 @@ ConfigSubmissionSuite::testBucketSizeChangesHashes()
     // run.
     const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
     CommandResult def;
-    run_canonical_submission(key.path(), def);
+    run_canonical_submissions(key.path(), def);
     CPPUNIT_ASSERT_EQUAL(0, def.exit_code);
     const nlohmann::json sub_default = nlohmann::json::parse(def.out);
 
@@ -1044,8 +1044,7 @@ ConfigSubmissionSuite::testBucketSizeChangesHashes()
     CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
     const nlohmann::json sub_10 = nlohmann::json::parse(r.out);
 
-    CPPUNIT_ASSERT(sub_default["hashedQsoVariants"][0]["matchHash"] !=
-                   sub_10["hashedQsoVariants"][0]["matchHash"]);
+    CPPUNIT_ASSERT(sub_default[0]["matchHash"] != sub_10[0]["matchHash"]);
 }
 
 void
@@ -1056,7 +1055,7 @@ ConfigSubmissionSuite::testDifferentSaltChangesHashes()
     // the same QSO.
     const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
     CommandResult def;
-    run_canonical_submission(key.path(), def);
+    run_canonical_submissions(key.path(), def);
     CPPUNIT_ASSERT_EQUAL(0, def.exit_code);
     const nlohmann::json sub_default = nlohmann::json::parse(def.out);
 
@@ -1071,8 +1070,7 @@ ConfigSubmissionSuite::testDifferentSaltChangesHashes()
     CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
     const nlohmann::json sub_altered = nlohmann::json::parse(r.out);
 
-    CPPUNIT_ASSERT(sub_default["hashedQsoVariants"][0]["matchHash"] !=
-                   sub_altered["hashedQsoVariants"][0]["matchHash"]);
+    CPPUNIT_ASSERT(sub_default[0]["matchHash"] != sub_altered[0]["matchHash"]);
 }
 
 void

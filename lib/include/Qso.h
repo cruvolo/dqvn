@@ -128,22 +128,22 @@ namespace dqvn
             unsigned int num_buckets = 3,
             unsigned int minutes_per_bucket = 5);
 
-        // Build the wire-format QSO submission for this QSO, ported from the
-        // POC's create_submission() (dqvn-poc/dqvn_generator.cpp).  Returns a
-        // JSON object with a "hashedQsoVariants" array, one entry per
-        // quantized timestamp bucket from Timestamp::get_timestamp_buckets(),
-        // plus the submission's "signature" and the signing "publicKey" (a
-        // SubjectPublicKeyInfo PEM via KeyPair::public_key_pem(), byte-
-        // identical to the POC's hand-built field).
+        // Build the wire-format QSO submissions for this QSO, ported from the
+        // POC's create_submission() (dqvn-poc/dqvn_generator.cpp).  Returns one
+        // flat JSON object per quantized timestamp bucket from
+        // Timestamp::get_timestamp_buckets(); each is a complete qso_v1 payload
+        // (see QsoPayload in Message.h and protocol.md "QSO Submission"), the
+        // same shape the network transmits, with no nested variants array.
         //
         // The QSO is normalized first (as match_strings() does) if it is not
-        // already.  Each variant carries:
+        // already.  Each submission carries:
         //
         //   matchHash -- the URL-safe base64 of the Argon2id hash of the
         //       bucket's match string, under the hash profile selected by
         //       HashProfile::get_for_timestamp() for that bucket's timestamp
         //       (not the QSO timestamp, so a bucket window straddling a year
         //       boundary uses each year's own salt);
+        //   version  -- the QSO record version (0 for the current format);
         //   payload  -- the AES-256-GCM wire payload (AesGcm::encrypt_b64())
         //       encrypting the QSO's my_call, their_call, utc_date, band,
         //       mode, and awards under the key SHA256(matchHash + "|" +
@@ -154,14 +154,16 @@ namespace dqvn
         //       order so the two sides of a QSO publish complementary
         //       fragments.
         //
-        // The same payload bytes are signed with `keypair`; "signature" is the
-        // URL-safe base64 of that signature, and "publicKey" lets the other
-        // side verify it.  For the same QSO the output is byte-compatible with
-        // the POC's create_submission().
+        // The same payload bytes are signed once with `keypair`; every
+        // submission carries the same "signature" (the URL-safe base64 of that
+        // signature) and "publicKey" (a SubjectPublicKeyInfo PEM via
+        // KeyPair::public_key_pem()), which lets the other side verify it.  For
+        // the same QSO the output is byte-compatible with the POC's
+        // create_submission().
         //
         // The hashing context comes from the caller, not from defaults: the
-        // bucket size and count (`num_buckets` buckets of `minutes_per_bucket`
-        // minutes, validated as in match_strings()) drive
+        // bucket size and count (`num_buckets` submissions, one per bucket of
+        // `minutes_per_bucket` minutes, validated as in match_strings()) drive
         // Timestamp::get_timestamp_buckets(), and `profiles` is the active
         // network's difficulty-ratchet profile set from which each bucket's
         // Argon2id profile is selected.  None of the three has a default value:
@@ -176,10 +178,10 @@ namespace dqvn
         // error, not a signal to fall back to defaults.
         // HashProfile::get_for_timestamp() propagates std::out_of_range when no
         // profile covers a bucket's year.
-        nlohmann::json create_submission(const crypto::KeyPair& keypair,
-                                         unsigned int num_buckets,
-                                         unsigned int minutes_per_bucket,
-                                         const std::vector<HashProfile>& profiles);
+        std::vector<nlohmann::json> create_submissions(const crypto::KeyPair& keypair,
+                                                       unsigned int num_buckets,
+                                                       unsigned int minutes_per_bucket,
+                                                       const std::vector<HashProfile>& profiles);
 
     private:
         std::string my_call_;

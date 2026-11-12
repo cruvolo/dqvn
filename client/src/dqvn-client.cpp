@@ -93,7 +93,7 @@ print_usage(std::ostream& os)
           "Commands:\n"
           "  version          print version information\n"
           "  test-connection  connect to a peer from the cache\n"
-          "  test-submission  build a QSO submission and print it as JSON\n";
+          "  test-submission  build QSO submissions and print them as JSON\n";
 }
 
 // The "version" command and the --version alias: prints the client name and
@@ -130,8 +130,8 @@ print_test_submission_usage(std::ostream& os)
 {
     os << "Usage: dqvn-client test-submission [options]\n"
           "\n"
-          "Build a QSO submission and print it to standard output as a JSON\n"
-          "document.\n"
+          "Build one QSO submission per timestamp bucket and print them to\n"
+          "standard output as a JSON array.\n"
           "\n"
        << test_submission_options()
        << "  --help               print this help message and exit\n";
@@ -153,11 +153,12 @@ test_submission_option_names()
 }
 
 // The "test-submission" command: build a QSO from the command-line fields,
-// sign and encrypt it into a submission (Qso::create_submission), and print
-// the resulting JSON document to standard output.  The options were already
-// parsed by main() into the shared variables_map.  The active network profile
-// from the loaded configuration supplies the hashing context (bucket geometry
-// and hash profiles) that create_submission requires.
+// sign and encrypt it into one submission per timestamp bucket
+// (Qso::create_submissions), and print the resulting JSON documents to
+// standard output as a JSON array.  The options were already parsed by main()
+// into the shared variables_map.  The active network profile from the loaded
+// configuration supplies the hashing context (bucket geometry and hash
+// profiles) that create_submissions requires.
 int
 test_submission_command(const po::variables_map& vm,
                         const dqvn::config::Config& cfg)
@@ -215,12 +216,13 @@ test_submission_command(const po::variables_map& vm,
             throw std::runtime_error(
                 "network profile \"" + cfg.network() + "\" not found in configuration");
 
-        // create_submission() normalizes and validates the QSO, then hashes
-        // (Argon2id), signs, and encrypts it into the wire-format submission.
-        const nlohmann::json submission = qso.create_submission(
+        // create_submissions() normalizes and validates the QSO, then hashes
+        // (Argon2id), signs, and encrypts it into the wire-format submissions,
+        // one per timestamp bucket.
+        const std::vector<nlohmann::json> submissions = qso.create_submissions(
             keypair, static_cast<unsigned>(active->num_buckets),
             static_cast<unsigned>(active->bucket_size_min), active->hash_profiles);
-        std::cout << submission.dump(2) << "\n";
+        std::cout << nlohmann::json(submissions).dump(2) << "\n";
         return EXIT_SUCCESS;
     } catch (const std::exception& e) {
         Log::fatal() << "error: " << e.what();

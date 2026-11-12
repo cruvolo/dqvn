@@ -521,44 +521,44 @@ namespace dqvn
         return result;
     }
 
-    nlohmann::json
-    Qso::create_submission(const crypto::KeyPair& keypair,
-                           unsigned int num_buckets,
-                           unsigned int minutes_per_bucket,
-                           const std::vector<HashProfile>& profiles)
+    std::vector<nlohmann::json>
+    Qso::create_submissions(const crypto::KeyPair& keypair,
+                            unsigned int num_buckets,
+                            unsigned int minutes_per_bucket,
+                            const std::vector<HashProfile>& profiles)
     {
         // A verify-only keypair cannot sign; fail up front rather than deep in
         // the signer with a less specific error.
         if (!keypair.has_private())
             throw std::invalid_argument(
-                "Qso::create_submission: keypair has no private key");
+                "Qso::create_submissions: keypair has no private key");
         if (!is_normalized_)
             normalize();
         if (my_call_.empty() || their_call_.empty())
             throw std::invalid_argument(
-                "Qso::create_submission: callsigns must not be empty");
+                "Qso::create_submissions: callsigns must not be empty");
         if (my_call_ == their_call_)
             throw std::invalid_argument(
-                "Qso::create_submission: my_call must not be the same as their_call");
+                "Qso::create_submissions: my_call must not be the same as their_call");
         if (band_.empty())
-            throw std::invalid_argument("Qso::create_submission: band must not be empty");
+            throw std::invalid_argument("Qso::create_submissions: band must not be empty");
         if (mode_.empty())
-            throw std::invalid_argument("Qso::create_submission: mode must not be empty");
+            throw std::invalid_argument("Qso::create_submissions: mode must not be empty");
         if (!awards_.is_object())
             throw std::invalid_argument(
-                "Qso::create_submission: awards must be a JSON object");
+                "Qso::create_submissions: awards must be a JSON object");
         // An empty profile set is a misconfiguration (a network with no
         // hashProfiles), not "use the defaults": a profile is required for
         // every bucket, so fail with a clear message instead of letting
         // get_for_timestamp() throw an opaque out_of_range below.
         if (profiles.empty())
-            throw std::invalid_argument("Qso::create_submission: no hash profiles configured");
+            throw std::invalid_argument("Qso::create_submissions: no hash profiles configured");
 
         // TODO: make this message more specific. maybe throw from within validate()
         if (!validate())
-            throw std::invalid_argument("Qso::create_submission: qso data failed validation");
+            throw std::invalid_argument("Qso::create_submissions: qso data failed validation");
 
-        // The payload each variant encrypts: the two callsigns, the UTC date
+        // The payload each submission encrypts: the two callsigns, the UTC date
         // (never the time -- proposal.md "Blind matching"), the band and mode,
         // and the awards.  The field order matches the POC; nlohmann's default
         // std::map object type sorts keys on dump() regardless, so the serialized
@@ -575,8 +575,18 @@ namespace dqvn
         // Sign the exact payload bytes the network will see after decryption.
         const std::vector<uint8_t> signature = keypair.sign(payload_bytes);
 
-        nlohmann::json variants = nlohmann::json::array();
-        for (const MatchString& ms : match_strings(num_buckets, minutes_per_bucket)) {
+        // The QSO record version stamped into each qso_v1 payload.  The field
+        // exists so a newer format can supersede an older record for the same
+        // match hash; only version 0 is defined so far.
+        constexpr int kQsoVersion = 0;
+
+        const std::string signature_b64 = Base64::encode_urlsafe(signature);
+        const std::string public_key_pem = keypair.public_key_pem();
+
+        std::vector<nlohmann::json> submissions;
+        const std::vector<MatchString> matches = match_strings(num_buckets, minutes_per_bucket);
+        submissions.reserve(matches.size());
+        for (const MatchString& ms : matches) {
             // The profile comes from the bucket's own timestamp, so a window
             // that straddles a year boundary hashes each side under that year's
             // salt (the constant that must match between the two stations).
@@ -604,20 +614,21 @@ namespace dqvn
             const std::vector<uint8_t>& keypart =
                 (my_call_ < their_call_) ? keyfrag1 : keyfrag2;
 
-            nlohmann::json variant;
-            variant["matchHash"] = match_hash_b64;
-            variant["payload"] = encrypted_payload;
-            variant["keypart"] = Base64::encode_urlsafe(keypart);
-            variants.push_back(std::move(variant));
+            // A flat qso_v1 payload: the per-bucket fields alongside the QSO's
+            // signature and public key (identical in every submission).
+            nlohmann::json submission;
+            submission["matchHash"] = match_hash_b64;
+            submission["version"] = kQsoVersion;
+            submission["payload"] = encrypted_payload;
+            submission["keypart"] = Base64::encode_urlsafe(keypart);
+            submission["signature"] = signature_b64;
+            submission["publicKey"] = public_key_pem;
+            submissions.push_back(std::move(submission));
         }
 
         Log::info() << "QSO: " << my_call_ << " -> " << their_call_ << " -- " << band_
             << " " << mode_ << " " << Timestamp::get_date_for_timestamp(timestamp_);
 
-        nlohmann::json submission;
-        submission["hashedQsoVariants"] = std::move(variants);
-        submission["signature"] = Base64::encode_urlsafe(signature);
-        submission["publicKey"] = keypair.public_key_pem();
-        return submission;
+        return submissions;
     }
 } // namespace dqvn
