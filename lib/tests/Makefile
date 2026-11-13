@@ -18,9 +18,6 @@ EXES_linux=irc-client-harness$E
 EXES_macos=irc-client-harness$E
 EXES_windows=
 
-TESTEXES=$(TESTEXES_$(OS))
-EXES=$(EXES_$(OS))
-
 INCPATH += ../include
 INCPATH += $(INC_CPPUNIT)
 
@@ -28,7 +25,7 @@ INCPATH += $(INC_CPPUNIT)
 # library define must precede them; see boost_log.mk.
 CPPFLAGS += $(LIB_BOOST_LOG_DEFS)
 
-dqvn-lib-test_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_profile.cpp \
+dqvn-lib-test$E_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_profile.cpp \
 	test_platform_public_ip.cpp test_platform_diagnostic.cpp test_timestamp_qso.cpp \
 	test_log.cpp test_dqvn.cpp test_message_numeric.cpp test_message_shard.cpp \
 	test_dqvn_crypto.cpp test_irc_client.cpp \
@@ -40,20 +37,18 @@ dqvn-lib-test_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_pro
 	test_connection_manager_handshake.cpp test_connection_manager_session.cpp \
 	test_connection_manager_validation.cpp test_connection_manager_discovery.cpp \
 	test_connection_manager_selection.cpp
-dqvn-lib-test_OBJS = $(dqvn-lib-test_CXXFILES:.cpp=$O)
-dqvn-lib-test_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
-dqvn-lib-test_LDPATH = $(LIB_DQVN_LDPATH)
-dqvn-lib-test: $(dqvn-lib-test_OBJS)
+dqvn-lib-test$E_OBJS = $(dqvn-lib-test$E_CXXFILES:.cpp=$O)
+dqvn-lib-test$E_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
+dqvn-lib-test$E_LDPATH = $(LIB_DQVN_LDPATH)
 
 # Command-line test harness for IrcClient.  It is an EXE (not a TESTEXE) so it
 # is linked against libdqvn like any other binary; see the EXES rules in
 # rules.mk.  Run it manually against a live server; it prints the channel's
 # nick list on join and each subsequent user join.
-irc-client-harness_CXXFILES = irc-client-harness.cpp
-irc-client-harness_OBJS = $(irc-client-harness_CXXFILES:.cpp=$O)
-irc-client-harness_LIBS = $(LIB_DQVN) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
-irc-client-harness_LDPATH = $(LIB_DQVN_LDPATH)
-irc-client-harness: $(irc-client-harness_OBJS)
+irc-client-harness$E_CXXFILES = irc-client-harness.cpp
+irc-client-harness$E_OBJS = $(irc-client-harness$E_CXXFILES:.cpp=$O)
+irc-client-harness$E_LIBS = $(LIB_DQVN) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
+irc-client-harness$E_LDPATH = $(LIB_DQVN_LDPATH)
 
 # include the main makefiles
 include $(TOPDIR)/makefiles/rules.mk

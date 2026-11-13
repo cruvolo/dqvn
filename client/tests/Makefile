@@ -11,7 +11,6 @@ include $(TOPDIR)/makefiles/lib/cppunit.mk
 TESTEXES_linux=dqvn-client-test$E
 TESTEXES_macos=dqvn-client-test$E
 TESTEXES_windows=
-TESTEXES=$(TESTEXES_$(OS))
 
 INCPATH += $(LIB_DQVN_INC)
 INCPATH += $(INC_CPPUNIT)
@@ -23,11 +22,10 @@ INCPATH += $(INC_CPPUNIT)
 # test process, and the spawned child inherits it via exec.
 CPPFLAGS += -DDQVN_CLIENT_BIN='"$(TOPDIR)/client/src/$(OUTDIR)/dqvn-client$E"'
 
-dqvn-client-test_CXXFILES = test_client.cpp
-dqvn-client-test_OBJS = $(dqvn-client-test_CXXFILES:.cpp=$O)
-dqvn-client-test_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT)
-dqvn-client-test_LDPATH = $(LIB_DQVN_LDPATH)
-dqvn-client-test: $(dqvn-client-test_OBJS)
+dqvn-client-test$E_CXXFILES = test_client.cpp
+dqvn-client-test$E_OBJS = $(dqvn-client-test$E_CXXFILES:.cpp=$O)
+dqvn-client-test$E_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT)
+dqvn-client-test$E_LDPATH = $(LIB_DQVN_LDPATH)
 
 # include the main makefiles
 include $(TOPDIR)/makefiles/rules.mk

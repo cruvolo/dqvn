@@ -1028,6 +1028,8 @@ platform suffix (`dqvn-node$E`) so the target is `dqvn-node.exe`, but the per-ta
 wsl the Config and crypto archives are omitted from the `libdqvn` link -- unresolved symbols in the DLL. A `_wsl`
 entry mirroring `_linux` is all that is missing.
 
+**OUTDATED/FIXED**
+
 ---
 
 **66. `makefiles/lib/*.mk` run `pkgconf` with no error check.**

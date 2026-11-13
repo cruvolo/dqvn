@@ -32,11 +32,9 @@ $(OUTDIR)/node_version.h: $(TOPDIR)/$(OUTDIR)/stamp
 EXES = dqvn-node$E
 
 dqvn-node$E_CXXFILES = dqvn-node.cpp TcpServer.cpp NodeState.cpp PeerConnection.cpp NodeNodeConnectionManager.cpp
-#dqvn-node$E_CFILES = file3.c file4.c
 dqvn-node$E_OBJS = $(dqvn-node$E_CFILES:.c=$O) $(dqvn-node$E_CXXFILES:.cpp=$O)
 dqvn-node$E_LIBS = $(LIB_DQVN) $(LIB_BOOST_PROGRAM_OPTIONS) $(LIB_BOOST_ASIO)
 dqvn-node$E_DEPS = $(LIB_DQVN_DEP)
-dqvn-node$E: $(dqvn-node$E_OBJS)
 
 # Run the node with the shared library findable.  The loader search path
 # variable is per platform ($(LDPATHVAR)): LD_LIBRARY_PATH on ELF systems,

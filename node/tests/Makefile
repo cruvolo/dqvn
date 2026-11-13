@@ -11,7 +11,6 @@ include $(TOPDIR)/makefiles/lib/cppunit.mk
 TESTEXES_linux=dqvn-node-test$E
 TESTEXES_macos=dqvn-node-test$E
 TESTEXES_windows=
-TESTEXES=$(TESTEXES_$(OS))
 
 INCPATH += $(LIB_DQVN_INC)
 INCPATH += $(INC_CPPUNIT)
@@ -23,13 +22,12 @@ INCPATH += $(INC_CPPUNIT)
 # test process, and the spawned child inherits it via exec.
 CPPFLAGS += -DDQVN_NODE_BIN='"$(TOPDIR)/node/src/$(OUTDIR)/dqvn-node$E"'
 
-dqvn-node-test_CXXFILES = test_node_main.cpp test_node_common.cpp test_node_cli.cpp \
+dqvn-node-test$E_CXXFILES = test_node_main.cpp test_node_common.cpp test_node_cli.cpp \
 	test_node_config.cpp test_node_discovery.cpp test_node_tcp.cpp test_node_peer.cpp \
 	test_node_capacity.cpp test_node_client_cache.cpp
-dqvn-node-test_OBJS = $(dqvn-node-test_CXXFILES:.cpp=$O)
-dqvn-node-test_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT)
-dqvn-node-test_LDPATH = $(LIB_DQVN_LDPATH)
-dqvn-node-test: $(dqvn-node-test_OBJS)
+dqvn-node-test$E_OBJS = $(dqvn-node-test$E_CXXFILES:.cpp=$O)
+dqvn-node-test$E_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT)
+dqvn-node-test$E_LDPATH = $(LIB_DQVN_LDPATH)
 
 # Fuzzer: continuous randomized TCP fuzzer for the node.  Built alongside
 # the test binary but not run by `make test` (it requires CLI arguments).
@@ -39,13 +37,11 @@ dqvn-node-test: $(dqvn-node-test_OBJS)
 EXES_linux=dqvn-fuzzer$E
 EXES_macos=dqvn-fuzzer$E
 EXES_windows=
-EXES += $(EXES_$(OS))
 
-dqvn-fuzzer_CXXFILES = dqvn-fuzzer.cpp
-dqvn-fuzzer_OBJS = $(dqvn-fuzzer_CXXFILES:.cpp=$O)
-dqvn-fuzzer_LIBS = $(LIB_DQVN)
-dqvn-fuzzer_LDPATH = $(LIB_DQVN_LDPATH)
-dqvn-fuzzer: $(dqvn-fuzzer_OBJS)
+dqvn-fuzzer$E_CXXFILES = dqvn-fuzzer.cpp
+dqvn-fuzzer$E_OBJS = $(dqvn-fuzzer$E_CXXFILES:.cpp=$O)
+dqvn-fuzzer$E_LIBS = $(LIB_DQVN)
+dqvn-fuzzer$E_LDPATH = $(LIB_DQVN_LDPATH)
 
 # include the main makefiles
 include $(TOPDIR)/makefiles/rules.mk

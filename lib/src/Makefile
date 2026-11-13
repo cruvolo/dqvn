@@ -59,7 +59,6 @@ libdqvn_LIBS = $(LIB_DQVN_CONFIG) $(LIB_DQVN_CRYPTO) \
 # this component also includes.
 libdqvn_LIBS_windows += -liphlpapi
 libdqvn_LIBS += $(libdqvn_LIBS_$(OS))
-libdqvn$D: $(libdqvn_OBJS)
 
 # include the main makefiles
 include $(TOPDIR)/makefiles/rules.mk
