@@ -10,6 +10,12 @@ jobs:
   build:
       name: build (${{ matrix.name }})
       runs-on: ${{ matrix.runner }}
+      # The step-level `shell:` key does not accept any contexts (including
+      # `matrix`), so the per-platform shell is set here instead.  The
+      # job-level `defaults.run` context list does include `matrix`.
+      defaults:
+        run:
+          shell: ${{ matrix.shell }}
       strategy:
         # Let every platform finish and report, even if one fails.
         fail-fast: false
@@ -51,8 +57,7 @@ jobs:
           wsl-version: 2
       - name: install dependencies (Linux/WSL)
         if: runner.os == 'Linux' || runner.os == 'Windows'
-        shell: ${{ matrix.shell }}
-        run: sudo apt update && sudo apt install -y libboost-program-options-dev libboost-log-dev libboost-thread-dev libboost-filesystem-dev libssl-dev nlohmann-json3-dev libcppunit-dev libargon2-dev
+        run: sudo apt update && sudo apt install -y libboost-program-options-dev libboost-log-dev libboost-thread-dev libboost-filesystem-dev libssl-dev nlohmann-json3-dev libcppunit-dev libargon2-dev build-essential make
       - name: install dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -68,7 +73,6 @@ jobs:
       - name: checkout
         uses: actions/checkout@v6
       - name: make
-        shell: ${{ matrix.shell }}
         run: make -j4
       - name: libdqvn upload
         id: libdqvn-upload-step
@@ -79,13 +83,10 @@ jobs:
           if-no-files-found: error
           compression-level: 9
       - name: Output artifact ID
-        shell: ${{ matrix.shell }}
         run: echo "Artifact ID:" ${{ steps.libdqvn-upload-step.outputs.artifact-id }}
       - name: Output artifact URL
-        shell: ${{ matrix.shell }}
         run: echo "Artifact URL:" ${{ steps.libdqvn-upload-step.outputs.artifact-url }}
       - name: make test
-        shell: ${{ matrix.shell }}
         run: make test
 # commented out for budget reasons 2026/10/15
 #      - name: ASan/UBSan build and test (Linux-amd64 only)
