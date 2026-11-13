@@ -180,7 +180,7 @@ NodeNodeConnectionManager::select_and_connect_pass()
     const int available = unlimited ? 0 : max_nodes_ - open_total;
 
     if (!unlimited && available <= 0) {
-        Log::debug() << "node-to-node connection manager: at capacity (" << open_totalr<< "/" << max_nodes_
+        Log::debug() << "node-to-node connection manager: at capacity (" << open_total << "/" << max_nodes_
             << "), skipping selection";
         return;
     }
