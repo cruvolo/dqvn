@@ -42,6 +42,8 @@ SOFLAGS += -shared $(LDFLAGS) -Wl,--out-implib,$(OUTDIR)/$*.dll.a
 LDPATHVAR = PATH
 LDPATHSEP = ;
 
+CFLAGS += -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00
+
 # debug options
 # no optimization, debug, want symbols
 ifeq ($(BUILD), debug)
