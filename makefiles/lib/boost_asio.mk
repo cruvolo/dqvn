@@ -11,8 +11,10 @@
 # still ships as a shared library.  Debian does not ship a pkg-config file for
 # boost, so like the other third-party modules here the flags are hardcoded
 # rather than queried via pkgconf.
-# Boost.Asio needs winsock on Windows; the other platforms use the C library.
-LIB_BOOST_ASIO_windows = -lws2_32
+# Boost.Asio's Windows IOCP backend calls AcceptEx() and GetAcceptExSockaddrs(),
+# which live in mswsock, in addition to the winsock socket API in ws2_32.  The
+# other platforms use the C library.
+LIB_BOOST_ASIO_windows = -lws2_32 -lmswsock
 LIB_BOOST_ASIO = $(LIB_BOOST_ASIO_$(OS))
 
 # Boost.Asio auto-selects the platform's native reactor, epoll on Linux and
