@@ -223,8 +223,8 @@ NodeNodeConnectionManager::select_and_connect_pass()
     // the peer until the backoff elapses, but that gate is time-based: a dial that outlives its backoff (a
     // helloTimeout longer than the 30s base backoff, say) would otherwise be dialed again on top of itself,
     // leaving two live attempts to one peer and two tracked slots for it, which makes
-    // find_open_connection_id(peer) ambiguous for the teardown paths that key off it.  std::set<Peer>
-    // dialing_peers;
+    // find_open_connection_id(peer) ambiguous for the teardown paths that key off it.
+    std::set<Peer> dialing_peers;
     for (const OutboundHandle& h : outbound_) {
         dialing_peers.insert(h.peer);
         if (!h.remote_id.empty())
