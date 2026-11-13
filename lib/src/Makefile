@@ -27,15 +27,15 @@ CPPFLAGS += $(LIB_BOOST_LOG_DEFS)
 
 # The per-OS platform implementation is compiled in to match the single #ifdef
 # in Platform::instance(): linux compiles with __linux__, macos with __APPLE__,
-# and the wsl build uses the mingw64 cross-compiler (x86_64-w64-mingw32-g++,
-# see makefiles/wsl.mk) to target native win64, so it defines _WIN32 and uses
+# and the windows build uses the MSYS2 mingw64 compiler (see
+# makefiles/windows.mk) to target native win64, so it defines _WIN32 and uses
 # the Windows implementation.  PosixPlatform.cpp, the shared parent of the
 # Linux and macOS implementations, is compiled on exactly those two OSes: its
 # POSIX calls (fork, setsid, unistd.h) do not exist under mingw64.  The child
 # headers are portable, so only the child .cpp must be chosen by the build OS.
 libdqvn_CXXFILES_linux = PosixPlatform.cpp LinuxPlatform.cpp
 libdqvn_CXXFILES_macos = PosixPlatform.cpp MacOSPlatform.cpp
-libdqvn_CXXFILES_wsl = WindowsPlatform.cpp
+libdqvn_CXXFILES_windows = WindowsPlatform.cpp
 
 libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	libdqvn.cpp Base64.cpp Bytes.cpp ClientCache.cpp ComponentState.cpp HashProfile.cpp \
@@ -55,9 +55,9 @@ libdqvn_LIBS = $(LIB_DQVN_CONFIG) $(LIB_DQVN_CRYPTO) \
 	       $(LIB_CRYPTO) $(LIB_NLJSON) $(LIB_ARGON2) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
 # The Windows implementation of public_ip_addresses() enumerates interfaces
 # with GetAdaptersAddresses (iphlpapi) and formats addresses with inet_ntop
-# (ws2_32); boost::asio also needs ws2_32 for winsock on Windows.  These are
-# link-only requirements of the wsl build.
-libdqvn_LIBS_wsl += -liphlpapi -lws2_32
+# (ws2_32).  ws2_32 comes from LIB_BOOST_ASIO_windows in boost_asio.mk, which
+# this component also includes.
+libdqvn_LIBS_windows += -liphlpapi
 libdqvn_LIBS += $(libdqvn_LIBS_$(OS))
 libdqvn$D: $(libdqvn_OBJS)
 

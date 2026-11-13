@@ -24,7 +24,7 @@ CPPFLAGS += $(LIB_BOOST_PROGRAM_OPTIONS_DEFS)
 DERIVEDFILES=$(OUTDIR)/node_version.h
 
 $(OUTDIR)/node_version.h: $(TOPDIR)/$(OUTDIR)/stamp
-	$(TOPDIR)/tools/version.pl $(BUILD) NODE dqvn-node $(TOPDIR)/$(OUTDIR)/stamp > $@
+	$(PERL) $(TOPDIR)/tools/version.pl $(BUILD) NODE dqvn-node $(TOPDIR)/$(OUTDIR)/stamp > $@
 
 
 # C or C++ program
@@ -43,7 +43,7 @@ dqvn-node: $(dqvn-node_OBJS)
 # DYLD_LIBRARY_PATH on macOS.
 run: dqvn-node$E
 	lp="$(LIB_DQVN_LDPATH)"; \
-	if [ -n "$${$(LDPATHVAR)}" ]; then lp="$$lp:$${$(LDPATHVAR)}"; fi; \
+	if [ -n "$${$(LDPATHVAR)}" ]; then lp="$$lp$(LDPATHSEP)$${$(LDPATHVAR)}"; fi; \
 	env "$(LDPATHVAR)=$$lp" $(OUTDIR)/dqvn-node$E
 stop:
 	killall dqvn-node

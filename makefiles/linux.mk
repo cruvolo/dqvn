@@ -35,6 +35,7 @@ SOFLAGS += -shared $(LDFLAGS)
 
 # Loader search path variable used by the test rule in rules.mk
 LDPATHVAR = LD_LIBRARY_PATH
+LDPATHSEP = :
 
 # debug options
 # no optimization, debug, want symbols

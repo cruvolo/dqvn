@@ -50,7 +50,7 @@ my $timestamp = strftime("%Y-%m-%d %H:%M:%SZ", gmtime(time()));
 # TODO: strftime portability?
 
 # get OS from os.sh
-my $os = `\$TOPDIR/makefiles/os.sh`;
+my $os = `sh \$TOPDIR/makefiles/os.sh`;
 chomp $os;
 
 # username

@@ -27,7 +27,7 @@ DERIVEDFILES=$(OUTDIR)/client_version.h
 INCPATH += $(OUTDIR)
 
 $(OUTDIR)/client_version.h: $(TOPDIR)/$(OUTDIR)/stamp
-	$(TOPDIR)/tools/version.pl $(BUILD) CLIENT dqvn-client $(TOPDIR)/$(OUTDIR)/stamp > $@
+	$(PERL) $(TOPDIR)/tools/version.pl $(BUILD) CLIENT dqvn-client $(TOPDIR)/$(OUTDIR)/stamp > $@
 
 # C or C++ program
 #

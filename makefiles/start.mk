@@ -8,7 +8,9 @@
 # default rule
 default: all
 
-OS:=$(shell $(TOPDIR)/makefiles/os.sh)
+# Invoke through sh so the script does not need the executable bit, which
+# MSYS2 does not preserve on an NTFS checkout.
+OS:=$(shell sh $(TOPDIR)/makefiles/os.sh)
 BUILD ?= debug
 
 OUTDIR:=out/$(BUILD)-$(OS)

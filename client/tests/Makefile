@@ -8,7 +8,10 @@ include $(TOPDIR)/makefiles/start.mk
 include $(TOPDIR)/makefiles/libdqvn.mk
 include $(TOPDIR)/makefiles/lib/cppunit.mk
 
-TESTEXES=dqvn-client-test$E
+TESTEXES_linux=dqvn-client-test$E
+TESTEXES_macos=dqvn-client-test$E
+TESTEXES_windows=
+TESTEXES=$(TESTEXES_$(OS))
 
 INCPATH += $(LIB_DQVN_INC)
 INCPATH += $(INC_CPPUNIT)

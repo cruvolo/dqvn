@@ -11,7 +11,9 @@
 # still ships as a shared library.  Debian does not ship a pkg-config file for
 # boost, so like the other third-party modules here the flags are hardcoded
 # rather than queried via pkgconf.
-LIB_BOOST_ASIO=
+# Boost.Asio needs winsock on Windows; the other platforms use the C library.
+LIB_BOOST_ASIO_windows = -lws2_32
+LIB_BOOST_ASIO = $(LIB_BOOST_ASIO_$(OS))
 
 # Boost.Asio auto-selects the platform's native reactor, epoll on Linux and
 # kqueue on macOS, with select() as the portable fallback.  These block in the

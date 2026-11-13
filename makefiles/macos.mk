@@ -37,6 +37,7 @@ SOFLAGS += -dynamiclib $(LDFLAGS)
 
 # Loader search path variable used by the test rule in rules.mk
 LDPATHVAR = DYLD_LIBRARY_PATH
+LDPATHSEP = :
 
 # debug options
 # no optimization, debug, want symbols

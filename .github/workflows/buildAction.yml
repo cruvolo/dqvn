@@ -46,21 +46,31 @@ jobs:
           - name: windows-win64
             runner: windows-2022
             artifact-name: libdqvn-win64-amd64-debug.dll
-            artifact-path: lib/src/out/debug-wsl/libdqvn.dll
-            shell: wsl-bash {0}
+            artifact-path: lib/src/out/debug-windows/libdqvn.dll
+            shell: msys2 {0}
       steps:
-      - name: Setup WSL (Windows)
+      - name: Setup MSYS2 (Windows)
         if: runner.os == 'Windows'
-        uses: Vampire/setup-wsl@v7
+        uses: msys2/setup-msys2@v2
         with:
-          distribution: Ubuntu-24.04
-          wsl-version: 2
-      - name: install dependencies (Linux/WSL)
-        if: runner.os == 'Linux' || runner.os == 'Windows'
+          msystem: MINGW64
+          update: true
+          install: >-
+            git
+            gawk
+            make
+            perl
+            python
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-openssl
+            mingw-w64-x86_64-boost
+            mingw-w64-x86_64-argon2
+            mingw-w64-x86_64-nlohmann-json
+            mingw-w64-x86_64-cppunit
+      - name: install dependencies (Linux)
+        if: runner.os == 'Linux'
         run: sudo apt update && sudo apt install --no-install-recommends -y libboost-program-options-dev libboost-log-dev libboost-thread-dev libboost-filesystem-dev libssl-dev nlohmann-json3-dev libcppunit-dev libargon2-dev build-essential make
-      - name: install mingw compilers
-        if: runner.os == 'Windows'
-        run: sudo apt install --no-install-recommends -y mingw-w64 mingw-w64-tools
       - name: install dependencies (macOS)
         if: runner.os == 'macOS'
         run: |

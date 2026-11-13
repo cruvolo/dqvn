@@ -11,8 +11,15 @@ include $(TOPDIR)/makefiles/lib/boost_asio.mk
 # irc-client-harness connects to a real IRC server, so it is built by `make`
 # but deliberately NOT run by `make test` (there is no server to connect to in
 # CI); the mock-server unit tests in test_irc_client.cpp cover the behavior.
-TESTEXES=dqvn-lib-test$E
-EXES=irc-client-harness$E
+TESTEXES_linux=dqvn-lib-test$E
+TESTEXES_macos=dqvn-lib-test$E
+TESTEXES_windows=
+EXES_linux=irc-client-harness$E
+EXES_macos=irc-client-harness$E
+EXES_windows=
+
+TESTEXES=$(TESTEXES_$(OS))
+EXES=$(EXES_$(OS))
 
 INCPATH += ../include
 INCPATH += $(INC_CPPUNIT)

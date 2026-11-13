@@ -158,7 +158,7 @@ tests: subdirs $(BUILDTESTS)
 test: tests
 	@$(foreach t,$(BUILDTESTS),echo "  test: $(t)"; \
 	  lp="$($(t)_LDPATH)"; \
-	  if [ -n "$${$(LDPATHVAR)}" ]; then lp="$$lp:$${$(LDPATHVAR)}"; fi; \
+	  if [ -n "$${$(LDPATHVAR)}" ]; then lp="$$lp$(LDPATHSEP)$${$(LDPATHVAR)}"; fi; \
 	  env "$(LDPATHVAR)=$$lp" $(OUTDIR)/$(t) || exit 1; )
 
 libs: subdirs $(BUILDLIBS)
@@ -197,14 +197,14 @@ STAMPFILE=$(TOPDIR)/$(OUTDIR)/stamp
 stamp:
 ifeq ($(CURDIR),$(TOPDIR))
 	$(MKDIRALL) $(TOPDIR)/$(OUTDIR)
-	$(TOPDIR)/tools/stamp.pl "$(VERSION)" $(STAMPFILE)
+	$(PERL) $(TOPDIR)/tools/stamp.pl "$(VERSION)" $(STAMPFILE)
 endif
 
 .PHONY: restamp
 restamp:
 	$(MKDIRALL) $(TOPDIR)/$(OUTDIR)
 	-rm -f $(STAMPFILE)
-	$(TOPDIR)/tools/stamp.pl "$(VERSION)" $(STAMPFILE)
+	$(PERL) $(TOPDIR)/tools/stamp.pl "$(VERSION)" $(STAMPFILE)
 
 
 #

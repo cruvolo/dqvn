@@ -7,7 +7,7 @@ include $(TOPDIR)/makefiles/start.mk
 DERIVEDFILES=$(OUTDIR)/libdqvn_version.h
 
 $(OUTDIR)/libdqvn_version.h: $(TOPDIR)/$(OUTDIR)/stamp
-	$(TOPDIR)/tools/version.pl $(BUILD) LIB libdqvn $(TOPDIR)/$(OUTDIR)/stamp > $@
+	$(PERL) $(TOPDIR)/tools/version.pl $(BUILD) LIB libdqvn $(TOPDIR)/$(OUTDIR)/stamp > $@
 
 # include the main makefiles
 include $(TOPDIR)/makefiles/rules.mk

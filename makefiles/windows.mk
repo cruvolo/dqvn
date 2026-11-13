@@ -2,41 +2,45 @@
 # License: 2-clause BSD
 # SPDX-License-Identifier: BSD-2-Clause
 #
-# wsl.mk
+# windows.mk -- native win64 build config
 #
-# use to build native win64 exes under a WSL build system
-#
-# TODO FIXME UNTESTED
-# NEEDS MAINTAINER
-#
-# prereq:
-#   sudo apt install mingw-w64
+# Build from the MSYS2 MINGW64 environment, where gcc/g++ are the mingw-w64
+# native compilers and the third-party libraries (openssl, boost, argon2,
+# nlohmann-json, cppunit) are installed as mingw-w64 packages.  The build
+# system itself is the same POSIX make/shell used on Linux and macOS.
 #
 
-CC=/usr/bin/x86_64-w64-mingw32-gcc
-CXX=/usr/bin/x86_64-w64-mingw32-g++
-AR=/usr/bin/ar
+CC=gcc
+CXX=g++
+AR=ar
 
 ARCREATE = crs
 
-PERL=/usr/bin/perl
-TOUCH=/bin/touch
-MKDIR=/bin/mkdir
+PERL=perl
+TOUCH=touch
+MKDIR=mkdir
 MKDIRALL=$(MKDIR) -p
-CTAGS=/usr/bin/ctags
-INSTALL=/usr/bin/install
+CTAGS=ctags
+INSTALL=install
 
 # file extensions for this platform
 # D = dynamic libs; A = static libs; O = object files; E = exes
 D:=.dll
-A:=.lib
-O:=.obj
+A:=.a
+O:=.o
 E:=.exe
 
-SOFLAGS += -shared $(LDFLAGS)
+CFLAGS += -Wall -Wextra -Wpedantic -Werror
+CXXFLAGS += -xc++ -std=c++17
 
-# Loader search path variable used by the test rule in rules.mk
-LDPATHVAR = LD_LIBRARY_PATH
+# A DLL needs an import library for the executables that link against it.
+# $* is the target stem (e.g. libdqvn), so this writes libdqvn.dll.a next to
+# the DLL, where -L$(OUTDIR) -ldqvn finds it.
+SOFLAGS += -shared $(LDFLAGS) -Wl,--out-implib,$(OUTDIR)/$*.dll.a
+
+# Windows finds DLLs through PATH, and the separator is ';' rather than ':'.
+LDPATHVAR = PATH
+LDPATHSEP = ;
 
 # debug options
 # no optimization, debug, want symbols
@@ -52,6 +56,7 @@ ifeq ($(BUILD), san)
   LDFLAGS += -fsanitize=address,undefined
 endif
 
+# ship options
 # optimize, no debug, want symbols (for core file debugging)
 ifeq ($(BUILD), ship)
   CFLAGS += -O3 -g
@@ -73,4 +78,3 @@ CXXLINKCMD = $(CXX) -o $(OUTDIR)/$@
 
 DEPENDCXX = $(CXX) -M $(CFLAGS) $(CPPFLAGS) $(CXXFLAGS)
 DEPENDCC = $(CC) -M $(CFLAGS) $(CPPFLAGS)
-

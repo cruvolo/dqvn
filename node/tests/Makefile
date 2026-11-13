@@ -8,7 +8,10 @@ include $(TOPDIR)/makefiles/start.mk
 include $(TOPDIR)/makefiles/libdqvn.mk
 include $(TOPDIR)/makefiles/lib/cppunit.mk
 
-TESTEXES=dqvn-node-test$E
+TESTEXES_linux=dqvn-node-test$E
+TESTEXES_macos=dqvn-node-test$E
+TESTEXES_windows=
+TESTEXES=$(TESTEXES_$(OS))
 
 INCPATH += $(LIB_DQVN_INC)
 INCPATH += $(INC_CPPUNIT)
@@ -33,7 +36,11 @@ dqvn-node-test: $(dqvn-node-test_OBJS)
 # Links against libdqvn for Message/crypto classes used to construct valid
 # DQVN frames during established-state tests.
 # Usage: dqvn-fuzzer <duration_seconds> <host:port>
-EXES += dqvn-fuzzer$E
+EXES_linux=dqvn-fuzzer$E
+EXES_macos=dqvn-fuzzer$E
+EXES_windows=
+EXES += $(EXES_$(OS))
+
 dqvn-fuzzer_CXXFILES = dqvn-fuzzer.cpp
 dqvn-fuzzer_OBJS = $(dqvn-fuzzer_CXXFILES:.cpp=$O)
 dqvn-fuzzer_LIBS = $(LIB_DQVN)

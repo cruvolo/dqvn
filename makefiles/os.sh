@@ -19,6 +19,10 @@ case "$os" in
   darwin)
     echo "macos"
     ;;
+  mingw*|msys*)
+    # MSYS2: uname reports MINGW64_NT-... or MSYS_NT-...
+    echo "windows"
+    ;;
   *)
     echo "unknown"
     ;;
