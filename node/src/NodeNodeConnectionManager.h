@@ -33,14 +33,20 @@ namespace dqvn::node
     // fail, and handles duplicate-node-id resolution (closing the older
     // connection when a duplicate is detected).
     //
+    // A slot is occupied from the moment a dial starts, not only once the connection establishes: the limit bounds
+    // the node connections the node holds (inbound and outbound, established or still handshaking), and a peer is
+    // dialed by at most one attempt at a time.
+    //
     // Also provides a relay interface for broadcasting validated messages to
     // all established outbound peers, excluding those already in seenBy.
     class NodeNodeConnectionManager
     {
     public:
-        // Construct the manager.  `max_nodes` limits the total number of
-        // established node connections (inbound + outbound).  The remaining
-        // parameters are passed through to each OutboundConnectionManager.
+        // Construct the manager.  `max_nodes` limits the total number of node connections the node holds, inbound
+        // and outbound, established or still handshaking; a dial in flight already occupies its slot.  0 (or any
+        // non-positive value) means unlimited, matching TcpServer and PeerConnection: the dialer then applies no
+        // limit of its own, and the process's descriptor limit is the ceiling.  The remaining parameters are
+        // passed through to each OutboundConnectionManager.
         NodeNodeConnectionManager(boost::asio::io_context& io,
                                   NodeState& node,
                                   dqvn::PeerCache& peer_cache,
@@ -74,7 +80,7 @@ namespace dqvn::node
         // on each established connection.  Safe to call when not running.
         void stop();
 
-        // The number of established outbound connections.
+        // The number of tracked outbound connections: established ones plus dials still in flight.
         std::size_t size() const { return outbound_.size(); }
 
         // Callback type for relaying a broadcast message received on an
@@ -165,7 +171,7 @@ namespace dqvn::node
         dqvn::ClientCache& client_cache_;
         std::string network_;
 
-        int max_nodes_ = 30;
+        int max_nodes_ = 30;    // 0 == unlimited (bounded by the descriptor limit)
         int max_retries_ = 3;
         int tcp_timeout_ = 5;
         int max_clock_skew_ = 60;

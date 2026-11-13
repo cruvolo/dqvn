@@ -32,6 +32,7 @@ class CapacitySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNodeCapacityReclaimedAfterDisconnect);
     CPPUNIT_TEST(testClientCapacityReclaimedAfterDisconnect);
     CPPUNIT_TEST(testOutboundConnectionsCountTowardMaxNodesOnce);
+    CPPUNIT_TEST(testInFlightDialsCountTowardMaxNodes);
     CPPUNIT_TEST(testOutboundDisconnectReleasesCapacityAndRefills);
     CPPUNIT_TEST(testExhaustedPeerCacheKeepsNodeRunning);
     CPPUNIT_TEST_SUITE_END();
@@ -292,6 +293,76 @@ public:
 
         peer_a.close();
         peer_b.close();
+        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    }
+
+    // A dial in flight occupies its slot.  maxNodes bounds the node
+    // connections the node holds, not only the established ones: a dial that
+    // is still connecting or waiting for a hello already holds the slot it
+    // will use.  Counting only established connections made every selection
+    // pass see maxNodes free slots and start that many more dials, so a cache
+    // of peers that accept TCP but never answer the hello opened a socket per
+    // pass until the cache was exhausted.  Here maxNodes=2 and five such
+    // peers: the node must dial exactly two, then report itself at capacity.
+    void testInFlightDialsCountTowardMaxNodes()
+    {
+        // Five peers that accept the TCP connection and then say nothing, so
+        // every dial stays in flight (hello_wait) for the whole test.
+        std::vector<std::unique_ptr<FakePeerServer>> peers;
+        std::string cache = "{ \"test\": [";
+        for (int i = 0; i < 5; ++i) {
+            const uint16_t port = pick_free_port();
+            peers.push_back(std::make_unique<FakePeerServer>(port));
+            if (i > 0)
+                cache += ", ";
+            cache += "{ \"address\": \"127.0.0.1\", \"port\": "
+                     + std::to_string(port) + " }";
+        }
+        cache += "] }\n";
+
+        TempConfigHome home;
+        std::filesystem::create_directories(home.path() + "/dqvn");
+        write_file(home.path() + "/dqvn/peer-cache.json", cache);
+
+        // A one-second selection interval: the second pass is the one that
+        // used to dial two more peers while the first two were still
+        // connecting.
+        const std::string config_path = write_capacity_config(home, 2, 2, 1);
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--debug",
+             "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+
+        // The first pass fills both slots; the next pass finds them occupied
+        // by dials that have not established.
+        CPPUNIT_ASSERT_MESSAGE(
+            "in-flight dials were not counted against maxNodes",
+            proc.wait_for_output("at capacity (2/2", 6000));
+
+        // Exactly two peers were dialed.  The hello timeout (10s) is longer
+        // than this check, so no dial has failed and freed a slot yet.
+        int dialed = 0;
+        std::vector<FakePeerServer*> dialed_peers;
+        for (const auto& peer : peers) {
+            if (peer->accept_one(200)) {
+                ++dialed;
+                dialed_peers.push_back(peer.get());
+            }
+        }
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            "the node dialed more peers than maxNodes allows", 2, dialed);
+
+        // A second connection queued on a peer's listener would be a second
+        // attempt to the same peer, which the manager must never start.
+        for (FakePeerServer* peer : dialed_peers) {
+            CPPUNIT_ASSERT_MESSAGE("the node dialed one peer twice",
+                                   !peer->accept_one(200));
+        }
+
+        for (const auto& peer : peers)
+            peer->close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
 

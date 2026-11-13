@@ -164,6 +164,20 @@ NodeState::count_established(ConnectionType type) const
     return count;
 }
 
+std::size_t
+NodeState::count_open(ConnectionType type) const
+{
+    std::size_t count = 0;
+    for (const Connection& conn : connections_) {
+        // Every state but `closed` holds the slot: `closing` is a connection whose socket is still open while its
+        // goodbye is written, and an outbound dial in `disconnected`/`connecting`/`hello_wait` has the slot it
+        // will use once it establishes.
+        if (conn.type == type && conn.state != ConnectionState::closed)
+            ++count;
+    }
+    return count;
+}
+
 // ---------------------------------------------------------------------------
 // Client subscription index
 // ---------------------------------------------------------------------------

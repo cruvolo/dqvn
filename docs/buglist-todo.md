@@ -562,6 +562,18 @@ full of peers that accept TCP but never send a hello, the node opens far more th
 once. Duplicate tracked entries also make `find_open_connection_id(peer)` ambiguous, so
 `close_outbound()`/`on_outbound_disconnected()`/`stop()` can mark or remove the wrong slot.
 
+**DONE.** The dialer now counts every open node connection, not only the established ones: the new
+`NodeState::count_open()` counts each tracked node connection that has not reached `closed`, and an outbound dial
+creates its tracked slot (`connecting`, then `hello_wait`) as it starts, so a slot an earlier pass is already
+dialing is no longer seen as free.  A pass can therefore start only as many dials as there are free slots,
+whatever the peer cache holds.  A peer is also dialed by at most one attempt at a time: the pass skips any
+candidate the manager already holds a handle for (`dialing_peers`, keyed by peer address, because a pending dial
+carries no remote id), so two live attempts to one peer -- and the two tracked slots that made
+`find_open_connection_id(peer)` ambiguous -- can no longer arise.  Regression test:
+`CapacitySuite::testInFlightDialsCountTowardMaxNodes` runs `maxNodes=2` against five peers that accept TCP and
+never send a hello: the node dials exactly two, logs `at capacity (2/2`, and opens no second connection to either
+peer.  With the old accounting it dials two more peers on every pass and the test fails.
+
 ---
 
 **32. Capacity semantics disagree: `max_nodes == 0` means "unlimited" everywhere except the dialer.**
@@ -571,6 +583,13 @@ but `NodeNodeConnectionManager.cpp:167-176` computes `available = max_nodes_ - c
 capacity, dial nothing" -- the exact opposite. `Config::validate()` (`lib/src/config/Config.cpp:1372`) rejects
 `maxNodes <= 0`, so it is not reachable from the daemon config, but the manager contradicts its own callers'
 contract and any direct/test construction with 0.
+
+**DONE.** `NodeNodeConnectionManager` now honours the contract the rest of the node documents: `max_nodes <= 0`
+means unlimited, and the dialer applies no limit of its own -- it selects every eligible peer.  The process's
+descriptor limit is the ceiling, which is where the practical bound was always going to be: a socket that cannot
+be opened fails through the ordinary attempt-failure path, so an exhausted descriptor table stops the dialing
+rather than the node.  `Config::validate()` still rejects `maxNodes <= 0`, so the unlimited form remains a
+library-level contract (direct construction), as before.
 
 ---
 

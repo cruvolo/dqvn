@@ -113,6 +113,14 @@ namespace dqvn::node
         // falls as connections close, so capacity is reclaimed on disconnect.
         std::size_t count_established(ConnectionType type) const;
 
+        // Count the open connections of `type`: every tracked connection of that type that has not reached
+        // `closed`, whether it is established or still handshaking.  A connection occupies its slot from the
+        // moment it is tracked, so this is the count that bounds how many connections the node may have at once:
+        // an outbound dial that is still connecting, or waiting for a hello, already holds the slot it will use.
+        // A caller that counted only established connections would see a slot being dialed as free and start a
+        // second dial for it.  A closed entry is excluded even while it is retained for the diagnostic window.
+        std::size_t count_open(ConnectionType type) const;
+
         // True when `peer` is one of this node's own advertised listening
         // identities, or -- when `id` is non-empty -- when `id` is this node's
         // own id.  Use this to reject an outbound candidate that is the node

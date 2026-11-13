@@ -154,32 +154,44 @@ NodeNodeConnectionManager::select_and_connect_pass()
     if (stopped_ || !running_)
         return;
 
-    // Capacity: max_nodes_ bounds the total number of established node
-    // connections, inbound and outbound.  NodeState::count_established()
-    // counts the tracked connection slots, and every outbound manager records
-    // its established connection in that same list -- so the count it returns
-    // is already the inbound + outbound total.  It is also the count
-    // PeerConnection's hello-time capacity gate uses, so the dialer and the
-    // gate agree on how full the node is.
+    // Capacity: max_nodes_ bounds the total number of node connections, inbound and outbound, established or still
+    // handshaking.  Every tracked connection slot the node holds is counted by NodeState::count_open(): the
+    // inbound connections TcpServer tracks, and the outbound connections the outbound managers record in that same
+    // list -- each of which creates its slot (connecting, then hello_wait) as the dial starts, before the
+    // handshake.  So a slot this manager is already dialing is not free, and a pass cannot start a second dial for
+    // it.
     //
-    // Do NOT add outbound_.size() on top: those connections are in the
-    // tracked list too, so adding the handles counts every established
-    // outbound connection twice, understates the free slots, and makes the
-    // node dial fewer peers than max_nodes_ allows.
-    const int current_total =
-        static_cast<int>(node_.count_established(ConnectionType::node));
-    const int available = max_nodes_ - current_total;
+    // Counting only established connections (NodeState::count_established(), which the hello-time admission gate
+    // uses) would leave every in-flight dial invisible here: each pass would see max_nodes_ free slots and start
+    // that many more dials while the previous batch was still connecting, so a cache full of peers that accept TCP
+    // but never answer the hello would open a socket per pass, unbounded, until the peers' backoffs came due.
+    //
+    // Do NOT add outbound_.size() on top: every outbound connection is in the tracked list too, so adding the
+    // handles counts each of them twice, understates the free slots, and makes the node dial fewer peers than
+    // max_nodes_ allows.
+    const int open_total = static_cast<int>(node_.count_open(ConnectionType::node));
 
-    if (available <= 0) {
-        Log::debug() << "node-to-node connection manager: "
-                     << "at capacity (" << current_total
-                     << "/" << max_nodes_ << "), skipping selection";
+    // max_nodes_ <= 0 means unlimited, matching what TcpServer and PeerConnection document for the same limit:
+    // dial every eligible peer and let the number of connections be bounded by what the node can actually open.
+    // The process's descriptor limit is that bound -- a socket that cannot be opened fails through the ordinary
+    // attempt-failure path, so an unlimited node stops opening sockets when the descriptor table is exhausted
+    // instead of falling over.
+    const bool unlimited = max_nodes_ <= 0;
+    const int available = unlimited ? 0 : max_nodes_ - open_total;
+
+    if (!unlimited && available <= 0) {
+        Log::debug() << "node-to-node connection manager: at capacity (" << open_totalr<< "/" << max_nodes_
+            << "), skipping selection";
         return;
     }
 
-    Log::debug() << "node-to-node connection manager: " << current_total
-                 << "/" << max_nodes_ << " node connection slots used, "
-                 << available << " available";
+    if (unlimited) {
+        Log::debug() << "node-to-node connection manager: " << open_total
+                     << " node connections open, unlimited (maxNodes=0)";
+    } else {
+        Log::debug() << "node-to-node connection manager: " << open_total << "/" << max_nodes_
+                     << " node connection slots used, " << available << " available";
+    }
 
     // Get all cached peers for the current network.
     const std::map<Peer, PeerInfo> candidates =
@@ -204,7 +216,17 @@ NodeNodeConnectionManager::select_and_connect_pass()
                 connected_ids.insert(conn.peer_info->id);
         }
     }
+    // The peers this manager is dialing right now: one outbound attempt per peer at a time.  A pending handle
+    // records the peer it was started for but no remote id (that is only known once the connection establishes,
+    // see on_connection_result), so the id set above cannot see a dial that is still in flight -- this address set
+    // is what does.  The attempt is also recorded in the peer cache when it starts, which keeps the next pass off
+    // the peer until the backoff elapses, but that gate is time-based: a dial that outlives its backoff (a
+    // helloTimeout longer than the 30s base backoff, say) would otherwise be dialed again on top of itself,
+    // leaving two live attempts to one peer and two tracked slots for it, which makes
+    // find_open_connection_id(peer) ambiguous for the teardown paths that key off it.  std::set<Peer>
+    // dialing_peers;
     for (const OutboundHandle& h : outbound_) {
+        dialing_peers.insert(h.peer);
         if (!h.remote_id.empty())
             connected_ids.insert(h.remote_id);
     }
@@ -248,6 +270,11 @@ NodeNodeConnectionManager::select_and_connect_pass()
         if (!info.id.empty() && connected_ids.count(info.id))
             continue;
 
+        // Skip a peer this manager is already dialing: a second attempt to the same peer would race the first
+        // one's handshake and leave two tracked slots for one peer.
+        if (dialing_peers.count(peer))
+            continue;
+
         // Skip peers with no address (identity-only records with no
         // listeningOn populated are in the identities_ map, not here).
         // peers_with_info returns only address-keyed entries, so this
@@ -262,27 +289,17 @@ NodeNodeConnectionManager::select_and_connect_pass()
         return;
     }
 
-    // Select up to `available` peers using PeerSelection logic.
-    // PeerSelection::select() picks one peer at a time; we call it
-    // repeatedly until we have enough or it runs out.
+    // Select up to `available` peers using PeerSelection logic, or every eligible peer when max_nodes_ is
+    // unlimited.  PeerSelection::select() picks one peer at a time; we call it repeatedly until we have enough or
+    // it runs out.  The working set shrinks as peers are picked, so a large candidate set -- which an unlimited
+    // max_nodes_ makes easy to reach -- is not rebuilt on every pick.
+    const std::size_t limit = (unlimited ? eligible.size() : static_cast<std::size_t>(available));
+
+    std::map<Peer, PeerInfo> remaining(eligible.begin(), eligible.end());
     std::vector<std::pair<Peer, PeerInfo>> selected;
-    selected.reserve(static_cast<std::size_t>(available));
+    selected.reserve(limit);
 
-    while (static_cast<int>(selected.size()) < available) {
-        std::map<Peer, PeerInfo> remaining;
-        for (const auto& entry : eligible) {
-            // Skip already-selected peers.
-            bool already = false;
-            for (const auto& s : selected) {
-                if (s.first == entry.first) {
-                    already = true;
-                    break;
-                }
-            }
-            if (!already)
-                remaining.insert(entry);
-        }
-
+    while (selected.size() < limit) {
         if (remaining.empty())
             break;
 
@@ -290,6 +307,7 @@ NodeNodeConnectionManager::select_and_connect_pass()
         if (!pick)
             break;
 
+        remaining.erase(pick->first);
         selected.push_back(*pick);
     }
 
@@ -368,13 +386,13 @@ NodeNodeConnectionManager::select_and_connect_pass()
         // listeningOn, just as we do for its hello.
         ocm->set_listening_on(node_.listening_on());
 
-        // Track the outbound manager from the moment it is created, before it
-        // has connected: until it does it lives only inside its own async
-        // handlers, so nothing else could stop it, and an attempt that is
-        // still dialing (or waiting for a hello) would keep dialing its
-        // candidate list after the manager has been stopped.  The remote id
-        // stays empty until the connection is established, which is also what
-        // keeps send_to_all() from relaying to a connection that is not up.
+        // Track the outbound manager from the moment it is created, before it has connected: until it does it
+        // lives only inside its own async handlers, so nothing else could stop it, and an attempt that is still
+        // dialing (or waiting for a hello) would keep dialing its candidate list after the manager has been
+        // stopped.  The handle also keeps the next selection pass from dialing this peer again (see dialing_peers
+        // above), and the tracked slot the outbound manager creates for the attempt is what the capacity check
+        // counts.  The remote id stays empty until the connection is established, which is also what keeps
+        // send_to_all() from relaying to a connection that is not up.
         OutboundHandle pending;
         pending.ocm = ocm;
         pending.peer = peer;
