@@ -8,9 +8,27 @@
 
 #include "test_connection_manager_common.h"
 
+#include <boost/asio/error.hpp>
+#include <boost/asio/post.hpp>
+
 #include <cppunit/extensions/HelperMacros.h>
 
+#include <chrono>
+#include <string>
+#include <thread>
+#include <vector>
+
 using namespace dqvn_ocm_test;
+
+namespace
+{
+    // Thrown by the fatal handler a test installs, so a fatal send can be
+    // asserted without ending the test process (see ComponentState::
+    // set_fatal_error_handler).
+    struct FatalOutboundError
+    {
+    };
+}
 
 class OutboundSessionSuite : public CppUnit::TestFixture
 {
@@ -20,6 +38,7 @@ class OutboundSessionSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testDisconnectHandlerOnPeerClose);
     CPPUNIT_TEST(testSendMessageAfterDisconnectIsSafe);
     CPPUNIT_TEST(testStuffedQueueStillClosesOnPongTimeout);
+    CPPUNIT_TEST(testSendMessageValidatesOutgoingFrame);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -28,6 +47,7 @@ public:
     void testDisconnectHandlerOnPeerClose();
     void testSendMessageAfterDisconnectIsSafe();
     void testStuffedQueueStillClosesOnPongTimeout();
+    void testSendMessageValidatesOutgoingFrame();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundSessionSuite);
@@ -590,4 +610,168 @@ OutboundSessionSuite::testStuffedQueueStillClosesOnPongTimeout()
 
     mgr->stop();
     listener.acceptor().close();
+}
+
+// send_message() is the outbound funnel: it validates the frame before it is
+// serialized, traced, or queued, and a validation failure is fatal.  An invalid
+// frame must therefore never reach the peer, while a valid frame still does.
+void
+OutboundSessionSuite::testSendMessageValidatesOutgoingFrame()
+{
+    using namespace dqvn;
+
+    LoopbackListener listener;
+
+    ComponentState server_state = make_state("N_validateserver1");
+
+    // Frames the fake peer reads after the handshake.  Written by the server
+    // thread, read after it is joined.
+    std::vector<std::string> peer_frames;
+
+    JoiningThread server_thread(
+        [&listener, &server_state, &peer_frames]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(listener.io());
+            listener.acceptor().accept(sock, ec);
+            if (ec)
+                return;
+            if (!serve_hello(sock, server_state))
+                return;
+
+            // Give the manager time to reach its established state and run the
+            // connect handler that sends the frames under test.
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+            // Collect whatever arrives during a bounded window.  The peer
+            // never sends anything itself, so every frame read is one the
+            // manager sent.
+            sock.non_blocking(true, ec);
+            if (ec)
+                return;
+
+            const auto deadline = std::chrono::steady_clock::now()
+                + std::chrono::milliseconds(1000);
+            std::string data;
+            while (std::chrono::steady_clock::now() < deadline) {
+                char buf[4096];
+                const std::size_t n = sock.read_some(boost::asio::buffer(buf), ec);
+                if (n > 0) {
+                    data.append(buf, n);
+                    ec.clear();
+                    continue;
+                }
+                if (ec == boost::asio::error::would_block
+                    || ec == boost::asio::error::try_again) {
+                    ec.clear();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    continue;
+                }
+                break;
+            }
+
+            std::istringstream is(data);
+            std::string line;
+            while (std::getline(is, line)) {
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+                if (!line.empty())
+                    peer_frames.push_back(line);
+            }
+        });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-send-validation-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_testclient1");
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
+
+    bool handler_called = false;
+    std::string fatal_reason;
+    bool fatal_thrown = false;
+    bool valid_sent = false;
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-send-validation-test",
+               nlohmann::json::object(),
+               0,       // maxRetries
+               1,       // tcpTimeout
+               60,      // maxClockSkew
+               10,      // helloTimeout
+               0,       // peerDiscoveryInterval (disabled)
+               0,       // idlePingTimeout (disabled)
+               0,       // pongTimeout (disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   handler_called = true;
+                   CPPUNIT_ASSERT(error.empty());
+
+                   // Install the throwing fatal handler now that the
+                   // connection is established.
+                   state.set_fatal_error_handler(
+                       [&](const std::string& reason) {
+                           fatal_reason = reason;
+                           throw FatalOutboundError{};
+                       });
+
+                   // Run the sends on the io thread, after the connect handler
+                   // has returned, so the exception from the fatal handler is
+                   // caught here rather than escaping io.run().
+                   boost::asio::post(io, [&]() {
+                       // ttl == 0 fails validation (ERR_TTL_INVALID).
+                       auto bad_payload = std::make_unique<PingPayload>();
+                       bad_payload->id = 7;
+                       Message bad(std::move(bad_payload), state);
+                       bad.header_mutable().ttl = 0;
+
+                       try {
+                           mgr->send_message(bad);
+                           CPPUNIT_FAIL("invalid message was accepted");
+                       } catch (const FatalOutboundError&) {
+                           fatal_thrown = true;
+                       }
+
+                       // A valid message still goes out.
+                       auto good_payload = std::make_unique<PingPayload>();
+                       good_payload->id = 9;
+                       const Message good(std::move(good_payload), state);
+                       mgr->send_message(good);
+                       valid_sent = true;
+                   });
+               });
+
+    io.run();
+
+    CPPUNIT_ASSERT_MESSAGE("connect handler should have been called",
+                           handler_called);
+    CPPUNIT_ASSERT_MESSAGE("the fatal handler should have thrown",
+                           fatal_thrown);
+    CPPUNIT_ASSERT_MESSAGE(
+        "fatal reason should name the message type and the defect, got: "
+            + fatal_reason,
+        fatal_reason.find("ping_v1") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(
+        "fatal reason should name the ttl defect, got: " + fatal_reason,
+        fatal_reason.find("ttl") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("the valid message should have been sent",
+                           valid_sent);
+
+    listener.acceptor().close();
+    server_thread.join();
+
+    // The invalid frame never reached the peer; only the valid ping arrived.
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "peer should receive exactly the valid frame", std::size_t(1),
+        peer_frames.size());
+    const Message received = Message::deserialize(peer_frames.front());
+    CPPUNIT_ASSERT_EQUAL(std::string("ping_v1"), received.header().msgType);
+    const auto& ping = static_cast<const PingPayload&>(received.payload());
+    CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(9), ping.id);
+
+    mgr->stop();
 }

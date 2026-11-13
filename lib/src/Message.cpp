@@ -1211,6 +1211,84 @@ void
 Message::validate_without_signature(int max_clock_skew,
                                     const std::string& received_from_id) const
 {
+    validate_common(max_clock_skew, true);
+
+    // seenBy names the hops the message has traversed, ending with the peer that handed it to us.  It cannot be
+    // trusted on its own (it is not signed), but it can be held to the connection the message arrived on; skipping
+    // the check when no peer id is supplied covers a hello or a locally built message.
+    if (!received_from_id.empty())
+        validate_seenby(received_from_id);
+}
+
+void
+Message::validate_outgoing(const std::string& local_id,
+                           const crypto::KeyPair* signing_key,
+                           int max_clock_skew) const
+{
+    const bool locally_originated = header_.src == local_id;
+
+    // The structural checks every message must pass.  The wall-clock checks apply to a message this component
+    // originated but not to a relayed one: the latter's timestamps describe the originator's clock and were
+    // already checked on receipt, and re-checking them here would create a race that could stop a healthy node for
+    // forwarding a message it was entitled to forward.
+    validate_common(max_clock_skew, locally_originated);
+
+    // seenBy must end with this component and name it exactly once.  A repeat means the message has come back
+    // around, which is a routing loop, and loops are not allowed.
+    if (header_.seenBy.empty()) {
+        throw ProtocolException(ERR_SEENBY_INVALID,
+                                "seenBy is absent or empty; a sent message must name this component as its last "
+                                    "handler");
+    }
+    if (header_.seenBy.back() != local_id) {
+        throw ProtocolException(ERR_SEENBY_INVALID,
+                                "seenBy names \"" + header_.seenBy.back() + "\" as the last handler, but this "
+                                    "component is \"" + local_id + "\"");
+    }
+    if (std::count(header_.seenBy.begin(), header_.seenBy.end(), local_id) != 1) {
+        throw ProtocolException(ERR_SEENBY_INVALID,
+                                "seenBy names this component " + std::to_string(std::count(header_.seenBy.begin(),
+                                                                                           header_.seenBy.end(),
+                                                                                           local_id))
+                                    + " times; a message must not loop back through a component");
+    }
+    if (locally_originated && header_.seenBy.front() != header_.src) {
+        throw ProtocolException(ERR_SEENBY_INVALID,
+                                "seenBy does not start with the originator \"" + header_.src + "\"");
+    }
+
+    if (header_.signature.empty()) {
+        throw ProtocolException(ERR_SIGNATURE_MISMATCH, "signature is empty");
+    }
+
+    if (signing_key == nullptr) {
+        if (locally_originated) {
+            throw ProtocolException(ERR_INTERNAL,
+                                    "cannot validate a locally originated message without its signing key");
+        }
+        // A relayed message whose originator key is unknown: incoming validation could not check the signature
+        // either, so presence is the most that can be checked here.
+        return;
+    }
+
+    try {
+        if (!verify(*signing_key)) {
+            throw ProtocolException(ERR_SIGNATURE_MISMATCH,
+                                    std::string("signature does not match the ") 
+                                        + (locally_originated ? "local" : "originator's") + " key");
+        }
+    } catch (const ProtocolException&) {
+        throw;
+    } catch (const std::exception& e) {
+        // verify() decodes the base64 signature; a malformed one must be
+        // reported as a validation failure, not escape as a different type.
+        throw ProtocolException(ERR_SIGNATURE_MISMATCH, std::string("signature is not valid base64: ") + e.what());
+    }
+}
+
+void
+Message::validate_common(int max_clock_skew, bool check_clock) const
+{
     // The message must not be addressed to itself (loopback), unless the
     // destination is the broadcast wildcard.
     if (header_.dest != "*" && header_.src == header_.dest) {
@@ -1251,14 +1329,6 @@ Message::validate_without_signature(int max_clock_skew,
         throw ProtocolException(ERR_TTL_INVALID, "ttl must be positive");
     }
 
-    // seenBy names the hops the message has traversed, ending with the peer
-    // that handed it to us.  It cannot be trusted on its own (it is not
-    // signed), but it can be held to the connection the message arrived on;
-    // skipping the check when no peer id is supplied covers a hello or a
-    // locally built message.
-    if (!received_from_id.empty())
-        validate_seenby(received_from_id);
-
     // issuedAt must be a positive unix timestamp.
     if (header_.issuedAt <= 0) {
         throw ProtocolException(ERR_ISSUEDAT_INVALID, "issuedAt must be a positive unix timestamp");
@@ -1276,24 +1346,24 @@ Message::validate_without_signature(int max_clock_skew,
     }
     // TODO: configurable expiresAt maximum relative to current time?
 
-    // Check that |now - issuedAt| does not exceed the max_clock_skew limit.
-    // This prevents messages from the distant future or the far past (clock
-    // skew or replay attacks).
     const int64_t now_sec = dqvn::now();
     const int64_t diff = std::abs(now_sec - header_.issuedAt);
-    if (diff > static_cast<int64_t>(max_clock_skew)) {
-        throw ProtocolException(
-            ERR_CLOCK_SKEW_EXCEEDED,
-            "clock skew exceeds " + std::to_string(max_clock_skew)
-            + " seconds (diff=" + std::to_string(diff) + ")");
-    }
 
-    // allowing for clock skew, is the message expired?
-    if (header_.expiresAt != 0 && header_.expiresAt + max_clock_skew < now_sec) {
-        throw ProtocolException(
-            ERR_MESSAGE_EXPIRED,
-            "expired at " + std::to_string(header_.expiresAt)
-            + " seconds (diff=" + std::to_string(diff) + ")");
+    if (check_clock) {
+        // Check that |now - issuedAt| does not exceed the max_clock_skew limit.  This prevents messages from the
+        // distant future or the far past (clock skew or replay attacks).
+        if (diff > static_cast<int64_t>(max_clock_skew)) {
+            throw ProtocolException(ERR_CLOCK_SKEW_EXCEEDED,
+                                    "clock skew exceeds " + std::to_string(max_clock_skew)
+                                        + " seconds (diff=" + std::to_string(diff) + ")");
+        }
+
+        // allowing for clock skew, is the message expired?
+        if (header_.expiresAt != 0 && header_.expiresAt + max_clock_skew < now_sec) {
+            throw ProtocolException(ERR_MESSAGE_EXPIRED,
+                                    "expired at " + std::to_string(header_.expiresAt)
+                                        + " seconds (diff=" + std::to_string(diff) + ")");
+        }
     }
 
     // nonce must be present (non-empty).

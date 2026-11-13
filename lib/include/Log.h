@@ -148,6 +148,10 @@ namespace dqvn
         static void warn(const std::string& message);
         static void error(const std::string& message);
         static void fatal(const std::string& message);
+
+        // Flush every installed sink.  Used before a fatal exit, where a buffered record would otherwise be lost.
+        // Safe before init() and after reset().
+        static void flush();
     };
 }
 

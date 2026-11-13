@@ -501,6 +501,19 @@ main(int argc, char* argv[])
             }
         }
 
+        // An unrecoverable error -- in practice, a message this node would
+        // have put on the wire and its own validator rejects -- must stop the
+        // daemon rather than leave it running with state it cannot trust.  The
+        // reason has already been logged at fatal severity by fatal_error(),
+        // along with everything a person needs to investigate; this handler
+        // only records that the node stopped for manual intervention and makes
+        // sure the log reaches its sink before the process exits.
+        node_state->set_fatal_error_handler([](const std::string& reason) {
+            Log::fatal() << "node stopping for manual intervention: " << reason;
+            Log::flush();
+            std::_Exit(EXIT_FAILURE);
+        });
+
         // The daemon event loop: the TCP listener services incoming
         // connections asynchronously, and a signal_set stops the loop on
         // SIGINT/SIGTERM so the daemon shuts down cleanly.  io.run() blocks in

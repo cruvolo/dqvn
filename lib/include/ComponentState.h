@@ -11,6 +11,7 @@
 #include "crypto/KeyPair.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -177,6 +178,15 @@ namespace dqvn
         void set_message_history_limits(int num_message_ids_tracked,
                                         int num_nonces_tracked);
 
+        // Supply the action to take on an unrecoverable error.  The handler must not return.  The default, used
+        // when none is installed, logs the reason and calls std::_Exit(EXIT_FAILURE).  Tests install a handler
+        // that throws, so a fatal path can be asserted without ending the test process.
+        void set_fatal_error_handler(std::function<void(const std::string&)> handler);
+
+        // Report an unrecoverable error and stop.  Logs at fatal severity through the configured sinks, flushes
+        // the log so the reason survives the exit, then invokes the handler.  Never returns.
+        [[noreturn]] void fatal_error(const std::string& reason) const;
+
     protected:
         std::string id_;
         std::shared_ptr<crypto::KeyPair> keypair_;
@@ -194,6 +204,9 @@ namespace dqvn
 
         std::string network_;
         std::string comment_;
+
+        // Action for fatal_error().  Empty selects the default that terminates the process.
+        std::function<void(const std::string&)> fatal_error_handler_;
     };
 
 } // namespace dqvn

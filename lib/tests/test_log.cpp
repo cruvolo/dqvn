@@ -100,6 +100,8 @@ class LogSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testResetStopsLogging);
     CPPUNIT_TEST(testBeforeInitLogsToStderr);
     CPPUNIT_TEST(testStringMethods);
+    CPPUNIT_TEST(testFlushBeforeInit);
+    CPPUNIT_TEST(testFlushFileSink);
     CPPUNIT_TEST(testLogDirectoryPermissions);
     CPPUNIT_TEST(testLogFilePermissions);
     CPPUNIT_TEST_SUITE_END();
@@ -117,6 +119,8 @@ public:
     void testResetStopsLogging();
     void testBeforeInitLogsToStderr();
     void testStringMethods();
+    void testFlushBeforeInit();
+    void testFlushFileSink();
     void testLogDirectoryPermissions();
     void testLogFilePermissions();
 };
@@ -415,6 +419,45 @@ LogSuite::testStringMethods()
     CPPUNIT_ASSERT(contents.find("[warn] string warn") != std::string::npos);
     CPPUNIT_ASSERT(contents.find("[error] string error") != std::string::npos);
     CPPUNIT_ASSERT(contents.find("[fatal] string fatal") != std::string::npos);
+}
+
+// flush() is called before a fatal exit, which may happen before init() or
+// after reset(); it must be safe with no configured sinks.
+void
+LogSuite::testFlushBeforeInit()
+{
+    Log::reset();
+    CPPUNIT_ASSERT_NO_THROW(Log::flush());
+
+    // A pending pre-init record is flushed without error too.
+    Log::info() << "pre-init flush";
+    CPPUNIT_ASSERT_NO_THROW(Log::flush());
+}
+
+// flush() forces a record to the file sink even when per-record auto-flush is
+// off, so the fatal path does not lose the diagnostic that explains the exit.
+void
+LogSuite::testFlushFileSink()
+{
+    std::filesystem::remove_all(temp_log_dir());
+    const std::string path = temp_log_dir() + "/flush.log";
+
+    Log::Config config;
+    config.iso_timestamps = false;
+    Log::FileSinkConfig file;
+    file.path = path;
+    file.auto_flush = false;    // only flush() makes the record durable
+    config.file = file;
+    Log::init(config);
+
+    Log::info() << "flushed by flush()";
+    Log::flush();
+
+    // Read before reset(): the record must already be on disk because flush()
+    // pushed it, not because the sink was closed.
+    const std::string contents = read_file(path);
+    CPPUNIT_ASSERT(contents.find("[info] flushed by flush()") != std::string::npos);
+    Log::reset();
 }
 
 // The log directory is created 0755 explicitly rather than left to the process

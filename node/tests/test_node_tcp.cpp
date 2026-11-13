@@ -1895,6 +1895,28 @@ public:
         client.close();
         CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
     }
+
+    // Coverage note: fatal stop on an invalid outbound frame.
+    //
+    // There is no process-level test here that drives a node into
+    // PeerConnection::send_message() with a frame its own validator rejects.
+    // Stage 1 removed every producer that could do so (empty discovery
+    // response, half-identity entries, relay with no TTL left, looped seenBy,
+    // handshake errors before the peer id is known), and the remaining
+    // producers build their payloads from validated state.  Provoking the
+    // failure from outside would take a test seam, and without one a test
+    // could only assert the negative (nothing bad happened), which proves
+    // nothing.
+    //
+    // The two send funnels -- PeerConnection::send_message() and
+    // OutboundConnectionManager::send_message() -- share one validator,
+    // Message::validate_outgoing(), and one fatal path,
+    // ComponentState::fatal_error().  The lib tests cover the validator
+    // directly (test_message_outgoing.cpp) and the fatal stop through the
+    // outbound-manager funnel (test_connection_manager_session.cpp, with a
+    // throwing handler and a fake peer that must receive nothing).  The node
+    // side differs only in the key resolution and the handler installed in
+    // dqvn-node.cpp, which exits non-zero after flushing the log.
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(TcpSuite);

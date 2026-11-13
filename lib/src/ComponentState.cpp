@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
 
 namespace dqvn
 {
@@ -204,6 +205,27 @@ void ComponentState::set_message_history_limits(int num_message_ids_tracked,
                                                 int num_nonces_tracked)
 {
     message_history_.set_limits(num_message_ids_tracked, num_nonces_tracked);
+}
+
+void
+ComponentState::set_fatal_error_handler(std::function<void(const std::string&)> handler)
+{
+    fatal_error_handler_ = std::move(handler);
+}
+
+void
+ComponentState::fatal_error(const std::string& reason) const
+{
+    // Record the reason through the configured sinks first, then flush: after the handler runs (or the default
+    // exits) there may be no chance to write it.  The default terminates without unwinding, so no destructor or
+    // pending work gets a say in whether the error is reported.
+    Log::fatal() << (id_.empty() ? std::string("component") : id_) << ": " << reason;
+    Log::flush();
+
+    if (fatal_error_handler_)
+        fatal_error_handler_(reason);
+
+    std::_Exit(EXIT_FAILURE);
 }
 
 } // namespace dqvn

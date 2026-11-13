@@ -249,6 +249,15 @@ public:
     // Must be set before start().
     void set_originator_key_lookup(OriginatorKeyLookup lookup);
 
+    // Called when a cached originator key for `originator_id` is present but cannot be parsed. The key is corrupt
+    // state; the owner removes it from whatever cache it came from, keeping any address it was cached under.
+    using OriginatorKeyInvalidHandler = std::function<void(const std::string& originator_id)>;
+
+    // Set the handler invoked when a cached originator key cannot be parsed (see OriginatorKeyInvalidHandler).
+    // When unset, a node identity is demoted in this manager's own peer cache; a client identity has no cache
+    // here, so only the fatal stop can be applied.
+    void set_originator_key_invalid_handler(OriginatorKeyInvalidHandler handler);
+
     // The public key (PEM) known for the identity `id`: through the installed
     // OriginatorKeyLookup when one is set, otherwise this manager's own peer
     // cache.  nullopt when the key is not known.  The lookup dispatches on the
@@ -437,6 +446,7 @@ private:
     DisconnectHandler disconnect_handler_;
     RelayCallback relay_callback_;
     OriginatorKeyLookup originator_key_lookup_;
+    OriginatorKeyInvalidHandler originator_key_invalid_handler_;
     std::string userAgent_;
 
     // Upper bound on connection attempts made in one selection pass (see

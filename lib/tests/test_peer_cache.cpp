@@ -181,6 +181,9 @@ class PeerCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSetIdentityPubkeyNeverReplaces);
     CPPUNIT_TEST(testSetIdentityPubkeyAbsentId);
     CPPUNIT_TEST(testSetIdentityPubkeyPersistsAndReloads);
+    CPPUNIT_TEST(testDemoteAddressPeerKeepsAddress);
+    CPPUNIT_TEST(testDemoteIdentityOnlyRemoves);
+    CPPUNIT_TEST(testDemoteAbsentNoWrite);
     CPPUNIT_TEST(testCacheFileIsOwnerOnly);
     CPPUNIT_TEST(testCacheWriteIsAtomic);
     CPPUNIT_TEST(testSetPeerFieldsUnchangedNoWrite);
@@ -262,6 +265,9 @@ public:
     void testSetIdentityPubkeyNeverReplaces();
     void testSetIdentityPubkeyAbsentId();
     void testSetIdentityPubkeyPersistsAndReloads();
+    void testDemoteAddressPeerKeepsAddress();
+    void testDemoteIdentityOnlyRemoves();
+    void testDemoteAbsentNoWrite();
     void testCacheFileIsOwnerOnly();
     void testCacheWriteIsAtomic();
     void testSetPeerFieldsUnchangedNoWrite();
@@ -1831,4 +1837,103 @@ PeerCacheSuite::testSetPeerFieldsUnchangedNoWrite()
     CPPUNIT_ASSERT_EQUAL(std::string("node-a"), info->id);
     CPPUNIT_ASSERT_EQUAL(std::string("KEY-A"), info->pubkey);
     CPPUNIT_ASSERT_EQUAL(std::string("agent-a"), info->userAgent);
+}
+
+// Demoting an address-keyed peer forgets its identity fields but keeps the
+// address-keyed entry, so the peer stays dialable.  The demoted state (and the
+// cleared fields) survives a save and reload.
+void
+PeerCacheSuite::testDemoteAddressPeerKeepsAddress()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    const dqvn::Peer peer = make_peer("10.0.0.7", 16230);
+    {
+        dqvn::PeerCache cache(path.string());
+        cache.add("test", peer);
+        cache.set_peer_id("test", peer, "node-a");
+        cache.set_peer_pubkey("test", peer, "key-a");
+        cache.set_peer_userAgent("test", peer, "agent-a");
+        cache.set_peer_comment("test", peer, "comment-a");
+        CPPUNIT_ASSERT(cache.has_identity("test", "node-a"));
+
+        CPPUNIT_ASSERT(cache.demote_identity("test", "node-a"));
+        CPPUNIT_ASSERT(!cache.has_identity("test", "node-a"));
+        CPPUNIT_ASSERT(!cache.identity_info("test", "node-a").has_value());
+        // The address-keyed entry is still present...
+        CPPUNIT_ASSERT(cache.contains("test", peer));
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), cache.peers("test").size());
+        // ...with every identity field cleared.
+        const std::optional<dqvn::PeerInfo> info = cache.peer_info("test", peer);
+        CPPUNIT_ASSERT(info.has_value());
+        CPPUNIT_ASSERT(info->id.empty());
+        CPPUNIT_ASSERT(info->pubkey.empty());
+        CPPUNIT_ASSERT(info->userAgent.empty());
+        CPPUNIT_ASSERT(info->comment.empty());
+    }
+
+    dqvn::PeerCache reloaded(path.string());
+    CPPUNIT_ASSERT(reloaded.contains("test", peer));
+    CPPUNIT_ASSERT(!reloaded.has_identity("test", "node-a"));
+    const std::optional<dqvn::PeerInfo> info = reloaded.peer_info("test", peer);
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT(info->id.empty());
+    CPPUNIT_ASSERT(info->pubkey.empty());
+    CPPUNIT_ASSERT(info->userAgent.empty());
+    CPPUNIT_ASSERT(info->comment.empty());
+}
+
+// An identity-only record has no address to keep, so demoting it removes the
+// record entirely.
+void
+PeerCacheSuite::testDemoteIdentityOnlyRemoves()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    {
+        dqvn::PeerCache cache(path.string());
+        CPPUNIT_ASSERT(cache.add_identity("test", "id-only", "key-a", "agent-a", "comment-a"));
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), cache.size());
+
+        CPPUNIT_ASSERT(cache.demote_identity("test", "id-only"));
+        CPPUNIT_ASSERT(!cache.has_identity("test", "id-only"));
+        CPPUNIT_ASSERT(!cache.identity_info("test", "id-only").has_value());
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), cache.size());
+        CPPUNIT_ASSERT(cache.peers("test").empty());
+    }
+
+    dqvn::PeerCache reloaded(path.string());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), reloaded.size());
+    CPPUNIT_ASSERT(!reloaded.has_identity("test", "id-only"));
+}
+
+// Demoting an identity the cache does not hold returns false and writes
+// nothing.
+void
+PeerCacheSuite::testDemoteAbsentNoWrite()
+{
+    const fs::path path = scratch_dir() / "peer-cache.json";
+    dqvn::PeerCache cache(path.string());
+    const dqvn::Peer peer = make_peer("10.0.0.7", 16230);
+    cache.add("test", peer);
+    cache.set_peer_id("test", peer, "node-a");
+    cache.set_peer_pubkey("test", peer, "key-a");
+
+    const std::string contents = read_text(path);
+#ifndef _WIN32
+    const unsigned long long inode = inode_of(path);
+#endif
+
+    CPPUNIT_ASSERT(!cache.demote_identity("test", "no-such-id"));
+    CPPUNIT_ASSERT(!cache.demote_identity("test", ""));
+    CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
+#ifndef _WIN32
+    CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
+#endif
+
+    // The cached identity and its address-keyed peer are untouched.
+    CPPUNIT_ASSERT(cache.has_identity("test", "node-a"));
+    CPPUNIT_ASSERT(cache.contains("test", peer));
+    const std::optional<dqvn::PeerInfo> info = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("node-a"), info->id);
+    CPPUNIT_ASSERT_EQUAL(std::string("key-a"), info->pubkey);
 }

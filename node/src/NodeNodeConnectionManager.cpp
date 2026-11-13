@@ -333,6 +333,22 @@ NodeNodeConnectionManager::select_and_connect_pass()
         ocm->set_originator_key_lookup(
             [this](const std::string& id) { return originator_pubkey(id); });
 
+        // A cached key that cannot be parsed is corrupt state: drop the
+        // identity from whichever cache holds it, keeping any address, and log
+        // it prominently.  The manager then stops via its fatal handler.
+        ocm->set_originator_key_invalid_handler(
+            [this](const std::string& id) {
+                const bool removed = dqvn::identity_type(id)
+                                             == dqvn::ConnectionType::client
+                    ? client_cache_.remove(network_, id)
+                    : peer_cache_.demote_identity(network_, id);
+                if (!removed) {
+                    Log::error() << "node-to-node connection manager: corrupt cached "
+                                 << "public key for " << id
+                                 << ", but the identity was not in the cache";
+                }
+            });
+
         // Forward a broadcast message received on this connection like one
         // received on an accepted connection.
         ocm->set_relay_callback(relay_callback_);

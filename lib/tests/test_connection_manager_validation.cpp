@@ -307,7 +307,7 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
         "test", "N_originatornode",
         originator_state.keypair()->public_key_pem()));
 
-    ComponentState state = make_state("C_testclient1");
+    ComponentState state = make_state("N_localrelay1");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
@@ -322,7 +322,10 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
         });
 
     // ConnectionType::node: this manager dials as a node, and the peer answers
-    // with a nodeHello, so the link is node-to-node and relayable.
+    // with a nodeHello, so the link is node-to-node and relayable.  A node
+    // hello must advertise at least one listening address, or the outbound
+    // validator rejects the frame.
+    mgr->set_listening_on({"127.0.0.1:16230"});
     mgr->start(state,
                ConnectionType::node,
                "dqvn-ocm-relay-verify-test",
@@ -442,7 +445,7 @@ OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignat
     ScratchPeerCache scratch("dqvn-ocm-relay-lookup-verify-test");
     scratch.cache().add("test", listener.peer());
 
-    ComponentState state = make_state("C_testclient1");
+    ComponentState state = make_state("N_localrelay2");
 
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(
@@ -463,6 +466,8 @@ OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignat
 
     LogCapture log(Severity::info);
 
+    // A node hello must advertise at least one listening address.
+    mgr->set_listening_on({"127.0.0.1:16230"});
     mgr->start(state,
                ConnectionType::node,
                "dqvn-ocm-relay-lookup-verify-test",
@@ -515,7 +520,7 @@ OutboundValidationSuite::testErrorV1IsNotAnsweredWithErrorV1()
     LoopbackListener listener;
 
     ComponentState server_state = make_state("N_relaynode");
-    ComponentState client_state = make_state("C_testclient1");
+    ComponentState local_node_state = make_state("N_localnode1");
 
     std::atomic<bool> got_pong(false);
     std::atomic<int> pong_id(-1);
@@ -539,7 +544,7 @@ OutboundValidationSuite::testErrorV1IsNotAnsweredWithErrorV1()
             err->errorNum = ERR_UNKNOWN_MSG_TYPE;
             err->errorMsg = "unrecognized message type: nodeDiscoveryResp_v1";
             const int64_t now = dqvn::now();
-            Message msg(std::move(err), server_state, "C_testclient1",
+            Message msg(std::move(err), server_state, "N_localnode1",
                         now + 30);
             boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
             if (ec)
@@ -550,7 +555,7 @@ OutboundValidationSuite::testErrorV1IsNotAnsweredWithErrorV1()
             // the manager answering in the order it reads.
             auto ping = std::make_unique<PingPayload>();
             ping->id = 4321;
-            Message ping_msg(std::move(ping), server_state, "C_testclient1");
+            Message ping_msg(std::move(ping), server_state, "N_localnode1");
             boost::asio::write(sock, boost::asio::buffer(ping_msg.serialize()),
                                ec);
             if (ec)
@@ -583,7 +588,9 @@ OutboundValidationSuite::testErrorV1IsNotAnsweredWithErrorV1()
     boost::asio::io_context io;
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
-    mgr->start(client_state,
+    // A node hello must advertise at least one listening address.
+    mgr->set_listening_on({"127.0.0.1:16230"});
+    mgr->start(local_node_state,
                ConnectionType::node,
                "dqvn-ocm-error-no-reply-test",
                nlohmann::json::object(),

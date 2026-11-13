@@ -1565,6 +1565,69 @@ PeerConnection::send_message(const Message& msg,
 {
     const std::string& msg_type = msg.header().msgType;
 
+    // Validate before any logging, tracing or write: a message this node cannot
+    // stand behind must never reach the wire, and the failure is fatal rather
+    // than something the dispatch loop's catch handlers may convert into an
+    // error_v1 or goodbye.  The signature check needs the key it must verify
+    // against: this node's own key for a locally originated message, or the
+    // originator's key for a relay when the cache knows it.
+    const crypto::KeyPair* signing_key = nullptr;
+    std::optional<crypto::Ed25519KeyPair> originator_key;
+
+    if (msg.header().src == node_.id()) {
+        signing_key = node_.keypair().get();
+    } else {
+        const std::optional<std::string> pem =
+            originator_pubkey(msg.header().src);
+        if (pem) {
+            try {
+                originator_key =
+                    crypto::Ed25519KeyPair::load_public_key_pem(*pem);
+            } catch (const std::exception& e) {
+                // A cached key that is present but cannot be parsed is corrupt
+                // state, not a transient fault.  Remove the identity so it can
+                // be re-learned, keeping its address and port, and stop: an
+                // outgoing message cannot be checked against a key we cannot
+                // read.
+                Log::error() << "connection " << origin_
+                             << ": cached public key for \"" << msg.header().src
+                             << "\" cannot be parsed: " << e.what()
+                             << "; removing the corrupt identity (address kept)";
+                if (dqvn::identity_type(msg.header().src) ==
+                    dqvn::ConnectionType::client) {
+                    client_cache_.remove(node_.network(), msg.header().src);
+                } else {
+                    peer_cache_.demote_identity(node_.network(),
+                                                msg.header().src);
+                }
+                node_.fatal_error("cached public key for \"" +
+                                  msg.header().src +
+                                  "\" cannot be parsed: " + e.what());
+            }
+            signing_key = &*originator_key;
+        }
+    }
+
+    try {
+        msg.validate_outgoing(node_.id(), signing_key, max_clock_skew_);
+    } catch (const ProtocolException& e) {
+        const dqvn::ConnectionType kind = peer_type();
+        std::ostringstream diag;
+        diag << "outbound message failed validation: component=" << node_.id()
+             << " connection=" << origin_
+             << " remote=" << remote_id_
+             << " kind=" << (kind == dqvn::ConnectionType::client ? "client"
+                             : kind == dqvn::ConnectionType::node ? "node"
+                             : "unknown")
+             << " msgType=" << msg_type
+             << " msgId=" << msg.header().msgId
+             << " src=" << msg.header().src
+             << " dest=" << msg.header().dest
+             << " ttl=" << msg.header().ttl
+             << ": " << e.what();
+        node_.fatal_error(diag.str());
+    }
+
     if (msg_type == "ping_v1") {
         const auto& ping =
             static_cast<const PingPayload&>(msg.payload());

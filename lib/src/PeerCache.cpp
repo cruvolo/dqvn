@@ -884,6 +884,52 @@ PeerCache::remove_identity(const std::string& network,
     return true;
 }
 
+bool
+PeerCache::demote_identity(const std::string& network, const std::string& id)
+{
+    if (id.empty())
+        return false;
+
+    // An identity-only record has no address to keep, so removal is all there is to do.
+    const auto it = identities_.find(network);
+    if (it != identities_.end() && it->second.erase(id) != 0) {
+        if (it->second.empty())
+            identities_.erase(it);
+        request_save();
+        return true;
+    }
+
+    // Otherwise find the address-keyed peer through the reverse index and clear its identity fields, leaving the
+    // address and port.
+    auto ri = id_to_peer_.find(network);
+    if (ri == id_to_peer_.end())
+        return false;
+    const auto peer_it = ri->second.find(id);
+    if (peer_it == ri->second.end())
+        return false;
+
+    const Peer key = peer_it->second;
+    ri->second.erase(peer_it);
+    if (ri->second.empty())
+        id_to_peer_.erase(ri);
+
+    auto net_it = peers_.find(network);
+    if (net_it != peers_.end()) {
+        const auto entry = net_it->second.find(key);
+        if (entry != net_it->second.end()) {
+            entry->second.id.clear();
+            entry->second.pubkey.clear();
+            entry->second.userAgent.clear();
+            entry->second.comment.clear();
+            Log::warn() << "peer cache: demoted " << format_address_port(key.address.to_string(), key.port)
+                        << " to an address-only entry after its cached identity \"" << id << "\" proved unusable";
+        }
+    }
+
+    request_save();
+    return true;
+}
+
 PeerInfo*
 PeerCache::identity_info_ref(const std::string& network,
                               const std::string& id)

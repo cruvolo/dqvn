@@ -348,6 +348,12 @@ OutboundConnectionManager::set_originator_key_lookup(OriginatorKeyLookup lookup)
     originator_key_lookup_ = std::move(lookup);
 }
 
+void
+OutboundConnectionManager::set_originator_key_invalid_handler(OriginatorKeyInvalidHandler handler)
+{
+    originator_key_invalid_handler_ = std::move(handler);
+}
+
 std::optional<std::string>
 OutboundConnectionManager::originator_pubkey(const std::string& id) const
 {
@@ -1350,11 +1356,67 @@ void
 OutboundConnectionManager::send_message(const Message& msg,
                                           dqvn::WriteQueue::WriteCallback on_write)
 {
+    // A send before start() is an internal error: there is no component
+    // identity to validate against.  Stop rather than put an unvalidated frame
+    // on a socket.
+    if (state_ == nullptr) {
+        Log::fatal() << "outbound connection manager: send_message() called before start()";
+        Log::flush();
+        std::_Exit(EXIT_FAILURE);
+    }
+
     const std::string& msg_type = msg.header().msgType;
     const std::string peer_str = current_candidate_
         ? dqvn::format_address_port(current_candidate_->first.address.to_string(),
                                     current_candidate_->first.port)
         : std::string("(unknown)");
+
+    // Resolve the key the signature must verify against.  For a locally originated message that is this
+    // component's own key; for a relayed one it is the originator's key when this component knows it, and nullptr
+    // (signature presence only) when it does not.
+    //
+    // The loaded key lives in a local optional so its address stays valid for the validation call below.
+    std::optional<crypto::Ed25519KeyPair> loaded_originator_key;
+    const crypto::KeyPair* signing_key = nullptr;
+    if (msg.header().src == state_->id()) {
+        signing_key = state_->keypair().get();
+    } else {
+        const std::string& originator_id = msg.header().src;
+        const std::optional<std::string> pem = originator_pubkey(originator_id);
+        if (pem) {
+            try {
+                loaded_originator_key.emplace(crypto::Ed25519KeyPair::load_public_key_pem(*pem));
+            } catch (const std::exception& e) {
+                // A cached key that cannot be parsed is corrupt state: drop the identity (keeping its address),
+                // then stop.  Sending with an unverifiable key would let a bad frame through.
+                Log::error() << "outbound connection manager: cached public key for "
+                             << originator_id << " cannot be parsed: " << e.what();
+                if (originator_key_invalid_handler_) {
+                    originator_key_invalid_handler_(originator_id);
+                } else if (dqvn::identity_type(originator_id) == ConnectionType::node) {
+                    cache_.demote_identity(network_, originator_id);
+                }
+                state_->fatal_error("cached public key for originator " + originator_id
+                                        + " cannot be parsed: " + e.what());
+            }
+            signing_key = &*loaded_originator_key;
+        }
+    }
+
+    // Validate before serializing or touching any connection state: a frame that fails validation must never reach
+    // the trace log, the write queue, or the bookkeeping below.  The failure is fatal by design -- see
+    // docs/oubound_validation.md -- so it cannot be swallowed by a caller's catch.
+    try {
+        msg.validate_outgoing(state_->id(), signing_key, maxClockSkew_);
+    } catch (const ProtocolException& e) {
+        std::ostringstream diag;
+        diag << "outbound message failed validation (component " << state_->id() << ", peer " << peer_str
+             << " (" << (remote_id_.empty() ? std::string("(unknown)") : remote_id_) << "), connection type "
+             << (type_ == ConnectionType::node ? "node" : "client") << "): msgType=" << msg.header().msgType
+             << " msgId=" << msg.header().msgId << " src=" << msg.header().src << " dest=" << msg.header().dest
+             << " ttl=" << msg.header().ttl << ": " << e.what();
+        state_->fatal_error(diag.str());
+    }
 
     std::string wire = msg.serialize();
 

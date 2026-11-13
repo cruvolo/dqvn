@@ -221,6 +221,13 @@ namespace dqvn
         bool remove_identity(const std::string& network,
                              const std::string& id);
 
+        // Remove the identity `id` from `network` while keeping any address it was cached under: the peer stays
+        // dialable, but its id and public key are forgotten.  Used when a cached key is present but cannot be
+        // parsed -- the key is corrupt state, yet the address is still useful.  For an identity-only record (no
+        // address known) this is the same as remove_identity().  Returns true and writes the cache to disk when
+        // the identity was present; false and no write when it was not.
+        bool demote_identity(const std::string& network, const std::string& id);
+
         // Update the descriptive identity fields (userAgent and comment) on a
         // cached identity, either an identity-only record or an address-keyed
         // peer that carries this id.  These fields describe the component and

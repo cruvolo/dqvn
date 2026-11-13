@@ -417,4 +417,10 @@ Log::fatal(const std::string& message)
     fatal() << message;
 }
 
+void
+Log::flush()
+{
+    boost::log::core::get()->flush();
+}
+
 } // namespace dqvn

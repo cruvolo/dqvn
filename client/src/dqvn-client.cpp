@@ -459,6 +459,13 @@ test_connection_command(const po::variables_map& vm,
 
     // Build the client's ComponentState from the config identity.
     dqvn::ComponentState client_state(cfg.client_id());
+    // Unrecoverable validation failures must stop the process instead of unwinding through Asio
+    // handlers, which would swallow the exception and keep running with invalid state.
+    client_state.set_fatal_error_handler([](const std::string& reason) {
+        Log::fatal() << "client stopping: " << reason;
+        Log::flush();
+        std::_Exit(EXIT_FAILURE);
+    });
     client_state.set_network(active->name);
     // Remember recently accepted message ids and nonces so a duplicate or
     // replay from the node is refused.  In memory only; 0 disables a field.
