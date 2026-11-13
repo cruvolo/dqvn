@@ -1,0 +1,8 @@
+# Normalize line endings to LF in the working tree on every platform.
+#
+# The GitHub Actions Windows runner sets core.autocrlf=true, so a checkout on
+# Windows converts text files to CRLF.  When that checkout is then used from
+# WSL, a shell script's shebang becomes "#!/bin/sh\r" and the kernel cannot
+# find the interpreter, which make reports as "No such file or directory".
+# The project is LF-only, so force LF everywhere.
+* text=auto eol=lf
