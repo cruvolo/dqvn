@@ -31,6 +31,8 @@ O:=.o
 E:=.exe
 
 CFLAGS += -Wall -Wextra -Wpedantic -Werror
+# Windows 10 APIs
+CFLAGS += -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00
 CXXFLAGS += -xc++ -std=c++17
 
 # A DLL needs an import library for the executables that link against it.
@@ -42,7 +44,6 @@ SOFLAGS += -shared $(LDFLAGS) -Wl,--out-implib,$(OUTDIR)/$*.dll.a
 LDPATHVAR = PATH
 LDPATHSEP = ;
 
-CFLAGS += -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00
 
 # debug options
 # no optimization, debug, want symbols
