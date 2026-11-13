@@ -9,7 +9,13 @@
 # Boost.Program_options is a compiled library (not header-only).  Debian does
 # not ship a pkg-config file for boost, so unlike the other third-party modules
 # here the flags are hardcoded rather than queried via pkgconf.
-LIB_BOOST_PROGRAM_OPTIONS = -lboost_program_options
+#
+# MSYS2's mingw-w64 boost package keeps the historical "-mt" suffix on its
+# libraries, so the Windows name differs.
+LIB_BOOST_PROGRAM_OPTIONS_linux = -lboost_program_options
+LIB_BOOST_PROGRAM_OPTIONS_macos = $(LIB_BOOST_PROGRAM_OPTIONS_linux)
+LIB_BOOST_PROGRAM_OPTIONS_windows = -lboost_program_options-mt
+LIB_BOOST_PROGRAM_OPTIONS = $(LIB_BOOST_PROGRAM_OPTIONS_$(OS))
 
 # Build against the shared Boost.Program_options library:
 # BOOST_PROGRAM_OPTIONS_DYN_LINK selects the shared-library import/export
