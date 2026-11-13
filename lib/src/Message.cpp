@@ -1274,7 +1274,7 @@ Message::validate_outgoing(const std::string& local_id,
     try {
         if (!verify(*signing_key)) {
             throw ProtocolException(ERR_SIGNATURE_MISMATCH,
-                                    std::string("signature does not match the ") 
+                                    std::string("signature does not match the ")
                                         + (locally_originated ? "local" : "originator's") + " key");
         }
     } catch (const ProtocolException&) {
