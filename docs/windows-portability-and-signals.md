@@ -1,5 +1,11 @@
 # Windows portability and signal handling: review
 
+**THIS FILE IS DEPRECATED**
+
+See `docs/windows-tests-porting.md` For current information.
+
+---
+
 Review of `boost::asio::signal_set` usage and signal handling across the tree, plus what
 `dqvn-node.cpp` does when built for Windows and whether `signal_set` is sufficiently portable.
 Git was left untouched; no source was modified.  Baseline verification: `make clean && make -j8`
