@@ -56,11 +56,21 @@ ifeq ($(BUILD), debug)
   CPPFLAGS += -DDEBUG -UNDEBUG
 endif
 
-# address and undefined behavior sanitization
+# Address and undefined behavior sanitization are not available here.  The
+# MSYS2 mingw-w64 GCC toolchains (including UCRT64) ship no libasan/libubsan,
+# so -fsanitize=address fails at link time with "cannot find -lasan".  Only the
+# CLANG64 environment carries the sanitizer runtimes, and it uses clang with
+# libc++ rather than the gcc/g++ this build is configured for, so it is not a
+# drop-in.  Fail immediately with the supported alternatives instead of after
+# a full compile.  The memory-error checks for this project are the Linux
+# ASan+UBSan job in .github/workflows/buildAction.yml and, on Windows, full
+# page heap enabled for a manual CI run (buildAction.yml sets GlobalFlag and
+# PageHeapFlags under Image File Execution Options for the test binaries).
+# This file is only included for the windows OS, so no OS test is needed.
 ifeq ($(BUILD), san)
-  CFLAGS += -fsanitize=address,undefined -O0 -g
-  CPPFLAGS += -DDEBUG -UNDEBUG
-  LDFLAGS += -fsanitize=address,undefined
+  $(error BUILD=san is not supported on Windows: the mingw-w64 GCC \
+toolchain has no libasan/libubsan.  Use the Linux sanitizer job for \
+ASan+UBSan, or a manual Windows CI run, which enables full page heap)
 endif
 
 # ship options
