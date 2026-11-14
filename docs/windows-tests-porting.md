@@ -242,6 +242,12 @@ Boost.Asio is already a project dependency and several suites already use it. It
   observes only the CRT signals (Ctrl+C maps to `SIGINT`); `SIGUSR1` and cross-process `SIGTERM` are
   not available. See `docs/windows-portability-and-signals.md`.
 
+On Windows, Asio's `connect_pipe()` (which Boost.Process uses to capture a child's stdout and
+stderr) names its pipe with `BCryptGenRandom()`, so the test link lines need `-lbcrypt`;
+mingw-w64 ships the import library as part of the toolchain, so no package is added to the build
+environment. The flag lives in `makefiles/lib/boost_asio.mk` with the other Windows system
+libraries (`ws2_32`, `mswsock`).
+
 The `LineReader` in `test_write_queue.cpp` is the clearest win: replace `::poll` plus
 `::recv(socket.native_handle())` with `socket.read_some`/`read_until`, and `poll.h` and
 `sys/socket.h` disappear.

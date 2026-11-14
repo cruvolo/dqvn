@@ -12,9 +12,13 @@
 # boost, so like the other third-party modules here the flags are hardcoded
 # rather than queried via pkgconf.
 # Boost.Asio's Windows IOCP backend calls AcceptEx() and GetAcceptExSockaddrs(),
-# which live in mswsock, in addition to the winsock socket API in ws2_32.  The
-# other platforms use the C library.
-LIB_BOOST_ASIO_windows = -lws2_32 -lmswsock
+# which live in mswsock, in addition to the winsock socket API in ws2_32.
+# Asio's connect_pipe() implementation (used by Boost.Process to capture a
+# child's stdout/stderr) generates the pipe name with BCryptGenRandom(), which
+# lives in the system bcrypt.dll; mingw-w64 ships its import library as part of
+# the toolchain, so no separate package is needed.  The other platforms use the
+# C library.
+LIB_BOOST_ASIO_windows = -lws2_32 -lmswsock -lbcrypt
 LIB_BOOST_ASIO = $(LIB_BOOST_ASIO_$(OS))
 
 # Boost.Asio auto-selects the platform's native reactor, epoll on Linux and
