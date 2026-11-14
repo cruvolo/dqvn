@@ -26,6 +26,7 @@
 #endif
 
 #include "PeerCache.h"
+#include "Platform.h"
 #include "test_support.h"
 #include "PublicIpAddress.h"
 
@@ -76,15 +77,6 @@ inode_of(const fs::path& path)
     return static_cast<unsigned long long>(st.st_ino);
 }
 #endif
-
-// The permission bits of `path`.  The permission assertions are made only
-// where the platform has POSIX mode bits: Windows has no mode bits (only the
-// read-only attribute), so those tests skip there.
-unsigned
-permission_bits(const fs::path& path)
-{
-    return static_cast<unsigned>(dqvn_test::file_mode_bits(path));
-}
 
 // A peer at `address` on `port`, for constructing test expectations.
 dqvn::Peer
@@ -1797,18 +1789,21 @@ PeerCacheSuite::testSetIdentityPubkeyPersistsAndReloads()
 void
 PeerCacheSuite::testCacheFileIsOwnerOnly()
 {
-    if (!dqvn_test::has_posix_file_modes())
-        return;
-
+    dqvn::Platform& platform = dqvn::Platform::instance();
     dqvn_test::TempDir scratch("dqvn-peercache-perm-");
     const fs::path path = scratch.path() / "peer-cache.json";
     dqvn::PeerCache cache(path.string());
     CPPUNIT_ASSERT(cache.add("test", make_peer("10.9.9.9", 16230)));
-    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
 
-    CPPUNIT_ASSERT(dqvn_test::set_file_mode(path, 0644));
+    // The file is owner-only: mode 0600 on POSIX, an owner-only DACL on
+    // Windows.
+    CPPUNIT_ASSERT(platform.file_is_private(path.string()));
+
+    // A file left shared is tightened by the next save.
+    CPPUNIT_ASSERT(dqvn_test::make_file_shared(path));
+    CPPUNIT_ASSERT(!platform.file_is_private(path.string()));
     CPPUNIT_ASSERT(cache.add("test", make_peer("10.9.9.10", 16230)));
-    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+    CPPUNIT_ASSERT(platform.file_is_private(path.string()));
 }
 
 // A save replaces the file atomically: the JSON on disk is always complete and

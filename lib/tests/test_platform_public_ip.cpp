@@ -131,7 +131,7 @@ void
 PlatformSuite::testConfigDirectory()
 {
     // The config directory is dqvn-specific and absolute on every platform
-    // (Linux XDG, macOS Application Support, Windows %APPDATA%, or the
+    // (Linux XDG, macOS Application Support, Windows %LOCALAPPDATA%, or the
     // dqvn-specific override), so this runs against whichever implementation is
     // compiled in; only the Linux build is verified here.
     const std::string dir = dqvn::Platform::instance().config_directory();
@@ -144,12 +144,11 @@ PlatformSuite::testConfigDirectory()
 void
 PlatformSuite::testConfigDirectoryEnv()
 {
-    // The governing environment variable differs per OS.  Only the __linux__
-    // branch ($XDG_CONFIG_HOME with a $HOME/.config fallback) is exercised by
-    // CI; the macOS ($HOME/Library/Application Support) and Windows (%APPDATA%)
-    // env behavior is untested, so those builds run this as a no-op.  The
-    // dqvn-specific override, which applies to every platform, is covered by
-    // testConfigDirectoryOverride.
+    // The governing environment variable differs per OS: the __linux__ branch
+    // ($XDG_CONFIG_HOME with a $HOME/.config fallback) and the Windows branch
+    // (%LOCALAPPDATA%) are exercised; the macOS branch ($HOME/Library/Application
+    // Support) runs this as a no-op.  The dqvn-specific override, which applies
+    // to every platform, is covered by testConfigDirectoryOverride.
 #ifdef __linux__
     const std::optional<std::string> saved_xdg = dqvn_test::env_get("XDG_CONFIG_HOME");
     const std::optional<std::string> saved_home = dqvn_test::env_get("HOME");
@@ -184,6 +183,36 @@ PlatformSuite::testConfigDirectoryEnv()
 
     CPPUNIT_ASSERT_EQUAL((std::filesystem::path("/tmp/dqvn-xdg") / "dqvn").string(), xdg_dir);
     CPPUNIT_ASSERT_EQUAL((std::filesystem::path("/tmp/dqvn-home") / ".config" / "dqvn").string(), home_dir);
+    CPPUNIT_ASSERT(threw);
+#elif defined(_WIN32)
+    // Windows reads %LOCALAPPDATA% (local application data).  The dqvn-specific
+    // override outranks it, so clear that first.
+    const std::optional<std::string> saved_local_appdata =
+        dqvn_test::env_get("LOCALAPPDATA");
+    const std::optional<std::string> saved_override =
+        dqvn_test::env_get("DQVN_CONFIG_HOME");
+    dqvn_test::env_unset("DQVN_CONFIG_HOME");
+
+    dqvn_test::env_set("LOCALAPPDATA", "C:\\users\\test\\AppData\\Local");
+    const std::string local_appdata_dir =
+        dqvn::Platform::instance().config_directory();
+
+    // Without %LOCALAPPDATA%, the location cannot be determined.
+    dqvn_test::env_unset("LOCALAPPDATA");
+    bool threw = false;
+    try {
+        (void)dqvn::Platform::instance().config_directory();
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+
+    // Restore the environment before asserting so a failure cannot leak state.
+    env_assign("LOCALAPPDATA", saved_local_appdata);
+    env_assign("DQVN_CONFIG_HOME", saved_override);
+
+    CPPUNIT_ASSERT_EQUAL(
+        (std::filesystem::path("C:\\users\\test\\AppData\\Local") / "dqvn").string(),
+        local_appdata_dir);
     CPPUNIT_ASSERT(threw);
 #endif
 }

@@ -26,8 +26,113 @@
 // winsock.h and conflicts on the shared type names.
 #include <winsock2.h>
 #include <windows.h>
+// Access-control functions (GetNamedSecurityInfo, SetNamedSecurityInfo,
+// SetEntriesInAcl) and the EXPLICIT_ACCESS structures.
+#include <aclapi.h>
+#include <accctrl.h>
 #include <iphlpapi.h>
 #include <ws2tcpip.h>
+
+namespace dqvn
+{
+    namespace
+    {
+        // The security identifier of the user this process is running as: the
+        // token's TokenUser SID, copied out so it outlives the token handle.
+        // Throws std::runtime_error if the token cannot be queried.
+        std::vector<BYTE>
+        current_user_sid()
+        {
+            HANDLE token = nullptr;
+            if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) {
+                throw std::runtime_error(
+                    "WindowsPlatform: OpenProcessToken failed: error " +
+                    std::to_string(static_cast<unsigned long>(::GetLastError())));
+            }
+
+            DWORD size = 0;
+            (void)::GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+            std::vector<BYTE> info(size);
+            if (!::GetTokenInformation(token, TokenUser, info.data(), size, &size)) {
+                const DWORD error = ::GetLastError();
+                ::CloseHandle(token);
+                throw std::runtime_error(
+                    "WindowsPlatform: GetTokenInformation(TokenUser) failed: error " +
+                    std::to_string(static_cast<unsigned long>(error)));
+            }
+            ::CloseHandle(token);
+
+            const TOKEN_USER* user = reinterpret_cast<const TOKEN_USER*>(info.data());
+            const DWORD sid_length = ::GetLengthSid(const_cast<PSID>(user->User.Sid));
+            std::vector<BYTE> sid(sid_length);
+            if (!::CopySid(sid_length, sid.data(), user->User.Sid)) {
+                throw std::runtime_error(
+                    "WindowsPlatform: CopySid failed: error " +
+                    std::to_string(static_cast<unsigned long>(::GetLastError())));
+            }
+            return sid;
+        }
+
+        // Point one EXPLICIT_ACCESS at `sid` (used by both the owner-only and
+        // the shared-file policies).
+        void
+        allow_sid(EXPLICIT_ACCESS_A& access, PSID sid, DWORD mask)
+        {
+            access = EXPLICIT_ACCESS_A{};
+            access.grfAccessPermissions = mask;
+            access.grfAccessMode = SET_ACCESS;
+            access.grfInheritance = NO_INHERITANCE;
+            access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+            access.Trustee.TrusteeType = TRUSTEE_IS_USER;
+            access.Trustee.ptstrName = static_cast<LPSTR>(sid);
+        }
+
+        // Replace the file's DACL with `entries`, and mark it protected so no
+        // inherited entries from the directory are added back.  Returns true on
+        // success.
+        bool
+        set_file_dacl(const std::string& path,
+                      EXPLICIT_ACCESS_A* entries,
+                      ULONG count)
+        {
+            PACL acl = nullptr;
+            if (::SetEntriesInAclA(count, entries, nullptr, &acl) != ERROR_SUCCESS)
+                return false;
+
+            const bool ok =
+                ::SetNamedSecurityInfoA(
+                    const_cast<LPSTR>(path.c_str()),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    nullptr, nullptr, acl, nullptr) == ERROR_SUCCESS;
+            ::LocalFree(acl);
+            return ok;
+        }
+
+        // The SID inside an access-allowed ACE.  Plain ACEs store it at
+        // SidStart; object ACEs store two optional GUIDs first, so the offset
+        // depends on the flags.
+        PSID
+        allowed_ace_sid(const ACCESS_ALLOWED_ACE* ace)
+        {
+            if (ace->Header.AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE ||
+                ace->Header.AceType == ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE) {
+                const ACCESS_ALLOWED_OBJECT_ACE* object =
+                    reinterpret_cast<const ACCESS_ALLOWED_OBJECT_ACE*>(ace);
+                std::size_t offset = sizeof(ACE_HEADER) + sizeof(DWORD) + sizeof(DWORD);
+                if (object->Flags & ACE_OBJECT_TYPE_PRESENT)
+                    offset += sizeof(GUID);
+                if (object->Flags & ACE_INHERITED_OBJECT_TYPE_PRESENT)
+                    offset += sizeof(GUID);
+                return reinterpret_cast<PSID>(
+                    reinterpret_cast<BYTE*>(const_cast<ACCESS_ALLOWED_OBJECT_ACE*>(object))
+                    + offset);
+            }
+            return reinterpret_cast<PSID>(
+                const_cast<DWORD*>(&ace->SidStart));
+        }
+    } // namespace
+} // namespace dqvn
 
 namespace dqvn
 {
@@ -64,14 +169,18 @@ namespace dqvn
         const std::string override_dir = config_directory_override();
         if (!override_dir.empty())
             return override_dir;
-        // Roaming per-user application data.  %APPDATA% is set by the shell to
-        // C:\Users\<name>\AppData\Roaming.  (SHGetKnownFolderPath with
-        // FOLDERID_RoamingAppData is the API equivalent, but it needs the
+        // Local per-user application data.  %LOCALAPPDATA% is set by the shell
+        // to C:\Users\<name>\AppData\Local: this machine's copy of the state,
+        // which is what an installation-specific cache belongs in (Roaming
+        // would copy it between machines on a domain).  (SHGetKnownFolderPath
+        // with FOLDERID_LocalAppData is the API equivalent, but it needs the
         // Shell32 import; the env var is sufficient here.)
-        const char* appdata = std::getenv("APPDATA");
-        if (appdata == nullptr)
-            throw std::runtime_error("WindowsPlatform::config_directory: APPDATA is not set");
-        return (std::filesystem::path(appdata) / "dqvn").string();
+        const char* local_appdata = std::getenv("LOCALAPPDATA");
+        if (local_appdata == nullptr) {
+            throw std::runtime_error(
+                "WindowsPlatform::config_directory: LOCALAPPDATA is not set");
+        }
+        return (std::filesystem::path(local_appdata) / "dqvn").string();
     }
 
     // Windows access is governed by the access control list a new directory
@@ -159,6 +268,19 @@ namespace dqvn
                 + std::to_string(static_cast<unsigned long>(write_error)));
         }
 
+        // Tighten the temporary before it becomes visible under the final name,
+        // so the destination is owner-only the moment it appears (the same order
+        // the POSIX implementation uses with fchmod).  MoveFileEx replaces the
+        // destination with this file object, so its explicit DACL carries over.
+        if (!make_file_private(temp_name)) {
+            const DWORD acl_error = ::GetLastError();
+            ::DeleteFileA(temp_name);
+            throw std::runtime_error(
+                "WindowsPlatform::write_file_atomic: cannot restrict access to "
+                + std::string(temp_name) + ": error "
+                + std::to_string(static_cast<unsigned long>(acl_error)));
+        }
+
         if (::MoveFileExA(temp_name, path.c_str(),
                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
             const DWORD move_error = ::GetLastError();
@@ -170,24 +292,78 @@ namespace dqvn
         }
     }
 
+    // Replace the file's DACL with one entry granting the current user full
+    // control, and mark the DACL protected so inherited entries from the
+    // directory (SYSTEM, Administrators, other users) are not added back.  This
+    // matches the POSIX 0600 policy: only the owner can open the file.
     bool
-    WindowsPlatform::make_file_private(const std::string&) const
+    WindowsPlatform::make_file_private(const std::string& path) const
     {
-        // FIXME TODO
-        // Windows has no per-file mode bits to set; access is governed by the
-        // ACL the file inherited from its directory.  There is nothing to
-        // tighten, so this reports success without changing anything.
-        return true;
+        std::vector<BYTE> sid;
+        try {
+            sid = current_user_sid();
+        } catch (const std::runtime_error&) {
+            return false;
+        }
+
+        EXPLICIT_ACCESS_A access{};
+        allow_sid(access, sid.data(), FILE_ALL_ACCESS);
+        return set_file_dacl(path, &access, 1);
     }
 
+    // True when every access-allowed entry in the file's DACL names the current
+    // user.  A null DACL grants everyone, and an entry for anyone else (a user,
+    // a group such as Everyone or Administrators, or SYSTEM) means the file is
+    // not owner-only.  Deny entries and audit entries do not grant access, so
+    // they do not count against privacy.  A file that cannot be examined is
+    // reported as private, matching the POSIX contract.
     bool
-    WindowsPlatform::file_is_private(const std::string&) const
+    WindowsPlatform::file_is_private(const std::string& path) const
     {
-        // FIXME TODO
-        // Windows has no per-file mode bits; access is governed by the ACL the
-        // file inherited from its directory.  Report the file as private so a
-        // caller does not try to tighten a mode that does not exist.
-        return true;
+        std::vector<BYTE> sid;
+        try {
+            sid = current_user_sid();
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+
+        PSECURITY_DESCRIPTOR descriptor = nullptr;
+        PACL dacl = nullptr;
+        const DWORD status =
+            ::GetNamedSecurityInfoA(path.c_str(), SE_FILE_OBJECT,
+                                    DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                                    &dacl, nullptr, &descriptor);
+        if (status != ERROR_SUCCESS)
+            return true;        // cannot examine: report private, as POSIX does
+
+        bool private_file = dacl != nullptr;
+        if (private_file) {
+            ACL_SIZE_INFORMATION sizes{};
+            if (!::GetAclInformation(dacl, &sizes, sizeof(sizes),
+                                     AclSizeInformation)) {
+                ::LocalFree(descriptor);
+                return false;
+            }
+            for (DWORD i = 0; private_file && i < sizes.AceCount; ++i) {
+                LPVOID raw = nullptr;
+                if (!::GetAce(dacl, i, &raw)) {
+                    private_file = false;
+                    break;
+                }
+                const ACE_HEADER* header = static_cast<const ACE_HEADER*>(raw);
+                if (header->AceType == ACCESS_ALLOWED_ACE_TYPE ||
+                    header->AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE ||
+                    header->AceType == ACCESS_ALLOWED_CALLBACK_ACE_TYPE ||
+                    header->AceType == ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE) {
+                    const PSID ace_sid = allowed_ace_sid(
+                        reinterpret_cast<const ACCESS_ALLOWED_ACE*>(raw));
+                    if (!::EqualSid(ace_sid, sid.data()))
+                        private_file = false;
+                }
+            }
+        }
+        ::LocalFree(descriptor);
+        return private_file;
     }
 
     bool
@@ -201,11 +377,11 @@ namespace dqvn
 
     // Windows has no POSIX strptime, so this uses the standard-library
     // equivalent, std::get_time().  POSIX strptime behavior is the documented
-    // contract; std::get_time is a close but not identical approximation (for
-    // example, it does not reliably reject out-of-range field values such as
-    // month 13, and it understands fewer of the %-conversions).  The consumed
-    // count comes from tellg(), i.e. the get position just past the parsed
-    // fields.
+    // contract; std::get_time is a close but not identical approximation (it
+    // understands fewer of the %-conversions), so the numeric fields the format
+    // names are range-checked below to match strptime's rejection of values
+    // such as month 13.  The consumed count comes from tellg(), i.e. the get
+    // position just past the parsed fields.
     size_t
     WindowsPlatform::strptime(const std::string& input,
                               const std::string& format,
@@ -215,6 +391,47 @@ namespace dqvn
         in >> std::get_time(&result, format.c_str());
         if (in.fail())
             return 0;
+
+        // std::get_time parses numeric fields without range-checking them, so
+        // "2026-13-40" would be accepted as month 13, day 40.  POSIX strptime
+        // rejects an out-of-range field, so validate the fields the format
+        // actually names (a field the format does not mention keeps the
+        // caller's zero-initialized value and must not be checked).
+        bool has_month = false;
+        bool has_day = false;
+        bool has_hour = false;
+        bool has_minute = false;
+        bool has_second = false;
+        for (std::size_t i = 0; i < format.size(); ++i) {
+            if (format[i] != '%')
+                continue;
+            std::size_t c = i + 1;
+            // %E and %O are locale modifiers around the conversion character.
+            if (c < format.size() && (format[c] == 'E' || format[c] == 'O'))
+                ++c;
+            if (c >= format.size())
+                break;
+            switch (format[c]) {
+            case 'm': has_month = true; break;
+            case 'd':
+            case 'e': has_day = true; break;
+            case 'H': has_hour = true; break;
+            case 'M': has_minute = true; break;
+            case 'S': has_second = true; break;
+            default: break;
+            }
+            i = c;
+        }
+        // tm_mon is zero-based (0..11).  Seconds allow 60 for a leap second,
+        // as POSIX strptime does.
+        if ((has_month && (result.tm_mon < 0 || result.tm_mon > 11)) ||
+            (has_day && (result.tm_mday < 1 || result.tm_mday > 31)) ||
+            (has_hour && (result.tm_hour < 0 || result.tm_hour > 23)) ||
+            (has_minute && (result.tm_min < 0 || result.tm_min > 59)) ||
+            (has_second && (result.tm_sec < 0 || result.tm_sec > 60))) {
+            return 0;
+        }
+
         const std::streampos pos = in.tellg();
         if (pos == std::streampos(-1))
             return input.size();    // parse succeeded; assume the whole input was consumed

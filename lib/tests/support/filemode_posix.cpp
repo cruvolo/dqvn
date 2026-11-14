@@ -37,4 +37,10 @@ namespace dqvn_test
         return ::chmod(path.string().c_str(), static_cast<mode_t>(mode)) == 0;
     }
 
+    bool
+    make_file_shared(const std::filesystem::path& path)
+    {
+        return ::chmod(path.string().c_str(), 0644) == 0;
+    }
+
 } // namespace dqvn_test

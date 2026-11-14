@@ -21,9 +21,9 @@
 
 #include <cppunit/extensions/HelperMacros.h>
 
-// The permission bits of `path`.  Log-file permission assertions are made only
-// where the platform has POSIX mode bits: Windows has no mode bits (only the
-// read-only attribute), so those tests skip there.
+// The permission bits of `path`.  The directory-mode assertion is POSIX-only
+// (Windows directory ACLs are out of scope); file privacy is asserted with
+// Platform::file_is_private() on both platforms.
 static unsigned
 permission_bits(const std::string& path)
 {
@@ -484,9 +484,7 @@ LogSuite::testLogDirectoryPermissions()
 void
 LogSuite::testLogFilePermissions()
 {
-    if (!dqvn_test::has_posix_file_modes())
-        return;
-
+    dqvn::Platform& platform = dqvn::Platform::instance();
     dqvn_test::TempDir scratch("dqvn-log-perm-file-");
     const std::string path = (scratch.path() / "perm.log").string();
 
@@ -499,17 +497,17 @@ LogSuite::testLogFilePermissions()
     Log::init(config);
     Log::info() << "first run";
     Log::reset();
-    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+    CPPUNIT_ASSERT(platform.file_is_private(path));
 
-    // Make it world-readable, as the old code would have left it, and confirm
-    // the next run through the same sink puts it back to 0600.
-    CPPUNIT_ASSERT(dqvn_test::set_file_mode(path, 0644));
-    CPPUNIT_ASSERT_EQUAL(0644u, permission_bits(path));
+    // Make it shared, as the old code would have left it, and confirm the next
+    // run through the same sink puts it back to owner-only access.
+    CPPUNIT_ASSERT(dqvn_test::make_file_shared(path));
+    CPPUNIT_ASSERT(!platform.file_is_private(path));
 
     Log::init(config);
     Log::info() << "second run";
     Log::reset();
-    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+    CPPUNIT_ASSERT(platform.file_is_private(path));
 
     // Both runs' records survive: the open mode is still append.
     const std::string contents = read_file(path);

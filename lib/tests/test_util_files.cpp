@@ -13,9 +13,9 @@
 // target).
 //
 // Every test runs in a scratch directory made with dqvn_test::TempDir so two
-// users on the same host, or two test runs at once, never clash.  Permissions
-// are asserted only where the platform has POSIX mode bits: Windows has no mode
-// bits (only the read-only attribute), so those assertions are skipped there.
+// users on the same host, or two test runs at once, never clash.  Privacy is
+// asserted with Platform::file_is_private() on both platforms; directory-mode
+// assertions are POSIX-only, because Windows directory ACLs are out of scope.
 
 #include <cstddef>
 #include <cstdlib>
@@ -250,22 +250,22 @@ UtilFilesSuite::testWriteThrowsOnUnwritableDirectory()
 void
 UtilFilesSuite::testOwnerOnlyMode()
 {
-    if (!dqvn_test::has_posix_file_modes())
-        return;
-
+    dqvn::Platform& platform = dqvn::Platform::instance();
     dqvn_test::TempDir scratch("dqvn-util-files-");
     const fs::path path = scratch.path() / "secret.json";
 
-    // A fresh file is owner-only: no group or other bits of any kind.
-    dqvn::Platform::instance().write_file_atomic(path.string(), "private key\n");
-    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+    // A fresh file is owner-only: no group or other user may open it.  The
+    // platform helper reports this from the mode bits on POSIX and from the
+    // file's DACL on Windows.
+    platform.write_file_atomic(path.string(), "private key\n");
+    CPPUNIT_ASSERT(platform.file_is_private(path.string()));
 
-    // A pre-existing world-readable file is tightened by the next write, not
-    // merely left at whatever mode it had.
-    CPPUNIT_ASSERT(dqvn_test::set_file_mode(path, 0644));
-    CPPUNIT_ASSERT_EQUAL(0644u, permission_bits(path));
-    dqvn::Platform::instance().write_file_atomic(path.string(), "private key\n");
-    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+    // A pre-existing shared file is tightened by the next write, not merely
+    // left at whatever access it had.
+    CPPUNIT_ASSERT(dqvn_test::make_file_shared(path));
+    CPPUNIT_ASSERT(!platform.file_is_private(path.string()));
+    platform.write_file_atomic(path.string(), "private key\n");
+    CPPUNIT_ASSERT(platform.file_is_private(path.string()));
 }
 
 void
@@ -379,19 +379,19 @@ UtilFilesSuite::testCreateDirectoriesEmptyThrows()
 void
 UtilFilesSuite::testTrySetFilePermissions()
 {
-if (!dqvn_test::has_posix_file_modes())
-        return;
-
+    dqvn::Platform& platform = dqvn::Platform::instance();
     dqvn_test::TempDir scratch("dqvn-util-files-");
     const fs::path path = scratch.path() / "perms";
-    dqvn::Platform::instance().write_file_atomic(path.string(), "x");
+    platform.write_file_atomic(path.string(), "x");
 
     // The non-throwing form reports success and applies owner-only access.
-    CPPUNIT_ASSERT(dqvn::Platform::instance().make_file_private(path.string()));
-    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+    CPPUNIT_ASSERT(dqvn_test::make_file_shared(path));
+    CPPUNIT_ASSERT(!platform.file_is_private(path.string()));
+    CPPUNIT_ASSERT(platform.make_file_private(path.string()));
+    CPPUNIT_ASSERT(platform.file_is_private(path.string()));
 
     // A missing file is a failure, reported as false rather than thrown.
-    CPPUNIT_ASSERT(!dqvn::Platform::instance().make_file_private(
+    CPPUNIT_ASSERT(!platform.make_file_private(
         (scratch.path() / "missing").string()));
 }
 

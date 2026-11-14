@@ -40,9 +40,13 @@ CXXFLAGS += -xc++ -std=c++17
 # the DLL, where -L$(OUTDIR) -ldqvn finds it.
 SOFLAGS += -shared $(LDFLAGS) -Wl,--out-implib,$(OUTDIR)/$*.dll.a
 
-# Windows finds DLLs through PATH, and the separator is ';' rather than ':'.
+# Windows finds DLLs through PATH.  The test rule assembles the value in the
+# MSYS2 shell, whose PATH is a colon-separated POSIX list; the MSYS2 runtime
+# converts that list (including the directory this build adds) to the native
+# semicolon-separated form when it starts the test binary.  Using ':' here keeps
+# the shell-side list one consistent format.
 LDPATHVAR = PATH
-LDPATHSEP = ;
+LDPATHSEP = :
 
 
 # debug options

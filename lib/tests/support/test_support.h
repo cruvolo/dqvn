@@ -318,6 +318,12 @@ namespace dqvn_test
     // failure.  Only meaningful when has_posix_file_modes() is true.
     bool set_file_mode(const std::filesystem::path& path, unsigned long mode);
 
+    // Grant other users access to `path` (0644 on POSIX; a DACL entry for
+    // Everyone on Windows).  The privacy tests use this to make a file
+    // non-private, then confirm the next write through the platform helper
+    // tightens it again.  Returns false on failure.
+    bool make_file_shared(const std::filesystem::path& path);
+
 } // namespace dqvn_test
 
 #endif // DQVN_TEST_SUPPORT_H

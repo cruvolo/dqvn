@@ -10,9 +10,8 @@
 // addresses) and a whole-file, crash-safe replacement.
 //
 // Every test runs in a scratch directory made with dqvn_test::TempDir so two
-// users on the same host, or two test runs at once, never clash.  Permission
-// assertions are made only where the platform has POSIX mode bits (Windows has
-// no mode bits, only the read-only attribute).
+// users on the same host, or two test runs at once, never clash.  Privacy is
+// asserted with Platform::file_is_private() on both platforms.
 
 #include <cstdlib>
 #include <filesystem>
@@ -20,6 +19,7 @@
 #include <vector>
 
 #include "ClientCache.h"
+#include "Platform.h"
 #include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -28,15 +28,6 @@ namespace fs = std::filesystem;
 
 namespace
 {
-    // The permission bits of `path`.  The permission assertions are made only
-    // where the platform has POSIX mode bits: Windows has no mode bits (only
-    // the read-only attribute), so those tests skip there.
-    unsigned
-    permission_bits(const fs::path& path)
-    {
-        return static_cast<unsigned>(dqvn_test::file_mode_bits(path));
-    }
-
     dqvn::ClientInfo
     make_client(const std::string& id)
     {
@@ -89,18 +80,21 @@ ClientCacheSuite::testAddPersistsAndReloads()
 void
 ClientCacheSuite::testCacheFileIsOwnerOnly()
 {
-    if (!dqvn_test::has_posix_file_modes())
-        return;
-
+    dqvn::Platform& platform = dqvn::Platform::instance();
     dqvn_test::TempDir scratch("dqvn-clientcache-test-");
     const fs::path path = scratch.path() / "client-info.json";
     dqvn::ClientCache cache(path.string());
     CPPUNIT_ASSERT(cache.add("test", make_client("c_beta")));
-    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
 
-    CPPUNIT_ASSERT(dqvn_test::set_file_mode(path, 0644));
+    // The file is owner-only: mode 0600 on POSIX, an owner-only DACL on
+    // Windows.
+    CPPUNIT_ASSERT(platform.file_is_private(path.string()));
+
+    // A file left shared is tightened by the next save.
+    CPPUNIT_ASSERT(dqvn_test::make_file_shared(path));
+    CPPUNIT_ASSERT(!platform.file_is_private(path.string()));
     CPPUNIT_ASSERT(cache.add("test", make_client("c_gamma")));
-    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+    CPPUNIT_ASSERT(platform.file_is_private(path.string()));
 }
 
 // A save replaces the file atomically: the JSON on disk is always complete and

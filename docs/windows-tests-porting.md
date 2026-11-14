@@ -275,8 +275,9 @@ test), not in the mechanics.
   and portable; keep `std::this_thread::sleep_for` for `sleep_ms`.
 - cppunit: swapping in Boost.Test is a separate change and out of scope.
 - nlohmann::json: Boost.JSON is an alternative, but the project standardizes on nlohmann.
-- File privacy: Boost has no ACL helper; `WindowsPlatform::make_file_private` still needs
-  `SetNamedSecurityInfo`/DACLs or stays a documented stub.
+- File privacy: Boost has no ACL helper; `WindowsPlatform::make_file_private` and
+  `file_is_private` are implemented directly with `SetNamedSecurityInfo`/`GetNamedSecurityInfo` and
+  a DACL naming only the current user.
 
 ### Net effect on the support layer
 
@@ -512,25 +513,27 @@ limitation for archives). Build the support code as its own static archive inste
 - `test_connection_manager_common.cpp`: use `TempDir`; removes `unistd.h` and `mkdtemp`.
 - `test_suite_main.cpp`: use `stdout_is_tty()`; removes `unistd.h`, `isatty`, `fileno`.
 - `test_platform_public_ip.cpp`: replace `setenv`/`unsetenv` with `env_set`/`env_unset`; add a
-  Windows branch to `testConfigDirectoryEnv` using `%APPDATA%` (the WindowsPlatform reads
-  `APPDATA`); add `_tzset` handling if `testTimegm` stays; remove the unused `unistd.h`.
+  Windows branch to `testConfigDirectoryEnv` using `%LOCALAPPDATA%` (the WindowsPlatform reads
+  `LOCALAPPDATA`); the TZ-shift half of `testTimegm` stays POSIX-only, because `_mkgmtime` ignores TZ;
+  `testStrptime` keeps its strict cases, and `WindowsPlatform::strptime` range-checks the fields the
+  format names so month 13 and day 40 are rejected as POSIX does.
 - `test_platform_diagnostic.cpp`: no change; the Windows branch already asserts the stub throws.
-- `test_util_files.cpp`: replace the five `#error` blocks with Windows behavior:
-  - `testWriteThrowsOnUnwritableDirectory`: skip on Windows (no POSIX directory permissions), or
-    use a read-only directory attribute.
-  - `testOwnerOnlyMode`, `testDirectoryMode`, `testExistingDirectoryKeepsItsMode`,
-    `testTrySetFilePermissions`: skip on Windows, or assert `Platform::file_is_private()` once the
-    ACL implementation exists. The name-only and atomicity tests stay.
-  - `permission_bits`: keep the `#ifndef _WIN32` helper; replace the `#error` with a skipped test.
-- `test_config.cpp`: replace the file-level `#error` in `permission_bits` with a Windows helper that
-  returns 0 (or a `Platform::file_is_private` assertion), and guard the mode assertions in the
-  privacy test with `#ifndef _WIN32` instead of `#error`. The atomic-write and config-content tests
-  stay.
-- `test_log.cpp`: replace the two `#error` blocks with `#ifndef _WIN32` guards around the mode
-  assertions (or `file_is_private`), keeping the log-content and append tests.
-- `test_peer_cache.cpp` and `test_client_cache.cpp`: replace the `#error` privacy blocks with a
-  Windows skip; keep the atomicity tests but keep the inode assertions under `#ifndef _WIN32`
-  (Windows `st_ino` is not a stable file identity; use `GetFileInformationByHandle` only if a
+- `test_util_files.cpp`: replace the five `#error` blocks with the privacy policy:
+  - `testOwnerOnlyMode` and `testTrySetFilePermissions` now assert `Platform::file_is_private()`
+    (mode 0600 on POSIX, an owner-only DACL on Windows) and use the support `make_file_shared()`
+    helper to make a file shared and confirm the next write tightens it again.
+  - `testDirectoryMode`, `testExistingDirectoryKeepsItsMode`, and
+    `testWriteThrowsOnUnwritableDirectory` remain POSIX-only and skip when
+    `has_posix_file_modes()` is false, since directory ACLs are out of scope. The name-only and
+    atomicity tests stay.
+- `test_config.cpp`: the privacy test asserts `Platform::file_is_private()` on both platforms, using
+  `make_file_shared()` for the "legacy shared file is tightened" step. The atomic-write and
+  config-content tests stay.
+- `test_log.cpp`: `testLogFilePermissions` asserts `file_is_private()` plus `make_file_shared()`; the
+  directory-mode test stays POSIX-only. The log-content and append tests stay.
+- `test_peer_cache.cpp` and `test_client_cache.cpp`: the privacy tests assert `file_is_private()` and
+  use `make_file_shared()`; the atomicity tests stay, with the inode assertions under `#ifndef
+  _WIN32` (Windows `st_ino` is not a stable file identity; use `GetFileInformationByHandle` only if a
   Windows inode-equivalent is wanted).
 - `test_write_queue.cpp`: rewrite `LineReader` on Boost.Asio directly (`socket.non_blocking(true)`
   plus `read_some`/`read_until` with a `steady_timer` deadline) instead of the support wrapper. That
@@ -582,14 +585,17 @@ limitation for archives). Build the support code as its own static archive inste
   shutdown channel or skip the test with a comment pointing to `docs/windows-portability-and-signals.md`.
 - **Diagnostic trigger**: `SIGUSR1` has no Windows equivalent. Keep the Windows stub assertion in
   `test_platform_diagnostic.cpp` and skip the node's dump test until the named-event design lands.
-- **File privacy**: decide between implementing `make_file_private`/`file_is_private` with a DACL
-  and skipping the mode tests. The latter is a smaller change; the former gives the tests something
-  real to assert on Windows.
-- **strptime/timegm**: `WindowsPlatform::strptime` uses `std::get_time`, which is an approximation.
-  The strict rejection cases in `testStrptime` ("2026-13-40", leading whitespace, run-together
-  fields) may need Windows-specific expectations or to be skipped. `_mkgmtime` ignores `TZ`, so the
-  `testTimegm` TZ-shift assertion should be POSIX-only.
-- **Config directory env**: add a Windows `%APPDATA%` branch to `testConfigDirectoryEnv`; the
+- **File privacy**: implemented with a DACL (see the answered open question). `make_file_private`
+  replaces the DACL with one entry for the current user and protects it from directory inheritance;
+  `file_is_private` requires every access-allowed entry to name that user. `write_file_atomic`
+  tightens the temporary before the atomic replace, matching the POSIX `fchmod` order. The privacy
+  tests assert `file_is_private()` on both platforms; the directory-mode tests remain POSIX-only.
+- **strptime/timegm**: `WindowsPlatform::strptime` uses `std::get_time`, which does not range-check
+  the numeric fields. It now validates the fields the format names (month 0-11, day 1-31, hour 0-23,
+  minute 0-59, second 0-60), so the strict rejection cases in `testStrptime` ("2026-13-40") pass on
+  Windows as they do on POSIX. `_mkgmtime` ignores `TZ`, so the `testTimegm` TZ-shift assertion stays
+  POSIX-only.
+- **Config directory env**: `testConfigDirectoryEnv` now has a Windows `%LOCALAPPDATA%` branch; the
   macOS `$HOME/Library/Application Support` branch can follow.
 - **IPv6**: Windows supports IPv6 loopback; `ipv6_loopback_available` should work, with
   `WSAECONNREFUSED` and `WSAEACCES` in place of `ECONNREFUSED`/`EACCES`.

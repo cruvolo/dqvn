@@ -14,12 +14,10 @@ SUBDIRS = support
 # irc-client-harness connects to a real IRC server, so it is built by `make`
 # but deliberately NOT run by `make test` (there is no server to connect to in
 # CI); the mock-server unit tests in test_irc_client.cpp cover the behavior.
-TESTEXES_linux=dqvn-lib-test$E
-TESTEXES_macos=dqvn-lib-test$E
-TESTEXES_windows=
 EXES_linux=irc-client-harness$E
 EXES_macos=irc-client-harness$E
 EXES_windows=
+TESTEXES=dqvn-lib-test$E
 
 INCPATH += ../include
 INCPATH += $(INC_CPPUNIT)

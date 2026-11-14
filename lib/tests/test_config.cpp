@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "Config.h"
+#include "Platform.h"
 #include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -47,15 +48,6 @@ read_text(const fs::path& path)
     std::ifstream in(path);
     return std::string((std::istreambuf_iterator<char>(in)),
                        std::istreambuf_iterator<char>());
-}
-
-// The permission bits of `path`.  Permission assertions are made only where
-// the platform has POSIX mode bits: Windows has no mode bits (only the
-// read-only attribute), so those tests skip there.
-unsigned
-permission_bits(const fs::path& path)
-{
-    return static_cast<unsigned>(dqvn_test::file_mode_bits(path));
 }
 
 } // namespace
@@ -1131,43 +1123,43 @@ ConfigSuite::testRelayLimitsInvalid()
 void
 ConfigSuite::testConfigFileIsOwnerOnly()
 {
-    if (!dqvn_test::has_posix_file_modes())
-        return;
-
+    dqvn::Platform& platform = dqvn::Platform::instance();
     dqvn_test::TempDir scratch("dqvn-config-perm-");
     const fs::path path = scratch.path() / "config.jsonc";
 
-    // First run: the default configuration is written 0600.
+    // First run: the default configuration is owner-only.  The platform helper
+    // reports this from the mode bits on POSIX and from the file's DACL on
+    // Windows.
     dqvn::config::Config cfg(path.string());
-    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+    CPPUNIT_ASSERT(platform.file_is_private(path.string()));
 
     // Identity generation writes the private key through save_identity(); the
-    // file stays 0600.
+    // file stays owner-only.
     cfg.generate_node_identity(path.string());
-    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+    CPPUNIT_ASSERT(platform.file_is_private(path.string()));
 
     // Loading a file that already holds a private key tightens it even when
-    // nothing writes again: a node with an existing identity never rewrites
-    // the configuration, so the load path is the only place a legacy 0644
-    // file can be fixed.
-    CPPUNIT_ASSERT(dqvn_test::set_file_mode(path, 0644));
-    CPPUNIT_ASSERT_EQUAL(0644u, permission_bits(path));
+    // nothing writes again: a node with an existing identity never rewrites the
+    // configuration, so the load path is the only place a legacy shared file
+    // can be fixed.
+    CPPUNIT_ASSERT(dqvn_test::make_file_shared(path));
+    CPPUNIT_ASSERT(!platform.file_is_private(path.string()));
     dqvn::config::Config loaded(path.string());
-    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+    CPPUNIT_ASSERT(platform.file_is_private(path.string()));
     (void)loaded;
 
-    // A file left world-readable (as earlier releases created it) is tightened
-    // by the next write rather than kept at 0644.
-    CPPUNIT_ASSERT(dqvn_test::set_file_mode(path, 0644));
-    CPPUNIT_ASSERT_EQUAL(0644u, permission_bits(path));
+    // A file left shared (as earlier releases created it) is tightened by the
+    // next write rather than kept as it was.
+    CPPUNIT_ASSERT(dqvn_test::make_file_shared(path));
+    CPPUNIT_ASSERT(!platform.file_is_private(path.string()));
     cfg.save(path.string());
-    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+    CPPUNIT_ASSERT(platform.file_is_private(path.string()));
 
     // save_subscribe() writes through the same helper and is equally tight.
-    CPPUNIT_ASSERT(dqvn_test::set_file_mode(path, 0644));
+    CPPUNIT_ASSERT(dqvn_test::make_file_shared(path));
     cfg.set_client_subscribe({"W1AW"});
     cfg.save_subscribe(path.string());
-    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
+    CPPUNIT_ASSERT(platform.file_is_private(path.string()));
 }
 
 // A save replaces the file atomically: no partial JSON is ever visible under

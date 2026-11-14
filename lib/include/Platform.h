@@ -67,7 +67,7 @@ namespace dqvn
 
         // Directory for dqvn's local configuration files: $HOME/.config/dqvn
         // on Linux (honoring $XDG_CONFIG_HOME per the XDG Base Directory
-        // specification), %APPDATA%\dqvn on Windows, and
+        // specification), %LOCALAPPDATA%\dqvn on Windows, and
         // $HOME/Library/Application Support/dqvn on macOS.  On every platform
         // the dqvn-specific override config_directory_override() takes
         // precedence when it is set.  The directory may not exist yet; callers
@@ -115,19 +115,19 @@ namespace dqvn
         // Restrict `path` to owner read/write access (mode 0600 on POSIX).
         // Returns true on success and false on failure, leaving errno set on
         // POSIX; this form does not throw, so it is usable where an exception
-        // is not allowed (the logging sink's file-open handler).  On Windows
-        // access is governed by the file's access control list, inherited from
-        // its directory, and there is no per-file mode to set, so this returns
-        // true without changing anything.
+        // is not allowed (the logging sink's file-open handler).  On Windows the
+        // file's access control list is replaced with one entry for the current
+        // user (a protected DACL, so no inherited entries are added back), which
+        // is the equivalent of 0600.
         virtual bool make_file_private(const std::string& path) const = 0;
 
         // True when `path` is accessible to its owner alone: on POSIX, when its
         // permission bits grant nothing beyond owner read and write, so no
-        // group or other user can read or modify it.  On Windows, where access
-        // is governed by an access control list this layer does not inspect,
-        // this returns true, so callers do not try to tighten a file whose mode
-        // they cannot see.  A file that cannot be examined is reported as
-        // private, leaving a later open() to fail or succeed on its own.
+        // group or other user can read or modify it.  On Windows, when every
+        // access-allowed entry in the file's DACL names the current user (a
+        // null DACL grants everyone, so it is not private).  A file that cannot
+        // be examined is reported as private, leaving a later open() to fail or
+        // succeed on its own.
         virtual bool file_is_private(const std::string& path) const = 0;
 
         // True when the process runs with superuser privileges: on POSIX, when
