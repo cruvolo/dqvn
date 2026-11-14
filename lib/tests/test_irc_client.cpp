@@ -132,7 +132,7 @@ read_file(const std::string& path)
 // at a time, re-armed so a reconnect test sees the second connection), records
 // every complete line the client sends, and lets the test script reactions via
 // on_line.  All I/O is serialized on the io_context it shares with the client.
-class MockIrcServer : public std::enable_shared_from_this<MockIrcServer>
+class MockIrcServer
 {
 public:
     explicit MockIrcServer(boost::asio::io_context& io)
@@ -153,33 +153,43 @@ public:
 
     ~MockIrcServer()
     {
-        // Stop the I/O before the buffers it reads and writes into are
-        // destroyed.  Members are destroyed in reverse declaration order, so
-        // without this the socket (declared before chunk_/buf_/send_queue_)
-        // would be closed after those buffers had already been freed.  A
-        // pending read on Windows can still complete into the freed buffer,
-        // which corrupts the heap and kills the test process without a
-        // cppunit failure.  Closing here cancels the operations first.
+        // Closing a socket only *posts* the pending read/write completion to
+        // the io_context; it does not remove it, and on Windows IOCP the kernel
+        // delivers it asynchronously after the close.  A completion can
+        // therefore run after this object -- and the buffers its handler writes
+        // into -- has been destroyed.  Clearing the lifetime token first makes
+        // every handler return without touching anything (see Lifetime), so
+        // such a completion is harmless.
+        //
+        // The loop below gives this server's own outstanding operations a
+        // chance to retire while the object is still alive, so the next test
+        // does not inherit them, and it counts them rather than waiting out a
+        // fixed window: the wait ends as soon as the last of this server's
+        // completions has run.  It is still bounded, because a completion that
+        // never arrives must not hang teardown.  It runs one short slice per
+        // iteration instead of running the context to empty, because another
+        // MockIrcServer in the same test may hold a permanently pending accept
+        // (testMultipleInstances) that a bare io_.run() would wait on forever.
+        lifetime_->alive = false;
+
         boost::system::error_code ec;
         if (socket_)
             socket_->close(ec);
         acceptor_.close(ec);
 
-        // Run the loop long enough for the close operations' completions to
-        // execute.  A completion handler owns the resources of the operation
-        // it completes (the client's write queue, for example, owns the socket
-        // it was writing to), and the client -- declared after this server --
-        // has already been destroyed here, so those handlers only release
-        // memory.  Letting them run now, before the io_context is destroyed,
-        // keeps those objects from being destroyed inside io_context
-        // shutdown, which is undefined behavior and crashes on Windows.
-        // Bounded: a completion that never arrives must not hang teardown.
         try {
-            io_.restart();
-            io_.run_for(std::chrono::milliseconds(100));
-            io_.stop();
+            const std::chrono::milliseconds deadline(1000);
+            const std::chrono::milliseconds slice(1);
+            for (std::chrono::milliseconds waited(0);
+                 lifetime_->ops_in_flight > 0 && waited < deadline;
+                 waited += slice) {
+                io_.restart();
+                io_.run_for(slice);
+                io_.stop();
+            }
         } catch (...) {
         }
+        io_.stop();
     }
 
     // The dynamically-assigned port the client should connect to.
@@ -223,8 +233,13 @@ public:
 private:
     void do_accept()
     {
-        acceptor_.async_accept([this](const boost::system::error_code& ec,
-                                      boost::asio::ip::tcp::socket socket) {
+        std::shared_ptr<Lifetime> life = lifetime_;
+        ++life->ops_in_flight;
+        acceptor_.async_accept([this, life](const boost::system::error_code& ec,
+                                            boost::asio::ip::tcp::socket socket) {
+            --life->ops_in_flight;
+            if (!life->alive)
+                return;
             if (!ec) {
                 ++connections;
                 socket_ = std::make_shared<boost::asio::ip::tcp::socket>(std::move(socket));
@@ -237,8 +252,13 @@ private:
 
     void do_read()
     {
+        std::shared_ptr<Lifetime> life = lifetime_;
+        ++life->ops_in_flight;
         socket_->async_read_some(boost::asio::buffer(chunk_),
-            [this](const boost::system::error_code& ec, std::size_t n) {
+            [this, life](const boost::system::error_code& ec, std::size_t n) {
+                --life->ops_in_flight;
+                if (!life->alive)
+                    return;
                 if (ec)
                     return;
                 buf_.append(chunk_.data(), n);
@@ -265,8 +285,13 @@ private:
             return;
         }
         writing_ = true;
+        std::shared_ptr<Lifetime> life = lifetime_;
+        ++life->ops_in_flight;
         boost::asio::async_write(*socket_, boost::asio::buffer(send_queue_.front()),
-            [this](const boost::system::error_code& ec, std::size_t /*bytes*/) {
+            [this, life](const boost::system::error_code& ec, std::size_t /*bytes*/) {
+                --life->ops_in_flight;
+                if (!life->alive)
+                    return;
                 send_queue_.pop_front();
                 writing_ = false;
                 if (ec)
@@ -275,6 +300,27 @@ private:
                     do_send();
             });
     }
+
+    // Lifetime token for asynchronous handlers.  A completion handler the
+    // io_context still holds for this server may run after this object is
+    // gone: closing a socket only *posts* the pending read/write completion,
+    // it does not remove it, and on Windows IOCP the kernel delivers it
+    // asynchronously after the close.  Handlers therefore check this flag
+    // first and touch nothing when it is clear.
+    //
+    // The in-flight count lives here, not in a member of the server, for the
+    // same reason.  A handler holds this block by value, so its counter is
+    // still valid when the handler runs; a counter on the server itself would
+    // be written by a completion that lands after the destructor's wait has
+    // expired, which is a write to freed memory -- the very failure the token
+    // exists to prevent.  With the counter here, a late completion retires
+    // harmlessly and the destructor's wait simply stops early.
+    struct Lifetime
+    {
+        bool alive = true;
+        int ops_in_flight = 0;
+    };
+    std::shared_ptr<Lifetime> lifetime_ = std::make_shared<Lifetime>();
 
     boost::asio::io_context& io_;
     boost::asio::ip::tcp::acceptor acceptor_;
