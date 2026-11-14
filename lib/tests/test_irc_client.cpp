@@ -136,7 +136,8 @@ class MockIrcServer : public std::enable_shared_from_this<MockIrcServer>
 {
 public:
     explicit MockIrcServer(boost::asio::io_context& io)
-        :  acceptor_(io)
+        : io_(io)
+        , acceptor_(io)
     {
         boost::system::error_code ec;
         const boost::asio::ip::tcp::endpoint ep(
@@ -148,6 +149,37 @@ public:
             acceptor_.listen(boost::asio::socket_base::max_listen_connections, ec);
         if (ec)
             throw boost::system::system_error(ec, "mock irc server bind");
+    }
+
+    ~MockIrcServer()
+    {
+        // Stop the I/O before the buffers it reads and writes into are
+        // destroyed.  Members are destroyed in reverse declaration order, so
+        // without this the socket (declared before chunk_/buf_/send_queue_)
+        // would be closed after those buffers had already been freed.  A
+        // pending read on Windows can still complete into the freed buffer,
+        // which corrupts the heap and kills the test process without a
+        // cppunit failure.  Closing here cancels the operations first.
+        boost::system::error_code ec;
+        if (socket_)
+            socket_->close(ec);
+        acceptor_.close(ec);
+
+        // Run the loop long enough for the close operations' completions to
+        // execute.  A completion handler owns the resources of the operation
+        // it completes (the client's write queue, for example, owns the socket
+        // it was writing to), and the client -- declared after this server --
+        // has already been destroyed here, so those handlers only release
+        // memory.  Letting them run now, before the io_context is destroyed,
+        // keeps those objects from being destroyed inside io_context
+        // shutdown, which is undefined behavior and crashes on Windows.
+        // Bounded: a completion that never arrives must not hang teardown.
+        try {
+            io_.restart();
+            io_.run_for(std::chrono::milliseconds(100));
+            io_.stop();
+        } catch (...) {
+        }
     }
 
     // The dynamically-assigned port the client should connect to.
@@ -244,6 +276,7 @@ private:
             });
     }
 
+    boost::asio::io_context& io_;
     boost::asio::ip::tcp::acceptor acceptor_;
     std::shared_ptr<boost::asio::ip::tcp::socket> socket_;
     std::array<char, 4096> chunk_{};

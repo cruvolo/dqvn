@@ -61,6 +61,7 @@ jobs:
             make
             perl
             python
+            coreutils
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-openssl
@@ -69,6 +70,7 @@ jobs:
             mingw-w64-ucrt-x86_64-argon2
             mingw-w64-ucrt-x86_64-nlohmann-json
             mingw-w64-ucrt-x86_64-cppunit
+            mingw-w64-ucrt-x86_64-gdb
       - name: install dependencies (Linux)
         if: runner.os == 'Linux'
         run: sudo apt update && sudo apt install --no-install-recommends -y libboost-program-options-dev libboost-log-dev libboost-thread-dev libboost-filesystem-dev libssl-dev nlohmann-json3-dev libcppunit-dev libargon2-dev build-essential make
@@ -102,6 +104,36 @@ jobs:
         run: echo "Artifact URL:" ${{ steps.libdqvn-upload-step.outputs.artifact-url }}
       - name: make test
         run: make test
+      # A test that crashes the process prints no cppunit failure block, so the
+      # log alone does not say where it died.  When the Windows test step fails,
+      # re-run each test binary that was built under gdb and print its stack, so
+      # a native crash yields a backtrace in the job log.
+      - name: test backtrace (Windows)
+        if: failure() && runner.os == 'Windows'
+        run: |
+          export PATH="$PWD/lib/src/out/debug-windows:$PATH"
+          export PATH="$PWD/client/src/out/debug-windows:$PATH"
+          export PATH="$PWD/node/src/out/debug-windows:$PATH"
+          for exe in \
+              lib/tests/out/debug-windows/dqvn-lib-test.exe \
+              client/tests/out/debug-windows/dqvn-client-test.exe \
+              node/tests/out/debug-windows/dqvn-node-test.exe; do
+            [ -f "$exe" ] || continue
+            echo "========== gdb backtrace: $exe"
+            # The cap keeps a hung test from holding the runner; the tests spawn
+            # child processes, so let the usual job-control signals through
+            # rather than stopping for each one.
+            timeout --kill-after=30 900 gdb --batch --quiet \
+              -ex "set pagination off" \
+              -ex "set print thread-events off" \
+              -ex "handle SIGPIPE nostop noprint pass" \
+              -ex "handle SIGCHLD nostop noprint pass" \
+              -ex "run" \
+              -ex "info program" \
+              -ex "bt full" \
+              -ex "thread apply all bt" \
+              --args "$exe" || true
+          done
 # commented out for budget reasons 2026/10/15
 #      - name: ASan/UBSan build and test (Linux-amd64 only)
 #        if: ${{ runner.os == 'Linux' && runner.arch == 'X64' }}
