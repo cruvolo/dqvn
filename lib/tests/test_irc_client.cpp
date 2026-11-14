@@ -1104,6 +1104,7 @@ IrcClientSuite::testIsupportNicklenTooLong()
     log_config.min_severity = dqvn::Severity::debug;
     dqvn::Log::FileSinkConfig file;
     file.path = path;
+    file.auto_flush = true;     // the assertions read the file right after stop()
     log_config.file = file;
     dqvn::Log::init(log_config);
 
@@ -1115,6 +1116,10 @@ IrcClientSuite::testIsupportNicklenTooLong()
             return;
         server->send(":irc.test 001 tester :Welcome");
         server->send(":irc.test 005 tester NICKLEN=4 CHANTYPES=#& :are supported by this server");
+        // A ping after the ISUPPORT line makes the wait deterministic: the
+        // client processes lines in order on one stream, so its PONG proves
+        // the 005 line (and its warning) was handled before the log is read.
+        server->send("PING :nicklen-done");
     };
 
     IrcClient::Config cfg;
@@ -1123,7 +1128,8 @@ IrcClientSuite::testIsupportNicklenTooLong()
     cfg.nick = "tester"; // 6 characters, longer than the advertised NICKLEN=4
     IrcClient client(io, cfg);
     client.start();
-    settle(io);
+    CPPUNIT_ASSERT_MESSAGE("client did not process the ISUPPORT line",
+                           wait_for_received(io, *server, "PONG :nicklen-done"));
     client.stop();
 
     dqvn::Log::reset();
@@ -1148,6 +1154,7 @@ IrcClientSuite::testIsupportNicklenFits()
     log_config.min_severity = dqvn::Severity::debug;
     dqvn::Log::FileSinkConfig file;
     file.path = path;
+    file.auto_flush = true;     // the assertions read the file right after stop()
     log_config.file = file;
     dqvn::Log::init(log_config);
 
@@ -1159,6 +1166,9 @@ IrcClientSuite::testIsupportNicklenFits()
             return;
         server->send(":irc.test 001 tester :Welcome");
         server->send(":irc.test 005 tester NICKLEN=12 CHANTYPES=#& :are supported by this server");
+        // See testIsupportNicklenTooLong: the PONG proves the 005 line was
+        // processed before the log is read.
+        server->send("PING :nicklen-done");
     };
 
     IrcClient::Config cfg;
@@ -1167,7 +1177,8 @@ IrcClientSuite::testIsupportNicklenFits()
     cfg.nick = "tester"; // 6 characters, within NICKLEN=12
     IrcClient client(io, cfg);
     client.start();
-    settle(io);
+    CPPUNIT_ASSERT_MESSAGE("client did not process the ISUPPORT line",
+                           wait_for_received(io, *server, "PONG :nicklen-done"));
     client.stop();
 
     dqvn::Log::reset();

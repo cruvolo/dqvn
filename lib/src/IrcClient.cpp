@@ -274,13 +274,20 @@ IrcClient::~IrcClient()
     // completed, a read on the closed socket, or a write callback still held by
     // a connection's WriteQueue) would otherwise dereference this freed
     // object; with the token cleared it returns without touching anything.
-    lifetime_->alive = false;
-    timer_.cancel();
-    close_timer_.cancel();
-    reclaim_timer_.cancel();
-    if (socket_) {
-        boost::system::error_code ec;
-        socket_->close(ec);
+    //
+    // The body is guarded because a destructor must not let anything escape:
+    // this one may run while an assertion unwinds a test, and an exception here
+    // would call std::terminate instead of reporting the original failure.
+    try {
+        lifetime_->alive = false;
+        cancel_timer(timer_);
+        cancel_timer(close_timer_);
+        cancel_timer(reclaim_timer_);
+        if (socket_) {
+            boost::system::error_code ec;
+            socket_->close(ec);
+        }
+    } catch (...) {
     }
 }
 
@@ -305,9 +312,9 @@ IrcClient::stop()
         return;
     stopping_ = true;
     started_ = false;
-    timer_.cancel();
-    close_timer_.cancel();
-    reclaim_timer_.cancel();
+    cancel_timer(timer_);
+    cancel_timer(close_timer_);
+    cancel_timer(reclaim_timer_);
     close_socket();
     Log::info() << "irc: stopped";
 }
@@ -319,7 +326,7 @@ IrcClient::quit(const std::string& reason)
         return;
     stopping_ = true;
     started_ = false;
-    timer_.cancel();
+    cancel_timer(timer_);
     if (state_ != State::disconnected && socket_ && socket_->is_open()) {
         // The reason is spliced into the trailing parameter of QUIT.  A CR, LF
         // or NUL in it would end the line early and let whoever supplied it
@@ -488,7 +495,7 @@ IrcClient::do_connect(const boost::asio::ip::tcp::resolver::results_type& endpoi
             state_ = State::registering;
             alternate_attempt_ = 0;
             displaced_ = false;
-            reclaim_timer_.cancel();
+            cancel_timer(reclaim_timer_);
             current_nick_ = original_nick_;
             send_nick_and_user();
             do_read();
@@ -653,7 +660,7 @@ IrcClient::handle_numeric(const std::vector<std::string>& params, int code)
                 schedule_nick_reclaim();
             } else {
                 displaced_ = false;
-                reclaim_timer_.cancel();
+                cancel_timer(reclaim_timer_);
             }
             if (!config_.user_modes.empty())
                 queue_line("MODE " + current_nick_ + " " + config_.user_modes);
@@ -923,7 +930,7 @@ IrcClient::handle_nick(const std::string& prefix, const std::vector<std::string>
             // A reclaim attempt succeeded; back on the preferred nick.
             Log::info() << "irc: reclaimed preferred nick " << original_nick_;
             displaced_ = false;
-            reclaim_timer_.cancel();
+            cancel_timer(reclaim_timer_);
         }
     } else {
         if (new_nick.empty())
@@ -1101,7 +1108,7 @@ IrcClient::handle_disconnect()
 void
 IrcClient::schedule_reconnect()
 {
-    timer_.cancel();
+    cancel_timer(timer_);
     timer_.expires_after(current_backoff_);
     std::shared_ptr<Lifetime> life = lifetime_;
     timer_.async_wait([this, life](const boost::system::error_code& ec) {
@@ -1126,7 +1133,7 @@ IrcClient::schedule_rejoin(const std::string& channel)
         Log::warn() << "irc: not rejoining a malformed channel name";
         return;
     }
-    timer_.cancel();
+    cancel_timer(timer_);
     timer_.expires_after(kick_rejoin_backoff_);
     std::shared_ptr<Lifetime> life = lifetime_;
     timer_.async_wait([this, life, channel](const boost::system::error_code& ec) {
@@ -1149,6 +1156,18 @@ IrcClient::reset_backoff()
 }
 
 void
+IrcClient::cancel_timer(boost::asio::steady_timer& timer) noexcept
+{
+    // The build defines BOOST_ASIO_NO_DEPRECATED, which removes the
+    // non-throwing cancel(error_code&) overload, so the throwing one is used
+    // and any failure is swallowed: cleanup has no caller to report to.
+    try {
+        timer.cancel();
+    } catch (...) {
+    }
+}
+
+void
 IrcClient::close_socket()
 {
     // Closing the socket aborts the write in flight.  Its completion handler
@@ -1165,7 +1184,7 @@ IrcClient::close_socket()
         writes_->clear();
     state_ = State::disconnected;
     displaced_ = false;
-    reclaim_timer_.cancel();
+    cancel_timer(reclaim_timer_);
     line_buffer_.clear();
 }
 

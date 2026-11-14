@@ -202,6 +202,12 @@ namespace dqvn
         void reset_backoff();
         void close_socket();
 
+        // Cancel a timer without reporting failure.  Cancellation is cleanup:
+        // the timer may already have completed, and an exception from a
+        // destructor would terminate the process.  Used by stop(), quit(), and
+        // the destructor, where there is no caller to report an error to.
+        static void cancel_timer(boost::asio::steady_timer& timer) noexcept;
+
         // Protocol handlers (one per handled command/numeric class).
         void handle_numeric(const std::vector<std::string>& params, int code);
         void handle_isupport(const std::vector<std::string>& params);
