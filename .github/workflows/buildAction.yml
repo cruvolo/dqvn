@@ -5,6 +5,9 @@ on:
       branches: [ main ]
   pull_request:
       branches: [ main ]
+  # Manual runs exist so the expensive full-page-heap Windows step can be
+  # requested on demand without paying for it on every push.
+  workflow_dispatch:
 
 jobs:
   build:
@@ -102,6 +105,28 @@ jobs:
         run: echo "Artifact ID:" ${{ steps.libdqvn-upload-step.outputs.artifact-id }}
       - name: Output artifact URL
         run: echo "Artifact URL:" ${{ steps.libdqvn-upload-step.outputs.artifact-url }}
+      # Full page heap puts every allocation on its own page and surrounds it
+      # with guard pages, so a use-after-free or a heap overflow faults at the
+      # corrupting access instead of corrupting the heap and crashing a later,
+      # unrelated test.  The "test backtrace (Windows)" step below then catches
+      # the fault with a stack.  Enabled only for manual runs because it slows
+      # allocation by 10-50x.  The hosted runner is discarded after the job, so
+      # there is no disable step.
+      - name: enable full page heap (manual dispatch only)
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          # These are the registry values that
+          # `gflags /p /enable <exe> /full` writes: GlobalFlag is
+          # FLG_HEAP_PAGE_ALLOCS (0x02000000) and PageHeapFlags is 0x3 (full
+          # page heap).  -Force makes the step idempotent.
+          $ifeo = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options'
+          foreach ($exe in 'dqvn-lib-test.exe', 'dqvn-client-test.exe', 'dqvn-node-test.exe') {
+            $key = Join-Path $ifeo $exe
+            New-Item -Path $key -Force | Out-Null
+            New-ItemProperty -Path $key -Name GlobalFlag -PropertyType DWord -Value 0x02000000 -Force | Out-Null
+            New-ItemProperty -Path $key -Name PageHeapFlags -PropertyType String -Value '0x3' -Force | Out-Null
+          }
       - name: make test
         run: make test
       # A test that crashes the process prints no cppunit failure block, so the
