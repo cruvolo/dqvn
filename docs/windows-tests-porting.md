@@ -213,9 +213,14 @@ Caveats:
   checked).
 - v2 was marked experimental through 1.83, so its API changed across releases; pin the code to the
   version range the build supports.
-- v2 aliases `boost::filesystem` by default. Define `BOOST_PROCESS_USE_STD_FS` to use
-  `std::filesystem`, which the project already uses; that avoids a second path implementation and
-  the Boost.Filesystem ABI.
+- v2 aliases `boost::filesystem` by default. `BOOST_PROCESS_USE_STD_FS` selects `std::filesystem`
+  instead, but this is an ABI choice, not a local preference: with a compiled v2 the headers embed a
+  `filesystem::path` in `default_launcher`, and the library's functions read that object. The
+  distro builds (including MSYS2's `libboost_process-mt`, whose CMake leaves the option off) use
+  Boost.Filesystem, so a caller that defines the macro while linking that library corrupts the
+  launcher layout -- observed as a crash inside `UpdateProcThreadAttribute` during
+  `CreateProcessW`. Only the header-only versions (before 1.86) use `std::filesystem`, where there
+  is no library to disagree with.
 
 Recommendation: v2 is sufficient at 1.83, but only if the project can raise the minimum Boost from
 1.74. Ubuntu 24.04 (CI), MSYS2, and Homebrew meet that; the local Debian 12 environment does not.
@@ -502,9 +507,11 @@ limitation for archives). Build the support code as its own static archive inste
 - Boost.Process **v2** is used, as the 1.83 floor was raised to provide it. v2 is header-only through
   Boost 1.85 and a compiled library from 1.86 on, so the link flag depends on the installed version.
   `makefiles/lib/boost_process.mk` runs `tools/boost_version.sh` and adds `-lboost_process`
-  (`-lboost_process-mt` on MSYS2's `-mt` naming) only when BOOST_VERSION is 1.86 or later; the flag
-  rides along in `LIB_DQVN_TESTSUPPORT` so every test binary that links the archive gets it.
-  `BOOST_PROCESS_USE_STD_FS` selects `std::filesystem` for the path alias.
+  (`-lboost_process-mt` on MSYS2's `-mt` naming) plus `-lboost_filesystem` (`-mt` on MSYS2) only
+  when BOOST_VERSION is 1.86 or later; the flags ride along in `LIB_DQVN_TESTSUPPORT` so every test
+  binary that links the archive gets them. With a compiled library it defines
+  `BOOST_PROCESS_DYN_LINK` and uses the library's Boost.Filesystem backend; only the header-only
+  versions define `BOOST_PROCESS_USE_STD_FS`.
 - Alternatively, a header-only `test_support.h` with `#ifdef _WIN32` inline implementations avoids
   the new component. With Boost the remaining code is small, so this is viable; the archive is still
   preferred because it keeps one copy of the platform files out of the three component directories

@@ -18,6 +18,7 @@
 // per-call buffer did not do.
 
 #include <chrono>
+#include <thread>
 #include <cstddef>
 #include <memory>
 #include <sstream>
@@ -38,7 +39,6 @@
 #include <boost/asio/error.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
-#include <boost/asio/steady_timer.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -133,12 +133,12 @@ namespace
                 (deadline - now < std::chrono::milliseconds(1))
                     ? deadline
                     : now + std::chrono::milliseconds(1);
-            // A local io_context keeps the wait off the socket's own loop, which
-            // the test runs separately.
-            boost::asio::io_context wait_io;
-            boost::asio::steady_timer timer(wait_io);
-            timer.expires_at(wake);
-            timer.wait();
+            // A plain sleep, not a timer: the test does not run this socket's
+            // io_context here, and on Windows every io_context plus timer
+            // creates and joins a timer thread.  Creating one per poll slice is
+            // needless churn and stresses timer-thread teardown for no benefit.
+            const std::chrono::steady_clock::duration left = wake - now;
+            std::this_thread::sleep_for(left);
         }
 
         char chunk[256];

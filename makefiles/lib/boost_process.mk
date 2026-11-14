@@ -12,21 +12,29 @@
 # view of the headers (its first line is the numeric BOOST_VERSION).  On the
 # header-only versions the flag list stays empty.
 #
-# BOOST_PROCESS_USE_STD_FS selects std::filesystem for the headers' path
-# alias instead of boost::filesystem, which the project already uses.  From
-# Boost 1.87 the compiled library no longer carries the path symbols, so the
-# define only affects the caller's headers.
+# The filesystem backend is an ABI choice, not a local preference.  A compiled
+# Boost.Process is built with one backend (the distro packages, including
+# MSYS2's libboost_process-mt, leave BOOST_PROCESS_USE_STD_FS off and use
+# Boost.Filesystem).  The headers place a filesystem::path inside
+# default_launcher, and the compiled library's functions read that object, so
+# the caller must use the same backend or the launcher layout differs and the
+# library reads the wrong offsets.  With a compiled library this file therefore
+# does not define BOOST_PROCESS_USE_STD_FS and links Boost.Filesystem; only the
+# header-only versions (before 1.86) use std::filesystem, which avoids a
+# Boost.Filesystem dependency there.
 
 BOOST_PROCESS_VERSION_NUM := $(shell CXX=$(CXX) sh $(TOPDIR)/tools/boost_version.sh 2>/dev/null | sed -n 1p)
 
 # 108600 is the first version in which v2 is a compiled library.
 ifeq ($(shell [ -n "$(BOOST_PROCESS_VERSION_NUM)" ] && \
               [ "$(BOOST_PROCESS_VERSION_NUM)" -ge 108600 ] && echo yes),yes)
-  LIB_BOOST_PROCESS_linux = -lboost_process
-  LIB_BOOST_PROCESS_macos = -lboost_process
+  LIB_BOOST_PROCESS_linux = -lboost_process -lboost_filesystem
+  LIB_BOOST_PROCESS_macos = -lboost_process -lboost_filesystem
   # MSYS2 keeps the historical "-mt" suffix on its Boost library names.
-  LIB_BOOST_PROCESS_windows = -lboost_process-mt
+  LIB_BOOST_PROCESS_windows = -lboost_process-mt -lboost_filesystem-mt
+  # The headers must import from the compiled library and use its backend.
+  LIB_BOOST_PROCESS_DEFS = -DBOOST_PROCESS_DYN_LINK
+else
+  LIB_BOOST_PROCESS_DEFS = -DBOOST_PROCESS_USE_STD_FS
 endif
 LIB_BOOST_PROCESS = $(LIB_BOOST_PROCESS_$(OS))
-
-LIB_BOOST_PROCESS_DEFS = -DBOOST_PROCESS_USE_STD_FS
