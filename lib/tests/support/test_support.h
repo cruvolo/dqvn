@@ -1,0 +1,323 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
+
+// Portable helpers for the test suites.
+//
+// The library, node, and client test suites spawn child processes, open
+// loopback TCP sockets, and create scratch directories.  The POSIX calls they
+// used to make directly (fork, pipe, select, socket, mkdtemp, ...) have no
+// equivalent under mingw-w64, so each helper here is implemented per operating
+// system behind this one header.  The tests include this header and never a
+// platform header.
+//
+// The archive is built from lib/tests/support; see docs/windows-tests-porting.md
+// for the rationale.  The public surface is deliberately small and
+// line-oriented (the node and the tests speak newline-delimited JSON), timeouts
+// are in milliseconds, and a timeout or a closed peer is reported by a return
+// value rather than an exception wherever the caller must poll for it.
+
+#ifndef DQVN_TEST_SUPPORT_H
+#define DQVN_TEST_SUPPORT_H
+
+// The socket family constants (AF_INET, AF_INET6) are passed to the helpers
+// below, so the tests need the OS header that defines them.  Pulling it in here
+// is what keeps every test source free of a platform include; winsock2.h must
+// precede windows.h, which boost/asio's Windows headers also respect.
+#if defined(_WIN32)
+#include <winsock2.h>
+#else
+#include <sys/socket.h>
+#endif
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace dqvn_test
+{
+    // -----------------------------------------------------------------
+    // Process
+    // -----------------------------------------------------------------
+
+    // The result of a command that ran to completion.
+    struct CommandResult
+    {
+        int exit_code = -1;
+        std::string out;
+        std::string err;
+    };
+
+    // Run argv[0] with arguments argv[1:] and capture its stdout, stderr, and
+    // exit code, waiting up to timeout_ms for the child to exit.  The child
+    // inherits the caller's environment with `env` overlaid (each entry
+    // replaces or adds one variable in the child only; the parent's environment
+    // is never modified).  A failed spawn throws std::runtime_error; so does a
+    // child that outlives timeout_ms.
+    CommandResult run_command(const std::vector<std::string>& argv,
+                              int timeout_ms = 30000,
+                              const std::map<std::string, std::string>& env = {});
+
+    // A child process whose stdout and stderr are captured as it runs.  For
+    // long-running processes (the node daemon) that have no natural exit: the
+    // caller pumps the streams, waits for expected output, and then stops it.
+    class ChildProcess
+    {
+    public:
+        // Spawn argv[0] with arguments argv[1:] and `env` overlaid on the
+        // caller's environment.  Throws std::runtime_error if the spawn fails.
+        explicit ChildProcess(const std::vector<std::string>& argv,
+                              const std::map<std::string, std::string>& env = {});
+        ~ChildProcess();
+
+        ChildProcess(const ChildProcess&) = delete;
+        ChildProcess& operator=(const ChildProcess&) = delete;
+        ChildProcess(ChildProcess&& other) noexcept;
+        ChildProcess& operator=(ChildProcess&& other) noexcept;
+
+        // Pump both capture streams for up to timeout_ms and return true once
+        // the combined stdout+stderr text contains `needle`.
+        bool wait_for_output(const std::string& needle, int timeout_ms);
+
+        // Pump both capture streams and poll for exit until the child has
+        // exited and both streams reached end-of-file, or timeout_ms elapses.
+        // Returns the exit code, or -1 on timeout.  A process stopped by a
+        // signal reports 128 + signal number on POSIX.
+        int wait_exit(int timeout_ms);
+
+        // Stop the process: SIGTERM on POSIX, escalating to SIGKILL if it
+        // lingers; TerminateProcess on Windows.  Returns the exit code.
+        int terminate(int timeout_ms);
+
+        // Pump the capture streams for up to timeout_ms (and check once for
+        // exit), so out()/err() are current.  Useful before asserting that a
+        // line did NOT appear (the wait is what the assertion costs).
+        void pump(int timeout_ms);
+
+        // Poll for exit once without blocking; records the exit code and
+        // clears running() if the child has gone.
+        void poll_exit();
+
+        bool running() const;
+        long pid() const;
+        int exit_code() const;
+
+        // The captured output so far, pumped first so it is current.
+        const std::string& out();
+        const std::string& err();
+
+    private:
+        class Impl;
+        Impl* impl_;
+    };
+
+    // Sleep for `ms` milliseconds.  Portable replacement for usleep().
+    void sleep_ms(int ms);
+
+    // This process's id.
+    long process_id();
+
+    // Whether a process with `pid` can still run.  Works for a process this
+    // test did not spawn (the daemonized node), which Boost.Process cannot wait
+    // on.  On POSIX a zombie awaiting reaping counts as terminated.
+    bool process_exists(long pid);
+
+    // Ask the process at `pid` to shut down gracefully and wait up to
+    // timeout_ms for it to go away.  POSIX sends SIGTERM and escalates to
+    // SIGKILL; Windows terminates the process (there is no cross-process
+    // SIGTERM).  Returns true once the process is gone.
+    bool terminate_process(long pid, int timeout_ms);
+
+    // Ask the node at `pid` to write a diagnostic dump to its log.  POSIX
+    // raises SIGUSR1.  Windows has no user-defined signal, so this returns
+    // false there and the diagnostic tests skip.
+    bool raise_diagnostic_trigger(long pid);
+
+    // Whether the platform can deliver a graceful shutdown request or a
+    // diagnostic trigger to a running process it did not spawn (SIGTERM and
+    // SIGUSR1 on POSIX; not on Windows).
+    bool supports_process_signals();
+
+    // -----------------------------------------------------------------
+    // Sockets (TCP)
+    // -----------------------------------------------------------------
+
+    // A listening socket.  `family` is AF_INET or AF_INET6 (from the platform
+    // header included above).
+    class TcpListener
+    {
+    public:
+        // Bind a listener on the loopback interface.  A port of 0 lets the
+        // kernel pick one (read it back with port()).  Throws
+        // std::runtime_error if the bind or listen fails.
+        explicit TcpListener(int family, uint16_t port = 0, int backlog = 4);
+        TcpListener(const TcpListener&) = delete;
+        TcpListener& operator=(const TcpListener&) = delete;
+        ~TcpListener();
+
+        // The port the listener is bound to.
+        uint16_t port() const;
+
+        // Accept one connection, waiting up to timeout_ms.  Returns false on
+        // timeout or error.
+        bool accept_one(int timeout_ms);
+
+        // Read one newline-terminated line from the accepted connection, with
+        // the trailing newline (and a CR before it) removed.  Bytes beyond the
+        // newline are kept for the next call.  Throws std::runtime_error on
+        // timeout or if the peer closes first.
+        std::string recv_line(int timeout_ms);
+
+        // As recv_line(), but returns std::nullopt on timeout or close instead
+        // of throwing, for callers polling for a line that may not arrive.
+        std::optional<std::string> try_recv_line(int timeout_ms);
+
+        // Write `data` verbatim, retrying partial writes.  Throws
+        // std::runtime_error if the peer has closed.
+        void send_all(const std::string& data);
+
+        // Write `data` followed by '\n'.
+        void send_line(const std::string& data);
+
+        // Close the accepted connection, keeping the listener open.
+        void close_connection();
+
+        // Close the listener and any accepted connection.
+        void close();
+
+    private:
+        class Impl;
+        Impl* impl_;
+    };
+
+    // A blocking TCP client.  Both constructors connect synchronously and throw
+    // std::runtime_error if no connection can be made.
+    class TcpClient
+    {
+    public:
+        // Connect to the given loopback family and port, retrying briefly on
+        // connection-refused while a freshly spawned server brings its listener
+        // up.
+        TcpClient(int family, uint16_t port);
+
+        // Resolve `host` (a name, IPv4 address, or IPv6 literal) and connect to
+        // port, trying each resolved address in turn.
+        TcpClient(const std::string& host, uint16_t port);
+
+        TcpClient(const TcpClient&) = delete;
+        TcpClient& operator=(const TcpClient&) = delete;
+        ~TcpClient();
+
+        // Write `data` verbatim, retrying partial writes.  Throws
+        // std::runtime_error if the peer has closed.
+        void send_all(const std::string& data);
+
+        // Write `data` followed by '\n'.
+        void send_line(const std::string& data);
+
+        // As send_all(), but returns the number of bytes written and stops (no
+        // throw) when the peer has closed.  For senders that treat a closed
+        // peer as an expected outcome.
+        std::size_t try_send_all(const std::string& data);
+
+        // Read whatever arrives within timeout_ms into the returned string.
+        // Returns an empty string on timeout or close.
+        std::string read_some(int timeout_ms);
+
+        // Read one line; the trailing newline is removed.  Throws on
+        // timeout/close.
+        std::string recv_line(int timeout_ms = 3000);
+
+        // As recv_line(), returning nullopt on timeout/close.
+        std::optional<std::string> try_recv_line(int timeout_ms);
+
+        // Send a FIN in both directions without closing the handle.
+        void shutdown();
+
+        void close();
+
+    private:
+        class Impl;
+        Impl* impl_ = nullptr;
+    };
+
+    // An ephemeral loopback port that nothing is listening on: bind port 0,
+    // read the assignment back, and close.  The port is free only at the
+    // moment it is returned, so use it immediately.
+    uint16_t pick_free_port();
+
+    // Whether the host has a usable IPv6 loopback (probed by connecting to ::1
+    // on an unused port and accepting connection-refused or access-denied).
+    bool ipv6_loopback_available();
+
+    // -----------------------------------------------------------------
+    // Temporary directories
+    // -----------------------------------------------------------------
+
+    // A unique scratch directory beneath the system temp directory, removed
+    // when the object goes out of scope.  Creation is create-and-retry on a
+    // random name, so two runs (or two users) on one host never collide.
+    class TempDir
+    {
+    public:
+        explicit TempDir(const std::string& prefix);
+        ~TempDir();
+
+        TempDir(const TempDir&) = delete;
+        TempDir& operator=(const TempDir&) = delete;
+
+        const std::filesystem::path& path() const;
+
+    private:
+        std::filesystem::path path_;
+    };
+
+    // -----------------------------------------------------------------
+    // Environment
+    // -----------------------------------------------------------------
+
+    // The value of environment variable `name`, or nullopt when it is unset.
+    // An empty value is reported as an empty (not absent) string.
+    std::optional<std::string> env_get(const char* name);
+
+    // Set a variable in the calling process's environment.  Returns false on
+    // failure.
+    bool env_set(const char* name, const std::string& value);
+
+    // Remove a variable from the calling process's environment.  Returns false
+    // on failure.
+    bool env_unset(const char* name);
+
+    // -----------------------------------------------------------------
+    // Terminal
+    // -----------------------------------------------------------------
+
+    // Whether standard output is an interactive terminal, so the runner can
+    // decide whether to emit ANSI color escapes.
+    bool stdout_is_tty();
+
+    // -----------------------------------------------------------------
+    // File mode policy
+    // -----------------------------------------------------------------
+
+    // Whether the platform has POSIX-style file mode bits that the permission
+    // tests can assert on.  False on Windows, where access is governed by ACLs,
+    // so those tests skip there.
+    bool has_posix_file_modes();
+
+    // The permission bits of `path` (mode & 07777), or 07777 when the file
+    // cannot be inspected.  Only meaningful when has_posix_file_modes() is true.
+    unsigned long file_mode_bits(const std::filesystem::path& path);
+
+    // Change the mode bits of `path` to `mode` (must include the file type
+    // bits' absence; 0644 and 0700 are the forms used).  Returns false on
+    // failure.  Only meaningful when has_posix_file_modes() is true.
+    bool set_file_mode(const std::filesystem::path& path, unsigned long mode);
+
+} // namespace dqvn_test
+
+#endif // DQVN_TEST_SUPPORT_H

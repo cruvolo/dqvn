@@ -12,15 +12,13 @@
 // owner-only (0600) and crash-safe (write a temporary, then rename() over the
 // target).
 //
-// Every test runs in a scratch directory made with mkdtemp() so two users on
-// the same host, or two test runs at once, never clash.  Permissions are
-// asserted only on POSIX: Windows has no mode bits (only the read-only
-// attribute), so the mode assertions are compiled out there.
+// Every test runs in a scratch directory made with dqvn_test::TempDir so two
+// users on the same host, or two test runs at once, never clash.  Permissions
+// are asserted only where the platform has POSIX mode bits: Windows has no mode
+// bits (only the read-only attribute), so those assertions are skipped there.
 
-#include <cerrno>
 #include <cstddef>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -28,14 +26,9 @@
 #include <vector>
 
 #include "Platform.h"
-#include "test_temp_dir.h"
+#include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
-
-#ifndef _WIN32
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
 namespace fs = std::filesystem;
 
@@ -49,17 +42,13 @@ namespace
                            std::istreambuf_iterator<char>());
     }
 
-#ifndef _WIN32
-    // The permission bits of `path`, or 07777 on failure.
+    // The permission bits of `path`.  Compiles on every platform; the calls
+    // are made only behind a has_posix_file_modes() check.
     unsigned
     permission_bits(const fs::path& path)
     {
-        struct stat st {};
-        if (::stat(path.c_str(), &st) != 0)
-            return 07777;
-        return static_cast<unsigned>(st.st_mode & 07777);
+        return static_cast<unsigned>(dqvn_test::file_mode_bits(path));
     }
-#endif
 
     // The number of entries directly inside `dir`.
     std::size_t
@@ -240,30 +229,30 @@ UtilFilesSuite::testWriteThrowsOnUnwritableDirectory()
 {
     // Running as root defeats permission checks, and Windows has no POSIX
     // directory permissions; skip there.
-#ifndef _WIN32
+    if (!dqvn_test::has_posix_file_modes())
+        return;
     if (dqvn::Platform::instance().is_root())
         return;
 
     dqvn_test::TempDir scratch("dqvn-util-files-");
     const fs::path dir = scratch.path() / "readonly";
     fs::create_directory(dir);
-    CPPUNIT_ASSERT_EQUAL(0, ::chmod(dir.c_str(), 0500));
+    CPPUNIT_ASSERT(dqvn_test::set_file_mode(dir, 0500));
 
     CPPUNIT_ASSERT_THROW(
         dqvn::Platform::instance().write_file_atomic((dir / "f").string(), "x"),
         std::runtime_error);
 
     // Let the destructor remove the directory again.
-    CPPUNIT_ASSERT_EQUAL(0, ::chmod(dir.c_str(), 0700));
-#else
-# error "This test needs to be ported to this platform."
-#endif
+    CPPUNIT_ASSERT(dqvn_test::set_file_mode(dir, 0700));
 }
 
 void
 UtilFilesSuite::testOwnerOnlyMode()
 {
-#ifndef _WIN32
+    if (!dqvn_test::has_posix_file_modes())
+        return;
+
     dqvn_test::TempDir scratch("dqvn-util-files-");
     const fs::path path = scratch.path() / "secret.json";
 
@@ -273,19 +262,18 @@ UtilFilesSuite::testOwnerOnlyMode()
 
     // A pre-existing world-readable file is tightened by the next write, not
     // merely left at whatever mode it had.
-    CPPUNIT_ASSERT_EQUAL(0, ::chmod(path.c_str(), 0644));
+    CPPUNIT_ASSERT(dqvn_test::set_file_mode(path, 0644));
     CPPUNIT_ASSERT_EQUAL(0644u, permission_bits(path));
     dqvn::Platform::instance().write_file_atomic(path.string(), "private key\n");
     CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
-#else
-# error "This test needs to be ported to this platform."
-#endif
 }
 
 void
 UtilFilesSuite::testDirectoryMode()
 {
-#ifndef _WIN32
+    if (!dqvn_test::has_posix_file_modes())
+        return;
+
     dqvn_test::TempDir scratch("dqvn-util-files-");
 
     // A directory this helper creates is 0755 so it can be traversed,
@@ -300,27 +288,23 @@ UtilFilesSuite::testDirectoryMode()
     CPPUNIT_ASSERT_EQUAL(0755u, permission_bits(scratch.path() / "x"));
     CPPUNIT_ASSERT_EQUAL(0755u, permission_bits(scratch.path() / "x" / "y"));
     CPPUNIT_ASSERT_EQUAL(0755u, permission_bits(deep));
-#else
-# error "This test needs to be ported to this platform."
-#endif
 }
 
 void
 UtilFilesSuite::testExistingDirectoryKeepsItsMode()
 {
-#ifndef _WIN32
+    if (!dqvn_test::has_posix_file_modes())
+        return;
+
     dqvn_test::TempDir scratch("dqvn-util-files-");
     const fs::path dir = scratch.path() / "existing";
     fs::create_directory(dir);
-    CPPUNIT_ASSERT_EQUAL(0, ::chmod(dir.c_str(), 0700));
+    CPPUNIT_ASSERT(dqvn_test::set_file_mode(dir, 0700));
 
     dqvn::Platform::instance().create_directories(dir.string());
     // The helper only sets the mode on directories it creates; an existing
     // directory may have been made deliberately with a different mode.
     CPPUNIT_ASSERT_EQUAL(0700u, permission_bits(dir));
-#else
-# error "This test needs to be ported to this platform."
-#endif
 }
 
 void
@@ -395,7 +379,9 @@ UtilFilesSuite::testCreateDirectoriesEmptyThrows()
 void
 UtilFilesSuite::testTrySetFilePermissions()
 {
-#ifndef _WIN32
+if (!dqvn_test::has_posix_file_modes())
+        return;
+
     dqvn_test::TempDir scratch("dqvn-util-files-");
     const fs::path path = scratch.path() / "perms";
     dqvn::Platform::instance().write_file_atomic(path.string(), "x");
@@ -407,9 +393,6 @@ UtilFilesSuite::testTrySetFilePermissions()
     // A missing file is a failure, reported as false rather than thrown.
     CPPUNIT_ASSERT(!dqvn::Platform::instance().make_file_private(
         (scratch.path() / "missing").string()));
-#else
-# error "This test needs to be ported to this platform."
-#endif
 }
 
 void

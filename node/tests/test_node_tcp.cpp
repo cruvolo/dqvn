@@ -829,7 +829,7 @@ public:
             CPPUNIT_ASSERT(proc.wait_for_output(
                 "hello_wait -> established (clientHello_v1", 3000));
         }
-        ::usleep(300 * 1000);
+        dqvn_test::sleep_ms(300);
 
         // A node-to-node connection, which relays messages to us.
         auto relay_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
@@ -933,7 +933,7 @@ public:
             client.send_all(make_client_hello_as("N_peernodea", attacker_kp));
             const auto both = recv_error_and_goodbye_payloads(client);
             CPPUNIT_ASSERT_EQUAL(34, both.first.at("errorNum").get<int>());
-            ::usleep(300 * 1000);
+            dqvn_test::sleep_ms(300);
         }
 
         // The relay hop: a node-to-node connection, which is what carries a
@@ -1716,6 +1716,12 @@ public:
 
     void testSignalShutdownSendsGoodbyeV1()
     {
+        // Windows has no cross-process SIGTERM, so the node cannot run the
+        // shutdown path whose goodbye_v1 this test inspects; see
+        // docs/windows-portability-and-signals.md.
+        if (!dqvn_test::supports_process_signals())
+            return;
+
         ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
             = test_keypair();
         TempConfigHome home;
@@ -1739,7 +1745,7 @@ public:
         // shouldReconnect=false, reason including "SIGTERM"), then stops.
         // The goodbye data is queued to the kernel TCP stack before
         // io_context::stop() so the client receives it.
-        ::kill(static_cast<pid_t>(proc.pid()), SIGTERM);
+        dqvn_test::terminate_process(proc.pid(), 5000);
 
         // Read the goodbye_v1 response.
         std::string response = client.recv_line();

@@ -9,9 +9,6 @@
 
 #include <boost/make_shared.hpp>
 
-// mkdtemp() is in unistd.h but not cstdlib on BSD systems.
-#include <unistd.h>
-
 namespace dqvn_ocm_test
 {
     using namespace dqvn;
@@ -56,45 +53,21 @@ namespace dqvn_ocm_test
 
     namespace
     {
-        // Create a unique scratch directory whose name starts with `prefix`
-        // and return it.  mkdtemp() makes the directory atomically and
-        // uniquely, so two test runs on one host (or two users) never share a
-        // path, which a fixed name under the temp directory would make them
-        // do.
-        fs::path
-        make_scratch_dir(const std::string& prefix)
-        {
-            std::string tmpl =
-                (fs::temp_directory_path() / (prefix + "-XXXXXX")).string();
-            std::vector<char> buf(tmpl.begin(), tmpl.end());
-            buf.push_back('\0');
-            if (::mkdtemp(buf.data()) == nullptr)
-                throw std::runtime_error("ScratchPeerCache: mkdtemp failed");
-            return fs::path(buf.data());
-        }
-
-        // Empty `dir` and return the path of the peer cache file inside it.
+        // The peer cache file inside a fresh scratch directory.  The TempDir
+        // creates the directory atomically and uniquely, so two test runs on
+        // one host (or two users) never share a path, which a fixed name under
+        // the temp directory would make them do.
         std::string
         make_scratch_cache_path(const fs::path& dir)
         {
-            fs::remove_all(dir);
-            fs::create_directories(dir);
             return (dir / "peers.json").string();
         }
     }
 
     ScratchPeerCache::ScratchPeerCache(const std::string& name)
-        : dir_(make_scratch_dir(name)),
-          cache_(make_scratch_cache_path(dir_))
+        : dir_(name),
+          cache_(make_scratch_cache_path(dir_.path()))
     {
-    }
-
-    ScratchPeerCache::~ScratchPeerCache()
-    {
-        // PeerCache writes only when one of its mutators is called, so the
-        // directory can go while the cache is still alive.
-        std::error_code ec;
-        fs::remove_all(dir_, ec);
     }
 
     ComponentState

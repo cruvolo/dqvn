@@ -85,7 +85,7 @@ public:
         // then consume the node's own NodeHello so the socket does not
         // back-pressure the node's writes.
         char discard[8192];
-        ::usleep(200 * 1000);
+        dqvn_test::sleep_ms(200);
         client.read_some(discard, sizeof(discard));
 
         const std::string reply = make_hello_frame("nodeHello_v1");
@@ -109,7 +109,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
 
         char discard[8192];
-        ::usleep(200 * 1000);
+        dqvn_test::sleep_ms(200);
         client.read_some(discard, sizeof(discard));
 
         const std::string reply = make_hello_frame("clientHello_v1");
@@ -132,7 +132,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
-        ::usleep(200 * 1000);
+        dqvn_test::sleep_ms(200);
 
         client.send_line("{not valid json");
         CPPUNIT_ASSERT(proc.wait_for_output("bad frame", 3000));
@@ -155,7 +155,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
-        ::usleep(200 * 1000);
+        dqvn_test::sleep_ms(200);
 
         // Send 1.1 MB with a trailing newline to force a complete frame.
         const std::string big = std::string(1100000, 'x') + "\n";
@@ -204,7 +204,7 @@ public:
         // Consume the node's NodeHello so the TCP receive window does not
         // back-pressure the node's writes.
         char discard[8192];
-        ::usleep(200 * 1000);
+        dqvn_test::sleep_ms(200);
         client.read_some(discard, sizeof(discard));
 
         // With helloTimeout=1, the node should log "hello timeout" and close
@@ -269,7 +269,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
-        ::usleep(500 * 1000);
+        dqvn_test::sleep_ms(500);
 
         // Read the raw message from the socket.  The node writes the
         // serialized Message as one line: compact JSON header with a
@@ -368,7 +368,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
 
         // Drain the node's own nodeHello.
-        ::usleep(300 * 1000);
+        dqvn_test::sleep_ms(300);
         c.recv_line();
 
         // Send our custom nodeHello_v1.
@@ -394,7 +394,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
 
         // Drain the node's own nodeHello.
-        ::usleep(300 * 1000);
+        dqvn_test::sleep_ms(300);
         client.recv_line();
 
         // Send a nodeHello_v1 with mismatched network params.
@@ -484,7 +484,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
 
         // Drain the node's own nodeHello.
-        ::usleep(300 * 1000);
+        dqvn_test::sleep_ms(300);
         client.recv_line();
 
         // Send our nodeHello_v1 with extra profiles.
@@ -532,6 +532,11 @@ class ConnectionTrackingSuite : public CppUnit::TestFixture
 public:
     void testUnidentifiedConnectionsAreNotRetained()
     {
+        // The diagnostic dump is raised with SIGUSR1, which Windows cannot
+        // deliver to another process; see docs/windows-portability-and-signals.md.
+        if (!dqvn_test::supports_process_signals())
+            return;
+
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
             {"--foreground", "--logstderr", "--debug", "--no-discovery",
@@ -558,7 +563,7 @@ public:
         // Ask for the diagnostic snapshot.  Every probe has closed by now, so
         // the table must hold nothing; a retained probe would show up as a
         // larger count here and this wait would time out.
-        ::kill(static_cast<pid_t>(proc.pid()), SIGUSR1);
+        dqvn_test::raise_diagnostic_trigger(proc.pid());
         CPPUNIT_ASSERT_MESSAGE(
             "a connection that never sent a usable hello was retained",
             proc.wait_for_output("diag: 0 tracked connections", 5000));
@@ -747,7 +752,7 @@ public:
                 "hello_wait -> established (nodeHello_v1, id=N_knownnodeid)",
                 3000));
         }
-        ::usleep(300 * 1000);
+        dqvn_test::sleep_ms(300);
 
         {
             TcpClient client(AF_INET, kTestPort);

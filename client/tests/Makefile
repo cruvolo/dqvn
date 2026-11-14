@@ -7,6 +7,8 @@ include $(TOPDIR)/makefiles/start.mk
 # include any outside component makefiles here
 include $(TOPDIR)/makefiles/libdqvn.mk
 include $(TOPDIR)/makefiles/lib/cppunit.mk
+include $(TOPDIR)/makefiles/lib/boost_asio.mk
+include $(TOPDIR)/makefiles/libdqvn_testsupport.mk
 
 TESTEXES_linux=dqvn-client-test$E
 TESTEXES_macos=dqvn-client-test$E
@@ -14,6 +16,7 @@ TESTEXES_windows=
 
 INCPATH += $(LIB_DQVN_INC)
 INCPATH += $(INC_CPPUNIT)
+INCPATH += $(LIB_DQVN_TESTSUPPORT_INC)
 
 # The tests are black-box: they spawn the sibling client binary and check its
 # stdout/stderr/exit code.  Hand the binary's path in so the tests stay
@@ -24,8 +27,9 @@ CPPFLAGS += -DDQVN_CLIENT_BIN='"$(TOPDIR)/client/src/$(OUTDIR)/dqvn-client$E"'
 
 dqvn-client-test$E_CXXFILES = test_client.cpp
 dqvn-client-test$E_OBJS = $(dqvn-client-test$E_CXXFILES:.cpp=$O)
-dqvn-client-test$E_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT)
+dqvn-client-test$E_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT) $(LIB_DQVN_TESTSUPPORT) $(LIB_BOOST_ASIO)
 dqvn-client-test$E_LDPATH = $(LIB_DQVN_LDPATH)
+dqvn-client-test$E_DEPS = $(LIB_DQVN_TESTSUPPORT_DEP)
 
 # include the main makefiles
 include $(TOPDIR)/makefiles/rules.mk

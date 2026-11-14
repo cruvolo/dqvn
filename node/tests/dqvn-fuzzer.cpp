@@ -23,11 +23,9 @@
 //   valid ClientHello frames during established-state tests.
 
 #include <algorithm>
-#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -39,14 +37,7 @@
 #include <utility>
 #include <vector>
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/types.h>
-#include <unistd.h>
+#include "test_support.h"
 
 #include <Base64.h>
 #include <ComponentState.h>
@@ -194,131 +185,53 @@ parse_target(const std::string& s, uint16_t default_port = 16230)
     return t;
 }
 
-// Copy of one resolved address, safe to use after freeaddrinfo.
-struct ResolvedAddr {
-    int family;
-    int socktype;
-    int protocol;
-    struct sockaddr_storage addr;
-    socklen_t addrlen;
-};
+// Connected TCP clients are heap-allocated behind a unique_ptr: the support
+// client owns its socket and is neither copyable nor movable, so a pointer is
+// what lets a test close and replace one mid-iteration.
+using Connection = std::unique_ptr<dqvn_test::TcpClient>;
 
-// Resolve host to a list of address candidates.
-static std::vector<ResolvedAddr>
-resolve(const std::string& host, uint16_t port)
-{
-    struct addrinfo hints;
-    ::memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-
-    struct addrinfo* ai = nullptr;
-    const int rc = ::getaddrinfo(host.c_str(),
-                                 std::to_string(port).c_str(),
-                                 &hints, &ai);
-    if (rc != 0 || !ai)
-        throw std::runtime_error("resolve(" + host + "): " +
-                                 ::gai_strerror(rc));
-
-    std::vector<ResolvedAddr> result;
-    for (struct addrinfo* p = ai; p != nullptr; p = p->ai_next) {
-        ResolvedAddr ra;
-        ra.family = p->ai_family;
-        ra.socktype = p->ai_socktype;
-        ra.protocol = p->ai_protocol;
-        ra.addrlen = std::min(static_cast<socklen_t>(sizeof(struct sockaddr_storage)),
-                              p->ai_addrlen);
-        ::memcpy(&ra.addr, p->ai_addr, ra.addrlen);
-        result.push_back(ra);
-    }
-    ::freeaddrinfo(ai);
-    return result;
-}
-
-// Create a TCP socket and connect.  Tries each resolved address in turn.
-static int
+// Connect to the target.  dqvn_test::TcpClient resolves the host (a name, an
+// IPv4 address, or an IPv6 literal), tries each address in turn, and retries
+// briefly on connection-refused before giving up with std::runtime_error.
+static Connection
 tcp_connect(const ParsedTarget& target)
 {
-    const auto addrs = resolve(target.host, target.port);
-    int last_err = 0;
-
-    for (const auto& ra : addrs) {
-        const int fd = ::socket(ra.family, ra.socktype, ra.protocol);
-        if (fd < 0) {
-            last_err = errno;
-            continue;
-        }
-        if (::connect(fd, reinterpret_cast<const struct sockaddr*>(&ra.addr),
-                      ra.addrlen) == 0) {
-            return fd;
-        }
-        last_err = errno;
-        ::close(fd);
-    }
-
-    throw std::runtime_error("connect(" + target.host + ":" +
-                             std::to_string(target.port) +
-                             "): " + std::strerror(last_err));
+    return std::make_unique<dqvn_test::TcpClient>(target.host, target.port);
 }
 
-// Send all bytes (with MSG_NOSIGNAL to avoid SIGPIPE on closed sockets).
-// Returns the number of bytes actually sent.  A short write due to EPIPE
-// or ECONNRESET is not an error: those just mean the peer closed the
-// connection (expected behavior for malformed input during fuzzing).
+// Send all bytes.  Returns the number of bytes actually written; a short write
+// means the peer closed, which is not an error while fuzzing (malformed input
+// makes the node close the connection).
 static std::size_t
-send_all(int fd, const std::string& data)
+send_all(dqvn_test::TcpClient& client, const std::string& data)
 {
-    std::size_t off = 0;
-    while (off < data.size()) {
-        const ssize_t n = ::send(fd, data.data() + off,
-                                  data.size() - off, MSG_NOSIGNAL);
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            if (errno == EPIPE || errno == ECONNRESET)
-                break;
-            throw std::runtime_error(std::string("send: ") +
-                                     std::strerror(errno));
-        }
-        off += static_cast<std::size_t>(n);
-    }
-    return off;
+    return client.try_send_all(data);
 }
 
 // Send data followed by '\n'.
 static void
-send_line(int fd, const std::string& data)
+send_line(dqvn_test::TcpClient& client, const std::string& data)
 {
-    send_all(fd, data);
-    send_all(fd, "\n");
+    send_all(client, data);
+    send_all(client, "\n");
 }
 
-// Read up to `len` bytes.  Returns the data read, or empty string on
-// EOF/error.  Uses poll() with a timeout so it does not hang.
+// Read whatever arrives within `timeout_ms`, or an empty string on timeout or
+// when the peer closes.
 static std::string
-read_some(int fd, int timeout_ms)
+read_some(dqvn_test::TcpClient& client, int timeout_ms)
 {
-    struct pollfd pfd;
-    pfd.fd = fd;
-    pfd.events = POLLIN;
-    const int pret = ::poll(&pfd, 1, timeout_ms);
-    if (pret <= 0)
-        return {};
-    char buf[65536];
-    const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
-    if (n <= 0)
-        return {};
-    return std::string(buf, static_cast<std::size_t>(n));
+    return client.read_some(timeout_ms);
 }
 
 // Read everything until the connection closes or timeout expires.
 static std::string
-drain_all(int fd, int timeout_ms)
+drain_all(dqvn_test::TcpClient& client, int timeout_ms)
 {
     std::string result;
     const int step = 100;
     for (int elapsed = 0; elapsed < timeout_ms; elapsed += step) {
-        std::string chunk = read_some(fd, step);
+        std::string chunk = read_some(client, step);
         if (chunk.empty())
             break;
         result += chunk;
@@ -332,8 +245,8 @@ static bool
 node_is_alive(const ParsedTarget& target)
 {
     try {
-        int fd = tcp_connect(target);
-        ::close(fd);
+        Connection conn = tcp_connect(target);
+        conn->close();
         return true;
     } catch (...) {
         return false;
@@ -446,14 +359,14 @@ pick_category()
     return 0;
 }
 
-// Safely close a connection (ignore errors).
+// Safely close a connection (ignore errors).  The FIN is sent first, as the
+// raw-socket version did, then the client releases the socket.
 static void
-safe_close(int& fd)
+safe_close(Connection& conn)
 {
-    if (fd >= 0) {
-        ::shutdown(fd, SHUT_RDWR);
-        ::close(fd);
-        fd = -1;
+    if (conn) {
+        conn->shutdown();
+        conn.reset();
     }
 }
 
@@ -464,14 +377,14 @@ safe_close(int& fd)
 // Consume the node's NodeHello (sent immediately on accept).  This prevents
 // back-pressure on the node's TCP send buffer.
 static void
-consume_node_hello(int fd)
+consume_node_hello(dqvn_test::TcpClient& client)
 {
     // The NodeHello is a single JSON line ending with '\n'.  It's typically
     // a few KB at most.  Read with a short timeout.
     std::string data;
     const int step = 50;
     for (int elapsed = 0; elapsed < 2000; elapsed += step) {
-        std::string chunk = read_some(fd, step);
+        std::string chunk = read_some(client, step);
         if (!chunk.empty()) {
             data += chunk;
             if (data.find('\n') != std::string::npos)
@@ -530,19 +443,19 @@ test_binary_garbage(const ParsedTarget& target)
                                  "all 0xFF";
     r.data_sent = escape_for_display(payload);
 
-    int fd = -1;
+    Connection conn;
     try {
-        fd = tcp_connect(target);
-        ::usleep(200 * 1000); // Let node set up read handler
-        send_all(fd, payload);
-        std::string resp = drain_all(fd, 3000);
+        conn = tcp_connect(target);
+        dqvn_test::sleep_ms(200); // Let node set up read handler
+        send_all(*conn, payload);
+        std::string resp = drain_all(*conn, 3000);
         r.observed = escape_for_display(resp);
         r.passed = true;
     } catch (const std::exception& e) {
         r.passed = false;
         r.error_details = e.what();
     }
-    safe_close(fd);
+    safe_close(conn);
     return r;
 }
 
@@ -605,20 +518,20 @@ test_valid_json_not_dqvn(const ParsedTarget& target)
     r.description = desc;
     r.data_sent = escape_for_display(json);
 
-    int fd = -1;
+    Connection conn;
     try {
-        fd = tcp_connect(target);
-        consume_node_hello(fd);
-        ::usleep(100 * 1000);
-        send_line(fd, json);
-        std::string resp = drain_all(fd, 3000);
+        conn = tcp_connect(target);
+        consume_node_hello(*conn);
+        dqvn_test::sleep_ms(100);
+        send_line(*conn, json);
+        std::string resp = drain_all(*conn, 3000);
         r.observed = escape_for_display(resp);
         r.passed = true;
     } catch (const std::exception& e) {
         r.passed = false;
         r.error_details = e.what();
     }
-    safe_close(fd);
+    safe_close(conn);
     return r;
 }
 
@@ -664,19 +577,19 @@ test_oversized_frame(const ParsedTarget& target)
     r.description = desc;
     r.data_sent = "[truncated: " + std::to_string(payload.size()) + " bytes]";
 
-    int fd = -1;
+    Connection conn;
     try {
-        fd = tcp_connect(target);
-        ::usleep(200 * 1000);
-        send_all(fd, payload);
-        std::string resp = drain_all(fd, 3000);
+        conn = tcp_connect(target);
+        dqvn_test::sleep_ms(200);
+        send_all(*conn, payload);
+        std::string resp = drain_all(*conn, 3000);
         r.observed = escape_for_display(resp);
         r.passed = true;
     } catch (const std::exception& e) {
         r.passed = false;
         r.error_details = e.what();
     }
-    safe_close(fd);
+    safe_close(conn);
     return r;
 }
 
@@ -871,20 +784,20 @@ test_almost_valid_hello(const ParsedTarget& target)
     r.description = desc;
     r.data_sent = escape_for_display(frame);
 
-    int fd = -1;
+    Connection conn;
     try {
-        fd = tcp_connect(target);
-        consume_node_hello(fd);
-        ::usleep(100 * 1000);
-        send_line(fd, frame);
-        std::string resp = drain_all(fd, 3000);
+        conn = tcp_connect(target);
+        consume_node_hello(*conn);
+        dqvn_test::sleep_ms(100);
+        send_line(*conn, frame);
+        std::string resp = drain_all(*conn, 3000);
         r.observed = escape_for_display(resp);
         r.passed = true;
     } catch (const std::exception& e) {
         r.passed = false;
         r.error_details = e.what();
     }
-    safe_close(fd);
+    safe_close(conn);
     return r;
 }
 
@@ -1134,26 +1047,26 @@ test_established_attack(const ParsedTarget& target)
     r.description = desc;
     r.data_sent = escape_for_display(frame);
 
-    int fd = -1;
+    Connection conn;
     try {
-        fd = tcp_connect(target);
-        consume_node_hello(fd);
-        ::usleep(200 * 1000);
+        conn = tcp_connect(target);
+        consume_node_hello(*conn);
+        dqvn_test::sleep_ms(200);
 
         // Send a valid ClientHello to transition to established.
-        send_all(fd, fixture.client_hello_frame);
-        ::usleep(300 * 1000);
+        send_all(*conn, fixture.client_hello_frame);
+        dqvn_test::sleep_ms(300);
 
         // Now send the attack payload.
-        send_line(fd, frame);
-        std::string resp = drain_all(fd, 3000);
+        send_line(*conn, frame);
+        std::string resp = drain_all(*conn, 3000);
         r.observed = escape_for_display(resp);
         r.passed = true;
     } catch (const std::exception& e) {
         r.passed = false;
         r.error_details = e.what();
     }
-    safe_close(fd);
+    safe_close(conn);
     return r;
 }
 
@@ -1261,20 +1174,20 @@ test_json_toxicity(const ParsedTarget& target)
     r.description = desc;
     r.data_sent = escape_for_display(json);
 
-    int fd = -1;
+    Connection conn;
     try {
-        fd = tcp_connect(target);
-        consume_node_hello(fd);
-        ::usleep(100 * 1000);
-        send_line(fd, json);
-        std::string resp = drain_all(fd, 3000);
+        conn = tcp_connect(target);
+        consume_node_hello(*conn);
+        dqvn_test::sleep_ms(100);
+        send_line(*conn, json);
+        std::string resp = drain_all(*conn, 3000);
         r.observed = escape_for_display(resp);
         r.passed = true;
     } catch (const std::exception& e) {
         r.passed = false;
         r.error_details = e.what();
     }
-    safe_close(fd);
+    safe_close(conn);
     return r;
 }
 
@@ -1375,20 +1288,20 @@ test_protocol_edge(const ParsedTarget& target)
     r.description = desc;
     r.data_sent = escape_for_display(frame);
 
-    int fd = -1;
+    Connection conn;
     try {
-        fd = tcp_connect(target);
-        consume_node_hello(fd);
-        ::usleep(100 * 1000);
-        send_line(fd, frame);
-        std::string resp = drain_all(fd, 3000);
+        conn = tcp_connect(target);
+        consume_node_hello(*conn);
+        dqvn_test::sleep_ms(100);
+        send_line(*conn, frame);
+        std::string resp = drain_all(*conn, 3000);
         r.observed = escape_for_display(resp);
         r.passed = true;
     } catch (const std::exception& e) {
         r.passed = false;
         r.error_details = e.what();
     }
-    safe_close(fd);
+    safe_close(conn);
     return r;
 }
 
@@ -1403,13 +1316,13 @@ test_connection_abuse(const ParsedTarget& target)
 
     TestResult r;
     r.category = "connection_abuse";
-    int fd = -1;
+    Connection conn;
 
     try {
         switch (v) {
             case 0: { // Connect and immediately close (no data sent)
-                fd = tcp_connect(target);
-                ::usleep(100 * 1000);
+                conn = tcp_connect(target);
+                dqvn_test::sleep_ms(100);
                 r.description = "connect and immediately close";
                 r.passed = true;
                 break;
@@ -1417,56 +1330,56 @@ test_connection_abuse(const ParsedTarget& target)
             case 1: { // Slow drip: one byte at a time with delays
                 std::uniform_int_distribution<std::size_t> len_dist(10, 200);
                 std::string data = rand_printable_ascii(len_dist(rng));
-                fd = tcp_connect(target);
-                consume_node_hello(fd);
-                ::usleep(100 * 1000);
+                conn = tcp_connect(target);
+                consume_node_hello(*conn);
+                dqvn_test::sleep_ms(100);
                 for (char c : data) {
-                    ::send(fd, &c, 1, MSG_NOSIGNAL);
-                    ::usleep(static_cast<useconds_t>(rand_int(1000, 50000)));
+                    send_all(*conn, std::string(1, c));
+                    dqvn_test::sleep_ms(rand_int(1, 50));
                 }
-                ::usleep(500 * 1000);
+                dqvn_test::sleep_ms(500);
                 r.description = "slow drip one byte at a time";
                 r.passed = true;
                 break;
             }
             case 2: { // Partial frame (no newline), then close
                 std::string partial = "{\"msgId\":\"test\"";
-                fd = tcp_connect(target);
-                consume_node_hello(fd);
-                ::usleep(100 * 1000);
-                send_all(fd, partial);
-                ::usleep(500 * 1000);
+                conn = tcp_connect(target);
+                consume_node_hello(*conn);
+                dqvn_test::sleep_ms(100);
+                send_all(*conn, partial);
+                dqvn_test::sleep_ms(500);
                 r.description = "partial frame without newline";
                 r.passed = true;
                 break;
             }
             case 3: { // Two rapid connections in sequence
                 for (int i = 0; i < 2; ++i) {
-                    int f2 = tcp_connect(target);
-                    ::usleep(50 * 1000);
-                    ::shutdown(f2, SHUT_RDWR);
-                    ::close(f2);
+                    Connection f2 = tcp_connect(target);
+                    dqvn_test::sleep_ms(50);
+                    f2->shutdown();
+                    f2.reset();
                 }
                 r.description = "two rapid connections";
                 r.passed = true;
                 break;
             }
             case 4: { // Send empty line
-                fd = tcp_connect(target);
-                consume_node_hello(fd);
-                ::usleep(100 * 1000);
-                send_line(fd, "");
-                ::usleep(500 * 1000);
+                conn = tcp_connect(target);
+                consume_node_hello(*conn);
+                dqvn_test::sleep_ms(100);
+                send_line(*conn, "");
+                dqvn_test::sleep_ms(500);
                 r.description = "empty line";
                 r.passed = true;
                 break;
             }
             case 5: { // Send only LF
-                fd = tcp_connect(target);
-                consume_node_hello(fd);
-                ::usleep(100 * 1000);
-                send_all(fd, "\n");
-                ::usleep(500 * 1000);
+                conn = tcp_connect(target);
+                consume_node_hello(*conn);
+                dqvn_test::sleep_ms(100);
+                send_all(*conn, "\n");
+                dqvn_test::sleep_ms(500);
                 r.description = "bare LF";
                 r.passed = true;
                 break;
@@ -1476,7 +1389,7 @@ test_connection_abuse(const ParsedTarget& target)
         r.passed = false;
         r.error_details = e.what();
     }
-    safe_close(fd);
+    safe_close(conn);
     return r;
 }
 
@@ -1520,25 +1433,25 @@ test_multi_frame(const ParsedTarget& target)
             payload = part1;
             desc = "JSON split across two sends (msgId split)";
             // We'll handle the two-part send in the test body.
-            int fd = -1;
+            Connection conn;
             try {
-                fd = tcp_connect(target);
-                consume_node_hello(fd);
-                ::usleep(100 * 1000);
-                send_all(fd, part1);
-                ::usleep(rand_int(10, 500) * 1000);
-                send_all(fd, part2);
-                ::usleep(500 * 1000);
+                conn = tcp_connect(target);
+                consume_node_hello(*conn);
+                dqvn_test::sleep_ms(100);
+                send_all(*conn, part1);
+                dqvn_test::sleep_ms(rand_int(10, 500));
+                send_all(*conn, part2);
+                dqvn_test::sleep_ms(500);
             } catch (const std::exception& e) {
                 TestResult r2;
                 r2.category = "multi_frame";
                 r2.description = desc;
                 r2.passed = false;
                 r2.error_details = e.what();
-                safe_close(fd);
+                safe_close(conn);
                 return r2;
             }
-            safe_close(fd);
+            safe_close(conn);
 
             TestResult r2;
             r2.category = "multi_frame";
@@ -1582,20 +1495,20 @@ test_multi_frame(const ParsedTarget& target)
     r.description = desc;
     r.data_sent = escape_for_display(payload);
 
-    int fd = -1;
+    Connection conn;
     try {
-        fd = tcp_connect(target);
-        consume_node_hello(fd);
-        ::usleep(100 * 1000);
-        send_all(fd, payload);
-        std::string resp = drain_all(fd, 3000);
+        conn = tcp_connect(target);
+        consume_node_hello(*conn);
+        dqvn_test::sleep_ms(100);
+        send_all(*conn, payload);
+        std::string resp = drain_all(*conn, 3000);
         r.observed = escape_for_display(resp);
         r.passed = true;
     } catch (const std::exception& e) {
         r.passed = false;
         r.error_details = e.what();
     }
-    safe_close(fd);
+    safe_close(conn);
     return r;
 }
 
@@ -1664,20 +1577,20 @@ test_frame_violations(const ParsedTarget& target)
     r.description = desc;
     r.data_sent = escape_for_display(frame);
 
-    int fd = -1;
+    Connection conn;
     try {
-        fd = tcp_connect(target);
-        consume_node_hello(fd);
-        ::usleep(100 * 1000);
-        send_all(fd, frame);
-        std::string resp = drain_all(fd, 3000);
+        conn = tcp_connect(target);
+        consume_node_hello(*conn);
+        dqvn_test::sleep_ms(100);
+        send_all(*conn, frame);
+        std::string resp = drain_all(*conn, 3000);
         r.observed = escape_for_display(resp);
         r.passed = true;
     } catch (const std::exception& e) {
         r.passed = false;
         r.error_details = e.what();
     }
-    safe_close(fd);
+    safe_close(conn);
     return r;
 }
 
@@ -1875,20 +1788,20 @@ test_malformed_base64(const ParsedTarget& target)
     r.description = desc;
     r.data_sent = escape_for_display(frame);
 
-    int fd = -1;
+    Connection conn;
     try {
-        fd = tcp_connect(target);
-        consume_node_hello(fd);
-        ::usleep(100 * 1000);
-        send_line(fd, frame);
-        std::string resp = drain_all(fd, 3000);
+        conn = tcp_connect(target);
+        consume_node_hello(*conn);
+        dqvn_test::sleep_ms(100);
+        send_line(*conn, frame);
+        std::string resp = drain_all(*conn, 3000);
         r.observed = escape_for_display(resp);
         r.passed = true;
     } catch (const std::exception& e) {
         r.passed = false;
         r.error_details = e.what();
     }
-    safe_close(fd);
+    safe_close(conn);
     return r;
 }
 
@@ -1977,20 +1890,20 @@ test_utf8_encoding(const ParsedTarget& target)
     r.description = desc;
     r.data_sent = escape_for_display(frame);
 
-    int fd = -1;
+    Connection conn;
     try {
-        fd = tcp_connect(target);
-        consume_node_hello(fd);
-        ::usleep(100 * 1000);
-        send_line(fd, frame);
-        std::string resp = drain_all(fd, 3000);
+        conn = tcp_connect(target);
+        consume_node_hello(*conn);
+        dqvn_test::sleep_ms(100);
+        send_line(*conn, frame);
+        std::string resp = drain_all(*conn, 3000);
         r.observed = escape_for_display(resp);
         r.passed = true;
     } catch (const std::exception& e) {
         r.passed = false;
         r.error_details = e.what();
     }
-    safe_close(fd);
+    safe_close(conn);
     return r;
 }
 
@@ -2139,20 +2052,20 @@ test_field_mutation(const ParsedTarget& target)
     r.description = desc;
     r.data_sent = escape_for_display(frame);
 
-    int fd = -1;
+    Connection conn;
     try {
-        fd = tcp_connect(target);
-        consume_node_hello(fd);
-        ::usleep(100 * 1000);
-        send_line(fd, frame);
-        std::string resp = drain_all(fd, 3000);
+        conn = tcp_connect(target);
+        consume_node_hello(*conn);
+        dqvn_test::sleep_ms(100);
+        send_line(*conn, frame);
+        std::string resp = drain_all(*conn, 3000);
         r.observed = escape_for_display(resp);
         r.passed = true;
     } catch (const std::exception& e) {
         r.passed = false;
         r.error_details = e.what();
     }
-    safe_close(fd);
+    safe_close(conn);
     return r;
 }
 
@@ -2349,20 +2262,20 @@ test_node_hello_type_mutation(const ParsedTarget& target)
     r.description = desc;
     r.data_sent = escape_for_display(frame);
 
-    int fd = -1;
+    Connection conn;
     try {
-        fd = tcp_connect(target);
-        consume_node_hello(fd);
-        ::usleep(100 * 1000);
-        send_line(fd, frame);
-        std::string resp = drain_all(fd, 3000);
+        conn = tcp_connect(target);
+        consume_node_hello(*conn);
+        dqvn_test::sleep_ms(100);
+        send_line(*conn, frame);
+        std::string resp = drain_all(*conn, 3000);
         r.observed = escape_for_display(resp);
         r.passed = true;
     } catch (const std::exception& e) {
         r.passed = false;
         r.error_details = e.what();
     }
-    safe_close(fd);
+    safe_close(conn);
     return r;
 }
 

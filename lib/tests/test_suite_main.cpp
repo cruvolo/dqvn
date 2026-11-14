@@ -15,10 +15,10 @@
 #include <set>
 #include <sstream>
 #include <string>
-#include <unistd.h>
 
 #include "libdqvn.h"
 #include "Util.h"
+#include "test_support.h"
 
 #include <cppunit/CompilerOutputter.h>
 #include <cppunit/Test.h>
@@ -143,7 +143,7 @@ class VerboseProgressListener : public CppUnit::TestListener
 {
 public:
     VerboseProgressListener()
-        : color_(::isatty(::fileno(stdout)) != 0)
+        : color_(dqvn_test::stdout_is_tty())
     {
     }
 

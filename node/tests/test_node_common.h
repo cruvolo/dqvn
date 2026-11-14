@@ -17,34 +17,26 @@
 
 #include <algorithm>
 #include <atomic>
-#include <thread>
-#include <cerrno>
-#include <csignal>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/select.h>
-#include <sys/socket.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <boost/asio/ip/address.hpp>
+
+#include "test_support.h"
 
 #include <Base64.h>
 #include <Message.h>
@@ -76,128 +68,54 @@ inline constexpr const char* kTestClientId = "C_testclient1";
 struct CommandResult
 {
     int exit_code = -1;
-    pid_t pid = -1;
+    long pid = -1;
     std::string out;
     std::string err;
 };
 
-// A running child process with capture pipes.  The node is a daemon: once it
-// has started it runs its event loop (the TCP listener) forever, so the tests
-// cannot wait for it to exit on its own.  This class spawns the child, polls
-// its stdout/stderr for expected log lines, and terminates it cleanly with
-// SIGTERM (SIGKILL if it lingers).  It is movable but not copyable; the
-// destructor always reaps the child.
+// A running child process with captured stdout and stderr.  The node is a
+// daemon: once it has started it runs its event loop (the TCP listener)
+// forever, so the tests cannot wait for it to exit on its own.  This wraps the
+// portable dqvn_test::ChildProcess -- which spawns the child, captures both
+// streams, and stops it (SIGTERM on POSIX, TerminateProcess on Windows) -- and
+// keeps the accessor names the suites already use.  It is movable but not
+// copyable; the wrapped child is stopped when this goes out of scope.
 class NodeProcess
 {
 public:
-    explicit NodeProcess(const std::vector<std::string>& argv);
+    explicit NodeProcess(const std::vector<std::string>& argv,
+                         const std::map<std::string, std::string>& env = {});
     ~NodeProcess();
 
     NodeProcess(const NodeProcess&) = delete;
     NodeProcess& operator=(const NodeProcess&) = delete;
     NodeProcess(NodeProcess&& other) noexcept;
+    NodeProcess& operator=(NodeProcess&& other) noexcept;
 
-    // Poll both capture pipes until `needle` appears in stdout or stderr, or
-    // timeout_ms elapses.  Returns true if found.
+    // Poll both capture streams until `needle` appears in stdout or stderr,
+    // or timeout_ms elapses.  Returns true if found.
     bool wait_for_output(const std::string& needle, int timeout_ms);
 
-    // Wait for the child to exit on its own and both pipes to drain to EOF,
-    // or timeout_ms elapses.  Returns the exit code, or -1 on timeout.
+    // Wait for the child to exit on its own and both streams to reach EOF, or
+    // timeout_ms elapses.  Returns the exit code, or -1 on timeout.
     int wait_exit(int timeout_ms);
 
-    // Send SIGTERM and wait up to timeout_ms for a clean exit (SIGKILL if it
-    // lingers).  Returns the exit code.
+    // Stop the child and wait up to timeout_ms for it to exit.  Returns the
+    // exit code.
     int terminate(int timeout_ms);
 
-    bool running() const { return running_; }
-    long pid() const { return pid_; }
-    int exit_code() const { return exit_code_; }
-    const std::string& out() const { return out_; }
-    const std::string& err() const { return err_; }
+    bool running() const { return child_.running(); }
+    long pid() const { return child_.pid(); }
+    int exit_code() const { return child_.exit_code(); }
+
+    // The captured output so far.  The streams are pumped first, so the
+    // returned text is current.
+    const std::string& out() { return child_.out(); }
+    const std::string& err() { return child_.err(); }
 
 private:
-    // Poll both pipes for up to timeout_ms, draining into out_/err_, until
-    // `done` is satisfied; returns done().
-    template <typename Predicate>
-    bool drain_until(Predicate done, int timeout_ms);
-
-    // Nonblocking waitpid(WNOHANG); records the exit code and clears running_.
-    void reap();
-
-    long pid_ = -1;
-    int out_fd_ = -1;
-    int err_fd_ = -1;
-    std::string out_;
-    std::string err_;
-    bool running_ = true;
-    int exit_code_ = -1;
+    dqvn_test::ChildProcess child_;
 };
-
-// Poll both capture pipes for up to timeout_ms, draining into out_/err_, until
-// `done` is satisfied; returns done().
-template <typename Predicate>
-bool
-NodeProcess::drain_until(Predicate done, int timeout_ms)
-{
-    const int step_ms = 20;
-    for (int elapsed = 0; elapsed < timeout_ms; elapsed += step_ms) {
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        int maxfd = -1;
-        if (out_fd_ >= 0) {
-            FD_SET(out_fd_, &rfds);
-            maxfd = std::max(maxfd, out_fd_);
-        }
-        if (err_fd_ >= 0) {
-            FD_SET(err_fd_, &rfds);
-            maxfd = std::max(maxfd, err_fd_);
-        }
-        if (maxfd < 0) {
-            // Both pipes at EOF, so no more output can arrive.  The child may
-            // not be a reapable zombie quite yet, so wait it out rather than
-            // giving up.
-            reap();
-            if (done())
-                return true;
-            ::usleep(static_cast<useconds_t>(step_ms) * 1000);
-            continue;
-        }
-        struct timeval tv;
-        tv.tv_sec = 0;
-        tv.tv_usec = static_cast<suseconds_t>(step_ms) * 1000;
-        const int rc = ::select(maxfd + 1, &rfds, nullptr, nullptr, &tv);
-        if (rc < 0) {
-            if (errno == EINTR)
-                continue;
-            break;
-        }
-        char buf[4096];
-        if (rc > 0) {
-            if (out_fd_ >= 0 && FD_ISSET(out_fd_, &rfds)) {
-                const ssize_t n = ::read(out_fd_, buf, sizeof(buf));
-                if (n > 0)
-                    out_.append(buf, static_cast<size_t>(n));
-                else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
-                    ::close(out_fd_);
-                    out_fd_ = -1;
-                }
-            }
-            if (err_fd_ >= 0 && FD_ISSET(err_fd_, &rfds)) {
-                const ssize_t n = ::read(err_fd_, buf, sizeof(buf));
-                if (n > 0)
-                    err_.append(buf, static_cast<size_t>(n));
-                else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
-                    ::close(err_fd_);
-                    err_fd_ = -1;
-                }
-            }
-        }
-        reap();
-        if (done())
-            return true;
-    }
-    return done();
-}
 
 // A temporary directory, removed on destruction, used to point the node's
 // config directory at a scratch location.  Every test that starts the node
@@ -211,20 +129,9 @@ class TempConfigHome
 {
 public:
     TempConfigHome()
+        : dir_("dqvn-node-test-")
+        , path_(dir_.path().string())
     {
-        const std::string tmpl =
-            std::string(P_tmpdir) + "/dqvn-node-test-XXXXXX";
-        std::vector<char> buf(tmpl.begin(), tmpl.end());
-        buf.push_back('\0');
-        if (::mkdtemp(buf.data()) == nullptr)
-            throw std::runtime_error("TempConfigHome: mkdtemp failed");
-        path_ = buf.data();
-    }
-
-    ~TempConfigHome()
-    {
-        std::error_code ec;
-        std::filesystem::remove_all(path_, ec);
     }
 
     const std::string& path() const
@@ -233,6 +140,7 @@ public:
     }
 
 private:
+    dqvn_test::TempDir dir_;
     std::string path_;
 };
 
@@ -271,115 +179,76 @@ private:
     std::thread thread_;
 };
 
-// Open a TCP connection to `family` loopback on `port`, retrying briefly on
-// connection-refused while the freshly spawned node brings its listener up.
-// Returns the connected descriptor.
-int connect_loopback(int family, uint16_t port);
-
 // A small blocking TCP client used to poke the node's listener in the
 // connection tests.  The node discards everything, so the client just sends
-// and closes.
+// and closes.  Thin wrapper over dqvn_test::TcpClient with the line and
+// read-some helpers the tests already use.
 class TcpClient
 {
 public:
     TcpClient(int family, uint16_t port)
-        : fd_(connect_loopback(family, port))
+        : client_(std::make_unique<dqvn_test::TcpClient>(family, port))
     {
     }
 
-    ~TcpClient()
-    {
-        close();
-    }
+    ~TcpClient() = default;
+
+    TcpClient(const TcpClient&) = delete;
+    TcpClient& operator=(const TcpClient&) = delete;
+    TcpClient(TcpClient&& other) noexcept = default;
+    TcpClient& operator=(TcpClient&& other) noexcept = default;
 
     void send_all(const std::string& data)
     {
-        std::size_t off = 0;
-        while (off < data.size()) {
-            const ssize_t n =
-                ::send(fd_, data.data() + off, data.size() - off, MSG_NOSIGNAL);
-            if (n < 0)
-                throw std::runtime_error("TcpClient: send() failed: " +
-                                         std::string(std::strerror(errno)));
-            off += static_cast<std::size_t>(n);
-        }
+        client_->send_all(data);
     }
 
     // Send data followed by '\n', so the node's async_read_until sees a
     // complete line-delimited frame.
     void send_line(const std::string& data)
     {
-        send_all(data);
-        send_all("\n");
+        client_->send_line(data);
     }
 
-    // Read up to `len` bytes from the socket (blocking).  Returns the number
-    // of bytes actually read, or 0 on close/error.  Non-blocking reads are
-    // not needed for the test's single-threaded client.
+    // Read up to `len` bytes from the socket, returning the number of bytes
+    // actually read, or 0 when nothing arrives before the default timeout.
     std::size_t read_some(void* buf, std::size_t len)
     {
-        const ssize_t n = ::recv(fd_, buf, len, 0);
-        if (n <= 0)
-            return 0;
-        return static_cast<std::size_t>(n);
+        const std::string data = client_->read_some(kDefaultRecvTimeoutMs);
+        const std::size_t n = std::min(len, data.size());
+        if (n > 0)
+            std::memcpy(buf, data.data(), n);
+        return n;
     }
 
     void close()
     {
-        if (fd_ >= 0) {
-            ::close(fd_);
-            fd_ = -1;
-        }
+        if (client_)
+            client_->close();
     }
 
     // Read one line-delimited frame (up to '\n') from the socket.  Returns
-    // the line without the trailing newline.  Uses an internal buffer so
-    // excess data beyond the first newline is preserved across calls --
-    // important when recv() returns both the header and payload lines in
-    // a single read.  Throws if the connection closes or no data arrives
-    // within the poll timeout.
+    // the line without the trailing newline.  Throws if the connection closes
+    // or no data arrives within the timeout.
     std::string recv_line()
     {
         return recv_line(kDefaultRecvTimeoutMs);
     }
 
-    // As recv_line(), with an explicit poll timeout.  The tests that assert a
+    // As recv_line(), with an explicit timeout.  The tests that assert a
     // frame did *not* arrive pass a short one: the wait is what the assertion
     // costs, and nothing can make a frame the node never sends appear later.
     std::string recv_line(int timeout_ms)
     {
-        // Search the existing buffer for a newline first.
-        for (;;) {
-            const std::size_t nl = recv_buf_.find('\n');
-            if (nl != std::string::npos) {
-                std::string line = recv_buf_.substr(0, nl);
-                recv_buf_.erase(0, nl + 1);
-                return line;
-            }
-            // No complete line in the buffer; read more data from the socket.
-            struct pollfd pfd;
-            pfd.fd = fd_;
-            pfd.events = POLLIN;
-            const int pret = ::poll(&pfd, 1, timeout_ms);
-            if (pret < 0)
-                throw std::runtime_error("TcpClient: poll() failed");
-            if (pret == 0)
-                throw std::runtime_error("TcpClient: timeout waiting for newline");
-            char buf[4096];
-            const ssize_t n = ::recv(fd_, buf, sizeof(buf), 0);
-            if (n <= 0)
-                throw std::runtime_error("TcpClient: connection closed before newline");
-            recv_buf_.append(buf, static_cast<std::size_t>(n));
-        }
+        return client_->recv_line(timeout_ms);
     }
 
-    // The default poll timeout for recv_line(): generous, since the peer is a
-    // real process on loopback and the wait only has to outlast its scheduling.
+    // The default timeout for recv_line(): generous, since the peer is a real
+    // process on loopback and the wait only has to outlast its scheduling.
     static constexpr int kDefaultRecvTimeoutMs = 3000;
 
 private:
-    int fd_ = -1;
-    std::string recv_buf_;       // Buffer for inter-recv_line overflow data.
+    std::unique_ptr<dqvn_test::TcpClient> client_;
 };
 
 // A single-connection listening socket that stands in for a peer node.  The
@@ -389,76 +258,25 @@ class FakePeerServer
 {
 public:
     explicit FakePeerServer(uint16_t port)
+        : listener_(AF_INET, port, 4)
     {
-        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-        if (listen_fd_ < 0)
-            throw std::runtime_error("FakePeerServer: socket() failed");
-        const int one = 1;
-        ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        sockaddr_in sa{};
-        sa.sin_family = AF_INET;
-        sa.sin_port = htons(port);
-        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        if (::bind(listen_fd_, reinterpret_cast<const sockaddr*>(&sa),
-                   sizeof(sa)) != 0) {
-            const int e = errno;
-            ::close(listen_fd_);
-            listen_fd_ = -1;
-            throw std::runtime_error("FakePeerServer: bind() failed: " +
-                                     std::string(std::strerror(e)));
-        }
-        if (::listen(listen_fd_, 4) != 0) {
-            ::close(listen_fd_);
-            listen_fd_ = -1;
-            throw std::runtime_error("FakePeerServer: listen() failed");
-        }
     }
 
-    ~FakePeerServer()
-    {
-        close();
-        if (listen_fd_ >= 0)
-            ::close(listen_fd_);
-    }
+    FakePeerServer(const FakePeerServer&) = delete;
+    FakePeerServer& operator=(const FakePeerServer&) = delete;
 
     // Accept one connection, waiting up to timeout_ms.  Returns false on
     // timeout.
     bool accept_one(int timeout_ms)
     {
-        struct pollfd pfd;
-        pfd.fd = listen_fd_;
-        pfd.events = POLLIN;
-        if (::poll(&pfd, 1, timeout_ms) <= 0)
-            return false;
-        conn_fd_ = ::accept(listen_fd_, nullptr, nullptr);
-        return conn_fd_ >= 0;
+        return listener_.accept_one(timeout_ms);
     }
 
     // Read one '\n'-terminated frame, waiting up to timeout_ms for data.
+    // Throws on timeout or when the peer closes, as the tests expect.
     std::string recv_line(int timeout_ms)
     {
-        for (;;) {
-            const std::size_t nl = recv_buf_.find('\n');
-            if (nl != std::string::npos) {
-                std::string line = recv_buf_.substr(0, nl);
-                recv_buf_.erase(0, nl + 1);
-                return line;
-            }
-            struct pollfd pfd;
-            pfd.fd = conn_fd_;
-            pfd.events = POLLIN;
-            const int pret = ::poll(&pfd, 1, timeout_ms);
-            if (pret < 0)
-                throw std::runtime_error("FakePeerServer: poll() failed");
-            if (pret == 0)
-                throw std::runtime_error(
-                    "FakePeerServer: timeout waiting for a frame");
-            char buf[4096];
-            const ssize_t n = ::recv(conn_fd_, buf, sizeof(buf), 0);
-            if (n <= 0)
-                throw std::runtime_error("FakePeerServer: connection closed");
-            recv_buf_.append(buf, static_cast<std::size_t>(n));
-        }
+        return listener_.recv_line(timeout_ms);
     }
 
     // Write `data` verbatim.  Message::serialize() already ends with a newline,
@@ -466,28 +284,17 @@ public:
     // that the peer's read loop treats as a malformed frame.
     void send_all(const std::string& data)
     {
-        std::size_t off = 0;
-        while (off < data.size()) {
-            const ssize_t n = ::send(conn_fd_, data.data() + off,
-                                     data.size() - off, MSG_NOSIGNAL);
-            if (n < 0)
-                throw std::runtime_error("FakePeerServer: send() failed");
-            off += static_cast<std::size_t>(n);
-        }
+        listener_.send_all(data);
     }
 
+    // Close the accepted connection, keeping the listener open.
     void close()
     {
-        if (conn_fd_ >= 0) {
-            ::close(conn_fd_);
-            conn_fd_ = -1;
-        }
+        listener_.close_connection();
     }
 
 private:
-    int listen_fd_ = -1;
-    int conn_fd_ = -1;
-    std::string recv_buf_;
+    dqvn_test::TcpListener listener_;
 };
 
 // An IRC server on loopback for the discovery tests: the node under test is
@@ -507,61 +314,21 @@ class IrcStubServer
 {
 public:
     IrcStubServer()
+        : listener_(AF_INET, 0, 4)
     {
-        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-        if (listen_fd_ < 0)
-            throw std::runtime_error("IrcStubServer: socket() failed");
-        const int one = 1;
-        ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        sockaddr_in sa{};
-        sa.sin_family = AF_INET;
-        sa.sin_port = htons(0);
-        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        if (::bind(listen_fd_, reinterpret_cast<const sockaddr*>(&sa),
-                   sizeof(sa)) != 0) {
-            const int e = errno;
-            ::close(listen_fd_);
-            listen_fd_ = -1;
-            throw std::runtime_error("IrcStubServer: bind() failed: " +
-                                     std::string(std::strerror(e)));
-        }
-        if (::listen(listen_fd_, 4) != 0) {
-            ::close(listen_fd_);
-            listen_fd_ = -1;
-            throw std::runtime_error("IrcStubServer: listen() failed");
-        }
-        sockaddr_in bound{};
-        socklen_t bound_len = sizeof(bound);
-        if (::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&bound),
-                          &bound_len) != 0) {
-            ::close(listen_fd_);
-            listen_fd_ = -1;
-            throw std::runtime_error("IrcStubServer: getsockname() failed");
-        }
-        port_ = ntohs(bound.sin_port);
     }
 
-    ~IrcStubServer()
-    {
-        close();
-        if (listen_fd_ >= 0)
-            ::close(listen_fd_);
-    }
+    IrcStubServer(const IrcStubServer&) = delete;
+    IrcStubServer& operator=(const IrcStubServer&) = delete;
 
     // The port the node should be configured to use as its IRC server port.
-    uint16_t port() const { return port_; }
+    uint16_t port() const { return listener_.port(); }
 
     // Accept the node's IRC client, waiting up to timeout_ms.  Returns false
     // on timeout.
     bool accept_one(int timeout_ms)
     {
-        struct pollfd pfd;
-        pfd.fd = listen_fd_;
-        pfd.events = POLLIN;
-        if (::poll(&pfd, 1, timeout_ms) <= 0)
-            return false;
-        conn_fd_ = ::accept(listen_fd_, nullptr, nullptr);
-        return conn_fd_ >= 0;
+        return listener_.accept_one(timeout_ms);
     }
 
     // Read lines until one contains `needle`, or timeout_ms elapses; returns
@@ -586,15 +353,7 @@ public:
     // Send one CRLF-terminated line to the client.
     void send_line(const std::string& line)
     {
-        const std::string framed = line + "\r\n";
-        std::size_t off = 0;
-        while (off < framed.size()) {
-            const ssize_t n = ::send(conn_fd_, framed.data() + off,
-                                     framed.size() - off, MSG_NOSIGNAL);
-            if (n < 0)
-                throw std::runtime_error("IrcStubServer: send() failed");
-            off += static_cast<std::size_t>(n);
-        }
+        listener_.send_all(line + "\r\n");
     }
 
     // Answer a registration with RPL_WELCOME and the end-of-MOTD numeric, the
@@ -606,12 +365,10 @@ public:
         send_line(":irc.test 376 " + nick + " :End of MOTD");
     }
 
+    // Close the accepted connection, keeping the listener open.
     void close()
     {
-        if (conn_fd_ >= 0) {
-            ::close(conn_fd_);
-            conn_fd_ = -1;
-        }
+        listener_.close_connection();
     }
 
 private:
@@ -620,37 +377,19 @@ private:
     // polls with a deadline of its own.
     bool recv_line(int timeout_ms, std::string& line)
     {
-        for (;;) {
-            const std::size_t nl = recv_buf_.find('\n');
-            if (nl != std::string::npos) {
-                line = recv_buf_.substr(0, nl);
-                recv_buf_.erase(0, nl + 1);
-                if (!line.empty() && line.back() == '\r')
-                    line.pop_back();
-                if (!line.empty())
-                    received_.push_back(line);
-                return true;
-            }
-            struct pollfd pfd;
-            pfd.fd = conn_fd_;
-            pfd.events = POLLIN;
-            const int pret = ::poll(&pfd, 1, timeout_ms);
-            if (pret < 0)
-                throw std::runtime_error("IrcStubServer: poll() failed");
-            if (pret == 0)
-                return false;
-            char buf[4096];
-            const ssize_t n = ::recv(conn_fd_, buf, sizeof(buf), 0);
-            if (n <= 0)
-                return false;
-            recv_buf_.append(buf, static_cast<std::size_t>(n));
-        }
+        const std::optional<std::string> got =
+            listener_.try_recv_line(timeout_ms);
+        if (!got)
+            return false;
+        line = *got;
+        // The line-oriented helpers strip the trailing CR, so the recorded
+        // line is the protocol text the client sent.
+        if (!line.empty())
+            received_.push_back(line);
+        return true;
     }
 
-    int listen_fd_ = -1;
-    int conn_fd_ = -1;
-    uint16_t port_ = 0;
-    std::string recv_buf_;
+    dqvn_test::TcpListener listener_;
     std::vector<std::string> received_;
 };
 
@@ -690,10 +429,10 @@ CommandResult run_node_with_config_home(
 NodeProcess spawn_node(const std::vector<std::string>& args);
 
 // Spawn a live (long-running) node with DQVN_CONFIG_HOME pointed at
-// `config_home`.  The child captures the variable at exec time, so the
-// parent's value is restored immediately after the spawn.  `config_home` must
-// outlive the returned process (declare the TempConfigHome before the
-// NodeProcess, so the process is reaped before the directory is removed).
+// `config_home`.  The variable is passed in the child's environment only, so
+// the parent's environment is never modified.  `config_home` must outlive the
+// returned process (declare the TempConfigHome before the NodeProcess, so the
+// process is reaped before the directory is removed).
 NodeProcess spawn_node_with_config_home(
     const std::vector<std::string>& args,
     const std::string& config_home);
@@ -723,19 +462,20 @@ bool wait_for_file_contains(const std::string& path,
                             const std::string& needle,
                             int timeout_ms);
 
-// True once the process at `pid` can no longer run: either it is gone (kill
-// reports ESRCH) or it has become a zombie awaiting reaping by its parent.
+// True once the process at `pid` can no longer run: either it is gone or it
+// has become a zombie awaiting reaping by its parent.
 bool process_terminated(long pid);
 
 // Poll until the daemonized node `pid` has terminated (exited, or zombie if
 // init never reaps), or timeout_ms elapses.
 bool wait_for_process_gone(long pid, int timeout_ms);
 
-// An ephemeral loopback port that nothing is listening on, obtained by binding
-// a throwaway socket to port 0 and reading back the assignment.
+// An ephemeral loopback port that nothing is listening on (see
+// dqvn_test::pick_free_port).
 uint16_t pick_free_port();
 
-// Whether the host has a usable IPv6 loopback.
+// Whether the host has a usable IPv6 loopback (see
+// dqvn_test::ipv6_loopback_available).
 bool ipv6_loopback_available();
 
 // Pick a random port from the test-usable ranges 1025-15999, 17000-32767.

@@ -61,6 +61,8 @@
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/write.hpp>
 
+#include "test_support.h"
+
 namespace dqvn_ocm_test
 {
     // A thread that joins on destruction.
@@ -140,15 +142,13 @@ namespace dqvn_ocm_test
     public:
         // `name` distinguishes one test's directory from another's.
         explicit ScratchPeerCache(const std::string& name);
-        ~ScratchPeerCache();
-
         ScratchPeerCache(const ScratchPeerCache&) = delete;
         ScratchPeerCache& operator=(const ScratchPeerCache&) = delete;
 
         dqvn::PeerCache& cache() { return cache_; }
 
     private:
-        std::filesystem::path dir_;
+        dqvn_test::TempDir dir_;
         dqvn::PeerCache cache_;
     };
 

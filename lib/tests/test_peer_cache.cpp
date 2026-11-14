@@ -26,7 +26,7 @@
 #endif
 
 #include "PeerCache.h"
-#include "test_temp_dir.h"
+#include "test_support.h"
 #include "PublicIpAddress.h"
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -75,18 +75,16 @@ inode_of(const fs::path& path)
         return 0;
     return static_cast<unsigned long long>(st.st_ino);
 }
+#endif
 
-// The permission bits of `path`, or 07777 on failure.  Permission assertions
-// are POSIX-only: Windows has no mode bits (only the read-only attribute).
+// The permission bits of `path`.  The permission assertions are made only
+// where the platform has POSIX mode bits: Windows has no mode bits (only the
+// read-only attribute), so those tests skip there.
 unsigned
 permission_bits(const fs::path& path)
 {
-    struct stat st {};
-    if (::stat(path.c_str(), &st) != 0)
-        return 07777;
-    return static_cast<unsigned>(st.st_mode & 07777);
+    return static_cast<unsigned>(dqvn_test::file_mode_bits(path));
 }
-#endif
 
 // A peer at `address` on `port`, for constructing test expectations.
 dqvn::Peer
@@ -330,12 +328,16 @@ PeerCacheSuite::testAddDuplicateNoStateChangeNoWrite()
     const dqvn::Peer peer = make_peer("127.0.0.1", 16230);
     CPPUNIT_ASSERT(cache.add("test", peer));
     CPPUNIT_ASSERT(fs::exists(path));
+#ifndef _WIN32
     const unsigned long long inode = inode_of(path);
+#endif
     const std::string contents = read_text(path);
 
     CPPUNIT_ASSERT(!cache.add("test", peer));
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), cache.size());
+#ifndef _WIN32
     CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
+#endif
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }
 
@@ -391,12 +393,16 @@ PeerCacheSuite::testRemoveAbsentNoWrite()
     dqvn::PeerCache cache(path.string());
     const dqvn::Peer peer = make_peer("10.0.0.5", 16230);
     CPPUNIT_ASSERT(cache.add("test", peer));
+#ifndef _WIN32
     const unsigned long long inode = inode_of(path);
+#endif
     const std::string contents = read_text(path);
 
     CPPUNIT_ASSERT(!cache.remove("test", make_peer("10.0.0.6", 16230)));
     CPPUNIT_ASSERT(!cache.remove("nosuch", peer));
+#ifndef _WIN32
     CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
+#endif
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }
 
@@ -713,13 +719,17 @@ PeerCacheSuite::testAddIrcPeersDedups()
                          dqvn::add_irc_peers(cache, "test", nicks,
                                              false, {}, "__"));
     CPPUNIT_ASSERT(fs::exists(path));
+#ifndef _WIN32
     const unsigned long long inode = inode_of(path);
+#endif
     const std::string contents = read_text(path);
 
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
                          dqvn::add_irc_peers(cache, "test", nicks,
                                              false, {}, "__"));
+#ifndef _WIN32
     CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
+#endif
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }
 
@@ -819,12 +829,16 @@ PeerCacheSuite::testAddDnsPeersDedups()
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
                          dqvn::add_dns_peers(cache, "test", "127.0.0.1", 16230));
     CPPUNIT_ASSERT(fs::exists(path));
+#ifndef _WIN32
     const unsigned long long inode = inode_of(path);
+#endif
     const std::string contents = read_text(path);
 
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
                          dqvn::add_dns_peers(cache, "test", "127.0.0.1", 16230));
+#ifndef _WIN32
     CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
+#endif
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }
 
@@ -882,12 +896,16 @@ PeerCacheSuite::testAddFallbackSeedsDedups()
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
                          dqvn::add_fallback_seeds(cache, "test", seeds));
     CPPUNIT_ASSERT(fs::exists(path));
+#ifndef _WIN32
     const unsigned long long inode = inode_of(path);
+#endif
     const std::string contents = read_text(path);
 
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0),
                          dqvn::add_fallback_seeds(cache, "test", seeds));
+#ifndef _WIN32
     CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
+#endif
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }
 
@@ -1242,11 +1260,15 @@ PeerCacheSuite::testAddIdentityDuplicate()
     dqvn::PeerCache cache(path.string());
     CPPUNIT_ASSERT(cache.add_identity("test", "dup-id"));
     CPPUNIT_ASSERT(fs::exists(path));
+#ifndef _WIN32
     const unsigned long long inode = inode_of(path);
+#endif
     const std::string contents = read_text(path);
 
     CPPUNIT_ASSERT(!cache.add_identity("test", "dup-id"));
+#ifndef _WIN32
     CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
+#endif
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }
 
@@ -1360,11 +1382,15 @@ PeerCacheSuite::testRemoveIdentity()
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(0), cache.size());
 
     // Removing an absent identity changes nothing.
+#ifndef _WIN32
     const unsigned long long inode = inode_of(path);
+#endif
     CPPUNIT_ASSERT(!cache.remove_identity("test", "no-such"));
     // Second remove writes nothing (size is 0, no state change).
+#ifndef _WIN32
     CPPUNIT_ASSERT(inode == inode_of(path) ||
                    !fs::exists(path));
+#endif
 }
 
 // Identity-only records do not appear in peers() or peers_with_info().
@@ -1552,10 +1578,14 @@ PeerCacheSuite::testSetPeerSelfUnchangedNoWrite()
     cache.add("test", peer);
     cache.set_peer_self("test", peer, true);
 
+#ifndef _WIN32
     const unsigned long long inode = inode_of(path);
+#endif
     const std::string contents = read_text(path);
     cache.set_peer_self("test", peer, true);   // unchanged
+#ifndef _WIN32
     CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
+#endif
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 
     // Clearing the flag on a peer that is not cached is a no-op.
@@ -1653,14 +1683,18 @@ PeerCacheSuite::testSetIdentityUserAgentAbsentIdNoWrite()
     dqvn::PeerCache cache(path.string());
     cache.add_identity("test", "node-a", "key-a", "agent-v1");
     CPPUNIT_ASSERT(fs::exists(path));
+#ifndef _WIN32
     const unsigned long long inode = inode_of(path);
+#endif
     const std::string contents = read_text(path);
 
     cache.set_identity_userAgent("test", "no-such-id", "agent-v2");
     cache.set_identity_userAgent("test", "", "agent-v2");
     cache.set_identity_userAgent("test", "node-a", "");   // empty: no change
 
+#ifndef _WIN32
     CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
+#endif
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 }
 
@@ -1763,19 +1797,18 @@ PeerCacheSuite::testSetIdentityPubkeyPersistsAndReloads()
 void
 PeerCacheSuite::testCacheFileIsOwnerOnly()
 {
-#ifndef _WIN32
+    if (!dqvn_test::has_posix_file_modes())
+        return;
+
     dqvn_test::TempDir scratch("dqvn-peercache-perm-");
     const fs::path path = scratch.path() / "peer-cache.json";
     dqvn::PeerCache cache(path.string());
     CPPUNIT_ASSERT(cache.add("test", make_peer("10.9.9.9", 16230)));
     CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
 
-    CPPUNIT_ASSERT_EQUAL(0, ::chmod(path.c_str(), 0644));
+    CPPUNIT_ASSERT(dqvn_test::set_file_mode(path, 0644));
     CPPUNIT_ASSERT(cache.add("test", make_peer("10.9.9.10", 16230)));
     CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
-#else
-# error "This test needs to be ported to this platform."
-#endif
 }
 
 // A save replaces the file atomically: the JSON on disk is always complete and
@@ -1819,13 +1852,17 @@ PeerCacheSuite::testSetPeerFieldsUnchangedNoWrite()
     cache.set_peer_userAgent("test", peer, "agent-a");
 
     // Each setter is now given exactly the value already stored.
+#ifndef _WIN32
     const unsigned long long inode = inode_of(path);
+#endif
     const std::string contents = read_text(path);
     cache.set_peer_id("test", peer, "node-a");
     cache.set_peer_pubkey("test", peer, "KEY-A");
     cache.set_peer_comment("test", peer, "comment-a");
     cache.set_peer_userAgent("test", peer, "agent-a");
+#ifndef _WIN32
     CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
+#endif
     CPPUNIT_ASSERT_EQUAL(contents, read_text(path));
 
     // A changed value is still persisted, so the no-write path above cannot be

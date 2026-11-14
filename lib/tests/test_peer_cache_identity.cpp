@@ -27,7 +27,7 @@
 
 #include "Log.h"
 #include "PeerCache.h"
-#include "test_temp_dir.h"
+#include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
 

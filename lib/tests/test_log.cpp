@@ -17,27 +17,18 @@
 
 #include "Log.h"
 #include "Platform.h"
-#include "test_temp_dir.h"
+#include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
 
-#ifndef _WIN32
-#include <sys/stat.h>
-#endif
-
-// The permission bits of `path`, or 07777 on failure.  Log-file permission
-// assertions are POSIX-only: Windows has no mode bits (only the read-only
-// attribute), so those tests are compiled out there.
-#ifndef _WIN32
+// The permission bits of `path`.  Log-file permission assertions are made only
+// where the platform has POSIX mode bits: Windows has no mode bits (only the
+// read-only attribute), so those tests skip there.
 static unsigned
 permission_bits(const std::string& path)
 {
-    struct stat st {};
-    if (::stat(path.c_str(), &st) != 0)
-        return 07777;
-    return static_cast<unsigned>(st.st_mode & 07777);
+    return static_cast<unsigned>(dqvn_test::file_mode_bits(path));
 }
-#endif
 
 // A throwaway directory for log-file tests under the system temp directory.
 static std::string
@@ -466,7 +457,9 @@ LogSuite::testFlushFileSink()
 void
 LogSuite::testLogDirectoryPermissions()
 {
-#ifndef _WIN32
+    if (!dqvn_test::has_posix_file_modes())
+        return;
+
     // The log directory is created by Log::init (it does not exist yet), so
     // this exercises the mode the library gives it.
     dqvn_test::TempDir scratch("dqvn-log-perm-dir-");
@@ -483,9 +476,6 @@ LogSuite::testLogDirectoryPermissions()
 
     CPPUNIT_ASSERT(std::filesystem::is_directory(dir));
     CPPUNIT_ASSERT_EQUAL(0755u, permission_bits(dir.string()));
-#else
-# error "This test needs to be ported to this platform."
-#endif
 }
 
 // Boost.Log opens the log file itself with the process umask, so the sink's
@@ -494,7 +484,9 @@ LogSuite::testLogDirectoryPermissions()
 void
 LogSuite::testLogFilePermissions()
 {
-#ifndef _WIN32
+    if (!dqvn_test::has_posix_file_modes())
+        return;
+
     dqvn_test::TempDir scratch("dqvn-log-perm-file-");
     const std::string path = (scratch.path() / "perm.log").string();
 
@@ -511,7 +503,7 @@ LogSuite::testLogFilePermissions()
 
     // Make it world-readable, as the old code would have left it, and confirm
     // the next run through the same sink puts it back to 0600.
-    CPPUNIT_ASSERT_EQUAL(0, ::chmod(path.c_str(), 0644));
+    CPPUNIT_ASSERT(dqvn_test::set_file_mode(path, 0644));
     CPPUNIT_ASSERT_EQUAL(0644u, permission_bits(path));
 
     Log::init(config);
@@ -523,7 +515,4 @@ LogSuite::testLogFilePermissions()
     const std::string contents = read_file(path);
     CPPUNIT_ASSERT(contents.find("first run") != std::string::npos);
     CPPUNIT_ASSERT(contents.find("second run") != std::string::npos);
-#else
-# error "This test needs to be ported to this platform."
-#endif
 }

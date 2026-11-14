@@ -11,7 +11,7 @@
 
 #include "IrcClient.h"
 
-#include "test_temp_dir.h"
+#include "test_support.h"
 
 #include <Log.h>
 
@@ -112,8 +112,8 @@ any_line_has_control(const std::vector<std::string>& lines)
 }
 
 // Path to a log file inside the given scratch directory.  Each Log file-sink
-// test makes its own randomized (mkdtemp) directory, so two test runs on one
-// host never share a log file.
+// test makes its own randomized directory, so two test runs on one host never
+// share a log file.
 std::string
 log_file_path(const dqvn_test::TempDir& dir, const std::string& name)
 {

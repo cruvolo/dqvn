@@ -8,7 +8,6 @@
 // IRC identity encoding/decoding).
 
 #include <chrono>
-#include <cstdlib>
 #include <cstdint>
 #include <stdexcept>
 #include <thread>
@@ -19,10 +18,10 @@
 #include <set>
 #include <string>
 #include <vector>
-#include <unistd.h>
 
 #include "Platform.h"
 #include "PublicIpAddress.h"
+#include "test_support.h"
 
 #include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/address_v4.hpp>
@@ -50,28 +49,16 @@ expected_os_name()
 #endif
 }
 
-// The text of environment variable `name`, or an empty optional when the
-// variable is unset.  Paired with env_assign(), this lets a test save the
-// variables it changes and put them back, so a failure part way through cannot
-// leak state into the tests that follow.
-static std::optional<std::string>
-env_value(const char* name)
-{
-    const char* value = std::getenv(name);
-    if (value == nullptr)
-        return std::nullopt;
-    return std::string(value);
-}
-
 // Give environment variable `name` the text of `value`, or unset it when
-// `value` is empty, matching what env_value() returns for an unset variable.
+// `value` is empty, matching what dqvn_test::env_get() returns for an unset
+// variable.
 static void
 env_assign(const char* name, const std::optional<std::string>& value)
 {
     if (value.has_value())
-        ::setenv(name, value->c_str(), 1);
+        dqvn_test::env_set(name, *value);
     else
-        ::unsetenv(name);
+        dqvn_test::env_unset(name);
 }
 
 class PlatformSuite : public CppUnit::TestFixture
@@ -164,25 +151,25 @@ PlatformSuite::testConfigDirectoryEnv()
     // dqvn-specific override, which applies to every platform, is covered by
     // testConfigDirectoryOverride.
 #ifdef __linux__
-    const std::optional<std::string> saved_xdg = env_value("XDG_CONFIG_HOME");
-    const std::optional<std::string> saved_home = env_value("HOME");
-    const std::optional<std::string> saved_override = env_value("DQVN_CONFIG_HOME");
+    const std::optional<std::string> saved_xdg = dqvn_test::env_get("XDG_CONFIG_HOME");
+    const std::optional<std::string> saved_home = dqvn_test::env_get("HOME");
+    const std::optional<std::string> saved_override = dqvn_test::env_get("DQVN_CONFIG_HOME");
 
     // The dqvn-specific override outranks the XDG variable, so clear it to
     // observe the XDG behavior.
-    ::unsetenv("DQVN_CONFIG_HOME");
+    dqvn_test::env_unset("DQVN_CONFIG_HOME");
 
     // $XDG_CONFIG_HOME wins when set.
-    ::setenv("XDG_CONFIG_HOME", "/tmp/dqvn-xdg", 1);
-    ::setenv("HOME", "/tmp/dqvn-home", 1);
+    dqvn_test::env_set("XDG_CONFIG_HOME", "/tmp/dqvn-xdg");
+    dqvn_test::env_set("HOME", "/tmp/dqvn-home");
     const std::string xdg_dir = dqvn::Platform::instance().config_directory();
 
     // Without XDG_CONFIG_HOME, fall back to $HOME/.config.
-    ::unsetenv("XDG_CONFIG_HOME");
+    dqvn_test::env_unset("XDG_CONFIG_HOME");
     const std::string home_dir = dqvn::Platform::instance().config_directory();
 
     // Without either, the location cannot be determined.
-    ::unsetenv("HOME");
+    dqvn_test::env_unset("HOME");
     bool threw = false;
     try {
         (void)dqvn::Platform::instance().config_directory();
@@ -210,19 +197,19 @@ PlatformSuite::testConfigDirectoryOverride()
     // directory: a test run then writes its default config, node identity, peer
     // cache, client cache, and log file there instead of in the operator's real
     // config directory, on macOS and Windows just as on Linux.
-    const std::optional<std::string> saved_override = env_value("DQVN_CONFIG_HOME");
-    const std::optional<std::string> saved_xdg = env_value("XDG_CONFIG_HOME");
+    const std::optional<std::string> saved_override = dqvn_test::env_get("DQVN_CONFIG_HOME");
+    const std::optional<std::string> saved_xdg = dqvn_test::env_get("XDG_CONFIG_HOME");
 
     // A set, non-empty override names the parent of the dqvn directory, the
     // shape $XDG_CONFIG_HOME has, and wins over the platform convention: here
     // even the XDG variable, which the Linux build would otherwise consult,
     // names somewhere else.
-    ::setenv("DQVN_CONFIG_HOME", "/tmp/dqvn-override", 1);
-    ::setenv("XDG_CONFIG_HOME", "/tmp/dqvn-xdg-loses", 1);
+    dqvn_test::env_set("DQVN_CONFIG_HOME", "/tmp/dqvn-override");
+    dqvn_test::env_set("XDG_CONFIG_HOME", "/tmp/dqvn-xdg-loses");
     const std::string overridden = dqvn::Platform::instance().config_directory();
 
     // An empty override counts as unset, so the platform convention applies.
-    ::setenv("DQVN_CONFIG_HOME", "", 1);
+    dqvn_test::env_set("DQVN_CONFIG_HOME", "");
     const std::string fallback = dqvn::Platform::instance().config_directory();
 
     // Restore the environment before asserting so a failure cannot leak state.
@@ -303,19 +290,21 @@ PlatformSuite::testTimegm()
     // same broken-down UTC time yields the same epoch for any TZ.  (POSIX TZ
     // strings are used so the test needs no tzdata.)  EST5 and PST8 differ by
     // 3 hours, so a timezone-sensitive conversion would produce different
-    // results here.
-    const bool had_tz = (std::getenv("TZ") != nullptr);
-    const std::string saved_tz = had_tz ? std::string(std::getenv("TZ")) : std::string();
-    ::setenv("TZ", "EST5", 1);          // UTC-5
+    // results here.  The Windows implementation uses _mkgmtime(), which ignores
+    // TZ, and tzset() is a POSIX call, so this check is POSIX-only.
+#ifndef _WIN32
+    const std::optional<std::string> saved_tz = dqvn_test::env_get("TZ");
+    dqvn_test::env_set("TZ", "EST5");           // UTC-5
     ::tzset();
     const time_t east = platform.timegm(known);
-    ::setenv("TZ", "PST8", 1);          // UTC-8
+    dqvn_test::env_set("TZ", "PST8");           // UTC-8
     ::tzset();
     const time_t west = platform.timegm(known);
     // Restore the environment before asserting so a failure cannot leak state.
-    if (had_tz) ::setenv("TZ", saved_tz.c_str(), 1); else ::unsetenv("TZ");
+    env_assign("TZ", saved_tz);
     ::tzset();
     CPPUNIT_ASSERT_EQUAL(east, west);
+#endif
 
     // Out-of-range fields are normalized into calendar range, as with
     // mktime(): month 13 of 2026 is January of 2027.

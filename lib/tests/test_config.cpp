@@ -17,13 +17,9 @@
 #include <vector>
 
 #include "Config.h"
-#include "test_temp_dir.h"
+#include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
-
-#ifndef _WIN32
-#include <sys/stat.h>
-#endif
 
 namespace fs = std::filesystem;
 
@@ -53,20 +49,14 @@ read_text(const fs::path& path)
                        std::istreambuf_iterator<char>());
 }
 
-#ifndef _WIN32
-// The permission bits of `path`, or 07777 on failure.  Permission assertions
-// are POSIX-only: Windows has no mode bits (only the read-only attribute).
+// The permission bits of `path`.  Permission assertions are made only where
+// the platform has POSIX mode bits: Windows has no mode bits (only the
+// read-only attribute), so those tests skip there.
 unsigned
 permission_bits(const fs::path& path)
 {
-    struct stat st {};
-    if (::stat(path.c_str(), &st) != 0)
-        return 07777;
-    return static_cast<unsigned>(st.st_mode & 07777);
+    return static_cast<unsigned>(dqvn_test::file_mode_bits(path));
 }
-#else
-# error "This test needs to be ported to this platform."
-#endif
 
 } // namespace
 
@@ -1141,7 +1131,9 @@ ConfigSuite::testRelayLimitsInvalid()
 void
 ConfigSuite::testConfigFileIsOwnerOnly()
 {
-#ifndef _WIN32
+    if (!dqvn_test::has_posix_file_modes())
+        return;
+
     dqvn_test::TempDir scratch("dqvn-config-perm-");
     const fs::path path = scratch.path() / "config.jsonc";
 
@@ -1158,7 +1150,7 @@ ConfigSuite::testConfigFileIsOwnerOnly()
     // nothing writes again: a node with an existing identity never rewrites
     // the configuration, so the load path is the only place a legacy 0644
     // file can be fixed.
-    CPPUNIT_ASSERT_EQUAL(0, ::chmod(path.c_str(), 0644));
+    CPPUNIT_ASSERT(dqvn_test::set_file_mode(path, 0644));
     CPPUNIT_ASSERT_EQUAL(0644u, permission_bits(path));
     dqvn::config::Config loaded(path.string());
     CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
@@ -1166,19 +1158,16 @@ ConfigSuite::testConfigFileIsOwnerOnly()
 
     // A file left world-readable (as earlier releases created it) is tightened
     // by the next write rather than kept at 0644.
-    CPPUNIT_ASSERT_EQUAL(0, ::chmod(path.c_str(), 0644));
+    CPPUNIT_ASSERT(dqvn_test::set_file_mode(path, 0644));
     CPPUNIT_ASSERT_EQUAL(0644u, permission_bits(path));
     cfg.save(path.string());
     CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
 
     // save_subscribe() writes through the same helper and is equally tight.
-    CPPUNIT_ASSERT_EQUAL(0, ::chmod(path.c_str(), 0644));
+    CPPUNIT_ASSERT(dqvn_test::set_file_mode(path, 0644));
     cfg.set_client_subscribe({"W1AW"});
     cfg.save_subscribe(path.string());
     CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
-#else
-# error "This test needs to be ported to this platform."
-#endif
 }
 
 // A save replaces the file atomically: no partial JSON is ever visible under

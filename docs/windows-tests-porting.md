@@ -223,6 +223,10 @@ Either install a newer Boost locally, gate v2 behind `#if BOOST_VERSION >= 10810
 fallback, or stay on v1 for the 1.74 floor. The fallback doubles the process code, so v1 remains the
 practical choice until the floor moves.
 
+Outcome: the floor was raised to 1.83 and the support layer uses v2 (see "Build integration"), with
+`makefiles/lib/boost_process.mk` adding the compiled library's link flag for Boost 1.86 and later.
+The v1 notes above are kept for history.
+
 ### Boost.Asio
 
 Boost.Asio is already a project dependency and several suites already use it. It covers:
@@ -288,11 +292,12 @@ With Boost the support layer becomes thin wrappers:
   mutate the parent environment to call `Platform::config_directory()`.
 - `terminal.*`: `_isatty`/`_fileno` on Windows, unchanged on POSIX.
 - `signal.*`: `raise(SIGUSR1)`/`kill(SIGTERM)` on POSIX; a named semaphore or `TerminateProcess` on
-  Windows.
+  Windows. In the implementation the trigger and the graceful stop share
+  `process_posix.cpp`/`process_windows.cpp` with the pid-liveness helpers, because they are the same
+  concern (a process operation Boost.Process cannot perform for a process the test did not spawn).
 
-The archive layout stays as described below, but the per-OS files shrink; if the remaining code is
-small enough, the process/socket/temp-dir pairs can collapse into one
-`test_support_posix.cpp`/`test_support_windows.cpp`.
+The archive layout stays as described below. The socket and temp-dir code carries no platform split,
+and the remaining per-OS files (process, env, terminal, file modes) are small.
 
 ## Design: a test-support layer with per-OS implementations
 
@@ -305,29 +310,33 @@ in its own file, as requested.
 ### Layout
 
 ```
-tests/
-  Makefile                     SUBDIRS = support
-  support/
-    Makefile                   LIBS = libtest_support$A and per-OS _CXXFILES
-    test_support.h             portable declarations
-    process_posix.cpp          boost::process child + async_pipe; kill(pid,0)/SIGTERM
-    process_windows.cpp        boost::process child + async_pipe; OpenProcess/TerminateProcess
-    socket_posix.cpp           boost::asio tcp wrappers; no raw socket calls
-    socket_windows.cpp         boost::asio tcp wrappers; no WSAStartup
-    temp_dir.cpp               std::filesystem temp_directory_path + create-and-retry
-    env_posix.cpp              setenv/unsetenv
-    env_windows.cpp            _putenv_s
-    terminal_posix.cpp         isatty/fileno
-    terminal_windows.cpp       _isatty/_fileno
-    signal_posix.cpp           raise(SIGUSR1), kill(SIGTERM/SIGKILL)
-    signal_windows.cpp         named semaphore or TerminateProcess
+lib/
+  tests/
+    support/
+      Makefile                  LIBS = libdqvn_testsupport$A and per-OS _CXXFILES
+      test_support.h            portable declarations
+      process_internal.h        private hooks shared with the per-OS process files
+      process_common.cpp        Boost.Process child, capture, wait, terminate (both OSes)
+      process_posix.cpp         process_exists/terminate_process/SIGUSR1 via kill(2), /proc
+      process_windows.cpp       process_exists/terminate_process via OpenProcess/TerminateProcess
+      socket_common.cpp         Boost.Asio TCP wrappers (portable; no raw socket calls, no WSAStartup)
+      temp_dir.cpp              std::filesystem temp_directory_path + create-and-retry
+      env_posix.cpp             setenv/unsetenv
+      env_windows.cpp           _putenv_s
+      terminal_posix.cpp        isatty/fileno
+      terminal_windows.cpp      _isatty/_fileno
+      filemode_posix.cpp        stat/chmod permission helpers
+      filemode_windows.cpp      no POSIX mode bits; has_posix_file_modes() false
 ```
 
 Headers and implementations follow the project's existing pattern: a header declares the
 interface, and each platform file implements it. Only one of each pair is listed in
-`libtest_support_$(OS)_CXXFILES`, so no `#ifdef _WIN32` is needed in most test sources. The temp-dir
-implementation is portable (`std::filesystem` plus `create_directory` in a retry loop) and needs no
-platform split.
+`libdqvn_testsupport_$(OS)_CXXFILES`, so no `#ifdef _WIN32` is needed in most test sources. The
+socket code needs no platform split because Boost.Asio already abstracts both socket APIs, and the
+temp-dir implementation is portable (`std::filesystem` plus `create_directory` in a retry loop).
+The graceful-signal and pid-liveness helpers live in `process_posix.cpp`/`process_windows.cpp`
+rather than a separate signal pair, because they are the only process operations Boost.Process
+cannot perform for a process the test did not spawn.
 
 ### Interface sketch
 
@@ -421,17 +430,20 @@ is one implementation instead of two.
 
 Most of the mechanics come from Boost, so the per-OS files are small:
 
-- `run_command`/`ChildProcess`: `boost::process::child` with `async_pipe`s for stdout/stderr, driven
-  by an `io_context` and `steady_timer` on both platforms. `boost::process::env` carries the child
-  environment overrides, so the parent's environment is never mutated. `child.exit_code()` gives the
-  status; a failed spawn throws rather than reporting `127`, so normalize that in the wrapper. No
-  `fork`, `exec`, `pipe`, `dup2`, `CreatePipe`, `CreateProcess`, or `waitpid` remains. On a 1.83+
-  Boost floor the same wrapper is a few lines of `boost::process::v2::process` with
-  `boost::asio::readable_pipe`; the `test_support.h` interface does not change.
-- `terminate()`: `boost::process::child::terminate()` is `SIGKILL`/`TerminateProcess`. For a graceful
-  `SIGTERM` on POSIX, call `::kill(child.id(), SIGTERM)` under `#ifndef _WIN32`. Windows has no
-  cross-process `SIGTERM`; the options remain, in increasing fidelity:
-  1. `TerminateProcess` (or `child.terminate()`): immediate, no `goodbye_v1`, no log flush.
+- `run_command`/`ChildProcess`: `boost::process::v2::process` with two `boost::asio::readable_pipe`s
+  for stdout/stderr, passed as `process_stdio`, driven by an `io_context` on both platforms. A small
+  helper builds the child environment from `environment::current()` with the caller's entries
+  overlaid, because v2's `process_environment` replaces rather than merges; with no overrides the
+  child simply inherits. Boost 1.83's header-only v2 declares `process_environment::on_setup` but
+  defines it only in the separate-compilation source, so below 1.86 the wrapper overlays the
+  parent's environment for the duration of the spawn and restores it afterwards instead.
+  `native_exit_code()` gives the status (normalized to `128 + signal` on POSIX); a failed spawn
+  throws rather than reporting `127`. No `fork`, `exec`, `pipe`, `dup2`, `CreatePipe`,
+  `CreateProcess`, or `waitpid` remains.
+- `terminate()`: `process::terminate()` is `SIGKILL`/`TerminateProcess`. For a graceful `SIGTERM` on
+  POSIX, `request_exit()` (or `::kill(pid, SIGTERM)`) is used first, under the platform helper.
+  Windows has no cross-process `SIGTERM`; the options remain, in increasing fidelity:
+  1. `TerminateProcess` (or `process::terminate()`): immediate, no `goodbye_v1`, no log flush.
   2. `GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)`: only reaches a process that shares a
      console. The foreground node has one; the `DETACHED_PROCESS` daemon does not.
   3. A named semaphore/event (for example `boost::interprocess::named_semaphore`) that the node
@@ -468,19 +480,24 @@ The build framework compiles each `_CXXFILES` entry to `$(OUTDIR)/$@`, so source
 component directory cannot be listed directly (the `libdqvn_config.mk` comments describe the same
 limitation for archives). Build the support code as its own static archive instead:
 
-- Add `tests/Makefile` with `SUBDIRS = support`.
-- Add `tests/Makefile`/`tests/support/Makefile` following the `libdqvn_config` pattern:
-  `LIBS = libtest_support$A`, `INCPATH += $(TOPDIR)/lib/include`, and
-  `libtest_support_$(OS)_CXXFILES` selecting the per-OS implementation files.
-- Add `tests` to the top-level `SUBDIRS` (`SUBDIRS = tests lib client node`) so the archive is built
-  by the `libs` target before the test binaries.
-- In `lib/tests/Makefile`, `node/tests/Makefile`, and `client/tests/Makefile`:
-  `INCPATH += $(TOPDIR)/tests/support` and
-  `_LIBS += -L$(TOPDIR)/tests/support/$(OUTDIR) -ltest_support`.
-- The archive is `.a` on every platform, so the link line is the same. Its dependencies are
-  header-only Boost.Process and Boost.Asio plus the C++ standard library; Boost.Process's
-  `boost_system`/`boost_filesystem` use is already satisfied by `LIB_BOOST_LOG` in the test
-  binaries.
+- Add `lib/tests/support/Makefile` following the `libdqvn_config` pattern: `LIBS = libdqvn_testsupport$A`,
+  `INCPATH += $(TOPDIR)/lib/include`, and `libdqvn_testsupport_$(OS)_CXXFILES` selecting the per-OS
+  implementation files.
+- Add `tests/support` to `lib/Makefile`'s `SUBDIRS` (before `tests`), so the archive is built by the
+  `libs` target before any test binary links it.
+- Add `makefiles/libdqvn_testsupport.mk` (the `libdqvn_crypto.mk` pattern) at
+  `LIB_DQVN_TESTSUPPORT`, `LIB_DQVN_TESTSUPPORT_INC` and `LIB_DQVN_TESTSUPPORT_DEP`. In
+  `lib/tests/Makefile`, `node/tests/Makefile`, and `client/tests/Makefile`:
+  `INCPATH += $(LIB_DQVN_TESTSUPPORT_INC)`, `_LIBS += $(LIB_DQVN_TESTSUPPORT)`, and
+  `_DEPS += $(LIB_DQVN_TESTSUPPORT_DEP)`.
+- The archive is `.a` on every platform, so the archive path is the same. Its dependencies are
+  Boost.Process v2 and Boost.Asio plus the C++ standard library.
+- Boost.Process **v2** is used, as the 1.83 floor was raised to provide it. v2 is header-only through
+  Boost 1.85 and a compiled library from 1.86 on, so the link flag depends on the installed version.
+  `makefiles/lib/boost_process.mk` runs `tools/boost_version.sh` and adds `-lboost_process`
+  (`-lboost_process-mt` on MSYS2's `-mt` naming) only when BOOST_VERSION is 1.86 or later; the flag
+  rides along in `LIB_DQVN_TESTSUPPORT` so every test binary that links the archive gets it.
+  `BOOST_PROCESS_USE_STD_FS` selects `std::filesystem` for the path alias.
 - Alternatively, a header-only `test_support.h` with `#ifdef _WIN32` inline implementations avoids
   the new component. With Boost the remaining code is small, so this is viable; the archive is still
   preferred because it keeps one copy of the platform files out of the three component directories
@@ -582,7 +599,7 @@ limitation for archives). Build the support code as its own static archive inste
 
 ## Rollout plan
 
-1. **Support layer and compile-only pass.** Add `tests/support`, wire it into the three test
+1. **Support layer and compile-only pass.** Add `lib/tests/support`, wire it into the three test
    makefiles, and replace every POSIX include or `#error` with the portable helper or an `#ifndef`
    skip. Keep `TESTEXES_windows=` and `EXES_windows=` so CI does not try to run the binaries yet,
    but build them locally in an MSYS2 shell (or add a temporary `make tests` step) to catch

@@ -576,7 +576,7 @@ public:
         // An inbound connection presenting the same node id resolves the
         // duplicate: the node keeps the new inbound and closes the outbound.
         TcpClient inbound(AF_INET, kTestPort);
-        ::usleep(300 * 1000);
+        dqvn_test::sleep_ms(300);
         inbound.recv_line();          // the node's own nodeHello_v1
         inbound.send_line(
             make_node_hello_with_network(test_network_params(), test_keypair()));

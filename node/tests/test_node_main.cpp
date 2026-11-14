@@ -60,7 +60,7 @@ class VerboseProgressListener : public CppUnit::TestListener
 {
 public:
     VerboseProgressListener()
-        : color_(::isatty(::fileno(stdout)) != 0)
+        : color_(dqvn_test::stdout_is_tty())
     {
     }
 

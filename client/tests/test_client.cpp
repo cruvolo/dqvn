@@ -18,18 +18,16 @@
 // the LD_LIBRARY_PATH the build framework sets for the test process; the
 // spawned child inherits it.
 
-#include <algorithm>
 #include <atomic>
-#include <cerrno>
 #include <chrono>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -37,14 +35,7 @@
 #include <thread>
 #include <vector>
 
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/select.h>
-#include <sys/socket.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include "test_support.h"
 
 #include <Base64.h>
 #include <Identity.h>
@@ -67,121 +58,9 @@
 namespace
 {
 
-// The result of running a command: its exit code plus captured stdout/stderr.
-struct CommandResult
-{
-    int exit_code = -1;
-    std::string out;
-    std::string err;
-};
-
-// Run argv (argv[0] is the program path) and capture stdout, stderr, and the
-// exit code.  The child's streams are piped and drained concurrently with
-// select() so a chatty process cannot deadlock the parent.  A failed exec is
-// surfaced as exit code 127 with the reason on stdout.  The optional `env`
-// entries are set in the child before exec (they override any inherited value).
-CommandResult
-run_command(const std::vector<std::string>& argv,
-            const std::map<std::string, std::string>& env = {})
-{
-    std::vector<char*> cargv;
-    for (const std::string& arg : argv)
-        cargv.push_back(const_cast<char*>(arg.c_str()));
-    cargv.push_back(nullptr);
-
-    int out_pipe[2] = {-1, -1};
-    int err_pipe[2] = {-1, -1};
-    if (::pipe(out_pipe) != 0 || ::pipe(err_pipe) != 0)
-        throw std::runtime_error("run_command: pipe() failed");
-
-    const pid_t pid = ::fork();
-    if (pid < 0) {
-        ::close(out_pipe[0]);
-        ::close(out_pipe[1]);
-        ::close(err_pipe[0]);
-        ::close(err_pipe[1]);
-        throw std::runtime_error("run_command: fork() failed");
-    }
-
-    if (pid == 0) {
-        // Child: wire stdout/stderr to the pipes, apply any env overrides, then
-        // exec.  On failure report the reason and exit 127 (the convention for
-        // "command not found").
-        ::dup2(out_pipe[1], STDOUT_FILENO);
-        ::dup2(err_pipe[1], STDERR_FILENO);
-        ::close(out_pipe[0]);
-        ::close(out_pipe[1]);
-        ::close(err_pipe[0]);
-        ::close(err_pipe[1]);
-        for (const auto& kv : env) {
-            if (::setenv(kv.first.c_str(), kv.second.c_str(), 1) != 0) {
-                const std::string msg = "run_command: setenv(" + kv.first +
-                                        ") failed: " + std::strerror(errno) + "\n";
-                (void)!::write(STDOUT_FILENO, msg.data(), msg.size());
-                ::_exit(127);
-            }
-        }
-        ::execv(cargv[0], cargv.data());
-        const std::string msg =
-            "run_command: execv(" + argv[0] + ") failed: " +
-            std::strerror(errno) + "\n";
-        (void)!::write(STDOUT_FILENO, msg.data(), msg.size());
-        ::_exit(127);
-    }
-
-    // Parent: close the write ends and drain both pipes nonblocking.
-    ::close(out_pipe[1]);
-    ::close(err_pipe[1]);
-    ::fcntl(out_pipe[0], F_SETFL, O_NONBLOCK);
-    ::fcntl(err_pipe[0], F_SETFL, O_NONBLOCK);
-
-    CommandResult result;
-    bool out_open = true;
-    bool err_open = true;
-    while (out_open || err_open) {
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        int maxfd = -1;
-        if (out_open) {
-            FD_SET(out_pipe[0], &rfds);
-            maxfd = out_pipe[0];
-        }
-        if (err_open) {
-            FD_SET(err_pipe[0], &rfds);
-            maxfd = std::max(maxfd, err_pipe[0]);
-        }
-        if (::select(maxfd + 1, &rfds, nullptr, nullptr, nullptr) < 0) {
-            if (errno == EINTR)
-                continue;
-            break;
-        }
-        char buf[4096];
-        if (out_open && FD_ISSET(out_pipe[0], &rfds)) {
-            const ssize_t n = ::read(out_pipe[0], buf, sizeof(buf));
-            if (n > 0)
-                result.out.append(buf, static_cast<size_t>(n));
-            else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
-                out_open = false;
-        }
-        if (err_open && FD_ISSET(err_pipe[0], &rfds)) {
-            const ssize_t n = ::read(err_pipe[0], buf, sizeof(buf));
-            if (n > 0)
-                result.err.append(buf, static_cast<size_t>(n));
-            else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
-                err_open = false;
-        }
-    }
-    ::close(out_pipe[0]);
-    ::close(err_pipe[0]);
-
-    int status = 0;
-    ::waitpid(pid, &status, 0);
-    if (WIFEXITED(status))
-        result.exit_code = WEXITSTATUS(status);
-    else if (WIFSIGNALED(status))
-        result.exit_code = 128 + WTERMSIG(status);
-    return result;
-}
+// The result of running a command (exit code plus captured stdout/stderr)
+// from the shared test-support library.
+using dqvn_test::CommandResult;
 
 // Run the client binary with DQVN_CONFIG_HOME isolated to a throwaway
 // directory, so a test can observe what the client writes (or does not write)
@@ -195,7 +74,7 @@ run_client_in_config_home(const std::string& config_home,
     argv.insert(argv.end(), args.begin(), args.end());
     const std::map<std::string, std::string> env = {
         {"DQVN_CONFIG_HOME", config_home}};
-    return run_command(argv, env);
+    return dqvn_test::run_command(argv, 30000, env);
 }
 
 bool
@@ -225,7 +104,7 @@ public:
     {
         static unsigned int counter = 0;
         path_ = std::filesystem::temp_directory_path() /
-                ("dqvn-client-test-key-" + std::to_string(::getpid()) + "-" +
+                ("dqvn-client-test-key-" + std::to_string(dqvn_test::process_id()) + "-" +
                  std::to_string(counter++) + ".bin");
         std::ofstream out(path_, std::ios::binary);
         if (!out)
@@ -260,7 +139,7 @@ public:
     {
         static unsigned int counter = 0;
         path_ = std::filesystem::temp_directory_path() /
-                ("dqvn-client-test-config-" + std::to_string(::getpid()) + "-" +
+                ("dqvn-client-test-config-" + std::to_string(dqvn_test::process_id()) + "-" +
                  std::to_string(counter++) + ".json");
         std::ofstream out(path_);
         if (!out)
@@ -285,32 +164,23 @@ private:
 };
 
 // A throwaway config home directory: the client under test resolves its
-// config home here instead of the real one.  Removed on destruction.
+// config home here instead of the real one.  TempDir gives a unique directory
+// and removes it on destruction.
 class TempConfigHome
 {
 public:
     TempConfigHome()
+        : dir_("dqvn-client-test-home-")
     {
-        static unsigned int counter = 0;
-        path_ = std::filesystem::temp_directory_path() /
-                ("dqvn-client-test-home-" + std::to_string(::getpid()) + "-" +
-                 std::to_string(counter++));
-        std::filesystem::create_directories(path_);
-    }
-
-    ~TempConfigHome()
-    {
-        std::error_code ec;
-        std::filesystem::remove_all(path_, ec);
     }
 
     TempConfigHome(const TempConfigHome&) = delete;
     TempConfigHome& operator=(const TempConfigHome&) = delete;
 
-    std::string path() const { return path_.string(); }
+    std::string path() const { return dir_.path().string(); }
 
 private:
-    std::filesystem::path path_;
+    dqvn_test::TempDir dir_;
 };
 
 // Run the client binary (DQVN_CLIENT_BIN) with the given arguments in a
@@ -1217,35 +1087,6 @@ IdentitySuite::testClientIdentityPersistsAcrossRuns()
     CPPUNIT_ASSERT_EQUAL(first_key, cfg2["client"]["clientKeyPair"].get<std::string>());
 }
 
-namespace
-{
-    // Read one '\n'-terminated frame from `fd` into `line`, buffering any
-    // excess in `buf`, waiting up to timeout_ms for data.  Returns false on
-    // timeout, error, or close.
-    bool
-    read_frame_line(int fd, int timeout_ms, std::string& buf, std::string& line)
-    {
-        for (;;) {
-            const std::string::size_type nl = buf.find('\n');
-            if (nl != std::string::npos) {
-                line = buf.substr(0, nl);
-                buf.erase(0, nl + 1);
-                return true;
-            }
-            struct pollfd pfd;
-            pfd.fd = fd;
-            pfd.events = POLLIN;
-            if (::poll(&pfd, 1, timeout_ms) <= 0)
-                return false;
-            char chunk[4096];
-            const ssize_t n = ::recv(fd, chunk, sizeof(chunk), 0);
-            if (n <= 0)
-                return false;
-            buf.append(chunk, static_cast<std::size_t>(n));
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // SubscribeSuite: the destination of the client's subscribeReq_v1
 // ---------------------------------------------------------------------------
@@ -1265,29 +1106,76 @@ public:
 
 CPPUNIT_TEST_SUITE_REGISTRATION(SubscribeSuite);
 
+namespace
+{
+
+// The fake node's side of the SubscribeSuite handshake: greet the client with
+// a nodeHello_v1 whose network parameters match the ones the client's
+// configuration advertises, then read frames until the subscribeReq_v1 arrives
+// (the client sends its clientHello and a discovery request first), capturing
+// the request's destination and decoded payload.
+void
+serve_subscribe_request(dqvn_test::TcpListener& listener,
+                        const std::string& fake_node_id,
+                        uint16_t fake_port,
+                        const dqvn::crypto::Ed25519KeyPair& kp,
+                        std::atomic<bool>& subscribe_seen,
+                        std::string& subscribe_dest,
+                        std::string& subscribe_payload_json)
+{
+    using namespace dqvn;
+
+    if (!listener.accept_one(10000))
+        return;
+
+    ComponentState server_state(fake_node_id);
+    server_state.set_keypair(
+        std::make_shared<crypto::Ed25519KeyPair>(kp));
+    auto nh = std::make_unique<NodeHelloPayload>();
+    nh->id = fake_node_id;
+    nh->userAgent = "fake-node";
+    nh->publicKey = kp.public_key_pem();
+    nh->listeningOn.push_back("127.0.0.1:" + std::to_string(fake_port));
+    nh->networkParams = nlohmann::json::object();
+    nh->networkParams["name"] = "test";
+    nh->networkParams["bucketSize_min"] = 5;
+    nh->networkParams["numBuckets"] = 3;
+    nh->networkParams["hashProfiles"] = nlohmann::json::array();
+
+    Message msg(std::move(nh), server_state, "*", dqvn::now() + 30);
+    listener.send_all(msg.serialize());
+
+    for (int i = 0; i < 8; ++i) {
+        const std::optional<std::string> line = listener.try_recv_line(5000);
+        if (!line)
+            break;
+        try {
+            const Message m = Message::deserialize(*line);
+            if (m.header().msgType == "subscribeReq_v1") {
+                subscribe_dest = m.header().dest;
+                const std::vector<uint8_t> raw =
+                    Base64::decode(m.header().payload);
+                subscribe_payload_json = Bytes::to_string(raw);
+                subscribe_seen.store(true);
+                break;
+            }
+        } catch (...) {
+            // Ignore a frame that does not parse.
+        }
+    }
+    listener.close_connection();
+}
+
+} // namespace
+
 void
 SubscribeSuite::testSubscribeReqAddressedToConnectedNode()
 {
     using namespace dqvn;
 
     // --- Fake node: listen on a loopback port the kernel picks ---
-    const int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    CPPUNIT_ASSERT(listen_fd >= 0);
-    const int one = 1;
-    ::setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-    sockaddr_in sa{};
-    sa.sin_family = AF_INET;
-    sa.sin_port = htons(0);
-    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    CPPUNIT_ASSERT_EQUAL(0, ::bind(listen_fd,
-                                   reinterpret_cast<const sockaddr*>(&sa),
-                                   sizeof(sa)));
-    CPPUNIT_ASSERT_EQUAL(0, ::listen(listen_fd, 1));
-    socklen_t sa_len = sizeof(sa);
-    CPPUNIT_ASSERT_EQUAL(0, ::getsockname(listen_fd,
-                                          reinterpret_cast<sockaddr*>(&sa),
-                                          &sa_len));
-    const uint16_t fake_port = ntohs(sa.sin_port);
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
 
     const std::string fake_node_id = "N_fakenode";
     auto kp = dqvn::crypto::Ed25519KeyPair::generate();
@@ -1296,62 +1184,14 @@ SubscribeSuite::testSubscribeReqAddressedToConnectedNode()
     std::string subscribe_dest;
     std::string subscribe_payload_json;
 
-    std::thread server([&]() {
-        struct pollfd pfd;
-        pfd.fd = listen_fd;
-        pfd.events = POLLIN;
-        if (::poll(&pfd, 1, 10000) <= 0)
-            return;
-        const int fd = ::accept(listen_fd, nullptr, nullptr);
-        if (fd < 0)
-            return;
-
-        // Greet the client with a nodeHello_v1 whose network parameters match
-        // the ones the client's configuration advertises.
-        {
-            ComponentState server_state(fake_node_id);
-            server_state.set_keypair(
-                std::make_shared<crypto::Ed25519KeyPair>(kp));
-            auto nh = std::make_unique<NodeHelloPayload>();
-            nh->id = fake_node_id;
-            nh->userAgent = "fake-node";
-            nh->publicKey = kp.public_key_pem();
-            nh->listeningOn.push_back("127.0.0.1:" +
-                                      std::to_string(fake_port));
-            nh->networkParams = nlohmann::json::object();
-            nh->networkParams["name"] = "test";
-            nh->networkParams["bucketSize_min"] = 5;
-            nh->networkParams["numBuckets"] = 3;
-            nh->networkParams["hashProfiles"] = nlohmann::json::array();
-
-            Message msg(std::move(nh), server_state, "*", dqvn::now() + 30);
-            const std::string wire = msg.serialize();
-            ::send(fd, wire.data(), wire.size(), MSG_NOSIGNAL);
-        }
-
-        // Read frames until the subscribeReq_v1 arrives: the client sends its
-        // clientHello and a discovery request first.
-        std::string buf;
-        std::string line;
-        for (int i = 0; i < 8; ++i) {
-            if (!read_frame_line(fd, 5000, buf, line))
-                break;
-            try {
-                const Message m = Message::deserialize(line);
-                if (m.header().msgType == "subscribeReq_v1") {
-                    subscribe_dest = m.header().dest;
-                    const std::vector<uint8_t> raw =
-                        Base64::decode(m.header().payload);
-                    subscribe_payload_json = Bytes::to_string(raw);
-                    subscribe_seen.store(true);
-                    break;
-                }
-            } catch (...) {
-                // Ignore a frame that does not parse.
-            }
-        }
-        ::close(fd);
-    });
+    std::thread server(serve_subscribe_request,
+                       std::ref(listener),
+                       std::cref(fake_node_id),
+                       fake_port,
+                       std::cref(kp),
+                       std::ref(subscribe_seen),
+                       std::ref(subscribe_dest),
+                       std::ref(subscribe_payload_json));
 
     // --- Point the client at the fake node and run it ---
     const TempConfigHome home;
@@ -1369,7 +1209,6 @@ SubscribeSuite::testSubscribeReqAddressedToConnectedNode()
          "--subscribe", "K2CR"});
 
     server.join();
-    ::close(listen_fd);
 
     CPPUNIT_ASSERT_MESSAGE("the client did not connect and subscribe",
                            subscribe_seen.load());
@@ -1477,7 +1316,7 @@ class VerboseProgressListener : public CppUnit::TestListener
 {
 public:
     VerboseProgressListener()
-        : color_(::isatty(::fileno(stdout)) != 0)
+        : color_(dqvn_test::stdout_is_tty())
     {
     }
 

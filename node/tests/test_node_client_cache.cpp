@@ -89,7 +89,7 @@ public:
                 "hello_wait -> established", 3000));
         }
         // Scope exit closes client; wait for the node to process the close.
-        ::usleep(300 * 1000);
+        dqvn_test::sleep_ms(300);
 
         // Second connection -- same identity, same keypair.
         {
@@ -141,7 +141,7 @@ public:
             CPPUNIT_ASSERT(proc.wait_for_output(
                 "hello_wait -> established", 3000));
         }
-        ::usleep(300 * 1000);
+        dqvn_test::sleep_ms(300);
 
         // Second connection: send a clientHello signed with a different
         // keypair.  The node must reject it with ERR_CLIENT_AUTH_FAIL (42).

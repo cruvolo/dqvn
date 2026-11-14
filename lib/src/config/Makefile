@@ -23,7 +23,6 @@ DERIVEDFILES = $(OUTDIR)/DefaultConfig.h
 
 libdqvn_config_CXXFILES = Config.cpp
 libdqvn_config_OBJS = $(libdqvn_config_CXXFILES:.cpp=$O)
-libdqvn_config$A: $(libdqvn_config_OBJS)
 
 # include the main makefiles
 include $(TOPDIR)/makefiles/rules.mk

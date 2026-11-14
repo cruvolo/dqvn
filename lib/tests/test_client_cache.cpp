@@ -9,9 +9,10 @@
 // on: owner-only permissions (the cache holds pinned client public keys and
 // addresses) and a whole-file, crash-safe replacement.
 //
-// Every test runs in a scratch directory made with mkdtemp() so two users on
-// the same host, or two test runs at once, never clash.  Permission assertions
-// are POSIX-only: Windows has no mode bits (only the read-only attribute).
+// Every test runs in a scratch directory made with dqvn_test::TempDir so two
+// users on the same host, or two test runs at once, never clash.  Permission
+// assertions are made only where the platform has POSIX mode bits (Windows has
+// no mode bits, only the read-only attribute).
 
 #include <cstdlib>
 #include <filesystem>
@@ -19,29 +20,22 @@
 #include <vector>
 
 #include "ClientCache.h"
-#include "test_temp_dir.h"
+#include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
-
-#ifndef _WIN32
-#include <sys/stat.h>
-#endif
 
 namespace fs = std::filesystem;
 
 namespace
 {
-#ifndef _WIN32
-    // The permission bits of `path`, or 07777 on failure.
+    // The permission bits of `path`.  The permission assertions are made only
+    // where the platform has POSIX mode bits: Windows has no mode bits (only
+    // the read-only attribute), so those tests skip there.
     unsigned
     permission_bits(const fs::path& path)
     {
-        struct stat st {};
-        if (::stat(path.c_str(), &st) != 0)
-            return 07777;
-        return static_cast<unsigned>(st.st_mode & 07777);
+        return static_cast<unsigned>(dqvn_test::file_mode_bits(path));
     }
-#endif
 
     dqvn::ClientInfo
     make_client(const std::string& id)
@@ -95,19 +89,18 @@ ClientCacheSuite::testAddPersistsAndReloads()
 void
 ClientCacheSuite::testCacheFileIsOwnerOnly()
 {
-#ifndef _WIN32
+    if (!dqvn_test::has_posix_file_modes())
+        return;
+
     dqvn_test::TempDir scratch("dqvn-clientcache-test-");
     const fs::path path = scratch.path() / "client-info.json";
     dqvn::ClientCache cache(path.string());
     CPPUNIT_ASSERT(cache.add("test", make_client("c_beta")));
     CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
 
-    CPPUNIT_ASSERT_EQUAL(0, ::chmod(path.c_str(), 0644));
+    CPPUNIT_ASSERT(dqvn_test::set_file_mode(path, 0644));
     CPPUNIT_ASSERT(cache.add("test", make_client("c_gamma")));
     CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
-#else
-# error "This test needs to be ported to this platform."
-#endif
 }
 
 // A save replaces the file atomically: the JSON on disk is always complete and

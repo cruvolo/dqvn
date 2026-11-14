@@ -7,6 +7,9 @@ include $(TOPDIR)/makefiles/libdqvn.mk
 include $(TOPDIR)/makefiles/lib/cppunit.mk
 include $(TOPDIR)/makefiles/lib/boost_log.mk
 include $(TOPDIR)/makefiles/lib/boost_asio.mk
+include $(TOPDIR)/makefiles/libdqvn_testsupport.mk
+
+SUBDIRS = support
 
 # irc-client-harness connects to a real IRC server, so it is built by `make`
 # but deliberately NOT run by `make test` (there is no server to connect to in
@@ -20,6 +23,7 @@ EXES_windows=
 
 INCPATH += ../include
 INCPATH += $(INC_CPPUNIT)
+INCPATH += $(LIB_DQVN_TESTSUPPORT_INC)
 
 # The test sources include Log.h (and thus Boost.Log headers), so the shared-
 # library define must precede them; see boost_log.mk.
@@ -38,8 +42,10 @@ dqvn-lib-test$E_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_p
 	test_connection_manager_validation.cpp test_connection_manager_discovery.cpp \
 	test_connection_manager_selection.cpp
 dqvn-lib-test$E_OBJS = $(dqvn-lib-test$E_CXXFILES:.cpp=$O)
-dqvn-lib-test$E_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
+dqvn-lib-test$E_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO) \
+	$(LIB_DQVN_TESTSUPPORT)
 dqvn-lib-test$E_LDPATH = $(LIB_DQVN_LDPATH)
+dqvn-lib-test$E_DEPS = $(LIB_DQVN_TESTSUPPORT_DEP)
 
 # Command-line test harness for IrcClient.  It is an EXE (not a TESTEXE) so it
 # is linked against libdqvn like any other binary; see the EXES rules in

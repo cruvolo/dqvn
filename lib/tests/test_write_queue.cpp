@@ -17,15 +17,13 @@
 // bytes until the write completes, which is exactly what the previous
 // per-call buffer did not do.
 
+#include <chrono>
 #include <cstddef>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
-
-#include <poll.h>
-#include <sys/socket.h>
 
 #include <Log.h>
 #include <WriteQueue.h>
@@ -36,8 +34,11 @@
 #include <boost/log/sinks/sync_frontend.hpp>
 #include <boost/log/sinks/text_ostream_backend.hpp>
 
+#include <boost/asio/buffer.hpp>
+#include <boost/asio/error.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -75,13 +76,24 @@ namespace
     // Reads '\n'-terminated lines from a socket.  The buffer is kept between
     // calls: one read can deliver several frames, and the ones after the first
     // must not be dropped.  A read that never arrives fails the test instead of
-    // hanging it.
+    // hanging it.  The socket is put in non-blocking mode, and the wait for data
+    // is a deadline-bounded loop over read_some() with a short sleep in between,
+    // so no platform poll()/recv() is needed.
     struct LineReader
     {
-        explicit LineReader(tcp::socket& s) : socket(s) {}
+        explicit LineReader(tcp::socket& s) : socket(s)
+        {
+            boost::system::error_code ec;
+            socket.non_blocking(true, ec);
+            if (ec)
+                throw std::runtime_error("LineReader: non_blocking: " + ec.message());
+        }
 
         std::string next(int timeout_ms = 3000)
         {
+            const std::chrono::steady_clock::time_point deadline =
+                std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(timeout_ms);
             for (;;) {
                 const std::string::size_type nl = buf.find('\n');
                 if (nl != std::string::npos) {
@@ -89,22 +101,47 @@ namespace
                     buf.erase(0, nl + 1);
                     return line;
                 }
-                struct pollfd pfd;
-                pfd.fd = socket.native_handle();
-                pfd.events = POLLIN;
-                if (::poll(&pfd, 1, timeout_ms) <= 0)
+                if (std::chrono::steady_clock::now() >= deadline)
                     throw std::runtime_error("LineReader: timed out");
-                char chunk[256];
-                const ssize_t n = ::recv(socket.native_handle(), chunk,
-                                         sizeof(chunk), 0);
-                if (n <= 0)
+
+                boost::system::error_code ec;
+                const std::size_t n = socket.read_some(boost::asio::buffer(chunk), ec);
+                if (ec == boost::asio::error::would_block ||
+                    ec == boost::asio::error::try_again) {
+                    // Nothing yet; sleep for one short slice and try again.
+                    wait_slice(deadline);
+                    continue;
+                }
+                if (ec)
+                    throw std::runtime_error("LineReader: socket closed: " + ec.message());
+                if (n == 0)
                     throw std::runtime_error("LineReader: socket closed");
-                buf.append(chunk, static_cast<std::size_t>(n));
+                buf.append(chunk, n);
             }
         }
 
         tcp::socket& socket;
         std::string buf;
+
+    private:
+        // Sleep for one short slice, but never past the deadline.
+        void wait_slice(const std::chrono::steady_clock::time_point deadline)
+        {
+            const std::chrono::steady_clock::time_point now =
+                std::chrono::steady_clock::now();
+            const std::chrono::steady_clock::time_point wake =
+                (deadline - now < std::chrono::milliseconds(1))
+                    ? deadline
+                    : now + std::chrono::milliseconds(1);
+            // A local io_context keeps the wait off the socket's own loop, which
+            // the test runs separately.
+            boost::asio::io_context wait_io;
+            boost::asio::steady_timer timer(wait_io);
+            timer.expires_at(wake);
+            timer.wait();
+        }
+
+        char chunk[256];
     };
 
     bool

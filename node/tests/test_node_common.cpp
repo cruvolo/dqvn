@@ -17,126 +17,72 @@ namespace dqvn_node_test
 // running node on the default port (16230).
 uint16_t kTestPort = 0;
 
-NodeProcess::NodeProcess(const std::vector<std::string>& argv)
+namespace
 {
-    std::vector<char*> cargv;
-    for (const std::string& arg : argv)
-        cargv.push_back(const_cast<char*>(arg.c_str()));
-    cargv.push_back(nullptr);
-
-    int out_pipe[2] = {-1, -1};
-    int err_pipe[2] = {-1, -1};
-    if (::pipe(out_pipe) != 0 || ::pipe(err_pipe) != 0)
-        throw std::runtime_error("NodeProcess: pipe() failed");
-
-    const pid_t pid = ::fork();
-    if (pid < 0) {
-        ::close(out_pipe[0]);
-        ::close(out_pipe[1]);
-        ::close(err_pipe[0]);
-        ::close(err_pipe[1]);
-        throw std::runtime_error("NodeProcess: fork() failed");
+    // The node binary path followed by the test's arguments, the form every
+    // spawn and command run uses.
+    std::vector<std::string>
+    node_argv(const std::vector<std::string>& args)
+    {
+        std::vector<std::string> argv;
+        argv.push_back(DQVN_NODE_BIN);
+        argv.insert(argv.end(), args.begin(), args.end());
+        return argv;
     }
 
-    if (pid == 0) {
-        // Child: wire stdout/stderr to the pipes, then exec.  On failure report
-        // the reason and exit 127 (the convention for "command not found").
-        ::dup2(out_pipe[1], STDOUT_FILENO);
-        ::dup2(err_pipe[1], STDERR_FILENO);
-        ::close(out_pipe[0]);
-        ::close(out_pipe[1]);
-        ::close(err_pipe[0]);
-        ::close(err_pipe[1]);
-        ::execv(cargv[0], cargv.data());
-        const std::string msg =
-            "NodeProcess: execv(" + argv[0] + ") failed: " +
-            std::strerror(errno) + "\n";
-        (void)!::write(STDOUT_FILENO, msg.data(), msg.size());
-        ::_exit(127);
+    // Wait for one command to finish and collect its output.
+    CommandResult
+    finish_command(NodeProcess& proc)
+    {
+        proc.wait_exit(30000);
+        CommandResult result;
+        result.exit_code = proc.exit_code();
+        result.pid = proc.pid();
+        result.out = proc.out();
+        result.err = proc.err();
+        return result;
     }
+} // namespace
 
-    // Parent: keep the read ends, close the write ends, and read nonblocking.
-    pid_ = pid;
-    out_fd_ = out_pipe[0];
-    err_fd_ = err_pipe[0];
-    ::close(out_pipe[1]);
-    ::close(err_pipe[1]);
-    ::fcntl(out_fd_, F_SETFL, O_NONBLOCK);
-    ::fcntl(err_fd_, F_SETFL, O_NONBLOCK);
-}
-
-NodeProcess::~NodeProcess()
+NodeProcess::NodeProcess(const std::vector<std::string>& argv,
+                         const std::map<std::string, std::string>& env)
+    : child_(argv, env)
 {
-    terminate(2000);
-    if (out_fd_ >= 0)
-        ::close(out_fd_);
-    if (err_fd_ >= 0)
-        ::close(err_fd_);
 }
+
+NodeProcess::~NodeProcess() = default;
 
 NodeProcess::NodeProcess(NodeProcess&& other) noexcept
-    : pid_(other.pid_)
-    , out_fd_(other.out_fd_)
-    , err_fd_(other.err_fd_)
-    , out_(std::move(other.out_))
-    , err_(std::move(other.err_))
-    , running_(other.running_)
-    , exit_code_(other.exit_code_)
+    : child_(std::move(other.child_))
 {
-    other.pid_ = -1;
-    other.out_fd_ = -1;
-    other.err_fd_ = -1;
-    other.running_ = false;
 }
 
-void
-NodeProcess::reap()
+NodeProcess&
+NodeProcess::operator=(NodeProcess&& other) noexcept
 {
-    if (!running_)
-        return;
-    int status = 0;
-    const pid_t r = ::waitpid(static_cast<pid_t>(pid_), &status, WNOHANG);
-    if (r == static_cast<pid_t>(pid_)) {
-        running_ = false;
-        if (WIFEXITED(status))
-            exit_code_ = WEXITSTATUS(status);
-        else if (WIFSIGNALED(status))
-            exit_code_ = 128 + WTERMSIG(status);
-    }
+    if (this != &other)
+        child_ = std::move(other.child_);
+    return *this;
 }
 
 bool
 NodeProcess::wait_for_output(const std::string& needle, int timeout_ms)
 {
-    auto found = [this, &needle]() {
-        return out_.find(needle) != std::string::npos ||
-               err_.find(needle) != std::string::npos;
-    };
-    return drain_until(found, timeout_ms);
+    return child_.wait_for_output(needle, timeout_ms);
 }
 
 int
 NodeProcess::wait_exit(int timeout_ms)
 {
-    // "Exited" also requires both pipes drained to EOF, so no trailing output
-    // is lost: a reaped child with a half-read pipe would drop data.
-    auto done = [this]() { return !running_ && out_fd_ < 0 && err_fd_ < 0; };
-    drain_until(done, timeout_ms);
-    return running_ ? -1 : exit_code_;
+    // "Exited" also requires both streams drained to EOF, so no trailing
+    // output is lost; dqvn_test::ChildProcess::wait_exit enforces that.
+    return child_.wait_exit(timeout_ms);
 }
 
 int
 NodeProcess::terminate(int timeout_ms)
 {
-    if (!running_)
-        return exit_code_;
-    ::kill(static_cast<pid_t>(pid_), SIGTERM);
-    auto done = [this]() { return !running_ && out_fd_ < 0 && err_fd_ < 0; };
-    if (!drain_until(done, timeout_ms)) {
-        ::kill(static_cast<pid_t>(pid_), SIGKILL);
-        drain_until(done, 2000);
-    }
-    return exit_code_;
+    return child_.terminate(timeout_ms);
 }
 
 // Run argv (argv[0] is the program path), capture stdout/stderr and the exit
@@ -146,23 +92,14 @@ CommandResult
 run_command(const std::vector<std::string>& argv)
 {
     NodeProcess proc(argv);
-    proc.wait_exit(30000);
-    CommandResult result;
-    result.exit_code = proc.exit_code();
-    result.pid = proc.pid();
-    result.out = proc.out();
-    result.err = proc.err();
-    return result;
+    return finish_command(proc);
 }
 
 // Run the node binary (DQVN_NODE_BIN) with the given arguments.
 CommandResult
 run_node(const std::vector<std::string>& args)
 {
-    std::vector<std::string> argv;
-    argv.push_back(DQVN_NODE_BIN);
-    argv.insert(argv.end(), args.begin(), args.end());
-    return run_command(argv);
+    return run_command(node_argv(args));
 }
 
 bool
@@ -183,22 +120,16 @@ discovery_nick(const std::string& address, uint16_t port)
         boost::asio::ip::make_address(address), port, "dq__").nick;
 }
 
-// Run the node with DQVN_CONFIG_HOME pointed at `config_home`, then restore the
-// previous value of the variable (or unset it) once the node has finished.
+// Run the node with DQVN_CONFIG_HOME pointed at `config_home`.  The variable
+// is overlaid on the child's environment only, so the parent is untouched.
 CommandResult
 run_node_with_config_home(const std::vector<std::string>& args,
                           const std::string& config_home)
 {
-    const bool had = std::getenv("DQVN_CONFIG_HOME") != nullptr;
-    const std::string previous =
-        had ? std::getenv("DQVN_CONFIG_HOME") : std::string();
-    ::setenv("DQVN_CONFIG_HOME", config_home.c_str(), 1);
-    const CommandResult r = run_node(args);
-    if (had)
-        ::setenv("DQVN_CONFIG_HOME", previous.c_str(), 1);
-    else
-        ::unsetenv("DQVN_CONFIG_HOME");
-    return r;
+    const std::map<std::string, std::string> env{
+        {"DQVN_CONFIG_HOME", config_home}};
+    NodeProcess proc(node_argv(args), env);
+    return finish_command(proc);
 }
 
 // Spawn a live (long-running) node with the given arguments, prepending the
@@ -207,29 +138,18 @@ run_node_with_config_home(const std::vector<std::string>& args,
 NodeProcess
 spawn_node(const std::vector<std::string>& args)
 {
-    std::vector<std::string> argv;
-    argv.push_back(DQVN_NODE_BIN);
-    argv.insert(argv.end(), args.begin(), args.end());
-    return NodeProcess(argv);
+    return NodeProcess(node_argv(args));
 }
 
 // Spawn a live (long-running) node with DQVN_CONFIG_HOME pointed at
-// `config_home`.  The child captures the variable at exec time, so the
-// parent's value is restored immediately after the spawn.
+// `config_home`.  The variable is passed in the child's environment only.
 NodeProcess
 spawn_node_with_config_home(const std::vector<std::string>& args,
                             const std::string& config_home)
 {
-    const bool had = std::getenv("DQVN_CONFIG_HOME") != nullptr;
-    const std::string previous =
-        had ? std::getenv("DQVN_CONFIG_HOME") : std::string();
-    ::setenv("DQVN_CONFIG_HOME", config_home.c_str(), 1);
-    NodeProcess proc = spawn_node(args);
-    if (had)
-        ::setenv("DQVN_CONFIG_HOME", previous.c_str(), 1);
-    else
-        ::unsetenv("DQVN_CONFIG_HOME");
-    return proc;
+    const std::map<std::string, std::string> env{
+        {"DQVN_CONFIG_HOME", config_home}};
+    return NodeProcess(node_argv(args), env);
 }
 
 // Read the whole of `path`, or "" if it does not exist.
@@ -335,145 +255,48 @@ wait_for_file_contains(const std::string& path,
     for (int elapsed = 0; elapsed < timeout_ms; elapsed += step_ms) {
         if (contains(read_file(path), needle))
             return true;
-        ::usleep(static_cast<useconds_t>(step_ms) * 1000);
+        dqvn_test::sleep_ms(step_ms);
     }
     return false;
 }
 
-// True once the process at `pid` can no longer run: either it is gone (kill
-// reports ESRCH) or it has become a zombie awaiting reaping by its parent.
-// Container inits often never reap orphans, so a zombie is the closest
-// observable state to "exited"; kill(pid, 0) keeps succeeding on a zombie,
-// which is why the /proc state must be checked.
+// True once the process at `pid` can no longer run: either it is gone or it
+// has become a zombie awaiting reaping by its parent.  Container inits often
+// never reap orphans, so a zombie is the closest observable state to "exited".
 bool
 process_terminated(long pid)
 {
-    if (::kill(static_cast<pid_t>(pid), 0) != 0)
-        return errno == ESRCH;
-    // Format of /proc/<pid>/stat: "pid (comm) state ..."; comm is in parens
-    // and may contain spaces, so the state char is the one right after the
-    // closing ')'.
-    std::ifstream in("/proc/" + std::to_string(pid) + "/stat");
-    std::string line;
-    if (!std::getline(in, line))
-        return false;
-    const std::size_t close_paren = line.rfind(')');
-    return close_paren != std::string::npos && close_paren + 2 < line.size() &&
-           line[close_paren + 2] == 'Z';
+    return !dqvn_test::process_exists(pid);
 }
 
-// Ask the daemonized node `pid` to shut down with SIGTERM, then poll until it
-// has terminated (exited, or zombie if init never reaps) or timeout_ms
-// elapses.  On timeout, escalate to SIGKILL and poll a little longer.  Used to
-// reap a daemonized node, which double-forks away from the spawning test
-// process and so cannot be waitpid()ed.  The SIGTERM is what the node's
-// handler turns into a clean shutdown; without it the wait would always run
-// out its whole timeout before the SIGKILL.
+// Ask the daemonized node `pid` to shut down gracefully and wait until it has
+// terminated (exited, or zombie if init never reaps) or timeout_ms elapses.
+// On timeout, dqvn_test::terminate_process escalates to a hard kill and polls
+// a little longer.  Used to reap a daemonized node, which double-forks away
+// from the spawning test process and so cannot be waited on as a child.  The
+// graceful request is what the node's handler turns into a clean shutdown.
 bool
 wait_for_process_gone(long pid, int timeout_ms)
 {
-    ::kill(static_cast<pid_t>(pid), SIGTERM);
-    const int step_ms = 25;
-    for (int elapsed = 0; elapsed < timeout_ms; elapsed += step_ms) {
-        if (process_terminated(pid))
-            return true;
-        ::usleep(static_cast<useconds_t>(step_ms) * 1000);
-    }
-    ::kill(static_cast<pid_t>(pid), SIGKILL);
-    for (int elapsed = 0; elapsed < 1000; elapsed += step_ms) {
-        if (process_terminated(pid))
-            return true;
-        ::usleep(static_cast<useconds_t>(step_ms) * 1000);
-    }
-    return false;
+    return dqvn_test::terminate_process(pid, timeout_ms);
 }
 
-// Open a TCP connection to `family` loopback on `port`, retrying briefly on
-// connection-refused while the freshly spawned node brings its listener up.
-// Returns the connected descriptor.
-int
-connect_loopback(int family, uint16_t port)
-{
-    for (int attempt = 0; attempt < 40; ++attempt) {
-        const int fd = ::socket(family, SOCK_STREAM, 0);
-        if (fd < 0)
-            throw std::runtime_error("TcpClient: socket() failed: " +
-                                     std::string(std::strerror(errno)));
-        int rc = -1;
-        if (family == AF_INET) {
-            sockaddr_in sa{};
-            sa.sin_family = AF_INET;
-            sa.sin_port = htons(port);
-            sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            rc = ::connect(fd, reinterpret_cast<const sockaddr*>(&sa), sizeof(sa));
-        } else {
-            sockaddr_in6 sa{};
-            sa.sin6_family = AF_INET6;
-            sa.sin6_port = htons(port);
-            sa.sin6_addr = in6addr_loopback;
-            rc = ::connect(fd, reinterpret_cast<const sockaddr*>(&sa), sizeof(sa));
-        }
-        if (rc == 0)
-            return fd;
-        const int e = errno;
-        ::close(fd);
-        if (e != ECONNREFUSED && e != ETIMEDOUT && e != EINPROGRESS)
-            throw std::runtime_error("TcpClient: connect() failed: " +
-                                     std::string(std::strerror(e)));
-        ::usleep(50 * 1000);
-    }
-    throw std::runtime_error("TcpClient: connect() timed out");
-}
-
-// An ephemeral loopback port that nothing is listening on, obtained by binding
-// a throwaway socket to port 0 and reading back the assignment.  Used to give
-// the fake peer a port distinct from kTestPort (pick_test_port() reseeds from
-// the clock, so two calls in the same second return the same value).
+// An ephemeral loopback port that nothing is listening on.  Used to give the
+// fake peer a port distinct from kTestPort (pick_test_port() reseeds from the
+// clock, so two calls in the same second return the same value).
 uint16_t
 pick_free_port()
 {
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0)
-        throw std::runtime_error("pick_free_port: socket() failed");
-    sockaddr_in sa{};
-    sa.sin_family = AF_INET;
-    sa.sin_port = 0;
-    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (::bind(fd, reinterpret_cast<const sockaddr*>(&sa), sizeof(sa)) != 0) {
-        const int e = errno;
-        ::close(fd);
-        throw std::runtime_error("pick_free_port: bind() failed: " +
-                                 std::string(std::strerror(e)));
-    }
-    socklen_t len = sizeof(sa);
-    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&sa), &len) != 0) {
-        ::close(fd);
-        throw std::runtime_error("pick_free_port: getsockname() failed");
-    }
-    const uint16_t port = ntohs(sa.sin_port);
-    ::close(fd);
-    return port;
+    return dqvn_test::pick_free_port();
 }
 
 // Whether the host has a usable IPv6 loopback, so the IPv6 connection test can
 // skip cleanly on IPv6-less hosts where the node (correctly) falls back to an
-// IPv4-only listener.  Probes by connecting to ::1:7 (a normally unused
-// port): ECONNREFUSED means the loopback is reachable but nothing listens
-// there, which is exactly the state a real test connection needs.
+// IPv4-only listener.
 bool
 ipv6_loopback_available()
 {
-    const int fd = ::socket(AF_INET6, SOCK_STREAM, 0);
-    if (fd < 0)
-        return false;
-    sockaddr_in6 sa{};
-    sa.sin6_family = AF_INET6;
-    sa.sin6_port = htons(7);
-    sa.sin6_addr = in6addr_loopback;
-    const int rc = ::connect(fd, reinterpret_cast<const sockaddr*>(&sa), sizeof(sa));
-    const bool available = rc != 0 && (errno == ECONNREFUSED || errno == EACCES);
-    ::close(fd);
-    return available;
+    return dqvn_test::ipv6_loopback_available();
 }
 
 // Pick a random port from the test-usable ranges 1025-15999, 17000-32767.
