@@ -952,8 +952,16 @@ std::string
 Config::node_log_dir() const
 {
     // The "%%CONFIGDIR%%/logs" default lives in config-default.jsonc, not here.
-    return resolve_placeholders(document_["node"].value(
-        "logDir", default_document()["node"].value("logDir", std::string())));
+    const std::string configured = document_["node"].value(
+        "logDir", default_document()["node"].value("logDir", std::string()));
+    const std::string resolved = resolve_placeholders(configured);
+    if (configured.find("%%CONFIGDIR%%") == std::string::npos)
+        return resolved;        // a literal directory, passed through unchanged
+    // The template writes the separator after the placeholder as '/', so the
+    // resolved path would be "C:\...\dqvn/logs" on Windows.  Convert a
+    // placeholder-derived path to the platform's preferred separator; on POSIX
+    // this is a no-op.
+    return std::filesystem::path(resolved).make_preferred().string();
 }
 
 void
