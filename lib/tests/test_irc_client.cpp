@@ -474,18 +474,17 @@ CPPUNIT_TEST_SUITE_REGISTRATION(IrcClientSuite);
 void
 IrcClientSuite::testConfigValidation()
 {
-    boost::asio::io_context io;
     IrcClient::Config base;
     base.server = "irc.test";
     base.nick = "tester";
 
-    CPPUNIT_ASSERT_THROW(IrcClient(io, [] {
+    CPPUNIT_ASSERT_THROW(IrcClient::validate_config([] {
                              IrcClient::Config c;
                              c.nick = "tester";
                              return c; // server empty
                          }()),
         std::invalid_argument);
-    CPPUNIT_ASSERT_THROW(IrcClient(io, [] {
+    CPPUNIT_ASSERT_THROW(IrcClient::validate_config([] {
                              IrcClient::Config c;
                              c.server = "irc.test"; // nick empty
                              return c;
@@ -493,37 +492,37 @@ IrcClientSuite::testConfigValidation()
         std::invalid_argument);
     IrcClient::Config bad_channel = base;
     bad_channel.channel = "no-leading-hash";
-    CPPUNIT_ASSERT_THROW(IrcClient(io, bad_channel), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(IrcClient::validate_config(bad_channel), std::invalid_argument);
     IrcClient::Config zero_port = base;
     zero_port.port = 0;
-    CPPUNIT_ASSERT_THROW(IrcClient(io, zero_port), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(IrcClient::validate_config(zero_port), std::invalid_argument);
     IrcClient::Config spaced_nick = base;
     spaced_nick.nick = "has space";
-    CPPUNIT_ASSERT_THROW(IrcClient(io, spaced_nick), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(IrcClient::validate_config(spaced_nick), std::invalid_argument);
     IrcClient::Config crlf_nick = base;
     crlf_nick.nick = "bad\r\nnick";
-    CPPUNIT_ASSERT_THROW(IrcClient(io, crlf_nick), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(IrcClient::validate_config(crlf_nick), std::invalid_argument);
     // The realname is the trailing USER parameter, so spaces are legal; only
     // CR/LF would break out of the line.
     IrcClient::Config spaced_realname = base;
     spaced_realname.realname = "Chris Ruvolo";
-    CPPUNIT_ASSERT_NO_THROW(IrcClient(io, spaced_realname));
+    CPPUNIT_ASSERT_NO_THROW(IrcClient::validate_config(spaced_realname));
     IrcClient::Config crlf_realname = base;
     crlf_realname.realname = "bad\r\nrealname";
-    CPPUNIT_ASSERT_THROW(IrcClient(io, crlf_realname), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(IrcClient::validate_config(crlf_realname), std::invalid_argument);
     IrcClient::Config nul_realname = base;
     nul_realname.realname = "bad" + kNul + "realname";
-    CPPUNIT_ASSERT_THROW(IrcClient(io, nul_realname), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(IrcClient::validate_config(nul_realname), std::invalid_argument);
     // user_modes and version_string are spliced into outbound commands too.
     IrcClient::Config crlf_modes = base;
     crlf_modes.user_modes = "+i\r\nQUIT";
-    CPPUNIT_ASSERT_THROW(IrcClient(io, crlf_modes), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(IrcClient::validate_config(crlf_modes), std::invalid_argument);
     IrcClient::Config crlf_version = base;
     crlf_version.version_string = "v1\r\nQUIT";
-    CPPUNIT_ASSERT_THROW(IrcClient(io, crlf_version), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(IrcClient::validate_config(crlf_version), std::invalid_argument);
 
-    // A valid configuration constructs without throwing.
-    CPPUNIT_ASSERT_NO_THROW(IrcClient(io, base));
+    // A valid configuration passes validation.
+    CPPUNIT_ASSERT_NO_THROW(IrcClient::validate_config(base));
 }
 
 void

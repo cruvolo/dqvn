@@ -122,6 +122,13 @@ namespace dqvn
         using UserJoinCallback = std::function<void(const std::string& channel,
                                                     const std::string& nick)>;
 
+        // Check `config` against the rules above, throwing std::invalid_argument
+        // if it is unusable.  The constructor calls this before registering
+        // anything with the io_context, so it can also be used to validate a
+        // configuration without creating a client (and without creating that
+        // client's timers).
+        static void validate_config(const Config& config);
+
         // Construct a client for `config`, to be driven by `io`.  Throws
         // std::invalid_argument for an invalid configuration (see Config).
         IrcClient(boost::asio::io_context& io, const Config& config);

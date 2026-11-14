@@ -221,6 +221,34 @@ log_safe(const std::string& value)
 
 } // namespace
 
+void
+IrcClient::validate_config(const Config& config)
+{
+    if (config.server.empty())
+        throw std::invalid_argument("IrcClient: server must not be empty");
+    if (config.port == 0)
+        throw std::invalid_argument("IrcClient: port must be nonzero");
+    if (config.nick.empty())
+        throw std::invalid_argument("IrcClient: nick must not be empty");
+    if (!config.channel.empty() && !is_channel(config.channel))
+        throw std::invalid_argument("IrcClient: channel must start with '#', '&', '+', or '!'");
+    require_clean_text(config.nick, "nick");
+    require_clean_text(config.username, "username");
+    require_clean_text(config.channel, "channel");
+    require_clean_text(config.server, "server");
+    // The realname is the trailing parameter of USER, so it may legitimately
+    // contain spaces; only a line break in it would break out of the line.
+    if (has_line_break(config.realname))
+        throw std::invalid_argument("IrcClient: realname must not contain NUL, CR or LF");
+    // These two are spliced into outbound commands as well: user_modes into
+    // MODE and version_string into the CTCP VERSION reply, whose string is a
+    // trailing parameter and so may contain spaces.
+    if (has_line_break(config.user_modes))
+        throw std::invalid_argument("IrcClient: user_modes must not contain NUL, CR or LF");
+    if (has_line_break(config.version_string))
+        throw std::invalid_argument("IrcClient: version_string must not contain NUL, CR or LF");
+}
+
 IrcClient::IrcClient(boost::asio::io_context& io, const Config& config)
     : io_(io)
     , config_(config)
@@ -233,29 +261,7 @@ IrcClient::IrcClient(boost::asio::io_context& io, const Config& config)
     , current_backoff_(config.reconnect_delay)
     , kick_rejoin_backoff_(config.kick_rejoin_delay)
 {
-    if (config_.server.empty())
-        throw std::invalid_argument("IrcClient: server must not be empty");
-    if (config_.port == 0)
-        throw std::invalid_argument("IrcClient: port must be nonzero");
-    if (config_.nick.empty())
-        throw std::invalid_argument("IrcClient: nick must not be empty");
-    if (!config_.channel.empty() && !is_channel(config_.channel))
-        throw std::invalid_argument("IrcClient: channel must start with '#', '&', '+', or '!'");
-    require_clean_text(config_.nick, "nick");
-    require_clean_text(config_.username, "username");
-    require_clean_text(config_.channel, "channel");
-    require_clean_text(config_.server, "server");
-    // The realname is the trailing parameter of USER, so it may legitimately
-    // contain spaces; only a line break in it would break out of the line.
-    if (has_line_break(config_.realname))
-        throw std::invalid_argument("IrcClient: realname must not contain NUL, CR or LF");
-    // These two are spliced into outbound commands as well: user_modes into
-    // MODE and version_string into the CTCP VERSION reply, whose string is a
-    // trailing parameter and so may contain spaces.
-    if (has_line_break(config_.user_modes))
-        throw std::invalid_argument("IrcClient: user_modes must not contain NUL, CR or LF");
-    if (has_line_break(config_.version_string))
-        throw std::invalid_argument("IrcClient: version_string must not contain NUL, CR or LF");
+    validate_config(config_);
     if (config_.version_string.empty())
         config_.version_string = std::string(library_name()) + " " + library_version();
     if (config_.username.empty())
