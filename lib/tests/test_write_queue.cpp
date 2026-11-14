@@ -134,9 +134,12 @@ namespace
                     ? deadline
                     : now + std::chrono::milliseconds(1);
             // A plain sleep, not a timer: the test does not run this socket's
-            // io_context here, and on Windows every io_context plus timer
-            // creates and joins a timer thread.  Creating one per poll slice is
-            // needless churn and stresses timer-thread teardown for no benefit.
+            // io_context here, so a second io_context plus a steady_timer per
+            // poll slice would be needless churn.  Worse, on Windows a context
+            // that gets a timer starts Asio's internal timer thread, and if
+            // that context is never run its wake-up packets accumulate in the
+            // completion port with no consumer (asio issue #1772; the fix is
+            // not in Boost 1.92).  The old code did that once per poll slice.
             const std::chrono::steady_clock::duration left = wake - now;
             std::this_thread::sleep_for(left);
         }
