@@ -38,9 +38,7 @@ dqvn-node-test$E_DEPS = $(LIB_DQVN_TESTSUPPORT_DEP)
 # Links against libdqvn for Message/crypto classes used to construct valid
 # DQVN frames during established-state tests.
 # Usage: dqvn-fuzzer <duration_seconds> <host:port>
-EXES_linux=dqvn-fuzzer$E
-EXES_macos=dqvn-fuzzer$E
-EXES_windows=
+EXES=dqvn-fuzzer$E
 
 dqvn-fuzzer$E_CXXFILES = dqvn-fuzzer.cpp
 dqvn-fuzzer$E_OBJS = $(dqvn-fuzzer$E_CXXFILES:.cpp=$O)

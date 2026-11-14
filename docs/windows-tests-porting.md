@@ -612,10 +612,10 @@ limitation for archives). Build the support code as its own static archive inste
    makefiles, and replace every POSIX include or `#error` with the portable helper or an `#ifndef`
    skip. Keep `TESTEXES_windows=` and `EXES_windows=` so CI does not try to run the binaries yet,
    but build them locally in an MSYS2 shell (or add a temporary `make tests` step) to catch
-   compile errors.
+   compile errors. **DONE**
 2. **Library tests.** Set `TESTEXES_windows=dqvn-lib-test$E` in `lib/tests/Makefile`. Fix the
    permission-policy tests first; they are the only ones that need a design decision. Run
-   `make test` on Windows and compare the count with Linux.
+   `make test` on Windows and compare the count with Linux. **DONE**
 3. **Client tests.** Set `TESTEXES_windows=dqvn-client-test$E`. Port the command runner and the
    fake node server; this exercises the process and socket helpers that the node tests also need.
 4. **Node tests.** Set `TESTEXES_windows=dqvn-node-test$E`. This is the largest step: process
@@ -623,14 +623,18 @@ limitation for archives). Build the support code as its own static archive inste
    CLI/usage suites first, then the TCP/peer suites.
 5. **Fuzzer.** Set `EXES_windows=dqvn-fuzzer$E`; it is built but not run.
 6. **CI.** Remove `if: runner.os != 'Windows'` from the `make test` step and let the Windows job run
-   the suite. Keep the Linux and macOS jobs unchanged.
+   the suite. Keep the Linux and macOS jobs unchanged.  **DONE**
 
 ## Verification
 
 - After each phase, run `make clean && make -j8` and `make test` on Linux; the counts and timing
   should match the pre-port baseline.
 - On Windows, run the same in the MSYS2 UCRT64 shell and confirm the suite count and the PASS lines.
-  The environment is Linux-only locally, so the Windows runs happen in CI; see the memory note about
+  The expected Windows library-suite count is 583, two fewer than Linux's 585:
+  `DiagnosticTriggerSuite` registers one test on Windows (the throwing stub) and three on POSIX.
+  Every other Windows difference is an early return inside a registered test (permission policy,
+  directory modes, the TZ-shift block, inode assertions), which still counts as a pass.  The
+  environment is Linux-only locally, so the Windows runs happen in CI; see the memory note about
   verifying macOS/Windows through the action.
 - Keep the Windows build warning-clean under `-Wall -Wextra -Wpedantic -Werror`. The support layer
   will surface a few mingw-specific warnings (format specifiers, `SOCKET` conversions); fix them

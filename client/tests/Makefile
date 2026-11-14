@@ -10,9 +10,7 @@ include $(TOPDIR)/makefiles/lib/cppunit.mk
 include $(TOPDIR)/makefiles/lib/boost_asio.mk
 include $(TOPDIR)/makefiles/libdqvn_testsupport.mk
 
-TESTEXES_linux=dqvn-client-test$E
-TESTEXES_macos=dqvn-client-test$E
-TESTEXES_windows=
+TESTEXES=dqvn-client-test$E
 
 INCPATH += $(LIB_DQVN_INC)
 INCPATH += $(INC_CPPUNIT)
