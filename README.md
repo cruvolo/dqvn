@@ -56,14 +56,16 @@ See more detail in [proposal.md](proposal.md).
 
 **Prerequisites:**
 
-On Debian stable:
+On Debian stable (trixie):
 
 ```
 $ apt-get install --no-install-recommends libc6-dev gcc g++ make \
-    libssl-dev nlohmann-json3-dev libargon2-dev pkgconf libcppunit-dev \
-    libboost-program-options-dev libboost-log-dev libboost-thread-dev \
-    libboost-filesystem-dev
+    python3 perl libssl-dev nlohmann-json3-dev libargon2-dev pkgconf \
+    libcppunit-dev libboost-program-options-dev libboost-log-dev \
+    libboost-thread-dev libboost-filesystem-dev
 ```
+
+Note for other platforms: Requires boost version of 1.83 or newer.
 
 **Building:**
 
