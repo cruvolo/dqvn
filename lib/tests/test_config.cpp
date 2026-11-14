@@ -763,15 +763,15 @@ void
 ConfigSuite::testNodeMaxClockSkew()
 {
     // The default value from config-default.jsonc must be present.
-    dqvn::config::Config cfg(scratch_dir() / "config.jsonc");
+    dqvn::config::Config cfg((scratch_dir() / "config.jsonc").string());
     CPPUNIT_ASSERT_EQUAL(60, cfg.node_max_clock_skew());
 
     // Setter and round-trip.
     cfg.set_node_max_clock_skew(120);
     CPPUNIT_ASSERT_EQUAL(120, cfg.node_max_clock_skew());
 
-    cfg.save(scratch_dir() / "config.jsonc");
-    dqvn::config::Config loaded(scratch_dir() / "config.jsonc");
+    cfg.save((scratch_dir() / "config.jsonc").string());
+    dqvn::config::Config loaded((scratch_dir() / "config.jsonc").string());
     CPPUNIT_ASSERT_EQUAL(120, loaded.node_max_clock_skew());
 }
 
@@ -779,15 +779,15 @@ void
 ConfigSuite::testClientMaxClockSkew()
 {
     // The default value from config-default.jsonc must be present.
-    dqvn::config::Config cfg(scratch_dir() / "config.jsonc");
+    dqvn::config::Config cfg((scratch_dir() / "config.jsonc").string());
     CPPUNIT_ASSERT_EQUAL(60, cfg.client_max_clock_skew());
 
     // Setter and round-trip.
     cfg.set_client_max_clock_skew(90);
     CPPUNIT_ASSERT_EQUAL(90, cfg.client_max_clock_skew());
 
-    cfg.save(scratch_dir() / "config.jsonc");
-    dqvn::config::Config loaded(scratch_dir() / "config.jsonc");
+    cfg.save((scratch_dir() / "config.jsonc").string());
+    dqvn::config::Config loaded((scratch_dir() / "config.jsonc").string());
     CPPUNIT_ASSERT_EQUAL(90, loaded.client_max_clock_skew());
 }
 
@@ -869,15 +869,15 @@ void
 ConfigSuite::testNodePeerDiscoveryInterval()
 {
     // The default value from config-default.jsonc must be present.
-    dqvn::config::Config cfg(scratch_dir() / "config.jsonc");
+    dqvn::config::Config cfg((scratch_dir() / "config.jsonc").string());
     CPPUNIT_ASSERT_EQUAL(300, cfg.node_peer_discovery_interval());
 
     // Setter and round-trip.
     cfg.set_node_peer_discovery_interval(600);
     CPPUNIT_ASSERT_EQUAL(600, cfg.node_peer_discovery_interval());
 
-    cfg.save(scratch_dir() / "config.jsonc");
-    dqvn::config::Config loaded(scratch_dir() / "config.jsonc");
+    cfg.save((scratch_dir() / "config.jsonc").string());
+    dqvn::config::Config loaded((scratch_dir() / "config.jsonc").string());
     CPPUNIT_ASSERT_EQUAL(600, loaded.node_peer_discovery_interval());
 }
 
@@ -885,15 +885,15 @@ void
 ConfigSuite::testClientPeerDiscoveryInterval()
 {
     // The default value from config-default.jsonc must be present.
-    dqvn::config::Config cfg(scratch_dir() / "config.jsonc");
+    dqvn::config::Config cfg((scratch_dir() / "config.jsonc").string());
     CPPUNIT_ASSERT_EQUAL(300, cfg.client_peer_discovery_interval());
 
     // Setter and round-trip.
     cfg.set_client_peer_discovery_interval(450);
     CPPUNIT_ASSERT_EQUAL(450, cfg.client_peer_discovery_interval());
 
-    cfg.save(scratch_dir() / "config.jsonc");
-    dqvn::config::Config loaded(scratch_dir() / "config.jsonc");
+    cfg.save((scratch_dir() / "config.jsonc").string());
+    dqvn::config::Config loaded((scratch_dir() / "config.jsonc").string());
     CPPUNIT_ASSERT_EQUAL(450, loaded.client_peer_discovery_interval());
 }
 
@@ -922,7 +922,7 @@ ConfigSuite::testClientPeerDiscoveryIntervalZero()
 void
 ConfigSuite::testNodeWriteQueueLimits()
 {
-    dqvn::config::Config cfg(scratch_dir() / "config.jsonc");
+    dqvn::config::Config cfg((scratch_dir() / "config.jsonc").string());
     CPPUNIT_ASSERT_EQUAL(262144, cfg.node_write_queue_max_bytes());
     CPPUNIT_ASSERT_EQUAL(512, cfg.node_write_queue_max_frames());
 
@@ -931,8 +931,8 @@ ConfigSuite::testNodeWriteQueueLimits()
     CPPUNIT_ASSERT_EQUAL(131072, cfg.node_write_queue_max_bytes());
     CPPUNIT_ASSERT_EQUAL(64, cfg.node_write_queue_max_frames());
 
-    cfg.save(scratch_dir() / "config.jsonc");
-    dqvn::config::Config loaded(scratch_dir() / "config.jsonc");
+    cfg.save((scratch_dir() / "config.jsonc").string());
+    dqvn::config::Config loaded((scratch_dir() / "config.jsonc").string());
     CPPUNIT_ASSERT_EQUAL(131072, loaded.node_write_queue_max_bytes());
     CPPUNIT_ASSERT_EQUAL(64, loaded.node_write_queue_max_frames());
 }
@@ -940,7 +940,7 @@ ConfigSuite::testNodeWriteQueueLimits()
 void
 ConfigSuite::testClientWriteQueueLimits()
 {
-    dqvn::config::Config cfg(scratch_dir() / "config.jsonc");
+    dqvn::config::Config cfg((scratch_dir() / "config.jsonc").string());
     CPPUNIT_ASSERT_EQUAL(262144, cfg.client_write_queue_max_bytes());
     CPPUNIT_ASSERT_EQUAL(512, cfg.client_write_queue_max_frames());
 
@@ -949,8 +949,8 @@ ConfigSuite::testClientWriteQueueLimits()
     CPPUNIT_ASSERT_EQUAL(8192, cfg.client_write_queue_max_bytes());
     CPPUNIT_ASSERT_EQUAL(16, cfg.client_write_queue_max_frames());
 
-    cfg.save(scratch_dir() / "config.jsonc");
-    dqvn::config::Config loaded(scratch_dir() / "config.jsonc");
+    cfg.save((scratch_dir() / "config.jsonc").string());
+    dqvn::config::Config loaded((scratch_dir() / "config.jsonc").string());
     CPPUNIT_ASSERT_EQUAL(8192, loaded.client_write_queue_max_bytes());
     CPPUNIT_ASSERT_EQUAL(16, loaded.client_write_queue_max_frames());
 }
