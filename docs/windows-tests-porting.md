@@ -615,6 +615,23 @@ limitation for archives). Build the support code as its own static archive inste
   macOS `$HOME/Library/Application Support` branch can follow.
 - **IPv6**: Windows supports IPv6 loopback; `ipv6_loopback_available` should work, with
   `WSAECONNREFUSED` and `WSAEACCES` in place of `ECONNREFUSED`/`EACCES`.
+- **Timers on an io_context that is never run**: on Windows, constructing a timer starts an
+  internal timer thread in its `io_context` on the first timer queue. That thread wakes on a
+  waitable timer and posts a wake-up packet to the completion port; if nothing ever calls `run()`
+  there is no consumer and the packets accumulate in nonpaged pool. This is upstream Asio issue
+  #1772, whose fix (a `wake_pending_` guard, commit 2fbc4930) is not in Boost 1.92.0, the version
+  MSYS2 ships. The rule for the tests is therefore: do not construct a timer on a context that will
+  not be run (configuration validation uses `IrcClient::validate_config()` instead of constructing
+  a client, and the write-queue line reader sleeps rather than creating a timer per poll slice).
+  Production uses long-lived `io_context` objects and runs them, so this is a test-harness
+  constraint, not a production path.
+- **Completion handlers and their buffers**: a completion handler the `io_context` still holds may
+  run after the object that armed it is gone. Cancelling a timer or closing a socket only *posts*
+  the completion; on Windows IOCP the kernel delivers it asynchronously after the close. Any test
+  harness that owns buffers a handler writes into must therefore either keep the operation's
+  objects alive or have the handler check a lifetime token first. The IRC mock server uses the same
+  `Lifetime` token as `IrcClient`, and waits for its own outstanding completions to retire
+  (bounded) before it is destroyed, rather than assuming a fixed slice of wall time is enough.
 - **Port selection**: `pick_free_port` binds port 0 and reads the assignment back; this is portable.
   The randomized `pick_test_port` range is shared by all tests in one process; keep the existing
   collision-avoidance behavior.
