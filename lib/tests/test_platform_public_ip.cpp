@@ -306,8 +306,8 @@ PlatformSuite::testTimegm()
 {
     // timegm() converts a broken-down UTC time to epoch seconds without ever
     // consulting the local timezone.  The Linux and macOS builds use the
-    // BSD-origin timegm(); the Windows build uses _mkgmtime().  Only the
-    // timegm() (Linux) behavior is verified here.
+    // BSD-origin timegm(); the Windows build converts arithmetically (its CRT
+    // covers only 1970-3000).
     dqvn::Platform& platform = dqvn::Platform::instance();
 
     // Known instant, verified with `date -u -d "2026-08-10 14:30:59" +%s`.
@@ -319,8 +319,8 @@ PlatformSuite::testTimegm()
     // same broken-down UTC time yields the same epoch for any TZ.  (POSIX TZ
     // strings are used so the test needs no tzdata.)  EST5 and PST8 differ by
     // 3 hours, so a timezone-sensitive conversion would produce different
-    // results here.  The Windows implementation uses _mkgmtime(), which ignores
-    // TZ, and tzset() is a POSIX call, so this check is POSIX-only.
+    // results here.  The Windows implementation never consults TZ either, but
+    // tzset() is a POSIX call, so this check is POSIX-only.
 #ifndef _WIN32
     const std::optional<std::string> saved_tz = dqvn_test::env_get("TZ");
     dqvn_test::env_set("TZ", "EST5");           // UTC-5

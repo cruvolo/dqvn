@@ -163,9 +163,9 @@ namespace dqvn
         // `tm_isdst` is ignored.
         //
         // Implemented with the BSD-origin timegm() (available in glibc and
-        // macOS libc) on Linux and macOS, and with _mkgmtime() on Windows.
-        // Where the two differ, the timegm() behavior is the contract; the
-        // Windows implementation is the standard-library equivalent.
+        // macOS libc) on Linux and macOS, and with an arithmetic proleptic
+        // Gregorian conversion on Windows (whose CRT only covers 1970-3000, so
+        // it cannot represent the pre-epoch dates the signed timestamps allow).
         virtual time_t timegm(struct tm& tm) const = 0;
 
         // Convert `timestamp` (seconds since the Unix epoch, signed so dates
@@ -176,10 +176,9 @@ namespace dqvn
         // represented as a UTC calendar time (in which case `result` is left
         // unspecified).
         //
-        // Implemented with ::gmtime_r() on Linux and macOS, and with
-        // _gmtime64_s() on Windows.  Where the two differ, gmtime_r() behavior
-        // is the contract; the Windows implementation is the standard-library
-        // equivalent.
+        // Implemented with ::gmtime_r() on Linux and macOS, and with an
+        // arithmetic proleptic Gregorian conversion on Windows (whose CRT only
+        // covers 1970-3000).
         virtual bool gmtime(int64_t timestamp, struct tm& result) const = 0;
 
         // All public (globally routable) IPv4 and IPv6 addresses configured on

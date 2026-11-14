@@ -514,7 +514,8 @@ limitation for archives). Build the support code as its own static archive inste
 - `test_suite_main.cpp`: use `stdout_is_tty()`; removes `unistd.h`, `isatty`, `fileno`.
 - `test_platform_public_ip.cpp`: replace `setenv`/`unsetenv` with `env_set`/`env_unset`; add a
   Windows branch to `testConfigDirectoryEnv` using `%LOCALAPPDATA%` (the WindowsPlatform reads
-  `LOCALAPPDATA`); the TZ-shift half of `testTimegm` stays POSIX-only, because `_mkgmtime` ignores TZ;
+  `LOCALAPPDATA`); the TZ-shift half of `testTimegm` stays POSIX-only, because its `tzset()` call is
+  a POSIX API;
   `testStrptime` keeps its strict cases, and `WindowsPlatform::strptime` range-checks the fields the
   format names so month 13 and day 40 are rejected as POSIX does.
 - `test_platform_diagnostic.cpp`: no change; the Windows branch already asserts the stub throws.
@@ -593,8 +594,10 @@ limitation for archives). Build the support code as its own static archive inste
 - **strptime/timegm**: `WindowsPlatform::strptime` uses `std::get_time`, which does not range-check
   the numeric fields. It now validates the fields the format names (month 0-11, day 1-31, hour 0-23,
   minute 0-59, second 0-60), so the strict rejection cases in `testStrptime` ("2026-13-40") pass on
-  Windows as they do on POSIX. `_mkgmtime` ignores `TZ`, so the `testTimegm` TZ-shift assertion stays
-  POSIX-only.
+  Windows as they do on POSIX. `WindowsPlatform::timegm`/`gmtime` are implemented arithmetically
+  (proleptic Gregorian), because `_mkgmtime`/`_gmtime64_s` only cover 1970-3000 and the signed
+  timestamps include pre-epoch QSO dates. The `testTimegm` TZ-shift assertion stays POSIX-only
+  because it calls `tzset()`.
 - **Config directory env**: `testConfigDirectoryEnv` now has a Windows `%LOCALAPPDATA%` branch; the
   macOS `$HOME/Library/Application Support` branch can follow.
 - **IPv6**: Windows supports IPv6 loopback; `ipv6_loopback_available` should work, with

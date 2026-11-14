@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <functional>
 #include <iomanip>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -438,26 +439,125 @@ namespace dqvn
         return static_cast<size_t>(pos);
     }
 
-    // _mkgmtime() is the MSVC equivalent of BSD timegm(): it converts a
-    // broken-down UTC time to epoch seconds without consulting the local
-    // timezone, and returns (time_t)-1 (setting errno to EINVAL) if the time
-    // cannot be represented.  timegm() behavior is the documented contract.
+    // The C runtime's _mkgmtime() and _gmtime64_s() only cover the range from
+    // 1970-01-01 to 3000-12-31, so they reject QSO dates before the epoch
+    // (which are valid signed timestamps in the library).  The conversions are
+    // therefore done arithmetically on the proleptic Gregorian calendar, using
+    // the days-from-civil / civil-from-days algorithms (Howard Hinnant, public
+    // domain), which match timegm()/gmtime_r() over the whole 64-bit range.
+    namespace
+    {
+        // Floor division for a positive divisor; C++ division truncates toward
+        // zero, which would put pre-epoch instants in the wrong day or year.
+        int64_t
+        floor_div(int64_t value, int64_t divisor)
+        {
+            int64_t quotient = value / divisor;
+            if (value % divisor != 0 && ((value < 0) != (divisor < 0)))
+                --quotient;
+            return quotient;
+        }
+
+        // Days since 1970-01-01 for a civil date (month 1..12, day 1..31).  The
+        // year is unbounded within int64 so the caller can range-check it.
+        int64_t
+        days_from_civil(int64_t year, unsigned month, unsigned day)
+        {
+            year -= month <= 2 ? 1 : 0;
+            const int64_t era = floor_div(year, 400);
+            const unsigned year_of_era =
+                static_cast<unsigned>(year - era * 400);            // [0, 399]
+            // March is the first month of the algorithm's year, so January
+            // and February belong to the previous cycle.
+            const int month_index =
+                static_cast<int>(month) + (month > 2 ? -3 : 9);     // [0, 11]
+            const unsigned day_of_year =
+                static_cast<unsigned>((153 * month_index + 2) / 5) + day - 1; // [0, 365]
+            const unsigned day_of_era =
+                year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+            return era * 146097 + static_cast<int64_t>(day_of_era) - 719468;
+        }
+
+        // The inverse of days_from_civil().
+        void
+        civil_from_days(int64_t days, int64_t& year, unsigned& month, unsigned& day)
+        {
+            days += 719468;
+            const int64_t era = floor_div(days, 146097);
+            const unsigned day_of_era =
+                static_cast<unsigned>(days - era * 146097);         // [0, 146096]
+            const unsigned year_of_era =
+                (day_of_era - day_of_era / 1460 + day_of_era / 36524
+                 - day_of_era / 146096) / 365;                       // [0, 399]
+            year = static_cast<int64_t>(year_of_era) + era * 400;
+            const unsigned day_of_year =
+                day_of_era - (365 * year_of_era + year_of_era / 4
+                              - year_of_era / 100);
+            const unsigned month_index = (5 * day_of_year + 2) / 153; // [0, 11]
+            day = day_of_year - (153 * month_index + 2) / 5 + 1;     // [1, 31]
+            month = month_index + (month_index < 10 ? 3 : -9);       // [1, 12]
+            year += month <= 2 ? 1 : 0;
+        }
+    } // namespace
+
+    // Convert a broken-down UTC time to epoch seconds without consulting the
+    // local timezone.  Out-of-range fields are normalized the way mktime() and
+    // timegm() normalize them: a month outside 0..11 carries into the year,
+    // and the hour/minute/second and day fields carry arithmetically.
     time_t
     WindowsPlatform::timegm(struct tm& tm) const
     {
-        return ::_mkgmtime(&tm);
+        const int64_t total_months =
+            (static_cast<int64_t>(tm.tm_year) + 1900) * 12 + tm.tm_mon;
+        const int64_t year = floor_div(total_months, 12);
+        const unsigned month =
+            static_cast<unsigned>(total_months - year * 12) + 1;    // 1..12
+
+        const int64_t days =
+            days_from_civil(year, month, 1) + (static_cast<int64_t>(tm.tm_mday) - 1);
+        const int64_t seconds =
+            days * 86400
+            + static_cast<int64_t>(tm.tm_hour) * 3600
+            + static_cast<int64_t>(tm.tm_min) * 60
+            + static_cast<int64_t>(tm.tm_sec);
+        return static_cast<time_t>(seconds);
     }
 
-    // _gmtime64_s() is the MSVC equivalent of POSIX gmtime_r(): it fills in the
-    // broken-down UTC time in the caller's buffer, using a 64-bit time_t so
-    // dates before 1970 and far in the future are representable.  It returns
-    // 0 on success and a nonzero errno_t on failure.  gmtime_r() behavior is
-    // the documented contract.
+    // Fill `result` with the broken-down UTC time for `timestamp`, including
+    // tm_wday and tm_yday, as gmtime_r() does.  Returns false when the year
+    // cannot be stored in the int tm_year field (the int64 extremes), leaving
+    // `result` unspecified.
     bool
     WindowsPlatform::gmtime(int64_t timestamp, struct tm& result) const
     {
-        const __time64_t t = static_cast<__time64_t>(timestamp);
-        return ::_gmtime64_s(&result, &t) == 0;
+        const int64_t days = floor_div(timestamp, 86400);
+        const int64_t seconds_of_day = timestamp - days * 86400;
+
+        int64_t year = 0;
+        unsigned month = 0;
+        unsigned day = 0;
+        civil_from_days(days, year, month, day);
+
+        const int64_t year_of_1900 = year - 1900;
+        if (year_of_1900 < std::numeric_limits<int>::min() ||
+            year_of_1900 > std::numeric_limits<int>::max()) {
+            return false;
+        }
+
+        result.tm_year = static_cast<int>(year_of_1900);
+        result.tm_mon = static_cast<int>(month) - 1;
+        result.tm_mday = static_cast<int>(day);
+        result.tm_hour = static_cast<int>(seconds_of_day / 3600);
+        result.tm_min = static_cast<int>((seconds_of_day % 3600) / 60);
+        result.tm_sec = static_cast<int>(seconds_of_day % 60);
+        // 1970-01-01 was a Thursday (day 4 of the week).
+        result.tm_wday = static_cast<int>((days + 4) % 7);
+        if (result.tm_wday < 0)
+            result.tm_wday += 7;
+        result.tm_yday =
+            static_cast<int>(days - days_from_civil(year, 1, 1));
+        result.tm_isdst = 0;
+        return true;
     }
 
     namespace
