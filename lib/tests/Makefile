@@ -49,11 +49,12 @@ dqvn-lib-test$E_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_p
 	test_connection_manager_validation.cpp test_connection_manager_discovery.cpp \
 	test_connection_manager_selection.cpp
 dqvn-lib-test$E_OBJS = $(dqvn-lib-test$E_CXXFILES:.cpp=$O)
+dqvn-lib-test$E_LIBS_windows = -lbcrypt
 dqvn-lib-test$E_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO) \
-	$(LIB_DQVN_TESTSUPPORT)
+	$(LIB_DQVN_TESTSUPPORT) $(dqvn-lib-test$E_LIBS_$(OS))
 dqvn-lib-test$E_LDPATH = $(LIB_DQVN_LDPATH)
-dqvn-lib-test$E_windows_DEPS = named-event-harness$E
-dqvn-lib-test$E_DEPS = $(LIB_DQVN_TESTSUPPORT_DEP) $(dqvn-lib-test$E_$(OS)_DEPS)
+dqvn-lib-test$E_DEPS_windows = named-event-harness$E
+dqvn-lib-test$E_DEPS = $(LIB_DQVN_TESTSUPPORT_DEP) $(dqvn-lib-test$E_DEPS_$(OS))
 
 # Command-line test harness for IrcClient.  It is an EXE (not a TESTEXE) so it
 # is linked against libdqvn like any other binary; see the EXES rules in
