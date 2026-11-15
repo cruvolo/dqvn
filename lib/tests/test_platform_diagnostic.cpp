@@ -74,19 +74,39 @@ CPPUNIT_TEST_SUITE_REGISTRATION(DiagnosticTriggerSuite);
 // trigger re-arms after every delivery, so a single run_for() would always
 // wait out its whole window; slicing lets the tests return as soon as their
 // expectation holds (and the destroy tests still stop at their cap).
+//
+// run_for() returns as soon as there is no work left, which is immediate when
+// nothing has been queued yet.  On POSIX that never matters: the signal_set's
+// async_wait is outstanding work, so run_for() really waits out the slice.  On
+// Windows the delivery is a post() from the named event's waiter thread and
+// does not exist yet when the loop starts, so without sleeping out the rest of
+// the slice the loop spins through its iterations in microseconds and the
+// window closes before the post arrives.  Sleep the remainder of each slice to
+// make the window wall-clock real.
 static bool
 run_until(boost::asio::io_context& io,
           std::chrono::milliseconds ms,
           const std::function<bool()>& done)
 {
     const std::chrono::milliseconds step(5);
-    for (std::chrono::milliseconds waited(0); waited <= ms; waited += step) {
+    const std::chrono::steady_clock::time_point deadline =
+        std::chrono::steady_clock::now() + ms;
+    for (;;) {
         if (done())
             return true;
         io.restart();
+        const std::chrono::steady_clock::time_point slice =
+            std::chrono::steady_clock::now();
         io.run_for(step);
+        if (done())
+            return true;
+        const std::chrono::steady_clock::duration elapsed =
+            std::chrono::steady_clock::now() - slice;
+        if (elapsed < step)
+            std::this_thread::sleep_for(step - elapsed);
+        if (std::chrono::steady_clock::now() >= deadline)
+            return done();
     }
-    return done();
 }
 
 #if defined(_WIN32)
@@ -130,11 +150,13 @@ dump_delivery_miss(const char* test_name,
                    int fired,
                    bool run_until_ok)
 {
+    const long long gave_up_at = diag_ms();
     std::cout << "\n[diagnostic] " << test_name
               << ": handler did not run in the wait window"
               << " (raised at t=" << raised_at << "ms, gave up at t="
-              << diag_ms() << "ms after " << kEventWait.count()
-              << "ms; run_until=" << (run_until_ok ? "true" : "false")
+              << gave_up_at << "ms after " << (gave_up_at - raised_at)
+              << "ms of a " << kEventWait.count() << "ms window"
+              << "; run_until=" << (run_until_ok ? "true" : "false")
               << ", fired=" << fired
               << ", event=\"" << event_name
               << "\", test thread=" << std::this_thread::get_id() << ")\n"

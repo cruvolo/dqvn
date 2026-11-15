@@ -171,7 +171,7 @@ namespace dqvn
             return std::to_string(static_cast<unsigned long>(error));
         }
 
-        // TEMPORARY DIAGNOSTIC: monotonic milliseconds, so records from the
+        // Diagnostic clock: monotonic milliseconds, so records from the
         // waiter thread can be ordered against the test's own marks.  The
         // pre-init log sink adds no timestamp of its own.
         long long
@@ -226,10 +226,11 @@ namespace dqvn
             HANDLE handles[2] = {registration->event, registration->stop};
             for (;;) {
                 const DWORD status = ::WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-                // TEMPORARY DIAGNOSTIC: which waiter woke, and when.
-                Log::info() << "diag: WindowsNamedEvent waiter t=" << diag_ms()
-                            << "ms status=" << static_cast<unsigned long>(status)
-                            << " thread=" << std::this_thread::get_id();
+                // Diagnostic: which waiter woke, and when.  Debug level: this
+                // runs for every signal, so it must not appear in normal logs.
+                Log::debug() << "WindowsNamedEvent waiter t=" << diag_ms()
+                             << "ms status=" << static_cast<unsigned long>(status)
+                             << " thread=" << std::this_thread::get_id();
                 if (status == WAIT_OBJECT_0) {
                     try {
                         callback();
