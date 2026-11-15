@@ -62,14 +62,14 @@ endif
 # CLANG64 environment carries the sanitizer runtimes, and it uses clang with
 # libc++ rather than the gcc/g++ this build is configured for, so it is not a
 # drop-in.  Fail immediately with the supported alternatives instead of after
-# a full compile.  The memory-error checks for this project are the Linux
-# ASan+UBSan job in .github/workflows/buildAction.yml and, on Windows, full
-# page heap enabled for a manual CI run (buildAction.yml sets GlobalFlag and
-# PageHeapFlags under Image File Execution Options for the test binaries).
+# a full compile.  The memory-error checks for this project are a local
+# `make BUILD=san` on Linux (ASan+UBSan) and, on Windows, full page heap enabled
+# for a manual CI run (buildAction.yml sets GlobalFlag and PageHeapFlags under
+# Image File Execution Options for the test binaries).
 # This file is only included for the windows OS, so no OS test is needed.
 ifeq ($(BUILD), san)
   $(error BUILD=san is not supported on Windows: the mingw-w64 GCC \
-toolchain has no libasan/libubsan.  Use the Linux sanitizer job for \
+toolchain has no libasan/libubsan.  Use make BUILD=san on Linux for \
 ASan+UBSan, or a manual Windows CI run, which enables full page heap)
 endif
 
