@@ -124,7 +124,7 @@ jobs:
           $exes = @(
             'dqvn-lib-test.exe',
             'dqvn-client-test.exe',
-            'dqvn-node-test.exe',
+            'dqvn-node-test.exe'
           )
           foreach ($exe in $exes) {
             $key = Join-Path $ifeo $exe
