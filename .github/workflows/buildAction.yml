@@ -121,15 +121,38 @@ jobs:
           # FLG_HEAP_PAGE_ALLOCS (0x02000000) and PageHeapFlags is 0x3 (full
           # page heap).  -Force makes the step idempotent.
           $ifeo = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options'
-          foreach ($exe in 'dqvn-lib-test.exe', 'dqvn-client-test.exe', 'dqvn-node-test.exe') {
+          $exes = @(
+            'dqvn-lib-test.exe',
+            'dqvn-client-test.exe',
+            'dqvn-node-test.exe',
+            'timer-thread-teardown.exe'
+          )
+          foreach ($exe in $exes) {
             $key = Join-Path $ifeo $exe
             New-Item -Path $key -Force | Out-Null
             New-ItemProperty -Path $key -Name GlobalFlag -PropertyType DWord -Value 0x02000000 -Force | Out-Null
             New-ItemProperty -Path $key -Name PageHeapFlags -PropertyType String -Value '0x3' -Force | Out-Null
           }
-      - name: run timer-thread-teardown
-        if: runner.os == 'Windows'
-        run: lib/tests/asio/out/*/timer-thread-teardown
+      # The reproducer is expected to fault under the page heap enabled above;
+      # that fault is the evidence for the Windows timer-thread defect.  Assert
+      # the fault rather than treating a clean exit as success: a clean exit
+      # means either the Asio bug is fixed or page heap did not engage for this
+      # image, and both need to be seen.  Only run it for a manual dispatch,
+      # because the page-heap step above is manual-only.  See
+      # lib/tests/asio/timer-thread-teardown.md.
+      - name: run timer-thread-teardown (expect the documented fault)
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
+        run: |
+          set +e
+          lib/tests/asio/out/*/timer-thread-teardown
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo "::error::timer-thread-teardown exited cleanly; page heap may" \
+                 "not have engaged, or the Asio bug is fixed"
+            exit 1
+          fi
+          echo "timer-thread-teardown faulted as documented (exit $status)"
       - name: make test
         run: make test
       # A test that crashes the process prints no cppunit failure block, so the

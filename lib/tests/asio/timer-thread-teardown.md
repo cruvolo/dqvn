@@ -78,10 +78,13 @@ Observed with:
 - Windows (GitHub `windows-2022` runner), MSYS2 UCRT64, mingw-w64 GCC 16.2.
 - Boost 1.92.0 (the MSYS2 package).  The same signature is reported upstream on
   1.89 through 1.92.
-- Full page heap enabled for the test binaries (`GlobalFlag` = `0x02000000`,
-  `PageHeapFlags` = `0x3` under `Image File Execution Options`).  Page heap is
-  what makes the write fault deterministically; without it the corruption is
-  silent.
+- Full page heap enabled for the test binaries and for the reproducer
+  (`GlobalFlag` = `0x02000000`, `PageHeapFlags` = `0x3` under `Image File
+  Execution Options`).  Page heap is what makes the write fault
+  deterministically; without it the corruption is silent and the program exits
+  normally, which is not a reproduction.  The image name in the registry key
+  must be exactly `timer-thread-teardown.exe`; page heap is selected per image,
+  so enabling it for the test binaries does not cover the reproducer.
 - Repeated creation and destruction of an `io_context` that had a timer
   constructed on it, while the timer thread is alive.  A single context that is
   created, given a timer, never run, and destroyed is usually harmless; the
@@ -93,6 +96,13 @@ processes where the context is never destroyed, which is the production shape
 of the node.
 
 ## Reproducer
+
+The program loops 5000 times over the same cycle a short-lived test uses: create
+an `io_context`, construct three `steady_timer`s (the first starts the timer
+thread) plus one short timer, leave the long waits armed, pump the loop in
+start/run/stop slices the way the test helpers do (so one completion lands
+successfully), cancel the long waits so aborted completions stay queued, stop
+the loop, and destroy the context without draining those completions.
 
 Build and run on Windows in the MSYS2 UCRT64 shell:
 
@@ -118,9 +128,15 @@ On Linux the same program needs no extra libraries and should exit 0:
     g++ -std=c++17 -O0 -g -o timer-thread-teardown timer-thread-teardown.cpp
     ./timer-thread-teardown
 
-If the Windows run does not fault after 5000 iterations, raise
-`kIterations`; the fault is timing dependent, and page heap plus handle
-recycling is what makes it reliable.
+If the Windows run does not fault after 5000 iterations, first confirm page
+heap engaged for this image (a missing or misnamed registry key is the common
+reason it exits cleanly), then raise `kIterations`; the fault is timing
+dependent, and page heap plus handle recycling is what makes it reliable.
+
+The manual CI run enables page heap for `timer-thread-teardown.exe` and asserts
+that the reproducer faults, rather than treating exit 0 as success.  A clean
+exit from that step therefore means either page heap did not engage or the
+Asio side of the defect has been fixed.
 
 ## Relation to asio bug #1477
 
