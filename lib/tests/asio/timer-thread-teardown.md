@@ -93,16 +93,24 @@ Observed with:
 
 Not reproduced on: Linux (any reactor), and not observed in long-lived
 processes where the context is never destroyed, which is the production shape
-of the node.
+of the node.  The earlier timer-only version of the standalone program also
+exited cleanly on the Windows CI runner; see "Status in CI".  The current
+version adds the two ingredients that version lacked, resolver work threads and
+pending socket completions, so it is the best standalone reproduction available
+outside the harness.
 
 ## Reproducer
 
-The program loops 5000 times over the same cycle a short-lived test uses: create
-an `io_context`, construct three `steady_timer`s (the first starts the timer
-thread) plus one short timer, leave the long waits armed, pump the loop in
-start/run/stop slices the way the test helpers do (so one completion lands
-successfully), cancel the long waits so aborted completions stay queued, stop
-the loop, and destroy the context without draining those completions.
+The program loops 2000 times over the object graph a short-lived test used: create
+an `io_context`, construct two long-lived `steady_timer`s (the first starts the
+timer thread) plus one short timer, start an async resolve (which starts Asio's
+private resolver work threads on Windows) and a loopback TCP connection with a
+read and a large write left pending, pump the loop in start/run/stop slices,
+then cancel the timers and close the sockets so aborted completions stay
+queued, stop the loop, and destroy the context without draining those
+completions.  It prints one
+`cycle N` line per iteration (flushed), so the last line in a crash log names
+the iteration that faulted.
 
 Build and run on Windows in the MSYS2 UCRT64 shell:
 
@@ -113,8 +121,9 @@ Build and run on Windows in the MSYS2 UCRT64 shell:
     gflags /p /enable timer-thread-teardown.exe /full
 
     ./timer-thread-teardown.exe
-    # expected with this defect: SIGSEGV inside timer_thread_function
-    # (gdb: `gdb --args ./timer-thread-teardown.exe`, then `run` and `bt`)
+    # If this cycle happens to hit the race: SIGSEGV inside
+    # timer_thread_function (gdb: `gdb --args ./timer-thread-teardown.exe`,
+    # then `run` and `bt`).  A clean exit is possible; see "Status in CI".
 
     gflags /p /disable timer-thread-teardown.exe
 
@@ -128,15 +137,22 @@ On Linux the same program needs no extra libraries and should exit 0:
     g++ -std=c++17 -O0 -g -o timer-thread-teardown timer-thread-teardown.cpp
     ./timer-thread-teardown
 
-If the Windows run does not fault after 5000 iterations, first confirm page
-heap engaged for this image (a missing or misnamed registry key is the common
-reason it exits cleanly), then raise `kIterations`; the fault is timing
-dependent, and page heap plus handle recycling is what makes it reliable.
+If the Windows run does not fault after 2000 iterations, raise `kIterations`;
+the fault is timing dependent, and page heap plus handle recycling is what makes
+it reliable.
 
-The manual CI run enables page heap for `timer-thread-teardown.exe` and asserts
-that the reproducer faults, rather than treating exit 0 as success.  A clean
-exit from that step therefore means either page heap did not engage or the
-Asio side of the defect has been fixed.
+## Status in CI
+
+Two manual Windows runs are recorded here.  In the first, page heap did not
+cover `timer-thread-teardown.exe` (the registry step named only the test
+binaries), so a clean exit carried no information.  In the second, the image was
+in the page-heap list and the timer-only program still exited cleanly; that
+step did not run under gdb, so page heap engagement was not separately
+confirmed.  The current program adds the resolver work threads and the pending
+socket completions that the timer-only cycle lacked.  The CI step runs it under
+gdb as a diagnostic: gdb prints whether page heap engaged (`Page heap: pid ...
+enabled with flags 0x3`) and, if the process faults, the timer thread's stack.
+The step does not gate the build on the program faulting.
 
 ## Relation to asio bug #1477
 
