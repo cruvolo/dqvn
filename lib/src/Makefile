@@ -35,7 +35,7 @@ CPPFLAGS += $(LIB_BOOST_LOG_DEFS)
 # headers are portable, so only the child .cpp must be chosen by the build OS.
 libdqvn_CXXFILES_linux = PosixPlatform.cpp LinuxPlatform.cpp
 libdqvn_CXXFILES_macos = PosixPlatform.cpp MacOSPlatform.cpp
-libdqvn_CXXFILES_windows = WindowsPlatform.cpp
+libdqvn_CXXFILES_windows = WindowsPlatform.cpp WindowsNamedEvent.cpp
 
 libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	libdqvn.cpp Base64.cpp Bytes.cpp ClientCache.cpp ComponentState.cpp HashProfile.cpp \

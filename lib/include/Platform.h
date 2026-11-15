@@ -272,7 +272,8 @@ namespace dqvn
         // accepts only SIGINT, SIGTERM, and SIGBREAK.  A cross-process trigger
         // there needs a different mechanism, so the Windows implementation is
         // not written yet and throws std::runtime_error; see
-        // WindowsPlatform.cpp for the planned named-event design.
+        // WindowsPlatform.cpp for the named-event design, and
+        // WindowsNamedEvent.h for the event primitive it will use.
         //
         // `io` must outlive the returned handle.  The trigger stays installed
         // for as long as the handle is alive; destroying the handle uninstalls

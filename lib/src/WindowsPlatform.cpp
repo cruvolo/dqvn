@@ -773,6 +773,11 @@ namespace dqvn
     // unaffected by that.  Console control events are not an option for the
     // same reason: GenerateConsoleCtrlEvent() cannot reach a process that has
     // no console.
+    //
+    // WindowsNamedEvent (WindowsNamedEvent.h) implements the event object, the
+    // waiter thread, the owner-only DACL, and the raise side described above;
+    // this method still needs to register its handler through it and return a
+    // DiagnosticTrigger that deregisters it.
     std::unique_ptr<DiagnosticTrigger>
     WindowsPlatform::install_diagnostic_trigger(boost::asio::io_context&,
                                                 std::function<void()>) const
