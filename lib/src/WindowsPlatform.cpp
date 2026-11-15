@@ -11,7 +11,10 @@
 #include "PublicIpAddress.h"
 #include "WindowsNamedEvent.h"
 
+#include "Log.h"
+
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <cstdlib>
 #include <ctime>
@@ -23,6 +26,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 #include <boost/asio/post.hpp>
@@ -774,6 +778,17 @@ namespace dqvn
     // console.
     namespace
     {
+        // TEMPORARY DIAGNOSTIC: monotonic milliseconds, so records from the
+        // waiter thread can be ordered against the test's own marks.  The
+        // pre-init log sink adds no timestamp of its own.
+        long long
+        diag_ms()
+        {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now().time_since_epoch())
+                .count();
+        }
+
         // Windows implementation of a named trigger: a named event watched by
         // WindowsNamedEvent, whose waiter thread posts the caller's handler to
         // the io_context.  The destructor deregisters the event, which stops
@@ -799,6 +814,11 @@ namespace dqvn
                     events_.register_event(
                         event_name_,
                         std::bind(&WindowsNamedTrigger::deliver, this));
+                    // TEMPORARY DIAGNOSTIC: the waiter thread was created at
+                    // this point; a missing delivery can be timed from here.
+                    Log::info() << "diag: WindowsNamedTrigger installed t="
+                                << diag_ms() << "ms event=\"" << event_name_
+                                << "\" caller thread=" << std::this_thread::get_id();
                 } catch (const std::exception& ex) {
                     throw std::runtime_error(
                         "WindowsPlatform::install_named_trigger: cannot register event \"" +
@@ -819,6 +839,12 @@ namespace dqvn
             // the io_context so the handler runs on an io thread.
             void deliver()
             {
+                // TEMPORARY DIAGNOSTIC: when the callback ran, on which
+                // thread, and whether the io_context the handler is posted to
+                // is stopped at that moment.
+                Log::info() << "diag: WindowsNamedTrigger deliver t=" << diag_ms()
+                            << "ms io.stopped=" << (io_.stopped() ? "true" : "false")
+                            << " thread=" << std::this_thread::get_id();
                 boost::asio::post(io_, handler_);
             }
 

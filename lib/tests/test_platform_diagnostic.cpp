@@ -16,6 +16,7 @@
 
 #include <chrono>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <random>
 #include <stdexcept>
@@ -111,6 +112,35 @@ trigger_event_name(const char* trigger)
         trigger, dqvn::Platform::instance().pid());
 }
 
+// TEMPORARY DIAGNOSTIC: monotonic milliseconds, to order the test's marks
+// against the library's "diag:" records.
+static long long
+diag_ms()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+// Print the delivery timing when the handler did not run inside the window.
+static void
+dump_delivery_miss(const char* test_name,
+                   const std::string& event_name,
+                   long long raised_at,
+                   int fired,
+                   bool run_until_ok)
+{
+    std::cout << "\n[diagnostic] " << test_name
+              << ": handler did not run in the wait window"
+              << " (raised at t=" << raised_at << "ms, gave up at t="
+              << diag_ms() << "ms after " << kEventWait.count()
+              << "ms; run_until=" << (run_until_ok ? "true" : "false")
+              << ", fired=" << fired
+              << ", event=\"" << event_name
+              << "\", test thread=" << std::this_thread::get_id() << ")\n"
+              << std::flush;
+}
+
 // Raising the event runs the handler once, on an io thread rather than on the
 // named event's waiter thread.
 void
@@ -131,9 +161,14 @@ DiagnosticTriggerSuite::testWindowsEventInvokesHandler()
             });
 
     dqvn::WindowsNamedEvent raiser(dqvn::WindowsNamedEvent::Scope::Local);
+    const long long raised_at = diag_ms();
     CPPUNIT_ASSERT(raiser.raise_event(dump_event));
 
-    run_until(io, kEventWait, [&fired] { return fired >= 1; });
+    const bool fired_once = run_until(io, kEventWait, [&fired] { return fired >= 1; });
+    if (fired != 1)
+        dump_delivery_miss(
+            "DiagnosticTriggerSuite::testWindowsEventInvokesHandler",
+            dump_event, raised_at, fired, fired_once);
     CPPUNIT_ASSERT_EQUAL(1, fired);
     CPPUNIT_ASSERT(handler_thread == io_thread);
 }
@@ -153,12 +188,21 @@ DiagnosticTriggerSuite::testWindowsTriggerRearms()
             io, [&fired] { ++fired; });
 
     dqvn::WindowsNamedEvent raiser(dqvn::WindowsNamedEvent::Scope::Local);
+    const long long first_raised_at = diag_ms();
     CPPUNIT_ASSERT(raiser.raise_event(dump_event));
-    run_until(io, kEventWait, [&fired] { return fired >= 1; });
+    const bool first_fired = run_until(io, kEventWait, [&fired] { return fired >= 1; });
+    if (fired != 1)
+        dump_delivery_miss("DiagnosticTriggerSuite::testWindowsTriggerRearms",
+                           dump_event, first_raised_at, fired, first_fired);
     CPPUNIT_ASSERT_EQUAL(1, fired);
 
+    const long long second_raised_at = diag_ms();
     CPPUNIT_ASSERT(raiser.raise_event(dump_event));
-    run_until(io, kEventWait, [&fired] { return fired >= 2; });
+    const bool second_fired = run_until(io, kEventWait, [&fired] { return fired >= 2; });
+    if (fired != 2)
+        dump_delivery_miss(
+            "DiagnosticTriggerSuite::testWindowsTriggerRearms (second raise)",
+            dump_event, second_raised_at, fired, second_fired);
     CPPUNIT_ASSERT_EQUAL(2, fired);
 }
 
