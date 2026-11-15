@@ -112,8 +112,8 @@ jobs:
       # the fault with a stack.  Enabled only for manual runs because it slows
       # allocation by 10-50x.  The hosted runner is discarded after the job, so
       # there is no disable step.
-      - name: enable full page heap (manual dispatch only)
-        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
+      - name: enable full page heap
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           # These are the registry values that
@@ -137,11 +137,9 @@ jobs:
       # under page heap, but it has also exited cleanly on this runner.  It is
       # therefore a diagnostic, not a gate: gdb reports whether page heap
       # engaged for this image and, if the process faults, prints the timer
-      # thread's stack.  Only run it for a manual dispatch, because the
-      # page-heap step above is manual-only.  See
-      # lib/tests/asio/timer-thread-teardown.md.
-      - name: run timer-thread-teardown (diagnostic, manual dispatch only)
-        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
+      # thread's stack.  See lib/tests/asio/timer-thread-teardown.md.
+      - name: run timer-thread-teardown (diagnostic)
+        if: runner.os == 'Windows'
         run: |
           gdb --batch --quiet \
             -ex "set pagination off" \
