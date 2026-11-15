@@ -11,11 +11,13 @@
 // Windows implementation registers a named kernel event per trigger kind for
 // the process pid, so the Windows tests raise those events through
 // WindowsNamedEvent and pump the io_context the same way.  The Windows branch
-// also checks that several named triggers coexist in one process.
+// also checks that several named triggers coexist in one process, and that a
+// named event does not outlive the process that installed it.
 
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -43,6 +45,7 @@ class DiagnosticTriggerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testWindowsTriggerRearms);
     CPPUNIT_TEST(testWindowsDestroyRemovesEvent);
     CPPUNIT_TEST(testWindowsMultipleNamedTriggers);
+    CPPUNIT_TEST(testWindowsEventDoesNotSurviveProcess);
 #else
     CPPUNIT_TEST(testSigusr1InvokesHandler);
     CPPUNIT_TEST(testTriggerRearms);
@@ -56,6 +59,7 @@ public:
     void testWindowsTriggerRearms();
     void testWindowsDestroyRemovesEvent();
     void testWindowsMultipleNamedTriggers();
+    void testWindowsEventDoesNotSurviveProcess();
 #else
     void testSigusr1InvokesHandler();
     void testTriggerRearms();
@@ -243,6 +247,62 @@ DiagnosticTriggerSuite::testWindowsMultipleNamedTriggers()
     run_until(io, kEventWait, [&shutdown_fired] { return shutdown_fired >= 2; });
     CPPUNIT_ASSERT_EQUAL(1, dump_fired);
     CPPUNIT_ASSERT_EQUAL(2, shutdown_fired);
+}
+
+#ifndef DQVN_NAMED_EVENT_HARNESS
+#error "DQVN_NAMED_EVENT_HARNESS must be defined for the named-event lifetime test"
+#endif
+
+// A name no other test run is using, so an orphaned harness from an
+// interrupted run cannot make this test observe the wrong event.  The parent
+// picks the name and passes it to the child, which registers it.
+static std::string
+process_lifetime_event_name()
+{
+    std::random_device random;
+    return "dqvn-test-lifetime-" +
+           std::to_string(dqvn::Platform::instance().pid()) + "-" +
+           std::to_string(random());
+}
+
+// A named kernel event belongs to the process that created it: the object
+// lives only while at least one handle to it is open, and the kernel closes
+// every handle when a process terminates, including a force termination that
+// runs no cleanup code.  The event must therefore not survive its process; a
+// leaked event would let a later process with the same trigger name open a
+// stale object and misfire or mask the real trigger.
+void
+DiagnosticTriggerSuite::testWindowsEventDoesNotSurviveProcess()
+{
+    const std::string event_name = process_lifetime_event_name();
+    dqvn::WindowsNamedEvent raiser(dqvn::WindowsNamedEvent::Scope::Local);
+
+    // A fresh name: nothing is listening before the harness starts.
+    CPPUNIT_ASSERT(!raiser.raise_event(event_name));
+
+    // The harness installs the event, prints "ready", and blocks.
+    dqvn_test::ChildProcess child({DQVN_NAMED_EVENT_HARNESS, event_name});
+    CPPUNIT_ASSERT(child.wait_for_output("ready", 10000));
+
+    // The event is visible to another process by name, which is the property
+    // the triggers rely on.
+    CPPUNIT_ASSERT(raiser.raise_event(event_name));
+
+    // Force-terminate the harness (TerminateProcess on Windows; it runs no
+    // cleanup) and confirm the process is gone.
+    child.terminate(5000);
+    CPPUNIT_ASSERT(!child.running());
+
+    // The kernel releases the child's handles as it terminates, so the object
+    // disappears once the process is gone.  Poll briefly in case the last
+    // handle closes a moment after the exit is observed.
+    bool gone = false;
+    for (int attempt = 0; attempt < 200 && !gone; ++attempt) {
+        gone = !raiser.raise_event(event_name);
+        if (!gone)
+            dqvn_test::sleep_ms(10);
+    }
+    CPPUNIT_ASSERT(gone);
 }
 
 #else

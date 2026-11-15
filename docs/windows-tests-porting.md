@@ -149,6 +149,10 @@ relative to the repository root; function names are given because line numbers d
   trigger identifier (`dqvn-node-<trigger>-<pid>`) and `install_named_trigger()` installs one event
   per kind, so the diagnostic dump, a future clean-shutdown trigger, and any others can be installed
   in the same process at once. Only a second trigger of the same kind collides.
+- Named events must not outlive the process that installed them: the kernel closes every handle at
+  termination, there is no cleanup code to run, so the object disappears with the process. A test
+  against `named-event-harness.exe` force-terminates a process that holds an event and confirms the
+  event is gone afterwards.
 - `WindowsPlatform::daemonize` re-launches the process with `DETACHED_PROCESS` and `ExitProcess(0)`.
   The daemonized node has no console, and Windows has no cross-process `SIGTERM`. The node tests
   that stop a daemon with `kill(pid, SIGTERM)` have no direct Windows equivalent.
@@ -567,6 +571,10 @@ limitation for archives). Build the support code as its own static archive inste
   removes `poll.h`, `sys/socket.h`, and the `native_handle` use.
 - `irc-client-harness.cpp`: no change; `boost::asio::signal_set(SIGINT, SIGTERM)` compiles and the
   harness is not run by `make test`.
+- `named-event-harness.cpp`: Windows-only helper spawned by `test_platform_diagnostic.cpp`. It
+  installs a named event, prints `ready`, and blocks; the test raises the event once, force-
+  terminates the harness, and checks the event is gone. The test binary gets the harness path from
+  `DQVN_NAMED_EVENT_HARNESS`, defined in `lib/tests/Makefile` the same way `DQVN_NODE_BIN` is.
 
 ### `client/tests`
 
@@ -593,9 +601,10 @@ limitation for archives). Build the support code as its own static archive inste
   - Remove all the POSIX includes and add `test_support.h`.
 - `test_node_main.cpp`: replace `isatty`/`fileno` with `stdout_is_tty`.
 - `test_node_tcp.cpp`, `test_node_peer.cpp`, `test_node_cli.cpp`: replace `kill(pid, SIGTERM)` and
-  `kill(pid, SIGUSR1)` with `terminate_process`/`raise_diagnostic_trigger`. The diagnostic dump test
-  should skip on Windows until the named-event trigger exists, matching
-  `test_platform_diagnostic.cpp`.
+  `kill(pid, SIGUSR1)` with `terminate_process`/`raise_diagnostic_trigger`. Until the support helper
+  raises the named event on Windows, the diagnostic dump test skips there with
+  `supports_process_signals()`; the library's `test_platform_diagnostic.cpp` covers the Windows
+  trigger itself.
 - `test_node_capacity.cpp`, `test_node_client_cache.cpp`, and the other suites: replace `usleep`
   with `sleep_ms`; no other POSIX calls.
 - `dqvn-fuzzer.cpp`: replace raw sockets with the support layer; use `send_all` (no
@@ -685,9 +694,10 @@ limitation for archives). Build the support code as its own static archive inste
 - After each phase, run `make clean && make -j8` and `make test` on Linux; the counts and timing
   should match the pre-port baseline.
 - On Windows, run the same in the MSYS2 UCRT64 shell and confirm the suite count and the PASS lines.
-  The expected Windows library-suite count is 586, one more than Linux's
+  The expected Windows library-suite count is 587, two more than Linux's
   585: `DiagnosticTriggerSuite` registers the same three SIGUSR1 tests on POSIX, and on Windows the
-  three named-event equivalents plus one test that several named triggers coexist in one process.
+  three named-event equivalents plus one test for several triggers coexisting and one for a named
+  event not outliving its process.
   Every other Windows difference is an early return inside a registered test (permission policy,
   directory modes, the TZ-shift block, inode assertions), which still counts as a pass.  The
   environment is Linux-only locally, so the Windows runs happen in CI; see the memory note about

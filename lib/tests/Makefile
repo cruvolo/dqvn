@@ -16,7 +16,11 @@ SUBDIRS = support
 # CI); the mock-server unit tests in test_irc_client.cpp cover the behavior.
 EXES_linux=irc-client-harness$E
 EXES_macos=irc-client-harness$E
-EXES_windows=
+# The named-event harness is Windows-only: it installs a named kernel event and
+# blocks so test_platform_diagnostic.cpp can force-terminate it and check that
+# the event did not survive the process.  It is spawned by the test binary, not
+# run by `make test` directly.
+EXES_windows=named-event-harness$E
 TESTEXES=dqvn-lib-test$E
 
 INCPATH += ../include
@@ -26,6 +30,11 @@ INCPATH += $(LIB_DQVN_TESTSUPPORT_INC)
 # The test sources include Log.h (and thus Boost.Log headers), so the shared-
 # library define must precede them; see boost_log.mk.
 CPPFLAGS += $(LIB_BOOST_LOG_DEFS)
+
+# The named-event lifetime test spawns the harness by path, the same way the
+# node tests are handed DQVN_NODE_BIN.  The macro is unused on other OSes,
+# where the harness is not built.
+CPPFLAGS += -DDQVN_NAMED_EVENT_HARNESS='"$(TOPDIR)/lib/tests/$(OUTDIR)/named-event-harness$E"'
 
 dqvn-lib-test$E_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_profile.cpp \
 	test_platform_public_ip.cpp test_platform_diagnostic.cpp test_timestamp_qso.cpp \
@@ -43,7 +52,8 @@ dqvn-lib-test$E_OBJS = $(dqvn-lib-test$E_CXXFILES:.cpp=$O)
 dqvn-lib-test$E_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO) \
 	$(LIB_DQVN_TESTSUPPORT)
 dqvn-lib-test$E_LDPATH = $(LIB_DQVN_LDPATH)
-dqvn-lib-test$E_DEPS = $(LIB_DQVN_TESTSUPPORT_DEP)
+dqvn-lib-test$E_windows_DEPS = named-event-harness$E
+dqvn-lib-test$E_DEPS = $(LIB_DQVN_TESTSUPPORT_DEP) $(dqvn-lib-test$E_$(OS)_DEPS)
 
 # Command-line test harness for IrcClient.  It is an EXE (not a TESTEXE) so it
 # is linked against libdqvn like any other binary; see the EXES rules in
@@ -53,6 +63,12 @@ irc-client-harness$E_CXXFILES = irc-client-harness.cpp
 irc-client-harness$E_OBJS = $(irc-client-harness$E_CXXFILES:.cpp=$O)
 irc-client-harness$E_LIBS = $(LIB_DQVN) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
 irc-client-harness$E_LDPATH = $(LIB_DQVN_LDPATH)
+
+# Windows-only harness for the named-event lifetime test (see EXES_windows).
+named-event-harness$E_CXXFILES = named-event-harness.cpp
+named-event-harness$E_OBJS = $(named-event-harness$E_CXXFILES:.cpp=$O)
+named-event-harness$E_LIBS = $(LIB_DQVN) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
+named-event-harness$E_LDPATH = $(LIB_DQVN_LDPATH)
 
 # include the main makefiles
 include $(TOPDIR)/makefiles/rules.mk
