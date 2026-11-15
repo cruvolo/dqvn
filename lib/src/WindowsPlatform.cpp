@@ -2,13 +2,14 @@
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
-// UNTESTED: this implementation is only built by the wsl build (mingw64
-// cross-compiler) for Windows-native targets, which the Linux dev environment
-// and CI never do; its methods are not verified by the unit tests.
+// This implementation is compiled only by the Windows build (native MSYS2 or
+// the mingw64 cross build); the Linux dev environment does not compile it.
+// The Windows CI run exercises the library tests against it.
 
 #include "WindowsPlatform.h"
 
 #include "PublicIpAddress.h"
+#include "WindowsNamedEvent.h"
 
 #include <algorithm>
 #include <cstring>
@@ -22,7 +23,9 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
+#include <boost/asio/post.hpp>
 // winsock2.h must precede windows.h, which otherwise pulls in the older
 // winsock.h and conflicts on the shared type names.
 #include <winsock2.h>
@@ -57,9 +60,8 @@ namespace dqvn
             if (!::GetTokenInformation(token, TokenUser, info.data(), size, &size)) {
                 const DWORD error = ::GetLastError();
                 ::CloseHandle(token);
-                throw std::runtime_error(
-                    "WindowsPlatform: GetTokenInformation(TokenUser) failed: error " +
-                    std::to_string(static_cast<unsigned long>(error)));
+                throw std::runtime_error("WindowsPlatform: GetTokenInformation(TokenUser) failed: error "
+                                            + std::to_string(static_cast<unsigned long>(error)));
             }
             ::CloseHandle(token);
 
@@ -67,9 +69,8 @@ namespace dqvn
             const DWORD sid_length = ::GetLengthSid(const_cast<PSID>(user->User.Sid));
             std::vector<BYTE> sid(sid_length);
             if (!::CopySid(sid_length, sid.data(), user->User.Sid)) {
-                throw std::runtime_error(
-                    "WindowsPlatform: CopySid failed: error " +
-                    std::to_string(static_cast<unsigned long>(::GetLastError())));
+                throw std::runtime_error("WindowsPlatform: CopySid failed: error "
+                                            + std::to_string(static_cast<unsigned long>(::GetLastError())));
             }
             return sid;
         }
@@ -100,12 +101,14 @@ namespace dqvn
             if (::SetEntriesInAclA(count, entries, nullptr, &acl) != ERROR_SUCCESS)
                 return false;
 
-            const bool ok =
-                ::SetNamedSecurityInfoA(
-                    const_cast<LPSTR>(path.c_str()),
-                    SE_FILE_OBJECT,
-                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                    nullptr, nullptr, acl, nullptr) == ERROR_SUCCESS;
+            const bool ok = ::SetNamedSecurityInfoA(const_cast<LPSTR>(path.c_str()),
+                                                    SE_FILE_OBJECT,
+                                                    DACL_SECURITY_INFORMATION
+                                                        | PROTECTED_DACL_SECURITY_INFORMATION,
+                                                    nullptr,
+                                                    nullptr,
+                                                    acl,
+                                                    nullptr) == ERROR_SUCCESS;
             ::LocalFree(acl);
             return ok;
         }
@@ -743,48 +746,129 @@ namespace dqvn
         ::ExitProcess(0);
     }
 
-    // Windows has no equivalent of SIGUSR1.  The C runtime's signal() supports
-    // only SIGINT, SIGILL, SIGFPE, SIGSEGV, SIGTERM, and SIGABRT (plus the
-    // console-related SIGBREAK), and none of those can be raised by another
-    // process as a user-defined notification.  Boost.Asio's signal_set is
-    // built on that same signal() on Windows, so it cannot watch SIGUSR1
-    // either.  The trigger therefore needs a native mechanism; the plan is a
-    // named event object plus a waiting thread:
+    // Windows has no equivalent of SIGUSR1, and no cross-process SIGTERM,
+    // SIGHUP, or SIGUSR2.  The C runtime's signal() supports only SIGINT,
+    // SIGILL, SIGFPE, SIGSEGV, SIGTERM, and SIGABRT (plus the console-related
+    // SIGBREAK), and none of those can be raised by another process as a
+    // user-defined notification.  Boost.Asio's signal_set is built on that
+    // same signal() on Windows, so it cannot watch them either.
     //
-    //   * At install time, create an auto-reset event with CreateEventA(),
-    //     named "Local\dqvn-node-dump".  The Local\ namespace is per logon
-    //     session, which is where an interactive operator runs the node; a
-    //     future Windows service running in session 0 would need "Global\".
-    //     Several nodes may run on one host, so the name should carry the
-    //     process id, or the node should record the event name beside its
-    //     configuration so the trigger side can find it.
-    //   * Wait on the event with RegisterWaitForSingleObject() (or a dedicated
-    //     thread blocked in WaitForSingleObject()) and, when it is signalled,
-    //     post `handler` to the io_context with boost::asio::post(), so the
-    //     dump runs on an io thread exactly as the POSIX implementation does.
-    //   * The returned DiagnosticTrigger owns the event handle and the wait
-    //     registration; its destructor unregisters the wait and closes the
-    //     handle.
-    //   * The trigger side -- a `dqvn-node --dump` mode or a small helper --
-    //     calls OpenEventA(EVENT_MODIFY_STATE, FALSE, name) and SetEvent().
+    // Each trigger is therefore a named kernel event (WindowsNamedEvent): an
+    // auto-reset event named "Local\dqvn-node-<trigger>-<pid>", with a DACL
+    // that admits only the current user.  The trigger identifier gives each
+    // kind its own event object, so the diagnostic dump and future triggers
+    // (clean shutdown, configuration reload, ...) can all be installed in one
+    // process at the same time; the process id separates daemons, or a daemon
+    // and a test run, on one host.  The Local\ namespace is per logon session,
+    // which is where an interactive operator runs the node.  A caller raises
+    // the event named by trigger_event_name(), the way `kill -USR1 <pid>` (or
+    // SIGTERM, and so on) names the process and signal on POSIX.
     //
-    // This works for the daemonized node: daemonize() relaunches the process
-    // with DETACHED_PROCESS, which has no console, but named kernel objects are
-    // unaffected by that.  Console control events are not an option for the
-    // same reason: GenerateConsoleCtrlEvent() cannot reach a process that has
-    // no console.
-    //
-    // WindowsNamedEvent (WindowsNamedEvent.h) implements the event object, the
-    // waiter thread, the owner-only DACL, and the raise side described above;
-    // this method still needs to register its handler through it and return a
-    // DiagnosticTrigger that deregisters it.
-    std::unique_ptr<DiagnosticTrigger>
-    WindowsPlatform::install_diagnostic_trigger(boost::asio::io_context&,
-                                                std::function<void()>) const
+    // The event's waiter calls back on its own thread, so the trigger posts
+    // the caller's handler to the io_context: the handler runs on an io
+    // thread exactly as the POSIX implementation delivers it.  This works for
+    // the daemonized node too: daemonize() relaunches the process with
+    // DETACHED_PROCESS, which removes the console but leaves named kernel
+    // objects unaffected.  Console control events are not an option for the
+    // same reason: GenerateConsoleCtrlEvent() cannot reach a process with no
+    // console.
+    namespace
     {
-        throw std::runtime_error(
-            "WindowsPlatform::install_diagnostic_trigger: not implemented on Windows: "
-            "there is no user-defined signal.  See the comment above for the planned "
-            "named-event design.");
+        // Windows implementation of a named trigger: a named event watched by
+        // WindowsNamedEvent, whose waiter thread posts the caller's handler to
+        // the io_context.  The destructor deregisters the event, which stops
+        // and joins the waiter thread before handler_ is destroyed, so no
+        // callback can still be using it.  A handler already posted to the
+        // io_context belongs to the caller and may run later, as on POSIX.
+        //
+        // One instance backs each installed trigger, and the caller supplies
+        // the event name, so several triggers (diagnostic dump, clean
+        // shutdown, and future ones) coexist in one process.
+        class WindowsNamedTrigger : public DiagnosticTrigger
+        {
+        public:
+            WindowsNamedTrigger(boost::asio::io_context& io,
+                                std::string event_name,
+                                std::function<void()> handler)
+                : events_(WindowsNamedEvent::Scope::Local)
+                , event_name_(std::move(event_name))
+                , io_(io)
+                , handler_(std::move(handler))
+            {
+                try {
+                    events_.register_event(
+                        event_name_,
+                        std::bind(&WindowsNamedTrigger::deliver, this));
+                } catch (const std::exception& ex) {
+                    throw std::runtime_error(
+                        "WindowsPlatform::install_named_trigger: cannot register event \"" +
+                        event_name_ + "\": " + ex.what());
+                }
+            }
+
+            ~WindowsNamedTrigger() override
+            {
+                // Join the waiter thread now, before handler_ is destroyed.
+                // The WindowsNamedEvent destructor would deregister too, but
+                // only later in the destruction sequence.
+                (void)events_.deregister_event(event_name_);
+            }
+
+        private:
+            // Runs on the WindowsNamedEvent waiter thread; hands the work to
+            // the io_context so the handler runs on an io thread.
+            void deliver()
+            {
+                boost::asio::post(io_, handler_);
+            }
+
+            WindowsNamedEvent events_;
+            std::string event_name_;
+            boost::asio::io_context& io_;
+            std::function<void()> handler_;
+        };
+    } // namespace
+
+    // The trigger identifier is part of the name, so two trigger kinds never
+    // share an event object.  The pid keeps separate daemons (or a daemon and
+    // a test run) on one host apart.  The name is derived from data the
+    // raising side already has, so it can construct the name without talking
+    // to the daemon first.
+    std::string
+    WindowsPlatform::trigger_event_name(const std::string& trigger,
+                                        int64_t pid)
+    {
+        if (trigger.empty()) {
+            throw std::invalid_argument(
+                "WindowsPlatform::trigger_event_name: empty trigger name");
+        }
+        if (trigger.find('\\') != std::string::npos ||
+            trigger.find('/') != std::string::npos) {
+            throw std::invalid_argument(
+                "WindowsPlatform::trigger_event_name: trigger \"" + trigger +
+                "\" must not contain a path separator");
+        }
+        return "dqvn-node-" + trigger + "-" + std::to_string(pid);
+    }
+
+    std::unique_ptr<DiagnosticTrigger>
+    WindowsPlatform::install_named_trigger(const std::string& trigger,
+                                           boost::asio::io_context& io,
+                                           std::function<void()> handler) const
+    {
+        if (!handler) {
+            throw std::invalid_argument(
+                "WindowsPlatform::install_named_trigger: empty handler");
+        }
+        return std::unique_ptr<DiagnosticTrigger>(
+            new WindowsNamedTrigger(io, trigger_event_name(trigger, pid()),
+                                    std::move(handler)));
+    }
+
+    std::unique_ptr<DiagnosticTrigger>
+    WindowsPlatform::install_diagnostic_trigger(boost::asio::io_context& io,
+                                                std::function<void()> handler) const
+    {
+        return install_named_trigger(kTriggerDiagnosticDump, io, std::move(handler));
     }
 }

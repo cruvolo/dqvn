@@ -141,8 +141,14 @@ relative to the repository root; function names are given because line numbers d
 - `WindowsPlatform::make_file_private` and `file_is_private` are stubs that return `true`
   (marked `FIXME TODO`). The POSIX permission tests cannot assert anything meaningful until these
   are implemented with a DACL, or the tests are told to skip.
-- `WindowsPlatform::install_diagnostic_trigger` throws; the diagnostic suite already expects that.
-  `docs/windows-portability-and-signals.md` proposes a named-event design for the future.
+- `WindowsPlatform::install_diagnostic_trigger` is implemented with a named kernel event
+  (`WindowsNamedEvent`, see `lib/include/WindowsNamedEvent.h`): installation registers
+  `Local\dqvn-node-dump-<pid>`, and the diagnostic suite raises it through
+  `WindowsNamedEvent::raise_event()` instead of sending `SIGUSR1`.
+- Named triggers are per kind, not per process: `WindowsPlatform::trigger_event_name()` includes the
+  trigger identifier (`dqvn-node-<trigger>-<pid>`) and `install_named_trigger()` installs one event
+  per kind, so the diagnostic dump, a future clean-shutdown trigger, and any others can be installed
+  in the same process at once. Only a second trigger of the same kind collides.
 - `WindowsPlatform::daemonize` re-launches the process with `DETACHED_PROCESS` and `ExitProcess(0)`.
   The daemonized node has no console, and Windows has no cross-process `SIGTERM`. The node tests
   that stop a daemon with `kill(pid, SIGTERM)` have no direct Windows equivalent.
@@ -483,12 +489,12 @@ Most of the mechanics come from Boost, so the per-OS files are small:
   Windows and `setenv`/`unsetenv` on POSIX; call `_tzset()` after setting `TZ` on Windows. Empty is
   not the same as unset, so `env_get` should treat empty as unset if a test relies on that
   distinction.
-- `raise_diagnostic_trigger(long pid)`: open the node's named semaphore/event and signal it once the
-  production trigger exists; until then, return `false` on Windows and let the diagnostic suite skip
-  the test (as `test_platform_diagnostic.cpp` already does). The node logs the trigger's absence at
-  info (`install_diagnostic_trigger` throws on Windows), not warn, so `--quiet` still means fully
-  silent output on Windows; a warn there would be permanent and unactionable, and would defeat the
-  option by definition.
+- `raise_diagnostic_trigger(long pid)`: on POSIX, `kill(pid, SIGUSR1)`. On Windows, open the event
+  named by `WindowsPlatform::trigger_event_name(kTriggerDiagnosticDump, pid)` and raise it through a
+  `WindowsNamedEvent`, which is exactly the object the node's installed trigger watches. Other
+  triggers (shutdown, reload) use their own identifiers in the same way. The node still logs a
+  failed installation at info rather than warn, because on a platform whose trigger is unavailable
+  the warn would be permanent and unactionable.
 - Pid liveness for the daemonized node: `kill(pid, 0)`/`/proc` on POSIX;
   `OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)` plus `WaitForSingleObject` on
   Windows. Boost.Process cannot wait on a process it did not spawn.
@@ -604,8 +610,10 @@ limitation for archives). Build the support code as its own static archive inste
 - **Daemon termination**: see the three options above. The clean-shutdown test
   (`testSignalShutdownSendsGoodbyeV1`) cannot pass as written on Windows; either add a Windows
   shutdown channel or skip the test with a comment pointing to `docs/windows-portability-and-signals.md`.
-- **Diagnostic trigger**: `SIGUSR1` has no Windows equivalent. Keep the Windows stub assertion in
-  `test_platform_diagnostic.cpp` and skip the node's dump test until the named-event design lands.
+- **Diagnostic trigger**: `SIGUSR1` has no Windows equivalent; the Windows trigger is the named
+  event described above. `test_platform_diagnostic.cpp` raises it through `WindowsNamedEvent` and
+  asserts the handler runs on an io thread, and that a second trigger kind can be installed
+  alongside it. The node's dump test still has to be ported with the node suites.
 - **File privacy**: implemented with a DACL (see the answered open question). `make_file_private`
   replaces the DACL with one entry for the current user and protects it from directory inheritance;
   `file_is_private` requires every access-allowed entry to name that user. `write_file_atomic`
@@ -677,8 +685,9 @@ limitation for archives). Build the support code as its own static archive inste
 - After each phase, run `make clean && make -j8` and `make test` on Linux; the counts and timing
   should match the pre-port baseline.
 - On Windows, run the same in the MSYS2 UCRT64 shell and confirm the suite count and the PASS lines.
-  The expected Windows library-suite count is 583, two fewer than Linux's 585:
-  `DiagnosticTriggerSuite` registers one test on Windows (the throwing stub) and three on POSIX.
+  The expected Windows library-suite count is 586, one more than Linux's
+  585: `DiagnosticTriggerSuite` registers the same three SIGUSR1 tests on POSIX, and on Windows the
+  three named-event equivalents plus one test that several named triggers coexist in one process.
   Every other Windows difference is an early return inside a registered test (permission policy,
   directory modes, the TZ-shift block, inode assertions), which still counts as a pass.  The
   environment is Linux-only locally, so the Windows runs happen in CI; see the memory note about

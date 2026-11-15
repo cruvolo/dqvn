@@ -269,17 +269,27 @@ namespace dqvn
         //
         // Windows has no user-defined signal: SIGUSR1 does not exist there,
         // and Boost.Asio's signal_set (built on the C runtime's signal())
-        // accepts only SIGINT, SIGTERM, and SIGBREAK.  A cross-process trigger
-        // there needs a different mechanism, so the Windows implementation is
-        // not written yet and throws std::runtime_error; see
-        // WindowsPlatform.cpp for the named-event design, and
-        // WindowsNamedEvent.h for the event primitive it will use.
+        // accepts only SIGINT, SIGTERM, and SIGBREAK.  The Windows
+        // implementation therefore uses a named kernel event instead of a
+        // signal: it registers the event for this process's pid, named by
+        // WindowsPlatform::trigger_event_name(kTriggerDiagnosticDump, pid) --
+        // "dqvn-node-dump-<pid>" in the Local\ namespace -- with an access
+        // control list that admits the current user alone.  A caller asks for
+        // the dump the way `kill -USR1 <pid>` does on POSIX: it constructs a
+        // WindowsNamedEvent with Scope::Local and raises that name.  The
+        // event is delivered on an io thread through io_context::post, so the
+        // handler contract below is the same on both platforms.  Each trigger
+        // kind has its own event name, so this trigger coexists with future
+        // triggers (clean shutdown, configuration reload, ...) in one
+        // process; installing the same kind twice fails until the first
+        // handle is destroyed.
         //
         // `io` must outlive the returned handle.  The trigger stays installed
         // for as long as the handle is alive; destroying the handle uninstalls
-        // it.  Throws std::runtime_error if the trigger cannot be installed
-        // (the signal cannot be registered, or the platform has no
-        // implementation).
+        // it.  Throws std::invalid_argument if `handler` is empty, and
+        // std::runtime_error if the trigger cannot be installed (the signal
+        // cannot be registered, the event cannot be created, or the platform
+        // has no implementation).
         virtual std::unique_ptr<DiagnosticTrigger>
         install_diagnostic_trigger(boost::asio::io_context& io,
                                    std::function<void()> handler) const = 0;

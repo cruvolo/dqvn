@@ -2,9 +2,10 @@
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
-// UNTESTED: this implementation is compiled only by the Windows build, which
-// the Linux dev environment and CI do not exercise.  See WindowsNamedEvent.h
-// for the contract.
+// This implementation is compiled only by the Windows build (native MSYS2 or
+// the mingw64 cross build); the Linux dev environment does not compile it.
+// The Windows CI run exercises it through the diagnostic trigger tests.  See
+// WindowsNamedEvent.h for the contract.
 
 #include "WindowsNamedEvent.h"
 

@@ -11,9 +11,9 @@ namespace dqvn
 {
     // Windows implementation of the platform layer.
     //
-    // UNTESTED: this header is only compiled by the wsl build (mingw64
-    // cross-compiler) for Windows-native targets, which the Linux dev
-    // environment and CI never do; its methods are not verified by tests.
+    // Compiled only for the Windows target (the native MSYS2 build or the
+    // mingw64 cross build); the Linux dev environment does not compile it.
+    // The Windows CI run exercises it with the library tests.
     //
     // This header must stay free of OS-specific includes: Platform.cpp
     // includes it unconditionally.  OS headers belong in WindowsPlatform.cpp.
@@ -42,6 +42,40 @@ namespace dqvn
         std::unique_ptr<DiagnosticTrigger>
         install_diagnostic_trigger(boost::asio::io_context& io,
                                    std::function<void()> handler) const override;
+
+        // The bare name (without the "Local\" namespace prefix) of the named
+        // event for `trigger` in process `pid`: "dqvn-node-<trigger>-<pid>".
+        // Each trigger kind has its own event object, so the diagnostic, the
+        // clean-shutdown, and any future triggers can be installed in one
+        // process at the same time; only a second installation of the same
+        // kind collides.  A caller asks a running daemon for a trigger by
+        // constructing a WindowsNamedEvent with Scope::Local and raising this
+        // name.  Throws std::invalid_argument if `trigger` is empty or
+        // contains a path separator.
+        static std::string trigger_event_name(const std::string& trigger,
+                                              int64_t pid);
+
+        // Trigger identifiers for trigger_event_name() and
+        // install_named_trigger(), each the Windows analog of a POSIX signal.
+        // Add a constant when a new trigger is introduced, rather than
+        // repeating the string at the installer and the raising side.
+        static constexpr const char* kTriggerDiagnosticDump = "dump";       // SIGUSR1
+        static constexpr const char* kTriggerCleanShutdown = "shutdown";    // SIGTERM
+        static constexpr const char* kTriggerConfigReload = "reload";       // SIGHUP (future)
+
+        // Install a named trigger: register the event named by
+        // trigger_event_name(trigger, pid()) and run `handler` on an io thread
+        // each time another process raises it.  Each call owns one event
+        // object, so triggers with different names coexist; the platform's
+        // install_* trigger methods (such as install_diagnostic_trigger())
+        // are thin wrappers that pass the matching trigger identifier.
+        // Throws std::invalid_argument for an empty handler or a malformed
+        // trigger identifier, and std::runtime_error if the event cannot be
+        // registered (including a second trigger of the same kind).
+        std::unique_ptr<DiagnosticTrigger>
+        install_named_trigger(const std::string& trigger,
+                              boost::asio::io_context& io,
+                              std::function<void()> handler) const;
     };
 }
 
