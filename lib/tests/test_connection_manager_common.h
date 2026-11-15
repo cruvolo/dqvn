@@ -122,7 +122,8 @@ namespace dqvn_ocm_test
         dqvn::Peer peer() const;
 
     private:
-        boost::asio::io_context io_;
+        // Leaked on purpose: Windows IOCP timer teardown can fault; see dqvn_test::io_context_for_test().
+        boost::asio::io_context& io_ = dqvn_test::io_context_for_test();
         boost::asio::ip::tcp::acceptor acceptor_;
         uint16_t port_ = 0;
     };

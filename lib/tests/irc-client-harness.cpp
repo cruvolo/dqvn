@@ -136,7 +136,10 @@ main(int argc, char** argv)
     log_config.console = dqvn::Log::Console::Stderr;
     dqvn::Log::init(log_config);
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault when this
+    // process exits; see lib/tests/asio/timer-thread-teardown.md.  The harness
+    // is a standalone tool, so it cannot use the test-support helper.
+    boost::asio::io_context& io = *new boost::asio::io_context();
     dqvn::IrcClient client(io, cfg);
 
     client.set_nicklist_callback(

@@ -38,8 +38,36 @@
 #include <string>
 #include <vector>
 
+#include <boost/asio/io_context.hpp>
+
 namespace dqvn_test
 {
+    // -----------------------------------------------------------------
+    // Asio io_context lifetime
+    // -----------------------------------------------------------------
+
+    // An io_context for one test, deliberately never destroyed.
+    //
+    // On Windows, destroying an io_context that owns a timer can leave Asio's
+    // internal IOCP timer thread running against the freed context; the fault
+    // then lands in a later, unrelated test, so the reported failing test
+    // moves between runs.  The cause, the evidence and a standalone reproducer
+    // are in lib/tests/asio/timer-thread-teardown.md.  Tests therefore allocate
+    // a context and leak it.  A fresh context per call keeps tests isolated,
+    // and the test binary exits shortly after its suite finishes, so the leak
+    // is bounded; production keeps its long-lived context alive in the same
+    // way.
+    //
+    // Do not wrap this in a smart pointer, and do not delete the result.
+    inline boost::asio::io_context&
+    io_context_for_test()
+    {
+        // Allocated and intentionally never freed.  Each call returns a new
+        // context so tests do not share queued handlers; the leak lasts until
+        // the test binary exits.
+        return *new boost::asio::io_context();
+    }
+
     // -----------------------------------------------------------------
     // Process
     // -----------------------------------------------------------------

@@ -100,7 +100,8 @@ OutboundDiscoverySuite::testPeerDiscoveryTimer()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     bool handler_called = false;
@@ -232,7 +233,8 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     bool handler_called = false;
@@ -363,7 +365,8 @@ OutboundDiscoverySuite::testDiscoveryRespIdentifiesBareAddress()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(
         io, scratch.cache(), "test");
 
@@ -505,7 +508,8 @@ OutboundDiscoverySuite::testDiscoveryRespConflictingClaimNotApplied()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(
         io, scratch.cache(), "test");
 

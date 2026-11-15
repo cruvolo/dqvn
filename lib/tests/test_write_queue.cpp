@@ -29,6 +29,8 @@
 #include <Log.h>
 #include <WriteQueue.h>
 
+#include "test_support.h"
+
 #include <boost/core/null_deleter.hpp>
 #include <boost/log/core/core.hpp>
 #include <boost/log/expressions.hpp>
@@ -67,7 +69,8 @@ namespace
             acceptor.accept(server);
         }
 
-        boost::asio::io_context io;
+        // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+        boost::asio::io_context& io = dqvn_test::io_context_for_test();
         tcp::acceptor acceptor;
         tcp::socket client;
         tcp::socket server;
@@ -304,7 +307,8 @@ WriteQueueSuite::testFrameForClosedSocketIsDropped()
     CPPUNIT_ASSERT(queue->empty());
 
     // A socket that has been closed.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto sock = std::make_shared<tcp::socket>(io);
     sock->open(tcp::v4());
     sock->close();
@@ -356,7 +360,8 @@ WriteQueueSuite::testClearDiscardsQueuedFrames()
 void
 WriteQueueSuite::testWriteFailureReportedToQueuedFrames()
 {
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
 
     // Open but not connected: the write fails as soon as it is attempted.
     auto sock = std::make_shared<tcp::socket>(io);

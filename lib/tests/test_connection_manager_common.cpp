@@ -41,7 +41,8 @@ namespace dqvn_ocm_test
     uint16_t
     unused_loopback_port()
     {
-        boost::asio::io_context io;
+        // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+        boost::asio::io_context& io = dqvn_test::io_context_for_test();
         boost::asio::ip::tcp::acceptor acceptor(io);
         acceptor.open(boost::asio::ip::tcp::v4());
         acceptor.bind(boost::asio::ip::tcp::endpoint(

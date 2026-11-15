@@ -192,7 +192,8 @@ OutboundHandshakeSuite::testPubkeyMismatchSendsErrorV1()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     bool handler_called = false;
@@ -312,7 +313,8 @@ OutboundHandshakeSuite::testNodeHelloAdvertisesNetworkAndListeningOn()
 
     ComponentState state = make_state("N_testnode1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     nlohmann::json network_params = nlohmann::json::object();
@@ -388,7 +390,8 @@ OutboundHandshakeSuite::testSelfHelloDroppedBeforeReply()
 
     ComponentState state = make_state(shared_id);
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     nlohmann::json network_params = nlohmann::json::object();
@@ -441,7 +444,8 @@ namespace
     {
         using namespace dqvn;
 
-        boost::asio::io_context io;
+        // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+        boost::asio::io_context& io = dqvn_test::io_context_for_test();
         auto mgr = std::make_shared<OutboundConnectionManager>(
             io, scratch.cache(), "test");
 
@@ -789,7 +793,8 @@ OutboundHandshakeSuite::testKnownIdWithoutKeyPinsKey()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(
         io, scratch.cache(), "test");
 

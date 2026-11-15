@@ -9,7 +9,7 @@ include $(TOPDIR)/makefiles/lib/boost_log.mk
 include $(TOPDIR)/makefiles/lib/boost_asio.mk
 include $(TOPDIR)/makefiles/libdqvn_testsupport.mk
 
-SUBDIRS = support
+SUBDIRS = support asio
 
 # irc-client-harness connects to a real IRC server, so it is built by `make`
 # but deliberately NOT run by `make test` (there is no server to connect to in

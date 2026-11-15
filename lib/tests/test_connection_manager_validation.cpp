@@ -187,7 +187,8 @@ OutboundValidationSuite::testSrcMismatchRejected()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     mgr->start(state,
@@ -309,7 +310,8 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
 
     ComponentState state = make_state("N_localrelay1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     // An accepted broadcast message is handed to the relay callback, which is
@@ -447,7 +449,8 @@ OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignat
 
     ComponentState state = make_state("N_localrelay2");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(
         io, scratch.cache(), "test");
 
@@ -585,7 +588,8 @@ OutboundValidationSuite::testErrorV1IsNotAnsweredWithErrorV1()
     ScratchPeerCache scratch("dqvn-ocm-error-no-reply-test");
     scratch.cache().add("test", listener.peer());
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     // A node hello must advertise at least one listening address.
@@ -625,7 +629,8 @@ OutboundValidationSuite::testOriginatorPubkeyDispatchesOnNamespace()
     // an entry under that exact string.  Consulting the cache for any id is
     // the ordering bug that let an id of one kind reach an entry of the other.
     ScratchPeerCache scratch("dqvn-ocm-originator-pubkey-test");
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(
         io, scratch.cache(), "test");
 

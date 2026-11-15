@@ -71,7 +71,8 @@ OutboundPeerSelectionSuite::testTargetPeerIsDialed()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     int handler_calls = 0;
@@ -120,7 +121,8 @@ OutboundPeerSelectionSuite::testTargetPeerOutOfRetriesIsNotDialed()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     int handler_calls = 0;
@@ -170,7 +172,8 @@ OutboundPeerSelectionSuite::testFailedAttemptClosesConnectionSlot()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     int handler_calls = 0;
@@ -355,7 +358,8 @@ OutboundPeerSelectionSuite::testCachePeerInBackoffNotDialed()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     int handler_calls = 0;

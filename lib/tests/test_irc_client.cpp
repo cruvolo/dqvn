@@ -574,7 +574,8 @@ IrcClientSuite::testConfigValidation()
 void
 IrcClientSuite::testConnectRegisterJoin()
 {
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     script_registration(server.get(), "tester", true);
@@ -616,7 +617,8 @@ IrcClientSuite::testPingVariants()
 {
     // Exercises the no-params and trailing-param parse paths: a bare PING
     // produces a bare PONG, and a PING with a token echoes it.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -644,7 +646,8 @@ IrcClientSuite::testPingVariants()
 void
 IrcClientSuite::testPingPong()
 {
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -672,7 +675,8 @@ IrcClientSuite::testNickList()
 {
     // The 353 NAMES lines arrive with status prefixes; the callback must
     // receive the bare nicks.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     script_registration(server.get(), "tester", true);
@@ -700,7 +704,8 @@ IrcClientSuite::testNickList()
 void
 IrcClientSuite::testUserJoin()
 {
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -738,7 +743,8 @@ IrcClientSuite::testUserJoin()
 void
 IrcClientSuite::testCtcpVersion()
 {
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -765,7 +771,8 @@ IrcClientSuite::testCtcpVersion()
 void
 IrcClientSuite::testCtcpPing()
 {
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -792,7 +799,8 @@ IrcClientSuite::testCtcpPing()
 void
 IrcClientSuite::testKickRejoin()
 {
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -821,7 +829,8 @@ IrcClientSuite::testKickRejoin()
 void
 IrcClientSuite::testUserMode()
 {
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     script_registration(server.get(), "tester", false);
@@ -848,7 +857,8 @@ IrcClientSuite::testUserMode()
 void
 IrcClientSuite::testDisconnectReconnect()
 {
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     script_registration(server.get(), "tester", false);
@@ -891,7 +901,8 @@ IrcClientSuite::testNickFallbackReclaimOnQuit()
     // nick, and when the ghost finally quits the client reclaims the preferred
     // nick.  The reclaim delay is left at its default (well beyond the pump
     // window) so this test proves the QUIT alone triggers the reclaim.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
 
@@ -951,7 +962,8 @@ IrcClientSuite::testNickFallbackReclaimPolling()
     // No QUIT is ever seen for the ghost, so the client must win the preferred
     // nick back through its periodic reclaim polls.  The first poll is refused
     // (the ghost is still registered); the second succeeds.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
 
@@ -1010,7 +1022,8 @@ IrcClientSuite::testNickFallbackReconnectPrefersOriginal()
     // After registering under a fallback nick, a disconnect and reconnect must
     // try the preferred nick again (the fallback must not have overwritten it),
     // and once it is free the client registers on it.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
 
@@ -1073,7 +1086,8 @@ IrcClientSuite::testMultipleInstances()
 {
     // Two clients, distinct nicks, each on its own mock server, sharing one
     // io_context: both must register and receive their own nick list.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
 
     auto server_a = std::make_shared<MockIrcServer>(io);
     server_a->start();
@@ -1130,7 +1144,8 @@ IrcClientSuite::testMessagesIgnored()
     // Private messages/actions are logged (info) and ignored; channel messages
     // are logged (debug) and ignored.  The client must stay healthy and keep
     // answering pings, and no join/nicklist callbacks may fire.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1186,7 +1201,8 @@ IrcClientSuite::testIsupportNicklenTooLong()
     log_config.file = file;
     dqvn::Log::init(log_config);
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1236,7 +1252,8 @@ IrcClientSuite::testIsupportNicklenFits()
     log_config.file = file;
     dqvn::Log::init(log_config);
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1273,7 +1290,8 @@ IrcClientSuite::testCtcpPingRejectsCrInjection()
     // sender append a second protocol line to the client's reply -- a forged
     // PRIVMSG from this client.  The crafted line is malformed, so the client
     // must not emit the reply (nor anything else carrying the injected text).
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1312,7 +1330,8 @@ IrcClientSuite::testCtcpVersionRejectsBadSender()
     // controlled.  A sender that is not a plausible nick (here one carrying the
     // ':' that would turn the reply's target into a trailing parameter) must
     // not be answered; an absent prefix means there is nobody to answer.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1348,7 +1367,8 @@ IrcClientSuite::testCtcpPingRejectsSohAndNul()
     // A SOH inside the echoed argument would end the CTCP frame early within
     // the reply line, and a NUL makes the whole inbound line malformed.  Neither
     // may produce a reply, and no line the client sends may carry a NUL.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1385,7 +1405,8 @@ IrcClientSuite::testPingRejectsCrInjection()
     // A PING token is echoed verbatim in the PONG's trailing parameter.  One
     // that carries a CR must be refused rather than answered, or the sender
     // gets a second protocol line appended to the PONG.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1419,7 +1440,8 @@ IrcClientSuite::testInboundLineWithEmbeddedCrIsDropped()
     // An inbound line is one protocol message: a CR inside it is not framing and
     // no legitimate message carries one.  It is dropped whole, so nothing
     // downstream can be tempted to carry it into an outbound line.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1455,7 +1477,8 @@ IrcClientSuite::testInboundLineWithNulIsDropped()
     // A NUL is not legal anywhere in an IRC message; a line carrying one is
     // refused rather than parsed, so no NUL can reach a log, a callback, or an
     // outbound line.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1492,7 +1515,8 @@ IrcClientSuite::testQuitReasonWithCrIsRefused()
     // quit()'s reason is a trailing parameter of QUIT.  A reason carrying a CR
     // must not be sent, but the client must still disconnect: the caller asked
     // for a quit, and refusing the reason may not turn into refusing that.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     script_registration(server.get(), "tester", false);
@@ -1523,7 +1547,8 @@ IrcClientSuite::testSendRawAndPartRejectLineBreaks()
 {
     // The public senders reject the line-break bytes outright, so a caller that
     // builds a line from remote data cannot inject one by accident.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     IrcClient::Config cfg;
     cfg.server = "irc.test";
     cfg.nick = "tester";
@@ -1551,7 +1576,8 @@ IrcClientSuite::testMalformedWelcomeNickIsRefused()
     // a plausible nick must not be obeyed: registration fails and the
     // connection goes away, rather than the client sending commands built from
     // the server's chosen bytes.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1586,7 +1612,8 @@ IrcClientSuite::testMalformedNickChangeIsIgnored()
     // A NICK change for our own nick arrives from the server; the new value
     // would be spliced into later commands.  A malformed one is ignored, and
     // the nick the client reports stays what it was.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1618,7 +1645,8 @@ IrcClientSuite::testNamesListRejectsMalformedChannel()
     // 353's channel is server-controlled and is both a map key here and a
     // command target when the client later joins.  One that is not a channel
     // (and so would inject a parameter) is refused, and no list completes.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1653,7 +1681,8 @@ IrcClientSuite::testNamesListDropsMalformedNicks()
     // The nick list reaches application callbacks (and, in the node, an
     // identity decoder), so a name that is not a plausible nick is dropped
     // while the legitimate names around it are kept.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     script_registration(server.get(), "tester", false);
@@ -1692,7 +1721,8 @@ IrcClientSuite::testNamesListIsCapped()
     // able to grow the client's memory without bound: the accumulated list
     // stops at the cap, and the completed list handed to the callback is that
     // bounded list.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
 
@@ -1742,7 +1772,8 @@ IrcClientSuite::testCtcpVersionRejectsMultiTargetSender()
     // targets, sending the CTCP reply somewhere the requester chose; one
     // carrying a space would split it into two parameters.  Neither is a nick,
     // so neither is answered.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1778,7 +1809,8 @@ IrcClientSuite::testJoinWithMalformedNickOrChannelIgnored()
     // The JOIN nick reaches the application's join callback and the channel is
     // recorded, so a JOIN whose nick is not a nick, or whose channel is not a
     // channel, is ignored rather than reported.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1816,7 +1848,8 @@ IrcClientSuite::testKickWithMalformedChannelDoesNotRejoin()
     // A KICK of our nick triggers a rejoin of the channel it names, and that
     // name is spliced into a JOIN.  A name that is not a channel is refused, so
     // no JOIN is queued at all.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1864,7 +1897,8 @@ IrcClientSuite::testRemoteTextIsLogSafe()
     log_config.file = file;
     dqvn::Log::init(log_config);
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     server->on_line = [server = server.get()](const std::string& line) {
@@ -1908,7 +1942,8 @@ IrcClientSuite::testDestroyWithReadPending()
     // gone, so it must behave as though the read never happened: it must not
     // read the freed client's state, treat the aborted read as a disconnect, or
     // reconnect on the destroyed client's behalf.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     script_registration(server.get(), "tester", false);
@@ -1951,7 +1986,8 @@ IrcClientSuite::testDestroyWithReconnectTimerArmed()
     // with operation_aborted -- it stays queued.  Destroying the client before
     // that handler runs must leave it with nothing to reconnect: the handler
     // must not dial the server on behalf of the freed client.
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto server = std::make_shared<MockIrcServer>(io);
     server->start();
     // The server hangs up as soon as the client registers, leaving the client

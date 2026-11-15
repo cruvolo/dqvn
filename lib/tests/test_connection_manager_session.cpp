@@ -131,7 +131,8 @@ OutboundSessionSuite::testOutboundPingPong()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     bool handler_called = false;
@@ -246,7 +247,8 @@ OutboundSessionSuite::testSubscribeReqSentAfterHandshake()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     bool handler_called = false;
@@ -360,7 +362,8 @@ OutboundSessionSuite::testDisconnectHandlerOnPeerClose()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     bool handler_called = false;
@@ -445,7 +448,8 @@ OutboundSessionSuite::testSendMessageAfterDisconnectIsSafe()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     int disconnect_calls = 0;
@@ -547,7 +551,8 @@ OutboundSessionSuite::testStuffedQueueStillClosesOnPongTimeout()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     int disconnect_calls = 0;
@@ -686,7 +691,8 @@ OutboundSessionSuite::testSendMessageValidatesOutgoingFrame()
 
     ComponentState state = make_state("C_testclient1");
 
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
     bool handler_called = false;

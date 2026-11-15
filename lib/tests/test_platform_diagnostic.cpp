@@ -21,6 +21,8 @@
 
 #include "Platform.h"
 
+#include "test_support.h"
+
 #include <cppunit/extensions/HelperMacros.h>
 
 class DiagnosticTriggerSuite : public CppUnit::TestFixture
@@ -54,7 +56,8 @@ CPPUNIT_TEST_SUITE_REGISTRATION(DiagnosticTriggerSuite);
 void
 DiagnosticTriggerSuite::testWindowsStubThrows()
 {
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     CPPUNIT_ASSERT_THROW(
         dqvn::Platform::instance().install_diagnostic_trigger(io, [] {}),
         std::runtime_error);
@@ -90,7 +93,8 @@ run_until(boost::asio::io_context& io,
 void
 DiagnosticTriggerSuite::testSigusr1InvokesHandler()
 {
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     int fired = 0;
     std::unique_ptr<dqvn::DiagnosticTrigger> trigger =
         dqvn::Platform::instance().install_diagnostic_trigger(
@@ -106,7 +110,8 @@ DiagnosticTriggerSuite::testSigusr1InvokesHandler()
 void
 DiagnosticTriggerSuite::testTriggerRearms()
 {
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     int fired = 0;
     std::unique_ptr<dqvn::DiagnosticTrigger> trigger =
         dqvn::Platform::instance().install_diagnostic_trigger(
@@ -129,7 +134,8 @@ DiagnosticTriggerSuite::testTriggerRearms()
 void
 DiagnosticTriggerSuite::testDestroyCancelsTrigger()
 {
-    boost::asio::io_context io;
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
     int fired = 0;
     std::unique_ptr<dqvn::DiagnosticTrigger> trigger =
         dqvn::Platform::instance().install_diagnostic_trigger(

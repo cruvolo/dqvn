@@ -24,13 +24,13 @@ jobs:
         fail-fast: false
         matrix:
           include:
-# commented out for budget reasons 2026-11-11
+# 2026-11-11 commented out for budget reasons
 #          - name: linux-amd64
 #            runner: ubuntu-24.04
 #            artifact-name: libdqvn-linux-amd64-debug.so
 #            artifact-path: lib/src/out/debug-linux/libdqvn.so
 #            shell: bash
-# commented out for budget reasons 2026-10-15
+# 2026-10-15 commented out for budget reasons
 #          - name: linux-arm64
 #            runner: ubuntu-24.04-arm
 #            artifact-name: libdqvn-linux-arm64-debug.so
@@ -127,6 +127,9 @@ jobs:
             New-ItemProperty -Path $key -Name GlobalFlag -PropertyType DWord -Value 0x02000000 -Force | Out-Null
             New-ItemProperty -Path $key -Name PageHeapFlags -PropertyType String -Value '0x3' -Force | Out-Null
           }
+      - name: run timer-thread-teardown
+        if: runner.os == 'Windows'
+        run: lib/tests/asio/out/*/timer-thread-teardown
       - name: make test
         run: make test
       # A test that crashes the process prints no cppunit failure block, so the
@@ -159,7 +162,8 @@ jobs:
               -ex "thread apply all bt" \
               --args "$exe" || true
           done
-# commented out for budget reasons 2026/10/15
+# 2026-10-15 commented out for budget reasons
+# 2026-11-14 will fail after change to work around ASIO on windows
 #      - name: ASan/UBSan build and test (Linux-amd64 only)
 #        if: ${{ runner.os == 'Linux' && runner.arch == 'X64' }}
 #        shell: ${{ matrix.shell }}

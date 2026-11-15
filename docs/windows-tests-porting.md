@@ -632,6 +632,16 @@ limitation for archives). Build the support code as its own static archive inste
   objects alive or have the handler check a lifetime token first. The IRC mock server uses the same
   `Lifetime` token as `IrcClient`, and waits for its own outstanding completions to retire
   (bounded) before it is destroyed, rather than assuming a fixed slice of wall time is enough.
+- **Destroying a timer-bearing io_context on Windows**: an IOCP `io_context` starts a background
+  timer thread on the first timer constructed on it, and destroying the context can leave that
+  thread running against freed memory. The write faults in
+  `win_iocp_io_context::timer_thread_function` and lands in whichever test next creates a timer,
+  because Windows recycles the waitable-timer handle; the reported failing test therefore moves
+  between runs. This is upstream asio issue #1477, still open, and it is why the test suites never
+  destroy a context: `dqvn_test::io_context_for_test()` returns a fresh, deliberately leaked
+  context (see `test_support.h`). `lib/tests/asio/timer-thread-teardown.md` has the analysis, a
+  standalone reproducer, and the full page heap setup that makes the fault deterministic; full
+  page heap is also what the manual Windows CI run enables.
 - **Port selection**: `pick_free_port` binds port 0 and reads the assignment back; this is portable.
   The randomized `pick_test_port` range is shared by all tests in one process; keep the existing
   collision-avoidance behavior.
