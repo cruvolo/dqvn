@@ -75,7 +75,7 @@ DiscoverySuite::testNoDiscoverySuppressesPeers()
     CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
                                         3000));
     CPPUNIT_ASSERT(!proc.wait_for_output("irc peer client", 500));
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    proc.stop(2000);
 }
 
 void
@@ -131,7 +131,7 @@ DiscoverySuite::testDiscoveryAttemptsPeers()
     irc.welcome(nick);
     CPPUNIT_ASSERT(irc.wait_for_line("JOIN #dqvn-peers-test", 5000));
 
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    proc.stop(2000);
 }
 
 void
@@ -162,7 +162,7 @@ DiscoverySuite::testStartupDnsSeedsPeerCache()
         "peer discovered: 198.51.100.1:16230 (dns 198.51.100.1)", 3000));
     CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
                                           "198.51.100.1", 3000));
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    proc.stop(2000);
 }
 
 // A network whose fallbackSeeds entries are static "address:port" pairs seeds
@@ -194,7 +194,7 @@ DiscoverySuite::testFallbackSeedsSeedPeerCache()
     // The node coalesces cache writes on its save interval, so the seeds are
     // flushed to disk when it shuts down rather than the moment they are
     // discovered.  Terminate first, then check the file the shutdown wrote.
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    proc.stop(2000);
     CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
                                           "203.0.113.9", 3000));
     CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
@@ -231,7 +231,7 @@ DiscoverySuite::testFallbackSeedMalformedSkipped()
         3000));
     CPPUNIT_ASSERT(proc.wait_for_output(
         "peer discovered: 203.0.113.9:16231 (fallback seed)", 3000));
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    proc.stop(2000);
 }
 
 // --no-discovery suppresses the fallbackSeeds seeding along with the DNS and
@@ -256,7 +256,7 @@ DiscoverySuite::testNoDiscoverySuppressesFallbackSeeds()
     CPPUNIT_ASSERT(!proc.wait_for_output("peer discovered", 500));
     // No seeding ran, so no peer-cache file was written.
     CPPUNIT_ASSERT(!std::filesystem::exists(home.path() + "/dqvn/peer-cache.json"));
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    proc.stop(2000);
 }
 
 // A configured advertiseAddr list overrides the automatically detected public
@@ -290,7 +290,7 @@ DiscoverySuite::testAdvertiseAddrOverridesPublicIps()
         "irc peer client for 203.0.113.9:16230 as nick " +
         discovery_nick("203.0.113.9", 16230) + " joining #dqvn-peers-test";
     CPPUNIT_ASSERT(proc.wait_for_output(expected, 3000));
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    proc.stop(2000);
 }
 
 // Each advertiseAddr entry carries its own port: the node starts one IRC client
@@ -325,7 +325,7 @@ DiscoverySuite::testAdvertiseAddrV6WithOwnPort()
         discovery_nick("2001:db8::1", 16240) + " joining #dqvn-peers-test";
     CPPUNIT_ASSERT(proc.wait_for_output(expected_v4, 3000));
     CPPUNIT_ASSERT(proc.wait_for_output(expected_v6, 3000));
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    proc.stop(2000);
 }
 
 // A configured advertiseAddr that is malformed (an entry with no port) or empty
@@ -453,7 +453,7 @@ DiscoverySuite::testHalfIdentityNotAdvertised()
         CPPUNIT_ASSERT_EQUAL(id.empty(), key.empty());
     }
     CPPUNIT_ASSERT(proc.running());
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    proc.stop(2000);
 }
 
 // A node with no peers still answers a discovery request: an empty nodes array
@@ -474,5 +474,5 @@ DiscoverySuite::testEmptyCacheAnswersEmptyDiscoveryResp()
     CPPUNIT_ASSERT(proc.wait_for_output(
         "no peers to return in nodeDiscoveryResp", 2000));
     CPPUNIT_ASSERT(proc.running());
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    proc.stop(2000);
 }

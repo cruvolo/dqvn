@@ -467,6 +467,10 @@ Most of the mechanics come from Boost, so the per-OS files are small:
   Option 2 is a possible middle ground for a foreground node on a desktop, but it is fragile under
   CI, where the step may have no console. `docs/windows-portability-and-signals.md` covers the
   production side.
+  `NodeProcess::stop()` implements option 1: it asserts the exit status is 0 only where a graceful
+  stop exists, or when the node had already exited on its own (so a crash is still caught). On
+  Windows the hard kill reports exit status 260 -- the constant Boost.Process passes to
+  `TerminateProcess` -- which says nothing about the node.
 - `TempDir`: `std::filesystem::temp_directory_path()` plus `create_directory()` in a retry loop. This
   is portable; no `mkdtemp`, no `P_tmpdir` (mingw's is `"\\"`), and no `CreateDirectoryA` wrapper.
 - Sockets: `boost::asio::ip::tcp` on both platforms, so no `WSAStartup`, `WSAPoll`, `MSG_NOSIGNAL`,

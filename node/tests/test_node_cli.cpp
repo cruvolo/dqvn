@@ -61,8 +61,9 @@ CPPUNIT_TEST_SUITE_REGISTRATION(UsageSuite);
 // terminal (logging still to disk unless --logstderr or --logstdout reroutes
 // it to the console).  The --debug/--quiet switches set the severity floor.
 // The console-routing tests use --foreground so the node does not detach, and
-// every test that spawns a live node terminates it with SIGTERM once the
-// expected output has been observed.  Each test points the node's config
+// every test that spawns a live node stops it with stop() once the expected
+// output has been observed (SIGTERM on POSIX; Windows has no cross-process
+// SIGTERM, so stop() hard-kills there).  Each test points the node's config
 // directory at a private home, so the default configuration, the generated
 // node identity, and the log file it writes there never reach the operator's
 // real config directory.
@@ -132,7 +133,7 @@ public:
         // wait_for_file_contains above never drains the child's pipes, so wait
         // for (and drain) the message here before asserting on stderr.
         CPPUNIT_ASSERT(proc.wait_for_output("Loading configuration from", 2000));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testForegroundLogstderr()
@@ -146,7 +147,7 @@ public:
         // is the child this test spawned.
         CPPUNIT_ASSERT_EQUAL(proc.pid(), pid_from_log(proc.err()));
         CPPUNIT_ASSERT(proc.out().empty());
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testForegroundLogstdout()
@@ -161,7 +162,7 @@ public:
         // configuration's pre-init diagnostics, emitted before --logstdout
         // takes effect.
         CPPUNIT_ASSERT(contains(proc.err(), "Loading configuration from"));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testDebugLowersLogFloor()
@@ -175,7 +176,7 @@ public:
         CPPUNIT_ASSERT(contains(proc.err(), "node debug logging enabled"));
         CPPUNIT_ASSERT_EQUAL(proc.pid(), pid_from_log(proc.err()));
         CPPUNIT_ASSERT(proc.out().empty());
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testQuietSuppressesInfo()
@@ -195,7 +196,7 @@ public:
         CPPUNIT_ASSERT(proc.out().empty());
         CPPUNIT_ASSERT(proc.err().empty());
         CPPUNIT_ASSERT(proc.running());
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testQuietWinsWhenBothGiven()
@@ -213,7 +214,7 @@ public:
         CPPUNIT_ASSERT(proc.out().empty());
         CPPUNIT_ASSERT(proc.err().empty());
         CPPUNIT_ASSERT(proc.running());
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 };
 

@@ -118,7 +118,10 @@ namespace dqvn_test
         int wait_exit(int timeout_ms);
 
         // Stop the process: SIGTERM on POSIX, escalating to SIGKILL if it
-        // lingers; TerminateProcess on Windows.  Returns the exit code.
+        // lingers; TerminateProcess on Windows.  Returns the exit code.  On
+        // Windows a process stopped here reports 260, the exit status
+        // Boost.Process passes to TerminateProcess; it is not a code the
+        // process chose.
         int terminate(int timeout_ms);
 
         // Pump the capture streams for up to timeout_ms (and check once for

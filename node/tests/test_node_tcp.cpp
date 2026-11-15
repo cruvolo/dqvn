@@ -112,7 +112,7 @@ public:
                                             3000));
         client.close();
         CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testIpv6ConnectionLogged()
@@ -134,7 +134,7 @@ public:
                                             3000));
         client.close();
         CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testDataDiscardedAndCounted()
@@ -151,7 +151,7 @@ public:
         CPPUNIT_ASSERT(proc.running());
         client.close();
         CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testDisconnectLogged()
@@ -167,7 +167,7 @@ public:
                                             3000));
         client.close();
         CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testSecondNodeCannotBindSamePort()
@@ -189,7 +189,7 @@ public:
         CPPUNIT_ASSERT_EQUAL(1, second.exit_code);
         CPPUNIT_ASSERT(contains(second.err, "bind"));
         CPPUNIT_ASSERT(contains(second.err, "Address already in use"));
-        CPPUNIT_ASSERT_EQUAL(0, first.terminate(2000));
+        first.stop(2000);
     }
 
     void testMalformedJsonSendsErrorV1()
@@ -233,7 +233,7 @@ public:
                                 "Decoded payload is not valid JSON"));
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testMissingHeaderSendsErrorV1()
@@ -281,7 +281,7 @@ public:
                                 "Required header field is missing"));
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testSubscribeReqResp()
@@ -352,7 +352,7 @@ public:
                              payload.at("callsigns").at(0).get<std::string>());
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testBadPayloadEncodingSendsErrorV1()
@@ -410,7 +410,7 @@ public:
                                 "Payload is not valid base64"));
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testUnknownMsgTypeInDeserializeSendsErrorV1()
@@ -471,7 +471,7 @@ public:
                                 "Unknown message type"));
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testSrcDestLoopbackSendsErrorV1()
@@ -524,7 +524,7 @@ public:
                              payload.at("inResponseTo").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(20, payload.at("errorNum").get<int>());
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testSrcMismatchSendsErrorV1()
@@ -629,7 +629,7 @@ public:
         }
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testNodeToNodeSrcCheckAppliesToOneHopOnly()
@@ -693,7 +693,7 @@ public:
                                  2000));
 
         node.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // A peer that stops reading (and stops answering pings) fills the write
@@ -801,7 +801,7 @@ public:
         stop_peer.store(true);
         peer_thread.join();
         peer.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testRelayedMessageVerifiedAgainstOriginatorKey()
@@ -894,7 +894,7 @@ public:
         }
 
         relay.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // An id is namespaced by the kind of component it names: "N_" for a node,
@@ -975,7 +975,7 @@ public:
         }
 
         relay.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testErrorV1IsNotAnsweredWithErrorV1()
@@ -1043,7 +1043,7 @@ public:
             4321, payload.at("id").get<int>());
 
         peer.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testTtlNonPositiveSendsErrorV1()
@@ -1092,7 +1092,7 @@ public:
                              payload.at("inResponseTo").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(21, payload.at("errorNum").get<int>());
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testIssuedAtNonPositiveSendsErrorV1()
@@ -1141,7 +1141,7 @@ public:
                              payload.at("inResponseTo").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(22, payload.at("errorNum").get<int>());
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testExpiresAtInvalidSendsErrorV1()
@@ -1190,7 +1190,7 @@ public:
                              payload.at("inResponseTo").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(23, payload.at("errorNum").get<int>());
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testClockSkewExceededSendsErrorV1()
@@ -1240,7 +1240,7 @@ public:
                              payload.at("inResponseTo").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(24, payload.at("errorNum").get<int>());
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testNonceMissingSendsErrorV1()
@@ -1289,7 +1289,7 @@ public:
                              payload.at("inResponseTo").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(26, payload.at("errorNum").get<int>());
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testSignatureMismatchSendsErrorV1()
@@ -1345,7 +1345,7 @@ public:
                              payload.at("inResponseTo").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(27, payload.at("errorNum").get<int>());
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testPayloadInvalidSendsErrorV1()
@@ -1397,7 +1397,7 @@ public:
                              payload.at("inResponseTo").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(28, payload.at("errorNum").get<int>());
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // A msgId the node has already accepted is a duplicate: the same frame
@@ -1456,7 +1456,7 @@ public:
                                 "already seen"));
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // A frame whose nonce the node has already seen is a replay and must be
@@ -1534,7 +1534,7 @@ public:
                                 "nonce"));
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // A message whose seenBy does not end with the peer that handed it over is
@@ -1590,7 +1590,7 @@ public:
                                 "seenBy"));
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testNonUtf8FrameSendsErrorV1()
@@ -1657,7 +1657,7 @@ public:
                              hdr.at("msgType").get<std::string>());
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testFramingErrorSendsGoodbyeV1()
@@ -1711,7 +1711,7 @@ public:
                              goodbye_payload.at("shouldReconnect").get<bool>());
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testSignalShutdownSendsGoodbyeV1()
@@ -1815,7 +1815,7 @@ public:
         CPPUNIT_ASSERT_EQUAL(42, payload.at("id").get<int>());
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // A node with an empty peer cache answers a discovery request with an
@@ -1899,7 +1899,7 @@ public:
         CPPUNIT_ASSERT(proc.running());
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // Coverage note: fatal stop on an invalid outbound frame.

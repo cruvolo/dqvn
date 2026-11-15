@@ -60,7 +60,7 @@ public:
             2000));
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // Connect with the same keypair twice: the first connection records the
@@ -107,7 +107,7 @@ public:
         // No TOFU violation should have been logged.
         CPPUNIT_ASSERT(!contains(proc.err(), "TOFU violation"));
 
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // Connect with the standard keypair (which succeeds), then connect a
@@ -183,7 +183,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(
             "TOFU violation for client", 3000));
 
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // Connect, subscribe, then disconnect.  Verify that the node cleans up
@@ -245,7 +245,7 @@ public:
             std::string("removed runtime state for client ") + kTestClientId,
             3000));
 
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // Two live connections may present the same client id: a client that
@@ -333,7 +333,7 @@ public:
             !contains(proc.err(), "is not the connected client"));
 
         second.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // subscribeReq_v1 is a client message.  A node-to-node connection must
@@ -380,7 +380,7 @@ public:
             !contains(proc.err(), "subscribed to"));
 
         node.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // An id is namespaced by the kind of component it names: "N_" for a node,
@@ -425,7 +425,7 @@ public:
         CPPUNIT_ASSERT_EQUAL(34, both.first.at("errorNum").get<int>());
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
 
         // The connection never established, and the claimed id was not filed
         // in the client cache.

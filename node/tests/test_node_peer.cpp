@@ -49,7 +49,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testStateTransitionsToHelloWait()
@@ -65,7 +65,7 @@ public:
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testNodeHelloResponseTransitionsEstablished()
@@ -93,7 +93,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(
             std::string("hello_wait -> established (nodeHello_v1, id=")
                 + kTestNodeId + ")", 3000));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testClientHelloResponseTransitionsEstablished()
@@ -117,7 +117,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(
             std::string("hello_wait -> established (clientHello_v1, id=")
                 + kTestClientId + ")", 3000));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testBadJsonClosesConnection()
@@ -137,7 +137,7 @@ public:
         client.send_line("{not valid json");
         CPPUNIT_ASSERT(proc.wait_for_output("bad frame", 3000));
         CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testLargeFrameClosesConnection()
@@ -162,7 +162,7 @@ public:
         client.send_all(big);
         CPPUNIT_ASSERT(proc.wait_for_output("bad frame", 6000));
         CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testDisconnectLogged()
@@ -181,7 +181,7 @@ public:
         }
         // The TcpClient destructor closes the socket.
         CPPUNIT_ASSERT(proc.wait_for_output("closed", 3000));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testHelloTimeout()
@@ -211,7 +211,7 @@ public:
         // within about 1-2 seconds.
         CPPUNIT_ASSERT(proc.wait_for_output("hello timeout", 3000));
         CPPUNIT_ASSERT(proc.wait_for_output("closed", 2000));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testMultipleConnections()
@@ -251,7 +251,7 @@ public:
         }
         CPPUNIT_ASSERT_MESSAGE("expected two nodeHello_v1 sends",
                                hello_count >= 2);
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testNodeHelloNetworkParams()
@@ -344,7 +344,7 @@ public:
         CPPUNIT_ASSERT(irc.contains("serverPort"));
         CPPUNIT_ASSERT(irc.contains("channel"));
 
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // Helper: build the default "test" network params JSON and return it.
@@ -414,7 +414,7 @@ public:
                                 expected_log_fragment));
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testNetworkNameMismatchRejected()
@@ -504,7 +504,7 @@ public:
         CPPUNIT_ASSERT(!contains(proc.err(), "error_v1"));
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
 };
@@ -568,7 +568,7 @@ public:
             "a connection that never sent a usable hello was retained",
             proc.wait_for_output("diag: 0 tracked connections", 5000));
 
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 };
 
@@ -625,7 +625,7 @@ public:
         CPPUNIT_ASSERT(wait_for_file_contains(
             home.path() + "/dqvn/peer-cache.json", "\"self\": true", 3000));
 
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // A received nodeHello_v1 carrying the node's own id is dropped before the
@@ -663,7 +663,7 @@ public:
             !contains(proc.err(), "hello_wait -> established (nodeHello_v1"));
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 };
 
@@ -732,7 +732,7 @@ public:
         CPPUNIT_ASSERT(contains(cache, "\"address\": null"));
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // A second connection from the same id with the same key is not a TOFU
@@ -765,7 +765,7 @@ public:
         }
 
         CPPUNIT_ASSERT(!contains(proc.err(), "TOFU violation"));
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // A known id presenting a different key is refused with ERR_NODE_AUTH_FAIL
@@ -808,7 +808,7 @@ public:
         CPPUNIT_ASSERT(contains(cache, "already known"));
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // A hello whose payload names a key it is not signed by is refused even
@@ -847,7 +847,7 @@ public:
                                !contains(cache, "N_forgednodeid"));
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // The duplicate resolution path must not run for a refused hello: a peer
@@ -903,7 +903,7 @@ public:
 
         genuine.close();
         impostor.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 };
 
@@ -1007,7 +1007,7 @@ public:
 
         peer_thread.join();
         peer.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // The address the node dials carries no identity at all (it was learned
@@ -1081,7 +1081,7 @@ public:
 
         peer_thread.join();
         peer.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // The cache can learn which node is at an address while the handshake to
@@ -1187,7 +1187,7 @@ public:
         second_thread.join();
         first.close();
         second.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
 
         // A clean shutdown flushes the cache's coalesced write, so what the
         // node persisted is what it held: the identity learned while the

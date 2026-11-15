@@ -19,8 +19,9 @@
 // The node now
 // runs a persistent TCP listener on a dynamically selected port,
 // so the node never exits on its own after startup: the tests that spawn a
-// live node terminate it with SIGTERM (which the node's signal handler turns
-// into a clean shutdown), and the connection tests poke the listener over
+// live node stop it with SIGTERM (which the node's signal handler turns
+// into a clean shutdown; on Windows the node is hard-killed instead), and the
+// connection tests poke the listener over
 // IPv4 and IPv6 loopback and check the connect/data/disconnect log lines.
 // Every test that starts the node points DQVN_CONFIG_HOME at a private
 // temporary directory, so no test reads or writes the operator's real

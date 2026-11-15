@@ -85,6 +85,27 @@ NodeProcess::terminate(int timeout_ms)
     return child_.terminate(timeout_ms);
 }
 
+void
+NodeProcess::stop(int timeout_ms)
+{
+    // Check for an exit that already happened before asking for a stop, so a
+    // node that crashed is not mistaken for one this call terminated.
+    child_.poll_exit();
+    const bool was_running = child_.running();
+    const int code = child_.terminate(timeout_ms);
+    CPPUNIT_ASSERT_MESSAGE("node is still running after terminate()", !child_.running());
+    // On Windows the graceful request does not exist, so the status of a node
+    // this call hard-killed is Boost.Process's TerminateProcess value and says
+    // nothing about the node.  A node that was already gone, and every node on
+    // POSIX (where SIGTERM is handled), must still report 0.
+    if (!was_running || dqvn_test::supports_process_signals()) {
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("node did not shut down cleanly", 0, code);
+    } else if (!was_running && !dqvn_test::supports_process_signals()) {
+        // 260 is from boost
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("terminated node with unexpected return value", 260, code);
+    }
+}
+
 // Run argv (argv[0] is the program path), capture stdout/stderr and the exit
 // code.  The child is expected to exit on its own (help, version, or an error
 // path); commands that run the live daemon use NodeProcess directly instead.

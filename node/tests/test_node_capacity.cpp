@@ -82,7 +82,7 @@ public:
         node1.close();
         node2.close();
         client1.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testClientCapRejectsExtraClientButAcceptsNode()
@@ -128,7 +128,7 @@ public:
         client1.close();
         client2.close();
         node1.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testNodeCapacityReclaimedAfterDisconnect()
@@ -169,7 +169,7 @@ public:
 
         node2.close();
         node3.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testClientCapacityReclaimedAfterDisconnect()
@@ -211,7 +211,7 @@ public:
 
         client2.close();
         client3.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // A node's outbound connections count toward maxNodes exactly once.  The
@@ -293,7 +293,7 @@ public:
 
         peer_a.close();
         peer_b.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // A dial in flight occupies its slot.  maxNodes bounds the node
@@ -363,7 +363,7 @@ public:
 
         for (const auto& peer : peers)
             peer->close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // An outbound connection that drops releases the capacity it held: the
@@ -409,7 +409,7 @@ public:
             "hello_wait -> established", 3000));
 
         client.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     void testOutboundDisconnectReleasesCapacityAndRefills()
@@ -460,7 +460,7 @@ public:
             wait_for_output_count(proc, established, 2, 5000));
 
         peer.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 };
 
@@ -530,7 +530,7 @@ public:
 
         conn1.close();
         conn2.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 
     // An outbound connection the node dials (a seeded fake peer) is the older
@@ -617,7 +617,7 @@ public:
 
         fake.close();
         inbound.close();
-        CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+        proc.stop(2000);
     }
 };
 
@@ -709,7 +709,7 @@ RelaySuite::testSubscribeReqAnsweredByNodeAndNotRelayed()
 
     client.close();
     other_node.close();
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    proc.stop(2000);
 }
 
 namespace
@@ -808,7 +808,7 @@ RelaySuite::testZeroTtlRelayNotForwarded()
 
     relay.close();
     observer.close();
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    proc.stop(2000);
 }
 
 // A message whose seenBy already names the node has travelled a loop.  Loops
@@ -852,5 +852,5 @@ RelaySuite::testLoopedRelayNotForwarded()
 
     relay.close();
     observer.close();
-    CPPUNIT_ASSERT_EQUAL(0, proc.terminate(2000));
+    proc.stop(2000);
 }

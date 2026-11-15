@@ -101,8 +101,18 @@ public:
     int wait_exit(int timeout_ms);
 
     // Stop the child and wait up to timeout_ms for it to exit.  Returns the
-    // exit code.
+    // exit code.  On Windows the child is hard-killed and reports 260, the
+    // exit status Boost.Process passes to TerminateProcess; tests use stop()
+    // rather than assert on that value.
     int terminate(int timeout_ms);
+
+    // Stop a live node and assert the shutdown this platform can observe.
+    // POSIX sends SIGTERM, so the node runs its clean shutdown and must exit 0.
+    // Windows has no cross-process SIGTERM: the node is hard-killed, and its
+    // exit status says nothing about the node (see terminate()), so only that
+    // the process is gone is asserted.  A node that had already exited on its
+    // own must still report 0, so a crash near the end of a test is not hidden.
+    void stop(int timeout_ms = 2000);
 
     bool running() const { return child_.running(); }
     long pid() const { return child_.pid(); }
