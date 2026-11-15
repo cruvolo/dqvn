@@ -100,7 +100,7 @@ NodeProcess::stop(int timeout_ms)
     // POSIX (where SIGTERM is handled), must still report 0.
     if (!was_running || dqvn_test::supports_process_signals()) {
         CPPUNIT_ASSERT_EQUAL_MESSAGE("node did not shut down cleanly", 0, code);
-    } else if (!was_running && !dqvn_test::supports_process_signals()) {
+    } else if (was_running && !dqvn_test::supports_process_signals()) {
         // 260 is from boost
         CPPUNIT_ASSERT_EQUAL_MESSAGE("terminated node with unexpected return value", 260, code);
     }
