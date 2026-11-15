@@ -165,7 +165,7 @@ jobs:
               --args "$exe" || true
           done
 # 2026-10-15 commented out for budget reasons
-# 2026-11-14 will fail after change to work around ASIO on windows
+# 2026-11-14 will fail on linux after change to work around ASIO on windows
 #      - name: ASan/UBSan build and test (Linux-amd64 only)
 #        if: ${{ runner.os == 'Linux' && runner.arch == 'X64' }}
 #        shell: ${{ matrix.shell }}
