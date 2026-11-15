@@ -7,6 +7,10 @@
 
 #include "test_node_common.h"
 
+#include <chrono>
+#include <iostream>
+#include <sstream>
+
 #include <cppunit/extensions/HelperMacros.h>
 
 using namespace dqvn_node_test;
@@ -474,6 +478,84 @@ CPPUNIT_TEST_SUITE_REGISTRATION(CapacitySuite);
 // newly established connection wins: the older one is torn down with a
 // goodbye_v1 (shouldReconnect=false) and its tracked slot ends `closed`, so
 // the socket really closes and capacity is reclaimed.
+
+namespace
+{
+    // Records the steps a test reached, with the elapsed time of each, so a
+    // failure can report where it happened.  Nothing is printed unless the test
+    // fails.
+    class StepTrace
+    {
+    public:
+        void mark(const std::string& what)
+        {
+            const long long millis =
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - start_).count();
+            text_ << "  +" << millis << "ms  " << what << "\n";
+        }
+
+        std::string str() const
+        {
+            return text_.str();
+        }
+
+    private:
+        std::chrono::steady_clock::time_point start_ =
+            std::chrono::steady_clock::now();
+        std::ostringstream text_;
+    };
+
+    // Enough of the end of a captured stream to explain a failure without
+    // dumping an arbitrarily long debug log.
+    std::string
+    captured_tail(const std::string& text, std::size_t max_chars = 65536)
+    {
+        if (text.size() <= max_chars)
+            return text;
+        return "... (earlier output truncated) ...\n" +
+               text.substr(text.size() - max_chars);
+    }
+
+    // A one-line description of a wire frame for the step trace.
+    std::string
+    frame_summary(const std::string& frame)
+    {
+        try {
+            const nlohmann::json hdr = nlohmann::json::parse(frame);
+            return hdr.value("msgType", std::string("?")) + " "
+                   + hdr.value("msgId", std::string("?")) + " ("
+                   + std::to_string(frame.size()) + " bytes)";
+        } catch (const std::exception&) {
+            return "unparseable frame (" + std::to_string(frame.size())
+                   + " bytes)";
+        }
+    }
+
+    // Print a failed test's step trace and the node's captured output to
+    // stdout, where the `make test` transcript shows it, then let the caller
+    // rethrow so cppunit still records the failure.
+    void
+    dump_failure(const std::string& test_name,
+                 const std::string& what,
+                 const StepTrace& trace,
+                 NodeProcess& proc)
+    {
+        // Give the node a moment to finish whatever it was writing when the
+        // failure happened, so the log below includes the lines that explain
+        // the failure rather than stopping just before them.
+        proc.pump(500);
+        std::cout << "\n[diagnostic] " << test_name << " failed: " << what << "\n"
+                  << "[diagnostic] steps reached:\n"
+                  << trace.str()
+                  << "[diagnostic] node stdout:\n"
+                  << captured_tail(proc.out())
+                  << "[diagnostic] node stderr:\n"
+                  << captured_tail(proc.err())
+                  << std::flush;
+    }
+}
+
 class DuplicateIdSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(DuplicateIdSuite);
@@ -539,8 +621,13 @@ public:
     // ids are reconciled against each other.
     void testOutboundDuplicateIdClosesOutbound()
     {
+        StepTrace trace;
+
         const uint16_t fake_port = pick_free_port();
         FakePeerServer fake(fake_port);
+        trace.mark("fake peer listening on 127.0.0.1:"
+                   + std::to_string(fake_port)
+                   + ", test port " + std::to_string(kTestPort));
 
         // Seed the node's peer cache so it dials the fake peer at startup.
         TempConfigHome home;
@@ -553,71 +640,105 @@ public:
             {"--foreground", "--logstderr", "--debug", "--no-discovery",
              "--listenPort", std::to_string(kTestPort)},
             home.path());
-        CPPUNIT_ASSERT(proc.wait_for_output(
-            " port " + std::to_string(kTestPort), 3000));
+        trace.mark("node spawned, pid " + std::to_string(proc.pid()));
 
-        // The node dials the populated cache entry.
-        CPPUNIT_ASSERT_MESSAGE("node did not dial the seeded peer",
-                               fake.accept_one(5000));
+        // Any failure here -- an assertion or the socket helper throwing --
+        // prints the step trace and the node's captured log to stdout, which
+        // the `make test` transcript shows, and then propagates so cppunit
+        // still records the failure.
+        try {
+            CPPUNIT_ASSERT(proc.wait_for_output(
+                " port " + std::to_string(kTestPort), 3000));
+            trace.mark("node logged its listening port");
 
-        // The connecting side waits for the listening peer's hello, so the
-        // fake peer sends its nodeHello_v1 first (id kTestNodeId, the id
-        // make_node_hello_with_network presents), then reads the node's reply.
-        fake.send_all(
-            make_node_hello_with_network(test_network_params(), test_keypair()));
-        const std::string node_hello = fake.recv_line(5000);
-        CPPUNIT_ASSERT(contains(node_hello, "nodeHello_v1"));
+            // The node dials the populated cache entry.
+            CPPUNIT_ASSERT_MESSAGE("node did not dial the seeded peer",
+                                   fake.accept_one(5000));
+            trace.mark("fake peer accepted the node's outbound connection");
 
-        // The outbound connection establishes and is tracked by the node.
-        CPPUNIT_ASSERT(proc.wait_for_output(
-            "established outbound connection to 127.0.0.1:"
-                + std::to_string(fake_port), 5000));
+            // The connecting side waits for the listening peer's hello, so the
+            // fake peer sends its nodeHello_v1 first (id kTestNodeId, the id
+            // make_node_hello_with_network presents), then reads the node's reply.
+            fake.send_all(make_node_hello_with_network(test_network_params(),
+                                                       test_keypair()));
+            trace.mark("sent nodeHello_v1 on the outbound link; waiting for the "
+                       "node's reply");
+            const std::string node_hello = fake.recv_line(5000);
+            trace.mark("read from the outbound link: "
+                       + frame_summary(node_hello));
+            CPPUNIT_ASSERT(contains(node_hello, "nodeHello_v1"));
 
-        // An inbound connection presenting the same node id resolves the
-        // duplicate: the node keeps the new inbound and closes the outbound.
-        TcpClient inbound(AF_INET, kTestPort);
-        dqvn_test::sleep_ms(300);
-        inbound.recv_line();          // the node's own nodeHello_v1
-        inbound.send_line(
-            make_node_hello_with_network(test_network_params(), test_keypair()));
+            // The outbound connection establishes and is tracked by the node.
+            CPPUNIT_ASSERT(proc.wait_for_output(
+                "established outbound connection to 127.0.0.1:"
+                    + std::to_string(fake_port), 5000));
+            trace.mark("node logged the established outbound connection");
 
-        CPPUNIT_ASSERT(proc.wait_for_output("duplicate node id", 5000));
+            // An inbound connection presenting the same node id resolves the
+            // duplicate: the node keeps the new inbound and closes the outbound.
+            TcpClient inbound(AF_INET, kTestPort);
+            trace.mark("inbound test client connected");
+            dqvn_test::sleep_ms(300);
+            inbound.recv_line();          // the node's own nodeHello_v1
+            trace.mark("read the node's nodeHello_v1 on the inbound link");
+            inbound.send_line(make_node_hello_with_network(test_network_params(),
+                                                           test_keypair()));
+            trace.mark("sent a duplicate nodeHello_v1 on the inbound link");
 
-        // The fake peer (the closed outbound link) receives a goodbye_v1.
-        nlohmann::json goodbye;
-        for (int i = 0; i < 8 && goodbye.is_null(); ++i) {
-            const std::string frame = fake.recv_line(5000);
-            const nlohmann::json hdr = nlohmann::json::parse(frame);
-            if (hdr.at("msgType").get<std::string>() != "goodbye_v1")
-                continue;
-            const std::vector<uint8_t> raw = dqvn::Base64::decode(
-                hdr.at("payload").get<std::string>());
-            goodbye = nlohmann::json::parse(
-                std::string(reinterpret_cast<const char*>(raw.data()),
-                            raw.size()));
+            CPPUNIT_ASSERT(proc.wait_for_output("duplicate node id", 5000));
+            trace.mark("node logged duplicate node id resolution");
+
+            // The fake peer (the closed outbound link) receives a goodbye_v1.
+            nlohmann::json goodbye;
+            for (int i = 0; i < 8 && goodbye.is_null(); ++i) {
+                trace.mark("waiting for a frame on the outbound link, iteration "
+                           + std::to_string(i));
+                const std::string frame = fake.recv_line(5000);
+                trace.mark("outbound link frame: " + frame_summary(frame));
+                const nlohmann::json hdr = nlohmann::json::parse(frame);
+                if (hdr.at("msgType").get<std::string>() != "goodbye_v1")
+                    continue;
+                const std::vector<uint8_t> raw = dqvn::Base64::decode(
+                    hdr.at("payload").get<std::string>());
+                goodbye = nlohmann::json::parse(
+                    std::string(reinterpret_cast<const char*>(raw.data()),
+                                raw.size()));
+            }
+            CPPUNIT_ASSERT_MESSAGE("no goodbye_v1 on the outbound connection",
+                                   !goodbye.is_null());
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                "goodbye reason: "
+                    + goodbye.value("reason", std::string("<none>")),
+                false, goodbye.at("shouldReconnect").get<bool>());
+
+            // The surviving inbound connection is usable: ping answered with pong.
+            dqvn::ComponentState state(kTestNodeId);
+            state.set_keypair(test_keypair());
+            auto ping = std::make_unique<dqvn::PingPayload>();
+            ping->id = 77;
+            dqvn::Message ping_msg(std::move(ping), state);
+            inbound.send_all(ping_msg.serialize());
+            const std::string pong_line = inbound.recv_line();
+            trace.mark("read from the inbound link: "
+                       + frame_summary(pong_line));
+            CPPUNIT_ASSERT_EQUAL(std::string("pong_v1"),
+                                 nlohmann::json::parse(pong_line)
+                                     .at("msgType").get<std::string>());
+
+            fake.close();
+            inbound.close();
+            proc.stop(2000);
+        } catch (const std::exception& e) {
+            dump_failure(
+                "DuplicateIdSuite::testOutboundDuplicateIdClosesOutbound",
+                e.what(), trace, proc);
+            throw;
+        } catch (...) {
+            dump_failure(
+                "DuplicateIdSuite::testOutboundDuplicateIdClosesOutbound",
+                "non-standard exception", trace, proc);
+            throw;
         }
-        CPPUNIT_ASSERT_MESSAGE("no goodbye_v1 on the outbound connection",
-                               !goodbye.is_null());
-        CPPUNIT_ASSERT_EQUAL_MESSAGE(
-            "goodbye reason: "
-                + goodbye.value("reason", std::string("<none>")),
-            false, goodbye.at("shouldReconnect").get<bool>());
-
-        // The surviving inbound connection is usable: ping answered with pong.
-        dqvn::ComponentState state(kTestNodeId);
-        state.set_keypair(test_keypair());
-        auto ping = std::make_unique<dqvn::PingPayload>();
-        ping->id = 77;
-        dqvn::Message ping_msg(std::move(ping), state);
-        inbound.send_all(ping_msg.serialize());
-        const std::string pong_line = inbound.recv_line();
-        CPPUNIT_ASSERT_EQUAL(std::string("pong_v1"),
-                             nlohmann::json::parse(pong_line)
-                                 .at("msgType").get<std::string>());
-
-        fake.close();
-        inbound.close();
-        proc.stop(2000);
     }
 };
 

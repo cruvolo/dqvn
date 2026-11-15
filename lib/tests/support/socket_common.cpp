@@ -217,8 +217,16 @@ namespace dqvn_test
                 impl_->buf.append(chunk, n);
                 continue;
             }
-            if (!would_block(ec))
-                throw std::runtime_error("TcpListener: connection closed before a line");
+            if (!would_block(ec)) {
+                // Name the underlying error (end of file versus a reset, say)
+                // and how much of a frame had arrived: a close in the middle of
+                // a line looks the same as one between lines to the caller.
+                throw std::runtime_error(
+                    "TcpListener: connection closed before a line ("
+                    + ec.message() + ", "
+                    + std::to_string(impl_->buf.size())
+                    + " bytes buffered)");
+            }
             if (std::chrono::steady_clock::now() >= deadline)
                 throw std::runtime_error("TcpListener: timeout waiting for a line");
             std::this_thread::sleep_for(std::chrono::milliseconds(kStepMs));

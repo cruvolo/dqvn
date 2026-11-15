@@ -123,6 +123,11 @@ public:
     const std::string& out() { return child_.out(); }
     const std::string& err() { return child_.err(); }
 
+    // Drain the capture streams for up to timeout_ms without asserting
+    // anything, so a diagnostic dump can gather the child's last output (and
+    // so a child blocked on a full capture pipe can finish writing it).
+    void pump(int timeout_ms) { child_.pump(timeout_ms); }
+
 private:
     dqvn_test::ChildProcess child_;
 };
