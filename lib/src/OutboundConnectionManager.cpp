@@ -1342,6 +1342,14 @@ OutboundConnectionManager::finish_close(const std::string& reason)
 
     boost::system::error_code close_ec;
     if (socket_) {
+        // Shut down before closing.  Windows treats a close on a socket with a pending receive -- the
+        // established-state read loop leaves one armed -- as an abort, and sends a RST.  A reset discards data the
+        // peer has not read yet, including the goodbye_v1 just written, so the peer sees a connection reset
+        // instead of the frame and then end-of-stream.  shutdown() sends a FIN after the queued bytes and
+        // completes the pending receive; the inbound PeerConnection::close() uses this same order for the same
+        // reason.
+        (void)socket_->shutdown(boost::asio::ip::tcp::socket::shutdown_both,
+                                close_ec);
         socket_->close(close_ec);
         socket_.reset();
     }
