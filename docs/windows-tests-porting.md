@@ -485,7 +485,10 @@ Most of the mechanics come from Boost, so the per-OS files are small:
   distinction.
 - `raise_diagnostic_trigger(long pid)`: open the node's named semaphore/event and signal it once the
   production trigger exists; until then, return `false` on Windows and let the diagnostic suite skip
-  the test (as `test_platform_diagnostic.cpp` already does).
+  the test (as `test_platform_diagnostic.cpp` already does). The node logs the trigger's absence at
+  info (`install_diagnostic_trigger` throws on Windows), not warn, so `--quiet` still means fully
+  silent output on Windows; a warn there would be permanent and unactionable, and would defeat the
+  option by definition.
 - Pid liveness for the daemonized node: `kill(pid, 0)`/`/proc` on POSIX;
   `OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)` plus `WaitForSingleObject` on
   Windows. Boost.Process cannot wait on a process it did not spawn.

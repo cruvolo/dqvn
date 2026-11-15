@@ -630,10 +630,14 @@ main(int argc, char* argv[])
         // disposition (terminate) is replaced before the slow DNS and IRC
         // startup work begins, yet late enough that everything the dump
         // reports is already constructed.  Windows has no user-defined signal,
-        // so the call throws there; that is reported and otherwise ignored,
-        // because a trigger the platform cannot provide must not stop the node
-        // from running.  The handler swallows exceptions of its own: one
-        // escaping it would propagate out of io.run() and end the node.
+        // so the call throws there; that is reported at info and otherwise
+        // ignored, because a trigger the platform cannot provide must not stop
+        // the node from running.  Info rather than warn is deliberate: the
+        // absence is a permanent property of the platform, not a condition an
+        // operator can act on, and a warning would forever defeat --quiet
+        // (which by definition still shows warnings).  The handler swallows
+        // exceptions of its own: one escaping it would propagate out of
+        // io.run() and end the node.
         std::unique_ptr<dqvn::DiagnosticTrigger> diagnostic_trigger;
         try {
             const auto on_dump =
@@ -647,7 +651,7 @@ main(int argc, char* argv[])
             diagnostic_trigger =
                 dqvn::Platform::instance().install_diagnostic_trigger(io, on_dump);
         } catch (const std::exception& e) {
-            Log::warn() << "diagnostic dump trigger unavailable: " << e.what();
+            Log::info() << "diagnostic dump trigger unavailable: " << e.what();
         }
 
         // The listen port comes from the active network profile's default node

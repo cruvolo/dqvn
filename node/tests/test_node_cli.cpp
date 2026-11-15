@@ -193,8 +193,8 @@ public:
              "--no-discovery", "--listenPort", std::to_string(kTestPort)},
             home.path());
         CPPUNIT_ASSERT(!proc.wait_for_output("dqvn-node", 500));
-        CPPUNIT_ASSERT(proc.out().empty());
-        CPPUNIT_ASSERT(proc.err().empty());
+        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stdout: " + proc.out(), proc.out().empty());
+        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stderr: " + proc.err(), proc.err().empty());
         CPPUNIT_ASSERT(proc.running());
         proc.stop(2000);
     }
@@ -211,8 +211,8 @@ public:
              "--debug", "--no-discovery", "--listenPort", std::to_string(kTestPort)},
             home.path());
         CPPUNIT_ASSERT(!proc.wait_for_output("dqvn-node", 500));
-        CPPUNIT_ASSERT(proc.out().empty());
-        CPPUNIT_ASSERT(proc.err().empty());
+        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stdout: " + proc.out(), proc.out().empty());
+        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stderr: " + proc.err(), proc.err().empty());
         CPPUNIT_ASSERT(proc.running());
         proc.stop(2000);
     }
