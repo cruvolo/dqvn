@@ -125,7 +125,6 @@ jobs:
             'dqvn-lib-test.exe',
             'dqvn-client-test.exe',
             'dqvn-node-test.exe',
-            'timer-thread-teardown.exe'
           )
           foreach ($exe in $exes) {
             $key = Join-Path $ifeo $exe
@@ -133,21 +132,6 @@ jobs:
             New-ItemProperty -Path $key -Name GlobalFlag -PropertyType DWord -Value 0x02000000 -Force | Out-Null
             New-ItemProperty -Path $key -Name PageHeapFlags -PropertyType String -Value '0x3' -Force | Out-Null
           }
-      # The reproducer exercises the suite's create/pump/cancel/destroy cycle
-      # under page heap, but it has also exited cleanly on this runner.  It is
-      # therefore a diagnostic, not a gate: gdb reports whether page heap
-      # engaged for this image and, if the process faults, prints the timer
-      # thread's stack.  See lib/tests/asio/timer-thread-teardown.md.
-      - name: run timer-thread-teardown (diagnostic)
-        if: runner.os == 'Windows'
-        run: |
-          gdb --batch --quiet \
-            -ex "set pagination off" \
-            -ex "set print thread-events off" \
-            -ex "run" \
-            -ex "info program" \
-            -ex "thread apply all bt" \
-            --args lib/tests/asio/out/*/timer-thread-teardown.exe || true
       - name: make test
         run: make test
       # A test that crashes the process prints no cppunit failure block, so the
