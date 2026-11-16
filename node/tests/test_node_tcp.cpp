@@ -187,8 +187,19 @@ public:
             {"--foreground", "--logstderr", "--no-discovery", "--listenPort", std::to_string(kTestPort)},
             home.path());
         CPPUNIT_ASSERT_EQUAL(1, second.exit_code);
-        CPPUNIT_ASSERT(contains(second.err, "bind"));
-        CPPUNIT_ASSERT(contains(second.err, "Address already in use"));
+        // The second node failed while binding, which its own message names.
+        // What the kernel's text says about why is deliberately not asserted:
+        // POSIX reports "Address already in use" while Windows reports
+        // Winsock's own sentence for the same condition, in the OS's language,
+        // so a test pinned to either wording fails on the other platform.  The
+        // captured output is carried in the failure message instead.
+        CPPUNIT_ASSERT_MESSAGE("second node said: " + second.err,
+                               contains(second.err, "bind"));
+        // What the failure means is that the port is still the first node's:
+        // it kept its listener, and still accepts a connection.
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(first.wait_for_output(": accepted", 3000));
+        client.close();
         first.stop(2000);
     }
 

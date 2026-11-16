@@ -739,6 +739,23 @@ limitation for archives). Build the support code as its own static archive inste
 
 - **Line endings**: normalize `\r\n` to `\n` in captured child output, or open the child's stdout in
   binary mode. This affects exact-string assertions; `contains()` assertions are unaffected.
+- **Kernel error text**: do not assert on what the socket or file layer says about a failure.
+  `error_code::message()` is the *system's* text: POSIX reports "Address already in use" and Windows
+  reports Winsock's own sentence for the same condition, in whatever language the OS is set to, so a
+  test pinned to either wording fails on the other platform (and on a non-English one). Assert what
+  the product controls -- its own context string, such as `bind ipv4 acceptor` -- and the property
+  the failure establishes, and carry the captured output in the failure message.
+  `testSecondNodeCannotBindSamePort` is the worked example: the second node exits 1 with a bind
+  failure and the *first* node is still accepting on the port. The codebase compares asio error
+  *codes* portably (`ec == boost::asio::error::address_in_use`), so a product message can name the
+  condition in text that reads the same everywhere if a test ever needs to assert the cause itself.
+- **Pid liveness**: on Windows a pid is not an identity. Reaping a child releases its pid, and the
+  next process the system creates can be given it, so `process_exists(pid)` -- which opens the pid
+  again and waits on the handle -- can report a child that has exited as still running. A test that
+  holds the child asks `ChildProcess::running()` instead, which is answered from the handle it kept;
+  `ProcessControlSuite::testForceTerminateStopsRunningNode` asserts the exit status and that handle
+  state rather than re-checking the pid. Pid liveness remains the only option for a process the test
+  did not spawn (the daemonized node), where the pid comes from the log.
 - **Daemon termination**: settled -- the platform request stops a node on every platform, and the
   test support uses it, so `NodeProcess::stop()` asserts exit status 0 unconditionally: a node that
   took the request exits 0, and a non-zero status means the request did not reach it, which is worth

@@ -59,6 +59,13 @@ ProcessControlSuite::testForceTerminateStopsRunningNode()
     // absence is what shows the stop was not the graceful path.
     CPPUNIT_ASSERT_MESSAGE("the node ran its shutdown path before dying",
                            !contains(proc.err(), "shutdown requested"));
-    CPPUNIT_ASSERT_MESSAGE("the node is still running",
-                           !dqvn_test::process_exists(pid));
+    // The status above is the evidence that the process is gone: it is the code
+    // the node's body ended with, and wait_exit() waits for both capture pipes
+    // to reach EOF, which happens only once every handle is closed.  Liveness is
+    // deliberately not re-checked through the pid, which on Windows answers
+    // about the pid rather than the process: reaping releases the pid and the
+    // system hands it to the next process it creates, so a re-check can find an
+    // unrelated process and report a dead node as alive (see process_exists()).
+    CPPUNIT_ASSERT_MESSAGE("the child is still running from this process's view",
+                           !proc.running());
 }

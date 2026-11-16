@@ -157,7 +157,12 @@ namespace dqvn_test
 
     // Whether a process with `pid` can still run.  Works for a process this
     // test did not spawn (the daemonized node), which Boost.Process cannot wait
-    // on.  On POSIX a zombie awaiting reaping counts as terminated.
+    // on.  On POSIX a zombie awaiting reaping counts as terminated.  On Windows
+    // the answer is about the pid rather than the process: reaping releases the
+    // pid and the system hands it to the next process it creates, so this can
+    // report a child that has exited as still running.  A test that holds the
+    // child should ask ChildProcess::running() instead, which is answered from
+    // the handle it kept.
     bool process_exists(long pid);
 
     // Ask the process at `pid` to shut down gracefully and wait up to
