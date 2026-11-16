@@ -25,7 +25,7 @@ CPPFLAGS += -DDQVN_NODE_BIN='"$(TOPDIR)/node/src/$(OUTDIR)/dqvn-node$E"'
 
 dqvn-node-test$E_CXXFILES = test_node_main.cpp test_node_common.cpp test_node_cli.cpp \
 	test_node_config.cpp test_node_discovery.cpp test_node_tcp.cpp test_node_peer.cpp \
-	test_node_capacity.cpp test_node_client_cache.cpp
+	test_node_capacity.cpp test_node_client_cache.cpp test_node_process.cpp
 dqvn-node-test$E_OBJS = $(dqvn-node-test$E_CXXFILES:.cpp=$O)
 dqvn-node-test$E_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT) $(LIB_DQVN_TESTSUPPORT) $(LIB_BOOST_ASIO)
 dqvn-node-test$E_LDPATH = $(LIB_DQVN_LDPATH)

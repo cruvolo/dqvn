@@ -104,6 +104,26 @@ public:
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ShutdownRequestSuite);
 
+// Unit tests for Platform::force_terminate(), the unconditional stop.  What a
+// test process can check on its own is the argument handling and the "nothing
+// there" answer: force-terminating this process would end the run, and a
+// process belonging to another user is not something a test can create.  The
+// stop of a live process is covered where a real target can be spawned, in
+// node/tests/test_node_process.cpp, which kills a running node with it.
+class ForceTerminateSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ForceTerminateSuite);
+    CPPUNIT_TEST(testForceTerminateUnknownPidReportsFalse);
+    CPPUNIT_TEST(testForceTerminateRejectsUnusablePid);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testForceTerminateUnknownPidReportsFalse();
+    void testForceTerminateRejectsUnusablePid();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(ForceTerminateSuite);
+
 // Run the loop in short slices until `done` is true or `ms` elapses.  The
 // trigger re-arms after every delivery, so a single run_for() would always
 // wait out its whole window; slicing lets the tests return as soon as their
@@ -574,5 +594,33 @@ ShutdownRequestSuite::testRequestShutdownRejectsUnusablePid()
     CPPUNIT_ASSERT_THROW(dqvn::Platform::instance().request_shutdown(-1),
                          std::invalid_argument);
     CPPUNIT_ASSERT_THROW(dqvn::Platform::instance().request_shutdown(int64_t(1) << 40),
+                         std::invalid_argument);
+}
+
+// A force-terminate aimed at a pid no process has reports false rather than
+// throwing, exactly as a shutdown request for a process that has already
+// exited does: an operator's tool escalates to this when a daemon ignored the
+// request, and "it is already gone" is success for that purpose, not an error.
+void
+ForceTerminateSuite::testForceTerminateUnknownPidReportsFalse()
+{
+    const int64_t unused_pid = int64_t(1) << 30;
+    CPPUNIT_ASSERT(!dqvn::Platform::instance().force_terminate(unused_pid));
+}
+
+// The guard the shutdown request has, and it matters more here: a zero or
+// negative pid addresses a process group on POSIX, so an unguarded SIGKILL
+// would take out the caller's whole process group (this test process among
+// them), and a value past the platform's pid range would be truncated onto an
+// unrelated process.  No process is stopped by these calls, which is what the
+// assertions check: that they never reach the system call.
+void
+ForceTerminateSuite::testForceTerminateRejectsUnusablePid()
+{
+    CPPUNIT_ASSERT_THROW(dqvn::Platform::instance().force_terminate(0),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Platform::instance().force_terminate(-1),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Platform::instance().force_terminate(int64_t(1) << 40),
                          std::invalid_argument);
 }

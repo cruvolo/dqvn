@@ -210,14 +210,34 @@ Details worth knowing when porting the tests:
   next to the diagnostic trigger's tests, which they reuse the in-process signal/event plumbing from.
   They install the trigger in the test process and send the request to its own pid, so they run
   unchanged on both platforms; the unknown-pid case is what proves the pid selects the target.
+- `Platform::force_terminate(pid)` is the escalation, and the tool-facing way to stop a process that
+  ignored the request: SIGKILL on POSIX, `TerminateProcess` on Windows. It reports the same outcomes
+  as `request_shutdown()` (false when there is nothing to stop, an exception when the target is
+  another user's), and both platforms reject the same unusable pids. A process stopped this way
+  reports status 137 on both platforms: that is the POSIX shell's status for a process killed by
+  SIGKILL, and the Windows implementation passes 137 to `TerminateProcess` so a caller's expectation
+  does not depend on the platform. `lib/tests/test_platform_diagnostic.cpp` covers the argument
+  handling and the "nothing there" answer (`ForceTerminateSuite`), and
+  `node/tests/test_node_process.cpp` covers the stop of a live process by killing a running node and
+  checking the status, which is the only way to check that half without ending the test run.
+- The test support layer now asks through the platform rather than signalling directly:
+  `terminate_process()`, `ChildProcess::terminate()` and `NodeProcess::stop()` all call
+  `Platform::request_shutdown()`, and `detail::request_graceful_stop()` is gone from
+  `process_posix.cpp`/`process_windows.cpp` along with the `#ifdef`-shaped difference it carried.
+  `supports_process_signals()` survives for one caller only, the diagnostic-trigger test's gate: it
+  now says whether SIGUSR1 can be raised, and says nothing about the shutdown path. A request that
+  cannot be delivered is not raised out of the support layer's teardown paths (one of them is a
+  destructor); it surfaces as the exit status the process reports instead.
 
 Not done yet, deliberately:
 
 - No command line tool wraps this yet. The open question below asks for one, with a POSIX
   implementation (signals) and a Windows one (named events); the library half it calls is in place.
-- The test support layer still hard-kills a node on Windows (`process_windows.cpp`,
-  `request_graceful_stop()`), so `testSignalShutdownSendsGoodbyeV1` still skips there. Its Windows
-  branch becomes a call to `Platform::request_shutdown(pid)` once the support layer is changed.
+- `testSignalShutdownSendsGoodbyeV1` still skips on Windows, but no longer because the request
+  cannot be delivered: the support layer sends it through `Platform::request_shutdown()`, so the
+  node runs its shutdown path there too. What the test pins is the reason string, which is
+  `"SIGTERM"` on POSIX and `"shutdown event"` on Windows; the gate lifts when that expectation is
+  made platform-aware.
 - Windows console control events (Ctrl-C, console close, logoff, system shutdown) are not wired to
   the trigger, so a foreground node on Windows is still stopped by Ctrl-C without cleanup. Before
   this change the node watched `SIGINT` and `SIGTERM` through `signal_set`, which reached the Ctrl-C
@@ -537,15 +557,16 @@ Most of the mechanics come from Boost, so the per-OS files are small:
      watches and turns into a clean shutdown. This requires a production change (the same mechanism
      proposed for the diagnostic trigger), and is the only option that exercises the real shutdown
      path for a daemon.
-  The plan recommends option 1 for the tests initially (the process stops, but the clean-shutdown
+  The plan recommended option 1 for the tests initially (the process stops, but the clean-shutdown
   assertion is skipped on Windows) and option 3 when the Windows shutdown path is implemented.
   Option 2 is a possible middle ground for a foreground node on a desktop, but it is fragile under
   CI, where the step may have no console. `docs/archive/windows-portability-and-signals.md` covers the
   production side.
-  `NodeProcess::stop()` implements option 1: it asserts the exit status is 0 only where a graceful
-  stop exists, or when the node had already exited on its own (so a crash is still caught). On
-  Windows the hard kill reports exit status 260 -- the constant Boost.Process passes to
-  `TerminateProcess` -- which says nothing about the node.
+  Option 3 is now implemented: `NodeProcess::stop()`, `ChildProcess::terminate()` and
+  `terminate_process()` all ask through `Platform::request_shutdown()`, so Windows stops a node the
+  way POSIX does and it exits 0 after running its shutdown path. The 260 exit status is left to the
+  case it still describes: a child that had to be hard-killed, which for a dqvn daemon now means the
+  request did not reach it.
 - `TempDir`: `std::filesystem::temp_directory_path()` plus `create_directory()` in a retry loop. This
   is portable; no `mkdtemp`, no `P_tmpdir` (mingw's is `"\\"`), and no `CreateDirectoryA` wrapper.
 - Sockets: `boost::asio::ip::tcp` on both platforms, so no `WSAStartup`, `WSAPoll`, `MSG_NOSIGNAL`,
@@ -681,13 +702,12 @@ limitation for archives). Build the support code as its own static archive inste
 
 - **Line endings**: normalize `\r\n` to `\n` in captured child output, or open the child's stdout in
   binary mode. This affects exact-string assertions; `contains()` assertions are unaffected.
-- **Daemon termination**: see the three options above. The clean-shutdown test
-  (`testSignalShutdownSendsGoodbyeV1`) cannot pass as written on Windows today, because the test
-  support layer stops a node there by hard kill. The platform now installs the Windows half of the
-  shutdown channel (`install_shutdown_trigger`, see "Implemented: the platform shutdown trigger"
-  above), so what remains is the raising side: a command line tool for an operator, and a
-  `request_graceful_stop()` in the support layer that raises the named event. Until then, skip the
-  test with a comment pointing to `docs/archive/windows-portability-and-signals.md`.
+- **Daemon termination**: the three options above are settled -- option 3, the named event, is
+  implemented on both sides, and the test support asks a node to stop through
+  `Platform::request_shutdown()` on every platform. `NodeProcess::stop()` therefore asserts exit
+  status 0 unconditionally: a node that took the request exits 0, and a non-zero status now means
+  the request did not reach it, which is worth failing on. `testSignalShutdownSendsGoodbyeV1` is the
+  one test still gated, on the reason string it asserts (see above).
 - **Diagnostic trigger**: `SIGUSR1` has no Windows equivalent; the Windows trigger is the named
   event described above. `test_platform_diagnostic.cpp` raises it through `WindowsNamedEvent` and
   asserts the handler runs on an io thread, and that a second trigger kind can be installed
@@ -790,11 +810,12 @@ limitation for archives). Build the support code as its own static archive inste
 
   STATUS (2026-11-16): the production half of this is in. The platform installs SIGINT/SIGTERM on
   POSIX and the `shutdown` named event on Windows, `request_shutdown(pid)` sends the request to a
-  pid, and the node uses the trigger instead of wiring `signal_set` itself; see "Implemented: the
-  platform shutdown trigger". Still to come: the command line tool that wraps `request_shutdown()`,
-  and changing the test support layer (and with it the node tests that skip on Windows) to call it.
-  The DACL and the event namespace (`Local\`, current logon session) are already in
-  `WindowsNamedEvent`.
+  pid, `force_terminate(pid)` is the escalation, and the node uses the trigger instead of wiring
+  `signal_set` itself; see "Implemented: the platform shutdown trigger". The test support layer
+  calls `request_shutdown()` too, so a Windows node test now stops a node the way an operator's tool
+  does. Still to come: the command line tool itself, and the platform-aware reason-string
+  expectation that lifts the last gate. The DACL and the event namespace (`Local\`, current logon
+  session) are already in `WindowsNamedEvent`.
 
 - Minimum Boost version: v1 is the 1.74 floor and works everywhere today. v2 appears in 1.81, is
   header-only through 1.85, and has the needed API by 1.83; 1.86+ requires linking `boost_process`.
