@@ -78,8 +78,15 @@ ClientCache::~ClientCache()
 {
     // A coalesced change may still be pending; a clean shutdown must not lose
     // it.  request_save() would honour the interval again, so write directly.
-    if (dirty_)
+    // The line is logged before that write, so a run whose changes never
+    // reached disk is diagnosable: a shutdown that does not reach this
+    // destructor at all (a hard kill) leaves a log ending at the deferred
+    // write below, with no flush after it.
+    if (dirty_) {
+        Log::info() << "ClientCache: flushing " << size() << " clients to " << path_
+                    << " at shutdown (a coalesced write was still pending)";
         save();
+    }
 }
 
 void
@@ -90,10 +97,21 @@ ClientCache::request_save() const
     // change past the interval, an explicit save(), or the destructor writes
     // one file covering every change in the burst.
     const int64_t now = dqvn::now();
-    if (save_interval_seconds_ <= 0 || next_save_at_ <= 0 || now >= next_save_at_)
+    if (save_interval_seconds_ <= 0 || next_save_at_ <= 0 || now >= next_save_at_) {
         save();
-    else
+        return;
+    }
+    // Log the first deferred change of a window, and only that one: it is the
+    // point where the file on disk starts lagging the cache in memory, so a run
+    // that ends before the next write (a hard kill, the only stop Windows
+    // offers today) is diagnosable from the log.  The rest of the burst would
+    // only repeat the line.
+    if (!dirty_) {
         dirty_ = true;
+        Log::info() << "ClientCache: " << size() << " clients changed; write to " << path_
+                    << " deferred for up to " << (next_save_at_ - now)
+                    << "s (the save interval is " << save_interval_seconds_ << "s)";
+    }
 }
 
 void
@@ -269,8 +287,8 @@ ClientCache::save() const
             arr.push_back(client_info_to_json(id_entry.second));
         doc[net_entry.first] = std::move(arr);
     }
-    Log::debug() << "ClientCache: saving " << size() << " clients to "
-                 << path_;
+    Log::info() << "ClientCache: saving " << size() << " clients to " << path_
+                << (dirty_ ? " (covering coalesced changes)" : "");
     // Retries are spaced like new changes, so an unwritable directory is not
     // pounded once per mutation; only a successful write clears the pending
     // flag.
