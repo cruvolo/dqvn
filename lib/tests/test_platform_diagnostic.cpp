@@ -2,22 +2,24 @@
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
-// Unit tests for Platform::install_diagnostic_trigger(), the operator-requested
-// diagnostic dump trigger.  The runner and the other suites live in sibling
+// Unit tests for the platform's triggers and the requests that drive them:
+// Platform::install_diagnostic_trigger() with request_diagnostic_dump(),
+// install_shutdown_trigger() with request_shutdown(), and force_terminate(),
+// the stop that does not ask.  The runner and the other suites live in sibling
 // files and register through the same CPPUNIT_TEST_SUITE mechanism.
 //
-// The POSIX implementation (Linux, macOS) is a SIGUSR1 handler, so those tests
-// raise the signal at themselves and pump the io_context to observe it.  The
-// Windows implementation registers a named kernel event per trigger kind for
-// the process pid, so the Windows tests raise those events through
+// The POSIX implementation (Linux, macOS) uses a SIGUSR1 handler for the dump
+// and a SIGINT/SIGTERM one for the shutdown, so those tests raise the signal at
+// themselves and pump the io_context to observe it.  The Windows
+// implementation registers a named kernel event per trigger kind for the
+// process pid, so the Windows tests raise those events through
 // WindowsNamedEvent and pump the io_context the same way.  The Windows branch
 // also checks that several named triggers coexist in one process, and that a
 // named event does not outlive the process that installed it.
 //
-// Platform::install_shutdown_trigger() shares this machinery (a signal_set on
-// POSIX, a named event on Windows), and Platform::request_shutdown() sends the
-// request it receives; the ShutdownRequestSuite below covers that pair.  See
-// docs/windows-tests-porting.md.
+// The request suites are written once for both platforms: the requests are the
+// product's own calls, and a test that used a signal directly would not be
+// testing what an operator's tool does.  See docs/windows-tests-porting.md.
 
 #include <chrono>
 #include <cstdint>
@@ -103,6 +105,41 @@ public:
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ShutdownRequestSuite);
+
+// Unit tests for Platform::request_diagnostic_dump(), the sending half of the
+// diagnostic trigger: SIGUSR1 on POSIX, the dump named event on Windows.  Like
+// the tests above they are in-process, with the trigger installed here and the
+// request sent to this process's own pid, so both platforms run the same code.
+//
+// One case is POSIX-only in effect rather than by branch: SIGUSR1's default
+// disposition terminates the process, so a request aimed at a process with no
+// trigger installed can only be sent where the fixture installs one.  Every
+// test here leaves the trigger installed for the whole call, exactly as the
+// interface documents the caller must.
+//
+// Each test pumps the io_context (run_until) before asserting, which is not
+// only how the handler is observed: Asio delivers POSIX signals through one
+// process-wide pipe, so a signal that arrives while no loop is running is read
+// by the next loop that does, and would otherwise be charged to a later test.
+// A test that fails before its first pump can therefore make the next one see
+// an extra delivery; the first failure is the real one.
+class DiagnosticDumpRequestSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(DiagnosticDumpRequestSuite);
+    CPPUNIT_TEST(testRequestDiagnosticDumpInvokesHandler);
+    CPPUNIT_TEST(testRequestDiagnosticDumpSelectsTargetPid);
+    CPPUNIT_TEST(testRequestDiagnosticDumpRejectsUnusablePid);
+    CPPUNIT_TEST(testDumpAndShutdownAreSeparateTriggers);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testRequestDiagnosticDumpInvokesHandler();
+    void testRequestDiagnosticDumpSelectsTargetPid();
+    void testRequestDiagnosticDumpRejectsUnusablePid();
+    void testDumpAndShutdownAreSeparateTriggers();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(DiagnosticDumpRequestSuite);
 
 // Unit tests for Platform::force_terminate(), the unconditional stop.  What a
 // test process can check on its own is the argument handling and the "nothing
@@ -597,6 +634,114 @@ ShutdownRequestSuite::testRequestShutdownRejectsUnusablePid()
                          std::invalid_argument);
     CPPUNIT_ASSERT_THROW(dqvn::Platform::instance().request_shutdown(int64_t(1) << 40),
                          std::invalid_argument);
+}
+
+// A dump request sent to this process runs the handler installed here, and it
+// keeps running it: the trigger re-arms after every delivery, so a second
+// request is served the same way an operator's second `dump` is.
+void
+DiagnosticDumpRequestSuite::testRequestDiagnosticDumpInvokesHandler()
+{
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    int fired = 0;
+    std::unique_ptr<dqvn::TriggerHandle> trigger =
+        dqvn::Platform::instance().install_diagnostic_trigger(
+            io, [&fired] { ++fired; });
+
+    // No pid: the default is this process, which is where the trigger is.
+    CPPUNIT_ASSERT(dqvn::Platform::instance().request_diagnostic_dump());
+    run_until(io, kRequestWait, [&fired] { return fired >= 1; });
+    CPPUNIT_ASSERT_EQUAL(1, fired);
+
+    CPPUNIT_ASSERT(dqvn::Platform::instance().request_diagnostic_dump());
+    run_until(io, kRequestWait, [&fired] { return fired >= 2; });
+    CPPUNIT_ASSERT_EQUAL(2, fired);
+}
+
+// The pid selects the target, and a target with no trigger reports false and
+// delivers nothing here; the trigger stays installed throughout, because on
+// POSIX a SIGUSR1 to a process without one terminates it rather than being
+// ignored.
+void
+DiagnosticDumpRequestSuite::testRequestDiagnosticDumpSelectsTargetPid()
+{
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    int fired = 0;
+    std::unique_ptr<dqvn::TriggerHandle> trigger =
+        dqvn::Platform::instance().install_diagnostic_trigger(
+            io, [&fired] { ++fired; });
+
+    const int64_t unused_pid = int64_t(1) << 30;
+    CPPUNIT_ASSERT(!dqvn::Platform::instance().request_diagnostic_dump(unused_pid));
+    CPPUNIT_ASSERT(!run_until(io, kRequestWait, [&fired] { return fired >= 1; }));
+    CPPUNIT_ASSERT_EQUAL(0, fired);
+
+    CPPUNIT_ASSERT(dqvn::Platform::instance().request_diagnostic_dump(
+        dqvn::Platform::instance().pid()));
+    run_until(io, kRequestWait, [&fired] { return fired >= 1; });
+    CPPUNIT_ASSERT_EQUAL(1, fired);
+}
+
+// The guard the other requests have, and the same reason for it: a pid that
+// cannot name one process must not reach the system call, where a non-positive
+// value means a process group and an oversized one is truncated.  The trigger
+// is installed here too, so a leaked SIGUSR1 would fire the handler rather than
+// kill the run -- and the assertions below would then see a spurious dump.
+void
+DiagnosticDumpRequestSuite::testRequestDiagnosticDumpRejectsUnusablePid()
+{
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    int fired = 0;
+    std::unique_ptr<dqvn::TriggerHandle> trigger =
+        dqvn::Platform::instance().install_diagnostic_trigger(
+            io, [&fired] { ++fired; });
+
+    CPPUNIT_ASSERT_THROW(dqvn::Platform::instance().request_diagnostic_dump(0),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Platform::instance().request_diagnostic_dump(-1),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(
+        dqvn::Platform::instance().request_diagnostic_dump(int64_t(1) << 40),
+        std::invalid_argument);
+
+    CPPUNIT_ASSERT_EQUAL(0, fired);
+}
+
+// The two triggers are separate: a dump request runs the dump handler and not
+// the shutdown one, and a shutdown request runs the shutdown handler and not
+// the dump one.  On POSIX that is two signals and on Windows two event names,
+// and a platform that confused them would send a daemon into the wrong path --
+// a dump request stopping the node, or a shutdown request merely logging a
+// snapshot.
+void
+DiagnosticDumpRequestSuite::testDumpAndShutdownAreSeparateTriggers()
+{
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    int dumps = 0;
+    int shutdowns = 0;
+    std::unique_ptr<dqvn::TriggerHandle> dump_trigger =
+        dqvn::Platform::instance().install_diagnostic_trigger(
+            io, [&dumps] { ++dumps; });
+    std::unique_ptr<dqvn::TriggerHandle> shutdown_trigger =
+        dqvn::Platform::instance().install_shutdown_trigger(
+            io, [&shutdowns](const std::string&) { ++shutdowns; });
+
+    CPPUNIT_ASSERT(dqvn::Platform::instance().request_diagnostic_dump());
+    run_until(io, kRequestWait, [&dumps] { return dumps >= 1; });
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("a dump request ran the dump handler more than once",
+                                 1, dumps);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("a dump request ran the shutdown handler", 0, shutdowns);
+
+    CPPUNIT_ASSERT(dqvn::Platform::instance().request_shutdown());
+    run_until(io, kRequestWait, [&shutdowns] { return shutdowns >= 1; });
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the shutdown request ran the dump handler",
+                                 1, dumps);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the shutdown request ran the shutdown handler twice",
+                                 1, shutdowns);
 }
 
 // A force-terminate aimed at a pid no process has reports false rather than

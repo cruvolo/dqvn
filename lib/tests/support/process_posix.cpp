@@ -55,18 +55,6 @@ namespace dqvn_test
             return line[close_paren + 2] != 'Z';
         }
 
-        bool
-        raise_diagnostic_trigger_impl(long pid)
-        {
-            return ::kill(static_cast<pid_t>(pid), SIGUSR1) == 0;
-        }
-
-        bool
-        supports_process_signals_impl()
-        {
-            return true;
-        }
-
         int
         normalize_exit_code_impl(int native_exit_code)
         {

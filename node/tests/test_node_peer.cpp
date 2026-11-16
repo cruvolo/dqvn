@@ -521,8 +521,10 @@ CPPUNIT_TEST_SUITE_REGISTRATION(PeerConnectionSuite);
 // retained for the node retention window (node.closedNodeRetention).  Without
 // that, a peer that only ever sent garbage -- a port scanner, or the TCP
 // fuzzer -- left a closed "node" connection behind for the whole window, so
-// the table grew with every probe.  The SIGUSR1 diagnostic dump, which prints
-// one line per tracked connection, is how the table is observed here.
+// the table grew with every probe.  The diagnostic dump, which prints one line
+// per tracked connection, is how the table is observed here; the operator's
+// request for it goes through the platform, so the same call works on both
+// platforms (SIGUSR1 on POSIX, a named event on Windows).
 class ConnectionTrackingSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(ConnectionTrackingSuite);
@@ -532,11 +534,6 @@ class ConnectionTrackingSuite : public CppUnit::TestFixture
 public:
     void testUnidentifiedConnectionsAreNotRetained()
     {
-        // The diagnostic dump is raised with SIGUSR1, which Windows cannot
-        // deliver to another process; see docs/archive/windows-portability-and-signals.md.
-        if (!dqvn_test::supports_process_signals())
-            return;
-
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
             {"--foreground", "--logstderr", "--debug", "--no-discovery",
@@ -563,7 +560,7 @@ public:
         // Ask for the diagnostic snapshot.  Every probe has closed by now, so
         // the table must hold nothing; a retained probe would show up as a
         // larger count here and this wait would time out.
-        dqvn_test::raise_diagnostic_trigger(proc.pid());
+        CPPUNIT_ASSERT(dqvn::Platform::instance().request_diagnostic_dump(proc.pid()));
         CPPUNIT_ASSERT_MESSAGE(
             "a connection that never sent a usable hello was retained",
             proc.wait_for_output("diag: 0 tracked connections", 5000));

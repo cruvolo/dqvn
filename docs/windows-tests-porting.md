@@ -206,10 +206,24 @@ Details worth knowing when porting the tests:
   (which a POSIX `kill()` would truncate onto an unrelated process). Its `std::runtime_error` case,
   a target that exists but belongs to another user, is the one outcome the tests do not cover: it
   needs a second user on the host.
-- The tests for both halves are `ShutdownRequestSuite` in `lib/tests/test_platform_diagnostic.cpp`,
-  next to the diagnostic trigger's tests, which they reuse the in-process signal/event plumbing from.
-  They install the trigger in the test process and send the request to its own pid, so they run
-  unchanged on both platforms; the unknown-pid case is what proves the pid selects the target.
+- `Platform::request_diagnostic_dump(pid)` sends the dump request: SIGUSR1 on POSIX, the
+  `Local\dqvn-node-dump-<pid>` event on Windows. It is the counterpart of
+  `install_diagnostic_trigger()`, and it is what took the last signal out of the test suite: the
+  node's dump test now calls it and runs on both platforms. Two differences from the shutdown
+  request are worth knowing. On POSIX, SIGUSR1 terminates a process that has not installed the
+  trigger, so asking a process that does not install one kills it. On Windows, a raise has no
+  default action, so a target without the trigger is unaffected and the call merely reports false.
+  The support layer's `raise_diagnostic_trigger()` and `supports_process_signals()` are gone with it:
+  the first was a second name for this call, and the second existed only to gate the test that no
+  longer needs gating.
+- The tests for the requests are `ShutdownRequestSuite` and `DiagnosticDumpRequestSuite` in
+  `lib/tests/test_platform_diagnostic.cpp`, next to the trigger tests they reuse the in-process
+  signal/event plumbing from.  They install the trigger in the test process and send the request to
+  its own pid, so they run unchanged on both platforms; the unknown-pid case is what proves the pid
+  selects the target, and one test installs both triggers to prove a dump request cannot run the
+  shutdown handler or the reverse.  Each test pumps the io_context before asserting, which is not
+  only how the handler is observed: Asio carries POSIX signals through one process-wide pipe, so a
+  delivery that no running loop consumed would otherwise be charged to a later test.
 - `Platform::force_terminate(pid)` is the escalation, and the tool-facing way to stop a process that
   ignored the request: SIGKILL on POSIX, `TerminateProcess` on Windows. It reports the same outcomes
   as `request_shutdown()` (false when there is nothing to stop, an exception when the target is
@@ -230,13 +244,12 @@ Details worth knowing when porting the tests:
   reports 137 on both platforms.  A request that cannot be delivered is not raised out of the
   support layer's teardown paths (one of them is a destructor); it surfaces as the exit status the
   process reports instead.
-- Audit: every cross-process shutdown request and terminate action in the tree now goes through the
-  platform.  The calls that stop a process are `PosixPlatform::request_shutdown`/`force_terminate`
-  (the only `kill()` that sends a signal to end one) and their Windows counterparts (the only
-  `TerminateProcess`), reached from the support layer above and, later, from the operator's tool.
-  What is deliberately not routed through it: the diagnostic dump trigger, which the support layer
-  still raises as `kill(pid, SIGUSR1)` because there is no `Platform` method for it yet (see below);
-  the IRC harness's own SIGINT/SIGTERM handler, which receives rather than requests; the
+- Audit: every cross-process shutdown request, terminate action and diagnostic request in the tree
+  now goes through the platform.  The calls that stop a process are
+  `PosixPlatform::request_shutdown`/`force_terminate` (the only `kill()` that sends a signal to end
+  one) and their Windows counterparts (the only `TerminateProcess`); `request_diagnostic_dump()`
+  covers the dump, which the support layer used to raise itself.  What is deliberately not routed
+  through it: the IRC harness's own SIGINT/SIGTERM handler, which receives rather than requests; the
   `std::_Exit(EXIT_FAILURE)` calls in the fatal-error paths and `daemonize()`'s detach, which end
   *this* process rather than another one; and the `kill(pid, 0)`/`OpenProcess` liveness probes, which
   are queries.
@@ -244,11 +257,8 @@ Details worth knowing when porting the tests:
 Not done yet, deliberately:
 
 - No command line tool wraps this yet. The open question below asks for one, with a POSIX
-  implementation (signals) and a Windows one (named events); the library half it calls is in place.
-- The diagnostic dump trigger has no platform method, so the support layer raises it itself with
-  `kill(pid, SIGUSR1)`, and `supports_process_signals()` still reports whether that works. A
-  `Platform::request_diagnostic_dump(pid)` (raising the Windows dump event) would close the last gap
-  and let the node's dump test, the one test still gated on Windows, run there.
+  implementation (signals) and a Windows one (named events); the library half it calls is in place
+  (`request_shutdown`, `request_diagnostic_dump`, `force_terminate`).
 - Windows console control events (Ctrl-C, console close, logoff, system shutdown) are not wired to
   the trigger, so a foreground node on Windows is still stopped by Ctrl-C without cleanup. Before
   this change the node watched `SIGINT` and `SIGTERM` through `signal_set`, which reached the Ctrl-C
@@ -533,11 +543,14 @@ namespace dqvn_test
 
     // Terminal
     bool stdout_is_tty();
-
-    // Signal / diagnostic trigger
-    bool raise_diagnostic_trigger(long pid);
 }
 ```
+
+The sketch had a `raise_diagnostic_trigger(long pid)` here. It was not implemented: the requests a
+test makes are the product's own calls now,
+`Platform::request_shutdown()`/`request_diagnostic_dump()`/`force_terminate()`, and wrapping them
+would add a second name for the same thing. `terminate_process()` remains, because it is not one
+call but a request, a wait and an escalation.
 
 The existing `NodeProcess`, `TcpClient`, `FakePeerServer`, `IrcStubServer`, `TempConfigHome`, and
 `run_command` in `node/tests` and `client/tests` become thin wrappers over these helpers, or are
@@ -590,12 +603,15 @@ Most of the mechanics come from Boost, so the per-OS files are small:
   Windows and `setenv`/`unsetenv` on POSIX; call `_tzset()` after setting `TZ` on Windows. Empty is
   not the same as unset, so `env_get` should treat empty as unset if a test relies on that
   distinction.
-- `raise_diagnostic_trigger(long pid)`: on POSIX, `kill(pid, SIGUSR1)`. On Windows, open the event
-  named by `WindowsPlatform::trigger_event_name(kTriggerDiagnosticDump, pid)` and raise it through a
-  `WindowsNamedEvent`, which is exactly the object the node's installed trigger watches. Other
-  triggers (shutdown, reload) use their own identifiers in the same way. The node still logs a
-  failed installation at info rather than warn, because on a platform whose trigger is unavailable
-  the warn would be permanent and unactionable.
+- `request_diagnostic_dump(pid)`: on POSIX, `kill(pid, SIGUSR1)`, whose default disposition
+  terminates a process that has not installed the trigger, so the caller must know the target
+  installs one. On Windows, raise the event named by
+  `WindowsPlatform::trigger_event_name(kTriggerDiagnosticDump, pid)` through a `WindowsNamedEvent`,
+  which is exactly the object the node's installed trigger watches; a raise has no default action,
+  so a target without the trigger is simply unaffected. Other triggers (shutdown, reload) use their
+  own identifiers the same way. The node still logs a failed trigger installation at info rather
+  than warn, because on a platform whose trigger is unavailable the warn would be permanent and
+  unactionable.
 - Pid liveness for the daemonized node: `kill(pid, 0)`/`/proc` on POSIX;
   `OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)` plus `WaitForSingleObject` on
   Windows. Boost.Process cannot wait on a process it did not spawn.
@@ -698,10 +714,10 @@ limitation for archives). Build the support code as its own static archive inste
   - Remove all the POSIX includes and add `test_support.h`.
 - `test_node_main.cpp`: replace `isatty`/`fileno` with `stdout_is_tty`.
 - `test_node_tcp.cpp`, `test_node_peer.cpp`, `test_node_cli.cpp`: replace `kill(pid, SIGTERM)` and
-  `kill(pid, SIGUSR1)` with `terminate_process`/`raise_diagnostic_trigger`. Until the support helper
-  raises the named event on Windows, the diagnostic dump test skips there with
-  `supports_process_signals()`; the library's `test_platform_diagnostic.cpp` covers the Windows
-  trigger itself.
+  `kill(pid, SIGUSR1)` with the platform's requests. That is done: the suites call
+  `dqvn_test::terminate_process()`, which asks through `Platform::request_shutdown()`, and
+  `Platform::request_diagnostic_dump()` for the dump, so no test names a signal and none is gated on
+  the platform any more.
 - `test_node_capacity.cpp`, `test_node_client_cache.cpp`, and the other suites: replace `usleep`
   with `sleep_ms`; no other POSIX calls.
 - `dqvn-fuzzer.cpp`: replace raw sockets with the support layer; use `send_all` (no
@@ -722,7 +738,9 @@ limitation for archives). Build the support code as its own static archive inste
 - **Diagnostic trigger**: `SIGUSR1` has no Windows equivalent; the Windows trigger is the named
   event described above. `test_platform_diagnostic.cpp` raises it through `WindowsNamedEvent` and
   asserts the handler runs on an io thread, and that a second trigger kind can be installed
-  alongside it. The node's dump test still has to be ported with the node suites.
+  alongside it. The request for a dump goes through the platform
+  (`Platform::request_diagnostic_dump()`), so the node's dump test runs on both platforms too, and
+  the support layer's `raise_diagnostic_trigger()`/`supports_process_signals()` are gone with it.
 - **File privacy**: implemented with a DACL (see the answered open question). `make_file_private`
   replaces the DACL with one entry for the current user and protects it from directory inheritance;
   `file_is_private` requires every access-allowed entry to name that user. `write_file_atomic`
@@ -819,14 +837,14 @@ limitation for archives). Build the support code as its own static archive inste
   events.  Set the DACL for process termination to only allow the active user to terminate.  Use the
   correct event namespace.
 
-  STATUS (2026-11-16): the production half of this is in. The platform installs SIGINT/SIGTERM on
-  POSIX and the `shutdown` named event on Windows, `request_shutdown(pid)` sends the request to a
-  pid, `force_terminate(pid)` is the escalation, and the node uses the trigger instead of wiring
-  `signal_set` itself; see "Implemented: the platform shutdown trigger". The test support layer
-  calls `request_shutdown()` too, so a Windows node test now stops a node the way an operator's tool
-  does. Still to come: the command line tool itself, and the platform-aware reason-string
-  expectation that lifts the last gate. The DACL and the event namespace (`Local\`, current logon
-  session) are already in `WindowsNamedEvent`.
+  STATUS (2026-11-16): the production half of this is in, on the library side. The platform installs
+  SIGINT/SIGTERM on POSIX and the `shutdown` named event on Windows, `request_shutdown(pid)` sends
+  the request to a pid, `request_diagnostic_dump(pid)` sends the dump request, `force_terminate(pid)`
+  is the escalation, and the node uses the triggers instead of wiring `signal_set` itself; see
+  "Implemented: the platform shutdown trigger". The test support layer calls the requests too, so
+  every test that stops or dumps a node does it the way an operator's tool does, and no test is
+  gated on the platform any more. Still to come: the command line tool itself. The DACL and the
+  event namespace (`Local\`, current logon session) are already in `WindowsNamedEvent`.
 
 - Minimum Boost version: v1 is the 1.74 floor and works everywhere today. v2 appears in 1.81, is
   header-only through 1.85, and has the needed API by 1.83; 1.86+ requires linking `boost_process`.

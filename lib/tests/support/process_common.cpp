@@ -606,16 +606,4 @@ namespace dqvn_test
         return !detail::process_exists_impl(pid);
     }
 
-    bool
-    raise_diagnostic_trigger(long pid)
-    {
-        return detail::raise_diagnostic_trigger_impl(pid);
-    }
-
-    bool
-    supports_process_signals()
-    {
-        return detail::supports_process_signals_impl();
-    }
-
 } // namespace dqvn_test

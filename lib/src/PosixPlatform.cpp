@@ -623,6 +623,19 @@ namespace dqvn
     }
 
     bool
+    PosixPlatform::request_diagnostic_dump(int64_t target_pid) const
+    {
+        // SIGUSR1 is the diagnostic trigger on POSIX.  Its default disposition
+        // terminates the process, so a target that never installed the trigger
+        // dies from this request rather than ignoring it; that is documented on
+        // the interface, and it is why the caller is expected to know the
+        // target installs one.
+        const char* const caller = "PosixPlatform::request_diagnostic_dump";
+        check_pid_argument(target_pid, caller);
+        return send_to_process(target_pid, SIGUSR1, "SIGUSR1", caller);
+    }
+
+    bool
     PosixPlatform::request_shutdown(int64_t target_pid) const
     {
         const char* const caller = "PosixPlatform::request_shutdown";

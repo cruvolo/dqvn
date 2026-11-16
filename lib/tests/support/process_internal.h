@@ -25,17 +25,6 @@ namespace dqvn_test
         // Whether `pid` can still run.  A POSIX zombie counts as terminated.
         bool process_exists_impl(long pid);
 
-        // Raise the diagnostic trigger in `pid` (SIGUSR1 on POSIX).  Returns
-        // false when the platform has no equivalent (Windows).
-        bool raise_diagnostic_trigger_impl(long pid);
-
-        // Whether raise_diagnostic_trigger_impl() does anything on this
-        // platform.  The graceful shutdown no longer depends on this: it goes
-        // through dqvn::Platform::request_shutdown(), which every platform
-        // implements.  What remains signal-only is the diagnostic trigger,
-        // because the product has no platform method for it yet.
-        bool supports_process_signals_impl();
-
         // Convert Boost's native exit status into the code the tests expect: a
         // normal exit code on both platforms, and 128 + signal number on POSIX
         // when a signal stopped the child (Boost reports only the signal

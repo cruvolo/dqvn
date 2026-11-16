@@ -991,20 +991,37 @@ namespace dqvn
     }
 
     bool
+    WindowsPlatform::request_diagnostic_dump(int64_t target_pid) const
+    {
+        // The dump is a named event on Windows, so the request is a raise of
+        // the same event the target registered from
+        // install_diagnostic_trigger().  Unlike SIGUSR1 on POSIX, a raise has no
+        // default action: a target that never installed the trigger is
+        // unaffected by the request, which reports false because nothing was
+        // listening.
+        return raise_named_trigger(kTriggerDiagnosticDump, target_pid,
+                                   "WindowsPlatform::request_diagnostic_dump");
+    }
+
+    bool
     WindowsPlatform::request_shutdown(int64_t target_pid) const
     {
-        check_pid_argument(target_pid, "WindowsPlatform::request_shutdown");
+        return raise_named_trigger(kTriggerCleanShutdown, target_pid,
+                                   "WindowsPlatform::request_shutdown");
+    }
 
-        // Raising the trigger's event is the Windows analog of SIGTERM, and the
-        // only way to ask a running daemon to stop here.  The daemon registered
-        // the event for its own pid, so the pid in the name is what selects the
-        // target; a pid that registered nothing reports false, the same as a
-        // POSIX kill() that finds no process.  A failure to open or signal an
-        // event that does exist (another user's daemon) propagates from
-        // raise_event() as std::runtime_error.
+    bool
+    WindowsPlatform::raise_named_trigger(const char* trigger, int64_t target_pid,
+                                         const char* caller) const
+    {
+        check_pid_argument(target_pid, caller);
+        // The target registered the event for its own pid, so the pid in the
+        // name is what selects it; a pid that registered nothing reports false,
+        // the same as a POSIX kill() that finds no process.  A failure to open
+        // or signal an event that does exist (another user's daemon)
+        // propagates from raise_event() as std::runtime_error.
         WindowsNamedEvent raiser(WindowsNamedEvent::Scope::Local);
-        return raiser.raise_event(
-            trigger_event_name(kTriggerCleanShutdown, target_pid));
+        return raiser.raise_event(trigger_event_name(trigger, target_pid));
     }
 
     bool

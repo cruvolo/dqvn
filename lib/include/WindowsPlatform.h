@@ -42,6 +42,7 @@ namespace dqvn
         std::unique_ptr<TriggerHandle>
         install_diagnostic_trigger(boost::asio::io_context& io,
                                    std::function<void()> handler) const override;
+        bool request_diagnostic_dump(int64_t target_pid) const override;
         std::unique_ptr<TriggerHandle>
         install_shutdown_trigger(
             boost::asio::io_context& io,
@@ -83,6 +84,16 @@ namespace dqvn
         install_named_trigger(const std::string& trigger,
                               boost::asio::io_context& io,
                               std::function<void()> handler) const;
+
+    private:
+        // Raise the event named by trigger_event_name(trigger, target_pid),
+        // with the outcomes both request_* methods document: false when nothing
+        // with that pid registered it, std::runtime_error when an event that
+        // exists cannot be signalled, and std::invalid_argument (from
+        // check_pid_argument) for a pid that cannot name one process.  `caller`
+        // names the public method for the error messages.
+        bool raise_named_trigger(const char* trigger, int64_t target_pid,
+                                 const char* caller) const;
     };
 }
 

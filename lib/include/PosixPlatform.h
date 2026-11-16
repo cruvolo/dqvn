@@ -41,6 +41,7 @@ namespace dqvn
         std::unique_ptr<TriggerHandle>
         install_diagnostic_trigger(boost::asio::io_context& io,
                                    std::function<void()> handler) const override;
+        bool request_diagnostic_dump(int64_t target_pid) const override;
         std::unique_ptr<TriggerHandle>
         install_shutdown_trigger(
             boost::asio::io_context& io,

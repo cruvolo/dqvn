@@ -295,6 +295,35 @@ namespace dqvn
         install_diagnostic_trigger(boost::asio::io_context& io,
                                    std::function<void()> handler) const = 0;
 
+        // Ask the process `target_pid`, this process by default, to write the
+        // diagnostic snapshot its install_diagnostic_trigger() handler builds.
+        // This is the sending half of that trigger, and what an operator's tool
+        // calls instead of remembering that the request is SIGUSR1 on POSIX and
+        // a named event on Windows: SIGUSR1 is sent on Linux and macOS, and the
+        // named kernel event
+        // WindowsPlatform::trigger_event_name(kTriggerDiagnosticDump, pid) --
+        // "dqvn-node-dump-<pid>" in the Local\ namespace, which is what the
+        // Windows implementation of the trigger registers -- is raised on
+        // Windows.
+        //
+        // The request is asynchronous: the dump appears in the target's log a
+        // moment after this returns true, once its event loop has run the
+        // handler.  A target that has not installed the trigger answers exactly
+        // like one that is not running at all, because nothing is listening:
+        // the request returns false, and an operator sees no dump.  On POSIX
+        // SIGUSR1's default disposition is to terminate the process, so a
+        // process that never installed the trigger does not merely ignore this
+        // request -- it dies from it, which is why only a process known to
+        // install the trigger should be asked.
+        //
+        // Returns false when nothing is listening (no process with that pid, or
+        // no installed trigger in it), the same as request_shutdown().  Throws
+        // std::invalid_argument for a pid that cannot name one process, and
+        // std::runtime_error when the target exists but refused the request
+        // (SIGUSR1 to another user's process, or a Windows event that exists
+        // but cannot be signalled).
+        virtual bool request_diagnostic_dump(int64_t target_pid = self_pid()) const = 0;
+
         // Install a trigger that runs `handler` when another process asks this
         // one to shut down cleanly, and return a handle that keeps the trigger
         // installed.  The caller is a long-running daemon whose shutdown is

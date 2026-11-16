@@ -46,20 +46,6 @@ namespace dqvn_test
             return waited == WAIT_TIMEOUT;
         }
 
-        bool
-        raise_diagnostic_trigger_impl(long)
-        {
-            // No user-defined signal on Windows.  The node's diagnostic dump
-            // awaits the named-event design, so the diagnostic tests skip.
-            return false;
-        }
-
-        bool
-        supports_process_signals_impl()
-        {
-            return false;
-        }
-
         int
         normalize_exit_code_impl(int native_exit_code)
         {

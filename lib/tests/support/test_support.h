@@ -167,18 +167,10 @@ namespace dqvn_test
     // Returns true once the process is gone.
     bool terminate_process(long pid, int timeout_ms);
 
-    // Ask the node at `pid` to write a diagnostic dump to its log.  POSIX
-    // raises SIGUSR1.  Windows has no user-defined signal, so this returns
-    // false there and the diagnostic tests skip.
-    bool raise_diagnostic_trigger(long pid);
-
-    // Whether the platform can raise the diagnostic trigger in a running
-    // process it did not spawn: SIGUSR1 on POSIX, and not on Windows, which has
-    // no user-defined signal (the node's dump trigger is a named event there,
-    // which the support layer does not raise yet).  The graceful shutdown does
-    // not need this: it goes through dqvn::Platform::request_shutdown(), which
-    // works on both platforms.
-    bool supports_process_signals();
+    // Asking a process to do something -- shut down, write a diagnostic dump --
+    // is not wrapped here: the calls are dqvn::Platform::request_shutdown(),
+    // request_diagnostic_dump() and force_terminate(), which are one call each
+    // and work the same way on every platform, so a test calls them directly.
 
     // -----------------------------------------------------------------
     // Sockets (TCP)
