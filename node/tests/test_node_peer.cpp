@@ -1192,11 +1192,18 @@ public:
         // A clean shutdown flushes the cache's coalesced write, so what the
         // node persisted is what it held: the identity learned while the
         // handshake was in flight, not the one the refused hello claimed.
+        // That holds where the test can stop the node gracefully; Windows has
+        // no cross-process SIGTERM, so the stop there is a hard kill and the
+        // pending write is never flushed -- the failure message carries the
+        // node's own record of the writes for exactly that case (see
+        // docs/windows-tests-porting.md).
         const std::string cache =
             read_file(home.path() + "/dqvn/peer-cache.json");
-        CPPUNIT_ASSERT_MESSAGE("the learned id was lost: " + cache,
+        CPPUNIT_ASSERT_MESSAGE("the learned id was lost; "
+                                   + peer_cache_report(home.path(), proc),
                                contains(cache, "N_expectedpeerid"));
-        CPPUNIT_ASSERT_MESSAGE("the answering id was recorded: " + cache,
+        CPPUNIT_ASSERT_MESSAGE("the answering id was recorded; "
+                                   + peer_cache_report(home.path(), proc),
                                !contains(cache, "N_otherpeerid"));
     }
 };

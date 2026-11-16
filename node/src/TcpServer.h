@@ -92,7 +92,7 @@ public:
     // itself once its goodbye has gone out, so the caller must keep running
     // the io_context until that work is done rather than stopping it
     // immediately.  `reason` is the disconnection explanation (e.g. "node
-    // shutting down (signal SIGTERM)").  `shouldReconnect` indicates whether
+    // shutting down (SIGTERM)").  `shouldReconnect` indicates whether
     // peers should attempt to reconnect.
     void close_all(const std::string& reason, bool shouldReconnect);
 

@@ -13,6 +13,11 @@
 // WindowsNamedEvent and pump the io_context the same way.  The Windows branch
 // also checks that several named triggers coexist in one process, and that a
 // named event does not outlive the process that installed it.
+//
+// Platform::install_shutdown_trigger() shares this machinery (a signal_set on
+// POSIX, a named event on Windows) but is not exercised here yet: raising it
+// ends the process's reason to keep running, so its tests belong with a caller
+// that wants to shut down.  See docs/windows-tests-porting.md.
 
 #include <chrono>
 #include <functional>
@@ -175,7 +180,7 @@ DiagnosticTriggerSuite::testWindowsEventInvokesHandler()
     const std::thread::id io_thread = std::this_thread::get_id();
     int fired = 0;
     std::thread::id handler_thread;
-    std::unique_ptr<dqvn::DiagnosticTrigger> trigger =
+    std::unique_ptr<dqvn::TriggerHandle> trigger =
         dqvn::Platform::instance().install_diagnostic_trigger(
             io, [&fired, &handler_thread] {
                 ++fired;
@@ -205,7 +210,7 @@ DiagnosticTriggerSuite::testWindowsTriggerRearms()
     const std::string dump_event =
         trigger_event_name(dqvn::WindowsPlatform::kTriggerDiagnosticDump);
     int fired = 0;
-    std::unique_ptr<dqvn::DiagnosticTrigger> trigger =
+    std::unique_ptr<dqvn::TriggerHandle> trigger =
         dqvn::Platform::instance().install_diagnostic_trigger(
             io, [&fired] { ++fired; });
 
@@ -238,7 +243,7 @@ DiagnosticTriggerSuite::testWindowsDestroyRemovesEvent()
     const std::string dump_event =
         trigger_event_name(dqvn::WindowsPlatform::kTriggerDiagnosticDump);
     int fired = 0;
-    std::unique_ptr<dqvn::DiagnosticTrigger> trigger =
+    std::unique_ptr<dqvn::TriggerHandle> trigger =
         dqvn::Platform::instance().install_diagnostic_trigger(
             io, [&fired] { ++fired; });
 
@@ -274,12 +279,12 @@ DiagnosticTriggerSuite::testWindowsMultipleNamedTriggers()
     int dump_fired = 0;
     int shutdown_fired = 0;
 
-    std::unique_ptr<dqvn::DiagnosticTrigger> dump =
+    std::unique_ptr<dqvn::TriggerHandle> dump =
         windows_platform().install_named_trigger(
             dqvn::WindowsPlatform::kTriggerDiagnosticDump,
             io,
             [&dump_fired] { ++dump_fired; });
-    std::unique_ptr<dqvn::DiagnosticTrigger> shutdown =
+    std::unique_ptr<dqvn::TriggerHandle> shutdown =
         windows_platform().install_named_trigger(
             dqvn::WindowsPlatform::kTriggerCleanShutdown,
             io,
@@ -385,7 +390,7 @@ DiagnosticTriggerSuite::testSigusr1InvokesHandler()
     // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
     boost::asio::io_context& io = dqvn_test::io_context_for_test();
     int fired = 0;
-    std::unique_ptr<dqvn::DiagnosticTrigger> trigger =
+    std::unique_ptr<dqvn::TriggerHandle> trigger =
         dqvn::Platform::instance().install_diagnostic_trigger(
             io, [&fired] { ++fired; });
 
@@ -402,7 +407,7 @@ DiagnosticTriggerSuite::testTriggerRearms()
     // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
     boost::asio::io_context& io = dqvn_test::io_context_for_test();
     int fired = 0;
-    std::unique_ptr<dqvn::DiagnosticTrigger> trigger =
+    std::unique_ptr<dqvn::TriggerHandle> trigger =
         dqvn::Platform::instance().install_diagnostic_trigger(
             io, [&fired] { ++fired; });
 
@@ -426,7 +431,7 @@ DiagnosticTriggerSuite::testDestroyCancelsTrigger()
     // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
     boost::asio::io_context& io = dqvn_test::io_context_for_test();
     int fired = 0;
-    std::unique_ptr<dqvn::DiagnosticTrigger> trigger =
+    std::unique_ptr<dqvn::TriggerHandle> trigger =
         dqvn::Platform::instance().install_diagnostic_trigger(
             io, [&fired] { ++fired; });
 

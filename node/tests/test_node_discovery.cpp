@@ -160,8 +160,10 @@ DiscoverySuite::testStartupDnsSeedsPeerCache()
     CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
     CPPUNIT_ASSERT(proc.wait_for_output(
         "peer discovered: 198.51.100.1:16230 (dns 198.51.100.1)", 3000));
-    CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
-                                          "198.51.100.1", 3000));
+    CPPUNIT_ASSERT_MESSAGE(
+        peer_cache_report(home.path(), proc),
+        wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
+                               "198.51.100.1", 3000));
     proc.stop(2000);
 }
 
@@ -195,10 +197,14 @@ DiscoverySuite::testFallbackSeedsSeedPeerCache()
     // flushed to disk when it shuts down rather than the moment they are
     // discovered.  Terminate first, then check the file the shutdown wrote.
     proc.stop(2000);
-    CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
-                                          "203.0.113.9", 3000));
-    CPPUNIT_ASSERT(wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
-                                          "2001:db8::1", 3000));
+    CPPUNIT_ASSERT_MESSAGE(
+        peer_cache_report(home.path(), proc),
+        wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
+                               "203.0.113.9", 3000));
+    CPPUNIT_ASSERT_MESSAGE(
+        peer_cache_report(home.path(), proc),
+        wait_for_file_contains(home.path() + "/dqvn/peer-cache.json",
+                               "2001:db8::1", 3000));
 }
 
 // A malformed fallbackSeeds entry (no port, or an unbracketed IPv6 literal) is

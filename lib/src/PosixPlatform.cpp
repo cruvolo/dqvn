@@ -448,55 +448,135 @@ namespace dqvn
 
     namespace
     {
-        // POSIX implementation of the diagnostic trigger: a Boost.Asio
-        // signal_set watching SIGUSR1.  Boost.Asio installs its own signal
-        // handler and reports the signal through the io_context, so the
-        // caller's handler runs on an io thread, where logging and allocation
-        // are safe, instead of in signal context where they would not be.
+        // Shared POSIX implementation of the signal-backed triggers: a
+        // Boost.Asio signal_set watching the signals the subclass names.
+        // Boost.Asio installs its own signal handler and reports the signal
+        // through the io_context, so the caller's handler runs on an io thread,
+        // where logging and allocation are safe, instead of in signal context
+        // where they would not be.
         //
         // The wait is re-armed after every delivery, so the trigger keeps
         // firing for as long as its handle is alive.  Destroying the handle
         // destroys the signal_set, which discards the pending wait.  Should
         // asio instead complete that wait late with an error, the error path
         // returns before it touches the handler or the destroyed object.
-        class Sigusr1DiagnosticTrigger : public DiagnosticTrigger
+        //
+        // A subclass supplies only what its signals mean: which signals to
+        // watch, and what to do with one that arrives.  It must call arm()
+        // once its own state is ready, at the end of its constructor: arming
+        // from this constructor would let a signal that arrives before the
+        // subclass is constructed reach deliver() on a partially built object.
+        class SignalTrigger : public TriggerHandle
         {
         public:
-            Sigusr1DiagnosticTrigger(boost::asio::io_context& io,
-                                     std::function<void()> handler)
-                : signals_(io, SIGUSR1)
-                , handler_(std::move(handler))
+            SignalTrigger(boost::asio::io_context& io,
+                          std::initializer_list<int> signals)
+                : signals_(io)
             {
-                arm();
+                for (int signum : signals)
+                    signals_.add(signum);
             }
 
-            ~Sigusr1DiagnosticTrigger() override = default;
+            ~SignalTrigger() override = default;
 
-        private:
+        protected:
+            // Handle a delivered signal.  Runs on an io thread.
+            virtual void deliver(int signum) = 0;
+
+            // Start watching, and keep watching: the wait is re-armed after
+            // every delivery.
             void arm()
             {
                 signals_.async_wait(
-                    [this](const boost::system::error_code& ec, int) {
+                    [this](const boost::system::error_code& ec, int signum) {
                         // A set error means the wait was cancelled: the trigger
                         // is being destroyed, or the io_context stopped.  Do
                         // not run the handler or re-arm.
                         if (ec)
                             return;
-                        handler_();
+                        deliver(signum);
                         arm();
                     });
             }
 
+        private:
             boost::asio::signal_set signals_;
+        };
+
+        // The diagnostic dump trigger: SIGUSR1, an operator's `kill -USR1
+        // <pid>`.
+        class Sigusr1DiagnosticTrigger : public SignalTrigger
+        {
+        public:
+            Sigusr1DiagnosticTrigger(boost::asio::io_context& io,
+                                     std::function<void()> handler)
+                : SignalTrigger(io, {SIGUSR1})
+                , handler_(std::move(handler))
+            {
+                arm();
+            }
+
+        protected:
+            // SIGUSR1 carries no information beyond itself.
+            void deliver(int) override { handler_(); }
+
+        private:
             std::function<void()> handler_;
+        };
+
+        // The clean shutdown trigger: SIGINT (Ctrl-C from a terminal) and
+        // SIGTERM (a supervisor or an init script).  Both are reported to the
+        // caller by name, because the name is what its log line and its
+        // goodbye to peers say asked for the shutdown.
+        class SignalShutdownTrigger : public SignalTrigger
+        {
+        public:
+            SignalShutdownTrigger(
+                boost::asio::io_context& io,
+                std::function<void(const std::string& reason)> handler)
+                : SignalTrigger(io, {SIGINT, SIGTERM})
+                , handler_(std::move(handler))
+            {
+                arm();
+            }
+
+        protected:
+            void deliver(int signum) override { handler_(signal_name(signum)); }
+
+        private:
+            // The name of `signum`, which is always one of the two signals this
+            // trigger watches.
+            static const char* signal_name(int signum)
+            {
+                return signum == SIGINT ? "SIGINT" : "SIGTERM";
+            }
+
+            std::function<void(const std::string& reason)> handler_;
         };
     }
 
-    std::unique_ptr<DiagnosticTrigger>
+    std::unique_ptr<TriggerHandle>
     PosixPlatform::install_diagnostic_trigger(boost::asio::io_context& io,
                                               std::function<void()> handler) const
     {
-        return std::unique_ptr<DiagnosticTrigger>(
+        if (!handler) {
+            throw std::invalid_argument(
+                "PosixPlatform::install_diagnostic_trigger: empty handler");
+        }
+        return std::unique_ptr<TriggerHandle>(
             new Sigusr1DiagnosticTrigger(io, std::move(handler)));
+    }
+
+    std::unique_ptr<TriggerHandle>
+    PosixPlatform::install_shutdown_trigger(
+        boost::asio::io_context& io,
+        std::function<void(const std::string& reason)> handler) const
+    {
+        if (!handler) {
+            throw std::invalid_argument(
+                "PosixPlatform::install_shutdown_trigger: empty handler");
+        }
+        return std::unique_ptr<TriggerHandle>(
+            new SignalShutdownTrigger(io, std::move(handler)));
     }
 }

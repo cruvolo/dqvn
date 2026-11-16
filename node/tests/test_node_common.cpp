@@ -281,6 +281,32 @@ wait_for_file_contains(const std::string& path,
     return false;
 }
 
+std::string
+lines_containing(const std::string& text, const std::string& needle)
+{
+    std::string kept;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.find(needle) != std::string::npos)
+            kept += line + "\n";
+    }
+    return kept;
+}
+
+std::string
+peer_cache_report(const std::string& config_home, NodeProcess& proc)
+{
+    const std::string contents = read_file(config_home + "/dqvn/peer-cache.json");
+    std::string report = "peer-cache.json holds:\n";
+    report += contents.empty() ? "(no file, or an empty one)\n" : contents + "\n";
+    report += "node peer-cache output:\n";
+    report += lines_containing(proc.err(), "PeerCache");
+    report += "node discovery output:\n";
+    report += lines_containing(proc.err(), "peer discover");
+    return report;
+}
+
 // True once the process at `pid` can no longer run: either it is gone or it
 // has become a zombie awaiting reaping by its parent.  Container inits often
 // never reap orphans, so a zombie is the closest observable state to "exited".

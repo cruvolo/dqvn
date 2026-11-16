@@ -27,15 +27,16 @@ static_assert(sizeof(time_t) >= 8,
 
 namespace dqvn
 {
-    // A handle to an installed diagnostic trigger, returned by
-    // Platform::install_diagnostic_trigger().  The trigger stays installed for
-    // as long as the handle is alive, and is uninstalled when the handle is
+    // A handle to an installed platform trigger, returned by
+    // Platform::install_diagnostic_trigger() and
+    // Platform::install_shutdown_trigger().  The trigger stays installed for as
+    // long as the handle is alive, and is uninstalled when the handle is
     // destroyed.  The concrete type is an implementation detail of each
     // platform backend, so callers hold it through this interface.
-    class DiagnosticTrigger
+    class TriggerHandle
     {
     public:
-        virtual ~DiagnosticTrigger() = default;
+        virtual ~TriggerHandle() = default;
     };
 
     // Abstract base for the OS-specific platform layer.  The dqvn library is
@@ -290,9 +291,60 @@ namespace dqvn
         // std::runtime_error if the trigger cannot be installed (the signal
         // cannot be registered, the event cannot be created, or the platform
         // has no implementation).
-        virtual std::unique_ptr<DiagnosticTrigger>
+        virtual std::unique_ptr<TriggerHandle>
         install_diagnostic_trigger(boost::asio::io_context& io,
                                    std::function<void()> handler) const = 0;
+
+        // Install a trigger that runs `handler` when another process asks this
+        // one to shut down cleanly, and return a handle that keeps the trigger
+        // installed.  The caller is a long-running daemon whose shutdown is
+        // more than exiting: it has peers to say goodbye to and state to
+        // persist, so the request has to arrive on the event loop, where that
+        // work is safe to do, instead of taking the default action that ends
+        // the process where it stands.
+        //
+        // `handler` receives a short description of what asked for the
+        // shutdown, for the caller's log line and for the reason it gives
+        // peers in its goodbye: "SIGINT" or "SIGTERM" on POSIX, and "shutdown
+        // event" on Windows.  It is dispatched on an `io` thread, not in
+        // signal context, and has the same contract as the diagnostic trigger's
+        // handler (which see): keep it brief, and an exception that escapes it
+        // propagates out of io_context::run().
+        //
+        // Linux and macOS implement this with a Boost.Asio signal_set watching
+        // SIGINT and SIGTERM, the mechanism the daemon used directly before
+        // this method existed: Ctrl-C from a terminal, and `kill <pid>` with
+        // SIGTERM from a supervisor or an init script, both arrive here, and
+        // installing the trigger replaces the default disposition (terminate)
+        // of both.  The wait is re-armed after every delivery, so the trigger
+        // stays live until its handle is destroyed.
+        //
+        // Windows has no cross-process SIGTERM -- the C runtime never
+        // generates one, so Asio's signal_set can never see one -- so the
+        // Windows implementation registers the named kernel event
+        // WindowsPlatform::trigger_event_name(kTriggerCleanShutdown, pid) --
+        // "dqvn-node-shutdown-<pid>" in the Local\ namespace, with an access
+        // control list that admits the current user alone -- and delivers the
+        // handler through io_context::post, so the handler contract is the
+        // same as on POSIX.  A caller asks for the shutdown the way `kill
+        // <pid>` does on POSIX: it constructs a WindowsNamedEvent with
+        // Scope::Local and raises that name.  The event object exists only
+        // while the returned handle is alive.
+        //
+        // The Windows trigger is a named event and nothing else: the console
+        // control events (Ctrl-C, console close, logoff, system shutdown) are
+        // not wired to it, so a foreground node on Windows is still stopped by
+        // Ctrl-C without running this path.  That gap, and the ways to close
+        // it, are covered in docs/windows-tests-porting.md.
+        //
+        // `io` must outlive the returned handle.  Throws std::invalid_argument
+        // if `handler` is empty, and std::runtime_error if the trigger cannot
+        // be installed (the signals cannot be registered, the event cannot be
+        // created, or the platform has no implementation).
+        virtual std::unique_ptr<TriggerHandle>
+        install_shutdown_trigger(
+            boost::asio::io_context& io,
+            std::function<void(const std::string& reason)> handler) const = 0;
 
         // The platform for the compile-time operating system.  This is the
         // only place the platform #ifdefs live; see Platform.cpp.

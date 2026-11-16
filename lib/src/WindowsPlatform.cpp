@@ -799,7 +799,7 @@ namespace dqvn
         // One instance backs each installed trigger, and the caller supplies
         // the event name, so several triggers (diagnostic dump, clean
         // shutdown, and future ones) coexist in one process.
-        class WindowsNamedTrigger : public DiagnosticTrigger
+        class WindowsNamedTrigger : public TriggerHandle
         {
         public:
             WindowsNamedTrigger(boost::asio::io_context& io,
@@ -854,6 +854,36 @@ namespace dqvn
             boost::asio::io_context& io_;
             std::function<void()> handler_;
         };
+
+        // The reason a Windows shutdown names to its handler.  Windows has no
+        // signal to name, so the event is named instead; the string lands in
+        // the caller's log line and in the reason it gives peers in its
+        // goodbye, the places its POSIX counterpart puts "SIGTERM".
+        constexpr const char* kCleanShutdownReason = "shutdown event";
+
+        // Adapts a shutdown handler, which takes the reason the shutdown was
+        // requested, to the no-argument callable a named trigger posts.  The
+        // reason is a property of the trigger kind rather than of the delivery,
+        // so it is fixed here.  The handler and the reason are held by value:
+        // the callable is copied into the io_context when the event is raised,
+        // and that copy may run after the trigger handle it came from is
+        // destroyed, so it must not refer back to the trigger.
+        class ReasonedHandler
+        {
+        public:
+            ReasonedHandler(std::function<void(const std::string&)> handler,
+                            std::string reason)
+                : handler_(std::move(handler))
+                , reason_(std::move(reason))
+            {
+            }
+
+            void operator()() const { handler_(reason_); }
+
+        private:
+            std::function<void(const std::string&)> handler_;
+            std::string reason_;
+        };
     } // namespace
 
     // The trigger identifier is part of the name, so two trigger kinds never
@@ -878,7 +908,7 @@ namespace dqvn
         return "dqvn-node-" + trigger + "-" + std::to_string(pid);
     }
 
-    std::unique_ptr<DiagnosticTrigger>
+    std::unique_ptr<TriggerHandle>
     WindowsPlatform::install_named_trigger(const std::string& trigger,
                                            boost::asio::io_context& io,
                                            std::function<void()> handler) const
@@ -887,15 +917,32 @@ namespace dqvn
             throw std::invalid_argument(
                 "WindowsPlatform::install_named_trigger: empty handler");
         }
-        return std::unique_ptr<DiagnosticTrigger>(
+        return std::unique_ptr<TriggerHandle>(
             new WindowsNamedTrigger(io, trigger_event_name(trigger, pid()),
                                     std::move(handler)));
     }
 
-    std::unique_ptr<DiagnosticTrigger>
+    std::unique_ptr<TriggerHandle>
     WindowsPlatform::install_diagnostic_trigger(boost::asio::io_context& io,
                                                 std::function<void()> handler) const
     {
         return install_named_trigger(kTriggerDiagnosticDump, io, std::move(handler));
+    }
+
+    std::unique_ptr<TriggerHandle>
+    WindowsPlatform::install_shutdown_trigger(
+        boost::asio::io_context& io,
+        std::function<void(const std::string& reason)> handler) const
+    {
+        // The emptiness check is repeated here because the adapter below always
+        // yields a non-empty callable, which would hide an empty handler from
+        // the check in install_named_trigger().
+        if (!handler) {
+            throw std::invalid_argument(
+                "WindowsPlatform::install_shutdown_trigger: empty handler");
+        }
+        return install_named_trigger(
+            kTriggerCleanShutdown, io,
+            ReasonedHandler(std::move(handler), kCleanShutdownReason));
     }
 }

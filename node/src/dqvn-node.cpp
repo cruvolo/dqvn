@@ -4,12 +4,10 @@
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/address.hpp>
-#include <boost/asio/signal_set.hpp>
 #include <boost/program_options.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <chrono>
-#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -515,24 +513,17 @@ main(int argc, char* argv[])
         });
 
         // The daemon event loop: the TCP listener services incoming
-        // connections asynchronously, and a signal_set stops the loop on
-        // SIGINT/SIGTERM so the daemon shuts down cleanly.  io.run() blocks in
-        // the native reactor (epoll on Linux, kqueue on macOS) while idle, so
-        // the daemon burns no CPU between events.
+        // connections asynchronously, and the platform's shutdown trigger stops
+        // the loop on an operator's or a supervisor's request (SIGINT/SIGTERM
+        // on POSIX, the clean-shutdown named event on Windows) so the daemon
+        // shuts down cleanly.  io.run() blocks in the native reactor (epoll on
+        // Linux, kqueue on macOS) while idle, so the daemon burns no CPU
+        // between events.
         //
-        // The signal handler must be installed before the first log line
-        // below: whoever reads that line may act on it (e.g. a supervisor
-        // sending SIGTERM), and a signal delivered first would hit the default
+        // The handler must be installed before the first log line below:
+        // whoever reads that line may act on it (e.g. a supervisor sending
+        // SIGTERM), and a signal delivered first would hit the default
         // disposition and kill the daemon without cleanup.
-        // Heap-allocated on purpose, and deliberately not freed: destroying an
-        // io_context joins the resolver service's work thread, and that thread
-        // is inside getaddrinfo() for any lookup still in flight -- the IRC
-        // discovery clients resolve their server's hostname, and lookups recur
-        // after a failed connection.  On a host whose DNS is slow or
-        // unreachable that join outlives the shutdown, so the node lingers
-        // after SIGTERM instead of exiting (on a CI host with no usable DNS it
-        // stalls past any harness timeout and gets killed).  The process is
-        // ending anyway; the kernel reclaims the memory and the thread.
         // Heap-allocated on purpose, and deliberately not freed: destroying an
         // io_context joins the resolver service's work thread, and that thread
         // is inside getaddrinfo() for any lookup still in flight -- the IRC
@@ -546,33 +537,30 @@ main(int argc, char* argv[])
         // Owned here so the IRC peer clients live for the life of io_context;
         // they are destroyed (closing their sockets) after io.run() returns.
         std::vector<std::unique_ptr<dqvn::IrcClient>> irc_clients;
-        // The signal handler is created before the TcpServer and
+        // The shutdown handler is created before the TcpServer and
         // NodeNodeConnectionManager, so both use a pointer pattern.
         dqvn::node::TcpServer* server_ptr = nullptr;
         dqvn::node::NodeNodeConnectionManager* outbound_mgr_ptr = nullptr;
-        boost::asio::signal_set signals(io, SIGINT, SIGTERM);
-        signals.async_wait(
+        // `reason` names what asked for the shutdown: "SIGINT" or "SIGTERM" on
+        // POSIX, "shutdown event" on Windows.
+        const auto on_shutdown =
             [&io, &irc_clients, &server_ptr, &outbound_mgr_ptr]
-            (const boost::system::error_code& ec, int signum) {
-                if (ec)
-                    return;
-                const std::string sig_name =
-                    (signum == SIGINT ? "SIGINT" : "SIGTERM");
-                Log::info() << "received signal " << signum
-                            << " (" << sig_name << "); shutting down";
+            (const std::string& reason) {
+                Log::info() << "shutdown requested by " << reason
+                            << "; shutting down";
                 // Send QUIT on each IRC client, then goodbye_v1 on each TCP
                 // connection with shouldReconnect=false, then stop the loop.
                 for (const auto& client : irc_clients)
                     client->quit("node shutting down");
                 if (server_ptr)
                     server_ptr->close_all(
-                        "node shutting down (signal " + sig_name + ")",
+                        "node shutting down (" + reason + ")",
                         false);
                 if (outbound_mgr_ptr)
                     outbound_mgr_ptr->stop();
                 // The goodbyes those queued are written asynchronously, and a
                 // connection may still have had a frame in flight when the
-                // signal arrived.  Let the loop run on briefly so the final
+                // request arrived.  Let the loop run on briefly so the final
                 // frames reach the wire before it is stopped.  The wait is
                 // bounded: a peer that has stopped reading, or any other
                 // operation still outstanding, cannot hold shutdown open.
@@ -586,7 +574,11 @@ main(int argc, char* argv[])
                     Log::error() << "error while shutting down: " << e.what();
                 }
                 io.stop();
-            });
+            };
+        // The handle is held, never read: it keeps the trigger installed for
+        // the life of the node, and destroying it would uninstall the trigger.
+        const std::unique_ptr<dqvn::TriggerHandle> shutdown_trigger =
+            dqvn::Platform::instance().install_shutdown_trigger(io, on_shutdown);
 
         // The pid is read after daemonize() above, so in the default (daemon)
         // mode it is the daemon's pid, not that of the process the user
@@ -629,16 +621,17 @@ main(int argc, char* argv[])
         // caches exist and before any network I/O, so the signal's default
         // disposition (terminate) is replaced before the slow DNS and IRC
         // startup work begins, yet late enough that everything the dump
-        // reports is already constructed.  Windows has no user-defined signal,
-        // so the call throws there; that is reported at info and otherwise
-        // ignored, because a trigger the platform cannot provide must not stop
-        // the node from running.  Info rather than warn is deliberate: the
-        // absence is a permanent property of the platform, not a condition an
-        // operator can act on, and a warning would forever defeat --quiet
-        // (which by definition still shows warnings).  The handler swallows
-        // exceptions of its own: one escaping it would propagate out of
-        // io.run() and end the node.
-        std::unique_ptr<dqvn::DiagnosticTrigger> diagnostic_trigger;
+        // reports is already constructed.  Windows implements the trigger with
+        // a named event rather than a signal, so it installs there too; a
+        // platform that cannot provide the trigger throws instead, and that is
+        // reported at info and otherwise ignored, because a trigger the
+        // platform cannot provide must not stop the node from running.  Info
+        // rather than warn is deliberate: the absence is a permanent property
+        // of the platform, not a condition an operator can act on, and a
+        // warning would forever defeat --quiet (which by definition still
+        // shows warnings).  The handler swallows exceptions of its own: one
+        // escaping it would propagate out of io.run() and end the node.
+        std::unique_ptr<dqvn::TriggerHandle> diagnostic_trigger;
         try {
             const auto on_dump =
                 [node_state, &peer_cache, &client_cache] {

@@ -39,9 +39,13 @@ namespace dqvn
         std::vector<boost::asio::ip::address> resolve_dns(
             const std::string& hostname) const override;
         void daemonize() const override;
-        std::unique_ptr<DiagnosticTrigger>
+        std::unique_ptr<TriggerHandle>
         install_diagnostic_trigger(boost::asio::io_context& io,
                                    std::function<void()> handler) const override;
+        std::unique_ptr<TriggerHandle>
+        install_shutdown_trigger(
+            boost::asio::io_context& io,
+            std::function<void(const std::string& reason)> handler) const override;
 
         // The bare name (without the "Local\" namespace prefix) of the named
         // event for `trigger` in process `pid`: "dqvn-node-<trigger>-<pid>".
@@ -68,11 +72,12 @@ namespace dqvn
         // each time another process raises it.  Each call owns one event
         // object, so triggers with different names coexist; the platform's
         // install_* trigger methods (such as install_diagnostic_trigger())
-        // are thin wrappers that pass the matching trigger identifier.
+        // are thin wrappers that pass the matching trigger identifier and
+        // adapt the caller's handler to the trigger's own shape.
         // Throws std::invalid_argument for an empty handler or a malformed
         // trigger identifier, and std::runtime_error if the event cannot be
         // registered (including a second trigger of the same kind).
-        std::unique_ptr<DiagnosticTrigger>
+        std::unique_ptr<TriggerHandle>
         install_named_trigger(const std::string& trigger,
                               boost::asio::io_context& io,
                               std::function<void()> handler) const;

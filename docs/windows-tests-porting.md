@@ -145,9 +145,12 @@ relative to the repository root; function names are given because line numbers d
   (`WindowsNamedEvent`, see `lib/include/WindowsNamedEvent.h`): installation registers
   `Local\dqvn-node-dump-<pid>`, and the diagnostic suite raises it through
   `WindowsNamedEvent::raise_event()` instead of sending `SIGUSR1`.
+- `Platform::install_shutdown_trigger` is installed the same way on Windows, with the event
+  `Local\dqvn-node-shutdown-<pid>`. The daemon now asks the platform for both triggers instead of
+  wiring up `signal_set` itself; see "Implemented: the platform shutdown trigger" below.
 - Named triggers are per kind, not per process: `WindowsPlatform::trigger_event_name()` includes the
   trigger identifier (`dqvn-node-<trigger>-<pid>`) and `install_named_trigger()` installs one event
-  per kind, so the diagnostic dump, a future clean-shutdown trigger, and any others can be installed
+  per kind, so the diagnostic dump, the clean shutdown, and any others can be installed
   in the same process at once. Only a second trigger of the same kind collides.
 - Named events must not outlive the process that installed them: the kernel closes every handle at
   termination, there is no cleanup code to run, so the object disappears with the process. A test
@@ -158,6 +161,55 @@ relative to the repository root; function names are given because line numbers d
   that stop a daemon with `kill(pid, SIGTERM)` have no direct Windows equivalent.
 - `WindowsPlatform::is_root` returns `false`; tests that skip as root still run on Windows and must
   choose a Windows skip condition instead.
+
+## Implemented: the platform shutdown trigger
+
+The daemon's shutdown request now lives in the platform layer, next to the diagnostic trigger, so the
+node no longer names a signal itself. `Platform::install_shutdown_trigger(io, handler)` returns a
+handle that keeps the trigger installed, with the same lifetime and threading contract as
+`install_diagnostic_trigger`: `handler` runs on an io thread, and destroying the handle uninstalls
+the trigger. The handle interface was renamed from `DiagnosticTrigger` to `TriggerHandle`, because it
+now backs more than the dump.
+
+`handler` takes the reason the shutdown was requested, which the caller puts in its log line and in
+the reason it gives peers in its `goodbye_v1`:
+
+| Platform | Mechanism | Reason string |
+| --- | --- | --- |
+| Linux, macOS | `signal_set` on `SIGINT` and `SIGTERM` | `"SIGINT"` or `"SIGTERM"` |
+| Windows | named event `Local\dqvn-node-shutdown-<pid>` (trigger id `shutdown`) | `"shutdown event"` |
+
+Details worth knowing when porting the tests:
+
+- POSIX: both triggers share one `signal_set`-based base class (`SignalTrigger` in
+  `lib/src/PosixPlatform.cpp`), which re-arms the wait after every delivery; the diagnostic trigger
+  (SIGUSR1) and the shutdown trigger (SIGINT/SIGTERM) supply only their signals and what to do with
+  a delivery. `SIGINT` is the Ctrl-C path and `SIGTERM` the `kill <pid>`/supervisor path, as before,
+  and installing the trigger replaces the default disposition (terminate) of both.
+- Windows: the trigger is a named event and nothing else, so a delivery is a `post()` to the
+  io_context from the event's waiter thread. `ReasonedHandler` in `lib/src/WindowsPlatform.cpp`
+  adapts the reason-taking handler to the no-argument callable a named trigger posts; it holds the
+  handler and the reason by value, so a delivery that runs after the handle is destroyed is safe.
+- The node logs `shutdown requested by <reason>; shutting down` (the old line was
+  `received signal 15 (SIGTERM); shutting down`) and closes its connections with the reason
+  `node shutting down (<reason>)` (was `node shutting down (signal SIGTERM)`).
+  `testSignalShutdownSendsGoodbyeV1` asserts only that the reason contains `SIGTERM`, so it still
+  passes as written on POSIX.
+- Both platforms now reject an empty handler with `std::invalid_argument`, as the interface always
+  documented; the POSIX installers previously accepted one silently.
+
+Not done yet, deliberately:
+
+- No command line tool raises the events. The open question below asks for one, with a POSIX
+  implementation (signals) and a Windows one (named events); that is the next piece.
+- The test support layer still hard-kills a node on Windows (`process_windows.cpp`,
+  `request_graceful_stop()`), and no test raises the shutdown event, so
+  `testSignalShutdownSendsGoodbyeV1` still skips there.
+- Windows console control events (Ctrl-C, console close, logoff, system shutdown) are not wired to
+  the trigger, so a foreground node on Windows is still stopped by Ctrl-C without cleanup. Before
+  this change the node watched `SIGINT` and `SIGTERM` through `signal_set`, which reached the Ctrl-C
+  path but could never see a cross-process `SIGTERM`; a `SetConsoleCtrlHandler` routine is the fix,
+  as `docs/archive/windows-portability-and-signals.md` describes.
 
 ## Using Boost to avoid reinventing the abstractions
 
@@ -617,8 +669,12 @@ limitation for archives). Build the support code as its own static archive inste
 - **Line endings**: normalize `\r\n` to `\n` in captured child output, or open the child's stdout in
   binary mode. This affects exact-string assertions; `contains()` assertions are unaffected.
 - **Daemon termination**: see the three options above. The clean-shutdown test
-  (`testSignalShutdownSendsGoodbyeV1`) cannot pass as written on Windows; either add a Windows
-  shutdown channel or skip the test with a comment pointing to `docs/windows-portability-and-signals.md`.
+  (`testSignalShutdownSendsGoodbyeV1`) cannot pass as written on Windows today, because the test
+  support layer stops a node there by hard kill. The platform now installs the Windows half of the
+  shutdown channel (`install_shutdown_trigger`, see "Implemented: the platform shutdown trigger"
+  above), so what remains is the raising side: a command line tool for an operator, and a
+  `request_graceful_stop()` in the support layer that raises the named event. Until then, skip the
+  test with a comment pointing to `docs/archive/windows-portability-and-signals.md`.
 - **Diagnostic trigger**: `SIGUSR1` has no Windows equivalent; the Windows trigger is the named
   event described above. `test_platform_diagnostic.cpp` raises it through `WindowsNamedEvent` and
   asserts the handler runs on an io thread, and that a second trigger kind can be installed
@@ -718,6 +774,13 @@ limitation for archives). Build the support code as its own static archive inste
   posix implementation use signals (SIGTERM, SIGUSR1) and the windows implementation use named
   events.  Set the DACL for process termination to only allow the active user to terminate.  Use the
   correct event namespace.
+
+  STATUS (2026-11-16): the production half of this is in. `Platform::install_shutdown_trigger()`
+  installs SIGINT/SIGTERM on POSIX and the `shutdown` named event on Windows, and the node uses it
+  instead of wiring `signal_set` itself; see "Implemented: the platform shutdown trigger". Still to
+  come: the command line tool, and raising the event from the test support layer and the node tests.
+  The DACL and the event namespace (`Local\`, current logon session) are already in
+  `WindowsNamedEvent`.
 
 - Minimum Boost version: v1 is the 1.74 floor and works everywhere today. v2 appears in 1.81, is
   header-only through 1.85, and has the needed API by 1.83; 1.86+ requires linking `boost_process`.

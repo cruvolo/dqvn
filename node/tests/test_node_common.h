@@ -477,6 +477,20 @@ bool wait_for_file_contains(const std::string& path,
                             const std::string& needle,
                             int timeout_ms);
 
+// The lines of `text` that contain `needle`, each keeping its newline, so a
+// failure message can carry the relevant part of a node's captured output
+// rather than all of it.
+std::string lines_containing(const std::string& text, const std::string& needle);
+
+// A failure message for an assertion on the node's peer-cache file: what the
+// file holds now, the node's own record of the writes it made (PeerCache lines)
+// and of the peers it cached in memory (discovery lines).  A test that asserts
+// a peer is on disk then says why it was not: an address that was never
+// cached, a write that was deferred and never flushed (the cache coalesces
+// writes and the flush runs at shutdown, which Windows cannot reach -- see
+// docs/windows-tests-porting.md), or a write that failed.
+std::string peer_cache_report(const std::string& config_home, NodeProcess& proc);
+
 // True once the process at `pid` can no longer run: either it is gone or it
 // has become a zombie awaiting reaping by its parent.
 bool process_terminated(long pid);
