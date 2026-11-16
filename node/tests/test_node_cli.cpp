@@ -173,8 +173,20 @@ public:
             {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
              std::to_string(kTestPort)},
             home.path());
-        CPPUNIT_ASSERT(proc.wait_for_output("[debug]", 3000));
-        CPPUNIT_ASSERT(contains(proc.err(), "node debug logging enabled"));
+        // Wait for the node's own statement that the floor is debug, by name.
+        // Waiting for any "[debug]" record instead is satisfied earlier on
+        // Windows: installing the shutdown trigger logs at debug level before
+        // this line, and contains()/pid_from_log() below pump what has arrived
+        // rather than waiting, so they would race the rest of the node's
+        // startup.  The marker follows "dqvn-node starting (pid ...)", so
+        // waiting for it covers both.
+        CPPUNIT_ASSERT(proc.wait_for_output("node debug logging enabled", 3000));
+        // The record itself carries the debug tag, which is what --debug
+        // lowered the floor to, and it went to stderr, the sink this run asked
+        // for.
+        const std::string marker = lines_containing(proc.err(), "node debug logging enabled");
+        CPPUNIT_ASSERT_MESSAGE("the marker line is not tagged debug: " + marker,
+                               contains(marker, "[debug]"));
         CPPUNIT_ASSERT_EQUAL(proc.pid(), pid_from_log(proc.err()));
         CPPUNIT_ASSERT(proc.out().empty());
         proc.stop(2000);
