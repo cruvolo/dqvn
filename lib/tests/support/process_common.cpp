@@ -92,6 +92,21 @@ namespace dqvn_test
             }
         }
 
+        // Stop `pid` outright, the escalation for a process that did not act on
+        // the request.  A refusal (a process belonging to another user, which a
+        // test cannot hit for a process it spawned) is not raised here for the
+        // same reason request_shutdown_of() does not raise one: this is a
+        // teardown path, and the liveness poll that follows reports whether the
+        // process actually went away.
+        void
+        force_terminate_of(long pid)
+        {
+            try {
+                (void)dqvn::Platform::instance().force_terminate(pid);
+            } catch (const std::exception&) {
+            }
+        }
+
         // Normalize CRLF to LF in captured output.  On Windows the CRT text
         // mode of the child can emit \r\n for a plain \n, and several tests
         // compare exact lines.
@@ -302,10 +317,16 @@ namespace dqvn_test
             }
 
             if (running_) {
-                boost::system::error_code ec;
-                proc_->terminate(ec);
-                // SIGKILL/TerminateProcess is asynchronous; poll the handle
-                // until the exit is observed (which also reaps the child).
+                // The escalation an operator's tool performs, and the same one
+                // on both platforms: the child cannot refuse it, and whatever
+                // it reports afterwards is 137 rather than a code of its own
+                // (see Platform::force_terminate).  Boost's own terminate() is
+                // deliberately not used: it would report 260 on Windows instead
+                // of the platform's code, so a process stopped under a test and
+                // one stopped by the tool would look different.
+                force_terminate_of(static_cast<long>(proc_->id()));
+                // The stop is asynchronous; poll the handle until the exit is
+                // observed (which also reaps the child).
                 const auto deadline = std::chrono::steady_clock::now() +
                                       std::chrono::milliseconds(2000);
                 while (running_ && std::chrono::steady_clock::now() < deadline) {
@@ -563,10 +584,10 @@ namespace dqvn_test
         if (!detail::process_exists_impl(pid))
             return true;
 
-        // The platform's graceful request, then the hard kill if the process
-        // is still there: the same escalation an operator's tool performs, and
-        // the reason a node that takes the request exits cleanly while one that
-        // does not is stopped outright.
+        // The platform's graceful request, then the platform's hard kill if the
+        // process is still there: the same escalation an operator's tool
+        // performs, in the same order, so a node that takes the request exits
+        // cleanly while one that does not is stopped outright.
         request_shutdown_of(pid);
 
         constexpr int kStepMs = 25;
@@ -576,7 +597,7 @@ namespace dqvn_test
             sleep_ms(kStepMs);
         }
 
-        detail::hard_kill(pid);
+        force_terminate_of(pid);
         for (int elapsed = 0; elapsed < 1000; elapsed += kStepMs) {
             if (!detail::process_exists_impl(pid))
                 return true;

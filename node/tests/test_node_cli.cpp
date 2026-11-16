@@ -62,11 +62,12 @@ CPPUNIT_TEST_SUITE_REGISTRATION(UsageSuite);
 // it to the console).  The --debug/--quiet switches set the severity floor.
 // The console-routing tests use --foreground so the node does not detach, and
 // every test that spawns a live node stops it with stop() once the expected
-// output has been observed (SIGTERM on POSIX; Windows has no cross-process
-// SIGTERM, so stop() hard-kills there).  Each test points the node's config
-// directory at a private home, so the default configuration, the generated
-// node identity, and the log file it writes there never reach the operator's
-// real config directory.
+// output has been observed: that asks the platform for a clean shutdown
+// (SIGTERM on POSIX, the clean-shutdown named event on Windows), so the node
+// runs its shutdown path and exits 0 on either platform.  Each test points the
+// node's config directory at a private home, so the default configuration, the
+// generated node identity, and the log file it writes there never reach the
+// operator's real config directory.
 class LoggingSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(LoggingSuite);
@@ -105,7 +106,7 @@ public:
         CPPUNIT_ASSERT(daemon_pid > 0);
         // The daemon now runs a persistent event loop (the TCP listener).
         // Reap it so the test leaves no stray node holding port 16230.
-        CPPUNIT_ASSERT_MESSAGE("daemon did not exit after SIGTERM",
+        CPPUNIT_ASSERT_MESSAGE("daemon did not exit after the shutdown request",
                                wait_for_process_gone(daemon_pid, 5000));
     }
 

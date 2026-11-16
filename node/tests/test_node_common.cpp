@@ -304,6 +304,19 @@ peer_cache_report(const std::string& config_home, NodeProcess& proc)
     return report;
 }
 
+std::string
+shutdown_reason()
+{
+    // The strings are the interface contract on
+    // Platform::install_shutdown_trigger(): the signal name on POSIX and the
+    // event name on Windows.
+#if defined(_WIN32)
+    return "shutdown event";
+#else
+    return "SIGTERM";
+#endif
+}
+
 // True once the process at `pid` can no longer run: either it is gone or it
 // has become a zombie awaiting reaping by its parent.  Container inits often
 // never reap orphans, so a zombie is the closest observable state to "exited".

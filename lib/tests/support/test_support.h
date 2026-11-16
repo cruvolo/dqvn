@@ -117,13 +117,14 @@ namespace dqvn_test
         // signal reports 128 + signal number on POSIX.
         int wait_exit(int timeout_ms);
 
-        // Stop the process: ask the platform for a clean shutdown (SIGTERM on
-        // POSIX, the clean-shutdown named event on Windows), escalating to a
-        // hard kill if it lingers.  Returns the exit code.  A process that took
-        // the graceful request reports the code it chose (0 for a dqvn daemon);
-        // one that had to be killed reports 128 + signal number on POSIX, and
-        // 260 on Windows, the exit status Boost.Process passes to
-        // TerminateProcess, which is not a code the process chose.
+        // Stop the process: ask the platform for a clean shutdown
+        // (dqvn::Platform::request_shutdown(): SIGTERM on POSIX, the
+        // clean-shutdown named event on Windows), escalating to
+        // dqvn::Platform::force_terminate() if it lingers.  Returns the exit
+        // code.  A process that took the graceful request reports the code it
+        // chose (0 for a dqvn daemon); one that had to be killed reports 137,
+        // the code force_terminate() gives a process it stopped, on either
+        // platform.
         int terminate(int timeout_ms);
 
         // Pump the capture streams for up to timeout_ms (and check once for

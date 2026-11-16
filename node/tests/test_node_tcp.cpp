@@ -1716,15 +1716,6 @@ public:
 
     void testSignalShutdownSendsGoodbyeV1()
     {
-        // The shutdown request now reaches the node on Windows too (through the
-        // clean-shutdown named event), but the reason it reports there is
-        // "shutdown event" rather than "SIGTERM", which the assertion below
-        // pins.  Until that expectation is made platform-aware, the test stays
-        // on the platform whose reason string it asserts; see
-        // docs/windows-tests-porting.md.
-        if (!dqvn_test::supports_process_signals())
-            return;
-
         ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
             = test_keypair();
         TempConfigHome home;
@@ -1743,11 +1734,13 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established", 3000));
 
-        // Send SIGTERM directly to the node process.  The server's signal
-        // handler sends goodbye_v1 on each active connection (with
-        // shouldReconnect=false, reason including "SIGTERM"), then stops.
-        // The goodbye data is queued to the kernel TCP stack before
-        // io_context::stop() so the client receives it.
+        // Ask the node to shut down the way a supervisor or an operator's tool
+        // does, which is the platform's request: SIGTERM on POSIX, the
+        // clean-shutdown named event on Windows.  The node's handler sends
+        // goodbye_v1 on each active connection (with shouldReconnect=false and
+        // the reason naming what asked), then stops.  The goodbye data is
+        // queued to the kernel TCP stack before io_context::stop() so the
+        // client receives it.
         dqvn_test::terminate_process(proc.pid(), 5000);
 
         // Read the goodbye_v1 response.
@@ -1760,14 +1753,18 @@ public:
         const nlohmann::json payload =
             nlohmann::json::parse(std::string(raw.begin(), raw.end()));
         CPPUNIT_ASSERT(!payload.at("origin").get<std::string>().empty());
-        CPPUNIT_ASSERT(contains(payload.at("reason").get<std::string>(),
-                                "SIGTERM"));
+        // The reason names the request, which is the signal on POSIX and the
+        // event on Windows (see shutdown_reason()).
+        CPPUNIT_ASSERT_MESSAGE(
+            "goodbye reason: " + payload.at("reason").get<std::string>(),
+            contains(payload.at("reason").get<std::string>(),
+                     shutdown_reason()));
         CPPUNIT_ASSERT_EQUAL(false,
                              payload.at("shouldReconnect").get<bool>());
 
         client.close();
-        // The node is shutting down from our SIGTERM; wait for it to exit
-        // cleanly on its own rather than sending another SIGTERM.
+        // The node is shutting down from our request; wait for it to exit
+        // cleanly on its own rather than asking again.
         CPPUNIT_ASSERT_EQUAL(0, proc.wait_exit(5000));
     }
 

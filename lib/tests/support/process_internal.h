@@ -22,13 +22,6 @@ namespace dqvn_test
         // This process's id.
         long process_id_impl();
 
-        // Stop `pid` unconditionally (SIGKILL on POSIX, TerminateProcess on
-        // Windows).  The graceful request is not here: it goes through
-        // dqvn::Platform::request_shutdown(), which is the product's own path
-        // and works on both platforms, so the tests exercise what a daemon
-        // actually receives.
-        void hard_kill(long pid);
-
         // Whether `pid` can still run.  A POSIX zombie counts as terminated.
         bool process_exists_impl(long pid);
 

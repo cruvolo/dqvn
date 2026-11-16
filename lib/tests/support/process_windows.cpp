@@ -3,8 +3,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 // Test-support process operations that Boost.Process cannot provide: liveness
-// of a process the test did not spawn (the daemonized node), a hard kill, and
-// the diagnostic trigger.  The Windows implementation.
+// of a process the test did not spawn (the daemonized node) and the diagnostic
+// trigger.  The Windows implementation.
+//
+// Stopping a process is not here: both the graceful request and the hard kill
+// go through dqvn::Platform, so the tests drive what the product does rather
+// than a second mechanism that could drift from it.
 
 #include "process_internal.h"
 
@@ -24,21 +28,6 @@ namespace dqvn_test
         process_id_impl()
         {
             return static_cast<long>(::GetCurrentProcessId());
-        }
-
-        void
-        hard_kill(long pid)
-        {
-            // PROCESS_TERMINATE is enough: the test runs as the same user that
-            // spawned the process.  Wait a moment so the handle is not closed
-            // before the kernel has torn the process down.
-            HANDLE process = ::OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE,
-                                           static_cast<DWORD>(pid));
-            if (process == nullptr)
-                return;
-            (void)::TerminateProcess(process, 1);
-            (void)::WaitForSingleObject(process, 1000);
-            ::CloseHandle(process);
         }
 
         bool

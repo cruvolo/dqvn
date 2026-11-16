@@ -77,9 +77,10 @@ struct CommandResult
 // daemon: once it has started it runs its event loop (the TCP listener)
 // forever, so the tests cannot wait for it to exit on its own.  This wraps the
 // portable dqvn_test::ChildProcess -- which spawns the child, captures both
-// streams, and stops it (SIGTERM on POSIX, TerminateProcess on Windows) -- and
-// keeps the accessor names the suites already use.  It is movable but not
-// copyable; the wrapped child is stopped when this goes out of scope.
+// streams, and stops it (a clean shutdown request, then a hard kill if it
+// lingers, on both platforms) -- and keeps the accessor names the suites
+// already use.  It is movable but not copyable; the wrapped child is stopped
+// when this goes out of scope.
 class NodeProcess
 {
 public:
@@ -101,17 +102,18 @@ public:
     int wait_exit(int timeout_ms);
 
     // Stop the child and wait up to timeout_ms for it to exit.  Returns the
-    // exit code.  On Windows the child is hard-killed and reports 260, the
-    // exit status Boost.Process passes to TerminateProcess; tests use stop()
+    // exit code.  A child that had to be hard-killed reports 137, the code
+    // Platform::force_terminate() gives a process it stopped; tests use stop()
     // rather than assert on that value.
     int terminate(int timeout_ms);
 
-    // Stop a live node and assert the shutdown this platform can observe.
-    // POSIX sends SIGTERM, so the node runs its clean shutdown and must exit 0.
-    // Windows has no cross-process SIGTERM: the node is hard-killed, and its
-    // exit status says nothing about the node (see terminate()), so only that
-    // the process is gone is asserted.  A node that had already exited on its
-    // own must still report 0, so a crash near the end of a test is not hidden.
+    // Stop a live node and assert it shut down cleanly.  The request goes
+    // through dqvn::Platform::request_shutdown(), which is SIGTERM on POSIX and
+    // the clean-shutdown named event on Windows, so a node that was running
+    // runs its shutdown path and exits 0 on either platform.  A node that had
+    // already exited on its own must report 0 too, so a crash near the end of a
+    // test is not hidden; any other code means the request did not reach the
+    // node and it had to be killed, which is worth failing on.
     void stop(int timeout_ms = 2000);
 
     bool running() const { return child_.running(); }
@@ -487,9 +489,18 @@ std::string lines_containing(const std::string& text, const std::string& needle)
 // and of the peers it cached in memory (discovery lines).  A test that asserts
 // a peer is on disk then says why it was not: an address that was never
 // cached, a write that was deferred and never flushed (the cache coalesces
-// writes and the flush runs at shutdown, which Windows cannot reach -- see
-// docs/windows-tests-porting.md), or a write that failed.
+// writes and only a clean shutdown flushes the last of them, so a node stopped
+// with force_terminate() loses it), or a write that failed.
 std::string peer_cache_report(const std::string& config_home, NodeProcess& proc);
+
+// The reason a node reports for a shutdown it was asked for through the
+// platform, which is what it logs and what it puts in the reason of the
+// goodbye_v1 it sends peers: the signal that arrived on POSIX ("SIGTERM" for
+// the request a test or a tool sends), and the name of the event on Windows
+// ("shutdown event").  Tests that assert the reason read it from here rather
+// than hard-code one platform's string; the strings themselves are the contract
+// documented on Platform::install_shutdown_trigger().
+std::string shutdown_reason();
 
 // True once the process at `pid` can no longer run: either it is gone or it
 // has become a zombie awaiting reaping by its parent.

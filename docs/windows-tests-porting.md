@@ -222,22 +222,33 @@ Details worth knowing when porting the tests:
   checking the status, which is the only way to check that half without ending the test run.
 - The test support layer now asks through the platform rather than signalling directly:
   `terminate_process()`, `ChildProcess::terminate()` and `NodeProcess::stop()` all call
-  `Platform::request_shutdown()`, and `detail::request_graceful_stop()` is gone from
-  `process_posix.cpp`/`process_windows.cpp` along with the `#ifdef`-shaped difference it carried.
-  `supports_process_signals()` survives for one caller only, the diagnostic-trigger test's gate: it
-  now says whether SIGUSR1 can be raised, and says nothing about the shutdown path. A request that
-  cannot be delivered is not raised out of the support layer's teardown paths (one of them is a
-  destructor); it surfaces as the exit status the process reports instead.
+  `Platform::request_shutdown()` and escalate to `Platform::force_terminate()`, and
+  `detail::request_graceful_stop()` and `detail::hard_kill()` are gone from
+  `process_posix.cpp`/`process_windows.cpp`, along with the `#ifdef`-shaped differences they carried.
+  Boost's own `process::terminate()` is no longer used either: it reports 260 on Windows, so a child
+  stopped under a test would not look like one stopped by the operator's tool.  A killed child now
+  reports 137 on both platforms.  A request that cannot be delivered is not raised out of the
+  support layer's teardown paths (one of them is a destructor); it surfaces as the exit status the
+  process reports instead.
+- Audit: every cross-process shutdown request and terminate action in the tree now goes through the
+  platform.  The calls that stop a process are `PosixPlatform::request_shutdown`/`force_terminate`
+  (the only `kill()` that sends a signal to end one) and their Windows counterparts (the only
+  `TerminateProcess`), reached from the support layer above and, later, from the operator's tool.
+  What is deliberately not routed through it: the diagnostic dump trigger, which the support layer
+  still raises as `kill(pid, SIGUSR1)` because there is no `Platform` method for it yet (see below);
+  the IRC harness's own SIGINT/SIGTERM handler, which receives rather than requests; the
+  `std::_Exit(EXIT_FAILURE)` calls in the fatal-error paths and `daemonize()`'s detach, which end
+  *this* process rather than another one; and the `kill(pid, 0)`/`OpenProcess` liveness probes, which
+  are queries.
 
 Not done yet, deliberately:
 
 - No command line tool wraps this yet. The open question below asks for one, with a POSIX
   implementation (signals) and a Windows one (named events); the library half it calls is in place.
-- `testSignalShutdownSendsGoodbyeV1` still skips on Windows, but no longer because the request
-  cannot be delivered: the support layer sends it through `Platform::request_shutdown()`, so the
-  node runs its shutdown path there too. What the test pins is the reason string, which is
-  `"SIGTERM"` on POSIX and `"shutdown event"` on Windows; the gate lifts when that expectation is
-  made platform-aware.
+- The diagnostic dump trigger has no platform method, so the support layer raises it itself with
+  `kill(pid, SIGUSR1)`, and `supports_process_signals()` still reports whether that works. A
+  `Platform::request_diagnostic_dump(pid)` (raising the Windows dump event) would close the last gap
+  and let the node's dump test, the one test still gated on Windows, run there.
 - Windows console control events (Ctrl-C, console close, logoff, system shutdown) are not wired to
   the trigger, so a foreground node on Windows is still stopped by Ctrl-C without cleanup. Before
   this change the node watched `SIGINT` and `SIGTERM` through `signal_set`, which reached the Ctrl-C
@@ -702,12 +713,12 @@ limitation for archives). Build the support code as its own static archive inste
 
 - **Line endings**: normalize `\r\n` to `\n` in captured child output, or open the child's stdout in
   binary mode. This affects exact-string assertions; `contains()` assertions are unaffected.
-- **Daemon termination**: the three options above are settled -- option 3, the named event, is
-  implemented on both sides, and the test support asks a node to stop through
-  `Platform::request_shutdown()` on every platform. `NodeProcess::stop()` therefore asserts exit
-  status 0 unconditionally: a node that took the request exits 0, and a non-zero status now means
-  the request did not reach it, which is worth failing on. `testSignalShutdownSendsGoodbyeV1` is the
-  one test still gated, on the reason string it asserts (see above).
+- **Daemon termination**: settled -- the platform request stops a node on every platform, and the
+  test support uses it, so `NodeProcess::stop()` asserts exit status 0 unconditionally: a node that
+  took the request exits 0, and a non-zero status means the request did not reach it, which is worth
+  failing on. `testSignalShutdownSendsGoodbyeV1` runs on both platforms: it asserts the goodbye
+  reason through `dqvn_test::shutdown_reason()`, which is the signal name on POSIX and the event
+  name on Windows, rather than one platform's string.
 - **Diagnostic trigger**: `SIGUSR1` has no Windows equivalent; the Windows trigger is the named
   event described above. `test_platform_diagnostic.cpp` raises it through `WindowsNamedEvent` and
   asserts the handler runs on an io thread, and that a second trigger kind can be installed

@@ -408,8 +408,10 @@ DiagnosticTriggerSuite::testWindowsEventDoesNotSurviveProcess()
     // the triggers rely on.
     CPPUNIT_ASSERT(raiser.raise_event(event_name));
 
-    // Force-terminate the harness (TerminateProcess on Windows; it runs no
-    // cleanup) and confirm the process is gone.
+    // Force-terminate the harness -- through the support layer, which escalates
+    // to Platform::force_terminate() (TerminateProcess on Windows) once the
+    // shutdown request finds nothing listening, as it does here -- and confirm
+    // the process is gone.
     child.terminate(5000);
     CPPUNIT_ASSERT(!child.running());
 
