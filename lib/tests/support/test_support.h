@@ -117,11 +117,13 @@ namespace dqvn_test
         // signal reports 128 + signal number on POSIX.
         int wait_exit(int timeout_ms);
 
-        // Stop the process: SIGTERM on POSIX, escalating to SIGKILL if it
-        // lingers; TerminateProcess on Windows.  Returns the exit code.  On
-        // Windows a process stopped here reports 260, the exit status
-        // Boost.Process passes to TerminateProcess; it is not a code the
-        // process chose.
+        // Stop the process: ask the platform for a clean shutdown (SIGTERM on
+        // POSIX, the clean-shutdown named event on Windows), escalating to a
+        // hard kill if it lingers.  Returns the exit code.  A process that took
+        // the graceful request reports the code it chose (0 for a dqvn daemon);
+        // one that had to be killed reports 128 + signal number on POSIX, and
+        // 260 on Windows, the exit status Boost.Process passes to
+        // TerminateProcess, which is not a code the process chose.
         int terminate(int timeout_ms);
 
         // Pump the capture streams for up to timeout_ms (and check once for
@@ -158,9 +160,10 @@ namespace dqvn_test
     bool process_exists(long pid);
 
     // Ask the process at `pid` to shut down gracefully and wait up to
-    // timeout_ms for it to go away.  POSIX sends SIGTERM and escalates to
-    // SIGKILL; Windows terminates the process (there is no cross-process
-    // SIGTERM).  Returns true once the process is gone.
+    // timeout_ms for it to go away.  The request is the platform's own
+    // (dqvn::Platform::request_shutdown(): SIGTERM on POSIX, the clean-shutdown
+    // named event on Windows), and a process that does not act on it is killed.
+    // Returns true once the process is gone.
     bool terminate_process(long pid, int timeout_ms);
 
     // Ask the node at `pid` to write a diagnostic dump to its log.  POSIX
@@ -168,9 +171,12 @@ namespace dqvn_test
     // false there and the diagnostic tests skip.
     bool raise_diagnostic_trigger(long pid);
 
-    // Whether the platform can deliver a graceful shutdown request or a
-    // diagnostic trigger to a running process it did not spawn (SIGTERM and
-    // SIGUSR1 on POSIX; not on Windows).
+    // Whether the platform can raise the diagnostic trigger in a running
+    // process it did not spawn: SIGUSR1 on POSIX, and not on Windows, which has
+    // no user-defined signal (the node's dump trigger is a named event there,
+    // which the support layer does not raise yet).  The graceful shutdown does
+    // not need this: it goes through dqvn::Platform::request_shutdown(), which
+    // works on both platforms.
     bool supports_process_signals();
 
     // -----------------------------------------------------------------

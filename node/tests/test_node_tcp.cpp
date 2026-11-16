@@ -1716,9 +1716,12 @@ public:
 
     void testSignalShutdownSendsGoodbyeV1()
     {
-        // Windows has no cross-process SIGTERM, so the node cannot run the
-        // shutdown path whose goodbye_v1 this test inspects; see
-        // docs/archive/windows-portability-and-signals.md.
+        // The shutdown request now reaches the node on Windows too (through the
+        // clean-shutdown named event), but the reason it reports there is
+        // "shutdown event" rather than "SIGTERM", which the assertion below
+        // pins.  Until that expectation is made platform-aware, the test stays
+        // on the platform whose reason string it asserts; see
+        // docs/windows-tests-porting.md.
         if (!dqvn_test::supports_process_signals())
             return;
 

@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 // Test-support process operations that Boost.Process cannot provide: liveness
-// of a process the test did not spawn (the daemonized node), a graceful stop
-// request, and the diagnostic trigger.  The Windows implementation.
+// of a process the test did not spawn (the daemonized node), a hard kill, and
+// the diagnostic trigger.  The Windows implementation.
 
 #include "process_internal.h"
 
@@ -24,16 +24,6 @@ namespace dqvn_test
         process_id_impl()
         {
             return static_cast<long>(::GetCurrentProcessId());
-        }
-
-        bool
-        request_graceful_stop(long /*pid*/)
-        {
-            // Windows has no cross-process SIGTERM.  TerminateProcess (the
-            // hard kill) is the only mechanism, and the graceful shutdown path
-            // (goodbye_v1, log flush) is not reachable without a named event
-            // in the node; see docs/archive/windows-portability-and-signals.md.
-            return false;
         }
 
         void

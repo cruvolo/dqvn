@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 // Test-support process operations that Boost.Process cannot provide: liveness
-// of a process the test did not spawn (the daemonized node), a graceful stop
-// request, and the SIGUSR1 diagnostic trigger.  The POSIX implementation.
+// of a process the test did not spawn (the daemonized node), a hard kill, and
+// the SIGUSR1 diagnostic trigger.  The POSIX implementation.
 
 #include "process_internal.h"
 
@@ -25,14 +25,6 @@ namespace dqvn_test
         process_id_impl()
         {
             return static_cast<long>(::getpid());
-        }
-
-        bool
-        request_graceful_stop(long pid)
-        {
-            // SIGTERM is what the node's signal handler turns into a clean
-            // shutdown (goodbye_v1 on each connection, log flush).
-            return ::kill(static_cast<pid_t>(pid), SIGTERM) == 0;
         }
 
         void

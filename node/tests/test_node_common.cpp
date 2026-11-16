@@ -91,19 +91,16 @@ NodeProcess::stop(int timeout_ms)
     // Check for an exit that already happened before asking for a stop, so a
     // node that crashed is not mistaken for one this call terminated.
     child_.poll_exit();
-    const bool was_running = child_.running();
     const int code = child_.terminate(timeout_ms);
     CPPUNIT_ASSERT_MESSAGE("node is still running after terminate()", !child_.running());
-    // On Windows the graceful request does not exist, so the status of a node
-    // this call hard-killed is Boost.Process's TerminateProcess value and says
-    // nothing about the node.  A node that was already gone, and every node on
-    // POSIX (where SIGTERM is handled), must still report 0.
-    if (!was_running || dqvn_test::supports_process_signals()) {
-        CPPUNIT_ASSERT_EQUAL_MESSAGE("node did not shut down cleanly", 0, code);
-    } else if (was_running && !dqvn_test::supports_process_signals()) {
-        // 260 is from boost
-        CPPUNIT_ASSERT_EQUAL_MESSAGE("terminated node with unexpected return value", 260, code);
-    }
+    // A node that was asked to stop and took the request exits 0 on every
+    // platform: terminate() asks through dqvn::Platform::request_shutdown()
+    // (SIGTERM on POSIX, the clean-shutdown named event on Windows), and the
+    // node runs the shutdown path either way.  A node that had already exited
+    // on its own reports 0 too, so a crash near the end of a test is not
+    // hidden.  A non-zero code here means the request was not delivered and the
+    // process had to be killed, which is a defect worth failing on.
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("node did not shut down cleanly", 0, code);
 }
 
 // Run argv (argv[0] is the program path), capture stdout/stderr and the exit

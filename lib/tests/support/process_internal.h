@@ -22,13 +22,11 @@ namespace dqvn_test
         // This process's id.
         long process_id_impl();
 
-        // Ask `pid` to shut down gracefully (SIGTERM on POSIX).  Returns false
-        // when the platform has no such mechanism (Windows), so the caller
-        // falls back to a hard kill.
-        bool request_graceful_stop(long pid);
-
         // Stop `pid` unconditionally (SIGKILL on POSIX, TerminateProcess on
-        // Windows).
+        // Windows).  The graceful request is not here: it goes through
+        // dqvn::Platform::request_shutdown(), which is the product's own path
+        // and works on both platforms, so the tests exercise what a daemon
+        // actually receives.
         void hard_kill(long pid);
 
         // Whether `pid` can still run.  A POSIX zombie counts as terminated.
@@ -38,8 +36,11 @@ namespace dqvn_test
         // false when the platform has no equivalent (Windows).
         bool raise_diagnostic_trigger_impl(long pid);
 
-        // Whether request_graceful_stop() and raise_diagnostic_trigger_impl()
-        // do anything on this platform.
+        // Whether raise_diagnostic_trigger_impl() does anything on this
+        // platform.  The graceful shutdown no longer depends on this: it goes
+        // through dqvn::Platform::request_shutdown(), which every platform
+        // implements.  What remains signal-only is the diagnostic trigger,
+        // because the product has no platform method for it yet.
         bool supports_process_signals_impl();
 
         // Convert Boost's native exit status into the code the tests expect: a

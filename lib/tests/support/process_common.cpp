@@ -6,10 +6,13 @@
 //
 // This file is the whole implementation for both operating systems: Boost
 // selects its POSIX or Windows launcher at compile time, so the mechanics
-// (spawn, capture pipe, wait, terminate) need no per-OS branch.  Only the
-// pid-liveness and graceful-signal helpers, which Boost cannot provide for a
-// process this process did not spawn, live in process_posix.cpp and
-// process_windows.cpp.
+// (spawn, capture pipe, wait, terminate) need no per-OS branch.  The graceful
+// stop request is not one of them either: it goes through
+// dqvn::Platform::request_shutdown(), the product's own path, so a test asks a
+// daemon to stop exactly the way an operator's tool does.  What remains in
+// process_posix.cpp and process_windows.cpp is what Boost cannot provide for a
+// process this process did not spawn: pid liveness, a hard kill, and the
+// diagnostic trigger.
 //
 // Boost.Process v2 became a compiled library in Boost 1.86; the build detects
 // the installed version (tools/boost_version.sh) and adds the matching
@@ -23,6 +26,8 @@
 #include "test_support.h"
 
 #include "process_internal.h"
+
+#include "Platform.h"
 
 #include <algorithm>
 #include <array>
@@ -67,6 +72,25 @@ namespace dqvn_test
         // The interval between io_context slices while waiting.  Short enough
         // that a timeout is honoured closely, long enough not to spin a core.
         constexpr int kSliceMs = 10;
+
+        // Ask the platform to shut `pid` down cleanly, which is what an
+        // operator's tool or a supervisor does: SIGTERM on POSIX, and the
+        // clean-shutdown named event on Windows.  Both callers are teardown
+        // paths, one of them a destructor, so a refusal -- a process belonging
+        // to another user, which a test cannot hit for a process it spawned --
+        // is not raised here: the hard kill that follows stops the process
+        // either way, and a request that quietly did not land shows up as the
+        // exit code the process reports (a killed process, not one that shut
+        // down).
+        bool
+        request_shutdown_of(long pid)
+        {
+            try {
+                return dqvn::Platform::instance().request_shutdown(pid);
+            } catch (const std::exception&) {
+                return false;
+            }
+        }
 
         // Normalize CRLF to LF in captured output.  On Windows the CRT text
         // mode of the child can emit \r\n for a plain \n, and several tests
@@ -259,11 +283,14 @@ namespace dqvn_test
                 return exit_code_;
             }
 
-            // A graceful stop first: on POSIX that is SIGTERM, which the node
-            // turns into a clean shutdown (goodbye_v1, log flush).  Windows has
-            // no cross-process SIGTERM, so request_graceful_stop() reports
-            // false and the process is terminated below.
-            if (detail::request_graceful_stop(static_cast<long>(proc_->id()))) {
+            // A graceful stop first: the platform's own request, which is
+            // SIGTERM on POSIX and the clean-shutdown named event on Windows,
+            // so the child runs the shutdown path the product wires up
+            // (goodbye_v1, log flush, cache flush) when it installed the
+            // trigger.  A child that did not install one -- a harness, or a
+            // process that is not a dqvn daemon -- has nothing listening, and
+            // the hard kill below is what stops it.
+            if (request_shutdown_of(static_cast<long>(proc_->id()))) {
                 const auto deadline = std::chrono::steady_clock::now() +
                                       std::chrono::milliseconds(timeout_ms);
                 while (running_ && std::chrono::steady_clock::now() < deadline) {
@@ -536,7 +563,11 @@ namespace dqvn_test
         if (!detail::process_exists_impl(pid))
             return true;
 
-        detail::request_graceful_stop(pid);
+        // The platform's graceful request, then the hard kill if the process
+        // is still there: the same escalation an operator's tool performs, and
+        // the reason a node that takes the request exits cleanly while one that
+        // does not is stopped outright.
+        request_shutdown_of(pid);
 
         constexpr int kStepMs = 25;
         for (int elapsed = 0; elapsed < timeout_ms; elapsed += kStepMs) {
