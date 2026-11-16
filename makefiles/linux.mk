@@ -25,7 +25,7 @@ A:=.a
 O:=.o
 E:=
 
-CFLAGS += -fPIC -Wall -Wextra -Wpedantic -Werror
+CFLAGS += -fPIC -Wall -Wextra -Wpedantic
 # on low memory systems (size/speed compile-time tradeoff):
 # CFLAGS += --param ggc-min-expand=10 --param ggc-min-heapsize=8192
 CXXFLAGS += -xc++ -std=c++17
@@ -38,9 +38,9 @@ LDPATHVAR = LD_LIBRARY_PATH
 LDPATHSEP = :
 
 # debug options
-# no optimization, debug, want symbols
+# no optimization, debug, want symbols, treat warnings as errors
 ifeq ($(BUILD), debug)
-  CFLAGS += -O0 -g
+  CFLAGS += -O0 -g -Werror
   CPPFLAGS += -DDEBUG -UNDEBUG
 endif
 

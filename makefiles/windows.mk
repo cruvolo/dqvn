@@ -30,7 +30,7 @@ A:=.a
 O:=.o
 E:=.exe
 
-CFLAGS += -Wall -Wextra -Wpedantic -Werror
+CFLAGS += -Wall -Wextra -Wpedantic
 # Windows 10 APIs
 CFLAGS += -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00
 CXXFLAGS += -xc++ -std=c++17
@@ -50,9 +50,9 @@ LDPATHSEP = :
 
 
 # debug options
-# no optimization, debug, want symbols
+# no optimization, debug, want symbols, treat warnings as errors
 ifeq ($(BUILD), debug)
-  CFLAGS += -O0 -g
+  CFLAGS += -O0 -g -Werror
   CPPFLAGS += -DDEBUG -UNDEBUG
 endif
 

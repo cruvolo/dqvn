@@ -30,7 +30,7 @@ A:=.a
 O:=.o
 E:=
 
-CFLAGS += -fPIC -Wall -Wextra -Wpedantic -Werror
+CFLAGS += -fPIC -Wall -Wextra -Wpedantic
 CXXFLAGS += -xc++ -std=c++17
 
 SOFLAGS += -dynamiclib $(LDFLAGS)
@@ -40,9 +40,9 @@ LDPATHVAR = DYLD_LIBRARY_PATH
 LDPATHSEP = :
 
 # debug options
-# no optimization, debug, want symbols
+# no optimization, debug, want symbols, treat warnings as errors
 ifeq ($(BUILD), debug)
-  CFLAGS += -O0 -g
+  CFLAGS += -O0 -g -Werror
   CPPFLAGS += -DDEBUG -UNDEBUG
 endif
 
