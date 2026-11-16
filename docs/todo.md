@@ -1,11 +1,32 @@
 # Design questions To Do
 
+[ ] configurable message logging
+  - same format as on-the-wire messages:
+	ascii json with \n separators
+  - decorate header with:
+	- `_timestamp` (microseconds)
+	- `_connection_src_ip` = IP
+	- `_connection_src_port` = port
+	- `_connection_src_id` = id
+	- `_connection_dst_ip` = IP
+	- `_connection_dst_port` = port
+	- `_connection_dst_id` = id
+  - bitmasks for what to log
+	- separate values for incoming and outgoing
+	- 32-bit value to allow for future extension
+	- `b0000'0001` error
+	- `b0000'0010` ping/pong
+	- `b0000'0100` hello/goodbye/session
+	- `b0000'1000` peer discovery
+	- `b0001'0000` client requests/responses (subscriptions)
+	- `b0010'0000` qso submissions
+	- `b0100'0000` qsl records
+	- `b1000'0000` sharding
+
 [ ] configurable expiresAt maximum? Message::validate_without_signature()
 [ ] move private keys out of config file
 [ ] configurable permissions on config files, logs, etc.
 [ ] change HashProfile first year/last year to first date/last date
-[ ] change HashProfile to have nested params everywhere, allows easier changes
-    for a future hash algo that is not argon2id.
 [ ] how to prevent association of public key and callsign?  would reduce hash
     entropy significantly.
 [ ] are anti-spam measures impossible in principle?
@@ -37,6 +58,8 @@
    - Possible issue: client issues N messages in less than 1 second, before
      replies comes to N2, N3 or N4.  Need to prevent additional requests going
      out.
+[x] change HashProfile to have nested params everywhere, allows easier changes
+    for a future hash algo that is not argon2id.
 [x] envelope metadata to prevent modification in flight
 [x] envelope metadata to prevent replay attack
 [x] license decision - GPLv3/LGPL?  BSD 2 clause?
