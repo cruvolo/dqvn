@@ -581,35 +581,63 @@ namespace dqvn
             new SignalShutdownTrigger(io, std::move(handler)));
     }
 
+    namespace
+    {
+        // Reject a pid argument that cannot name the one process a caller
+        // means, before it reaches a system call.  The range check comes first
+        // for a reason: a pid that does not fit a pid_t would be truncated by
+        // kill() and land on an unrelated process, and a non-positive pid
+        // addresses a process group, so a request with one would stop the
+        // caller's own process group rather than the process it named.
+        void
+        check_pid_argument(int64_t target_pid, const char* caller)
+        {
+            if (target_pid <= 0 ||
+                target_pid > static_cast<int64_t>(std::numeric_limits<pid_t>::max())) {
+                throw std::invalid_argument(
+                    std::string(caller) + ": " + std::to_string(target_pid) +
+                    " is not a pid (it must be positive and fit a pid_t)");
+            }
+        }
+
+        // Deliver `signum` to `target_pid`, reported the way both process
+        // control methods document it: false when no process has that pid, so
+        // there is nobody to ask and the target is already gone rather than the
+        // request having failed; an exception for anything else (EPERM: a
+        // process belonging to another user), which a caller cannot act on
+        // without knowing why.  `signal_name` and `caller` are only for the
+        // error message.
+        bool
+        send_to_process(int64_t target_pid, int signum, const char* signal_name,
+                        const char* caller)
+        {
+            if (::kill(static_cast<pid_t>(target_pid), signum) == 0)
+                return true;
+            const int err = errno;
+            if (err == ESRCH)
+                return false;
+            throw std::runtime_error(
+                std::string(caller) + ": kill(" + std::to_string(target_pid) + ", " +
+                signal_name + ") failed: " + std::strerror(err));
+        }
+    }
+
     bool
     PosixPlatform::request_shutdown(int64_t target_pid) const
     {
-        // The range check comes before the cast: a pid that does not fit a
-        // pid_t would be truncated by the system call and land on an unrelated
-        // process, and a non-positive pid addresses a process group rather
-        // than the one process a caller here means.
-        if (target_pid <= 0 ||
-            target_pid > static_cast<int64_t>(std::numeric_limits<pid_t>::max())) {
-            throw std::invalid_argument(
-                "PosixPlatform::request_shutdown: " + std::to_string(target_pid) +
-                " is not a pid (it must be positive and fit a pid_t)");
-        }
+        const char* const caller = "PosixPlatform::request_shutdown";
+        check_pid_argument(target_pid, caller);
+        return send_to_process(target_pid, SIGTERM, "SIGTERM", caller);
+    }
 
-        if (::kill(static_cast<pid_t>(target_pid), SIGTERM) == 0)
-            return true;
-
-        // ESRCH means no process has that pid, so there is nobody to ask.  For
-        // a stop request that is the target already being gone rather than a
-        // failure, which is why it is reported as false rather than thrown.
-        const int err = errno;
-        if (err == ESRCH)
-            return false;
-
-        // Anything else (EPERM: another user's process) means the request
-        // could not be delivered, which the caller cannot act on without
-        // knowing why.
-        throw std::runtime_error(
-            "PosixPlatform::request_shutdown: kill(" + std::to_string(target_pid) +
-            ", SIGTERM) failed: " + std::strerror(err));
+    bool
+    PosixPlatform::force_terminate(int64_t target_pid) const
+    {
+        // SIGKILL cannot be caught, blocked, or ignored, so a process that has
+        // wedged its event loop -- or one that never installed a shutdown
+        // trigger at all -- still goes away.
+        const char* const caller = "PosixPlatform::force_terminate";
+        check_pid_argument(target_pid, caller);
+        return send_to_process(target_pid, SIGKILL, "SIGKILL", caller);
     }
 }

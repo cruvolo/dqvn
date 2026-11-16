@@ -47,6 +47,7 @@ namespace dqvn
             boost::asio::io_context& io,
             std::function<void(const std::string& reason)> handler) const override;
         bool request_shutdown(int64_t target_pid) const override;
+        bool force_terminate(int64_t target_pid) const override;
 
         // The bare name (without the "Local\" namespace prefix) of the named
         // event for `trigger` in process `pid`: "dqvn-node-<trigger>-<pid>".

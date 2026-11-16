@@ -373,6 +373,28 @@ namespace dqvn
         // in-process caller wants; `self_pid()` is how the default reaches it.
         virtual bool request_shutdown(int64_t target_pid = self_pid()) const = 0;
 
+        // Stop `target_pid`, this process by default, unconditionally: SIGKILL
+        // on Linux and macOS, TerminateProcess on Windows.  This is the
+        // escalation for a process that did not act on request_shutdown() (a
+        // wedged or deaf daemon), and the tool-facing counterpart of it.  A
+        // process stopped this way runs no cleanup: no handler, no goodbye to
+        // peers, no flush of whatever state it held.
+        //
+        // The stop is asynchronous: true means it was delivered, not that the
+        // target has finished exiting.  A process it stopped reports exit code
+        // 137 -- the shell convention for a process killed by SIGKILL -- on
+        // Windows too, where the code is one this implementation chooses
+        // rather than one the kernel reports, so a caller's expectation does
+        // not depend on the platform.
+        //
+        // Returns false when there is nothing to stop (no process with that
+        // pid, or one that has already exited), the same as
+        // request_shutdown().  Throws std::invalid_argument for a pid that
+        // cannot name one process, and std::runtime_error when the target
+        // exists but refused the stop (it belongs to another user, or -- on
+        // Windows -- the process could not be opened or terminated).
+        virtual bool force_terminate(int64_t target_pid = self_pid()) const = 0;
+
         // The platform's own pid, for use as a default argument: the context a
         // default argument is evaluated in has no object, so it cannot call the
         // `pid()` member directly.  Equivalent to instance().pid().

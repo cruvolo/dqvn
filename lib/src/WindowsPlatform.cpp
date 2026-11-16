@@ -884,6 +884,50 @@ namespace dqvn
             std::function<void(const std::string&)> handler_;
             std::string reason_;
         };
+        // The exit code force_terminate() passes to TerminateProcess.  Windows
+        // records whatever code it is given, so the implementation chooses one;
+        // 137 is the status a POSIX shell reports for a process killed by
+        // SIGKILL (128 + 9), which makes a force-terminated daemon look the
+        // same to a caller on either platform.  The support library passes the
+        // same value for its own hard kill.
+        constexpr UINT kForceTerminateExitCode = 137;
+
+        // Reject a pid argument that cannot name the one process a caller
+        // means, before it reaches a system call.  The upper bound is a DWORD
+        // for the same reason the POSIX side uses pid_t: it is the range
+        // OpenProcess() accepts, and a pid outside it cannot name a process.
+        void
+        check_pid_argument(int64_t target_pid, const char* caller)
+        {
+            if (target_pid <= 0 ||
+                target_pid > static_cast<int64_t>(std::numeric_limits<DWORD>::max())) {
+                throw std::invalid_argument(
+                    std::string(caller) + ": " + std::to_string(target_pid) +
+                    " is not a pid (it must be positive and fit a DWORD)");
+            }
+        }
+
+        // Open `pid` with the access `desired_access` asks for, reporting the
+        // two outcomes both process control methods document the same way: a
+        // null handle when no process has that pid (OpenProcess reports that as
+        // an invalid parameter, the Windows analog of ESRCH), and an exception
+        // for anything else (a process belonging to another user, most often an
+        // access denial).
+        HANDLE
+        open_process(int64_t target_pid, DWORD desired_access, const char* caller)
+        {
+            HANDLE process = ::OpenProcess(desired_access, FALSE,
+                                           static_cast<DWORD>(target_pid));
+            if (process != nullptr)
+                return process;
+            const DWORD error = ::GetLastError();
+            if (error == ERROR_INVALID_PARAMETER)
+                return nullptr;
+            throw std::runtime_error(
+                std::string(caller) + ": OpenProcess(" + std::to_string(target_pid) +
+                ") failed: error " +
+                std::to_string(static_cast<unsigned long>(error)));
+        }
     } // namespace
 
     // The trigger identifier is part of the name, so two trigger kinds never
@@ -949,18 +993,7 @@ namespace dqvn
     bool
     WindowsPlatform::request_shutdown(int64_t target_pid) const
     {
-        // A pid the event name could not spell as a process id is rejected for
-        // the same reason the POSIX side rejects it: it cannot name the single
-        // process the caller meant.  (The name carries the number as text, so
-        // nothing is truncated here, but a tool that works the same way on both
-        // platforms is worth more than accepting a range no Windows process
-        // ever occupies.)
-        if (target_pid <= 0 ||
-            target_pid > static_cast<int64_t>(std::numeric_limits<DWORD>::max())) {
-            throw std::invalid_argument(
-                "WindowsPlatform::request_shutdown: " + std::to_string(target_pid) +
-                " is not a pid (it must be positive and fit a DWORD)");
-        }
+        check_pid_argument(target_pid, "WindowsPlatform::request_shutdown");
 
         // Raising the trigger's event is the Windows analog of SIGTERM, and the
         // only way to ask a running daemon to stop here.  The daemon registered
@@ -972,5 +1005,33 @@ namespace dqvn
         WindowsNamedEvent raiser(WindowsNamedEvent::Scope::Local);
         return raiser.raise_event(
             trigger_event_name(kTriggerCleanShutdown, target_pid));
+    }
+
+    bool
+    WindowsPlatform::force_terminate(int64_t target_pid) const
+    {
+        // TerminateProcess cannot be refused by the target, so a process that
+        // has wedged its event loop -- or one that never installed a shutdown
+        // trigger at all -- still goes away.  PROCESS_TERMINATE is the only
+        // access needed: the interface reports delivery, not the target having
+        // finished exiting, so nothing here waits on the process.
+        const char* const caller = "WindowsPlatform::force_terminate";
+        check_pid_argument(target_pid, caller);
+
+        HANDLE process = open_process(target_pid, PROCESS_TERMINATE, caller);
+        if (process == nullptr)
+            return false;   // no process with that pid
+
+        const BOOL terminated =
+            ::TerminateProcess(process, kForceTerminateExitCode);
+        const DWORD error = terminated ? 0 : ::GetLastError();
+        ::CloseHandle(process);
+        if (!terminated) {
+            throw std::runtime_error(
+                std::string(caller) + ": TerminateProcess(" +
+                std::to_string(target_pid) + ") failed: error " +
+                std::to_string(static_cast<unsigned long>(error)));
+        }
+        return true;
     }
 }
