@@ -1718,7 +1718,7 @@ public:
     {
         // Windows has no cross-process SIGTERM, so the node cannot run the
         // shutdown path whose goodbye_v1 this test inspects; see
-        // docs/windows-portability-and-signals.md.
+        // docs/archive/windows-portability-and-signals.md.
         if (!dqvn_test::supports_process_signals())
             return;
 

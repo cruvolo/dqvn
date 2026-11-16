@@ -533,7 +533,7 @@ public:
     void testUnidentifiedConnectionsAreNotRetained()
     {
         // The diagnostic dump is raised with SIGUSR1, which Windows cannot
-        // deliver to another process; see docs/windows-portability-and-signals.md.
+        // deliver to another process; see docs/archive/windows-portability-and-signals.md.
         if (!dqvn_test::supports_process_signals())
             return;
 

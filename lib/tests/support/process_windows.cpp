@@ -32,7 +32,7 @@ namespace dqvn_test
             // Windows has no cross-process SIGTERM.  TerminateProcess (the
             // hard kill) is the only mechanism, and the graceful shutdown path
             // (goodbye_v1, log flush) is not reachable without a named event
-            // in the node; see docs/windows-portability-and-signals.md.
+            // in the node; see docs/archive/windows-portability-and-signals.md.
             return false;
         }
 

@@ -8,7 +8,7 @@ Windows under the MSYS2 UCRT64 environment, without regressing Linux or macOS. T
 test makefiles already gate the test binaries per OS (`TESTEXES_windows=`, `EXES_windows=`).
 
 This document inventories the POSIX-only code, proposes a portable test-support layer with per-OS
-implementations, and lays out a phased rollout. It complements `docs/windows-portability-and-signals.md`,
+implementations, and lays out a phased rollout. It complements `docs/archive/windows-portability-and-signals.md`,
 which covers the production signal/daemon behavior and should be read first.
 
 ## Inventory: POSIX-only use in the tests
@@ -255,7 +255,7 @@ Boost.Asio is already a project dependency and several suites already use it. It
   `error::would_block` in a deadline loop, replaces `poll(timeout)`/`select(timeout)`.
 - Signals: `boost::asio::signal_set`, already used by the node and the IRC harness. On Windows it
   observes only the CRT signals (Ctrl+C maps to `SIGINT`); `SIGUSR1` and cross-process `SIGTERM` are
-  not available. See `docs/windows-portability-and-signals.md`.
+  not available. See `docs/archive/windows-portability-and-signals.md`.
 
 On Windows, Asio's `connect_pipe()` (which Boost.Process uses to capture a child's stdout and
 stderr) names its pipe with `BCryptGenRandom()`, so the test link lines need `-lbcrypt`;
@@ -475,7 +475,7 @@ Most of the mechanics come from Boost, so the per-OS files are small:
   The plan recommends option 1 for the tests initially (the process stops, but the clean-shutdown
   assertion is skipped on Windows) and option 3 when the Windows shutdown path is implemented.
   Option 2 is a possible middle ground for a foreground node on a desktop, but it is fragile under
-  CI, where the step may have no console. `docs/windows-portability-and-signals.md` covers the
+  CI, where the step may have no console. `docs/archive/windows-portability-and-signals.md` covers the
   production side.
   `NodeProcess::stop()` implements option 1: it asserts the exit status is 0 only where a graceful
   stop exists, or when the node had already exited on its own (so a crash is still caught). On
@@ -748,7 +748,7 @@ limitation for archives). Build the support code as its own static archive inste
 
 ## References
 
-- `docs/windows-portability-and-signals.md`: production signal and daemon behavior, the
+- `docs/archive/windows-portability-and-signals.md`: production signal and daemon behavior, the
   `signal_set` limits on Windows, and the named-event diagnostic-trigger design.
 - Boost.Process v1 (available in 1.74):
   https://www.boost.org/doc/libs/1_74_0/doc/html/process.html
