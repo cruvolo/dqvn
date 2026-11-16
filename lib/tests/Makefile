@@ -50,8 +50,17 @@ dqvn-lib-test$E_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_p
 	test_connection_manager_selection.cpp
 dqvn-lib-test$E_OBJS = $(dqvn-lib-test$E_CXXFILES:.cpp=$O)
 dqvn-lib-test$E_LIBS_windows = -lbcrypt
-dqvn-lib-test$E_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO) \
-	$(LIB_DQVN_TESTSUPPORT) $(dqvn-lib-test$E_LIBS_$(OS))
+# $(LIB_DQVN_TESTSUPPORT) comes before $(LIB_DQVN) because it depends on it: the
+# support layer drives the product's own process control
+# (dqvn::Platform::request_shutdown() and friends).  GNU ld scans an archive
+# once, left to right, and only pulls a member that satisfies a symbol that is
+# undefined at that moment, so a library must follow what uses it.  On the
+# Windows build -ldqvn is an import library (libdqvn.dll.a), which is an
+# archive, so the order is load-bearing there; the Linux and macOS builds link
+# libdqvn.so, a shared object whose symbols stay available, which is why the
+# wrong order links there and fails only under mingw.
+dqvn-lib-test$E_LIBS = $(LIB_DQVN_TESTSUPPORT) $(LIB_CPPUNIT) $(LIB_BOOST_LOG) \
+	$(LIB_BOOST_ASIO) $(LIB_DQVN) $(dqvn-lib-test$E_LIBS_$(OS))
 dqvn-lib-test$E_LDPATH = $(LIB_DQVN_LDPATH)
 dqvn-lib-test$E_DEPS_windows = named-event-harness$E
 dqvn-lib-test$E_DEPS = $(LIB_DQVN_TESTSUPPORT_DEP) $(dqvn-lib-test$E_DEPS_$(OS))

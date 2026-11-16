@@ -27,7 +27,10 @@ dqvn-node-test$E_CXXFILES = test_node_main.cpp test_node_common.cpp test_node_cl
 	test_node_config.cpp test_node_discovery.cpp test_node_tcp.cpp test_node_peer.cpp \
 	test_node_capacity.cpp test_node_client_cache.cpp test_node_process.cpp
 dqvn-node-test$E_OBJS = $(dqvn-node-test$E_CXXFILES:.cpp=$O)
-dqvn-node-test$E_LIBS = $(LIB_DQVN) $(LIB_CPPUNIT) $(LIB_DQVN_TESTSUPPORT) $(LIB_BOOST_ASIO)
+# $(LIB_DQVN_TESTSUPPORT) comes before $(LIB_DQVN): the support archive depends
+# on libdqvn, and GNU ld scans an archive only once (see the note in
+# lib/tests/Makefile).
+dqvn-node-test$E_LIBS = $(LIB_DQVN_TESTSUPPORT) $(LIB_CPPUNIT) $(LIB_DQVN) $(LIB_BOOST_ASIO)
 dqvn-node-test$E_LDPATH = $(LIB_DQVN_LDPATH)
 dqvn-node-test$E_DEPS = $(LIB_DQVN_TESTSUPPORT_DEP)
 
@@ -40,7 +43,7 @@ EXES=dqvn-fuzzer$E
 
 dqvn-fuzzer$E_CXXFILES = dqvn-fuzzer.cpp
 dqvn-fuzzer$E_OBJS = $(dqvn-fuzzer$E_CXXFILES:.cpp=$O)
-dqvn-fuzzer$E_LIBS = $(LIB_DQVN) $(LIB_DQVN_TESTSUPPORT) $(LIB_BOOST_ASIO)
+dqvn-fuzzer$E_LIBS = $(LIB_DQVN_TESTSUPPORT) $(LIB_DQVN) $(LIB_BOOST_ASIO)
 dqvn-fuzzer$E_LDPATH = $(LIB_DQVN_LDPATH)
 dqvn-fuzzer$E_DEPS = $(LIB_DQVN_TESTSUPPORT_DEP)
 

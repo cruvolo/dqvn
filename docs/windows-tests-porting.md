@@ -633,7 +633,17 @@ limitation for archives). Build the support code as its own static archive inste
   `INCPATH += $(LIB_DQVN_TESTSUPPORT_INC)`, `_LIBS += $(LIB_DQVN_TESTSUPPORT)`, and
   `_DEPS += $(LIB_DQVN_TESTSUPPORT_DEP)`.
 - The archive is `.a` on every platform, so the archive path is the same. Its dependencies are
-  Boost.Process v2 and Boost.Asio plus the C++ standard library.
+  Boost.Process v2, Boost.Asio and -- since the support layer drives the product's own process
+  control -- `libdqvn` plus the C++ standard library.
+- **Link order is load-bearing on Windows**: a library must follow whatever uses it, because GNU ld
+  scans an archive once, left to right, and pulls a member only when it satisfies a symbol that is
+  undefined at that moment. `-ldqvn` is an import library on Windows (`libdqvn.dll.a`, an archive of
+  stubs), so the support archive's references to `dqvn::Platform::request_shutdown()` and friends
+  cannot pull the matching stubs once `-ldqvn` has been passed. Write
+  `$(LIB_DQVN_TESTSUPPORT)` before `$(LIB_DQVN)` in every link line that has both (the three test
+  binaries and the node fuzzer do). The Linux and macOS builds link `libdqvn.so`, a shared object
+  whose symbols stay available to later inputs, so the wrong order links there and fails only under
+  mingw -- which is how this got as far as CI.
 - Boost.Process **v2** is used, as the 1.83 floor was raised to provide it. v2 is header-only through
   Boost 1.85 and a compiled library from 1.86 on, so the link flag depends on the installed version.
   `makefiles/lib/boost_process.mk` runs `tools/boost_version.sh` and adds `-lboost_process`
