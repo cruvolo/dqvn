@@ -15,11 +15,12 @@
 // named event does not outlive the process that installed it.
 //
 // Platform::install_shutdown_trigger() shares this machinery (a signal_set on
-// POSIX, a named event on Windows) but is not exercised here yet: raising it
-// ends the process's reason to keep running, so its tests belong with a caller
-// that wants to shut down.  See docs/windows-tests-porting.md.
+// POSIX, a named event on Windows), and Platform::request_shutdown() sends the
+// request it receives; the ShutdownRequestSuite below covers that pair.  See
+// docs/windows-tests-porting.md.
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -74,6 +75,34 @@ public:
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(DiagnosticTriggerSuite);
+
+// Unit tests for the clean-shutdown pair: Platform::install_shutdown_trigger(),
+// which arranges for a request to run a handler on the event loop, and
+// Platform::request_shutdown(), which sends the request (SIGTERM on POSIX, the
+// shutdown named event on Windows).  They run on both platforms without a
+// branch: the reason string the trigger reports is the only documented
+// difference, and request_shutdown() reports the same outcomes on each.
+//
+// The tests are in-process: the trigger is installed here and the request is
+// sent to this process's own pid by default, so the whole path runs without a
+// second binary.  The pid still selects the target, which the unknown-pid case
+// asserts: a request aimed at a pid with no trigger reports false and leaves
+// this process's own handler untouched.
+class ShutdownRequestSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ShutdownRequestSuite);
+    CPPUNIT_TEST(testRequestShutdownInvokesHandler);
+    CPPUNIT_TEST(testRequestShutdownSelectsTargetPid);
+    CPPUNIT_TEST(testRequestShutdownRejectsUnusablePid);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testRequestShutdownInvokesHandler();
+    void testRequestShutdownSelectsTargetPid();
+    void testRequestShutdownRejectsUnusablePid();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(ShutdownRequestSuite);
 
 // Run the loop in short slices until `done` is true or `ms` elapses.  The
 // trigger re-arms after every delivery, so a single run_for() would always
@@ -454,3 +483,96 @@ DiagnosticTriggerSuite::testDestroyCancelsTrigger()
 }
 
 #endif
+
+// The cap on a wait for a delivered shutdown request to reach the handler.  The
+// signal or the event is raised from this process, so the latency is a reactor
+// turn, but the wait is bounded by this in case the handler never runs.
+static const std::chrono::milliseconds kRequestWait(500);
+
+// The reason the shutdown trigger reports on this platform, which is the string
+// install_shutdown_trigger() documents: the signal that arrived on POSIX, and
+// the name of the event on Windows.  The caller puts it in its log line and in
+// the reason it gives peers in its goodbye, so it is part of the interface.
+static std::string
+expected_shutdown_reason()
+{
+#if defined(_WIN32)
+    return "shutdown event";
+#else
+    return "SIGTERM";
+#endif
+}
+
+// A request sent to this process runs the handler installed here, with the
+// reason the platform documents.
+void
+ShutdownRequestSuite::testRequestShutdownInvokesHandler()
+{
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    int fired = 0;
+    std::string reason;
+    std::unique_ptr<dqvn::TriggerHandle> trigger =
+        dqvn::Platform::instance().install_shutdown_trigger(
+            io, [&fired, &reason](const std::string& reported) {
+                ++fired;
+                reason = reported;
+            });
+
+    // No pid: the default is this process, which is where the trigger is.
+    CPPUNIT_ASSERT(dqvn::Platform::instance().request_shutdown());
+    run_until(io, kRequestWait, [&fired] { return fired >= 1; });
+    CPPUNIT_ASSERT_EQUAL(1, fired);
+    CPPUNIT_ASSERT_EQUAL(expected_shutdown_reason(), reason);
+}
+
+// The pid selects the target.  A request aimed at a pid that has no trigger
+// reports false and delivers nothing here, and one aimed at this process's own
+// pid, given explicitly, reaches the handler the default argument would have
+// named.
+void
+ShutdownRequestSuite::testRequestShutdownSelectsTargetPid()
+{
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    int fired = 0;
+    std::unique_ptr<dqvn::TriggerHandle> trigger =
+        dqvn::Platform::instance().install_shutdown_trigger(
+            io, [&fired](const std::string&) { ++fired; });
+
+    // A pid no process can have: Linux caps pids at 2^22 by default and macOS
+    // at 99998, so 2^30 is past the limit on both (and still fits a pid_t, so
+    // it is a request that addresses nothing rather than a rejected value).
+    const int64_t unused_pid = int64_t(1) << 30;
+    CPPUNIT_ASSERT(!dqvn::Platform::instance().request_shutdown(unused_pid));
+
+    // Nothing was delivered here, which is what gives the false above its
+    // meaning: a request that ignored the pid and went to this process instead
+    // would have run the handler.  run_until() waits out the whole window on
+    // both platforms, so this is not a race that passes by returning early.
+    CPPUNIT_ASSERT(!run_until(io, kRequestWait, [&fired] { return fired >= 1; }));
+    CPPUNIT_ASSERT_EQUAL(0, fired);
+
+    CPPUNIT_ASSERT(dqvn::Platform::instance().request_shutdown(
+        dqvn::Platform::instance().pid()));
+    run_until(io, kRequestWait, [&fired] { return fired >= 1; });
+    CPPUNIT_ASSERT_EQUAL(1, fired);
+}
+
+// A value that cannot name one process is rejected rather than handed to the
+// system, where it would mean something else entirely: on POSIX a zero or
+// negative pid addresses a process group, so a request with one would stop the
+// caller's own process group (this test process among them), and a value past
+// the platform's pid range would be truncated and land on an unrelated
+// process.  No trigger is installed here, so a leak past the guard would take
+// the test run down rather than fail an assertion.
+void
+ShutdownRequestSuite::testRequestShutdownRejectsUnusablePid()
+{
+    CPPUNIT_ASSERT_THROW(dqvn::Platform::instance().request_shutdown(0),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Platform::instance().request_shutdown(-1),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::Platform::instance().request_shutdown(int64_t(1) << 40),
+                         std::invalid_argument);
+}

@@ -169,7 +169,7 @@ node no longer names a signal itself. `Platform::install_shutdown_trigger(io, ha
 handle that keeps the trigger installed, with the same lifetime and threading contract as
 `install_diagnostic_trigger`: `handler` runs on an io thread, and destroying the handle uninstalls
 the trigger. The handle interface was renamed from `DiagnosticTrigger` to `TriggerHandle`, because it
-now backs more than the dump.
+now backs more than the dump. The sending half is `Platform::request_shutdown(pid)`, covered below.
 
 `handler` takes the reason the shutdown was requested, which the caller puts in its log line and in
 the reason it gives peers in its `goodbye_v1`:
@@ -197,14 +197,27 @@ Details worth knowing when porting the tests:
   passes as written on POSIX.
 - Both platforms now reject an empty handler with `std::invalid_argument`, as the interface always
   documented; the POSIX installers previously accepted one silently.
+- `Platform::request_shutdown(pid)` is the sending half: it sends SIGTERM on POSIX and raises the
+  shutdown named event on Windows, both aimed at `pid` (this process by default, through the
+  `self_pid()` static helper a default argument needs). It returns false when nothing is listening
+  (no process with that pid, or no daemon with that pid), and throws `std::invalid_argument` for a
+  pid that cannot name one process: zero or negative (a process group on POSIX, which the tests
+  document as a request that would stop the caller's own group) or above the platform's pid range
+  (which a POSIX `kill()` would truncate onto an unrelated process). Its `std::runtime_error` case,
+  a target that exists but belongs to another user, is the one outcome the tests do not cover: it
+  needs a second user on the host.
+- The tests for both halves are `ShutdownRequestSuite` in `lib/tests/test_platform_diagnostic.cpp`,
+  next to the diagnostic trigger's tests, which they reuse the in-process signal/event plumbing from.
+  They install the trigger in the test process and send the request to its own pid, so they run
+  unchanged on both platforms; the unknown-pid case is what proves the pid selects the target.
 
 Not done yet, deliberately:
 
-- No command line tool raises the events. The open question below asks for one, with a POSIX
-  implementation (signals) and a Windows one (named events); that is the next piece.
+- No command line tool wraps this yet. The open question below asks for one, with a POSIX
+  implementation (signals) and a Windows one (named events); the library half it calls is in place.
 - The test support layer still hard-kills a node on Windows (`process_windows.cpp`,
-  `request_graceful_stop()`), and no test raises the shutdown event, so
-  `testSignalShutdownSendsGoodbyeV1` still skips there.
+  `request_graceful_stop()`), so `testSignalShutdownSendsGoodbyeV1` still skips there. Its Windows
+  branch becomes a call to `Platform::request_shutdown(pid)` once the support layer is changed.
 - Windows console control events (Ctrl-C, console close, logoff, system shutdown) are not wired to
   the trigger, so a foreground node on Windows is still stopped by Ctrl-C without cleanup. Before
   this change the node watched `SIGINT` and `SIGTERM` through `signal_set`, which reached the Ctrl-C
@@ -775,10 +788,11 @@ limitation for archives). Build the support code as its own static archive inste
   events.  Set the DACL for process termination to only allow the active user to terminate.  Use the
   correct event namespace.
 
-  STATUS (2026-11-16): the production half of this is in. `Platform::install_shutdown_trigger()`
-  installs SIGINT/SIGTERM on POSIX and the `shutdown` named event on Windows, and the node uses it
-  instead of wiring `signal_set` itself; see "Implemented: the platform shutdown trigger". Still to
-  come: the command line tool, and raising the event from the test support layer and the node tests.
+  STATUS (2026-11-16): the production half of this is in. The platform installs SIGINT/SIGTERM on
+  POSIX and the `shutdown` named event on Windows, `request_shutdown(pid)` sends the request to a
+  pid, and the node uses the trigger instead of wiring `signal_set` itself; see "Implemented: the
+  platform shutdown trigger". Still to come: the command line tool that wraps `request_shutdown()`,
+  and changing the test support layer (and with it the node tests that skip on Windows) to call it.
   The DACL and the event namespace (`Local\`, current logon session) are already in
   `WindowsNamedEvent`.
 

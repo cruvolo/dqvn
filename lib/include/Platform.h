@@ -346,6 +346,38 @@ namespace dqvn
             boost::asio::io_context& io,
             std::function<void(const std::string& reason)> handler) const = 0;
 
+        // Ask the process `target_pid`, this process by default, to shut down
+        // cleanly.  This is the sending half of install_shutdown_trigger(): it
+        // sends SIGTERM on Linux and macOS and raises the clean-shutdown named
+        // event on Windows, so whatever installed the trigger in the target
+        // runs its shutdown handler.  A supervisor, a test harness, or an
+        // operator's tool calls this to stop a running daemon, which may be any
+        // process that installed the trigger and need not be one this process
+        // started.
+        //
+        // The request is asynchronous: true means it was delivered, not that
+        // the target has finished shutting down.  It returns false when nothing
+        // is listening -- no process with that pid on POSIX, or no daemon with
+        // that pid on Windows -- which is the normal outcome for a stop request
+        // aimed at a process that has already exited, not an error.
+        //
+        // Throws std::invalid_argument when `target_pid` cannot name one
+        // process this platform could signal: a zero or negative pid addresses
+        // a process group on POSIX rather than a single process, and a value
+        // above the platform's pid range would be truncated by the system call
+        // and reach an unrelated process.  Throws std::runtime_error when the
+        // target exists but refused the request (it belongs to another user),
+        // so a caller can tell "nothing there" from "not allowed".
+        //
+        // Omitting the pid names this process, which is what a test or an
+        // in-process caller wants; `self_pid()` is how the default reaches it.
+        virtual bool request_shutdown(int64_t target_pid = self_pid()) const = 0;
+
+        // The platform's own pid, for use as a default argument: the context a
+        // default argument is evaluated in has no object, so it cannot call the
+        // `pid()` member directly.  Equivalent to instance().pid().
+        static int64_t self_pid();
+
         // The platform for the compile-time operating system.  This is the
         // only place the platform #ifdefs live; see Platform.cpp.
         static Platform& instance();

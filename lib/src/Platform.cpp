@@ -27,6 +27,15 @@ namespace dqvn
         return (std::filesystem::path(home) / "dqvn").string();
     }
 
+    int64_t
+    Platform::self_pid()
+    {
+        // The instance's own pid, reached through the singleton: a default
+        // argument is evaluated where the function is called, and that context
+        // has no object for a member function call (see the declaration).
+        return instance().pid();
+    }
+
     Platform&
     Platform::instance()
     {

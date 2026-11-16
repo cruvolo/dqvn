@@ -945,4 +945,32 @@ namespace dqvn
             kTriggerCleanShutdown, io,
             ReasonedHandler(std::move(handler), kCleanShutdownReason));
     }
+
+    bool
+    WindowsPlatform::request_shutdown(int64_t target_pid) const
+    {
+        // A pid the event name could not spell as a process id is rejected for
+        // the same reason the POSIX side rejects it: it cannot name the single
+        // process the caller meant.  (The name carries the number as text, so
+        // nothing is truncated here, but a tool that works the same way on both
+        // platforms is worth more than accepting a range no Windows process
+        // ever occupies.)
+        if (target_pid <= 0 ||
+            target_pid > static_cast<int64_t>(std::numeric_limits<DWORD>::max())) {
+            throw std::invalid_argument(
+                "WindowsPlatform::request_shutdown: " + std::to_string(target_pid) +
+                " is not a pid (it must be positive and fit a DWORD)");
+        }
+
+        // Raising the trigger's event is the Windows analog of SIGTERM, and the
+        // only way to ask a running daemon to stop here.  The daemon registered
+        // the event for its own pid, so the pid in the name is what selects the
+        // target; a pid that registered nothing reports false, the same as a
+        // POSIX kill() that finds no process.  A failure to open or signal an
+        // event that does exist (another user's daemon) propagates from
+        // raise_event() as std::runtime_error.
+        WindowsNamedEvent raiser(WindowsNamedEvent::Scope::Local);
+        return raiser.raise_event(
+            trigger_event_name(kTriggerCleanShutdown, target_pid));
+    }
 }

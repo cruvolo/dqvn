@@ -15,6 +15,7 @@
 #include <ctime>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -578,5 +579,37 @@ namespace dqvn
         }
         return std::unique_ptr<TriggerHandle>(
             new SignalShutdownTrigger(io, std::move(handler)));
+    }
+
+    bool
+    PosixPlatform::request_shutdown(int64_t target_pid) const
+    {
+        // The range check comes before the cast: a pid that does not fit a
+        // pid_t would be truncated by the system call and land on an unrelated
+        // process, and a non-positive pid addresses a process group rather
+        // than the one process a caller here means.
+        if (target_pid <= 0 ||
+            target_pid > static_cast<int64_t>(std::numeric_limits<pid_t>::max())) {
+            throw std::invalid_argument(
+                "PosixPlatform::request_shutdown: " + std::to_string(target_pid) +
+                " is not a pid (it must be positive and fit a pid_t)");
+        }
+
+        if (::kill(static_cast<pid_t>(target_pid), SIGTERM) == 0)
+            return true;
+
+        // ESRCH means no process has that pid, so there is nobody to ask.  For
+        // a stop request that is the target already being gone rather than a
+        // failure, which is why it is reported as false rather than thrown.
+        const int err = errno;
+        if (err == ESRCH)
+            return false;
+
+        // Anything else (EPERM: another user's process) means the request
+        // could not be delivered, which the caller cannot act on without
+        // knowing why.
+        throw std::runtime_error(
+            "PosixPlatform::request_shutdown: kill(" + std::to_string(target_pid) +
+            ", SIGTERM) failed: " + std::strerror(err));
     }
 }
