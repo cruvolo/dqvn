@@ -1014,8 +1014,8 @@ See [protocol.md](protocol.md).
  * Client sends QSO submissions to node
    * Uses initialTtlMultihop from config to set TTL
  * Node:
-   * Accept messages for QSO submission, store QSO records in in-memory hash
-     table
+   * Accept messages for QSO submission
+   * Stores QSO records on disk (see [docs/hash-storage.md](hash-storage.md) for plan)
    * Passes QSO messages to other peers
  * New nodes synchronize QSOs from existing nodes
 
@@ -1074,7 +1074,11 @@ See [protocol.md](protocol.md).
  * Client can update a QSO to change it's award information, but not the core
    matching fields; if core fields are changed, it's considered a different
    QSO.
+ * Client keeps a record of it's QSO submissions, and if the match hash already
+   was submitted, it creates a new QSO version
  * Node accepts new versions of QSOs, stored along side existing ones
+ * Node rejects QSO submissions with a version number that already exists
+   * This is part of the match hash collision detection process
  * QSL generation uses most recent version of QSO
  * If a QSL has already been generated, a new QSL will be generated upon QSO
    upload with updated award information
@@ -1083,14 +1087,18 @@ See [protocol.md](protocol.md).
 
  * Docker container for node
  * Debian package builds for lib, node, client (amd64/arm64)
+ * Linux appImage
  * Support for MacOS command line (needs maintainer)
+   * MacOS installable package / BREW?
  * Support for Win64 command line (needs maintainer)
+   * Windows installable package (unsigned)
  * ***ALPHA RELEASE***
 
 ### Milestone 12: Award tracking
 
  * Changes based on alpha feedback
  * Client enhanced for basic award tracking (DXCC, WAS, WAZ, etc.)
+   * e.g. 32 out of 50 states for WAS, etc.
  * Client queries nodes for QSL information
  * Nodes respond to QSL queries
 
@@ -1098,6 +1106,7 @@ See [protocol.md](protocol.md).
 
  * Design HTTP/JSON REST API for querying QSL records, award status, node
    status/health, network status/health
+ * Web interfaces joins the peer network and acts as a node?
  * Implement a lightweight web interface to query the API
 
 ### Milestone 14: Network hardening and testing
