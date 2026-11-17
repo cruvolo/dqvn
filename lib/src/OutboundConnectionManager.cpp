@@ -1477,6 +1477,13 @@ OutboundConnectionManager::finish_close(const std::string& reason)
     // written completes on its own.
     writes_->clear();
 
+    // The bytes of this connection's stream go with it.  The connection is
+    // over, so what the peer sent and the read loop did not consume means
+    // nothing to anyone; dropping it here keeps the buffer's contents tied to
+    // the connection they came from rather than to whatever attempt follows
+    // (try_next() drains it again for that reason).
+    read_buf_.consume(read_buf_.size());
+
     // A connection that discarded frames had a peer that stopped reading.
     if (writes_->discarded() > 0) {
         Log::warn() << "outbound connection manager: connection to "

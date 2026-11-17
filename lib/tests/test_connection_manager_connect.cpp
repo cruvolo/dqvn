@@ -52,6 +52,7 @@ class OutboundConnectSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testStaleHelloReadDoesNotFailNextAttempt);
     CPPUNIT_TEST(testTcpTimeoutDoesNotKillConnectedSocket);
     CPPUNIT_TEST(testHelloTimeoutDoesNotDropArrivedHello);
+    CPPUNIT_TEST(testLeftoverFrameDoesNotFeedNextAttempt);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -61,6 +62,7 @@ public:
     void testStaleHelloReadDoesNotFailNextAttempt();
     void testTcpTimeoutDoesNotKillConnectedSocket();
     void testHelloTimeoutDoesNotDropArrivedHello();
+    void testLeftoverFrameDoesNotFeedNextAttempt();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectSuite);
@@ -670,4 +672,122 @@ OutboundConnectSuite::testHelloTimeoutDoesNotDropArrivedHello()
     mgr->stop();
     listener.acceptor().close();
     server_thread.join();
+}
+
+void
+OutboundConnectSuite::testLeftoverFrameDoesNotFeedNextAttempt()
+{
+    using namespace dqvn;
+
+    // The peer dialed first sends two frames in one segment: the manager reads
+    // the first (a hello it must refuse) and the second is left in the read
+    // buffer when the attempt ends.  The manager then dials a second peer,
+    // which serves a valid hello.  A buffer that survives the attempt boundary
+    // hands the leftover to that second attempt: its hello read completes
+    // immediately from bytes the first peer sent, the parse fails, and the peer
+    // that would have answered properly is lost.
+    LoopbackListener bad(LoopbackListener::LowPort{});
+
+    // Re-created if the kernel hands it a port below the first peer's, which
+    // would reverse the dial order (see the stale-read test above).
+    std::optional<LoopbackListener> good;
+    for (int attempt = 0; attempt < 10
+         && (!good || good->port() <= bad.port()); ++attempt) {
+        good.emplace();
+    }
+    CPPUNIT_ASSERT_MESSAGE("the peer with the leftover must be dialed first",
+                           good->port() > bad.port());
+
+    ComponentState server_state = make_state("N_peernode1");
+
+    std::atomic<bool> release_server(false);
+    JoiningThread bad_thread([&bad, &release_server]() {
+        boost::asio::ip::tcp::socket sock(bad.io());
+        if (!accept_with_deadline(bad.acceptor(), sock, 10000))
+            return;
+        // One write, two lines: the first is read as this peer's hello and
+        // refused, the second stays in the manager's buffer.  Then hold the
+        // connection open so the attempt ends on its own terms.
+        const std::string two_frames = "not-a-hello-at-all\nleftover-frame\n";
+        boost::system::error_code ec;
+        boost::asio::write(sock, boost::asio::buffer(two_frames), ec);
+        wait_for_flag(release_server, 10000);
+    });
+
+    JoiningThread good_thread([&good, &server_state]() {
+        boost::asio::ip::tcp::socket sock(good->io());
+        if (!accept_with_deadline(good->acceptor(), sock, 10000))
+            return;
+        serve_hello(sock, server_state);
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-leftover-test");
+    scratch.cache().add("test", bad.peer());
+    scratch.cache().add("test", good->peer());
+
+    ComponentState state = make_state("C_testclient1");
+
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
+
+    bool handler_called = false;
+    bool handler_socket_null = true;
+    std::string handler_remote_id;
+    std::string handler_error;
+
+    LogCapture log(Severity::info);
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-leftover-test",
+               nlohmann::json::object(),
+               3,       // maxRetries
+               0,       // tcpTimeout (the first peer accepts at once)
+               60,      // maxClockSkew
+               5,       // helloTimeout (5s: the timeouts are not what this tests)
+               0,       // peerDiscoveryInterval (0 = disabled)
+               0,       // idlePingTimeout (0 = disabled)
+               0,       // pongTimeout (0 = disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> socket,
+                   std::string remote_id,
+                   std::string error) {
+                   handler_called = true;
+                   handler_socket_null = !socket;
+                   handler_remote_id = std::move(remote_id);
+                   handler_error = std::move(error);
+               });
+
+    // Bounded rather than io.run(): a regression that leaves the pass with work
+    // outstanding and no progress must fail this test rather than hang it.
+    io.run_for(std::chrono::seconds(20));
+
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called", handler_called);
+
+    // The first attempt really did refuse the first peer's frame.
+    const std::string log_text = log.text();
+    CPPUNIT_ASSERT_MESSAGE("the first peer's hello should have been refused",
+        log_text.find("attempt failed: bad hello") != std::string::npos);
+
+    CPPUNIT_ASSERT_MESSAGE(
+        "the second peer should have been reached, got: " + handler_error,
+        !handler_socket_null && handler_error.empty());
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the second peer's id",
+                                 std::string("N_peernode1"), handler_remote_id);
+
+    // The second attempt must have read the second peer's hello, not the first
+    // peer's leftover: the pass ends on the connection, not on an exhausted
+    // cache, and the leftover never became a second failure.
+    CPPUNIT_ASSERT_MESSAGE("the pass should not have ended exhausted",
+        log_text.find("no peers left to try") == std::string::npos);
+
+    // Clean up.
+    mgr->stop();
+    bad.acceptor().close();
+    good->acceptor().close();
+    release_server.store(true);
+    bad_thread.join();
+    good_thread.join();
 }
