@@ -419,10 +419,23 @@ OutboundConnectionManager::try_next()
     if (stopped_)
         return;
 
+    // A new attempt begins here.  Bumping the generation retires every handler
+    // still outstanding for the attempt that just ended (see attempt_gen_): its
+    // completions are either already queued or are delivered when its socket is
+    // closed, and neither may touch this attempt.
+    const uint64_t gen = ++attempt_gen_;
+    hello_grace_used_ = false;
+
     // Re-create the socket if it was reset after a failed attempt.
     if (!socket_) {
         socket_ = std::make_shared<boost::asio::ip::tcp::socket>(io_);
     }
+
+    // Drop whatever the previous attempt left in the buffer.  A read abandoned
+    // by fail_attempt() can have consumed bytes from the peer that failed, and
+    // this attempt's hello read would otherwise parse them as its own peer's
+    // hello (the read completes from the leftover and getline returns it).
+    read_buf_.consume(read_buf_.size());
 
     // A single selection pass makes at most maxRetries_ attempts.  This is not
     // a per-peer retry limit: a failed peer is skipped only until its
@@ -522,32 +535,35 @@ OutboundConnectionManager::try_next()
     // Arm the TCP connect timer.
     if (tcpTimeout_ > 0) {
         auto self = shared_from_this();
+        const uint64_t token = ++tcp_timer_gen_;
         tcp_timer_.expires_after(std::chrono::seconds(tcpTimeout_));
         tcp_timer_.async_wait(
-            [this, self](const boost::system::error_code& ec) {
-                if (!ec && !stopped_) {
-                    Log::warn() << "outbound connection manager: TCP connect timeout";
-                    // Close the socket so the pending async_connect completes
-                    // with an error; on_connect() will call fail_attempt()
-                    // where current_candidate_ is still valid.
-                    boost::system::error_code close_ec;
-                    writes_->clear();
-                    socket_->close(close_ec);
-                }
+            [this, self, gen, token](const boost::system::error_code& ec) {
+                on_tcp_timer(gen, token, ec);
             });
     }
 
     auto self = shared_from_this();
     socket_->async_connect(endpoint,
-        [this, self](const boost::system::error_code& ec) {
-            on_connect(ec);
+        [this, self, gen](const boost::system::error_code& ec) {
+            on_connect(gen, ec);
         });
 }
 
 void
-OutboundConnectionManager::on_connect(const boost::system::error_code& ec)
+OutboundConnectionManager::on_connect(uint64_t gen,
+                                      const boost::system::error_code& ec)
 {
-    if (stopped_)
+    // The attempt this connect belongs to has been replaced (fail_attempt()
+    // reset the socket and dialed the next peer, deferred completions run
+    // afterwards) or the manager has stopped.
+    if (stopped_ || !is_current_attempt(gen))
+        return;
+
+    // The socket was closed under an outstanding connect, which is how every
+    // teardown path ends one: the attempt is already finished, so this is not a
+    // connect failure to report.
+    if (ec == boost::asio::error::operation_aborted)
         return;
 
     if (ec) {
@@ -570,6 +586,42 @@ OutboundConnectionManager::on_connect(const boost::system::error_code& ec)
 
     // Read the peer's hello first.
     read_message();
+}
+
+void
+OutboundConnectionManager::on_tcp_timer(uint64_t gen,
+                                        uint64_t token,
+                                        const boost::system::error_code& ec)
+{
+    // A wait cancelled after the reactor had already queued its completion is
+    // delivered with no error, exactly as a genuine expiry: the token, not the
+    // error code, is what tells a timeout from a cancelled timeout.
+    if (ec || token != tcp_timer_gen_ || stopped_ || !is_current_attempt(gen))
+        return;
+
+    // The connect can have completed while its own completion was still queued
+    // behind this expiry, which is what a reactor wakeup carrying both of them
+    // produces.  A socket that is already connected did not time out: leave the
+    // attempt to on_connect(), which cancels this timer as it takes the socket.
+    if (socket_ && socket_->is_open()) {
+        boost::system::error_code connected_ec;
+        (void)socket_->remote_endpoint(connected_ec);
+        if (!connected_ec)
+            return;
+    }
+
+    Log::warn() << "outbound connection manager: TCP connect timeout";
+
+    // Close the socket so the pending async_connect completes, then fail the
+    // attempt here rather than leaving it to on_connect(): the completion that
+    // close produces is ignored by on_connect() (it is either stale or
+    // aborted), so nothing else would end the attempt.
+    boost::system::error_code close_ec;
+    writes_->clear();
+    if (socket_)
+        socket_->close(close_ec);
+
+    fail_attempt("TCP connect timeout");
 }
 
 void
@@ -616,17 +668,25 @@ OutboundConnectionManager::send_hello()
                  << " sent to " << remote_id_;
 
     auto self = shared_from_this();
-    send_message(msg, [this, self](const boost::system::error_code& ec,
-                                   std::size_t /*n*/) {
-        on_hello_written(ec, 0);
+    const uint64_t gen = attempt_gen_;
+    send_message(msg, [this, self, gen](const boost::system::error_code& ec,
+                                        std::size_t n) {
+        on_hello_written(gen, ec, n);
     });
 }
 
 void
-OutboundConnectionManager::on_hello_written(const boost::system::error_code& ec,
-                                             std::size_t /*n*/)
+OutboundConnectionManager::on_hello_written(uint64_t gen,
+                                            const boost::system::error_code& ec,
+                                            std::size_t /*n*/)
 {
-    if (stopped_)
+    if (stopped_ || !is_current_attempt(gen))
+        return;
+
+    // The socket was closed while our hello was queued for it (a teardown path
+    // ended the attempt, or the queue dropped the frame): the attempt has
+    // already been reported, so there is nothing to fail here.
+    if (ec == boost::asio::error::operation_aborted)
         return;
 
     if (ec) {
@@ -648,7 +708,7 @@ OutboundConnectionManager::on_hello_written(const boost::system::error_code& ec,
     if (peerDiscoveryInterval_ > 0) {
         Log::debug() << "outbound connection manager: arming discovery timer (interval="
                      << peerDiscoveryInterval_ << "s)";
-        on_discovery_timer(boost::system::error_code());
+        on_discovery_timer(gen, boost::system::error_code());
     }
 
     // Start the keepalive timer.  IdlePingTimeout_ > 0 means the
@@ -671,17 +731,17 @@ OutboundConnectionManager::read_message()
     if (stopped_)
         return;
 
+    const uint64_t gen = attempt_gen_;
+
     // Start the hello-receipt timer.
     if (helloTimeout_ > 0) {
         auto self = shared_from_this();
+        const uint64_t token = ++hello_timer_gen_;
         hello_timer_.expires_after(
             std::chrono::seconds(helloTimeout_));
         hello_timer_.async_wait(
-            [this, self](const boost::system::error_code& ec) {
-                if (!ec && !stopped_) {
-                    Log::warn() << "outbound connection manager: hello timeout";
-                    fail_attempt("hello timeout");
-                }
+            [this, self, gen, token](const boost::system::error_code& ec) {
+                on_hello_timer(gen, token, ec);
             });
     }
 
@@ -695,19 +755,82 @@ OutboundConnectionManager::read_message()
     auto self = shared_from_this();
     boost::asio::async_read_until(
         *socket_, read_buf_, '\n',
-        [this, self](const boost::system::error_code& ec, std::size_t /*n*/) {
-            on_message_read(ec, 0);
+        [this, self, gen](const boost::system::error_code& ec, std::size_t n) {
+            on_message_read(gen, ec, n);
         });
 }
 
 void
-OutboundConnectionManager::on_message_read(const boost::system::error_code& ec,
-                                            std::size_t /*n*/)
+OutboundConnectionManager::on_hello_timer(uint64_t gen,
+                                          uint64_t token,
+                                          const boost::system::error_code& ec)
 {
-    if (stopped_)
+    // See on_tcp_timer(): a completion the reactor had already queued when the
+    // wait was cancelled is delivered with no error, so only the token can tell
+    // a timeout from a cancelled timeout.
+    if (ec || token != hello_timer_gen_ || stopped_ || !is_current_attempt(gen))
         return;
 
-    // Cancel the hello timer -- we got a message.
+    // The peer's hello can already have arrived, unread, when this expiry runs:
+    // when the read completion and the expiry become ready in the same reactor
+    // wakeup, the batch is dispatched in queue order, and this handler can come
+    // first.  A peer that has sent something has answered in time, so give the
+    // outstanding read one extension to deliver it rather than failing the
+    // attempt -- the read itself reports a peer whose frame is unusable.  The
+    // extension is granted once per attempt, so a peer that dribbles a byte and
+    // stalls cannot hold the attempt open indefinitely.
+    if (!hello_grace_used_ && hello_pending()) {
+        hello_grace_used_ = true;
+        Log::debug() << "outbound connection manager: hello timeout reached with "
+                     << "data waiting; extending once";
+        auto self = shared_from_this();
+        const uint64_t grace_token = ++hello_timer_gen_;
+        hello_timer_.expires_after(std::chrono::seconds(kHelloGraceSeconds));
+        hello_timer_.async_wait(
+            [this, self, gen, grace_token](const boost::system::error_code& ec2) {
+                on_hello_timer(gen, grace_token, ec2);
+            });
+        return;
+    }
+
+    Log::warn() << "outbound connection manager: hello timeout";
+    fail_attempt("hello timeout");
+}
+
+bool
+OutboundConnectionManager::hello_pending() const
+{
+    // Bytes already read into the buffer are part of the peer's answer: the
+    // outstanding read is the one that will deliver the rest.
+    if (read_buf_.size() > 0)
+        return true;
+
+    if (!socket_ || !socket_->is_open())
+        return false;
+
+    boost::system::error_code ec;
+    return socket_->available(ec) > 0 && !ec;
+}
+
+void
+OutboundConnectionManager::on_message_read(uint64_t gen,
+                                           const boost::system::error_code& ec,
+                                           std::size_t /*n*/)
+{
+    // An abandoned read of an attempt that has been replaced: fail_attempt()
+    // closed the socket and try_next() dialed the next peer before this
+    // completed, so this is that earlier attempt's read, not this one's.
+    if (stopped_ || !is_current_attempt(gen))
+        return;
+
+    // The socket was closed under the read, which is how a teardown path ends
+    // an attempt: it has already been reported, and must not be failed twice.
+    if (ec == boost::asio::error::operation_aborted)
+        return;
+
+    // Cancel the hello timer -- we got a message.  The cancel invalidates the
+    // armed wait, so a hello expiry the reactor has already queued cannot fail
+    // this attempt after the hello has been read.
     cancel_hello_timer();
 
     if (ec) {
@@ -799,18 +922,30 @@ OutboundConnectionManager::start_established_read()
     }
 
     auto self = shared_from_this();
+    const uint64_t gen = attempt_gen_;
     boost::asio::async_read_until(
         *socket_, read_buf_, '\n',
-        [this, self](const boost::system::error_code& ec, std::size_t n) {
-            on_established_read(ec, n);
+        [this, self, gen](const boost::system::error_code& ec, std::size_t n) {
+            on_established_read(gen, ec, n);
         });
 }
 
 void
-OutboundConnectionManager::on_established_read(const boost::system::error_code& ec,
-                                                std::size_t /*n*/)
+OutboundConnectionManager::on_established_read(uint64_t gen,
+                                               const boost::system::error_code& ec,
+                                               std::size_t /*n*/)
 {
-    if (stopped_)
+    // A read left over from a connection that has been replaced must not close
+    // the socket of the attempt that replaced it (finish_close() closes
+    // whatever socket_ is at the time).
+    //
+    // Unlike the handshake handlers, an aborted read is not ignored here: the
+    // paths that close the socket for their own reasons (the owner's stop() and
+    // close_with_goodbye()) have set stopped_ and are caught above, so a read
+    // cancelled past that point is one the owner must be told has ended (the
+    // established connection also has a caller that may close the socket it was
+    // handed).
+    if (stopped_ || !is_current_attempt(gen))
         return;
 
     if (ec) {
@@ -1304,14 +1439,25 @@ OutboundConnectionManager::send_goodbye_and_close(
         // so the frame reaches the wire (or fails) before the socket goes.
         // The callback runs either way, so the connection is always torn down.
         auto self = shared_from_this();
+        const uint64_t gen = attempt_gen_;
         send_message(msg,
-                     [this, self, reason](const boost::system::error_code& ec,
-                                          std::size_t /*n*/) {
+                     [this, self, gen, reason](const boost::system::error_code& ec,
+                                               std::size_t /*n*/) {
                          if (ec) {
                              Log::debug()
                                  << "outbound connection manager: goodbye_v1 "
                                     "not written: " << ec.message();
                          }
+                         // A goodbye written for a connection that has since
+                         // been replaced must not close the socket that
+                         // replaced it: finish_close() shuts down whatever
+                         // socket_ is when it runs.  Only the generation says
+                         // that: stop() and close_with_goodbye(), the owner's
+                         // own teardown, set stopped_ before queueing this
+                         // goodbye, and closing the socket is exactly what they
+                         // are waiting for.
+                         if (!is_current_attempt(gen))
+                             return;
                          finish_close(reason);
                      });
         return;
@@ -1844,12 +1990,20 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
 void
 OutboundConnectionManager::cancel_hello_timer()
 {
+    // Invalidate the outstanding wait's token as well as cancelling it: a
+    // completion the reactor has already queued cannot be recalled by the
+    // cancel, and it is delivered with no error, so the handler it reaches
+    // would otherwise read as a genuine expiry.
+    ++hello_timer_gen_;
     hello_timer_.cancel();
 }
 
 void
 OutboundConnectionManager::cancel_tcp_timer()
 {
+    // See cancel_hello_timer(): the token, not the cancel, is what a queued
+    // completion is recognised by.
+    ++tcp_timer_gen_;
     tcp_timer_.cancel();
 }
 
@@ -1866,18 +2020,20 @@ OutboundConnectionManager::start_discovery_timer()
         return;
 
     auto self = shared_from_this();
+    const uint64_t gen = attempt_gen_;
     discovery_timer_.expires_after(
         std::chrono::seconds(peerDiscoveryInterval_));
     discovery_timer_.async_wait(
-        [this, self](const boost::system::error_code& ec) {
-            on_discovery_timer(ec);
+        [this, self, gen](const boost::system::error_code& ec) {
+            on_discovery_timer(gen, ec);
         });
 }
 
 void
-OutboundConnectionManager::on_discovery_timer(const boost::system::error_code& ec)
+OutboundConnectionManager::on_discovery_timer(uint64_t gen,
+                                              const boost::system::error_code& ec)
 {
-    if (ec || stopped_)
+    if (ec || stopped_ || !is_current_attempt(gen))
         return;
 
     // Find the current peer's Connection entry to check the timestamp.
@@ -1906,9 +2062,9 @@ OutboundConnectionManager::on_discovery_timer(const boost::system::error_code& e
         it->discovery_req_sent_at = now;
 
         auto self = shared_from_this();
-        send_message(msg, [this, self](const boost::system::error_code& ec,
-                                       std::size_t /*n*/) {
-            on_discovery_written(ec, 0);
+        send_message(msg, [this, self, gen](const boost::system::error_code& ec,
+                                            std::size_t n) {
+            on_discovery_written(gen, ec, n);
         });
     }
 
@@ -1917,9 +2073,13 @@ OutboundConnectionManager::on_discovery_timer(const boost::system::error_code& e
 }
 
 void
-OutboundConnectionManager::on_discovery_written(const boost::system::error_code& ec,
-                                                 std::size_t /*n*/)
+OutboundConnectionManager::on_discovery_written(uint64_t gen,
+                                                const boost::system::error_code& ec,
+                                                std::size_t /*n*/)
 {
+    if (stopped_ || !is_current_attempt(gen))
+        return;
+
     if (ec && ec != boost::asio::error::operation_aborted) {
         Log::warn() << "outbound connection manager: write discovery request failed: "
                     << ec.message();
@@ -1934,18 +2094,20 @@ OutboundConnectionManager::start_keepalive_timer()
         return;
 
     auto self = shared_from_this();
+    const uint64_t gen = attempt_gen_;
     keepalive_timer_.expires_after(
         std::chrono::seconds(keepalive_.poll_interval_seconds()));
     keepalive_timer_.async_wait(
-        [this, self](const boost::system::error_code& ec) {
-            on_keepalive_timer(ec);
+        [this, self, gen](const boost::system::error_code& ec) {
+            on_keepalive_timer(gen, ec);
         });
 }
 
 void
-OutboundConnectionManager::on_keepalive_timer(const boost::system::error_code& ec)
+OutboundConnectionManager::on_keepalive_timer(uint64_t gen,
+                                              const boost::system::error_code& ec)
 {
-    if (ec || stopped_)
+    if (ec || stopped_ || !is_current_attempt(gen))
         return;
 
     const auto now = dqvn::now();

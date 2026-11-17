@@ -4,7 +4,8 @@
 
 // The established connection: keepalive ping/pong, the subscribeReq_v1 the
 // client sends after the handshake, how the manager reports the end of a
-// connection, and what happens when a peer stops reading.
+// connection, what an owner-initiated stop() closes, and what happens when a
+// peer stops reading.
 
 #include "test_connection_manager_common.h"
 
@@ -36,6 +37,7 @@ class OutboundSessionSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testOutboundPingPong);
     CPPUNIT_TEST(testSubscribeReqSentAfterHandshake);
     CPPUNIT_TEST(testDisconnectHandlerOnPeerClose);
+    CPPUNIT_TEST(testStopClosesEstablishedConnection);
     CPPUNIT_TEST(testSendMessageAfterDisconnectIsSafe);
     CPPUNIT_TEST(testStuffedQueueStillClosesOnPongTimeout);
     CPPUNIT_TEST(testSendMessageValidatesOutgoingFrame);
@@ -45,6 +47,7 @@ public:
     void testOutboundPingPong();
     void testSubscribeReqSentAfterHandshake();
     void testDisconnectHandlerOnPeerClose();
+    void testStopClosesEstablishedConnection();
     void testSendMessageAfterDisconnectIsSafe();
     void testStuffedQueueStillClosesOnPongTimeout();
     void testSendMessageValidatesOutgoingFrame();
@@ -405,6 +408,97 @@ OutboundSessionSuite::testDisconnectHandlerOnPeerClose()
 
     mgr->stop();
     listener.acceptor().close();
+    server_thread.join();
+}
+
+void
+OutboundSessionSuite::testStopClosesEstablishedConnection()
+{
+    using namespace dqvn;
+
+    // An owner that ends a connection itself calls stop() (or
+    // close_with_goodbye()), and the connection must go with it: the goodbye is
+    // written first, and then the socket is closed, which is what releases the
+    // descriptor, the frames still queued for it and the manager's reference.
+    // The owner here ends the connection from inside the connect handler, the
+    // way a node drops one it has decided against, and the peer holds its own
+    // end open throughout, so the manager's socket is closed by its own
+    // teardown and by nothing else.
+    LoopbackListener listener;
+
+    ComponentState server_state = make_state("N_stopserver1");
+
+    std::atomic<bool> release_server(false);
+    JoiningThread server_thread([&listener, &server_state, &release_server]() {
+        boost::asio::ip::tcp::socket sock(listener.io());
+        if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+            return;
+        if (!serve_hello(sock, server_state))
+            return;
+        // Hold the connection open: the manager's side is closed by stop(), not
+        // by the peer's end going away.  Both waits are bounded, so a teardown
+        // that fails to close the socket fails the test instead of hanging it.
+        wait_for_flag(release_server, 10000);
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-stop-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_testclient1");
+
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
+
+    bool handler_called = false;
+    int disconnect_calls = 0;
+    std::shared_ptr<boost::asio::ip::tcp::socket> handed_socket;
+    mgr->set_disconnect_handler([&](const std::string& /*reason*/) {
+        ++disconnect_calls;
+    });
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-stop-test",
+               nlohmann::json::object(),
+               0,       // maxRetries
+               1,       // tcpTimeout
+               60,      // maxClockSkew
+               10,      // helloTimeout (should never fire)
+               0,       // peerDiscoveryInterval (0 = disabled)
+               0,       // idlePingTimeout (0 = disabled)
+               0,       // pongTimeout (0 = disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> socket,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   handler_called = true;
+                   CPPUNIT_ASSERT(error.empty());
+                   handed_socket = std::move(socket);
+                   // The owner has decided against this connection.
+                   mgr->stop();
+               });
+
+    // Bounded rather than io.run(): a teardown that failed to close the socket
+    // leaves the established read armed, and this test must report that as a
+    // failure instead of hanging on it.
+    io.run_for(std::chrono::seconds(5));
+
+    CPPUNIT_ASSERT_MESSAGE("connect handler should have been called",
+                           handler_called);
+    CPPUNIT_ASSERT_MESSAGE("the socket should have been handed over",
+                           handed_socket != nullptr);
+    CPPUNIT_ASSERT_MESSAGE(
+        "stop() should have closed the connection's socket",
+        !handed_socket->is_open());
+    CPPUNIT_ASSERT_MESSAGE(
+        "an owner-initiated stop is not a disconnect to report back to it",
+        disconnect_calls == 0);
+
+    // Clean up.
+    listener.acceptor().close();
+    release_server.store(true);
     server_thread.join();
 }
 

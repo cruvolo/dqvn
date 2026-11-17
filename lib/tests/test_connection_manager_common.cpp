@@ -7,7 +7,12 @@
 
 #include "test_connection_manager_common.h"
 
+#include <boost/asio/error.hpp>
 #include <boost/make_shared.hpp>
+
+#include <cstdint>
+#include <random>
+#include <stdexcept>
 
 namespace dqvn_ocm_test
 {
@@ -23,6 +28,115 @@ namespace dqvn_ocm_test
         acceptor_.open(listen_ep.protocol());
         acceptor_.bind(listen_ep);
         acceptor_.listen(1);
+        port_ = acceptor_.local_endpoint().port();
+    }
+
+    bool
+    accept_with_deadline(boost::asio::ip::tcp::acceptor& acceptor,
+                         boost::asio::ip::tcp::socket& sock,
+                         int timeout_ms)
+    {
+        boost::system::error_code ec;
+        acceptor.non_blocking(true, ec);
+        if (ec)
+            return false;
+
+        const auto deadline = std::chrono::steady_clock::now()
+                              + std::chrono::milliseconds(timeout_ms);
+        while (std::chrono::steady_clock::now() < deadline) {
+            acceptor.accept(sock, ec);
+            if (!ec) {
+                // The accepted socket is used with blocking reads and writes.
+                boost::system::error_code blocking_ec;
+                sock.non_blocking(false, blocking_ec);
+                return true;
+            }
+            if (ec != boost::asio::error::would_block
+                && ec != boost::asio::error::try_again) {
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    }
+
+    void
+    wait_for_flag(const std::atomic<bool>& flag, int timeout_ms)
+    {
+        const auto deadline = std::chrono::steady_clock::now()
+                              + std::chrono::milliseconds(timeout_ms);
+        while (!flag.load() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
+    namespace
+    {
+        // Ports below the ephemeral range, which starts at 32768 on Linux and
+        // 49152 on macOS and Windows.  A listener bound in this range sorts
+        // before one on an ephemeral port, whichever port the kernel picks for
+        // that one.
+        constexpr uint16_t kLowPortFloor = 20000;
+        constexpr uint16_t kLowPortCeil = 30000;
+
+        // A random port in that range, seeded from the clock and
+        // std::random_device the way TempDir seeds its name, so two test runs
+        // on one host start their search at different ports.
+        uint16_t random_low_port()
+        {
+            static std::mt19937_64 engine = []() {
+                std::random_device rd;
+                return std::mt19937_64(rd() ^ static_cast<uint64_t>(
+                    std::chrono::steady_clock::now().time_since_epoch().count()));
+            }();
+            std::uniform_int_distribution<uint16_t> dist(kLowPortFloor,
+                                                         kLowPortCeil - 1);
+            return dist(engine);
+        }
+    } // namespace
+
+    LoopbackListener::LoopbackListener(LowPort)
+        : acceptor_(io_)
+    {
+        const boost::asio::ip::address addr =
+            boost::asio::ip::make_address("127.0.0.1");
+
+        // The port a previous run of this test, another user on this host, or
+        // a port range the operating system reserves (Windows excludes blocks
+        // for Hyper-V and WSL, and a bind inside one fails) is skipped rather
+        // than waited for: the listener only has to end up below the ephemeral
+        // range, not on one particular port.  The range is scanned from a
+        // random start rather than sampled, so a run only fails if no port in
+        // the range can be bound.  reuse_address is deliberately not set: on
+        // Windows it lets this bind take a port another process is holding,
+        // which two test runs on one host must never do.
+        boost::system::error_code ec;
+        const uint16_t start = random_low_port();
+        const uint16_t span = kLowPortCeil - kLowPortFloor;
+        for (uint16_t offset = 0; offset < span; ++offset) {
+            const uint16_t candidate =
+                static_cast<uint16_t>(kLowPortFloor + (start - kLowPortFloor
+                                                       + offset) % span);
+
+            acceptor_.open(boost::asio::ip::tcp::v4(), ec);
+            if (ec)
+                throw std::runtime_error("listener: open: " + ec.message());
+
+            ec.clear();
+            acceptor_.bind(boost::asio::ip::tcp::endpoint(addr, candidate), ec);
+            if (!ec)
+                break;
+
+            acceptor_.close();
+        }
+
+        if (ec)
+            throw std::runtime_error("listener: bind: no free port below the "
+                                     "ephemeral range: " + ec.message());
+
+        acceptor_.listen(1, ec);
+        if (ec)
+            throw std::runtime_error("listener: listen: " + ec.message());
+
         port_ = acceptor_.local_endpoint().port();
     }
 

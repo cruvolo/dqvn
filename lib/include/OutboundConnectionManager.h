@@ -283,32 +283,56 @@ public:
                       dqvn::WriteQueue::WriteCallback on_write = nullptr);
 
 private:
+    // Every completion handler below carries `gen`, the attempt generation it
+    // was armed under (see attempt_gen_), and acts only while that is still the
+    // attempt in progress.  The handshake timers carry their disarm token as
+    // well (see tcp_timer_gen_).
+
     // Pick the next peer and begin a TCP connect.
     void try_next();
 
     // Completion handler for async_connect.
-    void on_connect(const boost::system::error_code& ec);
+    void on_connect(uint64_t gen,
+                    const boost::system::error_code& ec);
+
+    // Completion handler for the TCP connect timer.
+    void on_tcp_timer(uint64_t gen,
+                      uint64_t token,
+                      const boost::system::error_code& ec);
 
     // After the peer's hello is validated, send our hello message.
     void send_hello();
 
     // Completion handler for hello async_write.
-    void on_hello_written(const boost::system::error_code& ec,
+    void on_hello_written(uint64_t gen,
+                          const boost::system::error_code& ec,
                           std::size_t n);
 
     // Read a message from the peer (the hello).
     void read_message();
 
     // Completion handler for the async_read_until (hello read).
-    void on_message_read(const boost::system::error_code& ec,
+    void on_message_read(uint64_t gen,
+                         const boost::system::error_code& ec,
                          std::size_t n);
+
+    // Completion handler for the hello-receipt timer.
+    void on_hello_timer(uint64_t gen,
+                        uint64_t token,
+                        const boost::system::error_code& ec);
+
+    // Whether the peer has sent something the outstanding hello read will
+    // deliver: bytes waiting in the socket, or bytes already read into
+    // read_buf_.
+    bool hello_pending() const;
 
     // Read loop for established-state messages (after the hello handshake).
     // Continuously reads and dispatches incoming frames.
     void start_established_read();
 
     // Completion handler for the established read loop.
-    void on_established_read(const boost::system::error_code& ec,
+    void on_established_read(uint64_t gen,
+                             const boost::system::error_code& ec,
                              std::size_t n);
 
     // Dispatch an established-state message by type, logging unhandled types
@@ -361,10 +385,13 @@ private:
     // if none exists yet for this peer.
     void set_current_state(ConnectionState s);
 
-    // Cancel the hello timer if it is armed.
+    // Cancel the hello timer if it is armed.  The cancel also invalidates the
+    // wait's token, so a completion the reactor has already queued -- which a
+    // cancel cannot recall, and which is delivered with no error, exactly as a
+    // genuine expiry -- is recognised as cancelled when it runs.
     void cancel_hello_timer();
 
-    // Cancel the TCP connect timer if it is armed.
+    // Cancel the TCP connect timer if it is armed (see cancel_hello_timer).
     void cancel_tcp_timer();
 
     // Cancel the discovery timer if it is armed.
@@ -377,21 +404,24 @@ private:
 
     // Completion handler for the discovery timer.  Checks whether a
     // discovery request is due and, if so, builds and sends it.
-    void on_discovery_timer(const boost::system::error_code& ec);
+    void on_discovery_timer(uint64_t gen,
+                            const boost::system::error_code& ec);
 
     // Start the periodic keepalive timer.  Fires every ~10s to check
     // whether a ping should be sent or a pong has timed out.
     void start_keepalive_timer();
 
     // Completion handler for the keepalive timer.
-    void on_keepalive_timer(const boost::system::error_code& ec);
+    void on_keepalive_timer(uint64_t gen,
+                            const boost::system::error_code& ec);
 
     // Cancel the keepalive timer if it is armed.
     void cancel_keepalive_timer();
 
     // Completion handler for the async_write of the discovery request.
-    void on_discovery_written(const boost::system::error_code& ec,
-                               std::size_t n);
+    void on_discovery_written(uint64_t gen,
+                              const boost::system::error_code& ec,
+                              std::size_t n);
 
     // Fail the current attempt: close socket, record in cache, try next.
     void fail_attempt(const std::string& reason);
@@ -474,6 +504,41 @@ private:
 
     // Maximum frame size for reading the hello message.
     static constexpr std::size_t kMaxFrameSize = 1 * 1024 * 1024;
+
+    // Extension granted to a peer whose hello had already arrived when the
+    // hello timer expired (see on_hello_timer).
+    static constexpr int kHelloGraceSeconds = 1;
+
+    // Whether `gen` names the attempt in progress.
+    bool is_current_attempt(uint64_t gen) const { return gen == attempt_gen_; }
+
+    // Identity of the attempt in progress: bumped by try_next() every time an
+    // attempt begins.  Every completion handler armed for an attempt captures
+    // the value and ignores itself once it no longer matches, so a completion
+    // abandoned by fail_attempt() -- closing the socket completes it with
+    // operation_aborted, and the completion is deferred until after try_next()
+    // has dialed the next peer -- cannot tear down the attempt that replaced
+    // it.  `stopped_` alone cannot do this: fail_attempt() deliberately leaves
+    // it false so the rest of the pass can run.  It also keeps every log line
+    // and cache record attributed to the peer the handler actually belongs to.
+    uint64_t attempt_gen_ = 0;
+
+    // Disarm tokens for the two handshake timers.  A timer's cancel() cannot
+    // recall a wait whose completion the reactor has already queued, and such a
+    // completion arrives with no error -- indistinguishable from a genuine
+    // expiry by its error code alone.  Each arm therefore takes the next token
+    // and each cancel invalidates the outstanding one, so a handler whose token
+    // no longer matches is a timeout that was cancelled before it ran.  The
+    // other two timers do not need a token: their cancels all happen as a
+    // connection ends, where `stopped_` and the attempt generation already
+    // reject a late expiry.
+    uint64_t tcp_timer_gen_ = 0;
+    uint64_t hello_timer_gen_ = 0;
+
+    // True once the hello timeout has been extended for a peer whose data had
+    // already arrived (see on_hello_timer).  Reset for each attempt, so a peer
+    // that dribbles bytes cannot hold an attempt open indefinitely.
+    bool hello_grace_used_ = false;
 
     // Current attempt state
     std::shared_ptr<boost::asio::ip::tcp::socket> socket_;

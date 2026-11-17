@@ -109,6 +109,18 @@ namespace dqvn_ocm_test
     public:
         LoopbackListener();
 
+        // Tag selecting the low-port constructor below.
+        struct LowPort {};
+
+        // A listener bound below the ephemeral port range, so it sorts before a
+        // listener on an ephemeral port.  PeerSelection dials the lowest
+        // (address, port) candidate first, so a test that needs one peer tried
+        // before another (a peer that fails the handshake, say) binds that peer
+        // here and the peers it must be tried before with the default
+        // constructor.  A low port another process holds is skipped, and the
+        // listener stays below the range the kernel hands out.
+        LoopbackListener(LowPort);
+
         boost::asio::io_context& io() { return io_; }
         boost::asio::ip::tcp::acceptor& acceptor() { return acceptor_; }
 
@@ -133,6 +145,21 @@ namespace dqvn_ocm_test
     // manager still records the attempt against the peer, so the failure shows
     // up in the peer cache.
     uint16_t unused_loopback_port();
+
+    // Accept a connection, giving up after `timeout_ms` and returning false.
+    // The fake peers in these tests call it from their own thread: a test whose
+    // assertion can fail before its cleanup runs must not leave that thread --
+    // and so the join at the end of the test -- blocked forever waiting for a
+    // connection that a regression means will never come.
+    bool accept_with_deadline(boost::asio::ip::tcp::acceptor& acceptor,
+                              boost::asio::ip::tcp::socket& sock,
+                              int timeout_ms);
+
+    // Wait for `flag` to be set, or `timeout_ms` to elapse.  The same
+    // reasoning: a fake peer that holds a connection open until the test is
+    // done sets the flag in the test's cleanup, which a failed assertion
+    // unwinds past.
+    void wait_for_flag(const std::atomic<bool>& flag, int timeout_ms);
 
     // A peer cache in a scratch directory under the system temp directory,
     // removed when the object goes out of scope.  The PeerCache constructor

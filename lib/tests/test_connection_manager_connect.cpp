@@ -13,10 +13,33 @@
 // testTcpTimeoutCancelledOnConnect verifies that the TCP connect timer is
 // cancelled once the TCP connection is established -- without the fix the
 // timer remains armed and closes the connection before the hello arrives.
+//
+// The last three tests cover the case where a completion the manager has
+// stopped waiting for still runs.  An attempt that ends leaves completions
+// behind: closing its socket delivers them (with operation_aborted, deferred
+// until after the next attempt has started), and a timer expiry the reactor has
+// already queued cannot be recalled by cancel(), so it is delivered with no
+// error at all -- exactly like a genuine timeout.  Each of these tests puts the
+// manager in the state that produces one of those completions and asserts that
+// the peer on the wire is still reached:
+//
+//   testStaleHelloReadDoesNotFailNextAttempt  an abandoned read of the previous
+//                                             attempt must not fail this one
+//   testTcpTimeoutDoesNotKillConnectedSocket  an expiry queued with the connect
+//                                             completion must not close a socket
+//                                             that is already connected
+//   testHelloTimeoutDoesNotDropArrivedHello   an expiry queued with the hello
+//                                             read must not drop a hello that
+//                                             has arrived
 
 #include "test_connection_manager_common.h"
 
 #include <cppunit/extensions/HelperMacros.h>
+
+#include <boost/asio/post.hpp>
+
+#include <chrono>
+#include <optional>
 
 using namespace dqvn_ocm_test;
 
@@ -26,12 +49,18 @@ class OutboundConnectSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testOutboundHelloTimeout);
     CPPUNIT_TEST(testTcpTimeoutCancelledOnConnect);
     CPPUNIT_TEST(testConnectionStateTransitions);
+    CPPUNIT_TEST(testStaleHelloReadDoesNotFailNextAttempt);
+    CPPUNIT_TEST(testTcpTimeoutDoesNotKillConnectedSocket);
+    CPPUNIT_TEST(testHelloTimeoutDoesNotDropArrivedHello);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testOutboundHelloTimeout();
     void testTcpTimeoutCancelledOnConnect();
     void testConnectionStateTransitions();
+    void testStaleHelloReadDoesNotFailNextAttempt();
+    void testTcpTimeoutDoesNotKillConnectedSocket();
+    void testHelloTimeoutDoesNotDropArrivedHello();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectSuite);
@@ -302,6 +331,340 @@ OutboundConnectSuite::testConnectionStateTransitions()
     CPPUNIT_ASSERT_MESSAGE("missing established state transition",
         log_text.find("connection state: 127.0.0.1:" + port_str
                        + " 2 -> 3") != std::string::npos);
+
+    // Clean up.
+    mgr->stop();
+    listener.acceptor().close();
+    server_thread.join();
+}
+
+void
+OutboundConnectSuite::testStaleHelloReadDoesNotFailNextAttempt()
+{
+    using namespace dqvn;
+
+    // Two peers are due.  The one dialed first accepts the connection and then
+    // says nothing, so its attempt ends on the hello timeout while its hello
+    // read is still outstanding; the manager then dials the second peer, which
+    // completes the handshake.  Closing the first attempt's socket delivers the
+    // abandoned read, and that completion runs after the second attempt has
+    // started: without an attempt identity to check, it fails the second
+    // attempt, records an attempt against the peer that never got a chance, and
+    // ends the pass with "no peers to try".
+    //
+    // The silent peer is bound below the ephemeral range and the good peer
+    // inside it, so the silent one is dialed first: PeerSelection takes the
+    // lowest (address, port) candidate.
+    LoopbackListener silent(LoopbackListener::LowPort{});
+
+    // The good peer's listener is re-created if the kernel hands it a port
+    // below the silent peer's, which would reverse the dial order and make this
+    // test pass without exercising anything.
+    std::optional<LoopbackListener> good;
+    for (int attempt = 0; attempt < 10
+         && (!good || good->port() <= silent.port()); ++attempt) {
+        good.emplace();
+    }
+    CPPUNIT_ASSERT_MESSAGE("the silent peer must be dialed first",
+                           good->port() > silent.port());
+
+    ComponentState server_state = make_state("N_peernode1");
+
+    // Accept the connection and hold it open without sending a hello: the
+    // manager's hello timer is what ends this attempt.  Both accepts are
+    // bounded, so a regression that keeps the manager away from either peer
+    // fails the test rather than hanging it.
+    std::atomic<bool> release_server(false);
+    JoiningThread silent_thread([&silent, &release_server]() {
+        boost::asio::ip::tcp::socket sock(silent.io());
+        if (!accept_with_deadline(silent.acceptor(), sock, 10000))
+            return;
+        wait_for_flag(release_server, 10000);
+    });
+
+    JoiningThread good_thread([&good, &server_state]() {
+        boost::asio::ip::tcp::socket sock(good->io());
+        if (!accept_with_deadline(good->acceptor(), sock, 10000))
+            return;
+        serve_hello(sock, server_state);
+    });
+
+    // Give the accepting threads a moment to reach their accept calls.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-stale-completion-test");
+    scratch.cache().add("test", silent.peer());
+    scratch.cache().add("test", good->peer());
+
+    ComponentState state = make_state("C_testclient1");
+
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
+
+    bool handler_called = false;
+    bool handler_socket_null = true;
+    std::string handler_remote_id;
+    std::string handler_error;
+
+    LogCapture log(Severity::info);
+
+    // maxRetries=3 leaves the second attempt a budget: the pass must reach the
+    // good peer after losing the first.
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-stale-completion-test",
+               nlohmann::json::object(),
+               3,       // maxRetries
+               0,       // tcpTimeout (the silent peer accepts at once)
+               60,      // maxClockSkew
+               1,       // helloTimeout (1 second)
+               0,       // peerDiscoveryInterval (0 = disabled)
+               0,       // idlePingTimeout (0 = disabled)
+               0,       // pongTimeout (0 = disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> socket,
+                   std::string remote_id,
+                   std::string error) {
+                   handler_called = true;
+                   handler_socket_null = !socket;
+                   handler_remote_id = std::move(remote_id);
+                   handler_error = std::move(error);
+               });
+
+    // Bounded rather than io.run(): a regression that leaves the pass with work
+    // outstanding and no progress must fail this test rather than hang it.
+    io.run_for(std::chrono::seconds(20));
+
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called", handler_called);
+
+    // The first attempt really did end on the hello timeout: without this the
+    // test could pass because the silent peer was never tried.
+    const std::string log_text = log.text();
+    CPPUNIT_ASSERT_MESSAGE("the first attempt should have timed out on hello",
+        log_text.find("attempt failed: hello timeout") != std::string::npos);
+
+    CPPUNIT_ASSERT_MESSAGE(
+        "the second peer should have been reached, got: " + handler_error,
+        !handler_socket_null && handler_error.empty());
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the second peer's id",
+                                 std::string("N_peernode1"), handler_remote_id);
+
+    // The abandoned read must not be reported at all, let alone against the
+    // peer the second attempt dialed.
+    CPPUNIT_ASSERT_MESSAGE("the abandoned read must not be reported",
+        log_text.find("attempt failed: read hello failed")
+            == std::string::npos);
+
+    // The peer that was reached carries no attempt from the failed first
+    // attempt, and the silent peer carries exactly its own.
+    const std::optional<PeerInfo> silent_info =
+        scratch.cache().peer_info("test", silent.peer());
+    CPPUNIT_ASSERT_MESSAGE("the silent peer's attempt should be recorded",
+        silent_info
+            && silent_info->connectAttemptCount == 1);
+    const std::optional<PeerInfo> good_info =
+        scratch.cache().peer_info("test", good->peer());
+    CPPUNIT_ASSERT_MESSAGE("the good peer should be recorded as connected",
+        good_info && good_info->id == "N_peernode1");
+
+    // Clean up.
+    mgr->stop();
+    silent.acceptor().close();
+    good->acceptor().close();
+    release_server.store(true);
+    silent_thread.join();
+    good_thread.join();
+}
+
+void
+OutboundConnectSuite::testTcpTimeoutDoesNotKillConnectedSocket()
+{
+    using namespace dqvn;
+
+    // The peer accepts at once, but the io_context is held busy past the TCP
+    // timeout, so the connect completion and the timeout expiry are ready in
+    // the same reactor wakeup.  An expiry the reactor has already queued is
+    // delivered with no error even though the timer was cancelled, so a handler
+    // that acts on expiry alone closes a socket that is already connected and
+    // fails the attempt with a timeout that never happened.
+    LoopbackListener listener;
+
+    ComponentState server_state = make_state("N_peernode1");
+
+    JoiningThread server_thread([&listener, &server_state]() {
+        boost::asio::ip::tcp::socket sock(listener.io());
+        if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+            return;
+        serve_hello(sock, server_state);
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-tcp-race-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_testclient1");
+
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
+
+    bool handler_called = false;
+    bool handler_socket_null = true;
+    std::string handler_error;
+
+    LogCapture log(Severity::warn);
+
+    // Start the attempt, then hold the loop for longer than the TCP timeout, so
+    // the loop returns to the reactor with both the connect completion and the
+    // expiry ready.
+    boost::asio::post(io, [&]() {
+        mgr->start(state,
+                   ConnectionType::client,
+                   "dqvn-ocm-tcp-race-test",
+                   nlohmann::json::object(),
+                   1,       // maxRetries
+                   1,       // tcpTimeout (1 second)
+                   60,      // maxClockSkew
+                   10,      // helloTimeout (10s: the expiry under test is the TCP one)
+                   0,       // peerDiscoveryInterval (0 = disabled)
+                   0,       // idlePingTimeout (0 = disabled)
+                   0,       // pongTimeout (0 = disabled)
+                   [&](std::shared_ptr<boost::asio::ip::tcp::socket> socket,
+                       std::string /*remote_id*/,
+                       std::string error) {
+                       handler_called = true;
+                       handler_socket_null = !socket;
+                       handler_error = std::move(error);
+                   });
+    });
+    boost::asio::post(io, []() {
+        // Comfortably past the timeout, with room for a loaded machine: this
+        // only has to be long enough that the expiry is already queued when the
+        // loop returns to the reactor.
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+    });
+
+    // Bounded rather than io.run(), for the reason given in the test above.
+    const auto started = std::chrono::steady_clock::now();
+    io.run_for(std::chrono::seconds(20));
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called", handler_called);
+
+    // The loop really was held past the timeout: without this the completions
+    // would not have been ready together and the test would exercise nothing.
+    CPPUNIT_ASSERT_MESSAGE(
+        "the loop should have been held past the TCP timeout",
+        elapsed >= std::chrono::milliseconds(2800));
+
+    CPPUNIT_ASSERT_MESSAGE(
+        "the peer that connected should have been reached, got: " + handler_error,
+        !handler_socket_null && handler_error.empty());
+    CPPUNIT_ASSERT_MESSAGE("the timeout that never happened must not be logged",
+                           log.text().find("TCP connect timeout")
+                               == std::string::npos);
+
+    // Clean up.
+    mgr->stop();
+    listener.acceptor().close();
+    server_thread.join();
+}
+
+void
+OutboundConnectSuite::testHelloTimeoutDoesNotDropArrivedHello()
+{
+    using namespace dqvn;
+
+    // The peer accepts at once and answers a second and a half later.  The loop
+    // is held busy from before that hello arrives until after the hello timer
+    // expires, so the hello (readable but not yet read) and the expiry are
+    // ready in the same reactor wakeup when the loop returns.  A handler that
+    // fails the attempt on expiry alone drops a peer that answered in time.
+    LoopbackListener listener;
+
+    ComponentState server_state = make_state("N_peernode1");
+
+    JoiningThread server_thread([&listener, &server_state]() {
+        boost::asio::ip::tcp::socket sock(listener.io());
+        if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+            return;
+        // Hold the hello back so the manager is waiting for it, with the loop
+        // blocked, when it arrives.
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        serve_hello(sock, server_state);
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-hello-race-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_testclient1");
+
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
+
+    bool handler_called = false;
+    bool handler_socket_null = true;
+    std::string handler_error;
+
+    LogCapture log(Severity::warn);
+
+    // The connect is processed as soon as the loop is free (t=0), which arms
+    // the hello read and the 2s hello timer.  The loop is then held busy from
+    // t=1.0s to t=4.5s, an interval that covers both the peer's hello (t~1.5s)
+    // and the hello timer's expiry (t~2.0s), so both are ready when it returns.
+    // The margins are deliberately loose: the test has to survive a loaded
+    // machine without losing the overlap it is built around.
+    boost::asio::steady_timer blocker(io);
+    blocker.expires_after(std::chrono::milliseconds(1000));
+    blocker.async_wait([](const boost::system::error_code&) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(3500));
+    });
+
+    boost::asio::post(io, [&]() {
+        mgr->start(state,
+                   ConnectionType::client,
+                   "dqvn-ocm-hello-race-test",
+                   nlohmann::json::object(),
+                   1,       // maxRetries
+                   0,       // tcpTimeout (the peer accepts at once)
+                   60,      // maxClockSkew
+                   2,       // helloTimeout (2 seconds)
+                   0,       // peerDiscoveryInterval (0 = disabled)
+                   0,       // idlePingTimeout (0 = disabled)
+                   0,       // pongTimeout (0 = disabled)
+                   [&](std::shared_ptr<boost::asio::ip::tcp::socket> socket,
+                       std::string /*remote_id*/,
+                       std::string error) {
+                       handler_called = true;
+                       handler_socket_null = !socket;
+                       handler_error = std::move(error);
+                   });
+    });
+
+    // Bounded rather than io.run(), for the reason given in the test above.
+    const auto started = std::chrono::steady_clock::now();
+    io.run_for(std::chrono::seconds(20));
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called", handler_called);
+
+    // The loop really was held past the hello timeout (see the test above for
+    // why this is asserted).  The block starts at t=1.0s and lasts 3.5s, and
+    // the hello timer expires at t~2.0s.
+    CPPUNIT_ASSERT_MESSAGE(
+        "the loop should have been held past the hello timeout",
+        elapsed >= std::chrono::milliseconds(4300));
+
+    CPPUNIT_ASSERT_MESSAGE(
+        "the peer that answered in time should have been reached, got: "
+            + handler_error,
+        !handler_socket_null && handler_error.empty());
+    CPPUNIT_ASSERT_MESSAGE("the timeout that did not happen must not be logged",
+        log.text().find("attempt failed: hello timeout") == std::string::npos);
 
     // Clean up.
     mgr->stop();
