@@ -20,6 +20,7 @@ class PeerConnectionSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(PeerConnectionSuite);
     CPPUNIT_TEST(testNodeHelloSent);
+    CPPUNIT_TEST(testNodeHelloSentExactlyOnce);
     CPPUNIT_TEST(testStateTransitionsToHelloWait);
     CPPUNIT_TEST(testNodeHelloResponseTransitionsEstablished);
     CPPUNIT_TEST(testClientHelloResponseTransitionsEstablished);
@@ -49,6 +50,51 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
+        proc.stop(2000);
+    }
+
+    void testNodeHelloSentExactlyOnce()
+    {
+        // The node sends its nodeHello_v1 once per accepted connection.  A
+        // second one would be a second handshake frame on a connection that is
+        // already past that point, on the wire and in the log: a peer reads the
+        // first frame and answers it, and has no reason to expect another.  The
+        // frame is built and sent from one place (PeerConnection::send_hello),
+        // which a change to its error handling can double by accident -- a
+        // build that throws after the send, or a send that is moved rather than
+        // reordered, sends twice with nothing failing.
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+        TcpClient client(AF_INET, kTestPort);
+
+        // The first frame on the wire is the node's hello.
+        const std::string hello = client.recv_line(3000);
+        CPPUNIT_ASSERT_MESSAGE(
+            "the node's first frame should be its hello, got: " + hello,
+            hello.find("nodeHello_v1") != std::string::npos);
+
+        // And it is the only frame: this peer has sent nothing to answer, so
+        // the node has nothing else to say.  (A connection the node had closed
+        // would also read as nothing here, which the handshake at the end of
+        // this test rules out.)
+        CPPUNIT_ASSERT_MESSAGE(
+            "the node sent a second frame before this peer answered",
+            !client.try_recv_line(500).has_value());
+
+        // The frame on the wire is the check, not the log: with --foreground
+        // and --logstderr the node writes each record to both streams, so a
+        // count over its output cannot tell one log line from two sinks.  A
+        // second hello is a second frame, which is what this reads.
+
+        // The one hello was enough: answering it completes the handshake.
+        client.send_line(make_hello_frame("nodeHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            std::string("hello_wait -> established (nodeHello_v1, id=")
+                + kTestNodeId + ")", 3000));
         proc.stop(2000);
     }
 

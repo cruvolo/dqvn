@@ -260,6 +260,14 @@ public:
         return client_->recv_line(timeout_ms);
     }
 
+    // As recv_line(), returning nullopt instead of throwing when no frame
+    // arrives within the timeout (or the peer closes first).  For a test that
+    // asserts a frame did not arrive, where a timeout is the expected outcome.
+    std::optional<std::string> try_recv_line(int timeout_ms)
+    {
+        return client_->try_recv_line(timeout_ms);
+    }
+
     // The default timeout for recv_line(): generous, since the peer is a real
     // process on loopback and the wait only has to outlast its scheduling.
     static constexpr int kDefaultRecvTimeoutMs = 3000;
