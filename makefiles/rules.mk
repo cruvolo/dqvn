@@ -14,19 +14,23 @@
 # (-L..., -l...), which name no file and cannot be prerequisites.
 .SECONDEXPANSION:
 
+.PHONY: default
 default: all
+.PHONY: all
 all:
 	$(MAKE) prep
 	$(MAKE) libs
 	$(MAKE) exes tests
 
 #preparation
+.PHONY: prep
 prep:
 	$(MAKE) outdirs
 	$(MAKE) stamp
 	$(MAKE) derived
 	$(MAKE) depend
 
+.PHONY: incremental
 incremental:
 	$(MAKE) libs
 	$(MAKE) exes tests
@@ -140,6 +144,7 @@ $(BUILDTESTS): $$($$@_OBJS) $$($$@_DEPS)
 %$(A): $$($$*_OBJS)
 	$(AR) $(ARCREATE) $(OUTDIR)/$@ $(addprefix $(OUTDIR)/, $($*_OBJS))
 
+.PHONY: exes
 exes: subdirs $(BUILDEXES)
 
 # test binaries are separate from exes; `make test` builds and runs them
@@ -161,6 +166,7 @@ test: tests
 	  if [ -n "$${$(LDPATHVAR)}" ]; then lp="$$lp$(LDPATHSEP)$${$(LDPATHVAR)}"; fi; \
 	  env "$(LDPATHVAR)=$$lp" $(OUTDIR)/$(t) || exit 1; )
 
+.PHONY: libs
 libs: subdirs $(BUILDLIBS)
 
 DEPENDFILE=$(OUTDIR)/depend
@@ -178,6 +184,7 @@ CFILES := $(foreach exe, $(BUILDEXES), $($(exe)_CFILES)) \
 OBJFILES := $(subst .cpp,$(strip $O),$(CXXFILES)) \
 	$(subst .c,$(strip $O),$(CFILES))
 
+.PHONY: objs
 objs: $(OBJFILES)
 
 #

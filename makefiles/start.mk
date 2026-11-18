@@ -6,6 +6,7 @@
 #
 
 # default rule
+.PHONY: default
 default: all
 
 # Invoke through sh so the script does not need the executable bit, which

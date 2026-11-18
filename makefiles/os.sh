@@ -24,6 +24,8 @@ case "$os" in
     echo "windows"
     ;;
   *)
+    # undefined platform; failure
     echo "unknown"
+    exit 1;
     ;;
 esac

@@ -8,8 +8,10 @@ include $(TOPDIR)/makefiles/start.mk
 # list any subdirectories to be traversed here
 SUBDIRS = src tests
 
+.PHONY: run
 run:
 	$(MAKE) -C src run
+.PHONY: stop
 stop:
 	$(MAKE) -C src stop
 
