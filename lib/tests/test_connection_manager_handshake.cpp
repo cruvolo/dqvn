@@ -19,6 +19,9 @@
 
 #include <cppunit/extensions/HelperMacros.h>
 
+#include <algorithm>
+#include <vector>
+
 using namespace dqvn_ocm_test;
 
 namespace
@@ -427,6 +430,19 @@ OutboundHandshakeSuite::testSelfHelloDroppedBeforeReply()
     const std::optional<PeerInfo> info = scratch.cache().peer_info("test", peer);
     CPPUNIT_ASSERT(info.has_value());
     CPPUNIT_ASSERT_MESSAGE("the peer is marked self", info->self);
+
+    // The slot the attempt created in the owner's shared table is retired.  A
+    // refusal is not a disconnect -- no connection came up -- so the disconnect
+    // callback never runs for it, and only closed entries are ever purged from
+    // that table: an attempt left in `hello_wait` would be counted against the
+    // owner's connection capacity for the life of the process.
+    const std::vector<Connection>& conns = state.connections();
+    const auto slot = std::find_if(conns.begin(), conns.end(),
+        [&peer](const Connection& c) { return c.peer == peer; });
+    CPPUNIT_ASSERT_MESSAGE("the attempt should have a tracked connection",
+                           slot != conns.end());
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the refused attempt's slot must be closed",
+                                 ConnectionState::closed, slot->state);
 
     mgr->stop();
     listener.acceptor().close();

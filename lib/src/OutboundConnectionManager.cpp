@@ -187,11 +187,45 @@ OutboundConnectionManager::start(ComponentState& state,
         return;
     }
 
+    // A manager holds one connection at a time, so a start() while one is up
+    // cannot begin a pass without abandoning it: the established read, the
+    // keepalive, the tracked slot and the identity all belong to that
+    // connection.  The owner ends it first, with stop() or
+    // close_with_goodbye(), which is also how it hears that the connection
+    // went.  (Without this the reset below would clear the state of a live
+    // connection and its end would never be reported.)
+    if (established_) {
+        Log::warn() << "outbound connection manager: start() called with a "
+                       "connection established; stop() or close_with_goodbye() "
+                       "first";
+        return;
+    }
+
+    // A start() after a previous connection ended is a fresh pass (the owner
+    // may reuse a manager; the node dials a new one per peer).  Everything
+    // belonging to the connection that has gone is cleared here, so the new
+    // connection is not mistaken for it: a latched `disconnect_notified_` would
+    // swallow the new connection's disconnect, a latched `closing_` would stop
+    // its established read loop after the first frame, and a stale identity
+    // would name the old peer in stop()'s goodbye and in every log line.
+    // `read_buf_` is drained by try_next(), which every attempt begins with.
+    disconnect_notified_ = false;
+    established_ = false;
+    closing_ = false;
+    current_candidate_.reset();
+    remote_id_.clear();
+    remote_pubkey_pem_.clear();
+    remote_type_ = ConnectionType::unknown;
+    requested_subscribe_patterns_.clear();
+
     state_ = &state;
     type_ = type;
     userAgent_ = userAgent;
     network_params_ = networkParams;
-    maxRetries_ = maxRetries;
+    // The budget is at least one attempt (try_next() enforces the floor), so a
+    // negative value -- invalid input, which the configuration layer refuses --
+    // is one attempt rather than, widened to uint32_t, four billion of them.
+    maxRetries_ = (maxRetries > 0) ? static_cast<uint32_t>(maxRetries) : 1u;
     tcpTimeout_ = tcpTimeout;
     maxClockSkew_ = maxClockSkew;
     helloTimeout_ = helloTimeout;
@@ -228,8 +262,13 @@ OutboundConnectionManager::stop()
         established_ = false;
         cancel_discovery_timer();
         if (!remote_id_.empty() && socket_) {
+            // shouldReconnect is false, as it is in the mid-handshake branch
+            // below and in close_with_goodbye(): the owner stops a connection
+            // it no longer wants, and telling the peer to dial back invites it
+            // to reach a component that is going away (the node's shutdown
+            // stops every manager for exactly that reason).
             send_goodbye_and_close("manager stopped",
-                                   true);
+                                   false);
         } else {
             boost::system::error_code ec;
             if (socket_) {
@@ -425,6 +464,22 @@ OutboundConnectionManager::try_next()
     // closed, and neither may touch this attempt.
     const uint64_t gen = ++attempt_gen_;
     hello_grace_used_ = false;
+
+    // A socket still open here belongs to a connection that is on its way out:
+    // stop() and close_with_goodbye() release theirs only once the goodbye has
+    // been written, and an owner that stops a connection and starts a new pass
+    // does both in the same callback, before that write completes.  Reusing it
+    // would call open() on an open socket, which fails and spends this attempt,
+    // so it is closed and replaced instead; the goodbye queued for it goes with
+    // it, and the peer sees the connection end either way.  (A socket that is
+    // null or closed -- every other way an attempt starts -- is reused as it
+    // is.)
+    if (socket_ && socket_->is_open()) {
+        boost::system::error_code close_ec;
+        writes_->clear();
+        socket_->close(close_ec);
+        socket_.reset();
+    }
 
     // Re-create the socket if it was reset after a failed attempt.
     if (!socket_) {
@@ -980,11 +1035,21 @@ OutboundConnectionManager::on_established_read(uint64_t gen,
         dqvn::trace_incoming(peer_str, line);
     }
 
-    // Dispatch by type.
+    // Dispatch by type.  The dispatch runs the owner's callbacks -- the
+    // disconnect handler, the relay callback -- and any of them may end this
+    // connection, stop the manager, or start a new pass on it, so what the
+    // dispatch left behind is what decides whether this read is re-armed.
     dispatch_established(line);
 
-    // Do not re-arm the read if we are closing (goodbye_v1 in flight).
-    if (closing_)
+    // Do not re-arm the read when the connection this read belongs to is no
+    // longer the one the manager is on:
+    //   - a goodbye_v1 is in flight (closing_), so the socket is about to go;
+    //   - a teardown ran (stopped_);
+    //   - a callback above started a new pass, which replaced this connection
+    //     and armed its own read (the generation); re-arming here would put a
+    //     second read on the new attempt's socket, and the two would race for
+    //     the peer's hello.
+    if (closing_ || stopped_ || !established_ || !is_current_attempt(gen))
         return;
 
     // Re-arm for the next message.
@@ -2274,6 +2339,15 @@ OutboundConnectionManager::report_failure(const std::string& reason)
 {
     running_ = false;
     stopped_ = true;
+
+    // Drive the slot this attempt created to `closed`, as a failed attempt does
+    // in fail_attempt(), and before the socket goes (the slot takes its local
+    // endpoint from it).  Nothing else retires it: the disconnect callback only
+    // fires for a connection that came up, so a peer refused here -- the
+    // self-identity path, say -- would otherwise leave a `hello_wait` entry in
+    // the owner's shared table for good, counted against its capacity, since
+    // only closed entries are ever purged.
+    set_current_state(ConnectionState::closed);
 
     // Nothing will dial again, so the timers are no longer needed.  (The
     // caller may not have armed the hello timer yet; cancelling is harmless.)

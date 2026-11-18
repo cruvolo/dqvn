@@ -91,6 +91,16 @@ public:
 // When a connection is successfully established the manager stops retrying and
 // hands control to the caller.  The caller may call stop() to cancel an in-
 // progress attempt (e.g. during shutdown).
+//
+// The manager is not thread-safe.  Every method must be called from one
+// thread: the thread that runs the io_context, which is also the thread that
+// sets the manager up (start() and the set_*() methods) for a component that
+// runs its loop afterwards.  Nothing may call in from another thread, or
+// concurrently.  In particular the methods the owner calls while a connection
+// is up -- send_message(), stop() and close_with_goodbye() -- read and write
+// the manager's state, its socket, its timers and its write queue as they run,
+// on the caller's thread.  The node and the client both drive their managers
+// from the thread running the io_context.
 
 class OutboundConnectionManager
     : public std::enable_shared_from_this<OutboundConnectionManager>
@@ -165,7 +175,12 @@ public:
     // When a connection is established (or the cache is exhausted),
     // `handler` is called exactly once.
     //
-    // Must not be called while already running.
+    // Must not be called while already running, or while a connection is
+    // established: this manager holds one connection at a time, so a call then
+    // is refused (with a warning) and the live connection is left as it is.
+    // stop() or close_with_goodbye() first to end that connection.  A start()
+    // once no connection is up begins a fresh pass, dialing as if for the first
+    // time.
     void start(ComponentState& state,
                ConnectionType type,
                const std::string& userAgent,
@@ -179,8 +194,10 @@ public:
                int pongTimeout,
                ConnectHandler handler);
 
-    // Cancel any in-progress attempt.  The handler will NOT be called.
-    // Safe to call from any thread (posts through the io_context).
+    // Cancel any in-progress attempt, or end an established connection, on the
+    // caller's thread (see the thread rule above the class).  The handler will
+    // NOT be called.  Nothing is posted: the timers are cancelled, the socket
+    // is closed and the handler is dropped as the call runs.
     void stop();
 
     // Gracefully close an established connection: send goodbye_v1 carrying

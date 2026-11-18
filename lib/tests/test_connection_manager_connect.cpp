@@ -53,6 +53,7 @@ class OutboundConnectSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testTcpTimeoutDoesNotKillConnectedSocket);
     CPPUNIT_TEST(testHelloTimeoutDoesNotDropArrivedHello);
     CPPUNIT_TEST(testLeftoverFrameDoesNotFeedNextAttempt);
+    CPPUNIT_TEST(testNegativeMaxRetriesIsOneAttempt);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -63,6 +64,7 @@ public:
     void testTcpTimeoutDoesNotKillConnectedSocket();
     void testHelloTimeoutDoesNotDropArrivedHello();
     void testLeftoverFrameDoesNotFeedNextAttempt();
+    void testNegativeMaxRetriesIsOneAttempt();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundConnectSuite);
@@ -789,5 +791,107 @@ OutboundConnectSuite::testLeftoverFrameDoesNotFeedNextAttempt()
     good->acceptor().close();
     release_server.store(true);
     bad_thread.join();
+    good_thread.join();
+}
+
+void
+OutboundConnectSuite::testNegativeMaxRetriesIsOneAttempt()
+{
+    using namespace dqvn;
+
+    // maxRetries is an int and the budget it feeds is a uint32_t.  A negative
+    // value is invalid input -- the configuration layer refuses one -- but
+    // narrowed without a check it becomes 4294967295, so a manager built
+    // directly would dial every due peer it can find in one pass instead of the
+    // one attempt its contract promises.  The configuration never produces one;
+    // the library can be handed one.
+    //
+    // One pass, one attempt: the peer dialed first accepts and never answers,
+    // so the attempt ends on the hello timeout and the pass is over -- the
+    // second peer is not dialed at all.
+    LoopbackListener silent(LoopbackListener::LowPort{});
+
+    std::optional<LoopbackListener> good;
+    for (int attempt = 0; attempt < 10
+         && (!good || good->port() <= silent.port()); ++attempt) {
+        good.emplace();
+    }
+    CPPUNIT_ASSERT_MESSAGE("the silent peer must be dialed first",
+                           good->port() > silent.port());
+
+    std::atomic<bool> release_server(false);
+    JoiningThread silent_thread([&silent, &release_server]() {
+        boost::asio::ip::tcp::socket sock(silent.io());
+        if (!accept_with_deadline(silent.acceptor(), sock, 10000))
+            return;
+        wait_for_flag(release_server, 10000);
+    });
+
+    JoiningThread good_thread([&good]() {
+        boost::asio::ip::tcp::socket sock(good->io());
+        if (!accept_with_deadline(good->acceptor(), sock, 10000))
+            return;
+        // A peer that answers, so a manager with a budget to spend would
+        // connect here.
+        ComponentState state = make_state("N_peernode1");
+        serve_hello(sock, state);
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-negative-retries-test");
+    scratch.cache().add("test", silent.peer());
+    scratch.cache().add("test", good->peer());
+
+    ComponentState state = make_state("C_testclient1");
+
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
+
+    bool handler_called = false;
+    std::string handler_error;
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-negative-retries-test",
+               nlohmann::json::object(),
+               -1,      // maxRetries (invalid: one attempt, not four billion)
+               0,       // tcpTimeout (the silent peer accepts at once)
+               60,      // maxClockSkew
+               1,       // helloTimeout (1 second)
+               0,       // peerDiscoveryInterval (0 = disabled)
+               0,       // idlePingTimeout (0 = disabled)
+               0,       // pongTimeout (0 = disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   handler_called = true;
+                   handler_error = std::move(error);
+               });
+
+    io.run_for(std::chrono::seconds(20));
+
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called", handler_called);
+    CPPUNIT_ASSERT_MESSAGE("the pass should have ended exhausted, got: "
+                               + handler_error,
+                           handler_error.find("no peers") != std::string::npos);
+
+    // Exactly one attempt was made, and it was the first peer's.
+    const std::optional<PeerInfo> silent_info =
+        scratch.cache().peer_info("test", silent.peer());
+    CPPUNIT_ASSERT_MESSAGE("the first peer's attempt should be recorded",
+        silent_info && silent_info->connectAttemptCount == 1);
+    const std::optional<PeerInfo> good_info =
+        scratch.cache().peer_info("test", good->peer());
+    CPPUNIT_ASSERT_MESSAGE("the second peer must not have been dialed",
+        good_info && good_info->connectAttemptCount == 0);
+
+    // Clean up.
+    mgr->stop();
+    silent.acceptor().close();
+    good->acceptor().close();
+    release_server.store(true);
+    silent_thread.join();
     good_thread.join();
 }
