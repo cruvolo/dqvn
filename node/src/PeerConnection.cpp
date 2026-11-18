@@ -14,6 +14,7 @@
 #include <crypto/Ed25519KeyPair.h>
 
 #include <boost/asio/buffer.hpp>
+#include <boost/asio/error.hpp>
 #include <boost/asio/read_until.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/system/error_code.hpp>
@@ -118,64 +119,79 @@ PeerConnection::start()
 void
 PeerConnection::send_hello()
 {
-    auto payload = std::make_unique<NodeHelloPayload>();
+    // Building and sending the hello can throw: the payload copies the node's
+    // configuration strings and derives a public key, Message's constructor
+    // refuses to sign without a keypair and throws when the signature's random
+    // bytes cannot be drawn, and serializing it throws on a string field that
+    // is not valid UTF-8 (a comment or a network parameter the node was
+    // configured with, say).  This runs in the accept handler, and an exception
+    // escaping a handler unwinds the io_context and stops the daemon serving,
+    // so the failure is contained here: a connection whose hello cannot be
+    // built, or written, is closed.
+    try {
+        auto payload = std::make_unique<NodeHelloPayload>();
 
-    // Populate the NodeHello fields from the local node state.
-    // The id is the node's own identity, shared across connections.
-    payload->id = node_.id();
-    payload->userAgent = node_.kUserAgent;
+        // Populate the NodeHello fields from the local node state.
+        // The id is the node's own identity, shared across connections.
+        payload->id = node_.id();
+        payload->userAgent = node_.kUserAgent;
 
-    // The comment from the node configuration, e.g. operator info.
-    payload->comment = node_.comment();
+        // The comment from the node configuration, e.g. operator info.
+        payload->comment = node_.comment();
 
-    // The active network's hashing parameters so the peer can compute the
-    // same match hashes.
-    payload->networkParams = node_.network_params();
+        // The active network's hashing parameters so the peer can compute the
+        // same match hashes.
+        payload->networkParams = node_.network_params();
 
-    // The public key is the PEM of the node's signing keypair, so the
-    // peer can verify this node's messages.
-    if (node_.keypair())
-        payload->publicKey = node_.keypair()->public_key_pem();
+        // The public key is the PEM of the node's signing keypair, so the
+        // peer can verify this node's messages.
+        if (node_.keypair())
+            payload->publicKey = node_.keypair()->public_key_pem();
 
-    // The listening addresses tell the peer how to connect back.
-    payload->listeningOn = node_.listening_on();
+        // The listening addresses tell the peer how to connect back.
+        payload->listeningOn = node_.listening_on();
 
-    // Build the wire-format message.  The ComponentState (NodeState is-a
-    // ComponentState) provides the src id, seenBy, and signing key.
-    const auto now = dqvn::now();
-    Message msg(std::move(payload), node_, "*", now + 30);
+        // Build the wire-format message.  The ComponentState (NodeState is-a
+        // ComponentState) provides the src id, seenBy, and signing key.
+        const auto now = dqvn::now();
+        Message msg(std::move(payload), node_, "*", now + 30);
 
-    Log::info() << "connection " << origin_ << ": sending nodeHello_v1";
-    set_state(ConnectionState::hello_wait);
+        Log::info() << "connection " << origin_ << ": sending nodeHello_v1";
+        set_state(ConnectionState::hello_wait);
 
-    // Arm the hello-receipt timer: if the peer does not send a valid
-    // nodeHello_v1 or clientHello_v1 before this fires, the connection
-    // is closed.
-    if (hello_timeout_ > 0) {
-        auto self = shared_from_this();
-        hello_timer_.expires_after(std::chrono::seconds(hello_timeout_));
-        hello_timer_.async_wait(
-            [this, self](const boost::system::error_code& ec) {
-                if (!ec && state_ == ConnectionState::hello_wait) {
-                    Log::info() << "connection " << origin_
-                                << ": hello timeout";
-                    close();
-                }
-            });
-    }
-
-    auto self = shared_from_this();
-    send_message(msg, [this, self](const boost::system::error_code& ec,
-                                   std::size_t /*n*/) {
-        if (ec) {
-            Log::info() << "connection " << origin_
-                        << ": write failed: " << ec.message();
-            close();
-            return;
+        // Arm the hello-receipt timer: if the peer does not send a valid
+        // nodeHello_v1 or clientHello_v1 before this fires, the connection
+        // is closed.
+        if (hello_timeout_ > 0) {
+            auto self = shared_from_this();
+            hello_timer_.expires_after(std::chrono::seconds(hello_timeout_));
+            hello_timer_.async_wait(
+                [this, self](const boost::system::error_code& ec) {
+                    if (!ec && state_ == ConnectionState::hello_wait) {
+                        Log::info() << "connection " << origin_
+                                    << ": hello timeout";
+                        close();
+                    }
+                });
         }
-        // Write succeeded; start reading the peer's response.
-        do_read();
-    });
+
+        auto self = shared_from_this();
+        send_message(msg, [this, self](const boost::system::error_code& ec,
+                                       std::size_t /*n*/) {
+            if (ec) {
+                Log::info() << "connection " << origin_
+                            << ": write failed: " << ec.message();
+                close();
+                return;
+            }
+            // Write succeeded; start reading the peer's response.
+            do_read();
+        });
+    } catch (const std::exception& e) {
+        Log::error() << "connection " << origin_
+                     << ": could not send nodeHello_v1: " << e.what();
+        close();
+    }
 }
 
 void
@@ -833,14 +849,22 @@ PeerConnection::handle_frame(const std::string& line)
         }
 
         if (msg_type == "ping_v1") {
-            // Respond with pong_v1 carrying the same id.
+            // Respond with pong_v1 carrying the same id.  Building and sending
+            // the reply can throw (see send_hello()), and this is the read
+            // handler: the failure is contained here, and the peer's ping
+            // simply goes unanswered, which its own keepalive reports.
             const auto& ping = static_cast<const PingPayload&>(parsed->payload());
             keepalive_.on_ping_received(now, ping.id);
 
-            auto pong = std::make_unique<PongPayload>();
-            pong->id = ping.id;
-            Message resp(std::move(pong), node_, remote_id_, now + 30);
-            send_message(resp);
+            try {
+                auto pong = std::make_unique<PongPayload>();
+                pong->id = ping.id;
+                Message resp(std::move(pong), node_, remote_id_, now + 30);
+                send_message(resp);
+            } catch (const std::exception& e) {
+                Log::error() << "connection " << origin_
+                             << ": could not answer ping_v1: " << e.what();
+            }
         } else if (msg_type == "pong_v1") {
             const auto& pong = static_cast<const PongPayload&>(parsed->payload());
             if (!keepalive_.on_pong_received(pong.id)) {
@@ -882,8 +906,19 @@ PeerConnection::handle_frame(const std::string& line)
             Log::info() << "connection " << origin_
                         << ": relaying " << msg_type
                         << " from " << parsed->header().src;
-            if (relay_callback_)
-                relay_callback_(*parsed);
+            if (relay_callback_) {
+                // The relay is the node's own code, fanning the message out to
+                // its other connections, and it runs inside this read handler:
+                // whatever it throws must not reach the event loop.  The
+                // message is not relayed, which is all a failure here can mean.
+                try {
+                    relay_callback_(*parsed);
+                } catch (const std::exception& e) {
+                    Log::error() << "connection " << origin_ << ": relaying "
+                                 << msg_type << " " << parsed->header().msgId
+                                 << " failed: " << e.what();
+                }
+            }
         } else if (msg_type == "goodbye_v1") {
             const auto& gb = static_cast<const GoodbyePayload&>(parsed->payload());
             Log::info() << "connection " << origin_
@@ -1628,30 +1663,52 @@ PeerConnection::send_message(const Message& msg,
         node_.fatal_error(diag.str());
     }
 
-    if (msg_type == "ping_v1") {
-        const auto& ping =
-            static_cast<const PingPayload&>(msg.payload());
-        Log::trace() << "connection " << origin_
-                     << ": sending ping id=" << ping.id;
-    } else if (msg_type == "pong_v1") {
-        const auto& pong =
-            static_cast<const PongPayload&>(msg.payload());
-        Log::trace() << "connection " << origin_
-                     << ": sending pong id=" << pong.id;
-    } else {
-        Log::debug() << "connection " << origin_
-                     << ": sending " << msg_type;
+    // Everything from here on serializes the frame (here and in the trace log),
+    // and serializing throws on a string field that is not valid UTF-8: a
+    // relayed message carries text this node did not write, and a peer's
+    // payload passes through it.  send_message() runs inside io handlers all
+    // over this class and in the node's relay path, and an exception escaping a
+    // handler unwinds the io_context and stops the daemon serving, so a frame
+    // that cannot be serialized is dropped here.  The validation above is
+    // deliberately outside this: a frame this node cannot stand behind is
+    // fatal, not something to swallow.
+    try {
+        if (msg_type == "ping_v1") {
+            const auto& ping =
+                static_cast<const PingPayload&>(msg.payload());
+            Log::trace() << "connection " << origin_
+                         << ": sending ping id=" << ping.id;
+        } else if (msg_type == "pong_v1") {
+            const auto& pong =
+                static_cast<const PongPayload&>(msg.payload());
+            Log::trace() << "connection " << origin_
+                         << ": sending pong id=" << pong.id;
+        } else {
+            Log::debug() << "connection " << origin_
+                         << ": sending " << msg_type;
+        }
+
+        dqvn::trace_outgoing(origin_, msg);
+
+        // Frames go through the write queue: it writes one at a time, in order,
+        // and holds each frame until its write completes.  A connection sends from
+        // several places -- a relay, a keepalive ping, a handshake reply, an error,
+        // a goodbye -- and Boost.Asio permits only one write on a socket at a time.
+        // A frame queued for a socket that has gone is dropped, with `on_write`
+        // invoked with the error.
+        const std::string wire = msg.serialize();
+        writes_->send(socket_, wire, std::move(on_write));
+    } catch (const std::exception& e) {
+        Log::error() << "connection " << origin_ << ": could not send "
+                     << msg_type << " " << msg.header().msgId << ": "
+                     << e.what();
+
+        // The frame will not be written, so a caller waiting on it is told so,
+        // exactly as a frame the queue drops is: a goodbye's teardown runs from
+        // that callback.
+        if (on_write)
+            on_write(boost::asio::error::operation_aborted, 0);
     }
-
-    dqvn::trace_outgoing(origin_, msg);
-
-    // Frames go through the write queue: it writes one at a time, in order,
-    // and holds each frame until its write completes.  A connection sends from
-    // several places -- a relay, a keepalive ping, a handshake reply, an error,
-    // a goodbye -- and Boost.Asio permits only one write on a socket at a time.
-    // A frame queued for a socket that has gone is dropped, with `on_write`
-    // invoked with the error.
-    writes_->send(socket_, msg.serialize(), std::move(on_write));
 }
 
 void
@@ -1708,10 +1765,18 @@ PeerConnection::on_keepalive_timer(const boost::system::error_code& ec)
     // has elapsed).
     const uint64_t ping_id = keepalive_.check_send_ping(now);
     if (ping_id != 0) {
-        auto ping = std::make_unique<PingPayload>();
-        ping->id = ping_id;
-        Message msg(std::move(ping), node_, remote_id_, now + 30);
-        send_message(msg);
+        // Building the ping can throw (see send_hello()), and this is a timer
+        // handler: the failure is contained here.  The timer is re-armed below
+        // either way, and the peer's own keepalive is what notices our silence.
+        try {
+            auto ping = std::make_unique<PingPayload>();
+            ping->id = ping_id;
+            Message msg(std::move(ping), node_, remote_id_, now + 30);
+            send_message(msg);
+        } catch (const std::exception& e) {
+            Log::error() << "connection " << origin_
+                         << ": could not build a keepalive ping: " << e.what();
+        }
     }
 
     // Re-arm the timer for the next check.

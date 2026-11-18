@@ -97,6 +97,7 @@ class OutboundHandshakeSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPubkeyMismatchSendsErrorV1);
     CPPUNIT_TEST(testNodeHelloAdvertisesNetworkAndListeningOn);
     CPPUNIT_TEST(testSelfHelloDroppedBeforeReply);
+    CPPUNIT_TEST(testHelloWithoutKeypairDoesNotEscapeHandler);
     CPPUNIT_TEST(testDialedPeerClientHelloRefused);
     CPPUNIT_TEST(testHelloPayloadIdMismatchRefused);
     CPPUNIT_TEST(testHelloWrongNamespaceRefused);
@@ -110,6 +111,7 @@ public:
     void testPubkeyMismatchSendsErrorV1();
     void testNodeHelloAdvertisesNetworkAndListeningOn();
     void testSelfHelloDroppedBeforeReply();
+    void testHelloWithoutKeypairDoesNotEscapeHandler();
     void testDialedPeerClientHelloRefused();
     void testHelloPayloadIdMismatchRefused();
     void testHelloWrongNamespaceRefused();
@@ -898,4 +900,96 @@ OutboundHandshakeSuite::testRefusedHelloDoesNotPinKey()
                            known->pubkey.empty());
 
     listener.acceptor().close();
+}
+
+void
+OutboundHandshakeSuite::testHelloWithoutKeypairDoesNotEscapeHandler()
+{
+    using namespace dqvn;
+
+    // A component whose signing key is missing builds a hello that cannot be
+    // signed: Message's constructor throws.  The build happens inside the
+    // manager's read handler (the peer's hello has just been read), and an
+    // exception escaping a completion handler unwinds the io_context and takes
+    // the component's event loop with it -- the whole process, for a caller
+    // that does not wrap run().  The client helper deliberately carries on when
+    // its configured keypair fails to load, so this is a state a client can be
+    // in.
+    //
+    // The attempt must fail instead, with the reason logged, and the loop must
+    // return normally.
+    LoopbackListener listener;
+    ComponentState server_state = make_state("N_keylessserver1");
+
+    JoiningThread server_thread([&listener, &server_state]() {
+        boost::asio::ip::tcp::socket sock(listener.io());
+        if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+            return;
+        // Send a valid hello, and do not wait for the manager's reply: it
+        // cannot build one, and a failure in this test must not leave the
+        // thread blocked in a read that never completes (the assertion below
+        // unwinds past the cleanup that would close the socket).
+        send_hello(sock, server_state, "ocm-test-server",
+                   {listener.address()});
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-keyless-test");
+    scratch.cache().add("test", listener.peer());
+
+    // No keypair: this is the state under test.
+    ComponentState state("C_keylessclient1");
+
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
+
+    bool handler_called = false;
+    bool handler_socket_null = false;
+    std::string handler_error;
+
+    LogCapture log(Severity::error);
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-keyless-test",
+               nlohmann::json::object(),
+               1,       // maxRetries (one attempt: the failure ends the pass)
+               1,       // tcpTimeout
+               60,      // maxClockSkew
+               10,      // helloTimeout (should never fire)
+               0,       // peerDiscoveryInterval (0 = disabled)
+               0,       // idlePingTimeout (0 = disabled)
+               0,       // pongTimeout (0 = disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> socket,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   handler_called = true;
+                   handler_socket_null = !socket;
+                   handler_error = std::move(error);
+               });
+
+    // Bounded rather than io.run(): the failure under test is the exception
+    // escaping this call, which cppunit reports as an error rather than a
+    // failure.
+    io.run_for(std::chrono::seconds(20));
+
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called", handler_called);
+    CPPUNIT_ASSERT_MESSAGE("no socket should have been handed over",
+                           handler_socket_null);
+
+    // The attempt failed for the reason under test, at the point it was built,
+    // rather than the exception reaching the loop.
+    const std::string log_text = log.text();
+    CPPUNIT_ASSERT_MESSAGE("the hello build failure should be logged",
+        log_text.find("failed to build or send our hello") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("the log should name the missing keypair: "
+                               + log_text,
+        log_text.find("keypair") != std::string::npos);
+
+    // Clean up.
+    mgr->stop();
+    listener.acceptor().close();
+    server_thread.join();
 }

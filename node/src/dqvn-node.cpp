@@ -550,14 +550,33 @@ main(int argc, char* argv[])
                             << "; shutting down";
                 // Send QUIT on each IRC client, then goodbye_v1 on each TCP
                 // connection with shouldReconnect=false, then stop the loop.
-                for (const auto& client : irc_clients)
-                    client->quit("node shutting down");
-                if (server_ptr)
-                    server_ptr->close_all(
-                        "node shutting down (" + reason + ")",
-                        false);
-                if (outbound_mgr_ptr)
-                    outbound_mgr_ptr->stop();
+                // Each step is guarded on its own: a throw in one of them (a
+                // frame that cannot be built, say) must not keep the steps
+                // after it from running, since stopping the loop is what
+                // releases everything they own.
+                try {
+                    for (const auto& client : irc_clients)
+                        client->quit("node shutting down");
+                } catch (const std::exception& e) {
+                    Log::error() << "error sending IRC QUIT during shutdown: "
+                                 << e.what();
+                }
+                try {
+                    if (server_ptr)
+                        server_ptr->close_all(
+                            "node shutting down (" + reason + ")",
+                            false);
+                } catch (const std::exception& e) {
+                    Log::error() << "error closing connections during "
+                                    "shutdown: " << e.what();
+                }
+                try {
+                    if (outbound_mgr_ptr)
+                        outbound_mgr_ptr->stop();
+                } catch (const std::exception& e) {
+                    Log::error() << "error stopping the outbound connection "
+                                    "manager during shutdown: " << e.what();
+                }
                 // The goodbyes those queued are written asynchronously, and a
                 // connection may still have had a frame in flight when the
                 // request arrived.  Let the loop run on briefly so the final
@@ -841,28 +860,37 @@ main(int argc, char* argv[])
                 // to seenBy unconditionally.  The original signature remains
                 // valid: ttl and seenBy are not in the signature input per
                 // protocol.md.
-                msg.prepare_for_relay(node_state->id(), relay_max_ttl);
+                try {
+                    msg.prepare_for_relay(node_state->id(), relay_max_ttl);
 
-                // A message that arrived with ttl 1 has no hops left after the
-                // decrement above.  The message may still be consumed locally,
-                // but it must not be forwarded: validate_* rejects a ttl of 0.
-                if (msg.header().ttl <= 0) {
-                    Log::debug() << "not forwarding " << msg.header().msgType
-                                 << " " << msg.header().msgId << " from "
-                                 << msg.header().src << ": no ttl remaining";
-                    return;
+                    // A message that arrived with ttl 1 has no hops left after the
+                    // decrement above.  The message may still be consumed locally,
+                    // but it must not be forwarded: validate_* rejects a ttl of 0.
+                    if (msg.header().ttl <= 0) {
+                        Log::debug() << "not forwarding " << msg.header().msgType
+                                     << " " << msg.header().msgId << " from "
+                                     << msg.header().src << ": no ttl remaining";
+                        return;
+                    }
+
+                    // Build exclusion set from seenBy (including the hop we
+                    // just added) so no peer receives the same message twice.
+                    std::set<std::string> exclude;
+                    for (const auto& id : msg.header().seenBy)
+                        exclude.insert(id);
+
+                    // Relay to the nodes this node accepted connections from.
+                    server.relay_to_all_inbound_nodes(msg, exclude);
+                    // Relay to the nodes this node dialed.
+                    outbound_mgr.relay_to_all_outbound_nodes(msg, exclude);
+                } catch (const std::exception& e) {
+                    // A throw while relaying must not escape the handler
+                    // and take the event loop with it; the message simply
+                    // is not relayed.
+                    Log::error() << "relay: error relaying "
+                                 << msg.header().msgType << " "
+                                 << msg.header().msgId << ": " << e.what();
                 }
-
-                // Build exclusion set from seenBy (including the hop we
-                // just added) so no peer receives the same message twice.
-                std::set<std::string> exclude;
-                for (const auto& id : msg.header().seenBy)
-                    exclude.insert(id);
-
-                // Relay to the nodes this node accepted connections from.
-                server.relay_to_all_inbound_nodes(msg, exclude);
-                // Relay to the nodes this node dialed.
-                outbound_mgr.relay_to_all_outbound_nodes(msg, exclude);
             };
 
         server.set_relay_callback(relay_handler);

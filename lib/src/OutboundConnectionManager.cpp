@@ -448,7 +448,16 @@ OutboundConnectionManager::notify_disconnected(const std::string& reason)
     if (disconnect_handler_) {
         // Copy first: the handler may replace or clear the callback.
         const DisconnectHandler handler = disconnect_handler_;
-        handler(reason);
+        // The owner's handler runs inside whatever io handler ended the
+        // connection, and what it does is the owner's business: a throw from it
+        // must not reach the event loop, which the manager is in the middle of
+        // unwinding from as it is.
+        try {
+            handler(reason);
+        } catch (const std::exception& e) {
+            Log::error() << "outbound connection manager: the owner's "
+                            "disconnect handler threw: " << e.what();
+        }
     }
 }
 
@@ -688,46 +697,60 @@ OutboundConnectionManager::send_hello()
     Log::debug() << "outbound connection manager: building hello (userAgent=\""
                  << userAgent_ << "\")";
 
-    std::unique_ptr<MsgPayload> payload;
-
-    if (type_ == ConnectionType::node) {
-        auto nh = std::make_unique<NodeHelloPayload>();
-        nh->id = state_->id();
-        nh->userAgent = userAgent_;
-        nh->comment = state_->comment();
-        // The active network's parameters, so the peer can confirm we are on
-        // the same network and compute the same match hashes.  A nodeHello_v1
-        // without them is rejected by the peer.
-        nh->networkParams = network_params_;
-        // The addresses we listen on, so the peer can dial us back.
-        nh->listeningOn = listening_on_;
-        if (state_->keypair())
-            nh->publicKey = state_->keypair()->public_key_pem();
-        payload = std::move(nh);
-    } else {
-        auto ch = std::make_unique<ClientHelloPayload>();
-        ch->id = state_->id();
-        ch->userAgent = userAgent_;
-        ch->comment = state_->comment();
-        if (state_->keypair())
-            ch->publicKey = state_->keypair()->public_key_pem();
-        payload = std::move(ch);
-    }
-
-    const auto now = dqvn::now();
-    Message msg(std::move(payload), *state_, remote_id_, now + 30);
-    const std::string wire = msg.serialize();
-
-    Log::debug() << "outbound connection manager: "
-                 << (type_ == ConnectionType::node ? "nodeHello_v1" : "clientHello_v1")
-                 << " sent to " << remote_id_;
-
+    // Building the hello can throw: the payload copies the network parameters
+    // and derives a public key, Message's constructor refuses to sign without a
+    // keypair and throws when the signature's random bytes cannot be drawn, and
+    // serializing it throws on a string field that is not valid UTF-8.  This
+    // runs inside the read handler, and an exception escaping a handler unwinds
+    // the io_context and takes the component's event loop with it, so the
+    // failure is contained here: the handshake cannot continue without our
+    // hello, so the attempt fails and the pass moves on.
     auto self = shared_from_this();
     const uint64_t gen = attempt_gen_;
-    send_message(msg, [this, self, gen](const boost::system::error_code& ec,
-                                        std::size_t n) {
-        on_hello_written(gen, ec, n);
-    });
+    try {
+        std::unique_ptr<MsgPayload> payload;
+
+        if (type_ == ConnectionType::node) {
+            auto nh = std::make_unique<NodeHelloPayload>();
+            nh->id = state_->id();
+            nh->userAgent = userAgent_;
+            nh->comment = state_->comment();
+            // The active network's parameters, so the peer can confirm we are on
+            // the same network and compute the same match hashes.  A nodeHello_v1
+            // without them is rejected by the peer.
+            nh->networkParams = network_params_;
+            // The addresses we listen on, so the peer can dial us back.
+            nh->listeningOn = listening_on_;
+            if (state_->keypair())
+                nh->publicKey = state_->keypair()->public_key_pem();
+            payload = std::move(nh);
+        } else {
+            auto ch = std::make_unique<ClientHelloPayload>();
+            ch->id = state_->id();
+            ch->userAgent = userAgent_;
+            ch->comment = state_->comment();
+            if (state_->keypair())
+                ch->publicKey = state_->keypair()->public_key_pem();
+            payload = std::move(ch);
+        }
+
+        const auto now = dqvn::now();
+        Message msg(std::move(payload), *state_, remote_id_, now + 30);
+        const std::string wire = msg.serialize();
+
+        Log::debug() << "outbound connection manager: "
+                     << (type_ == ConnectionType::node ? "nodeHello_v1" : "clientHello_v1")
+                     << " sent to " << remote_id_;
+
+        send_message(msg, [this, self, gen](const boost::system::error_code& ec,
+                                            std::size_t n) {
+            on_hello_written(gen, ec, n);
+        });
+    } catch (const std::exception& e) {
+        Log::error() << "outbound connection manager: failed to build or send "
+                        "our hello: " << e.what();
+        fail_attempt("failed to send hello: " + std::string(e.what()));
+    }
 }
 
 void
@@ -1252,10 +1275,18 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
     } else if (msg_type == "ping_v1") {
         const auto& ping = static_cast<const PingPayload&>(msg->payload());
         keepalive_.on_ping_received(now, ping.id);
-        auto pong = std::make_unique<PongPayload>();
-        pong->id = ping.id;
-        Message resp(std::move(pong), *state_, remote_id_, now + 30);
-        send_message(resp);
+        // Building and sending the reply can throw (see send_hello()); this is
+        // an io handler, so the failure is contained here.  The peer's ping
+        // simply goes unanswered, which its own keepalive reports.
+        try {
+            auto pong = std::make_unique<PongPayload>();
+            pong->id = ping.id;
+            Message resp(std::move(pong), *state_, remote_id_, now + 30);
+            send_message(resp);
+        } catch (const std::exception& e) {
+            Log::error() << "outbound connection manager: failed to answer "
+                            "ping_v1 from " << remote_id_ << ": " << e.what();
+        }
     } else if (msg_type == "pong_v1") {
         const auto& pong = static_cast<const PongPayload&>(msg->payload());
         if (!keepalive_.on_pong_received(pong.id)) {
@@ -1286,8 +1317,19 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
         // relays the same way.  Local handling is not implemented yet.
         Log::info() << "outbound connection manager: relaying " << msg_type
                     << " from " << msg->header().src;
-        if (relay_callback_)
-            relay_callback_(*msg);
+        if (relay_callback_) {
+            // The relay is the owner's code (it fans the message out to other
+            // connections), and it runs inside this io handler: whatever it
+            // throws must not reach the event loop.  The message is not
+            // relayed, which is all a failure here can mean.
+            try {
+                relay_callback_(*msg);
+            } catch (const std::exception& e) {
+                Log::error() << "outbound connection manager: relaying "
+                             << msg_type << " " << msg->header().msgId
+                             << " failed: " << e.what();
+            }
+        }
     } else if (msg_type == "error_v1") {
         const auto& e = static_cast<const ErrorPayload&>(msg->payload());
         Log::warn() << "outbound connection manager: received error_v1 from " << e.origin
@@ -1644,39 +1686,59 @@ OutboundConnectionManager::send_message(const Message& msg,
         state_->fatal_error(diag.str());
     }
 
-    std::string wire = msg.serialize();
+    // Everything from here on serializes the frame (here and in the trace
+    // log), and serializing throws on a string field that is not valid UTF-8:
+    // a peer's relayed payload, say, carries text this component did not write.
+    // send_message() is called from io handlers all over this class and from
+    // the node's relay path, and an exception escaping a handler unwinds the
+    // io_context, so a frame that cannot be serialized is dropped here instead.
+    // The validation above is deliberately outside this: a frame this component
+    // cannot stand behind is fatal, not something to swallow.
+    try {
+        std::string wire = msg.serialize();
 
-    if (msg_type == "ping_v1") {
-        const auto& ping = static_cast<const PingPayload&>(msg.payload());
-        Log::trace() << "outbound connection manager: sending ping id=" << ping.id
-            << " to " << peer_str << " (" << remote_id_ << ")";
-    } else if (msg_type == "pong_v1") {
-        const auto& pong = static_cast<const PongPayload&>(msg.payload());
-        Log::trace() << "outbound connection manager: sending pong id=" << pong.id
-            << " to " << peer_str << " (" << remote_id_ << ")";
-    } else {
-        Log::debug() << "outbound connection manager: sending " << msg_type << " to " << peer_str
-                     << " (" << remote_id_ << ")";
+        if (msg_type == "ping_v1") {
+            const auto& ping = static_cast<const PingPayload&>(msg.payload());
+            Log::trace() << "outbound connection manager: sending ping id=" << ping.id
+                << " to " << peer_str << " (" << remote_id_ << ")";
+        } else if (msg_type == "pong_v1") {
+            const auto& pong = static_cast<const PongPayload&>(msg.payload());
+            Log::trace() << "outbound connection manager: sending pong id=" << pong.id
+                << " to " << peer_str << " (" << remote_id_ << ")";
+        } else {
+            Log::debug() << "outbound connection manager: sending " << msg_type << " to " << peer_str
+                         << " (" << remote_id_ << ")";
+        }
+
+        dqvn::trace_outgoing(peer_str + " (" + remote_id_ + ")", msg);
+
+        // A subscribeReq_v1 sent over this connection defines what a later
+        // subscribeResp_v1 is compared against (see handle_subscribe_resp): the
+        // response names no request, so the pattern list is remembered here and
+        // replaced by each new request.
+        if (msg_type == "subscribeReq_v1") {
+            const auto& sub = static_cast<const SubscribeReqPayload&>(msg.payload());
+            requested_subscribe_patterns_ = sub.callsigns;
+        }
+
+        // Frames go through the write queue: it writes one at a time, in order,
+        // and holds each frame until its write completes.  The manager sends from
+        // several places -- a relay, a keepalive ping, a discovery request, an
+        // error, a goodbye -- and Boost.Asio permits only one write on a socket at
+        // a time.  A frame queued for a socket that has gone is dropped, with
+        // `on_write` invoked with the error.
+        writes_->send(socket_, std::move(wire), std::move(on_write));
+    } catch (const std::exception& e) {
+        Log::error() << "outbound connection manager: could not send "
+                     << msg_type << " " << msg.header().msgId << " to "
+                     << peer_str << " (" << remote_id_ << "): " << e.what();
+
+        // The frame will not be written, so a caller waiting on it is told so,
+        // exactly as a frame the queue drops is: a goodbye's teardown runs from
+        // that callback.
+        if (on_write)
+            on_write(boost::asio::error::operation_aborted, 0);
     }
-
-    dqvn::trace_outgoing(peer_str + " (" + remote_id_ + ")", msg);
-
-    // A subscribeReq_v1 sent over this connection defines what a later
-    // subscribeResp_v1 is compared against (see handle_subscribe_resp): the
-    // response names no request, so the pattern list is remembered here and
-    // replaced by each new request.
-    if (msg_type == "subscribeReq_v1") {
-        const auto& sub = static_cast<const SubscribeReqPayload&>(msg.payload());
-        requested_subscribe_patterns_ = sub.callsigns;
-    }
-
-    // Frames go through the write queue: it writes one at a time, in order,
-    // and holds each frame until its write completes.  The manager sends from
-    // several places -- a relay, a keepalive ping, a discovery request, an
-    // error, a goodbye -- and Boost.Asio permits only one write on a socket at
-    // a time.  A frame queued for a socket that has gone is dropped, with
-    // `on_write` invoked with the error.
-    writes_->send(socket_, std::move(wire), std::move(on_write));
 }
 
 std::string
@@ -2125,19 +2187,30 @@ OutboundConnectionManager::on_discovery_timer(uint64_t gen,
     }
 
     if (now - it->discovery_req_sent_at >= peerDiscoveryInterval_) {
-        // Build and send the discovery request message.
-        auto payload = std::make_unique<NodeDiscoveryReqPayload>();
-        payload->reqCount = 32;
+        // Build and send the discovery request message.  Building it can throw
+        // (see send_hello()); this is a timer handler, so the failure is
+        // contained here.  A frame this component cannot build is not going to
+        // build next interval either, so the timer is stopped, as it is when
+        // the request cannot be written.
+        try {
+            auto payload = std::make_unique<NodeDiscoveryReqPayload>();
+            payload->reqCount = 32;
 
-        Message msg(std::move(payload), *state_, remote_id_, now + 30);
+            Message msg(std::move(payload), *state_, remote_id_, now + 30);
 
-        it->discovery_req_sent_at = now;
+            it->discovery_req_sent_at = now;
 
-        auto self = shared_from_this();
-        send_message(msg, [this, self, gen](const boost::system::error_code& ec,
-                                            std::size_t n) {
-            on_discovery_written(gen, ec, n);
-        });
+            auto self = shared_from_this();
+            send_message(msg, [this, self, gen](const boost::system::error_code& ec,
+                                                std::size_t n) {
+                on_discovery_written(gen, ec, n);
+            });
+        } catch (const std::exception& e) {
+            Log::error() << "outbound connection manager: failed to build the "
+                            "peer discovery request: " << e.what();
+            cancel_discovery_timer();
+            return;
+        }
     }
 
     // Re-arm the timer for the next interval.
@@ -2199,10 +2272,19 @@ OutboundConnectionManager::on_keepalive_timer(uint64_t gen,
     // ping when idlePingTimeout_ seconds have elapsed since the last valid
     // message from the peer.
     if (const uint64_t ping_id = keepalive_.check_send_ping(now)) {
-        auto ping = std::make_unique<PingPayload>();
-        ping->id = ping_id;
-        Message msg(std::move(ping), *state_, remote_id_, now + 30);
-        send_message(msg);
+        // Building the ping can throw (see send_hello()); this is a timer
+        // handler, so the failure is contained here.  The timer is re-armed
+        // below either way: a ping that cannot be built now may build next
+        // interval, and the peer's own keepalive is what notices our silence.
+        try {
+            auto ping = std::make_unique<PingPayload>();
+            ping->id = ping_id;
+            Message msg(std::move(ping), *state_, remote_id_, now + 30);
+            send_message(msg);
+        } catch (const std::exception& e) {
+            Log::error() << "outbound connection manager: failed to build a "
+                            "keepalive ping: " << e.what();
+        }
     }
 
     // Re-arm the timer.

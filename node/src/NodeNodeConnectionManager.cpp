@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstdint>
 #include <ctime>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <string>
@@ -672,7 +673,14 @@ NodeNodeConnectionManager::relay_to_all_outbound_nodes(
             continue;
         if (h.remote_id.empty())
             continue;
-        h.ocm->send_message(msg);
+        try {
+            h.ocm->send_message(msg);
+        } catch (const std::exception& e) {
+            // One peer that throws must not abandon the peers after it in
+            // the loop; log it and carry on.
+            Log::error() << "relay to outbound node " << h.remote_id
+                         << ": " << e.what();
+        }
     }
 }
 

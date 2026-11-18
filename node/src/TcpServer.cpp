@@ -23,6 +23,7 @@
 
 #include <array>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <string>
 #include <utility>
@@ -275,99 +276,113 @@ TcpServer::do_accept()
             // connection so it carries the real peer address.  A default-
             // constructed Connection would leave peer at 0.0.0.0:0 (the
             // wildcard address), which the diagnostic dump would then print.
-            dqvn::Connection tracked;
-            boost::system::error_code remote_ec;
-            const boost::asio::ip::tcp::endpoint remote =
-                socket.remote_endpoint(remote_ec);
-            if (!remote_ec) {
-                boost::asio::ip::address addr = remote.address();
-                // Normalize an IPv4-mapped IPv6 address (e.g. ::ffff:1.2.3.4)
-                // to its IPv4 form, matching the peer address the outbound
-                // path records.
-                if (addr.is_v6() && addr.to_v6().is_v4_mapped())
-                    addr = boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped,
-                                                            addr.to_v6());
+            // The id is assigned once the tracking entry exists; a throw
+            // before that leaves it 0, so the catch knows what to clean up.
+            uint64_t conn_id = 0;
+            try {
+                dqvn::Connection tracked;
+                boost::system::error_code remote_ec;
+                const boost::asio::ip::tcp::endpoint remote =
+                    socket.remote_endpoint(remote_ec);
+                if (!remote_ec) {
+                    boost::asio::ip::address addr = remote.address();
+                    // Normalize an IPv4-mapped IPv6 address (e.g. ::ffff:1.2.3.4)
+                    // to its IPv4 form, matching the peer address the outbound
+                    // path records.
+                    if (addr.is_v6() && addr.to_v6().is_v4_mapped())
+                        addr = boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped,
+                                                                addr.to_v6());
 
-                tracked.peer.address = addr;
-                tracked.peer.port = remote.port();
+                    tracked.peer.address = addr;
+                    tracked.peer.port = remote.port();
+                }
+
+                // Record the local endpoint too, so the tracked connection carries the full TCP 4-tuple.  A
+                // node listening on several addresses sees the same remote host arrive on different local
+                // addresses; the local side tells those connections apart, which is what per-host abuse
+                // tracking needs.
+                boost::system::error_code local_ec;
+                const boost::asio::ip::tcp::endpoint local = socket.local_endpoint(local_ec);
+                if (!local_ec) {
+                    boost::asio::ip::address addr = local.address();
+                    if (addr.is_v6() && addr.to_v6().is_v4_mapped())
+                        addr = boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped, addr.to_v6());
+                    tracked.local.address = addr;
+                    tracked.local.port = local.port();
+                }
+
+                // The remote dialed this node: mark the direction so the diagnostic
+                // dump can distinguish accepted connections from dialed ones.
+                tracked.inbound = true;
+
+                // Until the peer's hello identifies it, treat an accepted
+                // connection as a client.  Only a connection that gets a valid
+                // nodeHello is a node connection and earns the node retention
+                // window; a peer that never sends a usable hello (garbage from a
+                // fuzzer, a rejected handshake, an unidentified scanner) must not
+                // be held in the tracking table on the assumption that it is a
+                // node.  Treated as a client, its entry is reclaimed the moment it
+                // closes.  record_peer_identity() sets the real type once the
+                // hello validates.
+                tracked.type = ConnectionType::client;
+
+                // Allocate a connection id in the node's tracking list, then
+                // create and start the PeerConnection handler.  The id is stable
+                // for the life of the connection, so it stays valid even after a
+                // closed entry has been erased from the table.
+                conn_id = node_.add_connection(tracked);
+                auto conn = std::make_shared<PeerConnection>(std::move(socket),
+                                                             node_, peer_cache_,
+                                                             client_cache_,
+                                                             conn_id,
+                                                             hello_timeout_,
+                                                             max_clock_skew_,
+                                                             idle_ping_interval_,
+                                                             idle_ping_timeout_,
+                                                             pong_timeout_,
+                                                             max_nodes_,
+                                                             max_clients_,
+                                                             write_queue_max_bytes_,
+                                                             write_queue_max_frames_);
+
+                // Pass the broadcast relay callback so the connection can forward
+                // broadcast messages (qso_v1, qsl_v1) to other peers.
+                if (relay_callback_)
+                    conn->set_relay_callback(relay_callback_);
+
+                // Register the teardown callback for this connection so duplicate-id
+                // resolution -- decided in NodeState, possibly for a connection
+                // this one does not own -- can actually close the socket.  The
+                // weak_ptr keeps the callback valid only while the connection
+                // lives; remove_connection() clears the registration on teardown.
+                std::weak_ptr<PeerConnection> weak_conn = conn;
+                node_.set_connection_closer(
+                    conn_id,
+                    [weak_conn](const std::string& reason) {
+                        if (auto locked = weak_conn.lock())
+                            locked->graceful_close(reason);
+                    });
+
+                // Register the connection for graceful shutdown.  Expired
+                // weak_ptrs from previous closed connections are pruned inline.
+                connections_.erase(
+                    std::remove_if(connections_.begin(), connections_.end(),
+                                   [](const std::weak_ptr<PeerConnection>& w) {
+                                       return w.expired();
+                                   }),
+                    connections_.end());
+                connections_.push_back(conn);
+
+                conn->start();
+            } catch (const std::exception& e) {
+                // A handler that throws takes the event loop with it; the
+                // daemon must keep serving, so drop the half-built entry
+                // and re-arm rather than let the throw escape.
+                if (conn_id != 0)
+                    node_.remove_connection(conn_id);
+                Log::error() << "accept: failed to set up connection "
+                             << "(tracked id " << conn_id << "): " << e.what();
             }
-
-            // Record the local endpoint too, so the tracked connection carries the full TCP 4-tuple.  A node
-            // listening on several addresses sees the same remote host arrive on different local addresses; the
-            // local side tells those connections apart, which is what per-host abuse tracking needs.
-            boost::system::error_code local_ec;
-            const boost::asio::ip::tcp::endpoint local = socket.local_endpoint(local_ec);
-            if (!local_ec) {
-                boost::asio::ip::address addr = local.address();
-                if (addr.is_v6() && addr.to_v6().is_v4_mapped())
-                    addr = boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped, addr.to_v6());
-                tracked.local.address = addr;
-                tracked.local.port = local.port();
-            }
-
-            // The remote dialed this node: mark the direction so the diagnostic
-            // dump can distinguish accepted connections from dialed ones.
-            tracked.inbound = true;
-
-            // Until the peer's hello identifies it, treat an accepted
-            // connection as a client.  Only a connection that gets a valid
-            // nodeHello is a node connection and earns the node retention
-            // window; a peer that never sends a usable hello (garbage from a
-            // fuzzer, a rejected handshake, an unidentified scanner) must not
-            // be held in the tracking table on the assumption that it is a
-            // node.  Treated as a client, its entry is reclaimed the moment it
-            // closes.  record_peer_identity() sets the real type once the
-            // hello validates.
-            tracked.type = ConnectionType::client;
-
-            // Allocate a connection id in the node's tracking list, then
-            // create and start the PeerConnection handler.  The id is stable
-            // for the life of the connection, so it stays valid even after a
-            // closed entry has been erased from the table.
-            const uint64_t conn_id = node_.add_connection(tracked);
-            auto conn = std::make_shared<PeerConnection>(std::move(socket),
-                                                         node_, peer_cache_,
-                                                         client_cache_,
-                                                         conn_id,
-                                                         hello_timeout_,
-                                                         max_clock_skew_,
-                                                         idle_ping_interval_,
-                                                         idle_ping_timeout_,
-                                                         pong_timeout_,
-                                                         max_nodes_,
-                                                         max_clients_,
-                                                         write_queue_max_bytes_,
-                                                         write_queue_max_frames_);
-
-            // Pass the broadcast relay callback so the connection can forward
-            // broadcast messages (qso_v1, qsl_v1) to other peers.
-            if (relay_callback_)
-                conn->set_relay_callback(relay_callback_);
-
-            // Register the teardown callback for this connection so duplicate-id
-            // resolution -- decided in NodeState, possibly for a connection
-            // this one does not own -- can actually close the socket.  The
-            // weak_ptr keeps the callback valid only while the connection
-            // lives; remove_connection() clears the registration on teardown.
-            std::weak_ptr<PeerConnection> weak_conn = conn;
-            node_.set_connection_closer(
-                conn_id,
-                [weak_conn](const std::string& reason) {
-                    if (auto locked = weak_conn.lock())
-                        locked->graceful_close(reason);
-                });
-
-            // Register the connection for graceful shutdown.  Expired
-            // weak_ptrs from previous closed connections are pruned inline.
-            connections_.erase(
-                std::remove_if(connections_.begin(), connections_.end(),
-                               [](const std::weak_ptr<PeerConnection>& w) {
-                                   return w.expired();
-                               }),
-                connections_.end());
-            connections_.push_back(conn);
-
-            conn->start();
             do_accept();
         });
 }
