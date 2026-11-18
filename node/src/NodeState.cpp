@@ -10,6 +10,7 @@
 
 #include <boost/asio/ip/address.hpp>
 
+#include <exception>
 #include <optional>
 #include <string>
 
@@ -105,13 +106,22 @@ NodeState::close_duplicate_node_connections(const std::string& remote_id,
 
         // Run the owner's closer (a copy: it erases its own registration
         // through remove_connection()).  It drives the connection to `closed`.
+        // This runs inside whatever io handler resolved the duplicate -- a peer
+        // connection's read handler, say -- so a throw from the closer is
+        // caught here rather than allowed to reach the event loop.  The entry
+        // is left as it is: the closer's own teardown, or the purge, retires it.
         const auto it = closers_.find(conn_id);
         if (it != closers_.end() && it->second) {
             Connection* conn = connection_by_id(conn_id);
             if (conn)
                 conn->state = ConnectionState::closing;
             const ConnectionCloser closer = it->second;
-            closer("duplicate node id");
+            try {
+                closer("duplicate node id");
+            } catch (const std::exception& e) {
+                Log::error() << "node: closing duplicate node connection id "
+                             << conn_id << " failed: " << e.what();
+            }
         } else {
             // No owner registered a closer: we cannot close the socket, so
             // surface it rather than leaving a half-open connection behind.

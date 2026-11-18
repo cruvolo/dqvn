@@ -98,6 +98,7 @@ class OutboundHandshakeSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNodeHelloAdvertisesNetworkAndListeningOn);
     CPPUNIT_TEST(testSelfHelloDroppedBeforeReply);
     CPPUNIT_TEST(testHelloWithoutKeypairDoesNotEscapeHandler);
+    CPPUNIT_TEST(testHelloWithInvalidUtf8DoesNotEscapeHandler);
     CPPUNIT_TEST(testDialedPeerClientHelloRefused);
     CPPUNIT_TEST(testHelloPayloadIdMismatchRefused);
     CPPUNIT_TEST(testHelloWrongNamespaceRefused);
@@ -112,6 +113,7 @@ public:
     void testNodeHelloAdvertisesNetworkAndListeningOn();
     void testSelfHelloDroppedBeforeReply();
     void testHelloWithoutKeypairDoesNotEscapeHandler();
+    void testHelloWithInvalidUtf8DoesNotEscapeHandler();
     void testDialedPeerClientHelloRefused();
     void testHelloPayloadIdMismatchRefused();
     void testHelloWrongNamespaceRefused();
@@ -978,6 +980,8 @@ OutboundHandshakeSuite::testHelloWithoutKeypairDoesNotEscapeHandler()
     CPPUNIT_ASSERT_MESSAGE("handler should have been called", handler_called);
     CPPUNIT_ASSERT_MESSAGE("no socket should have been handed over",
                            handler_socket_null);
+    CPPUNIT_ASSERT_MESSAGE("the pass should have ended, got: " + handler_error,
+                           !handler_error.empty());
 
     // The attempt failed for the reason under test, at the point it was built,
     // rather than the exception reaching the loop.
@@ -987,6 +991,93 @@ OutboundHandshakeSuite::testHelloWithoutKeypairDoesNotEscapeHandler()
     CPPUNIT_ASSERT_MESSAGE("the log should name the missing keypair: "
                                + log_text,
         log_text.find("keypair") != std::string::npos);
+
+    // Clean up.
+    mgr->stop();
+    listener.acceptor().close();
+    server_thread.join();
+}
+
+void
+OutboundHandshakeSuite::testHelloWithInvalidUtf8DoesNotEscapeHandler()
+{
+    using namespace dqvn;
+
+    // The other way our hello can fail to reach the wire: it carries text that
+    // is not valid UTF-8 (a user agent or a comment taken from configuration),
+    // which the frame cannot be built or serialized from.  This runs in the
+    // read handler, after the peer's hello was read, so it must be contained as
+    // well -- and the attempt must end there, not sit waiting: the hello timer
+    // was cancelled when the peer's hello arrived, so nothing else would end
+    // it.
+    LoopbackListener listener;
+    ComponentState server_state = make_state("N_utf8server1");
+
+    JoiningThread server_thread([&listener, &server_state]() {
+        boost::asio::ip::tcp::socket sock(listener.io());
+        if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+            return;
+        // Send a valid hello and do not wait for a reply: the manager cannot
+        // build one, and a failing test must not leave this thread blocked.
+        send_hello(sock, server_state, "ocm-test-server",
+                   {listener.address()});
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ScratchPeerCache scratch("dqvn-ocm-bad-utf8-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_utf8client1");
+
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
+
+    bool handler_called = false;
+    bool handler_socket_null = false;
+
+    LogCapture log(Severity::error);
+
+    mgr->start(state,
+               ConnectionType::client,
+               // A user agent that is not valid UTF-8: "\xff" cannot appear in
+               // a UTF-8 string.
+               std::string("dqvn-ocm-bad-utf8-\xff\xfe"),
+               nlohmann::json::object(),
+               1,       // maxRetries (one attempt: the failure ends the pass)
+               1,       // tcpTimeout
+               60,      // maxClockSkew
+               10,      // helloTimeout (should never fire)
+               0,       // peerDiscoveryInterval (0 = disabled)
+               0,       // idlePingTimeout (0 = disabled)
+               0,       // pongTimeout (0 = disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> socket,
+                   std::string /*remote_id*/,
+                   std::string /*error*/) {
+                   handler_called = true;
+                   handler_socket_null = !socket;
+               });
+
+    // Bounded rather than io.run(): the failure under test is an exception
+    // escaping this call, which cppunit reports as an error rather than a
+    // failure.
+    io.run_for(std::chrono::seconds(20));
+
+    CPPUNIT_ASSERT_MESSAGE("handler should have been called", handler_called);
+    CPPUNIT_ASSERT_MESSAGE("no socket should have been handed over",
+                           handler_socket_null);
+
+    // The frame was refused where it was built -- Message's constructor
+    // serializes the payload it signs, so the unusable text is found there --
+    // and the attempt ended there rather than waiting for a timer that is no
+    // longer armed.
+    const std::string log_text = log.text();
+    CPPUNIT_ASSERT_MESSAGE("the serialization failure should be logged: "
+                               + log_text,
+        log_text.find("failed to build or send our hello") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("the log should name the bad text: " + log_text,
+        log_text.find("UTF-8") != std::string::npos);
 
     // Clean up.
     mgr->stop();

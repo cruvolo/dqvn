@@ -1696,8 +1696,13 @@ PeerConnection::send_message(const Message& msg,
         // a goodbye -- and Boost.Asio permits only one write on a socket at a time.
         // A frame queued for a socket that has gone is dropped, with `on_write`
         // invoked with the error.
-        const std::string wire = msg.serialize();
-        writes_->send(socket_, wire, std::move(on_write));
+        std::string wire = msg.serialize();
+        // The frame is moved and the callback is copied: the queue takes both
+        // by value, and the catch below has to be able to call the callback
+        // even if enqueueing throws, so it must not be the copy that was moved
+        // from.  (Moving the frame rather than copying it also keeps a frame
+        // from being copied twice on its way to the wire.)
+        writes_->send(socket_, std::move(wire), on_write);
     } catch (const std::exception& e) {
         Log::error() << "connection " << origin_ << ": could not send "
                      << msg_type << " " << msg.header().msgId << ": "

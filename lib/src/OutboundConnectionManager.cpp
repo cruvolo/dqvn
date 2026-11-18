@@ -736,7 +736,6 @@ OutboundConnectionManager::send_hello()
 
         const auto now = dqvn::now();
         Message msg(std::move(payload), *state_, remote_id_, now + 30);
-        const std::string wire = msg.serialize();
 
         Log::debug() << "outbound connection manager: "
                      << (type_ == ConnectionType::node ? "nodeHello_v1" : "clientHello_v1")
@@ -761,12 +760,15 @@ OutboundConnectionManager::on_hello_written(uint64_t gen,
     if (stopped_ || !is_current_attempt(gen))
         return;
 
-    // The socket was closed while our hello was queued for it (a teardown path
-    // ended the attempt, or the queue dropped the frame): the attempt has
-    // already been reported, so there is nothing to fail here.
-    if (ec == boost::asio::error::operation_aborted)
-        return;
-
+    // Every error ends the attempt, including operation_aborted: with the
+    // guards above already passed, an aborted write means our hello was not
+    // written while this attempt is still the live one -- the frame could not
+    // be built or serialized (send_message() reports that through this
+    // callback), or the socket was closed under it by this same attempt's own
+    // teardown.  The handshake cannot continue without our hello, and the hello
+    // timer that would have caught a silent peer was cancelled when the peer's
+    // hello was read, so returning here would leave the attempt with nothing to
+    // end it.
     if (ec) {
         Log::warn() << "outbound connection manager: write hello failed: "
                     << ec.message();
@@ -1727,7 +1729,11 @@ OutboundConnectionManager::send_message(const Message& msg,
         // error, a goodbye -- and Boost.Asio permits only one write on a socket at
         // a time.  A frame queued for a socket that has gone is dropped, with
         // `on_write` invoked with the error.
-        writes_->send(socket_, std::move(wire), std::move(on_write));
+        // The frame is moved and the callback is copied: the queue takes both
+        // by value, and the catch below has to be able to call the callback
+        // even if enqueueing throws, so it must not be the copy that was moved
+        // from.
+        writes_->send(socket_, std::move(wire), on_write);
     } catch (const std::exception& e) {
         Log::error() << "outbound connection manager: could not send "
                      << msg_type << " " << msg.header().msgId << " to "
@@ -2448,10 +2454,18 @@ OutboundConnectionManager::report_failure(const std::string& reason)
     }
 
     // Report it exactly as a failed attempt is reported, so the owner has one
-    // way to hear about every outcome: a null socket and a reason.
+    // way to hear about every outcome: a null socket and a reason.  The
+    // owner's handler runs inside whatever io handler got here, so what it
+    // throws is caught here rather than allowed to reach the event loop.
     auto handler = std::move(handler_);
-    if (handler)
-        handler(nullptr, std::string(), reason);
+    if (handler) {
+        try {
+            handler(nullptr, std::string(), reason);
+        } catch (const std::exception& e) {
+            Log::error() << "outbound connection manager: the owner's connect "
+                            "handler threw: " << e.what();
+        }
+    }
 }
 
 void
@@ -2486,10 +2500,18 @@ OutboundConnectionManager::succeed(const std::string& remote_id)
 
     // Hand the shared socket to the caller.  The manager keeps its own
     // shared_ptr for the discovery timer; the caller may read from and
-    // write to the socket independently.
+    // write to the socket independently.  As above, the owner's handler runs
+    // inside an io handler and what it throws is caught rather than allowed to
+    // reach the event loop; the connection it was given stands either way.
     auto handler = std::move(handler_);
-    if (handler)
-        handler(socket_, remote_id, std::string());
+    if (handler) {
+        try {
+            handler(socket_, remote_id, std::string());
+        } catch (const std::exception& e) {
+            Log::error() << "outbound connection manager: the owner's connect "
+                            "handler threw: " << e.what();
+        }
+    }
 }
 
 } // namespace dqvn

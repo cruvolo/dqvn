@@ -377,7 +377,12 @@ TcpServer::do_accept()
             } catch (const std::exception& e) {
                 // A handler that throws takes the event loop with it; the
                 // daemon must keep serving, so drop the half-built entry
-                // and re-arm rather than let the throw escape.
+                // and re-arm rather than let the throw escape.  The accepted
+                // socket is closed either way: it was moved into the
+                // PeerConnection, or the local socket closes as the handler
+                // returns.  A weak_ptr already pushed onto connections_ is left
+                // for the next accept to prune, which is what every reader of
+                // that list expects.
                 if (conn_id != 0)
                     node_.remove_connection(conn_id);
                 Log::error() << "accept: failed to set up connection "

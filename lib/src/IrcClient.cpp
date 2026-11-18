@@ -18,6 +18,7 @@
 #include <array>
 #include <cstddef>
 #include <map>
+#include <exception>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -720,8 +721,18 @@ IrcClient::handle_numeric(const std::vector<std::string>& params, int code)
         if (it != nicklists_.end()) {
             Log::info() << "irc: end of names for " << log_safe(channel) << " ("
                         << it->second.size() << " nicks)";
-            if (nicklist_callback_)
-                nicklist_callback_(channel, it->second);
+            // The callback is the owner's code (the node caches the nicks it
+            // names) and it runs inside this client's read handler, so what it
+            // throws is caught here rather than allowed to unwind the event
+            // loop.  The nicklist is consumed either way.
+            if (nicklist_callback_) {
+                try {
+                    nicklist_callback_(channel, it->second);
+                } catch (const std::exception& e) {
+                    Log::error() << "irc: the nicklist callback threw: "
+                                 << e.what();
+                }
+            }
             nicklists_.erase(it);
         }
         break;
@@ -840,8 +851,16 @@ IrcClient::handle_join(const std::string& prefix, const std::vector<std::string>
         kick_rejoin_backoff_ = config_.kick_rejoin_delay;
     } else {
         Log::info() << "irc: " << log_safe(nick) << " joined " << log_safe(channel);
-        if (user_join_callback_)
-            user_join_callback_(channel, nick);
+        // Owner code, in this client's read handler: see the nicklist callback
+        // above.
+        if (user_join_callback_) {
+            try {
+                user_join_callback_(channel, nick);
+            } catch (const std::exception& e) {
+                Log::error() << "irc: the user-join callback threw: "
+                             << e.what();
+            }
+        }
     }
 }
 
