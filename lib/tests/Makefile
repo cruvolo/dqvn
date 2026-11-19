@@ -43,7 +43,7 @@ dqvn-lib-test$E_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_p
 	test_config.cpp test_peer_cache.cpp test_peer_cache_identity.cpp \
 	test_write_queue.cpp test_message_history.cpp \
 	test_util_utf8.cpp test_util_files.cpp test_client_cache.cpp test_identity.cpp \
-	test_message_identity.cpp test_message_outgoing.cpp \
+	test_message_identity.cpp test_message_outgoing.cpp test_message_signature.cpp \
 	test_connection_manager_common.cpp test_connection_manager_connect.cpp \
 	test_connection_manager_handshake.cpp test_connection_manager_session.cpp \
 	test_connection_manager_validation.cpp test_connection_manager_discovery.cpp \

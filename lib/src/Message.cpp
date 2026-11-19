@@ -1141,8 +1141,14 @@ Message::deserialize(const std::string& frame)
     std::vector<uint8_t> payload_bytes;
     try {
         payload_bytes = Base64::decode(header.payload);
-    } catch (const std::invalid_argument&) {
-        throw ProtocolException(ERR_BAD_PAYLOAD_ENCODING, "payload is not valid base64");
+    } catch (const std::exception& e) {
+        // Base64::decode() throws std::invalid_argument for malformed input and
+        // std::runtime_error on an internal failure.  Catch both: a
+        // std::runtime_error left uncaught would escape deserialize() as an
+        // unnumbered standard exception instead of the ERR_BAD_PAYLOAD_ENCODING
+        // this field reports.
+        throw ProtocolException(ERR_BAD_PAYLOAD_ENCODING,
+                                std::string("payload is not valid base64: ") + e.what());
     }
 
     nlohmann::json payload_doc;
@@ -1190,7 +1196,21 @@ Message::verify(const crypto::KeyPair& key) const
         std::to_string(header_.expiresAt) + "|" +
         header_.nonce + "|" + payload_hash_b64;
 
-    const std::vector<uint8_t> sig_bytes = Base64::decode(header_.signature);
+    // The signature field arrives directly off the wire, so it is hostile
+    // input.  Base64::decode() throws std::invalid_argument for malformed
+    // input (and std::runtime_error on an internal failure); left uncaught
+    // either escapes verify() as an unnumbered standard exception and the
+    // caller reports ERR_INTERNAL for what is the sender's fault.  Report a
+    // signature that cannot be decoded as the numbered protocol error a bad
+    // signature deserves, matching validate_outgoing()'s handling of the same
+    // field.
+    std::vector<uint8_t> sig_bytes;
+    try {
+        sig_bytes = Base64::decode(header_.signature);
+    } catch (const std::exception& e) {
+        throw ProtocolException(ERR_SIGNATURE_MISMATCH,
+                                std::string("signature is not valid base64: ") + e.what());
+    }
     return key.verify(sig_bytes, Bytes::from_string(sig_input));
 }
 

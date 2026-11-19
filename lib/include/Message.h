@@ -352,7 +352,10 @@ namespace dqvn
         // the payload object, which need not reproduce the sender's JSON
         // (to_json() and from_json() are not exact inverses).  Decodes the
         // signature from base64 and calls key.verify().  Returns true on
-        // match, false on mismatch.  Throws on bad base64 in the signature.
+        // match, false on mismatch.  Throws ProtocolException with
+        // ERR_SIGNATURE_MISMATCH when the signature field is not valid base64:
+        // that field is attacker-controlled, so a value that cannot even be
+        // decoded is a signature failure, not an internal error.
         bool verify(const crypto::KeyPair& key) const;
 
         // Validate the header and payload of a deserialized incoming message.
