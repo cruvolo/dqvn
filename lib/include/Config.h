@@ -311,11 +311,6 @@ namespace dqvn::config
         int client_max_clock_skew() const;
         void set_client_max_clock_skew(int seconds);
 
-        // Seconds to wait for a node to accept the TCP connection before
-        // giving up on that attempt.
-        int client_connect_timeout() const;
-        void set_client_connect_timeout(int seconds);
-
         // Client comment, with %%CALLSIGN%% not yet expanded.
         std::string client_comment_raw() const;
         // Client comment with %%CALLSIGN%% replaced by the configured callsign,

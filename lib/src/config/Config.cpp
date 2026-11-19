@@ -1855,6 +1855,16 @@ Config::validate() const
     if (!document_.contains("networks") || !document_["networks"].is_array())
         throw std::runtime_error("\"networks\" must be an array");
 
+    // Optional string fields whose getters read the value directly.  A wrong
+    // type here would otherwise surface from the getter as
+    // nlohmann::json::type_error, which is not the std::runtime_error this
+    // header promises.  Absent or null means unset; the checks below cover the
+    // nested copies (node.comment, node.nodeKeyPair, client.comment,
+    // client.clientKeyPair).
+    if (document_.contains("callsign") && !document_["callsign"].is_null()
+            && !document_["callsign"].is_string())
+        throw std::runtime_error("\"callsign\" must be a string");
+
     const nlohmann::json& node = document_["node"];
     if (!node.contains("listenAddr") || !node["listenAddr"].is_string())
         throw std::runtime_error("\"node.listenAddr\" must be a string");
@@ -1871,6 +1881,12 @@ Config::validate() const
     }
     if (!node.contains("logDir") || !node["logDir"].is_string())
         throw std::runtime_error("\"node.logDir\" must be a string");
+    if (node.contains("comment") && !node["comment"].is_null()
+            && !node["comment"].is_string())
+        throw std::runtime_error("\"node.comment\" must be a string");
+    if (node.contains("nodeKeyPair") && !node["nodeKeyPair"].is_null()
+            && !node["nodeKeyPair"].is_string())
+        throw std::runtime_error("\"node.nodeKeyPair\" must be a string");
 
     // Node numeric range checks.  The merged document carries the defaults.  The checks below should only
     // fail on explicit user overrides.  Although the fields will be present in the usual case due to json
@@ -1937,6 +1953,12 @@ Config::validate() const
     const nlohmann::json& client = document_["client"];
     if (client.contains("assumePort") && !client["assumePort"].is_number_integer())
         throw std::runtime_error("\"client.assumePort\" must be an integer");
+    if (client.contains("comment") && !client["comment"].is_null()
+            && !client["comment"].is_string())
+        throw std::runtime_error("\"client.comment\" must be a string");
+    if (client.contains("clientKeyPair") && !client["clientKeyPair"].is_null()
+            && !client["clientKeyPair"].is_string())
+        throw std::runtime_error("\"client.clientKeyPair\" must be a string");
 
     // Client numeric range checks.  The merged document carries the defaults.  The checks below should only
     // fail on explicit user overrides.  Although the fields will be present in the usual case due to json

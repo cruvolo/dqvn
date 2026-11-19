@@ -67,6 +67,7 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testBadConfigThrows);
     CPPUNIT_TEST(testNodeIdRejectsClientPrefix);
     CPPUNIT_TEST(testClientIdRejectsNodePrefix);
+    CPPUNIT_TEST(testWrongTypedStringFieldsRejected);
     CPPUNIT_TEST(testNodeAndClientIdMustDiffer);
     CPPUNIT_TEST(testValidNamespacedIdsAccepted);
     CPPUNIT_TEST(testNodeIdWithoutPrefixRejected);
@@ -130,6 +131,7 @@ public:
     void testBadConfigThrows();
     void testNodeIdRejectsClientPrefix();
     void testClientIdRejectsNodePrefix();
+    void testWrongTypedStringFieldsRejected();
     void testNodeAndClientIdMustDiffer();
     void testValidNamespacedIdsAccepted();
     void testNodeIdWithoutPrefixRejected();
@@ -433,6 +435,44 @@ ConfigSuite::testClientIdRejectsNodePrefix()
     const fs::path path = scratch_dir() / "config.jsonc";
     write_text(path, "{ \"client\": { \"clientId\": \"N_node1\" } }");
     CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+}
+
+// A wrong-typed optional string field is rejected at load time by validate(),
+// rather than left for the first getter call to discover: the getters read the
+// value directly, so an unchecked wrong type would surface as
+// nlohmann::json::type_error, which is std::exception-derived but is not the
+// std::runtime_error this class promises.
+void
+ConfigSuite::testWrongTypedStringFieldsRejected()
+{
+    const fs::path path = scratch_dir() / "bad-string-fields.jsonc";
+
+    write_text(path, "{ \"callsign\": true }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+
+    write_text(path, "{ \"node\": { \"comment\": 5 } }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+
+    write_text(path, "{ \"node\": { \"nodeKeyPair\": 5 } }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+
+    write_text(path, "{ \"client\": { \"comment\": 5 } }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+
+    write_text(path, "{ \"client\": { \"clientKeyPair\": 5 } }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+
+    // The well-typed form still loads and reads back through the getters.
+    write_text(path,
+        "{ \"callsign\": \"K2CR\","
+        "  \"node\": { \"comment\": \"node here\", \"nodeKeyPair\": \"NODE_PEM\" },"
+        "  \"client\": { \"comment\": \"client here\", \"clientKeyPair\": \"CLIENT_PEM\" } }");
+    const dqvn::config::Config cfg(path.string());
+    CPPUNIT_ASSERT_EQUAL(std::string("K2CR"), cfg.callsign());
+    CPPUNIT_ASSERT_EQUAL(std::string("node here"), cfg.node_comment_raw());
+    CPPUNIT_ASSERT_EQUAL(std::string("NODE_PEM"), cfg.node_key_pair());
+    CPPUNIT_ASSERT_EQUAL(std::string("client here"), cfg.client_comment_raw());
+    CPPUNIT_ASSERT_EQUAL(std::string("CLIENT_PEM"), cfg.client_key_pair());
 }
 
 // The two identity fields must not name the same component.
