@@ -416,6 +416,41 @@ rsa_public_pem(const std::vector<uint8_t>& public_der)
     return pem;
 }
 
+// Generate an RSA key of `bits` bits with libcrypto directly, bypassing the
+// size policy RsaKeyPair applies to every key it generates or loads, so a
+// caller can obtain a key of a size the class refuses.
+static EVP_PKEY*
+raw_rsa_pkey(int bits)
+{
+    EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
+    if (ctx == nullptr)
+        throw std::runtime_error("test raw_rsa_pkey: EVP_PKEY_CTX_new_id failed");
+    EVP_PKEY* pkey = nullptr;
+    if (EVP_PKEY_keygen_init(ctx) > 0 && EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, bits) > 0)
+        EVP_PKEY_keygen(ctx, &pkey);
+    EVP_PKEY_CTX_free(ctx);
+    if (pkey == nullptr)
+        throw std::runtime_error("test raw_rsa_pkey: keygen failed");
+    return pkey;
+}
+
+// DER-encode `pkey` in the encodings RsaKeyPair's constructors and loaders
+// accept (i2d_PrivateKey() for the private key, i2d_PUBKEY() for the public).
+static std::vector<uint8_t>
+der_from_pkey(EVP_PKEY* pkey, bool is_private)
+{
+    unsigned char* der = nullptr;
+    const int len = is_private ? i2d_PrivateKey(pkey, &der) : i2d_PUBKEY(pkey, &der);
+    if (len <= 0) {
+        if (der != nullptr)
+            OPENSSL_free(der);
+        throw std::runtime_error("test der_from_pkey: DER encode failed");
+    }
+    std::vector<uint8_t> out(der, der + len);
+    OPENSSL_free(der);
+    return out;
+}
+
 static std::string
 temp_key_file(const std::string& name)
 {
@@ -716,7 +751,7 @@ void
 KeyPairEd25519Suite::testLoadWrongAlgorithmPemThrows()
 {
     // An RSA public PEM must be rejected by the Ed25519 loader.
-    dqvn::crypto::RsaKeyPair rsa = dqvn::crypto::RsaKeyPair::generate(1024);
+    dqvn::crypto::RsaKeyPair rsa = dqvn::crypto::RsaKeyPair::generate(2048);
     const std::string rsa_pem = rsa_public_pem(rsa.public_key());
     CPPUNIT_ASSERT_THROW(dqvn::crypto::Ed25519KeyPair::load_public_key_pem(rsa_pem),
                          std::invalid_argument);
@@ -829,6 +864,8 @@ class KeyPairRsaSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testLoadPrivatePemFile);
     CPPUNIT_TEST(testLoadWrongAlgorithmPemThrows);
     CPPUNIT_TEST(testLoadBadPemThrows);
+    CPPUNIT_TEST(testLoadRejectsOutOfRangeKey);
+    CPPUNIT_TEST(testLoadAcceptsThirdParty1024BitKey);
     CPPUNIT_TEST(testVerifyTamperedSignature);
     CPPUNIT_TEST(testVerifyWrongKey);
     CPPUNIT_TEST(testSignEmptyThrows);
@@ -849,6 +886,8 @@ public:
     void testLoadPrivatePemFile();
     void testLoadWrongAlgorithmPemThrows();
     void testLoadBadPemThrows();
+    void testLoadRejectsOutOfRangeKey();
+    void testLoadAcceptsThirdParty1024BitKey();
     void testVerifyTamperedSignature();
     void testVerifyWrongKey();
     void testSignEmptyThrows();
@@ -878,25 +917,23 @@ void
 KeyPairRsaSuite::testBits()
 {
     // Generated keys report the requested modulus size...
-    CPPUNIT_ASSERT_EQUAL(1024u, dqvn::crypto::RsaKeyPair::generate(1024).bits());
     CPPUNIT_ASSERT_EQUAL(2048u, dqvn::crypto::RsaKeyPair::generate(2048).bits());
     CPPUNIT_ASSERT_EQUAL(4096u, dqvn::crypto::RsaKeyPair::generate(4096).bits());
 
     // ...and keys reconstructed from DER/PEM report the actual size too.
-    dqvn::crypto::RsaKeyPair a = dqvn::crypto::RsaKeyPair::generate(1024);
+    dqvn::crypto::RsaKeyPair a = dqvn::crypto::RsaKeyPair::generate(2048);
     dqvn::crypto::RsaKeyPair b(a.private_key());
-    CPPUNIT_ASSERT_EQUAL(1024u, b.bits());
+    CPPUNIT_ASSERT_EQUAL(2048u, b.bits());
 
     dqvn::crypto::RsaKeyPair c = dqvn::crypto::RsaKeyPair::from_public_key(a.public_key());
-    CPPUNIT_ASSERT_EQUAL(1024u, c.bits());
+    CPPUNIT_ASSERT_EQUAL(2048u, c.bits());
 }
 
 void
 KeyPairRsaSuite::testGenerateAtSizeBoundaries()
 {
-    // Both ends of the supported range round-trip; 1024 also exercises a
-    // modulus just large enough for SHA-256 PKCS#1 v1.5.
-    for (int bits : {1024, 4096}) {
+    // Both ends of the supported range round-trip.
+    for (int bits : {2048, 4096}) {
         dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(bits);
         const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
         std::vector<uint8_t> sig = kp.sign(msg);
@@ -907,14 +944,14 @@ KeyPairRsaSuite::testGenerateAtSizeBoundaries()
 void
 KeyPairRsaSuite::testGenerateInvalidSizeThrows()
 {
-    for (int bits : {0, 512, 1023, 4097, 8192})
+    for (int bits : {0, 512, 1023, 1024, 2047, 4097, 8192})
         CPPUNIT_ASSERT_THROW(dqvn::crypto::RsaKeyPair::generate(bits), std::invalid_argument);
 }
 
 void
 KeyPairRsaSuite::testRawPrivateConstructorDerivesPublic()
 {
-    dqvn::crypto::RsaKeyPair a = dqvn::crypto::RsaKeyPair::generate(1024);
+    dqvn::crypto::RsaKeyPair a = dqvn::crypto::RsaKeyPair::generate(2048);
     const std::vector<uint8_t> priv = a.private_key();
     dqvn::crypto::RsaKeyPair b(priv);
     CPPUNIT_ASSERT(b.has_private());
@@ -929,7 +966,7 @@ KeyPairRsaSuite::testRawPrivateConstructorDerivesPublic()
 void
 KeyPairRsaSuite::testFromPublicKeyVerifyOnly()
 {
-    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(1024);
+    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(2048);
     dqvn::crypto::RsaKeyPair pub =
         dqvn::crypto::RsaKeyPair::from_public_key(kp.public_key());
     CPPUNIT_ASSERT(!pub.has_private());
@@ -944,7 +981,7 @@ KeyPairRsaSuite::testFromPublicKeyVerifyOnly()
 void
 KeyPairRsaSuite::testLoadPrivatePemString()
 {
-    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(1024);
+    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(2048);
     const std::string pem = rsa_private_pem(kp.private_key());
 
     dqvn::crypto::RsaKeyPair loaded = dqvn::crypto::RsaKeyPair::load_private_key_pem(pem);
@@ -962,7 +999,7 @@ KeyPairRsaSuite::testLoadPrivatePemString()
 void
 KeyPairRsaSuite::testLoadPublicPemString()
 {
-    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(1024);
+    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(2048);
     const std::string pem = rsa_public_pem(kp.public_key());
 
     dqvn::crypto::RsaKeyPair loaded = dqvn::crypto::RsaKeyPair::load_public_key_pem(pem);
@@ -978,7 +1015,7 @@ KeyPairRsaSuite::testLoadPublicPemString()
 void
 KeyPairRsaSuite::testLoadPrivatePemFile()
 {
-    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(1024);
+    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(2048);
     const std::string path = temp_key_file("dqvn-rsa-private.pem");
     write_text_file(path, rsa_private_pem(kp.private_key()));
 
@@ -1011,21 +1048,84 @@ KeyPairRsaSuite::testLoadBadPemThrows()
 }
 
 void
+KeyPairRsaSuite::testLoadRejectsOutOfRangeKey()
+{
+    // Ingest accepts 1024-bit keys (third-party interop; see
+    // testLoadAcceptsThirdParty1024BitKey), but not the extremes: a 512-bit
+    // modulus is forgeable and an oversized one is disproportionately
+    // expensive to verify.  The keys are built with libcrypto directly because
+    // generate() will not produce them.
+    for (int bits : {512, 8192}) {
+        EVP_PKEY* pkey = raw_rsa_pkey(bits);
+        const std::string priv_pem = pem_from_pkey(pkey, true);
+        const std::string pub_pem = pem_from_pkey(pkey, false);
+        const std::vector<uint8_t> priv_der = der_from_pkey(pkey, true);
+        const std::vector<uint8_t> pub_der = der_from_pkey(pkey, false);
+        EVP_PKEY_free(pkey);
+
+        CPPUNIT_ASSERT_THROW(dqvn::crypto::RsaKeyPair::load_public_key_pem(pub_pem),
+                             std::invalid_argument);
+        CPPUNIT_ASSERT_THROW(dqvn::crypto::RsaKeyPair::load_private_key_pem(priv_pem),
+                             std::invalid_argument);
+        CPPUNIT_ASSERT_THROW(dqvn::crypto::RsaKeyPair::from_public_key(pub_der),
+                             std::invalid_argument);
+        CPPUNIT_ASSERT_THROW((dqvn::crypto::RsaKeyPair(priv_der)), std::invalid_argument);
+    }
+}
+
+void
+KeyPairRsaSuite::testLoadAcceptsThirdParty1024BitKey()
+{
+    // A 1024-bit key generated elsewhere must import and work: generation
+    // requires 2048 bits, but the ingest paths accept 1024 so third-party keys
+    // stay usable.  Unlike the rejection cases this is a pin against a future
+    // floor being raised on ingest by mistake -- pristine code already accepted
+    // 1024-bit keys on every one of these paths, so this assertion does not
+    // fail before the fix.
+    EVP_PKEY* pkey = raw_rsa_pkey(1024);
+    const std::string priv_pem = pem_from_pkey(pkey, true);
+    const std::string pub_pem = pem_from_pkey(pkey, false);
+    const std::vector<uint8_t> priv_der = der_from_pkey(pkey, true);
+    const std::vector<uint8_t> pub_der = der_from_pkey(pkey, false);
+    EVP_PKEY_free(pkey);
+
+    const dqvn::crypto::RsaKeyPair priv =
+        dqvn::crypto::RsaKeyPair::load_private_key_pem(priv_pem);
+    const dqvn::crypto::RsaKeyPair ctor_priv(priv_der);
+    const dqvn::crypto::RsaKeyPair pub =
+        dqvn::crypto::RsaKeyPair::load_public_key_pem(pub_pem);
+    const dqvn::crypto::RsaKeyPair spki_pub =
+        dqvn::crypto::RsaKeyPair::from_public_key(pub_der);
+    CPPUNIT_ASSERT_EQUAL(1024u, priv.bits());
+    CPPUNIT_ASSERT_EQUAL(1024u, ctor_priv.bits());
+    CPPUNIT_ASSERT_EQUAL(1024u, pub.bits());
+    CPPUNIT_ASSERT_EQUAL(1024u, spki_pub.bits());
+
+    // A signature made with the imported private key verifies under both
+    // public-key loadings (RSASSA-PKCS1-v1_5 + SHA-256 fits a 1024-bit modulus).
+    const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
+    const std::vector<uint8_t> sig = priv.sign(msg);
+    CPPUNIT_ASSERT(pub.verify(sig, msg));
+    CPPUNIT_ASSERT(spki_pub.verify(sig, msg));
+    CPPUNIT_ASSERT(ctor_priv.verify(sig, msg));
+}
+
+void
 KeyPairRsaSuite::testVerifyTamperedSignature()
 {
-    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(1024);
+    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(2048);
     const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
     std::vector<uint8_t> sig = kp.sign(msg);
     sig[0] ^= 0x01;
     CPPUNIT_ASSERT(!kp.verify(sig, msg));
-    CPPUNIT_ASSERT(!kp.verify(std::vector<uint8_t>(128, 0x00), msg));  // garbage signature
+    CPPUNIT_ASSERT(!kp.verify(std::vector<uint8_t>(256, 0x00), msg));  // garbage signature
 }
 
 void
 KeyPairRsaSuite::testVerifyWrongKey()
 {
-    dqvn::crypto::RsaKeyPair a = dqvn::crypto::RsaKeyPair::generate(1024);
-    dqvn::crypto::RsaKeyPair b = dqvn::crypto::RsaKeyPair::generate(1024);
+    dqvn::crypto::RsaKeyPair a = dqvn::crypto::RsaKeyPair::generate(2048);
+    dqvn::crypto::RsaKeyPair b = dqvn::crypto::RsaKeyPair::generate(2048);
     const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
     std::vector<uint8_t> sig = a.sign(msg);
     CPPUNIT_ASSERT(!b.verify(sig, msg));
@@ -1034,7 +1134,7 @@ KeyPairRsaSuite::testVerifyWrongKey()
 void
 KeyPairRsaSuite::testSignEmptyThrows()
 {
-    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(1024);
+    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(2048);
     const std::vector<uint8_t> empty;
     CPPUNIT_ASSERT_THROW(kp.sign(empty), std::invalid_argument);
 }
@@ -1042,7 +1142,7 @@ KeyPairRsaSuite::testSignEmptyThrows()
 void
 KeyPairRsaSuite::testPublicKeyPem()
 {
-    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(1024);
+    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(2048);
     const std::string pem = kp.public_key_pem();
 
     // Same format guarantee as the Ed25519 export: standard SPKI PEM,
@@ -1068,7 +1168,7 @@ KeyPairRsaSuite::testPublicKeyPem()
 void
 KeyPairRsaSuite::testPrivateKeyPem()
 {
-    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(1024);
+    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(2048);
     const std::string pem = kp.private_key_pem();
 
     // Must be a standard PKCS#8 PEM private-key block.
@@ -1095,7 +1195,7 @@ KeyPairRsaSuite::testPrivateKeyPem()
 void
 KeyPairRsaSuite::testPrivateKeyPemThrowsOnPublicOnly()
 {
-    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(1024);
+    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(2048);
     dqvn::crypto::RsaKeyPair pub =
         dqvn::crypto::RsaKeyPair::from_public_key(kp.public_key());
     CPPUNIT_ASSERT_THROW(pub.private_key_pem(), std::runtime_error);
@@ -1875,7 +1975,7 @@ QsoSubmissionSuite::testRsaSubmission()
     // create_submissions is algorithm-agnostic: an RSA keypair produces the
     // same shape, with an RSA public-key PEM and an RSA (RSASSA-PKCS1-v1_5
     // with SHA-256) signature.
-    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(1024);
+    dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(2048);
     dqvn::Qso q("K1ABC", "W2DEF", "40m", "CW", 1786372259);
     const std::vector<nlohmann::json> subs = q.create_submissions(kp, 3, 5, default_profiles());
 

@@ -38,7 +38,8 @@ namespace dqvn::crypto
         virtual bool has_private() const = 0;
 
         // The size of the key in bits, matching libcrypto's EVP_PKEY_bits():
-        // 256 for Ed25519, the RSA modulus size (1024..4096) for RSA.
+        // 256 for Ed25519, the RSA modulus size (2048..4096 as generated,
+        // 1024..4096 when loaded) for RSA.
         virtual unsigned int bits() const = 0;
 
         // The public key, and the private key if present.  The byte

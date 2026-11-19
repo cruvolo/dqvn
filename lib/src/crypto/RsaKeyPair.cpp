@@ -21,8 +21,40 @@ namespace dqvn::crypto
 {
     namespace
     {
-        constexpr int kMinRsaBits = 1024;
+        // Generation and ingest have different floors.  generate() makes a
+        // fresh key for this codebase, so it requires 2048 bits; the DER
+        // constructors and PEM loaders must accept 1024-bit keys because
+        // third-party keys of that size exist and have to remain importable.
+        constexpr int kMinRsaGenerateBits = 2048;
+        constexpr int kMinRsaLoadBits = 1024;
         constexpr int kMaxRsaBits = 4096;
+
+        // The modulus size of an already-decoded key, validated against the
+        // ingest range.  Every path that obtains a key from outside this
+        // translation unit -- DER construction and PEM loading -- goes through
+        // here, so a caller cannot be handed a key outside the policy: a
+        // 512-bit modulus is forgeable, while an oversized one makes every
+        // verify that much more expensive.  The floor is kMinRsaLoadBits (1024),
+        // not generate()'s 2048, so third-party 1024-bit keys stay importable;
+        // that is a deliberate interop concession, not an endorsement of the
+        // size.  Throws std::runtime_error when libcrypto cannot report the
+        // size and std::invalid_argument when it is outside
+        // kMinRsaLoadBits..kMaxRsaBits.
+        unsigned int
+        checked_rsa_bits(EVP_PKEY* pkey)
+        {
+            const int nbits = EVP_PKEY_bits(pkey);
+            if (nbits <= 0)
+                throw std::runtime_error(KeyPair::openssl_error(
+                    "crypto::RsaKeyPair: EVP_PKEY_bits failed"));
+            if (nbits < kMinRsaLoadBits || nbits > kMaxRsaBits)
+                throw std::invalid_argument(
+                    "crypto::RsaKeyPair: RSA key size " + std::to_string(nbits)
+                    + " bits is outside the supported range "
+                    + std::to_string(kMinRsaLoadBits) + ".." + std::to_string(kMaxRsaBits)
+                    + " bits");
+            return static_cast<unsigned int>(nbits);
+        }
 
         // DER-encode an EVP_PKEY: the traditional (PKCS#1) RSAPrivateKey form
         // for a private key, as i2d_PrivateKey() emits, and a
@@ -93,11 +125,9 @@ namespace dqvn::crypto
             private_der_ = private_key_der;
             public_der_ = der_encode(pkey, false);
             private_present_ = true;
-            const int nbits = EVP_PKEY_bits(pkey);
-            if (nbits <= 0)
-                throw std::runtime_error(KeyPair::openssl_error(
-                    "crypto::RsaKeyPair: EVP_PKEY_bits failed"));
-            bits_ = static_cast<unsigned int>(nbits);
+            // Ingest floor is 1024 bits, not generate()'s 2048: third-party
+            // keys of that size must remain importable (see checked_rsa_bits()).
+            bits_ = checked_rsa_bits(pkey);
             EVP_PKEY_free(pkey);
             pkey = nullptr;
         } catch (...) {
@@ -119,11 +149,9 @@ namespace dqvn::crypto
             if (EVP_PKEY_id(pkey) != EVP_PKEY_RSA)
                 throw std::invalid_argument(
                     "crypto::RsaKeyPair: DER is not an RSA public key");
-            const int nbits = EVP_PKEY_bits(pkey);
-            if (nbits <= 0)
-                throw std::runtime_error(KeyPair::openssl_error(
-                    "crypto::RsaKeyPair: EVP_PKEY_bits failed"));
-            bits = static_cast<unsigned int>(nbits);
+            // Ingest floor is 1024 bits, not generate()'s 2048: third-party
+            // keys of that size must remain importable (see checked_rsa_bits()).
+            bits = checked_rsa_bits(pkey);
             EVP_PKEY_free(pkey);
             pkey = nullptr;
         } catch (...) {
@@ -138,9 +166,9 @@ namespace dqvn::crypto
     RsaKeyPair
     RsaKeyPair::generate(int bits)
     {
-        if (bits < kMinRsaBits || bits > kMaxRsaBits)
+        if (bits < kMinRsaGenerateBits || bits > kMaxRsaBits)
             throw std::invalid_argument(
-                "crypto::RsaKeyPair::generate: bits must be in the range 1024..4096");
+                "crypto::RsaKeyPair::generate: bits must be in the range 2048..4096");
 
         EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
         if (ctx == nullptr)
@@ -288,13 +316,12 @@ namespace dqvn::crypto
         try {
             std::vector<uint8_t> priv = der_encode(pkey, true);
             std::vector<uint8_t> pub = der_encode(pkey, false);
-            const int nbits = EVP_PKEY_bits(pkey);
-            // On failure the enclosing catch() owns the free; freeing here as
-            // well would double free pkey (it is not nulled first).
-            if (nbits <= 0)
-                throw std::runtime_error(KeyPair::openssl_error(
-                    "crypto::RsaKeyPair: EVP_PKEY_bits failed"));
-            const unsigned int bits = static_cast<unsigned int>(nbits);
+            // checked_rsa_bits() enforces the ingest size range (1024..4096);
+            // the 1024 floor is deliberate interop, not generate()'s 2048,
+            // because third-party keys of that size must remain importable.
+            // It throws before pkey is nulled, leaving the free to the
+            // enclosing catch().
+            const unsigned int bits = checked_rsa_bits(pkey);
             EVP_PKEY_free(pkey);
             pkey = nullptr;
             return RsaKeyPair(true, std::move(priv), std::move(pub), bits);
@@ -325,13 +352,12 @@ namespace dqvn::crypto
         EVP_PKEY* pkey = KeyPair::pem_read_public_key(pem, EVP_PKEY_RSA);
         try {
             std::vector<uint8_t> pub = der_encode(pkey, false);
-            const int nbits = EVP_PKEY_bits(pkey);
-            // On failure the enclosing catch() owns the free; freeing here as
-            // well would double free pkey (it is not nulled first).
-            if (nbits <= 0)
-                throw std::runtime_error(KeyPair::openssl_error(
-                    "crypto::RsaKeyPair: EVP_PKEY_bits failed"));
-            const unsigned int bits = static_cast<unsigned int>(nbits);
+            // checked_rsa_bits() bounds a public-key PEM from an untrusted
+            // source: 512 bits is forgeable and an oversized key is costly to
+            // verify.  The 1024-bit floor is a deliberate interop concession so
+            // third-party keys still import, not generate()'s 2048.  It throws
+            // before pkey is nulled, leaving the free to the enclosing catch().
+            const unsigned int bits = checked_rsa_bits(pkey);
             EVP_PKEY_free(pkey);
             pkey = nullptr;
             return RsaKeyPair(false, std::vector<uint8_t>(), std::move(pub), bits);

@@ -14,13 +14,17 @@
 
 namespace dqvn::crypto
 {
-    // An RSA keypair, supporting key sizes from 1024 to 4096 bits.  Unlike the
-    // Ed25519 keys (which the POC carries as raw 32-byte strings), an RSA key
-    // has no single raw form, so the byte representation here is DER: the
-    // public key is a SubjectPublicKeyInfo and the private key a traditional
-    // (PKCS#1) RSAPrivateKey, as i2d_PrivateKey() emits.  The single-argument
-    // constructor and from_public_key() accept those encodings; the PEM loaders
-    // accept both the traditional and the PKCS#8 PEM forms.
+    // An RSA keypair.  Generation requires 2048..4096 bits; the DER constructors
+    // and PEM loaders accept 1024..4096, because third-party 1024-bit keys exist
+    // and must remain importable -- 1024 bits is below current guidance, so the
+    // lower ingest floor is a deliberate interop concession, not an oversight.
+    // Neither path accepts a 512-bit or an oversized key.  Unlike the Ed25519
+    // keys (which the POC carries as raw 32-byte strings), an RSA key has no
+    // single raw form, so the byte representation here is DER: the public key is
+    // a SubjectPublicKeyInfo and the private key a traditional (PKCS#1)
+    // RSAPrivateKey, as i2d_PrivateKey() emits.  The single-argument constructor
+    // and from_public_key() accept those encodings; the PEM loaders accept both
+    // the traditional and the PKCS#8 PEM forms.
     //
     // Signatures are RSASSA-PKCS1-v1_5 with SHA-256 (OpenSSL's EVP default for
     // RSA), via the same EVP one-shot plumbing the POC uses for Ed25519.
@@ -28,21 +32,24 @@ namespace dqvn::crypto
     {
     public:
         // Generate a fresh keypair of `bits` bits (default 2048).  Throws
-        // std::invalid_argument unless 1024 <= bits <= 4096.
+        // std::invalid_argument unless 2048 <= bits <= 4096.
         static RsaKeyPair generate(int bits = 2048);
 
         // Construct from a DER-encoded public key (SPKI; verify-only).  Throws
-        // std::invalid_argument if the DER is not an RSA public key.
+        // std::invalid_argument if the DER is not an RSA public key or its
+        // modulus is outside 1024..4096 bits.
         static RsaKeyPair from_public_key(const std::vector<uint8_t>& public_key_der);
 
         // Construct from a DER-encoded private key (PKCS#8).  Throws
-        // std::invalid_argument if the DER is not an RSA private key.
+        // std::invalid_argument if the DER is not an RSA private key or its
+        // modulus is outside 1024..4096 bits.
         explicit RsaKeyPair(const std::vector<uint8_t>& private_key_der);
 
         // Load a private- or public-key PEM from a string, an istream, or a
         // file.  The public-key loaders produce a verify-only keypair.  Throws
-        // std::invalid_argument if the PEM holds a different algorithm and
-        // std::runtime_error on a malformed or missing input.
+        // std::invalid_argument if the PEM holds a different algorithm or its
+        // modulus is outside 1024..4096 bits, and std::runtime_error on a
+        // malformed or missing input.
         static RsaKeyPair load_private_key_pem(const std::string& pem);
         static RsaKeyPair load_private_key_pem(std::istream& in);
         static RsaKeyPair load_private_key_pem_file(const std::string& path);
