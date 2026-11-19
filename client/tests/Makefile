@@ -26,7 +26,7 @@ CPPFLAGS += -DDQVN_CLIENT_BIN='"$(TOPDIR)/client/src/$(OUTDIR)/dqvn-client$E"'
 dqvn-client-test$E_CXXFILES = test_client.cpp
 dqvn-client-test$E_OBJS = $(dqvn-client-test$E_CXXFILES:.cpp=$O)
 # $(LIB_DQVN_TESTSUPPORT) comes before $(LIB_DQVN): the support archive depends
-# on libdqvn, and GNU ld scans an archive only once (see the note in
+# on libdqvn, and GNU ld scans an archive only once on windows (see the note in
 # lib/tests/Makefile).
 dqvn-client-test$E_LIBS = $(LIB_DQVN_TESTSUPPORT) $(LIB_CPPUNIT) $(LIB_DQVN) $(LIB_BOOST_ASIO)
 dqvn-client-test$E_LDPATH = $(LIB_DQVN_LDPATH)

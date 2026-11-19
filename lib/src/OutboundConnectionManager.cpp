@@ -2183,7 +2183,7 @@ OutboundConnectionManager::on_discovery_timer(uint64_t gen,
     const auto now = dqvn::now();
 
     const Peer& peer = current_candidate_->first;
-    std::vector<Connection>& conns = state_->connections();
+    std::deque<Connection>& conns = state_->connections();
     auto it = std::find_if(conns.begin(), conns.end(),
         [&](const Connection& c) { return c.peer == peer; });
 

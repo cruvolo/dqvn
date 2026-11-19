@@ -240,7 +240,7 @@ dump_diagnostics(const dqvn::node::NodeState& state,
     // The connection table, one line per tracked connection, so a socket leak
     // or a handshake stuck in a non-established state is visible without
     // having raised the log level in advance.
-    const std::vector<dqvn::Connection>& connections = state.connections();
+    const std::deque<dqvn::Connection>& connections = state.connections();
     Log::info() << "diag: " << connections.size()
                 << " tracked connections, "
                 << state.count_established(dqvn::ConnectionType::node)

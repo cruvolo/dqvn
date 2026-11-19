@@ -52,6 +52,7 @@ class ComponentStateSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSetId);
     CPPUNIT_TEST(testKeypair);
     CPPUNIT_TEST(testConnections);
+    CPPUNIT_TEST(testConnectionPointerStableAcrossMutation);
     CPPUNIT_TEST(testConnectionDefaults);
     CPPUNIT_TEST(testComment);
     CPPUNIT_TEST(testNetwork);
@@ -62,6 +63,7 @@ public:
     void testSetId();
     void testKeypair();
     void testConnections();
+    void testConnectionPointerStableAcrossMutation();
     void testConnectionDefaults();
     void testComment();
     void testNetwork();
@@ -119,6 +121,61 @@ ComponentStateSuite::testConnections()
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), cs.connections().size());
     CPPUNIT_ASSERT_EQUAL(uint16_t(16230), cs.connections()[0].peer.port);
     CPPUNIT_ASSERT(cs.connections()[0].state == dqvn::ConnectionState::established);
+}
+
+void
+ComponentStateSuite::testConnectionPointerStableAcrossMutation()
+{
+    // A handle taken from the table must keep naming the same connection while
+    // other connections are appended and erased.  Over a std::vector table the
+    // append reallocates and an erase moves every entry after the erased one,
+    // so the handle taken below dangled -- and the read through it at the end
+    // is what ASan reports as a heap-use-after-free.  Over a std::deque an
+    // entry's address is stable for as long as the entry exists.
+    dqvn::ComponentState cs;
+    cs.set_closed_retention_seconds(60);
+
+    // A node connection: a closed entry of this type is retained for the
+    // window, so this entry is not the one the erase path drops.
+    dqvn::Connection node_conn;
+    node_conn.peer = dqvn::Peer{boost::asio::ip::make_address("127.0.0.1"), 16230};
+    node_conn.type = dqvn::ConnectionType::node;
+    node_conn.state = dqvn::ConnectionState::established;
+    const uint64_t node_id = cs.add_connection(node_conn);
+
+    // A client connection: erased as soon as it closes.
+    dqvn::Connection client_conn;
+    client_conn.peer = dqvn::Peer{boost::asio::ip::make_address("127.0.0.1"), 16231};
+    client_conn.type = dqvn::ConnectionType::client;
+    client_conn.state = dqvn::ConnectionState::established;
+    const uint64_t client_id = cs.add_connection(client_conn);
+
+    dqvn::Connection* handle = cs.connection_by_id(node_id);
+    CPPUNIT_ASSERT_MESSAGE("the node connection is tracked", handle != nullptr);
+
+    // Erase a different entry, which must not disturb this handle...
+    cs.remove_connection(client_id);
+    CPPUNIT_ASSERT_MESSAGE("the closed client connection is gone",
+                           cs.connection_by_id(client_id) == nullptr);
+
+    // ...then grow the table well past whatever capacity it held.
+    for (int i = 0; i < 64; ++i) {
+        dqvn::Connection more;
+        more.peer = dqvn::Peer{boost::asio::ip::make_address("127.0.0.1"),
+                               static_cast<uint16_t>(20000 + i)};
+        more.type = dqvn::ConnectionType::client;
+        more.state = dqvn::ConnectionState::established;
+        cs.add_connection(more);
+    }
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the client's entry left, the rest stayed",
+                                 std::size_t(65), cs.connections().size());
+    CPPUNIT_ASSERT_MESSAGE("the handle still addresses the node connection",
+                           handle == cs.connection_by_id(node_id));
+    CPPUNIT_ASSERT_MESSAGE("and it is still the same entry, not a neighbour",
+                           handle->conn_id == node_id);
+    CPPUNIT_ASSERT_EQUAL(uint16_t(16230), handle->peer.port);
+    CPPUNIT_ASSERT(handle->state == dqvn::ConnectionState::established);
 }
 
 void

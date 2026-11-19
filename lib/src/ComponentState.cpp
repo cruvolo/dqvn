@@ -40,12 +40,12 @@ void ComponentState::set_keypair(std::shared_ptr<crypto::KeyPair> kp)
     keypair_ = std::move(kp);
 }
 
-std::vector<Connection>& ComponentState::connections()
+std::deque<Connection>& ComponentState::connections()
 {
     return connections_;
 }
 
-const std::vector<Connection>& ComponentState::connections() const
+const std::deque<Connection>& ComponentState::connections() const
 {
     return connections_;
 }
@@ -117,11 +117,16 @@ ComponentState::remove_connection(uint64_t conn_id)
     conn->state = ConnectionState::closed;
     conn->closed_at = dqvn::now();
 
+    // Erase through the purge rather than erasing this one element in place.
+    // The purge's predicate already covers everything erase_now selects, and it
+    // removes the dropped entries as one trailing range, whereas an erase in
+    // the middle of the table moves every entry after the erased one --
+    // invalidating the pointers owners hold to those entries.  An in-place erase
+    // also needs the entry's index, which can only be derived from a pointer
+    // into the table, the very pointer that may already have been invalidated.
+    purge_closed_connections();
+
     if (erase_now) {
-        const std::size_t idx =
-            static_cast<std::size_t>(conn - connections_.data());
-        connections_.erase(connections_.begin()
-                           + static_cast<std::ptrdiff_t>(idx));
         Log::debug() << "connection id " << conn_id
                      << ": erased from state tracking";
     } else {
@@ -129,8 +134,6 @@ ComponentState::remove_connection(uint64_t conn_id)
                      << ": closed, retained for " << closed_retention_seconds_
                      << "s";
     }
-
-    purge_closed_connections();
 }
 
 void

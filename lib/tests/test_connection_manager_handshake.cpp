@@ -440,7 +440,7 @@ OutboundHandshakeSuite::testSelfHelloDroppedBeforeReply()
     // callback never runs for it, and only closed entries are ever purged from
     // that table: an attempt left in `hello_wait` would be counted against the
     // owner's connection capacity for the life of the process.
-    const std::vector<Connection>& conns = state.connections();
+    const std::deque<Connection>& conns = state.connections();
     const auto slot = std::find_if(conns.begin(), conns.end(),
         [&peer](const Connection& c) { return c.peer == peer; });
     CPPUNIT_ASSERT_MESSAGE("the attempt should have a tracked connection",

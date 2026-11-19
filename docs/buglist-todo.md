@@ -167,17 +167,6 @@ after the caches (or stop/destroy the IRC clients first).
 
 ---
 
-**53. SIGINT/SIGTERM wait is armed once and never re-armed.**
-Reported as MEDIUM/LOW by ~2 reviewers. `dqvn-node.cpp:511-514`: `signals.async_wait([...](const error_code& ec,
-int signum) { if (ec) return; ... })` -- if the wait ever completes with `ec` set, the node neither shuts down nor
-re-arms. Because a live `signal_set` keeps SIGINT/SIGTERM captured by Asio, later SIGTERMs are swallowed rather
-than reaching the default disposition, so a supervisor would have to SIGKILL. Nothing currently cancels the wait,
-so this is defensive-only. Fix: re-arm (or `io.stop()`) on the error path. Also noted: the signal handler runs
-`close_all()` (`:525`) before `io.stop()` (`:545`), leaving a 200 ms window in which the accept handler can re-arm
-against a closed acceptor (see #42).
-
----
-
 **54. `NodeState` has no synchronization and hands out raw pointers.**
 Reported as MEDIUM/LOW by ~2 reviewers. `connections_`, `closers_`, `glob_to_clients_`, `client_to_globs_`,
 `client_runtime_states_` are all mutated from connection handlers with no mutex. Safe only because the daemon runs

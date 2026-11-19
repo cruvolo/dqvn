@@ -11,11 +11,11 @@
 #include "crypto/KeyPair.h"
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-#include <vector>
 
 namespace dqvn
 {
@@ -115,41 +115,58 @@ namespace dqvn
         void set_keypair(std::shared_ptr<crypto::KeyPair> kp);
 
         // Connections
-        std::vector<Connection>& connections();
-        const std::vector<Connection>& connections() const;
+        //
+        // The tracked connection table.  Held as a std::deque, not a
+        // std::vector, because an entry's address must be stable for as long as
+        // the entry exists: owners keep the pointer connection_by_id() /
+        // find_open_connection() handed them, and a vector moves (or, on
+        // append, reallocates) its elements, which leaves such a pointer
+        // dangling or naming a different connection.
+        std::deque<Connection>& connections();
+        const std::deque<Connection>& connections() const;
 
         // --- Connection tracking ---
         //
         // connections() is the tracked connection table.  Every entry appended
         // through add_connection() carries a stable conn_id; owners key their
-        // handles on that id instead of a vector index, so a closed entry can
+        // handles on that id instead of a table index, so a closed entry can
         // be erased without invalidating a handle an async handler still holds.
 
         // Append a tracked connection and return its freshly assigned conn_id.
         // Retained closed entries whose retention window has elapsed are erased
         // first, so the table stays bounded by the churn within the window
-        // without needing a timer.
+        // without needing a timer.  Appending never invalidates a pointer or a
+        // conn_id already handed out.
         uint64_t add_connection(Connection conn);
 
         // The tracked connection with `conn_id`, or nullptr when it is not
-        // present (never assigned, or already erased).
+        // present (never assigned, or already erased).  The pointer names the
+        // same entry -- and stays valid -- until that entry is itself erased,
+        // which a later remove_connection() or purge_closed_connections() may
+        // do.  It is never invalidated by another connection being appended or
+        // erased.  Re-look-up by conn_id after such a call rather than holding
+        // the pointer across it.
         Connection* connection_by_id(uint64_t conn_id);
         const Connection* connection_by_id(uint64_t conn_id) const;
 
         // The tracked connection for `peer` that is not closed, or nullptr.
         // A closed entry may be retained briefly, so it must never be mistaken
-        // for the live connection when a peer redials.
+        // for the live connection when a peer redials.  The lifetime rule is
+        // connection_by_id()'s.
         Connection* find_open_connection(const Peer& peer);
 
         // Mark the connection with `conn_id` closed and, when it is a client
         // connection or the retention window is zero, erase it at once.  A
         // closed node connection is retained for closed_retention_seconds() so
         // a handle its owner still holds stays valid, then erased by a later
-        // purge.  A no-op when `conn_id` is not present.
+        // purge.  A no-op when `conn_id` is not present.  Only the closed
+        // connection's own pointer is invalidated.
         void remove_connection(uint64_t conn_id);
 
         // Erase every retained closed connection whose retention window has
-        // elapsed.  Called from add_connection(); owners may also call it.
+        // elapsed.  Called from add_connection(); owners may also call it.  A
+        // pointer to an open connection, or to a closed one still inside its
+        // window, survives it.
         void purge_closed_connections();
 
         // How long a closed node connection is retained in connections() before
@@ -190,7 +207,7 @@ namespace dqvn
     protected:
         std::string id_;
         std::shared_ptr<crypto::KeyPair> keypair_;
-        std::vector<Connection> connections_;
+        std::deque<Connection> connections_;
         MessageHistory message_history_;
 
         // Next conn_id handed out by add_connection().  Starts at 1 so that 0
