@@ -7,6 +7,7 @@
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/steady_timer.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -88,12 +89,14 @@ public:
     // Shut the listener down for good: close all tracked connections
     // gracefully by sending a goodbye_v1 to each, then close the listening
     // socket so the pending accept is cancelled and no new connection is
-    // taken.  The goodbyes are queued for writing and each connection closes
-    // itself once its goodbye has gone out, so the caller must keep running
-    // the io_context until that work is done rather than stopping it
-    // immediately.  `reason` is the disconnection explanation (e.g. "node
-    // shutting down (SIGTERM)").  `shouldReconnect` indicates whether
-    // peers should attempt to reconnect.
+    // taken.  The listener stays shut: an accept completion that was already
+    // queued when this runs is dropped rather than turned into a connection,
+    // and the accept loop is not re-armed.  The goodbyes are queued for
+    // writing and each connection closes itself once its goodbye has gone out,
+    // so the caller must keep running the io_context until that work is done
+    // rather than stopping it immediately.  `reason` is the disconnection
+    // explanation (e.g. "node shutting down (SIGTERM)").  `shouldReconnect`
+    // indicates whether peers should attempt to reconnect.
     void close_all(const std::string& reason, bool shouldReconnect);
 
     // Relay `msg` to every established inbound *node* connection whose
@@ -118,6 +121,13 @@ private:
     void do_accept();
 
     boost::asio::ip::tcp::acceptor acceptor_;
+    // Delays the re-arm of an accept that failed for want of a resource, so a
+    // persistent failure cannot spin the loop (see do_accept).
+    boost::asio::steady_timer accept_retry_timer_;
+    // Whether the listener has been shut down for good.  Checked before an
+    // accept is armed and before a completion turns into a connection, so a
+    // completion queued around close_all() is dropped.
+    bool closed_ = false;
     NodeState& node_;
     dqvn::PeerCache& peer_cache_;
     dqvn::ClientCache& client_cache_;

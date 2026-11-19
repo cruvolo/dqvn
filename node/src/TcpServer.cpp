@@ -22,6 +22,7 @@
 #include <boost/system/system_error.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -48,6 +49,42 @@ address_string(const boost::asio::ip::address& addr)
     if (addr.is_v6() && text.find(':') != std::string::npos)
         return "[" + text + "]";
     return text;
+}
+
+// How long the listener waits before re-arming an accept() that failed for
+// want of a resource.  The reactor reports the listener readable again while a
+// connection is still pending, so an immediate re-arm spins the loop at 100%
+// CPU (one warn log per iteration) for as long as the cause lasts; a short
+// delay bounds that to a handful of retries per second and still recovers the
+// moment the resource is free.
+constexpr int kAcceptRetryDelayMs = 100;
+
+// Whether an accept() failure means the listener itself can no longer accept
+// (the acceptor is not a usable listening socket): retrying it cannot help, so
+// the listener stops rather than spin.
+bool
+is_permanent_accept_error(const boost::system::error_code& ec)
+{
+    return ec == boost::asio::error::bad_descriptor
+        || ec == boost::asio::error::invalid_argument
+        || ec == boost::asio::error::not_socket;
+}
+
+// Whether an accept() failure leaves the pending connection in the backlog --
+// the descriptor table is exhausted, or a non-blocking listener has nothing to
+// take yet.  The reactor keeps the listener readable in that state, which is
+// what would spin the loop on an immediate re-arm.  Any other failure (a
+// connection aborted in the backlog, a network error reported against it) has
+// consumed the connection, so retrying it at once cannot spin.
+bool
+is_accept_resource_error(const boost::system::error_code& ec)
+{
+    return ec == boost::asio::error::try_again
+        || ec == boost::asio::error::would_block
+        || ec == boost::asio::error::no_descriptors
+        || ec == boost::system::errc::too_many_files_open_in_system
+        || ec == boost::asio::error::no_buffer_space
+        || ec == boost::asio::error::no_memory;
 }
 
 // Make the listener's bind exclusive so exactly one node owns the port: a
@@ -100,6 +137,7 @@ TcpServer::TcpServer(boost::asio::io_context& io,
                      const std::string& bind_addr,
                      uint16_t port)
     : acceptor_(io)
+    , accept_retry_timer_(io)
     , node_(node)
     , peer_cache_(cache)
     , client_cache_(client_cache)
@@ -202,9 +240,14 @@ TcpServer::start()
 void
 TcpServer::close_all(const std::string& reason, bool shouldReconnect)
 {
-    // Stop accepting: the pending async_accept completes with
-    // operation_aborted and does not re-arm, so nothing new is taken on and
-    // the accept no longer keeps the io_context alive.
+    // Stop accepting: set the closed flag before touching the acceptor and the
+    // accept loop is disarmed for good.  A completion that was already queued
+    // when this runs sees closed_ and stops instead of building a connection
+    // and re-arming on the closed acceptor.
+    closed_ = true;
+    // A wait in flight is cancelled; its handler sees the abort and returns.
+    accept_retry_timer_.cancel();
+
     boost::system::error_code accept_ec;
     acceptor_.close(accept_ec);
 
@@ -250,15 +293,60 @@ TcpServer::set_relay_callback(RelayCallback cb)
 void
 TcpServer::do_accept()
 {
+    if (closed_)
+        return;
     acceptor_.async_accept(
         [this](const boost::system::error_code& ec, boost::asio::ip::tcp::socket socket) {
             if (ec == boost::asio::error::operation_aborted) {
                 // Listener shut down as part of io_context stop; do not re-arm.
                 return;
             }
+            if (closed_ || !acceptor_.is_open()) {
+                // A completion queued while close_all() ran: the accept had
+                // already completed at the kernel level (or failed) when the
+                // listener was closed.  Build nothing -- a connection
+                // registered now would land in the list close_all() has just
+                // cleared, so it would never be given a goodbye -- and do not
+                // re-arm: every re-arm on the closed acceptor fails with
+                // bad_descriptor.  Dropping the socket (it closes as this
+                // handler returns) is the whole cleanup needed.
+                Log::debug() << "accept: completion (" << ec.message()
+                             << ") after the listener was closed; dropping it";
+                return;
+            }
             if (ec) {
-                // A transient accept failure (e.g. an exhausted descriptor
-                // table) should not kill the listener; log it and keep going.
+                if (is_permanent_accept_error(ec)) {
+                    // The listener itself can no longer accept.  Retrying
+                    // cannot help and would spin the loop, so log it, close
+                    // the acceptor, and stop.
+                    Log::error() << "accept failed: " << ec.message()
+                                 << "; listener stopped";
+                    boost::system::error_code close_ec;
+                    acceptor_.close(close_ec);
+                    closed_ = true;
+                    return;
+                }
+                if (is_accept_resource_error(ec)) {
+                    // A resource failure (e.g. an exhausted descriptor table)
+                    // leaves the connection pending, so the listener stays
+                    // readable: retry on the backoff timer rather than
+                    // immediately, or the loop spins at 100% CPU.  The
+                    // listener keeps running, so the node recovers by itself
+                    // once the resource is free.
+                    Log::warn() << "accept failed: " << ec.message()
+                                << "; retrying in " << kAcceptRetryDelayMs << " ms";
+                    accept_retry_timer_.expires_after(
+                        std::chrono::milliseconds(kAcceptRetryDelayMs));
+                    accept_retry_timer_.async_wait(
+                        [this](const boost::system::error_code& timer_ec) {
+                            if (timer_ec || closed_)
+                                return;
+                            do_accept();
+                        });
+                    return;
+                }
+                // Any other failure consumed the pending connection, so there
+                // is nothing left to spin on: retry at once.
                 Log::warn() << "accept failed: " << ec.message();
                 do_accept();
                 return;
