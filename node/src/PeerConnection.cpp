@@ -1735,9 +1735,11 @@ PeerConnection::relay_message(const Message& msg)
 {
     // Only relay on established connections; silently ignore otherwise
     // (the caller is expected to have validated, but the connection may
-    // have dropped between check and send).
-    if (state_ != ConnectionState::established
-        && state_ != ConnectionState::pong_wait) {
+    // have dropped between check and send).  established is the whole test:
+    // an outstanding keepalive pong does not move the connection out of the
+    // established state, and there is no pong-wait state to test for (see
+    // ConnectionState).
+    if (state_ != ConnectionState::established) {
         Log::debug() << "connection " << origin_
                      << ": relay_message skipped (state="
                      << static_cast<int>(state_) << ")";

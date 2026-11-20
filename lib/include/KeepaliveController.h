@@ -42,7 +42,11 @@ public:
     KeepaliveController() = default;
 
     // Construct the controller.
-    //   interval_seconds:  idlePingInterval (0 = never initiate pings)
+    // A connection is either the listening side or the connecting side, so a
+    // side disables the window that belongs to the other role by passing 0:
+    //   interval_seconds:  idlePingInterval (0 = this side does not run the
+    //                      listening-side idle ping; the fallback timeout
+    //                      below can still initiate one)
     //   timeout_seconds:   idlePingTimeout  (0 = never send fallback ping)
     //   pong_timeout_seconds: pongTimeout   (0 = no pong enforcement)
     KeepaliveController(int interval_seconds,
@@ -59,15 +63,22 @@ public:
     // idle timer.
     void on_ping_received(int64_t now, uint64_t ping_id);
 
-    // Call when a pong_v1 is received.  Returns true if the id matches the
-    // outstanding ping.  When false is returned the caller should treat the
-    // mismatched pong as an error and close the connection.
+    // Call when a pong_v1 is received.  Returns true when the id names a ping
+    // this controller sent -- the ping being waited on, or an older one whose
+    // pong crossed a message in flight.  Returns false only for an id that was
+    // never issued; the caller should treat that as a protocol error and close
+    // the connection.  Note that on_pong_received() cannot test the
+    // awaiting-pong flag: the owner calls notify_received() for every valid
+    // message, including the pong itself, which cancels the wait first.
     bool on_pong_received(uint64_t id);
 
     // Check whether a ping should be sent.  Returns 0 when no ping is due;
     // non-zero is the id to use for the ping_v1 payload.  A non-zero return
     // means the controller has transitioned to awaiting-pong state, so
-    // subsequent calls to is_pong_expired() will be responsive.
+    // subsequent calls to is_pong_expired() will be responsive.  The first
+    // call after construction starts the idle clock instead of pinging, so a
+    // connection is never pinged before the window has actually elapsed since
+    // establishment.
     uint64_t check_send_ping(int64_t now);
 
     // Returns true when the controller is waiting for a pong and the

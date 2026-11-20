@@ -25,15 +25,21 @@ namespace dqvn
     //   connecting    -- TCP connect in progress
     //   hello_wait    -- TCP up, waiting for HELLO message
     //   established   -- protocol handshake complete; normal operation
-    //   pong_wait     -- sent ping, waiting for PONG
     //   closing       -- initiating shutdown
     //   closed        -- connection fully torn down
+    //
+    // There is deliberately no "waiting for a pong" state: a keepalive ping
+    // does not move a connection out of `established`.  Whether a pong is
+    // outstanding is the KeepaliveController's business (see
+    // KeepaliveController::is_pong_expired()), and the dispatch path accepts
+    // messages only in `established`, so a state entered after a ping would
+    // discard every inbound frame -- the pong that ends the wait included.
+    // A connection whose pong never arrives is closed from `established`.
     enum class ConnectionState {
         disconnected,
         connecting,
         hello_wait,
         established,
-        pong_wait,
         closing,
         closed
     };

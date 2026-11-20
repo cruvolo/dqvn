@@ -187,8 +187,6 @@ connection_state_name(dqvn::ConnectionState state)
         return "hello_wait";
     case dqvn::ConnectionState::established:
         return "established";
-    case dqvn::ConnectionState::pong_wait:
-        return "pong_wait";
     case dqvn::ConnectionState::closing:
         return "closing";
     case dqvn::ConnectionState::closed:

@@ -47,7 +47,7 @@ dqvn-lib-test$E_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_p
 	test_connection_manager_common.cpp test_connection_manager_connect.cpp \
 	test_connection_manager_handshake.cpp test_connection_manager_session.cpp \
 	test_connection_manager_validation.cpp test_connection_manager_discovery.cpp \
-	test_connection_manager_selection.cpp
+	test_connection_manager_selection.cpp test_keepalive_controller.cpp
 dqvn-lib-test$E_OBJS = $(dqvn-lib-test$E_CXXFILES:.cpp=$O)
 dqvn-lib-test$E_LIBS_windows = -lbcrypt
 # $(LIB_DQVN_TESTSUPPORT) comes before $(LIB_DQVN) because it depends on it: the
