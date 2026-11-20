@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <climits>
 
 #include <openssl/bio.h>
 #include <openssl/buffer.h>
@@ -28,6 +29,13 @@ Base64::encode_std_padded(const std::vector<uint8_t>& data)
     BUF_MEM *bptr;
     std::string result;
 
+    // BIO_write() takes an int length: a buffer larger than INT_MAX would be
+    // truncated by the implicit conversion, silently encoding only part of the
+    // input.  Reject anything that large outright; crypto::KeyPair (PEM) and
+    // crypto::Sha256 (HMAC key) guard the same pattern.
+    if (data.size() > static_cast<size_t>(INT_MAX))
+        throw std::invalid_argument("Base64::encode_std_padded: data is too large");
+
     try {
         b64 = BIO_new(BIO_f_base64());
         if (b64 == nullptr)
@@ -41,8 +49,12 @@ Base64::encode_std_padded(const std::vector<uint8_t>& data)
 
         b64 = BIO_push(b64, bmem);
 
-        int r = BIO_write(b64, data.data(), data.size());
-        if (r < 0)
+        // BIO_write() returns the number of input bytes it consumed.  A short
+        // write means the chained memory BIO could not accept the whole buffer,
+        // which would silently truncate the encoded output, so require the full
+        // length rather than only rejecting the negative error return.
+        int r = BIO_write(b64, data.data(), static_cast<int>(data.size()));
+        if (r < 0 || static_cast<size_t>(r) != data.size())
             throw std::runtime_error("Base64::encode_std_padded: BIO_write failed");
 
         r = BIO_flush(b64);
@@ -129,6 +141,15 @@ Base64::decode(const std::string& input)
     size_t pad_to_add = (4 - in.size() % 4) % 4;
     for (size_t i = 0; i < pad_to_add; i++)
         in.push_back('=');
+
+    // BIO_new_mem_buf() and BIO_read() below both take an int length: a buffer
+    // larger than INT_MAX would truncate, or (once the cast goes negative) be
+    // treated as a NUL-terminated string and read past the end.  in.size() is a
+    // multiple of four at this point, so bounding it also bounds result.size(),
+    // which is the length handed to BIO_read().  Reject anything that large
+    // outright; crypto::KeyPair and crypto::Sha256 guard the same pattern.
+    if (in.size() > static_cast<size_t>(INT_MAX))
+        throw std::invalid_argument("Base64::decode: input is too large");
 
     result.resize(in.length());
 

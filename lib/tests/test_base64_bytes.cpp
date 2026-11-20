@@ -55,6 +55,7 @@ class Base64Suite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(Base64Suite);
     CPPUNIT_TEST(testEncodeStdPadded);
     CPPUNIT_TEST(testEncodeUrlsafe);
+    CPPUNIT_TEST(testEncodeLargeBuffer);
     CPPUNIT_TEST(testDecodeStd);
     CPPUNIT_TEST(testDecodeUrlsafe);
     CPPUNIT_TEST(testRoundTrip);
@@ -66,6 +67,7 @@ class Base64Suite : public CppUnit::TestFixture
 public:
     void testEncodeStdPadded();
     void testEncodeUrlsafe();
+    void testEncodeLargeBuffer();
     void testDecodeStd();
     void testDecodeUrlsafe();
     void testRoundTrip();
@@ -107,6 +109,31 @@ Base64Suite::testEncodeUrlsafe()
                          dqvn::Base64::encode_urlsafe(dqvn::Bytes::from_string("Hello, World!")));
     CPPUNIT_ASSERT_EQUAL(std::string("____"), dqvn::Base64::encode_urlsafe(FF3));
     CPPUNIT_ASSERT_EQUAL(std::string("----"), dqvn::Base64::encode_urlsafe(FBEFBE));
+}
+
+void
+Base64Suite::testEncodeLargeBuffer()
+{
+    // The encoder hands its input to the chained memory BIO in a single
+    // BIO_write(), whose return value is now required to equal the input size.
+    // A buffer of the largest size the protocol can carry
+    // (PeerConnection::kMaxFrameSize, 1 MiB) must encode in full rather than
+    // trip that check, and the encoded length must follow the usual
+    // 4 * ceil(n / 3) for the padded form.  1 MiB is 1 mod 3, so the unpadded
+    // URL-safe form is two characters shorter.
+    const std::size_t n = 1u * 1024u * 1024u;
+    std::vector<uint8_t> data(n);
+    for (std::size_t i = 0; i < n; i++)
+        data[i] = static_cast<uint8_t>(i & 0xFF);
+
+    const std::size_t padded_len = 4u * ((n + 2u) / 3u);
+    const std::string padded = dqvn::Base64::encode_std_padded(data);
+    CPPUNIT_ASSERT_EQUAL(padded_len, padded.size());
+    CPPUNIT_ASSERT(dqvn::Base64::decode(padded) == data);
+
+    const std::string urlsafe = dqvn::Base64::encode_urlsafe(data);
+    CPPUNIT_ASSERT_EQUAL(padded_len - 2u, urlsafe.size());
+    CPPUNIT_ASSERT(dqvn::Base64::decode(urlsafe) == data);
 }
 
 void
