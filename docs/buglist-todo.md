@@ -1,27 +1,4 @@
 
-## MEDIUM
-
-**54. `NodeState` has no synchronization and hands out raw pointers.**
-Reported as MEDIUM/LOW by ~2 reviewers. `connections_`, `closers_`, `glob_to_clients_`, `client_to_globs_`,
-`client_runtime_states_` are all mutated from connection handlers with no mutex. Safe only because the daemon runs
-a single `io.run()` and the only other thread-touching service (the Asio resolver) never touches NodeState -- an
-assumption the code neither enforces nor documents. Adding a second `io.run()` thread, or moving the diagnostic
-dump off io, turns every container into a data race. `NodeState::client_runtime_state()` (`NodeState.cpp:246-253`)
-returns a raw pointer into `client_runtime_states_`, invalidated by any add/remove for the same id.
-
----
-
-**58. `PosixPlatform`: unchecked `dup2`/`close`, list leaks on the throw path, and `umask(0)`.**
-Reported as LOW/MEDIUM by ~3 reviewers. `lib/src/PosixPlatform.cpp:237-241`: the three `dup2()` calls and the
-`close()` calls are unchecked, contrary to the project's convention; a failed `dup2` leaves the daemon with
-closed/reused standard streams. The `/dev/null` open failure path at `:233-236` throws *after* the fd-closing loop
-at `:227-228` already closed fds 0-2, so the diagnostic goes to a closed stream. `:101-127` (`interface_addresses`)
-and `:160-178`: `freeifaddrs(list)`/`freeaddrinfo(list)` are reached only on the normal path, so a `std::bad_alloc`
-from `addresses.push_back` leaks the OS-allocated list; same shape in `WindowsPlatform.cpp:120-171`. `:217`:
-`umask(0)` is never restored and no daemon write path passes a mode (see #10).
-
----
-
 ## LOW
 
 **60. `ClientCache::client_info_ref()` violates its own contract (currently dead code).**
