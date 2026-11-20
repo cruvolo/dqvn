@@ -164,6 +164,11 @@ namespace dqvn::node
         // Close the connection and update the tracked state.
         void close();
 
+        // Arm the deadline for the `closing` state.  See kClosingGraceSeconds
+        // and the definition of this method for why `closing` needs a liveness
+        // timer of its own.
+        void arm_closing_timer();
+
         // Set the internal state and propagate to NodeState's tracked connection.
         void set_state(ConnectionState s);
 
@@ -248,6 +253,21 @@ namespace dqvn::node
         dqvn::KeepaliveController keepalive_;
         uint64_t total_bytes_ = 0;
         RelayCallback relay_callback_;
+
+        // Grace period for the `closing` state: how long a queued goodbye_v1
+        // is given to reach the wire before the connection is closed anyway.
+        // The keepalive timer stops once the state leaves `established` (see
+        // on_keepalive_timer) and the hello timer only covers hello_wait, so
+        // without this deadline a goodbye that cannot be written -- a peer
+        // that stopped reading and left the socket's send buffer full -- would
+        // pin this connection, its socket and its write queue in `closing` for
+        // good.  Mirrors the default pong_timeout, the window the node already
+        // allows an established peer to respond.
+        static constexpr int kClosingGraceSeconds = 30;
+
+        // Deadline for the `closing` state.  Armed when the connection enters
+        // `closing` and cancelled by close(); see arm_closing_timer().
+        boost::asio::steady_timer closing_timer_;
     };
 
 } // namespace dqvn::node

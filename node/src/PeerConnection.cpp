@@ -62,6 +62,7 @@ PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
     , hello_timer_(socket_->get_executor())
     , keepalive_timer_(socket_->get_executor())
     , keepalive_(idle_ping_interval, idle_ping_timeout, pong_timeout)
+    , closing_timer_(socket_->get_executor())
 {
 }
 
@@ -70,12 +71,18 @@ PeerConnection::~PeerConnection()
     // Cancel the timers so their handlers do not fire after destruction.
     hello_timer_.cancel();
     keepalive_timer_.cancel();
+    closing_timer_.cancel();
 
-    // Backstop for the per-connection client state: close() normally removes it, but a connection destroyed
-    // without close() (an abrupt shutdown, or an owner dropping its last reference) must not leave a subscription
-    // or runtime-state entry behind.  Both calls are no-ops when close() already ran.
+    // Backstop for the per-connection state: close() normally removes it, but a connection destroyed
+    // without close() (an abrupt shutdown, or an owner dropping its last reference) must not leave a
+    // subscription, a runtime-state entry, or its tracked Connection slot behind.  All the calls are no-ops
+    // when close() already ran.  The tracked slot matters most: it is what NodeState counts for the
+    // maxNodes/maxClients gate, so a slot left non-closed would hold capacity for a connection that no
+    // longer exists.
     node_.remove_all_client_subscriptions(conn_id_);
     node_.remove_client_runtime_state(conn_id_);
+    if (state_ != ConnectionState::closed)
+        node_.remove_connection(conn_id_);
 
     // If the connection is still open when destroyed, close the socket
     // (e.g. the object was owned by a local that went out of scope).  Queued
@@ -1543,6 +1550,13 @@ PeerConnection::send_goodbye_and_close(const std::string& reason,
 
     set_state(ConnectionState::closing);
 
+    // Leaving `established` stops the keepalive timer (see on_keepalive_timer)
+    // and the hello timer only watches hello_wait, so `closing` has no liveness
+    // timer of its own: the goodbye's write callback would be the only route to
+    // close().  Give the teardown a deadline before the goodbye is queued, so
+    // the grace period covers the whole of it.  See arm_closing_timer().
+    arm_closing_timer();
+
     // A goodbye is addressed to the peer, so it can only be sent once the
     // hello has established that identity.  Before then `dest` would be empty
     // and there is no id for inResponseTo: log the reason and close without a
@@ -1798,9 +1812,12 @@ PeerConnection::close()
     // frame's callback may call back into close(), which must then be a no-op.
     set_state(ConnectionState::closed);
 
-    // Cancel the hello timer so it does not fire after close.
+    // Cancel the timers so they do not fire after close.  Cancelling the
+    // closing deadline also releases the reference its handler holds, so a
+    // torn-down connection is freed rather than kept alive until the deadline.
     hello_timer_.cancel();
     keepalive_timer_.cancel();
+    closing_timer_.cancel();
 
     // Drop anything still queued for the socket.  A frame already being
     // written completes on its own; its callback closed us if it was the
@@ -1830,6 +1847,36 @@ PeerConnection::close()
     // Shut down both send and receive to signal the peer, then close.
     socket_->shutdown(boost::asio::ip::tcp::socket::shutdown_both, ec);
     socket_->close(ec);
+}
+
+void
+PeerConnection::arm_closing_timer()
+{
+    // A connection in `closing` has no liveness timer of its own: the keepalive
+    // timer stops once the state leaves `established` (on_keepalive_timer
+    // returns without re-arming), and the hello timer only watches hello_wait.
+    // That leaves the goodbye's write callback as the only route to close(),
+    // and a write cannot complete while a peer that stopped reading leaves the
+    // socket's send buffer full -- the frame sits in the write queue and the
+    // connection, its socket and its write queue stay in `closing` for good.
+    // The maxNodes/maxClients gate does not bound that either: it counts only
+    // established connections.
+    //
+    // Arm a deadline for the teardown itself, so a goodbye that cannot be
+    // written is abandoned at the end of the grace period instead of pinning
+    // the connection.  The handler holds a reference to this connection, so the
+    // deadline cannot be dropped before it fires; close() cancels the timer.
+    closing_timer_.expires_after(std::chrono::seconds(kClosingGraceSeconds));
+    closing_timer_.async_wait(
+        [this, self = shared_from_this()](const boost::system::error_code& ec) {
+            if (ec || state_ != ConnectionState::closing)
+                return;
+            Log::warn() << "connection " << origin_
+                        << ": goodbye_v1 not written within "
+                        << kClosingGraceSeconds
+                        << "s (peer stopped reading); closing";
+            close();
+        });
 }
 
 } // namespace dqvn::node
