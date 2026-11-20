@@ -752,6 +752,14 @@ PublicIpAddressSuite::testIrcPeerFromNickMalformed()
     CPPUNIT_ASSERT_THROW(dqvn::irc_peer_from_nick("__AAAAAAA"), std::invalid_argument);
     CPPUNIT_ASSERT_THROW(dqvn::irc_peer_from_nick("__AAAAAAAAAAAAAAAA"),
                          std::invalid_argument);
+
+    // A decoded port of 0 names no reachable peer, so it is refused like the
+    // "address:0" parse_advertise_addr() rejects: "fwAAAQAA" is 127.0.0.1 with
+    // port 0, and the 24-char all-zero body is "::" with port 0.
+    CPPUNIT_ASSERT_THROW(dqvn::irc_peer_from_nick("__fwAAAQAA"),
+                         std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(dqvn::irc_peer_from_nick("__AAAAAAAAAAAAAAAAAAAAAAAA"),
+                         std::invalid_argument);
 }
 
 void

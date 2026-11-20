@@ -435,6 +435,16 @@ namespace dqvn
             (static_cast<uint16_t>(bytes[bytes.size() - 2]) << 8) |
             static_cast<uint16_t>(bytes[bytes.size() - 1]);
 
+        // Port 0 is not a port anything can be reached on, so a nick that
+        // advertises it does not name a peer: it is refused as malformed, the
+        // same way parse_advertise_addr() rejects "address:0".  A peer cached
+        // with it could never be connected to.
+        if (port == 0) {
+            throw std::invalid_argument(
+                "irc_peer_from_nick: nick \"" + nick +
+                "\" decodes to port 0; a peer port must be 1-65535");
+        }
+
         Peer peer;
         peer.port = port;
         if (bytes.size() == 6) {

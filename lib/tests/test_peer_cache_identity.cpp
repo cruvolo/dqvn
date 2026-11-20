@@ -20,6 +20,7 @@
 #include <boost/log/sinks/text_ostream_backend.hpp>
 
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -102,6 +103,11 @@ class PeerCacheIdentitySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSetPeerIdReidentifyingWarns);
     CPPUNIT_TEST(testAddIdentityConflictingKeyWarns);
     CPPUNIT_TEST(testMergedIdentityPersistsAndReloads);
+    CPPUNIT_TEST(testSharedIdIndexesEveryAddress);
+    CPPUNIT_TEST(testLoadKeepsEveryAddressForSharedId);
+    CPPUNIT_TEST(testReidentifyingOneAddressKeepsTheSharedId);
+    CPPUNIT_TEST(testClearingPeerIdUnindexesIt);
+    CPPUNIT_TEST(testRemoveIdentityClearsIndexedAddress);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -120,6 +126,11 @@ public:
     void testSetPeerIdReidentifyingWarns();
     void testAddIdentityConflictingKeyWarns();
     void testMergedIdentityPersistsAndReloads();
+    void testSharedIdIndexesEveryAddress();
+    void testLoadKeepsEveryAddressForSharedId();
+    void testReidentifyingOneAddressKeepsTheSharedId();
+    void testClearingPeerIdUnindexesIt();
+    void testRemoveIdentityClearsIndexedAddress();
 
 private:
     // A unique scratch directory per test, so two test runs on one host (or
@@ -472,4 +483,146 @@ PeerCacheIdentitySuite::testMergedIdentityPersistsAndReloads()
         reloaded.identity_info("test", "N_nodethirteen1");
     CPPUNIT_ASSERT_MESSAGE("the id resolves after reload", by_id.has_value());
     CPPUNIT_ASSERT_EQUAL(std::string("KEY-N"), by_id->pubkey);
+}
+
+// One id carried by two addresses -- a node advertising one listening address
+// per public address it has, which is how nodeDiscoveryResp names it -- is
+// indexed under both, so the id resolves while either address is cached and
+// removing one address does not take the id with it.
+void
+PeerCacheIdentitySuite::testSharedIdIndexesEveryAddress()
+{
+    dqvn::PeerCache cache(path());
+    const dqvn::Peer a1 = make_peer("10.0.1.1", 16230);
+    const dqvn::Peer a2 = make_peer("10.0.1.2", 16230);
+
+    CPPUNIT_ASSERT(cache.add_with_identity("test", a1, "N_nodemulti1",
+                                           "KEY-O", "agent-o", "comment-o"));
+    CPPUNIT_ASSERT(cache.add_with_identity("test", a2, "N_nodemulti1",
+                                           "KEY-O", "agent-o", "comment-o"));
+
+    CPPUNIT_ASSERT(cache.has_identity("test", "N_nodemulti1"));
+    const std::optional<dqvn::PeerInfo> by_id =
+        cache.identity_info("test", "N_nodemulti1");
+    CPPUNIT_ASSERT_MESSAGE("the id resolves to one of its addresses",
+                           by_id.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_nodemulti1"), by_id->id);
+    // The id is reported once, not once per address.
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
+                          cache.identities("test").size());
+
+    // Removing one address leaves the id bound to the other: the index entry
+    // that goes is the removed address's own.
+    cache.remove("test", a1);
+    CPPUNIT_ASSERT_MESSAGE("the id went with one of its addresses",
+                           cache.has_identity("test", "N_nodemulti1"));
+    const std::optional<dqvn::PeerInfo> left = cache.peer_info("test", a2);
+    CPPUNIT_ASSERT_MESSAGE("the other address lost its id",
+                           left.has_value() && left->id == "N_nodemulti1");
+
+    // Removing the last address drops the id with it.
+    cache.remove("test", a2);
+    CPPUNIT_ASSERT(!cache.has_identity("test", "N_nodemulti1"));
+    CPPUNIT_ASSERT(cache.identities("test").empty());
+}
+
+// A cache file written for a node reachable at two addresses -- two
+// address-keyed entries carrying one id, as save() writes them -- loads with
+// both entries indexed, so the id survives one of the addresses being removed.
+void
+PeerCacheIdentitySuite::testLoadKeepsEveryAddressForSharedId()
+{
+    {
+        std::ofstream out(path());
+        out << "{\n"
+               "  \"test\": [\n"
+               "    { \"address\": \"10.0.2.1\", \"port\": 16230,\n"
+               "      \"id\": \"N_nodeload1\", \"pubkey\": \"KEY-P\" },\n"
+               "    { \"address\": \"10.0.2.2\", \"port\": 16230,\n"
+               "      \"id\": \"N_nodeload1\", \"pubkey\": \"KEY-P\" }\n"
+               "  ]\n"
+               "}\n";
+    }
+
+    dqvn::PeerCache cache(path());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), cache.size());
+    CPPUNIT_ASSERT(cache.has_identity("test", "N_nodeload1"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1),
+                          cache.identities("test").size());
+
+    cache.remove("test", make_peer("10.0.2.1", 16230));
+    CPPUNIT_ASSERT_MESSAGE("the id was unindexed with one of its addresses",
+                           cache.has_identity("test", "N_nodeload1"));
+}
+
+// Re-identifying one address of a node does not unindex the id at its other
+// addresses: only the address whose binding changed loses it.
+void
+PeerCacheIdentitySuite::testReidentifyingOneAddressKeepsTheSharedId()
+{
+    dqvn::PeerCache cache(path());
+    const dqvn::Peer a1 = make_peer("10.0.3.1", 16230);
+    const dqvn::Peer a2 = make_peer("10.0.3.2", 16230);
+    cache.add_with_identity("test", a1, "N_nodeshared1", "KEY-Q", "", "");
+    cache.add_with_identity("test", a2, "N_nodeshared1", "KEY-Q", "", "");
+
+    LogCapture log;
+    cache.set_peer_id("test", a2, "N_nodeshared2");
+
+    CPPUNIT_ASSERT_MESSAGE("the shared id was unindexed at its other address",
+                           cache.has_identity("test", "N_nodeshared1"));
+    CPPUNIT_ASSERT(cache.has_identity("test", "N_nodeshared2"));
+    const std::optional<dqvn::PeerInfo> a1_info = cache.peer_info("test", a1);
+    CPPUNIT_ASSERT_MESSAGE("the other address lost its id",
+                           a1_info.has_value()
+                               && a1_info->id == "N_nodeshared1");
+    const std::string logged = log.text();
+    CPPUNIT_ASSERT_MESSAGE("the re-identification was not logged: " + logged,
+                           logged.find("re-identifying") != std::string::npos);
+}
+
+// Clearing a peer's id takes only that peer's index entry out, and the id can
+// be indexed again afterwards.
+void
+PeerCacheIdentitySuite::testClearingPeerIdUnindexesIt()
+{
+    dqvn::PeerCache cache(path());
+    const dqvn::Peer peer = make_peer("10.0.4.1", 16230);
+    cache.set_peer_id("test", peer, "N_nodeclear1");
+    CPPUNIT_ASSERT(cache.has_identity("test", "N_nodeclear1"));
+
+    cache.set_peer_id("test", peer, "");
+    CPPUNIT_ASSERT(!cache.has_identity("test", "N_nodeclear1"));
+    CPPUNIT_ASSERT(cache.identities("test").empty());
+
+    cache.set_peer_id("test", peer, "N_nodeclear1");
+    CPPUNIT_ASSERT_MESSAGE("the id could not be set again after clearing it",
+                           cache.has_identity("test", "N_nodeclear1"));
+}
+
+// remove_identity() removes the id from the index too, so an id the cache has
+// been told to forget no longer resolves through an address-keyed peer that
+// carried it.  The address itself stays cached and dialable.
+void
+PeerCacheIdentitySuite::testRemoveIdentityClearsIndexedAddress()
+{
+    dqvn::PeerCache cache(path());
+    const dqvn::Peer peer = make_peer("10.0.5.1", 16230);
+    CPPUNIT_ASSERT(cache.add_with_identity("test", peer, "N_noderemove1",
+                                           "KEY-R", "agent-r", "comment-r"));
+    CPPUNIT_ASSERT(cache.has_identity("test", "N_noderemove1"));
+
+    CPPUNIT_ASSERT(cache.remove_identity("test", "N_noderemove1"));
+    CPPUNIT_ASSERT_MESSAGE("the id still resolves after its removal",
+                           !cache.has_identity("test", "N_noderemove1"));
+    CPPUNIT_ASSERT(!cache.identity_info("test", "N_noderemove1").has_value());
+    CPPUNIT_ASSERT(cache.identities("test").empty());
+
+    // The address entry stays, with its identity fields cleared.
+    CPPUNIT_ASSERT(cache.contains("test", peer));
+    const std::optional<dqvn::PeerInfo> info = cache.peer_info("test", peer);
+    CPPUNIT_ASSERT_MESSAGE("the address entry went with the identity",
+                           info.has_value());
+    CPPUNIT_ASSERT(info->id.empty());
+    CPPUNIT_ASSERT(info->pubkey.empty());
 }

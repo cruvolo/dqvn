@@ -113,8 +113,10 @@ namespace dqvn
 
     // Decode an IRC discovery nick (see irc_identity_from_address) back into
     // the address and port it advertises, as a dqvn::Peer.  `nick` must carry
-    // `prefix`, the remainder must be valid base64url, and the decoded
-    // bytes must be 6 (IPv4 + port) or 18 (IPv6 + port) in length.  Throws
+    // `prefix`, the remainder must be valid base64url, the decoded bytes must be
+    // 6 (IPv4 + port) or 18 (IPv6 + port) in length, and the port they carry
+    // must be 1-65535 (port 0 names no reachable peer, and
+    // parse_advertise_addr() rejects it for the same reason).  Throws
     // std::invalid_argument if any of those conditions fails.
     Peer irc_peer_from_nick(const std::string& nick,
                             const std::string& prefix = "__");

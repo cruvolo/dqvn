@@ -287,7 +287,7 @@ PeerCache::load()
         }
         std::map<Peer, PeerInfo> network_peers;
         std::map<std::string, PeerInfo> network_identities;
-        std::map<std::string, Peer> network_id_map;
+        std::map<std::string, std::set<Peer>> network_id_map;
         for (const auto& entry : it.value()) {
             if (!entry.is_object()) {
                 Log::warn() << "PeerCache: skipping non-object entry in " << path_;
@@ -303,8 +303,12 @@ PeerCache::load()
                     const Peer key = normalize(parsed.first);
                     network_peers.insert({key, parsed.second});
                     // If this address-keyed entry also carries an id, index it.
+                    // An id can be carried by several addresses -- entry per
+                    // listening address of one node, as save() writes them --
+                    // so each entry is added to the id's set rather than
+                    // replacing the one before it.
                     if (!parsed.second.id.empty())
-                        network_id_map[parsed.second.id] = key;
+                        network_id_map[parsed.second.id].insert(key);
                     continue;
                 } catch (const std::exception& e) {
                     Log::warn() << "PeerCache: skipping invalid peer in " << path_
@@ -505,13 +509,21 @@ PeerCache::remove(const std::string& network, const Peer& peer)
     if (pit == it->second.end())
         return false;
 
-    // Clean up the reverse index if this peer had an id.
+    // Clean up the reverse index if this peer had an id.  Only this peer's own
+    // binding goes: the same id on another address is another entry of the same
+    // node and keeps its index entry, and the id (and the network) key is
+    // dropped only when nothing is left bound to it.
     if (!pit->second.id.empty()) {
         auto ri = id_to_peer_.find(network);
         if (ri != id_to_peer_.end()) {
-            ri->second.erase(pit->second.id);
-            if (ri->second.empty())
-                id_to_peer_.erase(ri);
+            const auto ids = ri->second.find(pit->second.id);
+            if (ids != ri->second.end()) {
+                ids->second.erase(key);
+                if (ids->second.empty())
+                    ri->second.erase(ids);
+                if (ri->second.empty())
+                    id_to_peer_.erase(ri);
+            }
         }
     }
 
@@ -680,6 +692,92 @@ PeerCache::cached_peer_info(const std::string& network, const Peer& peer)
 }
 
 void
+PeerCache::index_peer_id(const std::string& network, const std::string& id,
+                          const Peer& key)
+{
+    id_to_peer_[network][id].insert(key);
+}
+
+void
+PeerCache::unindex_peer_id(const std::string& network, const std::string& id,
+                            const Peer& key)
+{
+    const auto ri = id_to_peer_.find(network);
+    if (ri == id_to_peer_.end())
+        return;
+    const auto ids = ri->second.find(id);
+    if (ids == ri->second.end())
+        return;
+    ids->second.erase(key);
+    if (ids->second.empty())
+        ri->second.erase(ids);
+    if (ri->second.empty())
+        id_to_peer_.erase(ri);
+}
+
+const Peer*
+PeerCache::indexed_peer(const std::string& network, const std::string& id) const
+{
+    const auto ri = id_to_peer_.find(network);
+    if (ri == id_to_peer_.end())
+        return nullptr;
+    const auto ids = ri->second.find(id);
+    if (ids == ri->second.end())
+        return nullptr;
+    const auto pit = peers_.find(network);
+    if (pit == peers_.end())
+        return nullptr;
+    // The set is ordered by (address, port), so the first address that still has
+    // an entry answers and the same id always resolves to the same peer.
+    for (const Peer& key : ids->second) {
+        const auto entry = pit->second.find(normalize(key));
+        if (entry != pit->second.end())
+            return &entry->first;
+    }
+    return nullptr;
+}
+
+std::size_t
+PeerCache::demote_indexed_peers(const std::string& network,
+                                 const std::string& id)
+{
+    const auto ri = id_to_peer_.find(network);
+    if (ri == id_to_peer_.end())
+        return 0;
+    const auto ids = ri->second.find(id);
+    if (ids == ri->second.end())
+        return 0;
+
+    // Copy the addresses before the index entry goes, and drop all of them: an
+    // address left carrying an id the index no longer holds is an entry no
+    // identity lookup can reach.
+    const std::set<Peer> keys = ids->second;
+    ri->second.erase(ids);
+    if (ri->second.empty())
+        id_to_peer_.erase(ri);
+
+    std::size_t demoted = 0;
+    const auto pit = peers_.find(network);
+    if (pit == peers_.end())
+        return 0;
+    for (const Peer& key : keys) {
+        const auto entry = pit->second.find(key);
+        if (entry == pit->second.end())
+            continue;
+        entry->second.id.clear();
+        entry->second.pubkey.clear();
+        entry->second.userAgent.clear();
+        entry->second.comment.clear();
+        Log::warn() << "peer cache: demoted "
+                    << format_address_port(key.address.to_string(), key.port)
+                    << " to an address-only entry after its cached identity \"" << id
+                    << "\" proved unusable";
+        ++demoted;
+    }
+    return demoted;
+}
+
+void
 PeerCache::set_peer_id(const std::string& network, const Peer& peer,
                         const std::string& id)
 {
@@ -693,32 +791,30 @@ PeerCache::set_peer_id(const std::string& network, const Peer& peer,
 
     // Update the reverse index.  The normalized peer key acts as the index
     // value so identity lookups (has_identity, identity_info) can find
-    // address-keyed entries by id.
+    // address-keyed entries by id.  A binding is touched only when the id
+    // actually changes -- a call that changes nothing leaves no empty index
+    // behind -- and only this peer's binding is dropped, so another address
+    // carrying the same id keeps its entry.
     const Peer key = normalize(peer);
-    auto& id_map = id_to_peer_[network];
-    if (peer_info.id.empty() && !id.empty()) {
-        // New non-empty id: index it.
-        id_map[id] = key;
-    } else if (!peer_info.id.empty() && id.empty()) {
-        // Clearing id: remove from index.
-        id_map.erase(peer_info.id);
-        if (id_map.empty())
-            id_to_peer_.erase(network);
-    } else if (!peer_info.id.empty() && id != peer_info.id) {
-        // Changing from one non-empty id to another: the address now answers
-        // for a different node than the one the cache bound to it.  Nothing
-        // here can tell a corrected entry from a claim that took an id over,
-        // so the change is made and the conflict reported, rather than
-        // rejected behind a caller that has already decided to make it.
-        Log::warn() << "peer cache: re-identifying "
-                    << format_address_port(peer.address.to_string(), peer.port)
-                    << " from " << peer_info.id << " to " << id;
-        // TODO: demote the trust in this peer: the id bound to this address
-        // changed, so neither identity may be treated as verified until the
-        // conflict is resolved.  Trust scoring is future work (proposal.md
-        // M8); until it lands the change is made and the conflict logged.
-        id_map.erase(peer_info.id);
-        id_map[id] = key;
+    if (peer_info.id != id) {
+        if (!peer_info.id.empty())
+            unindex_peer_id(network, peer_info.id, key);
+        if (!id.empty())
+            index_peer_id(network, id, key);
+        if (!peer_info.id.empty() && !id.empty()) {
+            // Changing from one non-empty id to another: the address now answers
+            // for a different node than the one the cache bound to it.  Nothing
+            // here can tell a corrected entry from a claim that took an id over,
+            // so the change is made and the conflict reported, rather than
+            // rejected behind a caller that has already decided to make it.
+            Log::warn() << "peer cache: re-identifying "
+                        << format_address_port(peer.address.to_string(), peer.port)
+                        << " from " << peer_info.id << " to " << id;
+            // TODO: demote the trust in this peer: the id bound to this address
+            // changed, so neither identity may be treated as verified until the
+            // conflict is resolved.  Trust scoring is future work (proposal.md
+            // M8); until it lands the change is made and the conflict logged.
+        }
     }
 
     peer_info.id = id;
@@ -846,20 +942,19 @@ PeerCache::identity_info(const std::string& network,
         if (id_it != net_it->second.end())
             return id_it->second;
     }
-    // Then check address-keyed peers via the reverse index.
-    const auto ri = id_to_peer_.find(network);
-    if (ri != id_to_peer_.end()) {
-        const auto peer_it = ri->second.find(id);
-        if (peer_it != ri->second.end()) {
-            const auto pit = peers_.find(network);
-            if (pit != peers_.end()) {
-                const auto entry = pit->second.find(normalize(peer_it->second));
-                if (entry != pit->second.end())
-                    return entry->second;
-            }
-        }
-    }
-    return std::nullopt;
+    // Then check address-keyed peers via the reverse index.  An id reachable at
+    // several addresses answers with one of them (see indexed_peer), so the
+    // entry returned is the same one whatever the order they were cached in.
+    const Peer* const indexed = indexed_peer(network, id);
+    if (indexed == nullptr)
+        return std::nullopt;
+    const auto pit = peers_.find(network);
+    if (pit == peers_.end())
+        return std::nullopt;
+    const auto entry = pit->second.find(normalize(*indexed));
+    if (entry == pit->second.end())
+        return std::nullopt;
+    return entry->second;
 }
 
 std::map<std::string, PeerInfo>
@@ -878,9 +973,16 @@ PeerCache::identities(const std::string& network) const
         const auto pit = peers_.find(network);
         if (pit != peers_.end()) {
             for (const auto& id_entry : ri->second) {
-                const auto entry = pit->second.find(normalize(id_entry.second));
-                if (entry != pit->second.end())
+                for (const Peer& indexed : id_entry.second) {
+                    const auto entry = pit->second.find(normalize(indexed));
+                    if (entry == pit->second.end())
+                        continue;
+                    // The id is reported once, at the lowest of its addresses,
+                    // so a node reachable at several addresses contributes one
+                    // identity rather than one per address.
                     result[id_entry.first] = entry->second;
+                    break;
+                }
             }
         }
     }
@@ -892,15 +994,24 @@ bool
 PeerCache::remove_identity(const std::string& network,
                             const std::string& id)
 {
+    // Both forms the id can be cached in are removed.  Dropping only the
+    // identity-only record would leave an id the cache has been told to forget
+    // answering has_identity() and identity_info() through an address-keyed
+    // peer; the address entries themselves stay dialable, as demote_identity()
+    // leaves them.
+    bool removed = false;
     const auto it = identities_.find(network);
-    if (it == identities_.end())
-        return false;
-    if (it->second.erase(id) == 0)
-        return false;
-    if (it->second.empty())
-        identities_.erase(it);
-    request_save();
-    return true;
+    if (it != identities_.end() && it->second.erase(id) != 0) {
+        if (it->second.empty())
+            identities_.erase(it);
+        removed = true;
+    }
+    if (demote_indexed_peers(network, id) != 0)
+        removed = true;
+
+    if (removed)
+        request_save();
+    return removed;
 }
 
 bool
@@ -918,32 +1029,10 @@ PeerCache::demote_identity(const std::string& network, const std::string& id)
         return true;
     }
 
-    // Otherwise find the address-keyed peer through the reverse index and clear its identity fields, leaving the
-    // address and port.
-    auto ri = id_to_peer_.find(network);
-    if (ri == id_to_peer_.end())
+    // Otherwise clear the identity fields of every address-keyed peer the
+    // reverse index holds for the id, leaving the addresses and ports.
+    if (demote_indexed_peers(network, id) == 0)
         return false;
-    const auto peer_it = ri->second.find(id);
-    if (peer_it == ri->second.end())
-        return false;
-
-    const Peer key = peer_it->second;
-    ri->second.erase(peer_it);
-    if (ri->second.empty())
-        id_to_peer_.erase(ri);
-
-    auto net_it = peers_.find(network);
-    if (net_it != peers_.end()) {
-        const auto entry = net_it->second.find(key);
-        if (entry != net_it->second.end()) {
-            entry->second.id.clear();
-            entry->second.pubkey.clear();
-            entry->second.userAgent.clear();
-            entry->second.comment.clear();
-            Log::warn() << "peer cache: demoted " << format_address_port(key.address.to_string(), key.port)
-                        << " to an address-only entry after its cached identity \"" << id << "\" proved unusable";
-        }
-    }
 
     request_save();
     return true;
@@ -961,16 +1050,13 @@ PeerCache::identity_info_ref(const std::string& network,
             return &id_it->second;
     }
     // Then address-keyed peers via the reverse index.
-    const auto ri = id_to_peer_.find(network);
-    if (ri == id_to_peer_.end())
-        return nullptr;
-    const auto peer_it = ri->second.find(id);
-    if (peer_it == ri->second.end())
+    const Peer* const indexed = indexed_peer(network, id);
+    if (indexed == nullptr)
         return nullptr;
     const auto pit = peers_.find(network);
     if (pit == peers_.end())
         return nullptr;
-    const auto entry = pit->second.find(normalize(peer_it->second));
+    const auto entry = pit->second.find(normalize(*indexed));
     if (entry == pit->second.end())
         return nullptr;
     return &entry->second;

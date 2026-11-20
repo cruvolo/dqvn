@@ -206,26 +206,40 @@ namespace dqvn
         bool has_identity(const std::string& network,
                           const std::string& id) const;
 
-        // Return the PeerInfo for identity `id` in `network`, or nullopt.
+        // Return the PeerInfo for identity `id` in `network`, or nullopt: the
+        // identity-only record when there is one, otherwise an address-keyed
+        // peer that carries the id.  An id reachable at several addresses
+        // answers with its lowest address, so the result does not depend on the
+        // order the addresses were cached in.
         std::optional<PeerInfo> identity_info(const std::string& network,
                                               const std::string& id) const;
 
-        // All identity-only records cached for `network`, keyed by id.
+        // All identities cached for `network`, keyed by id: the identity-only
+        // records plus the address-keyed peers that carry an id.  Each id
+        // appears once, reported at its lowest address when the node behind it
+        // is reachable at several.
         std::map<std::string, PeerInfo>
         identities(const std::string& network) const;
 
-        // Remove the identity `id` from `network`.  Returns true and writes
-        // the cache to disk when the identity was present; returns false and
-        // writes nothing when it was not.  A network whose identity set
-        // empties is dropped.
+        // Remove the identity `id` from `network`.  Every form the cache holds
+        // the id in goes with it: the identity-only record is dropped, and each
+        // address-keyed peer that carries the id keeps its address and port but
+        // loses the identity (see demote_identity()).  Returns true and writes
+        // the cache to disk when the id was present in either form; returns
+        // false and writes nothing when it was not.  A network whose identity
+        // set empties is dropped.
         bool remove_identity(const std::string& network,
                              const std::string& id);
 
-        // Remove the identity `id` from `network` while keeping any address it was cached under: the peer stays
-        // dialable, but its id and public key are forgotten.  Used when a cached key is present but cannot be
-        // parsed -- the key is corrupt state, yet the address is still useful.  For an identity-only record (no
-        // address known) this is the same as remove_identity().  Returns true and writes the cache to disk when
-        // the identity was present; false and no write when it was not.
+        // Remove the identity `id` from `network` while keeping the address(es) it
+        // was cached under: the peers stay dialable, but their id and public key
+        // are forgotten.  Used when a cached key is present but cannot be
+        // parsed -- the key is corrupt state, yet the address is still useful.
+        // An id can be reachable at several addresses, so every one of them is
+        // demoted together.  For an identity-only record (no address known)
+        // this is the same as remove_identity().  Returns true and writes the
+        // cache to disk when the identity was present; false and no write when
+        // it was not.
         bool demote_identity(const std::string& network, const std::string& id);
 
         // Update the descriptive identity fields (userAgent and comment) on a
@@ -278,6 +292,33 @@ namespace dqvn
         PeerInfo* cached_peer_info(const std::string& network,
                                    const Peer& peer);
 
+        // Reverse-index maintenance, shared by set_peer_id(), remove(),
+        // remove_identity() and demote_identity().  index_peer_id() adds the
+        // (id, peer) binding; unindex_peer_id() drops this peer's own binding
+        // to the id, leaves another address that carries the same id alone, and
+        // erases the id (and the network) key when nothing is left bound to it,
+        // so the index never holds an empty entry.
+        void index_peer_id(const std::string& network, const std::string& id,
+                           const Peer& key);
+        void unindex_peer_id(const std::string& network, const std::string& id,
+                             const Peer& key);
+
+        // The peer the reverse index holds for `id` in `network`, or nullptr
+        // when the id is not indexed.  An id reachable at several addresses is
+        // answered by its lowest address, so the answer does not depend on the
+        // order the addresses were cached in.
+        const Peer* indexed_peer(const std::string& network,
+                                 const std::string& id) const;
+
+        // Forget `id` at every address that carries it: clear the identity
+        // fields of each address-keyed peer bound to the id (keeping the
+        // address, as demote_identity() does) and drop all of the id's index
+        // entries.  Returns the number of peers demoted.  Every address of an id
+        // is demoted together, or one would be left carrying an id the index no
+        // longer holds.
+        std::size_t demote_indexed_peers(const std::string& network,
+                                         const std::string& id);
+
         // Look up the PeerInfo for identity `id` without copying it: an
         // identity-only record first, then an address-keyed peer carrying the
         // id.  Returns nullptr when the id is not cached.  Shared by the
@@ -307,11 +348,16 @@ namespace dqvn
         // the same JSON array as peer entries (with "address": null,
         // "port": null).
         std::map<std::string, std::map<std::string, PeerInfo>> identities_;
-        // Reverse index: (network, id) -> Peer for address-keyed entries that
-        // have a non-empty id set.  Allows identity lookups (has_identity,
-        // identity_info) to find address-keyed peers by id as well.  Populated
-        // during load() and whenever set_peer_id() assigns a non-empty id.
-        std::map<std::string, std::map<std::string, Peer>> id_to_peer_;
+        // Reverse index: (network, id) -> the address-keyed peers that carry
+        // that id.  One id can be reachable at several addresses -- a node
+        // advertises one listening address per public address it has, and
+        // nodeDiscoveryResp names the same id for each -- so an id maps to a
+        // set, never to a single peer.  Allows identity lookups (has_identity,
+        // identity_info, identities) to find address-keyed peers by id as well.
+        // Populated during load() and whenever set_peer_id() assigns a
+        // non-empty id; a peer's own binding is dropped by remove() and
+        // set_peer_id() without disturbing another address carrying the id.
+        std::map<std::string, std::map<std::string, std::set<Peer>>> id_to_peer_;
     };
 
     // Add the peers encoded by a channel's IRC discovery nick list to `cache`
