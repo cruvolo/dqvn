@@ -286,6 +286,42 @@ namespace dqvn
 
     namespace
     {
+        // Owning pointer to the list getifaddrs(3) allocated, released with
+        // freeifaddrs() when the guard goes out of scope.  The list has to be
+        // freed on every path out of the caller, including one where the
+        // caller's own code throws (a std::bad_alloc from the push_back() that
+        // copies an address out), so it is held by a guard rather than freed
+        // at the end of the function, where a throw would skip it.
+        class ScopedInterfaceList
+        {
+        public:
+            explicit ScopedInterfaceList(struct ifaddrs* list) : list_(list) {}
+
+            ~ScopedInterfaceList() { ::freeifaddrs(list_); }
+
+            ScopedInterfaceList(const ScopedInterfaceList&) = delete;
+            ScopedInterfaceList& operator=(const ScopedInterfaceList&) = delete;
+
+        private:
+            struct ifaddrs* list_;
+        };
+
+        // The same guard for the list getaddrinfo(3) allocated, released with
+        // freeaddrinfo().
+        class ScopedAddrInfo
+        {
+        public:
+            explicit ScopedAddrInfo(struct addrinfo* list) : list_(list) {}
+
+            ~ScopedAddrInfo() { ::freeaddrinfo(list_); }
+
+            ScopedAddrInfo(const ScopedAddrInfo&) = delete;
+            ScopedAddrInfo& operator=(const ScopedAddrInfo&) = delete;
+
+        private:
+            struct addrinfo* list_;
+        };
+
         // Every IP address configured on the host's interfaces, as text in
         // the form accepted by boost::asio::ip::make_address.  Uses
         // getifaddrs(3), the standard interface enumeration on Linux and
@@ -298,6 +334,7 @@ namespace dqvn
                 throw std::runtime_error("PosixPlatform::public_ip_addresses: getifaddrs failed: " +
                                          std::string(std::strerror(errno)));
             }
+            const ScopedInterfaceList released(list);
 
             std::vector<std::string> addresses;
             for (const struct ifaddrs* ifa = list; ifa != nullptr; ifa = ifa->ifa_next) {
@@ -324,7 +361,6 @@ namespace dqvn
                     break;                  // not an IP address (AF_PACKET, AF_BLUETOOTH, ...)
                 }
             }
-            ::freeifaddrs(list);
             return addresses;
         }
     }
@@ -357,6 +393,7 @@ namespace dqvn
                 "PosixPlatform::resolve_dns: getaddrinfo(\"" + hostname +
                 "\") failed: " + std::string(::gai_strerror(rc)));
         }
+        const ScopedAddrInfo released(list);
 
         std::vector<boost::asio::ip::address> addresses;
         for (const struct addrinfo* ai = list; ai != nullptr; ai = ai->ai_next) {
@@ -375,7 +412,6 @@ namespace dqvn
                     boost::asio::ip::address_v6(bytes, sin6->sin6_scope_id));
             }
         }
-        ::freeaddrinfo(list);
         return addresses;
     }
 
@@ -422,29 +458,60 @@ namespace dqvn
         // Platform::write_file_atomic()), so this floor does not mask those modes.
         ::umask(0077);
 
-        // Close every inherited descriptor.  sysconf(_SC_OPEN_MAX) reports the
-        // current soft limit; cap the scan at a large-but-sane bound because a
-        // platform can report a near-infinite limit (e.g. under systemd).
+        // Reopen the standard streams on /dev/null.  This runs before anything
+        // is closed, for two reasons: a failure to open /dev/null then still
+        // reports to the inherited stderr, which the closing loop below would
+        // otherwise have closed, and no descriptor is ever left between the
+        // closing of fds 0, 1, and 2 and their replacement, so an open() later
+        // in the daemon cannot land on a standard stream.
+        const int devnull = ::open("/dev/null", O_RDWR);
+        if (devnull < 0) {
+            throw std::runtime_error("PosixPlatform::daemonize: open(/dev/null) failed: " +
+                                     std::string(std::strerror(errno)));
+        }
+
+        // dup2() closes the descriptor it replaces, so installing the three
+        // streams also retires the inherited 0, 1, and 2.  A failure is fatal:
+        // a daemon whose standard streams were not installed would report its
+        // errors to a closed descriptor, or to whichever file the next open()
+        // took the stream's number for.  dup2() leaves its target descriptor
+        // unchanged when it fails, so the inherited stderr is still usable for
+        // the diagnostic below.
+        const int streams[] = {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO};
+        for (int stream : streams) {
+            if (::dup2(devnull, stream) < 0) {
+                const int err = errno;
+                throw std::runtime_error(
+                    "PosixPlatform::daemonize: dup2(/dev/null, " +
+                    std::to_string(stream) + ") failed: " + std::strerror(err));
+            }
+        }
+
+        // The /dev/null descriptor itself has done its job now that the three
+        // streams point at it.  A close() failure here is deliberately ignored
+        // rather than thrown on: nothing about the daemon is broken by a
+        // descriptor that stays open, and the report would have nowhere to go
+        // now that stderr is /dev/null.  When the caller had already closed one
+        // of the standard streams the descriptor landed on that stream's number
+        // and is one of the streams, so it must stay open.
+        if (devnull > STDERR_FILENO)
+            (void)::close(devnull);
+
+        // Close every remaining inherited descriptor.  sysconf(_SC_OPEN_MAX)
+        // reports the current soft limit; cap the scan at a large-but-sane
+        // bound because a platform can report a near-infinite limit (e.g.
+        // under systemd).  The scan starts above the standard streams, which
+        // dup2() has already replaced.  A close() failure is not checked: an
+        // EBADF for a descriptor that was never open is the expected result for
+        // almost every value in the range, and there is nothing the daemon
+        // could do about a failure on one that was.
         long maxfd = ::sysconf(_SC_OPEN_MAX);
         if (maxfd < 0)
             maxfd = 1024;                   // sysconf failed; close a sane range
         if (maxfd > (1L << 20))
             maxfd = (1L << 20);
-        for (long fd = 0; fd < maxfd; ++fd)
+        for (long fd = STDERR_FILENO + 1; fd < maxfd; ++fd)
             ::close(static_cast<int>(fd));
-
-        // Reopen the standard streams on /dev/null: closing fds 0, 1, and 2
-        // outright would let the next open() land on a stream, so give the
-        // daemon explicit /dev/null streams instead.
-        const int devnull = ::open("/dev/null", O_RDWR);
-        if (devnull < 0)
-            throw std::runtime_error("PosixPlatform::daemonize: open(/dev/null) failed: " +
-                                     std::string(std::strerror(errno)));
-        ::dup2(devnull, STDIN_FILENO);
-        ::dup2(devnull, STDOUT_FILENO);
-        ::dup2(devnull, STDERR_FILENO);
-        if (devnull > STDERR_FILENO)
-            ::close(devnull);
     }
 
     namespace

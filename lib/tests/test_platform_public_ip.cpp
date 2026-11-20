@@ -74,6 +74,7 @@ class PlatformSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testStrptime);
     CPPUNIT_TEST(testTimegm);
     CPPUNIT_TEST(testPublicIpAddresses);
+    CPPUNIT_TEST(testResolveDns);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -87,6 +88,7 @@ public:
     void testStrptime();
     void testTimegm();
     void testPublicIpAddresses();
+    void testResolveDns();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(PlatformSuite);
@@ -380,6 +382,35 @@ PlatformSuite::testPublicIpAddresses()
             saw_ipv4 = true;
     }
     CPPUNIT_ASSERT(saw_ipv4);
+}
+
+void
+PlatformSuite::testResolveDns()
+{
+    // resolve_dns() decodes each A/AAAA record of the list getaddrinfo()
+    // returns and releases that list before returning, including on a path
+    // where copying an address out throws.  Both lookups below use a literal
+    // address, which getaddrinfo() parses itself, so neither consults a
+    // resolver: the test is deterministic on a host with no network.
+    dqvn::Platform& platform = dqvn::Platform::instance();
+
+    const std::vector<boost::asio::ip::address> v4 = platform.resolve_dns("127.0.0.1");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), v4.size());
+    CPPUNIT_ASSERT(v4[0].is_v4());
+    CPPUNIT_ASSERT_EQUAL(std::string("127.0.0.1"), v4[0].to_string());
+
+    const std::vector<boost::asio::ip::address> v6 = platform.resolve_dns("::1");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), v6.size());
+    CPPUNIT_ASSERT(v6[0].is_v6());
+    CPPUNIT_ASSERT_EQUAL(std::string("::1"), v6[0].to_string());
+
+    // A lookup that cannot succeed is reported by throwing, as the interface
+    // documents.  The name is longer than the 255 characters a DNS name may
+    // have, so it is rejected as malformed rather than looked up: a name that
+    // long cannot be put in a query, which keeps this case offline as well.
+    // (Asserting on an ordinary unresolvable name would need a resolver.)
+    const std::string too_long(300, 'a');
+    CPPUNIT_ASSERT_THROW(platform.resolve_dns(too_long), std::runtime_error);
 }
 
 // ---------------------------------------------------------------------------

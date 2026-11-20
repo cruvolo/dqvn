@@ -569,6 +569,29 @@ namespace dqvn
 
     namespace
     {
+        // Owning pointer to the list getaddrinfo() allocated, released with
+        // freeaddrinfo() when the guard goes out of scope.  The list has to be
+        // freed on every path out of resolve_dns(), including one where its own
+        // code throws (a std::bad_alloc from the push_back() that copies an
+        // address out), so it is held by a guard rather than freed at the end
+        // of the function, where a throw would skip it.  This is the same guard
+        // the POSIX implementation uses.  The interface enumeration below needs
+        // none: GetAdaptersAddresses() fills a buffer the caller owns, rather
+        // than allocating a list for the caller to release.
+        class ScopedAddrInfo
+        {
+        public:
+            explicit ScopedAddrInfo(struct addrinfo* list) : list_(list) {}
+
+            ~ScopedAddrInfo() { ::freeaddrinfo(list_); }
+
+            ScopedAddrInfo(const ScopedAddrInfo&) = delete;
+            ScopedAddrInfo& operator=(const ScopedAddrInfo&) = delete;
+
+        private:
+            struct addrinfo* list_;
+        };
+
         // Every unicast IP address configured on the host's interfaces, as
         // text in the form accepted by boost::asio::ip::make_address.  Uses
         // GetAdaptersAddresses(), the Windows analog of getifaddrs().  Throws
@@ -664,6 +687,7 @@ namespace dqvn
                 "WindowsPlatform::resolve_dns: getaddrinfo(\"" + hostname +
                 "\") failed: " + std::string(::gai_strerror(rc)));
         }
+        const ScopedAddrInfo released(list);
 
         std::vector<boost::asio::ip::address> addresses;
         for (const struct addrinfo* ai = list; ai != nullptr; ai = ai->ai_next) {
@@ -682,7 +706,6 @@ namespace dqvn
                     boost::asio::ip::address_v6(bytes, sin6->sin6_scope_id));
             }
         }
-        ::freeaddrinfo(list);
         return addresses;
     }
 
