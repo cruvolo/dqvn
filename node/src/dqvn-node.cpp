@@ -532,17 +532,19 @@ main(int argc, char* argv[])
         // harness ends up killing it (SIGKILL, exit 137).  The process is over
         // either way; the kernel reclaims the memory and the thread.
         boost::asio::io_context& io = *new boost::asio::io_context();
-        // Owned here so the IRC peer clients live for the life of io_context;
-        // they are destroyed (closing their sockets) after io.run() returns.
-        std::vector<std::unique_ptr<dqvn::IrcClient>> irc_clients;
-        // The shutdown handler is created before the TcpServer and
-        // NodeNodeConnectionManager, so both use a pointer pattern.
+        // The shutdown handler below is created before the TcpServer, the
+        // NodeNodeConnectionManager, and the IRC peer clients it acts on, so
+        // those three use a pointer pattern.  The IRC client vector itself is
+        // declared after the caches further down: locals are destroyed in
+        // reverse declaration order, and a discovery callback holds a
+        // reference to the peer cache, so the clients must go first.
+        std::vector<std::unique_ptr<dqvn::IrcClient>>* irc_clients_ptr = nullptr;
         dqvn::node::TcpServer* server_ptr = nullptr;
         dqvn::node::NodeNodeConnectionManager* outbound_mgr_ptr = nullptr;
         // `reason` names what asked for the shutdown: "SIGINT" or "SIGTERM" on
         // POSIX, "shutdown event" on Windows.
         const auto on_shutdown =
-            [&io, &irc_clients, &server_ptr, &outbound_mgr_ptr]
+            [&io, &irc_clients_ptr, &server_ptr, &outbound_mgr_ptr]
             (const std::string& reason) {
                 Log::info() << "shutdown requested by " << reason
                             << "; shutting down";
@@ -553,8 +555,10 @@ main(int argc, char* argv[])
                 // after it from running, since stopping the loop is what
                 // releases everything they own.
                 try {
-                    for (const auto& client : irc_clients)
-                        client->quit("node shutting down");
+                    if (irc_clients_ptr) {
+                        for (const auto& client : *irc_clients_ptr)
+                            client->quit("node shutting down");
+                    }
                 } catch (const std::exception& e) {
                     Log::error() << "error sending IRC QUIT during shutdown: "
                                  << e.what();
@@ -631,6 +635,15 @@ main(int argc, char* argv[])
                                        kCacheSaveIntervalSeconds);
         Log::info() << "Loaded " << client_cache.size()
                     << " cached clients for network \"" << active->name << "\"";
+
+        // The IRC peer clients are owned here so they live for the life of
+        // io_context and are destroyed (closing their sockets) after io.run()
+        // returns.  Declared after the caches on purpose: destruction is in
+        // reverse declaration order, and each client's discovery callbacks
+        // capture `peer_cache` by reference for as long as the client lives,
+        // so the clients must be destroyed before the caches they reference.
+        std::vector<std::unique_ptr<dqvn::IrcClient>> irc_clients;
+        irc_clients_ptr = &irc_clients;
 
         // Install the operator-requested diagnostic trigger: on POSIX an
         // operator sends SIGUSR1 (`kill -USR1 <pid>`) and the node logs the
