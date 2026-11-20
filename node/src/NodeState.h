@@ -8,11 +8,14 @@
 #include <ComponentState.h>
 #include <libdqvn.h>
 
+#include <cassert>
 #include <cstddef>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -25,6 +28,20 @@ namespace dqvn::node
     // Node identity and connection tracking for a validation node.
     // Inherits ComponentState (id, keypair, connections) and adds node-specific
     // fields (user-agent string, listening addresses).
+    //
+    // Threading: this class is not synchronized, and every method must run on
+    // the thread that owns the object -- the node's io_context thread, which is
+    // the thread that constructs it (dqvn-node.cpp builds the NodeState in main
+    // and later calls io.run() on that same thread; the operator's diagnostic
+    // dump runs there too).  The trackers below -- connections_, closers_,
+    // glob_to_connections_, connection_to_globs_ and client_runtime_states_ --
+    // are mutated from connection handlers with no mutex, which is sound only
+    // under that one-thread rule: adding a second io_context thread, or moving
+    // the dump off io, would turn each of them into a data race.  A debug build
+    // asserts the rule in every method (assert_owner_thread()); a ship build
+    // compiles the check out.  Callers must also never hold a pointer or
+    // reference into one of those containers across a call that can erase from
+    // it, which is why the accessors here return copies or ids, not pointers.
     class NodeState : public ComponentState
     {
     public:
@@ -131,10 +148,12 @@ namespace dqvn::node
         // The addresses the node listens on, for the NodeHelloPayload.
         const std::vector<std::string>& listening_on() const
         {
+            assert_owner_thread();
             return listening_on_;
         }
         void set_listening_on(const std::vector<std::string>& addrs)
         {
+            assert_owner_thread();
             listening_on_ = addrs;
         }
 
@@ -144,10 +163,12 @@ namespace dqvn::node
         // changes while the node runs.
         const nlohmann::json& network_params() const
         {
+            assert_owner_thread();
             return network_params_;
         }
         void set_network_params(const nlohmann::json& params)
         {
+            assert_owner_thread();
             network_params_ = params;
         }
 
@@ -180,11 +201,17 @@ namespace dqvn::node
         // one.  Caller should also call remove_all_client_subscriptions() beforehand.
         void remove_client_runtime_state(uint64_t conn_id);
 
-        // Look up the runtime state for a connected client by connection id.  Returns null when the connection is
-        // not known (never a client, or state was already removed).  The returned pointer is valid until the next
-        // call to remove_client_runtime_state or add_client_runtime_state for the same connection.  May return
-        // null; caller must check.
-        ClientRuntimeState* client_runtime_state(uint64_t conn_id);
+        // Look up the runtime state for a connected client by connection id.  Returns a copy of the entry, and an
+        // empty optional when the connection is not known (never a client, or state was already removed).  A copy
+        // rather than a pointer into the map: the entry is erased when the connection is torn down, so a pointer
+        // would dangle for its holder from that moment on.  Use set_client_subscriptions() to change an entry.
+        std::optional<ClientRuntimeState> client_runtime_state(uint64_t conn_id) const;
+
+        // Replace the subscription list recorded for the connection `conn_id`, and return whether the connection
+        // had a runtime state to update.  This is how a caller publishes a state change without holding a
+        // reference into the map across the call.
+        bool set_client_subscriptions(uint64_t conn_id,
+                                      const std::vector<std::string>& subscriptions);
 
     private:
         std::vector<std::string> listening_on_;
@@ -206,6 +233,18 @@ namespace dqvn::node
         // Per-connected-client runtime state.  Entry exists from clientHello until disconnect.  Keyed by conn_id;
         // the client id the connection presented is recorded inside the entry.
         std::map<uint64_t, ClientRuntimeState> client_runtime_states_;
+
+        // Debug-only assertion of the single-thread contract described in the class comment: every method runs on
+        // the thread that constructed this object.  Inlined, and compiled out entirely under NDEBUG, so a ship
+        // build pays nothing for it.
+        void assert_owner_thread() const
+        {
+            assert(owner_thread_ == std::this_thread::get_id());
+        }
+
+        // The thread that constructed this object, which is the only thread allowed to call it (see the class
+        // comment).  Read by assert_owner_thread().
+        std::thread::id owner_thread_ = std::this_thread::get_id();
     };
 
 } // namespace dqvn::node

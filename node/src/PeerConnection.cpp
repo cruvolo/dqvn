@@ -1236,10 +1236,7 @@ PeerConnection::handle_subscribe_req(const Message& msg)
     // one-hop request always comes from the client whose runtime state
     // exists.  The branch is kept as a defense in depth, and the subscription
     // is recorded in the index above either way.
-    auto* rt = node_.client_runtime_state(conn_id_);
-    if (rt) {
-        rt->subscriptions = sub_req.callsigns;
-    } else {
+    if (!node_.set_client_subscriptions(conn_id_, sub_req.callsigns)) {
         Log::warn() << "connection " << origin_
                     << ": subscribeReq_v1 src \"" << subscriber
                     << "\" is not the connected client \""

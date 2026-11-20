@@ -37,6 +37,7 @@ normalize_address(boost::asio::ip::address address)
 void
 NodeState::update_connection_state(uint64_t conn_id, ConnectionState s)
 {
+    assert_owner_thread();
     Connection* conn = connection_by_id(conn_id);
     if (!conn)
         return;
@@ -50,6 +51,7 @@ NodeState::update_connection_state(uint64_t conn_id, ConnectionState s)
 void
 NodeState::update_connection_discovery_resp(uint64_t conn_id, int64_t ts)
 {
+    assert_owner_thread();
     Connection* conn = connection_by_id(conn_id);
     if (conn)
         conn->discovery_resp_received_at = ts;
@@ -58,6 +60,7 @@ NodeState::update_connection_discovery_resp(uint64_t conn_id, int64_t ts)
 void
 NodeState::remove_connection(uint64_t conn_id)
 {
+    assert_owner_thread();
     // The owner is gone; drop its teardown callback so it cannot be invoked
     // (and cannot keep a destroyed owner alive).  The base class marks the
     // connection closed and erases the entry per the retention policy: at once
@@ -69,12 +72,14 @@ NodeState::remove_connection(uint64_t conn_id)
 void
 NodeState::set_connection_closer(uint64_t conn_id, ConnectionCloser closer)
 {
+    assert_owner_thread();
     closers_[conn_id] = std::move(closer);
 }
 
 void
 NodeState::clear_connection_closer(uint64_t conn_id)
 {
+    assert_owner_thread();
     closers_.erase(conn_id);
 }
 
@@ -82,6 +87,7 @@ std::size_t
 NodeState::close_duplicate_node_connections(const std::string& remote_id,
                                             uint64_t new_conn_id)
 {
+    assert_owner_thread();
     if (remote_id.empty())
         return 0;
 
@@ -138,6 +144,7 @@ NodeState::close_duplicate_node_connections(const std::string& remote_id,
 uint64_t
 NodeState::find_open_connection_id(const Peer& peer) const
 {
+    assert_owner_thread();
     for (const Connection& conn : connections_) {
         if (conn.state != ConnectionState::closed && conn.peer == peer)
             return conn.conn_id;
@@ -148,6 +155,7 @@ NodeState::find_open_connection_id(const Peer& peer) const
 bool
 NodeState::is_self(const Peer& peer, const std::string& id) const
 {
+    assert_owner_thread();
     if (!id.empty() && id == id_)
         return true;
 
@@ -166,6 +174,7 @@ NodeState::is_self(const Peer& peer, const std::string& id) const
 std::size_t
 NodeState::count_established(ConnectionType type) const
 {
+    assert_owner_thread();
     std::size_t count = 0;
     for (const Connection& conn : connections_) {
         if (conn.type == type && conn.state == ConnectionState::established)
@@ -177,6 +186,7 @@ NodeState::count_established(ConnectionType type) const
 std::size_t
 NodeState::count_open(ConnectionType type) const
 {
+    assert_owner_thread();
     std::size_t count = 0;
     for (const Connection& conn : connections_) {
         // Every state but `closed` holds the slot: `closing` is a connection whose socket is still open while its
@@ -195,6 +205,7 @@ NodeState::count_open(ConnectionType type) const
 void
 NodeState::add_client_subscription(uint64_t conn_id, const std::string& glob)
 {
+    assert_owner_thread();
     if (glob.empty() || conn_id == 0)
         return;
     glob_to_connections_[glob].insert(conn_id);
@@ -205,6 +216,7 @@ NodeState::add_client_subscription(uint64_t conn_id, const std::string& glob)
 void
 NodeState::remove_all_client_subscriptions(uint64_t conn_id)
 {
+    assert_owner_thread();
     // Remove this connection from every glob's connection set, then drop the glob entry when its set empties.
     const auto conn_it = connection_to_globs_.find(conn_id);
     if (conn_it != connection_to_globs_.end()) {
@@ -224,6 +236,7 @@ NodeState::remove_all_client_subscriptions(uint64_t conn_id)
 std::set<uint64_t>
 NodeState::connections_for_glob(const std::string& glob) const
 {
+    assert_owner_thread();
     const auto it = glob_to_connections_.find(glob);
     if (it == glob_to_connections_.end())
         return std::set<uint64_t>();
@@ -237,6 +250,7 @@ NodeState::connections_for_glob(const std::string& glob) const
 void
 NodeState::add_client_runtime_state(uint64_t conn_id, const std::string& client_id)
 {
+    assert_owner_thread();
     if (conn_id == 0)
         return;
 
@@ -255,6 +269,7 @@ NodeState::add_client_runtime_state(uint64_t conn_id, const std::string& client_
 void
 NodeState::remove_client_runtime_state(uint64_t conn_id)
 {
+    assert_owner_thread();
     const auto it = client_runtime_states_.find(conn_id);
     if (it == client_runtime_states_.end()) {
         Log::debug() << "node: no runtime state to remove for connection " << conn_id;
@@ -265,13 +280,28 @@ NodeState::remove_client_runtime_state(uint64_t conn_id)
     Log::debug() << "node: removed runtime state for client " << client_id << " on connection " << conn_id;
 }
 
-NodeState::ClientRuntimeState*
-NodeState::client_runtime_state(uint64_t conn_id)
+std::optional<NodeState::ClientRuntimeState>
+NodeState::client_runtime_state(uint64_t conn_id) const
 {
+    assert_owner_thread();
     const auto it = client_runtime_states_.find(conn_id);
     if (it == client_runtime_states_.end())
-        return nullptr;
-    return &it->second;
+        return std::nullopt;
+    return it->second;
+}
+
+bool
+NodeState::set_client_subscriptions(uint64_t conn_id,
+                                    const std::vector<std::string>& subscriptions)
+{
+    assert_owner_thread();
+    const auto it = client_runtime_states_.find(conn_id);
+    if (it == client_runtime_states_.end())
+        return false;
+    it->second.subscriptions = subscriptions;
+    Log::debug() << "node: recorded " << subscriptions.size()
+                 << " subscriptions for connection " << conn_id;
+    return true;
 }
 
 } // namespace dqvn::node
