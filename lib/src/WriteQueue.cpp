@@ -39,7 +39,7 @@ WriteQueue::send(std::shared_ptr<boost::asio::ip::tcp::socket> socket,
     // that is not coming back.  The caller learns through its callback, just
     // as it would from a failed write.
     if (!socket || !socket->is_open()) {
-        Log::debug() << "write queue: dropping a frame, the socket is closed";
+        Log::info() << "write queue: dropping a frame, the socket is closed";
         if (on_write)
             on_write(boost::asio::error::not_connected, 0);
         return;
@@ -134,24 +134,36 @@ WriteQueue::on_written(const boost::system::error_code& ec, std::size_t n)
 
     if (ec) {
         // The socket is unusable, so the frames queued behind this one cannot
-        // be written either.  Report the failure to each caller so nobody is
-        // left waiting for a callback that will never come; the owner is
-        // expected to close the connection.
-        Log::debug() << "write queue: write failed: " << ec.message();
+        // be written either.  They are taken off the queue before any callback
+        // runs, so no callback can arm a write for a frame that is about to be
+        // reported as failed.
+        Log::error() << "write queue: write failed: " << ec.message();
         std::deque<Frame> dropped;
         dropped.swap(frames_);
         bytes_ = 0;
+
+        // The frame that failed comes first in call order, so its caller is
+        // told first: an owner that reacts by closing the connection has closed
+        // it before the callers of the frames behind it run, and a send() from
+        // one of those callers then sees the closed socket rather than arming
+        // a write that cannot complete.
+        if (frame.on_write)
+            frame.on_write(ec, n);
+
+        // Report the failure to each caller left behind, in queue order, so
+        // nobody waits for a callback that will never come; the owner is
+        // expected to close the connection.
         for (Frame& f : dropped) {
             if (f.on_write)
                 f.on_write(ec, 0);
         }
+        return;
     }
 
     if (frame.on_write)
         frame.on_write(ec, n);
 
-    if (!ec)
-        start_next();
+    start_next();
 }
 
 } // namespace dqvn

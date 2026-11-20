@@ -44,6 +44,13 @@ public:
     static constexpr std::size_t kDefaultMaxFrames = 512;
 
     // Invoked when a frame has been written, or when it is dropped.
+    //
+    // When a write fails, the frames queued behind the failed one are reported
+    // in call order: the failed frame's caller is told first, then the callers
+    // of the frames behind it, in queue order.  An owner that closes the
+    // connection on failure has therefore closed it before those callers run.
+    // (clear() is the exception: it reports the frames behind the one in flight
+    // at once, while that frame's own callback waits for its write to finish.)
     using WriteCallback =
         std::function<void(const boost::system::error_code&, std::size_t)>;
 

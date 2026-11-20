@@ -214,6 +214,8 @@ class WriteQueueSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testFrameForClosedSocketIsDropped);
     CPPUNIT_TEST(testClearDiscardsQueuedFrames);
     CPPUNIT_TEST(testWriteFailureReportedToQueuedFrames);
+    CPPUNIT_TEST(testWriteFailureReportedInCallOrder);
+    CPPUNIT_TEST(testFailedFrameReportedBeforeQueuedSenders);
     CPPUNIT_TEST(testByteBudgetDiscardsNewestFrame);
     CPPUNIT_TEST(testFrameCapDiscardsNewestFrame);
     CPPUNIT_TEST(testQueueAcceptsFramesAgainAfterDraining);
@@ -225,6 +227,8 @@ public:
     void testFrameForClosedSocketIsDropped();
     void testClearDiscardsQueuedFrames();
     void testWriteFailureReportedToQueuedFrames();
+    void testWriteFailureReportedInCallOrder();
+    void testFailedFrameReportedBeforeQueuedSenders();
     void testByteBudgetDiscardsNewestFrame();
     void testFrameCapDiscardsNewestFrame();
     void testQueueAcceptsFramesAgainAfterDraining();
@@ -382,6 +386,113 @@ WriteQueueSuite::testWriteFailureReportedToQueuedFrames()
                            log.results[0].ec);
     CPPUNIT_ASSERT_MESSAGE("queued frame failed", log.results[1].ec);
 }
+
+// A failed write takes the frames queued behind it, and it is reported in call
+// order: the frame that failed comes before the frames behind it.  The order
+// matters because the owner of the failed frame reacts to the failure -- a
+// connection closes its socket -- and the callers of the frames behind it must
+// not be told of a failure before the frame ahead of theirs is.
+void
+WriteQueueSuite::testWriteFailureReportedInCallOrder()
+{
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+
+    // Open but not connected: the write fails as soon as it is attempted.
+    auto sock = std::make_shared<tcp::socket>(io);
+    sock->open(tcp::v4());
+
+    auto queue = std::make_shared<dqvn::WriteQueue>();
+    std::vector<int> order;
+
+    queue->send(sock, "one\n",
+                [&order](const boost::system::error_code& ec, std::size_t) {
+                    CPPUNIT_ASSERT(ec);
+                    order.push_back(1);
+                });
+    queue->send(sock, "two\n",
+                [&order](const boost::system::error_code& ec, std::size_t) {
+                    CPPUNIT_ASSERT(ec);
+                    order.push_back(2);
+                });
+    queue->send(sock, "three\n",
+                [&order](const boost::system::error_code& ec, std::size_t) {
+                    CPPUNIT_ASSERT(ec);
+                    order.push_back(3);
+                });
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(3), queue->size());
+
+    io.run();
+
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(3), order.size());
+    CPPUNIT_ASSERT_EQUAL(1, order[0]);
+    CPPUNIT_ASSERT_EQUAL(2, order[1]);
+    CPPUNIT_ASSERT_EQUAL(3, order[2]);
+}
+
+// The consequence of that order: an owner that closes the socket from the
+// failed frame's callback has closed it before the callers of the frames
+// behind it run, so a frame one of them sends now is dropped rather than armed
+// on a socket that cannot write.
+void
+WriteQueueSuite::testFailedFrameReportedBeforeQueuedSenders()
+{
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+
+    // Open but not connected: the write fails as soon as it is attempted.
+    auto sock = std::make_shared<tcp::socket>(io);
+    sock->open(tcp::v4());
+
+    auto queue = std::make_shared<dqvn::WriteQueue>();
+    bool failed_frame_told = false;
+    bool queued_frame_told = false;
+    bool queued_send_dropped = false;
+
+    // The owner of the failed frame reacts the way a connection does: it closes
+    // the socket.
+    queue->send(sock, "one\n",
+                [&sock, &failed_frame_told](const boost::system::error_code& ec,
+                                            std::size_t) {
+                    CPPUNIT_ASSERT(ec);
+                    failed_frame_told = true;
+                    boost::system::error_code ignored;
+                    sock->close(ignored);
+                    CPPUNIT_ASSERT_MESSAGE("socket closed: " + ignored.message(),
+                                           !ignored);
+                });
+
+    queue->send(sock, "two\n",
+                [&queue, &sock, &failed_frame_told, &queued_frame_told,
+                 &queued_send_dropped](const boost::system::error_code& ec,
+                                       std::size_t) {
+                    CPPUNIT_ASSERT(ec);
+                    CPPUNIT_ASSERT_MESSAGE("failed frame's caller runs first",
+                                           failed_frame_told);
+                    queued_frame_told = true;
+
+                    // The socket is already closed, so this frame is dropped
+                    // here and now instead of being written.
+                    queue->send(sock, "three\n",
+                                [&queued_send_dropped](
+                                    const boost::system::error_code& drop_ec,
+                                    std::size_t) {
+                                    queued_send_dropped = true;
+                                    CPPUNIT_ASSERT_EQUAL(
+                                        boost::system::error_code(
+                                            boost::asio::error::not_connected),
+                                        drop_ec);
+                                });
+                });
+
+    io.run();
+
+    CPPUNIT_ASSERT(failed_frame_told);
+    CPPUNIT_ASSERT(queued_frame_told);
+    CPPUNIT_ASSERT(queued_send_dropped);
+    CPPUNIT_ASSERT(queue->empty());
+}
+
 // A frame that would take the queue past its byte budget is dropped, not
 // buffered: the peer is not reading what is already queued.  The frame is
 // reported to its caller, counted, and logged at warn level, and the frames
