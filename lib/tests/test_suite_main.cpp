@@ -3,13 +3,16 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 // Test runner and minimal suites: SmokeSuite (harness verification) and
-// UtilSuite (random_alphanumeric).  Every test binary links libdqvn.so; the
-// runner prints a PASS/FAIL line per test, exits nonzero on any failure.
+// UtilSuite (random_alphanumeric, read_file).  Every test binary links
+// libdqvn.so; the runner prints a PASS/FAIL line per test, exits nonzero on any
+// failure.
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <set>
@@ -64,7 +67,7 @@ SmokeSuite::testCppunitHarness()
 }
 
 // ---------------------------------------------------------------------------
-// UtilSuite: random_alphanumeric() utility
+// UtilSuite: random_alphanumeric() and read_file()
 // ---------------------------------------------------------------------------
 
 class UtilSuite : public CppUnit::TestFixture
@@ -74,6 +77,10 @@ class UtilSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testRandomAlphanumericFirstCharIsLetter);
     CPPUNIT_TEST(testRandomAlphanumericAllAlnum);
     CPPUNIT_TEST(testRandomAlphanumericNonDeterministic);
+    CPPUNIT_TEST(testReadFileReadsWholeFile);
+    CPPUNIT_TEST(testReadFileReadsEmptyFile);
+    CPPUNIT_TEST(testReadFileThrowsForMissingFile);
+    CPPUNIT_TEST(testReadFileThrowsForDirectory);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -81,6 +88,10 @@ public:
     void testRandomAlphanumericFirstCharIsLetter();
     void testRandomAlphanumericAllAlnum();
     void testRandomAlphanumericNonDeterministic();
+    void testReadFileReadsWholeFile();
+    void testReadFileReadsEmptyFile();
+    void testReadFileThrowsForMissingFile();
+    void testReadFileThrowsForDirectory();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(UtilSuite);
@@ -127,6 +138,76 @@ UtilSuite::testRandomAlphanumericNonDeterministic()
     const std::string a = dqvn::random_alphanumeric(16);
     const std::string b = dqvn::random_alphanumeric(16);
     CPPUNIT_ASSERT(a != b);
+}
+
+void
+UtilSuite::testReadFileReadsWholeFile()
+{
+    // The file is larger than the reader's internal buffer and carries every
+    // byte value, so the reader must concatenate all of its chunks and must not
+    // mistake the short final read at end of file for a read error.
+    dqvn_test::TempDir scratch("dqvn-util-read-");
+    const std::filesystem::path path = scratch.path() / "whole.bin";
+
+    std::string expected;
+    for (int i = 0; i < 10000; ++i)
+        expected.push_back(static_cast<char>(i & 0xFF));
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(expected.data(), static_cast<std::streamsize>(expected.size()));
+    }
+
+    CPPUNIT_ASSERT_EQUAL(expected, dqvn::read_file(path.string()));
+}
+
+void
+UtilSuite::testReadFileReadsEmptyFile()
+{
+    // An empty file must read as an empty string, not as a read error.  This is
+    // the regression that pins the fix: `contents << in.rdbuf()` sets failbit
+    // when the source contributes no characters, so a fix that threw on the
+    // destination stream's state would report every empty file as a failure.
+    dqvn_test::TempDir scratch("dqvn-util-read-");
+    const std::filesystem::path path = scratch.path() / "empty.bin";
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    }
+
+    CPPUNIT_ASSERT_EQUAL(std::string(), dqvn::read_file(path.string()));
+}
+
+void
+UtilSuite::testReadFileThrowsForMissingFile()
+{
+    dqvn_test::TempDir scratch("dqvn-util-read-");
+    const std::filesystem::path path = scratch.path() / "absent.bin";
+
+    bool threw = false;
+    try {
+        (void)dqvn::read_file(path.string());
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    CPPUNIT_ASSERT(threw);
+}
+
+void
+UtilSuite::testReadFileThrowsForDirectory()
+{
+    // A directory path exists and opens, but reading it fails part way, which
+    // is exactly the case the old check missed: `contents << in.rdbuf()` left
+    // `in` good and put failbit on the destination, so read_file returned an
+    // empty string and the caller reported a parse error instead of a read
+    // error.
+    dqvn_test::TempDir scratch("dqvn-util-read-");
+
+    bool threw = false;
+    try {
+        (void)dqvn::read_file(scratch.path().string());
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    CPPUNIT_ASSERT(threw);
 }
 
 // ---------------------------------------------------------------------------

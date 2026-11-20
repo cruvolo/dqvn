@@ -174,10 +174,24 @@ read_file(const std::string& path)
     std::ifstream in(path, std::ios::binary);
     if (!in)
         throw std::runtime_error("Config: cannot open " + path + " for reading");
+
+    // Copy with an explicit loop rather than `contents << in.rdbuf()`.  The
+    // streambuf insertion reports a failure to read the source by setting a bit
+    // on the *destination* stream and leaves `in` untouched, so the `in.bad()`
+    // test used here before was dead code and a truncated configuration was
+    // handed to the parser, which then reported a parse error instead of a read
+    // error (Config::load() can only tell the two apart because read_file
+    // throws).  The source stream's own state does distinguish a partial read
+    // from a clean end of file: read() turns a streambuf exception (how
+    // basic_filebuf reports an I/O error such as reading a directory) into
+    // badbit, while a legitimately empty file only sets eofbit and failbit.
     std::ostringstream contents;
-    contents << in.rdbuf();
-    if (in.bad())
+    char buffer[4096];
+    while (in.read(buffer, static_cast<std::streamsize>(sizeof(buffer))))
+        contents.write(buffer, in.gcount());
+    if (in.bad() || (in.fail() && !in.eof()))
         throw std::runtime_error("Config: failed to read " + path);
+    contents.write(buffer, in.gcount()); // the final, short read
     return contents.str();
 }
 

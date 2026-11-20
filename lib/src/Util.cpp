@@ -67,10 +67,24 @@ namespace dqvn
         std::ifstream in(path, std::ios::binary);
         if (!in)
             throw std::runtime_error("Util::read_file: cannot open " + path + " for reading");
+
+        // Copy with an explicit loop rather than `contents << in.rdbuf()`.  The
+        // streambuf insertion reports a failure to read the source by setting a
+        // bit on the *destination* stream and leaves `in` untouched, so the
+        // `in.bad()` test used here before was dead code and a partial read came
+        // back as a silently truncated string.  A destination check cannot
+        // replace it either: the insertion also sets failbit when the source is
+        // a legitimately empty file.  The source stream's own state does
+        // distinguish them -- read() turns a streambuf exception (how
+        // basic_filebuf reports an I/O error such as reading a directory) into
+        // badbit, while a clean end of file leaves eofbit set with failbit.
         std::ostringstream contents;
-        contents << in.rdbuf();
-        if (in.bad())
+        char buffer[4096];
+        while (in.read(buffer, static_cast<std::streamsize>(sizeof(buffer))))
+            contents.write(buffer, in.gcount());
+        if (in.bad() || (in.fail() && !in.eof()))
             throw std::runtime_error("Util::read_file: failed to read " + path);
+        contents.write(buffer, in.gcount()); // the final, short read
         return contents.str();
     }
 
