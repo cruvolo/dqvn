@@ -81,7 +81,9 @@ protocol_error_message(int err)
     const auto it = messages.find(err);
     if (it != messages.end())
         return it->second;
-    return std::string();
+    char buf[64] = {0};
+    snprintf(buf, 63, "unknown error: %u", err);
+    return std::string(buf);
 }
 
 } // namespace dqvn

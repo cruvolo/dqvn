@@ -8,21 +8,6 @@ bogus empty-id entry that `save()` serializes and `add()` refuses to correct.
 
 ---
 
-**61. `ProtocolErrors::protocol_error_message()` returns an empty string for an unknown code.**
-`lib/src/ProtocolErrors.cpp:73-76`: `what()` becomes `"[7] : detail"` -- no canonical text, so a wire error cannot
-be reconstructed from the local code alone. The map currently covers all `ERR_*` in the header.
-
----
-
-**62. Missing `.PHONY` declarations.**
-Reported by ~2 reviewers. `makefiles/rules.mk:7,8,14,130,151,168` (`all`, `default`, `prep`, `libs`, `exes`,
-`objs`; `default` also defined at `makefiles/start.mk:8`) and `node/Makefile:11,13`, `node/src/Makefile:42,46`,
-`Makefile:14,16` (`run`, `stop`, `run-node`, `stop-node`) omit `.PHONY`. A file or directory with one of these
-names makes the target a no-op; `objs`/`libs`/`run` are plausible directory names. Verified with a synthetic
-makefile: a file named `all` makes make report `'all' is up to date` and skip the entire build.
-
----
-
 **63. `OUTDIR` is a prerequisite with no rule; `depend`/`objs`/`libs`/`exes` fail on a fresh tree.**
 Reported by ~2 reviewers. `makefiles/rules.mk:214`: `depend: $(OUTDIR) ...` names `$(OUTDIR)` but no rule creates
 it (only the `outdirs` step mkdirs it, reached only from `all`/`prep`). Verified: `make depend` on a tree without
@@ -46,25 +31,6 @@ a confusing include error.
 empty flags and a much later link error. Related: the Linux CI install step
 (`.github/workflows/buildAction.yml:37`) does not install `pkgconf`/`pkg-config` although the build shells out to
 it (the macOS step at `:41` and the dev Dockerfile do).
-
----
-
-**67. Shell script defects.**
-Reported by ~2 reviewers. (a) `decode.sh:1` is `#/bin/sh` (missing `!`) -- not a valid shebang, `execve` fails with
-ENOEXEC; shellcheck SC1113. `$INPUT` is unquoted at `:6`/`:9` (SC2086) so whitespace/glob characters are mangled;
-backticks (SC2006); `INPUT=$(cat /dev/stdin)` strips trailing newlines. (b) `docker-shell.sh:3,5`: `docker ps |
-grep dqvn-claude-agent` matches by substring and can yield several ids or none; `$CONTAINER` is unquoted (SC2086);
-with no match the command becomes `docker exec -it -u root /bin/bash`; no `set -e` or `docker ps` failure check.
-(c) `docker-claude-agent.sh:7,19,20` contains hardcoded live API credentials (OpenRouter `sk-or-v1-ea4f...`,
-DeepSeek `sk-f601...`). The file is untracked and excluded by the *parent* `/home/claude/.gitignore`, so it is not
-in git history, but the repo's own `.gitignore` does not cover it -- moving or copying it into the tree would
-commit the secrets.
-
----
-
-**68. CI workflows do not gate pull requests.**
-`.github/workflows/check_whitespace.yml:4` and `check_crlf.yml:4` use `on: push` only, unlike `buildAction.yml`
-(`push` + `pull_request`), so the whitespace/CRLF checks do not run on PRs.
 
 ---
 
