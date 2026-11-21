@@ -3,6 +3,7 @@
 name: Check for CRLF (DOS) files
 on:
   push:
+  pull_request:
 jobs:
   # note: can be run locally with the command: act -j check_crlf -P ubuntu-latest=catthehacker/ubuntu:act-latest
   check_crlf:

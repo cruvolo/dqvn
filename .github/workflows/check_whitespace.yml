@@ -3,6 +3,7 @@
 name: Check for files with whitespace at EOL
 on:
   push:
+  pull_request:
 jobs:
   # note: can be run locally with the command: act -j check_whitespace
   check_whitespace:
