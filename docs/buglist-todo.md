@@ -8,32 +8,6 @@ bogus empty-id entry that `save()` serializes and `add()` refuses to correct.
 
 ---
 
-**63. `OUTDIR` is a prerequisite with no rule; `depend`/`objs`/`libs`/`exes` fail on a fresh tree.**
-Reported by ~2 reviewers. `makefiles/rules.mk:214`: `depend: $(OUTDIR) ...` names `$(OUTDIR)` but no rule creates
-it (only the `outdirs` step mkdirs it, reached only from `all`/`prep`). Verified: `make depend` on a tree without
-the directory prints `No rule to make target 'out/<build>-<os>'`. There is no order-only prerequisite to fix it for
-`-j` either. Also `:216-224`: `depend` appends `g++ -M` output and ignores its exit status, so a failed
-preprocessing run silently omits that unit's header list from `out/.../depend` -- later edits to those headers no
-longer force a recompile.
-
----
-
-**64. "BUILD not set" guard exists only in `outdirs`.**
-`makefiles/rules.mk:36-40`. `test`/`objs`/`depend`/`libs`/`exes` do not depend on it, so `make BUILD= libs` uses
-`OUTDIR=out/-linux` and fails later with a confusing compiler/linker error. Also `makefiles/os.sh` yields "unknown"
-for an unrecognized `uname -s`, after which `start.mk:17` includes a nonexistent `makefiles/unknown.mk`, producing
-a confusing include error.
-
----
-
-**66. `makefiles/lib/*.mk` run `pkgconf` with no error check.**
-`nl_json.mk:8-9`, `crypto.mk:9-10`, `argon2.mk:8-9`, `cppunit.mk:8-9`: a missing `pkgconf`/package silently yields
-empty flags and a much later link error. Related: the Linux CI install step
-(`.github/workflows/buildAction.yml:37`) does not install `pkgconf`/`pkg-config` although the build shells out to
-it (the macOS step at `:41` and the dev Dockerfile do).
-
----
-
 **69. Test suite: non-hermetic, tautological, and timing-dependent assertions.**
 Reported by ~2 reviewers. (a) `client/tests/test_client.cpp` `SubmissionSuite` (`:641`,`:695`,`:756`) and
 `ConfigSubmissionSuite` (`:981+`) run the client with the developer's *real* config home (no `XDG_CONFIG_HOME`
