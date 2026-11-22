@@ -8,4 +8,13 @@
 
 #LIB_CRYPTO = -lcrypto
 LIB_CRYPTO = $(shell pkgconf --libs libcrypto)
+lib_status = $(.SHELLSTATUS)
+ifneq ($(lib_status),0)
+    $(error pkgconf failed for libcrypto: $(lib_status))
+endif
+
 INC_CRYPTO = $(shell pkgconf --cflags libcrypto)
+inc_status = $(.SHELLSTATUS)
+ifneq ($(inc_status),0)
+    $(error pkgconf failed for libcrypto: $(inc_status))
+endif

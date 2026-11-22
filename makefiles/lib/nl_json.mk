@@ -7,4 +7,13 @@
 # use to pull in the N. Lohmann JSON library
 
 LIB_NLJSON = $(shell pkgconf --libs nlohmann_json)
+lib_status = $(.SHELLSTATUS)
+ifneq ($(lib_status),0)
+    $(error pkgconf failed for nlohmann_json: $(lib_status))
+endif
+
 INC_NLJSON = $(shell pkgconf --cflags nlohmann_json)
+inc_status = $(.SHELLSTATUS)
+ifneq ($(inc_status),0)
+    $(error pkgconf failed for nlohmann_json: $(inc_status))
+endif
