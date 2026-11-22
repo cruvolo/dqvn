@@ -46,12 +46,14 @@ class ClientCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testAddPersistsAndReloads);
     CPPUNIT_TEST(testCacheFileIsOwnerOnly);
     CPPUNIT_TEST(testCacheWriteIsAtomic);
+    CPPUNIT_TEST(testUpdateUnknownClientAddsNothing);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testAddPersistsAndReloads();
     void testCacheFileIsOwnerOnly();
     void testCacheWriteIsAtomic();
+    void testUpdateUnknownClientAddsNothing();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ClientCacheSuite);
@@ -119,4 +121,46 @@ ClientCacheSuite::testCacheWriteIsAtomic()
     // The file is still complete, loadable JSON with the entry intact.
     dqvn::ClientCache reloaded(path.string());
     CPPUNIT_ASSERT(reloaded.has("test", "c_delta"));
+}
+
+// Updating an id the cache does not know must not create an entry.  A mutable
+// reference obtained with std::map::operator[] would insert a bogus empty
+// ClientInfo that save() then serializes and that add() can never correct,
+// because the TOFU invariant refuses to overwrite an existing id.  The update
+// is refused instead, leaving the id free for a genuine first contact.
+void
+ClientCacheSuite::testUpdateUnknownClientAddsNothing()
+{
+    dqvn_test::TempDir scratch("dqvn-clientcache-test-");
+    const fs::path path = scratch.path() / "client-info.json";
+    {
+        dqvn::ClientCache cache(path.string());
+        cache.update_last_seen("test", "c_ghost", "192.0.2.9", 1700000000);
+        cache.update_last_message("test", "c_ghost", 1700000001);
+        // An unknown network gets the same guarantee as an unknown id.
+        cache.update_last_message("other", "c_ghost", 1700000001);
+
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), cache.size());
+        CPPUNIT_ASSERT(!cache.has("test", "c_ghost"));
+        CPPUNIT_ASSERT(!cache.has("other", "c_ghost"));
+        CPPUNIT_ASSERT(!cache.client_info("test", "c_ghost").has_value());
+
+        // The refused updates leave the id free for a real first use, which
+        // stores the full record rather than an empty one.
+        CPPUNIT_ASSERT(cache.add("test", make_client("c_ghost")));
+        const std::optional<dqvn::ClientInfo> added =
+            cache.client_info("test", "c_ghost");
+        CPPUNIT_ASSERT(added.has_value());
+        CPPUNIT_ASSERT_EQUAL(std::string("192.0.2.1"), added->lastAddress);
+    }
+
+    dqvn::ClientCache reloaded(path.string());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), reloaded.size());
+    const std::optional<dqvn::ClientInfo> info =
+        reloaded.client_info("test", "c_ghost");
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("-----BEGIN PUBLIC KEY-----\n"
+                                     "c_ghost\n"
+                                     "-----END PUBLIC KEY-----\n"),
+                         info->pubkey);
 }

@@ -317,13 +317,4 @@ ClientCache::save() const
     }
 }
 
-ClientInfo&
-ClientCache::client_info_ref(const std::string& network,
-                              const std::string& id)
-{
-    // Caller must have verified existence beforehand.  Still handles
-    // the missing-network case gracefully for robustness.
-    return clients_[network][id];
-}
-
 } // namespace dqvn

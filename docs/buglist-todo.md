@@ -1,13 +1,6 @@
 
 ## LOW
 
-**60. `ClientCache::client_info_ref()` violates its own contract (currently dead code).**
-`lib/src/ClientCache.cpp:278-285` returns `clients_[network][id]` -- `operator[]` on both maps *inserts* an empty
-`ClientInfo` for an unknown id, contradicting the comment. Private and unused today, but a lookup would create a
-bogus empty-id entry that `save()` serializes and `add()` refuses to correct.
-
----
-
 **69. Test suite: non-hermetic, tautological, and timing-dependent assertions.**
 Reported by ~2 reviewers. (a) `client/tests/test_client.cpp` `SubmissionSuite` (`:641`,`:695`,`:756`) and
 `ConfigSubmissionSuite` (`:981+`) run the client with the developer's *real* config home (no `XDG_CONFIG_HOME`

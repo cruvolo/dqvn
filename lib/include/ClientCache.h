@@ -126,13 +126,6 @@ namespace dqvn
         // or the destructor turns into one write.  Never throws.
         void request_save() const;
 
-        // Look up or create a mutable reference to the ClientInfo for `id`
-        // in `network`.  Used only by update_last_seen() and
-        // update_last_message() when the entry is known to exist (caller
-        // verified the pubkey).
-        ClientInfo& client_info_ref(const std::string& network,
-                                    const std::string& id);
-
         std::string path_;
         // Minimum seconds between coalesced writes; 0 writes every change at
         // once.  Set once by the constructor and never changed afterwards.
