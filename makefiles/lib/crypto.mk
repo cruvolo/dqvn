@@ -5,16 +5,16 @@
 # crypto.mk
 #
 # use to pull in libcrypto, part of OpenSSL
+#
 
-#LIB_CRYPTO = -lcrypto
-LIB_CRYPTO = $(shell pkgconf --libs libcrypto)
-lib_status = $(.SHELLSTATUS)
-ifneq ($(lib_status),0)
-    $(error pkgconf failed for libcrypto: $(lib_status))
+# TODO: convert below to use .SHELLSTATUS when MacOS gnu make is uodated
+
+LIB_CRYPTO := $(shell pkgconf --libs libcrypto || echo __PKGCONF_FAILED__)
+ifeq ($(LIB_CRYPTO),__PKGCONF_FAILED__)
+    $(error pkgconf failed for libcrypto: pkgconf --libs libcrypto)
 endif
 
-INC_CRYPTO = $(shell pkgconf --cflags libcrypto)
-inc_status = $(.SHELLSTATUS)
-ifneq ($(inc_status),0)
-    $(error pkgconf failed for libcrypto: $(inc_status))
+INC_CRYPTO := $(shell pkgconf --cflags libcrypto || echo __PKGCONF_FAILED__)
+ifeq ($(INC_CRYPTO),__PKGCONF_FAILED__)
+    $(error pkgconf failed for libcrypto: pkgconf --cflags libcrypto)
 endif

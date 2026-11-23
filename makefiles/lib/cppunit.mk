@@ -5,15 +5,15 @@
 # cppunit.mk
 #
 # use to pull in cppunit, the C++ unit test framework
+#
 
-LIB_CPPUNIT = $(shell pkgconf --libs cppunit)
-lib_status = $(.SHELLSTATUS)
-ifneq ($(lib_status),0)
-    $(error pkgconf failed for cppunit: $(lib_status))
+# TODO: convert below to use .SHELLSTATUS when MacOS gnu make is uodated
+LIB_CPPUNIT := $(shell pkgconf --libs cppunit || echo __PKGCONF_FAILED__)
+ifeq ($(LIB_CPPUNIT),__PKGCONF_FAILED__)
+    $(error pkgconf failed for cppunit: pkgconf --libs cppunit)
 endif
 
-INC_CPPUNIT = $(shell pkgconf --cflags cppunit)
-inc_status = $(.SHELLSTATUS)
-ifneq ($(inc_status),0)
-    $(error pkgconf failed for cppunit: $(inc_status))
+INC_CPPUNIT := $(shell pkgconf --cflags cppunit || echo __PKGCONF_FAILED__)
+ifeq ($(INC_CPPUNIT),__PKGCONF_FAILED__)
+    $(error pkgconf failed for cppunit: pkgconf --cflags cppunit)
 endif
