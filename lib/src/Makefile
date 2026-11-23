@@ -18,8 +18,8 @@ LIBS=libdqvn$D
 
 INCPATH += ../include
 INCPATH += ../include/$(OUTDIR)
-INCPATH += $(INC_CRYPTO)
-INCPATH += $(INC_NLJSON)
+INCFLAGS += $(INC_CRYPTO)
+INCFLAGS += $(INC_NLJSON)
 
 # Boost.Log is a shared library; BOOST_LOG_DYN_LINK (from boost_log.mk) selects
 # the shared-library declarations and must precede any <boost/log/...> include.

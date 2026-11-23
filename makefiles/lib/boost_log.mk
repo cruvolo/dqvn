@@ -25,7 +25,7 @@ LIB_BOOST_LOG = $(LIB_BOOST_LOG_$(OS))
 # shared-library import/export declarations in the Boost.Log headers, and must
 # be defined before any <boost/log/...> header is included.  It is a
 # preprocessor flag rather than an include path, so add it to the component's
-# CPPFLAGS (it cannot ride in INCPATH, which gets a -I prefix).
+# CPPFLAGS or INCFLAGS.
 LIB_BOOST_LOG_DEFS = -DBOOST_ALL_DYN_LINK \
                      -DBOOST_FILESYSTEM_NO_DEPRECATED \
                      -DBOOST_SYSTEM_NO_DEPRECATED \

@@ -14,8 +14,8 @@ include $(TOPDIR)/makefiles/lib/crypto.mk
 LIBS=libdqvn_crypto$A
 
 INCPATH += ../../include
-INCPATH += $(INC_ARGON2)
-INCPATH += $(INC_CRYPTO)
+INCFLAGS += $(INC_ARGON2)
+INCFLAGS += $(INC_CRYPTO)
 
 libdqvn_crypto_CXXFILES = Hash.cpp Sha256.cpp AesGcm.cpp KeyPair.cpp Ed25519KeyPair.cpp RsaKeyPair.cpp
 libdqvn_crypto_OBJS = $(libdqvn_crypto_CXXFILES:.cpp=$O)

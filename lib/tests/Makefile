@@ -24,8 +24,8 @@ EXES_windows=named-event-harness$E
 TESTEXES=dqvn-lib-test$E
 
 INCPATH += ../include
-INCPATH += $(INC_CPPUNIT)
 INCPATH += $(LIB_DQVN_TESTSUPPORT_INC)
+INCFLAGS += $(INC_CPPUNIT)
 
 # The test sources include Log.h (and thus Boost.Log headers), so the shared-
 # library define must precede them; see boost_log.mk.

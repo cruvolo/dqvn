@@ -13,8 +13,8 @@ include $(TOPDIR)/makefiles/libdqvn_testsupport.mk
 TESTEXES=dqvn-node-test$E
 
 INCPATH += $(LIB_DQVN_INC)
-INCPATH += $(INC_CPPUNIT)
 INCPATH += $(LIB_DQVN_TESTSUPPORT_INC)
+INCFLAGS += $(INC_CPPUNIT)
 
 # The tests are black-box: they spawn the sibling node binary and check its
 # stdout/stderr/exit code.  Hand the binary's path in so the tests stay

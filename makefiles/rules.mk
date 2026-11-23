@@ -96,7 +96,7 @@ BUILDTESTS = $(TESTEXES) $(TESTEXES_$(OS))
 BUILDLIBS = $(LIBS) $(LIBS_$(OS))
 
 # includes
-INCFLAGS = $(addprefix -I,$(INCPATH) .)
+INCFLAGS += $(addprefix -I,$(INCPATH) .)
 CPPFLAGS += $(INCFLAGS)
 
 # executables:

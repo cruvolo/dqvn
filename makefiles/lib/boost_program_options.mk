@@ -20,8 +20,8 @@ LIB_BOOST_PROGRAM_OPTIONS = $(LIB_BOOST_PROGRAM_OPTIONS_$(OS))
 # Build against the shared Boost.Program_options library:
 # BOOST_PROGRAM_OPTIONS_DYN_LINK selects the shared-library import/export
 # declarations in its headers.  Like BOOST_LOG_DYN_LINK it is a preprocessor
-# flag rather than an include path, so add it to the component's CPPFLAGS (it
-# cannot ride in INCPATH, which gets a -I prefix).
+# flag rather than an include path, so add it to the component's CPPFLAGS or
+# INCFLAGS.
 LIB_BOOST_PROGRAM_OPTIONS_DEFS = -DBOOST_ALL_DYN_LINK \
 				 -DBOOST_FILESYSTEM_NO_DEPRECATED \
 				 -DBOOST_SYSTEM_NO_DEPRECATED \
