@@ -229,10 +229,14 @@ UtilFilesSuite::testWriteThrowsOnUnwritableDirectory()
 {
     // Running as root defeats permission checks, and Windows has no POSIX
     // directory permissions; skip there.
-    if (!dqvn_test::has_posix_file_modes())
+    if (!dqvn_test::has_posix_file_modes()) {
+        dqvn_test::skip("no POSIX file mode bits on this platform");
         return;
-    if (dqvn::Platform::instance().is_root())
+    }
+    if (dqvn::Platform::instance().is_root()) {
+        dqvn_test::skip("running as root, so permission checks do not apply");
         return;
+    }
 
     dqvn_test::TempDir scratch("dqvn-util-files-");
     const fs::path dir = scratch.path() / "readonly";
@@ -271,8 +275,10 @@ UtilFilesSuite::testOwnerOnlyMode()
 void
 UtilFilesSuite::testDirectoryMode()
 {
-    if (!dqvn_test::has_posix_file_modes())
+    if (!dqvn_test::has_posix_file_modes()) {
+        dqvn_test::skip("no POSIX file mode bits on this platform");
         return;
+    }
 
     dqvn_test::TempDir scratch("dqvn-util-files-");
 
@@ -293,8 +299,10 @@ UtilFilesSuite::testDirectoryMode()
 void
 UtilFilesSuite::testExistingDirectoryKeepsItsMode()
 {
-    if (!dqvn_test::has_posix_file_modes())
+    if (!dqvn_test::has_posix_file_modes()) {
+        dqvn_test::skip("no POSIX file mode bits on this platform");
         return;
+    }
 
     dqvn_test::TempDir scratch("dqvn-util-files-");
     const fs::path dir = scratch.path() / "existing";

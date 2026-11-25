@@ -336,6 +336,23 @@ namespace dqvn_test
     bool stdout_is_tty();
 
     // -----------------------------------------------------------------
+    // Skipped tests
+    // -----------------------------------------------------------------
+
+    // Mark the test that is running as skipped, for `reason`, and return from
+    // the test.  The runner prints SKIP instead of PASS and the run still
+    // succeeds.  Use it where a capability check shows the test has nothing to
+    // exercise on this host: no POSIX mode bits, no IPv6 loopback, symlinks
+    // forbidden, and so on.  Return immediately after calling it; a test that
+    // records a skip and then fails is still reported as a failure.
+    void skip(const std::string& reason);
+
+    // The runner's side of skip(): when the test that just ended called
+    // skip(), returns true and sets `reason` to the text it gave.  Clears the
+    // recorded state either way, so each test starts with no skip pending.
+    bool take_skip_reason(std::string& reason);
+
+    // -----------------------------------------------------------------
     // File mode policy
     // -----------------------------------------------------------------
 

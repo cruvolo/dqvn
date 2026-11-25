@@ -4,8 +4,8 @@
 
 // Test runner and minimal suites: SmokeSuite (harness verification) and
 // UtilSuite (random_alphanumeric, read_file).  Every test binary links
-// libdqvn.so; the runner prints a PASS/FAIL line per test, exits nonzero on any
-// failure.
+// libdqvn.so; the runner prints a PASS/FAIL/SKIP line per test, exits nonzero
+// on any failure.
 
 #include <algorithm>
 #include <chrono>
@@ -210,15 +210,111 @@ UtilSuite::testReadFileThrowsForDirectory()
     CPPUNIT_ASSERT(threw);
 }
 
+void
+UtilSuite::testReadFileFollowsSymlinkToRegularFile()
+{
+    // The type check uses std::filesystem::status(), which follows symlinks
+    // (stat semantics) rather than symlink_status() (lstat), so a link to a
+    // regular file must read as its target.  A test that only ever passed real
+    // paths would not notice a check built on symlink_status(), which would
+    // reject every symlinked configuration, key, or cache file.
+    dqvn_test::TempDir scratch("dqvn-util-read-");
+    const std::filesystem::path target = scratch.path() / "target.txt";
+    const std::filesystem::path link = scratch.path() / "link.txt";
+    {
+        std::ofstream out(target, std::ios::binary | std::ios::trunc);
+        out << "linked contents\n";
+    }
+    if (!dqvn_test::create_symlink(target, link)) {
+        dqvn_test::skip("this host does not permit creating symbolic links");
+        return;
+    }
+
+    CPPUNIT_ASSERT_EQUAL(std::string("linked contents\n"), dqvn::read_file(link.string()));
+}
+
+void
+UtilSuite::testReadFileFollowsSymlinkChain()
+{
+    // Resolution follows the whole chain, so a link to a link to a file reads
+    // the file.  A single-level resolution (a manual readlink, say) would stop
+    // at the intermediate link and fail here.
+    dqvn_test::TempDir scratch("dqvn-util-read-");
+    const std::filesystem::path target = scratch.path() / "target.txt";
+    const std::filesystem::path first = scratch.path() / "first.txt";
+    const std::filesystem::path second = scratch.path() / "second.txt";
+    {
+        std::ofstream out(target, std::ios::binary | std::ios::trunc);
+        out << "chained contents\n";
+    }
+    if (!dqvn_test::create_symlink(target, first)) {
+        dqvn_test::skip("this host does not permit creating symbolic links");
+        return;
+    }
+    if (!dqvn_test::create_symlink(first, second)) {
+        dqvn_test::skip("this host does not permit creating symbolic links");
+        return;
+    }
+
+    CPPUNIT_ASSERT_EQUAL(std::string("chained contents\n"), dqvn::read_file(second.string()));
+}
+
+void
+UtilSuite::testReadFileThrowsForSymlinkToDirectory()
+{
+    // A link to a directory resolves to a directory, so it is rejected up front
+    // exactly as the directory itself is, on every platform rather than by
+    // whatever the stream layer does with the failed read.
+    dqvn_test::TempDir scratch("dqvn-util-read-");
+    const std::filesystem::path link = scratch.path() / "dirlink";
+    if (!dqvn_test::create_symlink(scratch.path(), link)) {
+        dqvn_test::skip("this host does not permit creating symbolic links");
+        return;
+    }
+
+    bool threw = false;
+    try {
+        (void)dqvn::read_file(link.string());
+    } catch (const std::runtime_error& e) {
+        threw = true;
+        CPPUNIT_ASSERT(std::string(e.what()).find("not a regular file") != std::string::npos);
+    }
+    CPPUNIT_ASSERT(threw);
+}
+
+void
+UtilSuite::testReadFileThrowsForDanglingSymlink()
+{
+    // A link whose target does not exist reports file_type::not_found with
+    // ENOENT also in the error code (both libstdc++ and libc++), so it is the
+    // ordinary "cannot open" case.  Testing the error code first would report
+    // it as a stat failure instead, which is what this pins.
+    dqvn_test::TempDir scratch("dqvn-util-read-");
+    const std::filesystem::path link = scratch.path() / "dangling.txt";
+    if (!dqvn_test::create_symlink(scratch.path() / "absent.bin", link)) {
+        dqvn_test::skip("this host does not permit creating symbolic links");
+        return;
+    }
+
+    bool threw = false;
+    try {
+        (void)dqvn::read_file(link.string());
+    } catch (const std::runtime_error& e) {
+        threw = true;
+        CPPUNIT_ASSERT(std::string(e.what()).find("cannot open") != std::string::npos);
+    }
+    CPPUNIT_ASSERT(threw);
+}
+
 // ---------------------------------------------------------------------------
 // Test runner
 // ---------------------------------------------------------------------------
 
 // Prints one line per test as it completes: the test's duration in seconds (three
-// decimals, right-aligned on the decimal point), its PASS/FAIL status, and the
-// test name.  The status is colored green/red when stdout is a terminal
-// (standard ANSI escapes; plain text when piped).  The framework calls endTest
-// even when a test fails, so the status is reliable.  Detailed failure
+// decimals, right-aligned on the decimal point), its PASS/FAIL/SKIP status, and
+// the test name.  The status is colored green/red/yellow when stdout is a
+// terminal (standard ANSI escapes; plain text when piped).  The framework calls
+// endTest even when a test fails, so the status is reliable.  Detailed failure
 // diagnostics are printed separately in main().
 class VerboseProgressListener : public CppUnit::TestListener
 {
@@ -243,11 +339,24 @@ public:
     {
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count();
 
-        // Standard Linux ANSI escapes: 31 = red, 32 = green, 0 = reset.
-        const char* status = failed_ ? "\033[31;1mFAIL\033[0m" : "\033[32;1mPASS\033[0m";
-        if (!color_) {
-            status = failed_ ? "FAIL" : "PASS";
-        }
+        // A skip means the host could not exercise the test, so it is reported
+        // separately and does not count as a failure.  A recorded failure
+        // outranks it.  The take runs even when the test failed, so the state
+        // cannot leak into the next test.
+        std::string skip_reason;
+        const bool skipped = dqvn_test::take_skip_reason(skip_reason) && !failed_;
+        if (skipped)
+            ++skipped_;
+
+        // Standard Linux ANSI escapes: 31 = red, 32 = green, 33 = yellow,
+        // 0 = reset.
+        const char *status;
+        if (failed_)
+            status = color_ ? "\033[31;1mFAIL\033[0m" : "FAIL";
+        else if (skipped)
+            status = color_ ? "\033[33;1mSKIP\033[0m" : "SKIP";
+        else
+            status = color_ ? "\033[32;1mPASS\033[0m" : "PASS";
 
         // The duration column is 7 wide: three decimals plus three integer
         // digits ("999.999"), which is past any test's runtime, so every line's
@@ -257,12 +366,21 @@ public:
         duration << std::fixed << std::setprecision(3) << std::setw(7) << seconds;
 
         std::cout << '[' << status << "] " << duration.str() << 's'
-                  << ' ' << test->getName() << std::endl;
+                  << ' ' << test->getName();
+        if (skipped && !skip_reason.empty())
+            std::cout << " (" << skip_reason << ')';
+        std::cout << std::endl;
+    }
+
+    std::size_t skipped() const
+    {
+        return skipped_;
     }
 
 private:
     bool failed_ = false;
     bool color_ = false;
+    std::size_t skipped_ = 0;
     std::chrono::steady_clock::time_point start_;
 };
 
@@ -284,6 +402,11 @@ main(void)
     std::cout << std::endl;
     CppUnit::CompilerOutputter outputter(&result, std::cerr);
     outputter.write();
+
+    if (progress.skipped() > 0) {
+        std::cout << "Skipped " << progress.skipped()
+                  << " test(s) (see [SKIP] lines)" << std::endl;
+    }
 
     delete suite;
     return result.wasSuccessful() ? 0 : 1;

@@ -457,8 +457,10 @@ LogSuite::testFlushFileSink()
 void
 LogSuite::testLogDirectoryPermissions()
 {
-    if (!dqvn_test::has_posix_file_modes())
+    if (!dqvn_test::has_posix_file_modes()) {
+        dqvn_test::skip("no POSIX file mode bits on this platform");
         return;
+    }
 
     // The log directory is created by Log::init (it does not exist yet), so
     // this exercises the mode the library gives it.

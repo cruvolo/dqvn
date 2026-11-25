@@ -120,6 +120,7 @@ public:
         if (!ipv6_loopback_available()) {
             // The host has no IPv6; the node (correctly) fell back to an
             // IPv4-only listener, so there is nothing to connect to.
+            dqvn_test::skip("no IPv6 loopback on this host");
             return;
         }
         TempConfigHome home;

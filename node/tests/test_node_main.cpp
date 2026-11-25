@@ -53,10 +53,10 @@
 using namespace dqvn_node_test;
 
 // Report each test's outcome on stdout as it runs: the test's duration in
-// seconds (three decimals, right-aligned on the decimal point), its PASS/FAIL
-// status, and the test name.  Detailed failure diagnostics are printed at the
-// end by the CompilerOutputter.  Mirrors the library's and client's test suites
-// so they share output conventions.
+// seconds (three decimals, right-aligned on the decimal point), its
+// PASS/FAIL/SKIP status, and the test name.  Detailed failure diagnostics are
+// printed at the end by the CompilerOutputter.  Mirrors the library's and
+// client's test suites so they share output conventions.
 class VerboseProgressListener : public CppUnit::TestListener
 {
 public:
@@ -81,12 +81,24 @@ public:
         const double seconds =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count();
 
-        // Standard Linux ANSI escapes: 31 = red, 32 = green, 0 = reset.
-        const char* status =
-            failed_ ? "\033[31;1mFAIL\033[0m" : "\033[32;1mPASS\033[0m";
-        if (!color_) {
-            status = failed_ ? "FAIL" : "PASS";
-        }
+        // A skip means the host could not exercise the test, so it is reported
+        // separately and does not count as a failure.  A recorded failure
+        // outranks it.  The take runs even when the test failed, so the state
+        // cannot leak into the next test.
+        std::string skip_reason;
+        const bool skipped = dqvn_test::take_skip_reason(skip_reason) && !failed_;
+        if (skipped)
+            ++skipped_;
+
+        // Standard Linux ANSI escapes: 31 = red, 32 = green, 33 = yellow,
+        // 0 = reset.
+        const char* status;
+        if (failed_)
+            status = color_ ? "\033[31;1mFAIL\033[0m" : "FAIL";
+        else if (skipped)
+            status = color_ ? "\033[33;1mSKIP\033[0m" : "SKIP";
+        else
+            status = color_ ? "\033[32;1mPASS\033[0m" : "PASS";
 
         // The duration column is 7 wide: three decimals plus three integer
         // digits ("999.999"), which is past any test's runtime, so every line's
@@ -96,12 +108,21 @@ public:
         duration << std::fixed << std::setprecision(3) << std::setw(7) << seconds;
 
         std::cout << '[' << status << "] " << duration.str() << 's'
-                  << ' ' << test->getName() << std::endl;
+                  << ' ' << test->getName();
+        if (skipped && !skip_reason.empty())
+            std::cout << " (" << skip_reason << ')';
+        std::cout << std::endl;
+    }
+
+    std::size_t skipped() const
+    {
+        return skipped_;
     }
 
 private:
     bool failed_ = false;
     bool color_ = false;
+    std::size_t skipped_ = 0;
     std::chrono::steady_clock::time_point start_;
 };
 
@@ -126,6 +147,11 @@ main()
 
     CppUnit::CompilerOutputter outputter(&result, std::cerr);
     outputter.write();
+
+    if (listener.skipped() > 0) {
+        std::cout << "Skipped " << listener.skipped()
+                  << " test(s) (see [SKIP] lines)" << std::endl;
+    }
 
     // The registry hands back a freshly built composite suite that owns every
     // test suite, test caller, and fixture beneath it.  It must be destroyed
