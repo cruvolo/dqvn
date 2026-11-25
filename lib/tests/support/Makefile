@@ -37,6 +37,7 @@ libdqvn_testsupport_CXXFILES = $(libdqvn_testsupport_$(OS)_CXXFILES) \
                                process_common.cpp \
                                skip_common.cpp \
                                socket_common.cpp \
+                               symlink_common.cpp \
                                temp_dir.cpp
 libdqvn_testsupport_OBJS = $(libdqvn_testsupport_CXXFILES:.cpp=$O)
 

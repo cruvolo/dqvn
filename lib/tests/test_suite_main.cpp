@@ -81,6 +81,10 @@ class UtilSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testReadFileReadsEmptyFile);
     CPPUNIT_TEST(testReadFileThrowsForMissingFile);
     CPPUNIT_TEST(testReadFileThrowsForDirectory);
+    CPPUNIT_TEST(testReadFileFollowsSymlinkToRegularFile);
+    CPPUNIT_TEST(testReadFileFollowsSymlinkChain);
+    CPPUNIT_TEST(testReadFileThrowsForSymlinkToDirectory);
+    CPPUNIT_TEST(testReadFileThrowsForDanglingSymlink);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -92,6 +96,10 @@ public:
     void testReadFileReadsEmptyFile();
     void testReadFileThrowsForMissingFile();
     void testReadFileThrowsForDirectory();
+    void testReadFileFollowsSymlinkToRegularFile();
+    void testReadFileFollowsSymlinkChain();
+    void testReadFileThrowsForSymlinkToDirectory();
+    void testReadFileThrowsForDanglingSymlink();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(UtilSuite);
@@ -194,11 +202,13 @@ UtilSuite::testReadFileThrowsForMissingFile()
 void
 UtilSuite::testReadFileThrowsForDirectory()
 {
-    // A directory path exists and opens, but reading it fails part way, which
-    // is exactly the case the old check missed: `contents << in.rdbuf()` left
-    // `in` good and put failbit on the destination, so read_file returned an
-    // empty string and the caller reported a parse error instead of a read
-    // error.
+    // A directory path exists and opens for reading, but reading it fails.  The
+    // stream layer cannot report that portably -- libstdc++ turns the file
+    // buffer's ios_base::failure into badbit, while libc++ silently treats a
+    // failed read as end of file -- so read_file rejects non-regular files up
+    // front.  The old check missed this: `contents << in.rdbuf()` left `in`
+    // good and put failbit on the destination, so read_file returned an empty
+    // string and the caller reported a parse error instead of a read error.
     dqvn_test::TempDir scratch("dqvn-util-read-");
 
     bool threw = false;

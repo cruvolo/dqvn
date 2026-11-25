@@ -28,7 +28,8 @@ namespace dqvn
     std::string format_address_port(const std::string& address, uint16_t port);
 
     // Read the complete contents of a file at `path` into a string.  Throws
-    // std::runtime_error if the file cannot be opened or read.
+    // std::runtime_error if the path is not a regular file, or the file cannot
+    // be opened or read.
     std::string read_file(const std::string& path);
 
     // Trace an incoming message from a peer.  Pretty-prints the message

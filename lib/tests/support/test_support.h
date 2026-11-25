@@ -312,6 +312,20 @@ namespace dqvn_test
     };
 
     // -----------------------------------------------------------------
+    // Symbolic links
+    // -----------------------------------------------------------------
+
+    // Create a symbolic link at `link_path` whose stored target is `target`
+    // (the target is not resolved first, so it need not exist).  Returns false
+    // when the platform or environment refuses: creating a symbolic link on
+    // Windows requires SeCreateSymbolicLinkPrivilege or Developer Mode, so the
+    // symlink tests skip there rather than fail.  The directory form of the
+    // link is used when `target` resolves to a directory, which Windows
+    // requires and POSIX does not distinguish.
+    bool create_symlink(const std::filesystem::path& target,
+                        const std::filesystem::path& link_path);
+
+    // -----------------------------------------------------------------
     // Environment
     // -----------------------------------------------------------------
 

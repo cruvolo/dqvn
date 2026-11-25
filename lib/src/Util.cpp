@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <filesystem>
 #include <fstream>
 #include <random>
 #include <sstream>
@@ -64,6 +65,31 @@ namespace dqvn
     std::string
     read_file(const std::string& path)
     {
+        // Reject anything that is not a regular file before opening it.  On
+        // POSIX systems a directory opens for reading and only fails when it is
+        // read, but the stream layer cannot be relied on to report that:
+        // libc++'s basic_filebuf never checks ferror() and treats a failed read
+        // as end of file, so a directory would come back as an empty string.
+        // libstdc++ instead throws ios_base::failure from the file buffer,
+        // which basic_istream::read turns into badbit.  The type check gives the
+        // same result with both libraries, and refusing non-regular files also
+        // keeps the open from blocking on a FIFO or a device.
+        std::error_code ec;
+        const std::filesystem::file_status status = std::filesystem::status(path, ec);
+        // A missing file, a dangling symlink, or a path whose parent is not a
+        // directory reports file_type::not_found, and both libstdc++ and libc++
+        // leave ENOENT or ENOTDIR in `ec` alongside it, so the not_found test
+        // has to come first to report the usual "cannot open" case.  Any other
+        // failure, such as a permission error, leaves the type unknown and is
+        // reported with the operating system's message.  status() follows
+        // symlinks, so a symlink to a regular file is read normally.
+        if (status.type() == std::filesystem::file_type::not_found)
+            throw std::runtime_error("Util::read_file: cannot open " + path + " for reading");
+        if (ec)
+            throw std::runtime_error("Util::read_file: cannot stat " + path + ": " + ec.message());
+        if (!std::filesystem::is_regular_file(status))
+            throw std::runtime_error("Util::read_file: not a regular file: " + path);
+
         std::ifstream in(path, std::ios::binary);
         if (!in)
             throw std::runtime_error("Util::read_file: cannot open " + path + " for reading");
@@ -75,9 +101,11 @@ namespace dqvn
         // back as a silently truncated string.  A destination check cannot
         // replace it either: the insertion also sets failbit when the source is
         // a legitimately empty file.  The source stream's own state does
-        // distinguish them -- read() turns a streambuf exception (how
-        // basic_filebuf reports an I/O error such as reading a directory) into
-        // badbit, while a clean end of file leaves eofbit set with failbit.
+        // distinguish them under libstdc++, where read() turns a streambuf
+        // exception (how basic_filebuf reports an I/O error) into badbit, while
+        // a clean end of file leaves eofbit set with failbit.  libc++ does not
+        // report read errors through the stream at all, so this check is
+        // best-effort there; the regular file check above handles directories.
         std::ostringstream contents;
         char buffer[4096];
         while (in.read(buffer, static_cast<std::streamsize>(sizeof(buffer))))
