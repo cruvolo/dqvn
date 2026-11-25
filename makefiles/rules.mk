@@ -30,6 +30,8 @@ prep:
 	$(MAKE) derived
 	$(MAKE) depend
 
+.PHONY: incr
+incr: incremental
 .PHONY: incremental
 incremental:
 	$(MAKE) libs
