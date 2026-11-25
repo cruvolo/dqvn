@@ -312,6 +312,29 @@ namespace dqvn_test
     };
 
     // -----------------------------------------------------------------
+    // Temporary files
+    // -----------------------------------------------------------------
+
+    // Create a uniquely named empty file inside `directory` and return its
+    // full path in `path`.  The name is `prefix` followed by a random token and
+    // then `suffix`, so callers that need a particular extension (a ".pem" for
+    // a key loader, a ".json" for a cache file) get one while the file itself
+    // is unique.  Creation is exclusive: a name that already exists is retried
+    // with a new token, so two tests, two runs, or two users can share one
+    // directory without overwriting each other's files.
+    //
+    // This is the portable stand-in for mkstemps(), which is not available on
+    // every supported platform.  The file is created owner-only (0600 on
+    // POSIX; the default Windows ACL on that platform) and closed, ready for
+    // the caller to write through its path.  Returns false when no unique name
+    // could be created.  Throws nothing; a caller that cannot proceed reports
+    // the false.
+    bool create_unique_file(const std::filesystem::path& directory,
+                            const std::string& prefix,
+                            const std::string& suffix,
+                            std::filesystem::path& path);
+
+    // -----------------------------------------------------------------
     // Symbolic links
     // -----------------------------------------------------------------
 

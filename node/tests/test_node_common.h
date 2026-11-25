@@ -20,7 +20,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -52,8 +51,9 @@ namespace dqvn_node_test
 {
 
 // Shared listen port for all tests in this suite process.  Initialized by
-// main() so every test binds the same port, avoiding conflicts with a
-// running node on the default port (16230).
+// main() from dqvn_test::pick_free_port(), so it is a port the kernel assigned
+// and nothing held at startup; sharing one value keeps every test off the
+// default node port (16230).
 extern uint16_t kTestPort;
 
 // The ids the shared hello builders present.  Ids are namespaced by kind:
@@ -525,9 +525,6 @@ uint16_t pick_free_port();
 // Whether the host has a usable IPv6 loopback (see
 // dqvn_test::ipv6_loopback_available).
 bool ipv6_loopback_available();
-
-// Pick a random port from the test-usable ranges 1025-15999, 17000-32767.
-uint16_t pick_test_port();
 
 // The shared test keypair: the TOFU cache records this keypair on first use,
 // and every subsequent test presents the same identity, so the match succeeds.

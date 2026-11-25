@@ -16,8 +16,14 @@
 // users on the same host, or two test runs at once, never clash.  Privacy is
 // asserted with Platform::file_is_private() on both platforms; directory-mode
 // assertions are POSIX-only, because Windows directory ACLs are out of scope.
+//
+// A second suite covers dqvn_test::create_unique_file(), the support-layer
+// unique-file helper (the portable mkstemps()) that the library tests use for
+// their key and config files.
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -425,4 +431,103 @@ UtilFilesSuite::testConcurrentWritersLeaveOneCompleteFile()
         CPPUNIT_ASSERT_EQUAL(long_body, read_text(path));
     }
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), entry_count(scratch.path()));
+}
+
+// Tests for dqvn_test::create_unique_file(), the portable stand-in for
+// mkstemps() that the library tests use for their key and config files: the
+// name carries a requested prefix and suffix, the file is created empty and
+// exclusively, and repeated calls never hand out the same name.  The helper is
+// test support, so it is exercised here rather than as a product regression.
+class UniqueFileSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(UniqueFileSuite);
+    CPPUNIT_TEST(testCreatesEmptyFileWithPrefixAndSuffix);
+    CPPUNIT_TEST(testNamesAreUnique);
+    CPPUNIT_TEST(testExistingNameIsNeverReused);
+    CPPUNIT_TEST(testMissingDirectoryFails);
+    CPPUNIT_TEST(testFileIsOwnerOnly);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testCreatesEmptyFileWithPrefixAndSuffix();
+    void testNamesAreUnique();
+    void testExistingNameIsNeverReused();
+    void testMissingDirectoryFails();
+    void testFileIsOwnerOnly();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(UniqueFileSuite);
+
+void
+UniqueFileSuite::testCreatesEmptyFileWithPrefixAndSuffix()
+{
+    dqvn_test::TempDir scratch("dqvn-unique-file-");
+    fs::path path;
+    CPPUNIT_ASSERT(dqvn_test::create_unique_file(scratch.path(), "key-", ".pem", path));
+
+    CPPUNIT_ASSERT(fs::is_regular_file(path));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::uintmax_t>(0), fs::file_size(path));
+    CPPUNIT_ASSERT_EQUAL(scratch.path(), path.parent_path());
+    const std::string name = path.filename().string();
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), name.rfind("key-", 0));
+    CPPUNIT_ASSERT(name.size() > std::string("key-.pem").size());
+    CPPUNIT_ASSERT_EQUAL(std::string(".pem"),
+                         name.substr(name.size() - std::string(".pem").size()));
+}
+
+void
+UniqueFileSuite::testNamesAreUnique()
+{
+    dqvn_test::TempDir scratch("dqvn-unique-file-");
+    std::vector<fs::path> paths;
+    for (int i = 0; i < 32; ++i) {
+        fs::path path;
+        CPPUNIT_ASSERT(dqvn_test::create_unique_file(scratch.path(), "item-", ".json", path));
+        CPPUNIT_ASSERT(fs::is_regular_file(path));
+        CPPUNIT_ASSERT(std::find(paths.begin(), paths.end(), path) == paths.end());
+        paths.push_back(path);
+    }
+}
+
+void
+UniqueFileSuite::testExistingNameIsNeverReused()
+{
+    dqvn_test::TempDir scratch("dqvn-unique-file-");
+    fs::path first;
+    CPPUNIT_ASSERT(dqvn_test::create_unique_file(scratch.path(), "kept-", ".pem", first));
+    {
+        std::ofstream out(first, std::ios::binary | std::ios::trunc);
+        out << "marker";
+    }
+
+    // Each later file is a different name, so the first file's content is not
+    // touched by any of them.
+    for (int i = 0; i < 16; ++i) {
+        fs::path next;
+        CPPUNIT_ASSERT(dqvn_test::create_unique_file(scratch.path(), "kept-", ".pem", next));
+        CPPUNIT_ASSERT(next != first);
+    }
+    CPPUNIT_ASSERT_EQUAL(std::string("marker"), read_text(first));
+}
+
+void
+UniqueFileSuite::testMissingDirectoryFails()
+{
+    dqvn_test::TempDir scratch("dqvn-unique-file-");
+    fs::path path;
+    CPPUNIT_ASSERT(!dqvn_test::create_unique_file(scratch.path() / "absent",
+                                                  "item-", ".json", path));
+}
+
+void
+UniqueFileSuite::testFileIsOwnerOnly()
+{
+    if (!dqvn_test::has_posix_file_modes()) {
+        dqvn_test::skip("no POSIX file mode bits on this platform");
+        return;
+    }
+    dqvn_test::TempDir scratch("dqvn-unique-file-");
+    fs::path path;
+    CPPUNIT_ASSERT(dqvn_test::create_unique_file(scratch.path(), "secret-", ".pem", path));
+    CPPUNIT_ASSERT_EQUAL(0600u, permission_bits(path));
 }

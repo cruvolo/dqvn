@@ -129,7 +129,10 @@ private:
 int
 main()
 {
-    kTestPort = pick_test_port();
+    // A port the kernel assigns and nothing held: kTestPort used to be drawn
+    // from a clock-seeded rand() range with no bind check, so two suites that
+    // started in the same second could agree on a value already in use.
+    kTestPort = pick_free_port();
 
     // No cleanup of the real configuration directory is needed: every test
     // that starts the node gives it a private config home of its own (see

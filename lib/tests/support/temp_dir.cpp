@@ -12,6 +12,7 @@
 // two users) on one host never share a directory.
 
 #include "test_support.h"
+#include "temp_internal.h"
 
 #include <chrono>
 #include <cstdint>
@@ -23,7 +24,7 @@
 
 namespace dqvn_test
 {
-    namespace
+    namespace detail
     {
         // A random 12-character lowercase-hex token, from a per-call random
         // device seeded both from std::random_device and the clock so a
@@ -44,14 +45,14 @@ namespace dqvn_test
                 token.push_back(kHex[nibble(engine)]);
             return token;
         }
-    } // namespace
+    } // namespace detail
 
     TempDir::TempDir(const std::string& prefix)
     {
         const std::filesystem::path base = std::filesystem::temp_directory_path();
         for (int attempt = 0; attempt < 32; ++attempt) {
             const std::filesystem::path candidate =
-                base / (prefix + random_token());
+                base / (prefix + detail::random_token());
             std::error_code ec;
             // create_directory() fails when the path exists, which is the
             // collision test; any other error is fatal.

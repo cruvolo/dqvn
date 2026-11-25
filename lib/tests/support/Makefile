@@ -21,8 +21,8 @@ CPPFLAGS += $(LIB_BOOST_PROCESS_DEFS)
 
 # Exactly one of each per-OS pair is compiled, so the tests need no #ifdef for
 # the mechanics.  The socket code is one file: Boost.Asio abstracts both socket
-# APIs, so it has no platform branch.  temp_dir.cpp, symlink_common.cpp and
-# skip_common.cpp are portable too.
+# APIs, so it has no platform branch.  temp_dir.cpp, unique_file_common.cpp,
+# symlink_common.cpp and skip_common.cpp are portable too.
 libdqvn_testsupport_linux_CXXFILES = process_posix.cpp \
                                      env_posix.cpp \
                                      terminal_posix.cpp \
@@ -38,7 +38,8 @@ libdqvn_testsupport_CXXFILES = $(libdqvn_testsupport_$(OS)_CXXFILES) \
                                skip_common.cpp \
                                socket_common.cpp \
                                symlink_common.cpp \
-                               temp_dir.cpp
+                               temp_dir.cpp \
+                               unique_file_common.cpp
 libdqvn_testsupport_OBJS = $(libdqvn_testsupport_CXXFILES:.cpp=$O)
 
 # include the main makefiles

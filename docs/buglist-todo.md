@@ -10,32 +10,6 @@ probe (removed by 7ada131); (i) the leaked `pipe()` pair (raw `pipe()`/`fork()` 
 and the #11 save-coverage gap (`save_subscribe()`/`save_identity()` now have repeated-run tests).  What
 remains, plus other defects of the same kinds found in this pass, is listed below.  No fix is applied.
 
-### Hermeticity and port selection
-
-**69.1 Shared fixed scratch paths in the library tests.**
-Issue: `test_config.cpp`, `test_peer_cache.cpp`, and `test_log.cpp` use one fixed directory
-(`/tmp/dqvn-config-test`, `dqvn-peercache-test`, `dqvn-log-test`) and call `remove_all()` in
-`setUp`/`tearDown`; `test_hash_profile.cpp`/`test_dqvn_crypto.cpp` share fixed config and PEM file
-names.  Two users, or two runs of one user, delete or overwrite each other's files mid-test, which
-breaks the CLAUDE.md two-users rule and the suites' own hermeticity claims.
-Fix: Give each suite a per-run `dqvn_test::TempDir` member (as `PeerCacheIdentitySuite` and
-`test_util_files.cpp` already do) and build every path from it; drop the fixed `scratch_dir()`
-constants.  Create single files with `mkstemps()` in that directory.
-
-**69.2 Node bind tests use hard-coded ports 16241/16242.**
-Issue: `node/tests/test_node_config.cpp:231,248,283` pass literal ports while every other node test uses
-the random `kTestPort`.  A second test process, or an operator's node, can hold those ports; the bind
-then fails and the run reports a product defect that does not exist.
-Fix: Take a free port per test (`pick_free_port()` or `kTestPort`) and use the same value in the
-argument and the expected log line; remove the literals.
-
-**69.3 `pick_test_port()` has no availability check and is clock-seeded.**
-Issue: `node/tests/test_node_common.cpp:364-378` does `srand(time(nullptr))` and `rand() % kTotal`.  Two
-suites started in the same second draw the same value, and a value already bound is not skipped, so the
-node's bind fails.  `dqvn_test::pick_free_port()` uses the kernel correctly, so the two helpers disagree.
-Fix: Replace the body with a bind-probe loop that retries on `EADDRINUSE` and uses the kernel-assigned
-port where possible; delete the `srand`/`rand` path so one seed cannot make two processes agree.
-
 ### Timing and synchronization
 
 **69.4 Fixed sleeps used as node-state synchronization.**

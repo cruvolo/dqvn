@@ -6,8 +6,9 @@
 // libdqvn.so), run via `make test` (cppunit).  The class keeps a per-network
 // set of peers (address + port) persisted as one JSON file, written on change
 // and read back at construction.  Every test uses an explicit path in a scratch
-// directory under the system temp directory, so the tests never read or write
-// the platform configuration directory.
+// directory made with dqvn_test::TempDir, so the tests never read or write the
+// platform configuration directory and two users on one host (or two runs at
+// once) never share a cache file.
 
 #include <boost/asio/ip/address.hpp>
 #include <nlohmann/json.hpp>
@@ -15,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -36,14 +38,6 @@ namespace fs = std::filesystem;
 
 namespace
 {
-
-// A fresh scratch directory for the cache file under test, shared by all
-// tests in the suite (the driver runs them sequentially; setUp clears it).
-fs::path
-scratch_dir()
-{
-    return fs::temp_directory_path() / "dqvn-peercache-test";
-}
 
 void
 write_text(const fs::path& path, const std::string& text)
@@ -183,6 +177,15 @@ public:
     void setUp() override;
     void tearDown() override;
 
+    // A unique scratch directory per test, so two test runs on one host (or
+    // two users) never share a cache file.  Tests build their paths from it.
+    std::unique_ptr<dqvn_test::TempDir> dir_;
+
+    fs::path scratch_dir() const
+    {
+        return dir_->path();
+    }
+
     void testEmptyWhenMissing();
     void testAddPersistsAndReloads();
     void testAddDuplicateNoStateChangeNoWrite();
@@ -268,14 +271,13 @@ CPPUNIT_TEST_SUITE_REGISTRATION(PeerCacheSuite);
 void
 PeerCacheSuite::setUp()
 {
-    fs::remove_all(scratch_dir());
-    fs::create_directories(scratch_dir());
+    dir_ = std::make_unique<dqvn_test::TempDir>("dqvn-peercache-test-");
 }
 
 void
 PeerCacheSuite::tearDown()
 {
-    fs::remove_all(scratch_dir());
+    dir_.reset();
 }
 
 // A missing cache file is an empty cache, and loading must not create it.

@@ -13,6 +13,48 @@
 
 using namespace dqvn_node_test;
 
+namespace
+{
+    // The port the node binds when a test does not pass --listenPort: the
+    // built-in "test" network's defaultNodePort.  Bind tests that assert a port
+    // was NOT used compare against this value.
+    constexpr uint16_t kDefaultNodePort = 16230;
+
+    // A port the kernel assigned and nothing held at this moment, so a second
+    // test process or a running node cannot be sitting on it.  `excluded` is a
+    // value the calling test compares against (the default port, or the port a
+    // config file names), and the two must differ for those comparisons to
+    // mean anything.
+    uint16_t
+    pick_port_excluding(uint16_t excluded)
+    {
+        for (int attempt = 0; attempt < 64; ++attempt) {
+            const uint16_t port = pick_free_port();
+            if (port != excluded)
+                return port;
+        }
+        // The kernel kept handing back the excluded value: let the caller fail
+        // on the assertion rather than spin here forever.
+        return pick_free_port();
+    }
+
+    // The listener log line TcpServer::start() emits is "... listening on
+    // <addr> port <n> (<family>)".  Matching the delimited form and its
+    // trailing " (" keeps a shorter port number from matching as a prefix of a
+    // longer one, and keeps the expected line anchored to the listener record.
+    std::string
+    listener_line(uint16_t port)
+    {
+        return " port " + std::to_string(port) + " (";
+    }
+
+    std::string
+    listener_line_on(const std::string& address, uint16_t port)
+    {
+        return address + listener_line(port);
+    }
+}
+
 // Suite for the node's configuration loading: on first run the node writes the
 // built-in default to the platform config directory, a --config option selects
 // an alternate file whose settings the node uses (the listen port here), and a
@@ -68,14 +110,18 @@ void
 ConfigSuite::testCustomConfigListenPort()
 {
     // A --config file overrides the node's settings: the node binds the
-    // file's node.listenPort instead of the network profile's default.
+    // file's node.listenPort instead of the network profile's default.  The
+    // port is taken from the kernel per test, so a concurrent test process or
+    // a running node cannot be holding it.
+    const uint16_t port = pick_port_excluding(kDefaultNodePort);
     TempConfigHome home;
     const std::string config_path = home.path() + "/custom-config.jsonc";
-    write_file(config_path, "{ \"node\": { \"listenPort\": 16231 } }\n");
+    write_file(config_path,
+               "{ \"node\": { \"listenPort\": " + std::to_string(port) + " } }\n");
     NodeProcess proc = spawn_node_with_config_home(
         {"--config", config_path, "--foreground", "--logstderr", "--no-discovery"},
         home.path());
-    CPPUNIT_ASSERT(proc.wait_for_output(" port 16231", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(listener_line(port), 3000));
     proc.stop(2000);
 }
 
@@ -225,13 +271,17 @@ BindSuite::testBindPortOverridesDefault()
 {
     // --listenPort overrides the network profile's default node port (16230 for
     // the built-in "test" network): the listener log reports the overridden
-    // port, whatever the configuration says.
+    // port, and never the default.  The override is a port the kernel assigned
+    // for this test, so another test process or a running node cannot be
+    // holding it.
+    const uint16_t port = pick_port_excluding(kDefaultNodePort);
     TempConfigHome home;
     NodeProcess proc = spawn_node_with_config_home(
-        {"--foreground", "--logstderr", "--no-discovery", "--listenPort", "16241"},
+        {"--foreground", "--logstderr", "--no-discovery",
+         "--listenPort", std::to_string(port)},
         home.path());
-    CPPUNIT_ASSERT(proc.wait_for_output(" port 16241", 3000));
-    CPPUNIT_ASSERT(!proc.wait_for_output(" port " + std::to_string(kTestPort), 500));
+    CPPUNIT_ASSERT(proc.wait_for_output(listener_line(port), 3000));
+    CPPUNIT_ASSERT(!proc.wait_for_output(listener_line(kDefaultNodePort), 500));
     proc.stop(2000);
 }
 
@@ -239,16 +289,22 @@ void
 BindSuite::testBindPortOverridesConfig()
 {
     // A config file's node.listenPort is itself overridden by --listenPort.
+    // Both are ports the kernel assigned for this test, so neither can be
+    // held by another process; they differ so the absence check below is
+    // meaningful.
+    const uint16_t config_port = pick_free_port();
+    const uint16_t cli_port = pick_port_excluding(config_port);
     TempConfigHome home;
     const std::string config_path = home.path() + "/bind-port-config.jsonc";
-    write_file(config_path, "{ \"node\": { \"listenPort\": 16242 } }\n");
+    write_file(config_path,
+               "{ \"node\": { \"listenPort\": " + std::to_string(config_port) + " } }\n");
     NodeProcess proc = spawn_node_with_config_home(
         {"--config", config_path, "--foreground",
          "--logstderr", "--no-discovery",
-         "--listenPort", "16241"},
+         "--listenPort", std::to_string(cli_port)},
         home.path());
-    CPPUNIT_ASSERT(proc.wait_for_output(" port 16241", 3000));
-    CPPUNIT_ASSERT(!proc.wait_for_output(" port 16242", 500));
+    CPPUNIT_ASSERT(proc.wait_for_output(listener_line(cli_port), 3000));
+    CPPUNIT_ASSERT(!proc.wait_for_output(listener_line(config_port), 500));
     proc.stop(2000);
 }
 
@@ -276,13 +332,16 @@ void
 BindSuite::testBindAddrAndPortTogether()
 {
     // The two options compose: the listener binds the given address and port.
+    // The port is kernel-assigned for this test so no other process can hold
+    // it.
+    const uint16_t port = pick_free_port();
     TempConfigHome home;
     NodeProcess proc = spawn_node_with_config_home(
         {"--foreground", "--logstderr", "--no-discovery",
          "--listenAddr", "127.0.0.1",
-         "--listenPort", "16241"},
+         "--listenPort", std::to_string(port)},
         home.path());
-    CPPUNIT_ASSERT(proc.wait_for_output("127.0.0.1 port 16241", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(listener_line_on("127.0.0.1", port), 3000));
     proc.stop(2000);
 }
 

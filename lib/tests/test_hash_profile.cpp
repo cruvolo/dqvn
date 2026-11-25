@@ -15,6 +15,7 @@
 
 #include "HashProfile.h"
 #include "Config.h"
+#include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
 
@@ -58,22 +59,18 @@ make_profile(const std::string& salt, int first_year, int last_year)
     return p;
 }
 
-// A throwaway config file location under the system temp directory.
-static std::string
-temp_config_path()
-{
-    return (std::filesystem::temp_directory_path() / "dqvn-hashprofile-test.json").string();
-}
-
 // The active network's hash profiles from the built-in default configuration,
 // the source of the difficulty ratchet now that the standalone
 // HashProfile::defaults()/save()/load() file API is gone.  A Config is
 // constructed from a throwaway path so the shipped default document is used,
-// never the operator's config home.
+// never the operator's config home.  The path's parent is a per-call TempDir,
+// because constructing a Config at a missing path writes the default document
+// there: a fixed name would have two runs (or two users) overwrite each other.
 static std::vector<HashProfile>
 default_profiles()
 {
-    const std::string path = temp_config_path();
+    const dqvn_test::TempDir dir("dqvn-hashprofile-test-");
+    const std::string path = (dir.path() / "config.jsonc").string();
     const dqvn::config::Config cfg(path);
     const std::optional<dqvn::config::Network> active =
         cfg.network_by_name(cfg.network());

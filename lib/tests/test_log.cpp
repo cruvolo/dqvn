@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -28,13 +29,6 @@ static unsigned
 permission_bits(const std::string& path)
 {
     return static_cast<unsigned>(dqvn_test::file_mode_bits(path));
-}
-
-// A throwaway directory for log-file tests under the system temp directory.
-static std::string
-temp_log_dir()
-{
-    return (std::filesystem::temp_directory_path() / "dqvn-log-test").string();
 }
 
 // Reads a whole file into a string; returns an empty string if it cannot be
@@ -98,6 +92,18 @@ class LogSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE_END();
 
 public:
+    void setUp() override;
+    void tearDown() override;
+
+    // A unique scratch directory per test, so two test runs on one host (or
+    // two users) never share a log file.
+    std::unique_ptr<dqvn_test::TempDir> dir_;
+
+    std::string temp_log_dir() const
+    {
+        return dir_->path().string();
+    }
+
     void testFileSinkSeverityFiltering();
     void testIsoTimestampsOn();
     void testIsoTimestampsOff();
@@ -119,9 +125,20 @@ public:
 CPPUNIT_TEST_SUITE_REGISTRATION(LogSuite);
 
 void
+LogSuite::setUp()
+{
+    dir_ = std::make_unique<dqvn_test::TempDir>("dqvn-log-test-");
+}
+
+void
+LogSuite::tearDown()
+{
+    dir_.reset();
+}
+
+void
 LogSuite::testFileSinkSeverityFiltering()
 {
-    std::filesystem::remove_all(temp_log_dir());
     const std::string path = temp_log_dir() + "/filtered.log";
 
     Log::Config config;
@@ -156,7 +173,6 @@ LogSuite::testFileSinkSeverityFiltering()
 void
 LogSuite::testIsoTimestampsOn()
 {
-    std::filesystem::remove_all(temp_log_dir());
     const std::string path = temp_log_dir() + "/stamped.log";
 
     Log::Config config;
@@ -178,7 +194,6 @@ LogSuite::testIsoTimestampsOn()
 void
 LogSuite::testIsoTimestampsOff()
 {
-    std::filesystem::remove_all(temp_log_dir());
     const std::string path = temp_log_dir() + "/plain.log";
 
     Log::Config config;
@@ -227,7 +242,6 @@ LogSuite::testConsoleStderr()
 void
 LogSuite::testFileSinkNoRotation()
 {
-    std::filesystem::remove_all(temp_log_dir());
     const std::string path = temp_log_dir() + "/single.log";
 
     Log::Config config;
@@ -258,9 +272,6 @@ LogSuite::testFileSinkNoRotation()
 void
 LogSuite::testFileSinkRotation()
 {
-    std::filesystem::remove_all(temp_log_dir());
-    std::filesystem::create_directories(temp_log_dir());
-
     Log::Config config;
     config.iso_timestamps = false;
     Log::FileSinkConfig file;
@@ -290,9 +301,6 @@ LogSuite::testFileSinkRotation()
 void
 LogSuite::testFileSinkMaxFiles()
 {
-    std::filesystem::remove_all(temp_log_dir());
-    std::filesystem::create_directories(temp_log_dir());
-
     Log::Config config;
     config.iso_timestamps = false;
     Log::FileSinkConfig file;
@@ -383,7 +391,6 @@ LogSuite::testBeforeInitLogsToStderr()
 void
 LogSuite::testStringMethods()
 {
-    std::filesystem::remove_all(temp_log_dir());
     const std::string path = temp_log_dir() + "/string.log";
 
     Log::Config config;
@@ -430,7 +437,6 @@ LogSuite::testFlushBeforeInit()
 void
 LogSuite::testFlushFileSink()
 {
-    std::filesystem::remove_all(temp_log_dir());
     const std::string path = temp_log_dir() + "/flush.log";
 
     Log::Config config;

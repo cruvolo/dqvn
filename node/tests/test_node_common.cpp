@@ -338,9 +338,8 @@ wait_for_process_gone(long pid, int timeout_ms)
     return dqvn_test::terminate_process(pid, timeout_ms);
 }
 
-// An ephemeral loopback port that nothing is listening on.  Used to give the
-// fake peer a port distinct from kTestPort (pick_test_port() reseeds from the
-// clock, so two calls in the same second return the same value).
+// An ephemeral loopback port that nothing is listening on.  Used to give a
+// fake peer a port distinct from the node's own listener.
 uint16_t
 pick_free_port()
 {
@@ -354,27 +353,6 @@ bool
 ipv6_loopback_available()
 {
     return dqvn_test::ipv6_loopback_available();
-}
-
-// Pick a random port from the test-usable ranges 1025-15999, 17000-32767.
-// Skips privileged ports (<1025), the standard ephemeral range (16000-16999),
-// and ports 16000-16999 entirely so test ports never overlap with short-lived
-// system-allocated sockets.
-uint16_t
-pick_test_port()
-{
-    static constexpr uint16_t kRange1Start = 1025,  kRange1End   = 15999;
-    static constexpr uint16_t kRange2Start = 17000, kRange2End   = 32767;
-    static constexpr uint16_t kTotal =
-        (kRange1End - kRange1Start + 1) +
-        (kRange2End - kRange2Start + 1);
-    std::srand(static_cast<unsigned>(std::time(nullptr)));
-    const uint16_t r = static_cast<uint16_t>(std::rand() % kTotal);
-    if (r <= kRange1End - kRange1Start)
-        return static_cast<uint16_t>(kRange1Start + r);
-    else
-        return static_cast<uint16_t>(kRange2Start +
-                                     (r - (kRange1End - kRange1Start + 1)));
 }
 
 // Shared test keypair used across all tests that need to authenticate with

@@ -42,6 +42,7 @@
 #include "crypto/KeyPair.h"
 #include "crypto/RsaKeyPair.h"
 #include "crypto/Sha256.h"
+#include "test_support.h"
 
 // The suites below use the class heavily, so bring just that one name into
 // scope.
@@ -451,10 +452,15 @@ der_from_pkey(EVP_PKEY* pkey, bool is_private)
     return out;
 }
 
+// A fresh, uniquely named key file inside `dir`, the portable mkstemps():
+// two test runs on one host (or two users) never share one, and the file is
+// removed with the directory.  `prefix` names what the file is for.
 static std::string
-temp_key_file(const std::string& name)
+unique_key_file(const dqvn_test::TempDir& dir, const std::string& prefix)
 {
-    return (std::filesystem::temp_directory_path() / name).string();
+    std::filesystem::path path;
+    CPPUNIT_ASSERT(dqvn_test::create_unique_file(dir.path(), prefix, ".pem", path));
+    return path.string();
 }
 
 static void
@@ -721,12 +727,12 @@ void
 KeyPairEd25519Suite::testLoadPrivatePemFile()
 {
     dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    const std::string path = temp_key_file("dqvn-ed25519-private.pem");
+    const dqvn_test::TempDir dir("dqvn-ed25519-private-");
+    const std::string path = unique_key_file(dir, "private-");
     write_text_file(path, ed25519_private_pem(kp.private_key()));
 
     dqvn::crypto::Ed25519KeyPair loaded =
         dqvn::crypto::Ed25519KeyPair::load_private_key_pem_file(path);
-    std::filesystem::remove(path);
 
     CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(kp.private_key()),
                          dqvn::Bytes::to_hex(loaded.private_key()));
@@ -736,12 +742,12 @@ void
 KeyPairEd25519Suite::testLoadPublicPemFile()
 {
     dqvn::crypto::Ed25519KeyPair kp = dqvn::crypto::Ed25519KeyPair::generate();
-    const std::string path = temp_key_file("dqvn-ed25519-public.pem");
+    const dqvn_test::TempDir dir("dqvn-ed25519-public-");
+    const std::string path = unique_key_file(dir, "public-");
     write_text_file(path, ed25519_public_pem(kp.public_key()));
 
     dqvn::crypto::Ed25519KeyPair loaded =
         dqvn::crypto::Ed25519KeyPair::load_public_key_pem_file(path);
-    std::filesystem::remove(path);
 
     CPPUNIT_ASSERT_EQUAL(dqvn::Bytes::to_hex(kp.public_key()),
                          dqvn::Bytes::to_hex(loaded.public_key()));
@@ -769,9 +775,12 @@ KeyPairEd25519Suite::testLoadBadPemThrows()
 void
 KeyPairEd25519Suite::testLoadMissingFileThrows()
 {
+    // A fresh directory with nothing created in it, so the path is certainly
+    // absent even if an earlier run left a same-named file in the temp root.
+    const dqvn_test::TempDir dir("dqvn-no-such-key-");
     CPPUNIT_ASSERT_THROW(
         dqvn::crypto::Ed25519KeyPair::load_private_key_pem_file(
-            (std::filesystem::temp_directory_path() / "dqvn-no-such-key.pem").string()),
+            (dir.path() / "missing.pem").string()),
         std::runtime_error);
 }
 
@@ -1016,12 +1025,12 @@ void
 KeyPairRsaSuite::testLoadPrivatePemFile()
 {
     dqvn::crypto::RsaKeyPair kp = dqvn::crypto::RsaKeyPair::generate(2048);
-    const std::string path = temp_key_file("dqvn-rsa-private.pem");
+    const dqvn_test::TempDir dir("dqvn-rsa-private-");
+    const std::string path = unique_key_file(dir, "private-");
     write_text_file(path, rsa_private_pem(kp.private_key()));
 
     dqvn::crypto::RsaKeyPair loaded =
         dqvn::crypto::RsaKeyPair::load_private_key_pem_file(path);
-    std::filesystem::remove(path);
 
     const std::vector<uint8_t> msg = dqvn::Bytes::from_string("message");
     std::vector<uint8_t> sig = loaded.sign(msg);
@@ -1701,8 +1710,12 @@ static const std::vector<HashProfile>&
 default_profiles()
 {
     static const std::vector<HashProfile> profiles = []() {
-        const std::string path = (std::filesystem::temp_directory_path() /
-                                  "dqvn-crypto-profile-test.json").string();
+        // A per-call TempDir: constructing a Config at a missing path writes
+        // the default document there, so a fixed name would have two runs (or
+        // two users) overwrite each other.  The directory is removed when the
+        // lambda returns; the profiles are already loaded.
+        const dqvn_test::TempDir dir("dqvn-crypto-profile-test-");
+        const std::string path = (dir.path() / "config.jsonc").string();
         const dqvn::config::Config cfg(path);
         const std::optional<dqvn::config::Network> active =
             cfg.network_by_name(cfg.network());

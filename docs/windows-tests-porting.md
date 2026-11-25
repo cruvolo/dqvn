@@ -65,6 +65,10 @@ relative to the repository root; function names are given because line numbers d
 - Comments in `lib/tests/test_peer_cache.cpp`, `lib/tests/test_client_cache.cpp`,
   `lib/tests/test_util_files.cpp` and `lib/tests/test_config.cpp` refer to `mkstemp()` temporaries;
   the assertions they introduce (no temporary left behind) are portable and should stay.
+- `mkstemps()` is not available on every supported platform (mingw-w64 provides `mkstemp` but not the
+  suffix-carrying form), so the tests use `dqvn_test::create_unique_file()` in the support layer. It
+  builds a random name itself and creates it with `O_CREAT|O_EXCL` (`_O_CREAT|_O_EXCL` on Windows), so
+  the name is reserved atomically like `mkstemps()` reserves one.
 
 ### File permissions and ownership
 
@@ -812,8 +816,8 @@ limitation for archives). Build the support code as its own static archive inste
   standalone reproducer, and the full page heap setup that makes the fault deterministic; full
   page heap is also what the manual Windows CI run enables.
 - **Port selection**: `pick_free_port` binds port 0 and reads the assignment back; this is portable.
-  The randomized `pick_test_port` range is shared by all tests in one process; keep the existing
-  collision-avoidance behavior.
+  The suite process asks it once for the shared `kTestPort` and again wherever a test needs a port of
+  its own, so no test depends on a hard-coded or clock-seeded value.
 
 ## Rollout plan
 
