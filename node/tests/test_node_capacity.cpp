@@ -678,7 +678,6 @@ public:
             // duplicate: the node keeps the new inbound and closes the outbound.
             TcpClient inbound(AF_INET, kTestPort);
             trace.mark("inbound test client connected");
-            dqvn_test::sleep_ms(300);
             inbound.recv_line();          // the node's own nodeHello_v1
             trace.mark("read the node's nodeHello_v1 on the inbound link");
             inbound.send_line(make_node_hello_with_network(test_network_params(),

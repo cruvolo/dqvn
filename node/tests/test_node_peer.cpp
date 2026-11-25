@@ -127,11 +127,10 @@ public:
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
 
-        // Wait briefly for the node to finish writing and start reading,
-        // then consume the node's own NodeHello so the socket does not
-        // back-pressure the node's writes.
+        // Consume the node's own NodeHello, which has already been written (the
+        // "sending nodeHello_v1" line above is the proof), so the socket does
+        // not back-pressure the node's writes.
         char discard[8192];
-        dqvn_test::sleep_ms(200);
         client.read_some(discard, sizeof(discard));
 
         const std::string reply = make_hello_frame("nodeHello_v1");
@@ -154,8 +153,9 @@ public:
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
 
+        // Consume the node's own NodeHello so the socket does not
+        // back-pressure the node's writes.
         char discard[8192];
-        dqvn_test::sleep_ms(200);
         client.read_some(discard, sizeof(discard));
 
         const std::string reply = make_hello_frame("clientHello_v1");
@@ -178,7 +178,6 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
-        dqvn_test::sleep_ms(200);
 
         client.send_line("{not valid json");
         CPPUNIT_ASSERT(proc.wait_for_output("bad frame", 3000));
@@ -201,7 +200,6 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
-        dqvn_test::sleep_ms(200);
 
         // Send 1.1 MB with a trailing newline to force a complete frame.
         const std::string big = std::string(1100000, 'x') + "\n";
@@ -250,7 +248,6 @@ public:
         // Consume the node's NodeHello so the TCP receive window does not
         // back-pressure the node's writes.
         char discard[8192];
-        dqvn_test::sleep_ms(200);
         client.read_some(discard, sizeof(discard));
 
         // With helloTimeout=1, the node should log "hello timeout" and close
@@ -315,18 +312,15 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
-        dqvn_test::sleep_ms(500);
 
-        // Read the raw message from the socket.  The node writes the
-        // serialized Message as one line: compact JSON header with a
-        // base64-encoded "payload" field.  Read up to 64 KiB at once.
-        char raw[65536];
-        const std::size_t n = client.read_some(raw, sizeof(raw) - 1);
-        raw[n] = '\0';
-        CPPUNIT_ASSERT_MESSAGE("received data from node", n > 0);
+        // Read the node's frame from the socket.  recv_line() waits for it, so
+        // no fixed delay is needed.  The node writes the serialized Message as
+        // one line: compact JSON header with a base64-encoded "payload" field.
+        const std::string frame = client.recv_line();
+        CPPUNIT_ASSERT_MESSAGE("received data from node", !frame.empty());
 
         // Parse the header JSON and extract the base64 payload field.
-        const nlohmann::json header = nlohmann::json::parse(raw);
+        const nlohmann::json header = nlohmann::json::parse(frame);
         CPPUNIT_ASSERT_EQUAL(std::string("nodeHello_v1"),
                              header["msgType"].get<std::string>());
         CPPUNIT_ASSERT(header.contains("payload"));
@@ -414,7 +408,6 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
 
         // Drain the node's own nodeHello.
-        dqvn_test::sleep_ms(300);
         c.recv_line();
 
         // Send our custom nodeHello_v1.
@@ -440,7 +433,6 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
 
         // Drain the node's own nodeHello.
-        dqvn_test::sleep_ms(300);
         client.recv_line();
 
         // Send a nodeHello_v1 with mismatched network params.
@@ -530,7 +522,6 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
 
         // Drain the node's own nodeHello.
-        dqvn_test::sleep_ms(300);
         client.recv_line();
 
         // Send our nodeHello_v1 with extra profiles.
@@ -795,7 +786,11 @@ public:
                 "hello_wait -> established (nodeHello_v1, id=N_knownnodeid)",
                 3000));
         }
-        dqvn_test::sleep_ms(300);
+
+        // The first connection's socket is closed at scope exit.  Wait for the
+        // node's own record of the close rather than guessing with a delay, so
+        // the second connect does not overlap a connection the node still has.
+        CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
 
         {
             TcpClient client(AF_INET, kTestPort);

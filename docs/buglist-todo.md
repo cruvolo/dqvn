@@ -10,51 +10,6 @@ probe (removed by 7ada131); (i) the leaked `pipe()` pair (raw `pipe()`/`fork()` 
 and the #11 save-coverage gap (`save_subscribe()`/`save_identity()` now have repeated-run tests).  What
 remains, plus other defects of the same kinds found in this pass, is listed below.  No fix is applied.
 
-### Timing and synchronization
-
-**69.4 Fixed sleeps used as node-state synchronization.**
-Issue: Node tests sleep 200-500 ms instead of waiting for an observable state:
-`test_node_peer.cpp:134,158,181,204,253,318,417,443,533,798`, `test_node_client_cache.cpp:92,144`,
-`test_node_tcp.cpp:843,947`, and `test_node_capacity.cpp:681`.  On a loaded host the node has not read,
-closed, or written yet and the next assert fails; on a fast host the suite wastes the time.
-Fix: Wait on the log line that marks the state (the "closed" or "established" record) with
-`wait_for_output`, or add a `wait_for_output_count`-style helper.  Keep a sleep only where it is the
-interval under test.
-
-**69.5 The connection-manager suites sleep 50 ms after starting a thread or handler.**
-Issue: Roughly three dozen sites sleep 50 ms right after starting a fake-server thread or queuing an
-async handler, "to give the server thread a moment to start" (`test_connection_manager_connect.cpp:99`,
-`handshake.cpp:190`, `discovery.cpp:96`, and the same pattern throughout `validation`/`session`).  The
-acceptor is bound and listening in the `LoopbackListener` constructor, so the sleep proves nothing; under
-load it can still be too short, and every test pays it.
-Fix: Remove the sleeps.  A connect succeeds into the listen backlog whether or not the thread has reached
-`accept()`; where a real barrier is needed, signal from the thread (a latch or promise) and wait on that.
-
-**69.6 Unbounded server-thread loops can hang the test binary.**
-Issue: `test_connection_manager_connect.cpp:93` and `session.cpp:647` spin on
-`while (!release_server.load())`.  If an assertion fails before the matching `store(true)`, the
-`JoiningThread` destructor joins a thread that never exits, so the binary hangs instead of reporting the
-failure.  The destructor comment claims it reports the failure, which is not true here.
-Fix: Bound the wait (`wait_for_flag(release_server, timeout)`, as the neighbouring tests already do) and
-set the flag from a scope guard or the fixture's `tearDown`, so unwinding always releases the thread.
-
-**69.7 Assertions thrown from Asio handlers skip teardown and strand the fake server.**
-Issue: `test_connection_manager_session.cpp:694` and `handshake.cpp:420` assert inside a completion
-handler.  A failure throws out of the handler and out of `io.run()`, skipping `mgr->stop()` and the
-acceptor close.  A fake-server thread still blocked in `read_until` (handshake `serve_refused_hello`) then
-waits for a close that never comes, and the `JoiningThread` destructor hangs the binary instead of
-reporting the failure.  The stuffed-queue test's `while (!release_server)` loop at
-`session.cpp:647` has the same hazard, because its `store(true)` is also skipped on an early throw.
-Fix: Record the observed value in the handler and assert after `io.run()`.  Put `stop()`, the acceptor
-close, and the release flag in a scope guard so they run on every path.
-
-**69.8 Long sleeps inside handlers build timing overlaps.**
-Issue: `test_connection_manager_connect.cpp:549` (3 s), `:598` (1.5 s), `:628` (3.5 s), and 200-300 ms
-sleeps in the session suite force a race window by blocking a handler.  They cost wall-clock time and
-still break on a loaded machine, as their own comments concede.
-Fix: Drive the context with `io.run_for()` and order steps from `steady_timer` handlers instead of
-sleeping inside one; assert on the times observed rather than on the sleeps.
-
 ### Assertions that cannot fail or pass for the wrong reason
 
 **69.9 Tautological assertions.**

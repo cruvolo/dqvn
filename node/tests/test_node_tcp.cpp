@@ -841,7 +841,10 @@ public:
             CPPUNIT_ASSERT(proc.wait_for_output(
                 "hello_wait -> established (clientHello_v1", 3000));
         }
-        dqvn_test::sleep_ms(300);
+
+        // Wait for the node's own record of the close rather than a fixed
+        // delay, so the relay connection does not overlap it.
+        CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
 
         // A node-to-node connection, which relays messages to us.
         auto relay_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
@@ -945,8 +948,11 @@ public:
             client.send_all(make_client_hello_as("N_peernodea", attacker_kp));
             const auto both = recv_error_and_goodbye_payloads(client);
             CPPUNIT_ASSERT_EQUAL(34, both.first.at("errorNum").get<int>());
-            dqvn_test::sleep_ms(300);
         }
+
+        // Wait for the node's record of the refused connection's close rather
+        // than a fixed delay before opening the relay link.
+        CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
 
         // The relay hop: a node-to-node connection, which is what carries a
         // message attributed to a third-party originator.

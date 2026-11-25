@@ -60,13 +60,56 @@ namespace dqvn_ocm_test
         return false;
     }
 
-    void
+    bool
     wait_for_flag(const std::atomic<bool>& flag, int timeout_ms)
     {
         const auto deadline = std::chrono::steady_clock::now()
                               + std::chrono::milliseconds(timeout_ms);
         while (!flag.load() && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        return flag.load();
+    }
+
+    ConnectionTestGuard::~ConnectionTestGuard()
+    {
+        // Release a fake-server loop first, then stop the managers: stopping a
+        // manager closes its socket, which is what unblocks a server thread
+        // waiting to read from it.  Closing an acceptor last covers a thread
+        // still waiting to accept.
+        for (std::atomic<bool>* release : releases_) {
+            if (release)
+                release->store(true);
+        }
+
+        for (dqvn::OutboundConnectionManager* mgr : managers_) {
+            if (mgr)
+                mgr->stop();
+        }
+
+        for (boost::asio::ip::tcp::acceptor* acceptor : acceptors_) {
+            if (acceptor) {
+                boost::system::error_code ignored;
+                acceptor->close(ignored);
+            }
+        }
+    }
+
+    void
+    ConnectionTestGuard::add(dqvn::OutboundConnectionManager& mgr)
+    {
+        managers_.push_back(&mgr);
+    }
+
+    void
+    ConnectionTestGuard::add(boost::asio::ip::tcp::acceptor& acceptor)
+    {
+        acceptors_.push_back(&acceptor);
+    }
+
+    void
+    ConnectionTestGuard::add(std::atomic<bool>& release)
+    {
+        releases_.push_back(&release);
     }
 
     namespace

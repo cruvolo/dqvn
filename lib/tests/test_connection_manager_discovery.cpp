@@ -93,8 +93,6 @@ OutboundDiscoverySuite::testPeerDiscoveryTimer()
             }
         });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-disc-test");
     scratch.cache().add("test", listener.peer());
 
@@ -225,8 +223,6 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
             }
         });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-merge-test");
     const Peer server_peer = listener.peer();
     scratch.cache().add("test", server_peer);
@@ -354,8 +350,6 @@ OutboundDiscoverySuite::testDiscoveryRespIdentifiesBareAddress()
                         now + 30);
             boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
         });
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     ScratchPeerCache scratch("dqvn-ocm-discovery-bare-address-test");
     const Peer server_peer = listener.peer();
@@ -488,8 +482,6 @@ OutboundDiscoverySuite::testDiscoveryRespConflictingClaimNotApplied()
                         now + 30);
             boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
         });
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     ScratchPeerCache scratch("dqvn-ocm-discovery-conflict-test");
     const Peer server_peer = listener.peer();

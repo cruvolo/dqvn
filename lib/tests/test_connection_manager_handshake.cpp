@@ -187,8 +187,6 @@ OutboundHandshakeSuite::testPubkeyMismatchSendsErrorV1()
         }
     });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-tofu-test");
     const Peer peer = listener.peer();
     scratch.cache().add("test", peer);
@@ -312,8 +310,6 @@ OutboundHandshakeSuite::testNodeHelloAdvertisesNetworkAndListeningOn()
             }
         });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-node-hello-advertise-test");
     const Peer peer = listener.peer();
     scratch.cache().add("test", peer);
@@ -389,8 +385,6 @@ OutboundHandshakeSuite::testSelfHelloDroppedBeforeReply()
                 got_reply.store(true);
         });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-self-hello-test");
     const Peer peer = listener.peer();
     scratch.cache().add("test", peer);
@@ -401,10 +395,19 @@ OutboundHandshakeSuite::testSelfHelloDroppedBeforeReply()
     boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
+    // Put the teardown on every path: an assertion that throws out of the
+    // loop below unwinds past the cleanup at the end of the test, leaving the
+    // fake peer blocked in its read and the join above it hanging.  Declared
+    // after the manager so it runs before the manager's shared_ptr is released.
+    ConnectionTestGuard guard;
+    guard.add(*mgr);
+    guard.add(listener.acceptor());
+
     nlohmann::json network_params = nlohmann::json::object();
     network_params["name"] = "test";
 
     int handler_calls = 0;
+    bool handler_socket_null = false;
     std::string handler_error;
     mgr->set_target_peer(peer);
     mgr->set_listening_on({"127.0.0.1:16230"});
@@ -417,13 +420,15 @@ OutboundHandshakeSuite::testSelfHelloDroppedBeforeReply()
                    std::string /*remote_id*/,
                    std::string error) {
                    ++handler_calls;
-                   CPPUNIT_ASSERT(socket == nullptr);
+                   handler_socket_null = !socket;
                    handler_error = std::move(error);
                });
 
     io.run();
     server_thread.join();
 
+    CPPUNIT_ASSERT_MESSAGE("the refusal must not hand over a socket",
+                           handler_socket_null);
     CPPUNIT_ASSERT_MESSAGE("the manager did not reply to the self hello",
                            !got_reply.load());
     CPPUNIT_ASSERT_EQUAL_MESSAGE("the refusal is reported exactly once",
@@ -507,8 +512,6 @@ OutboundHandshakeSuite::testDialedPeerClientHelloRefused()
             });
     });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-client-hello-refused-test");
     scratch.cache().add("test", listener.peer());
 
@@ -551,8 +554,6 @@ OutboundHandshakeSuite::testHelloPayloadIdMismatchRefused()
                     sock, server_state, "N_othernode1", {"127.0.0.1:16230"});
             });
     });
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     ScratchPeerCache scratch("dqvn-ocm-hello-id-mismatch-test");
     scratch.cache().add("test", listener.peer());
@@ -597,8 +598,6 @@ OutboundHandshakeSuite::testHelloWrongNamespaceRefused()
             });
     });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-hello-namespace-test");
     scratch.cache().add("test", listener.peer());
 
@@ -639,8 +638,6 @@ OutboundHandshakeSuite::testHelloIdDiffersFromCachedIdRefused()
                                   {"127.0.0.1:16230"});
             });
     });
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     ScratchPeerCache scratch("dqvn-ocm-cached-id-mismatch-test");
     const Peer peer = listener.peer();
@@ -731,8 +728,6 @@ OutboundHandshakeSuite::testKnownIdWithDifferentKeyRefused()
         }
     });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-known-id-key-mismatch-test");
     const Peer peer = listener.peer();
     scratch.cache().add("test", peer);
@@ -804,8 +799,6 @@ OutboundHandshakeSuite::testKnownIdWithoutKeyPinsKey()
         got_reply.store(!ec);
     });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-known-id-pin-test");
     const Peer peer = listener.peer();
     scratch.cache().add("test", peer);
@@ -874,8 +867,6 @@ OutboundHandshakeSuite::testRefusedHelloDoesNotPinKey()
             });
     });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-refused-hello-pin-test");
     const Peer peer = listener.peer();
     scratch.cache().add("test", peer);
@@ -934,8 +925,6 @@ OutboundHandshakeSuite::testHelloWithoutKeypairDoesNotEscapeHandler()
         send_hello(sock, server_state, "ocm-test-server",
                    {listener.address()});
     });
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     ScratchPeerCache scratch("dqvn-ocm-keyless-test");
     scratch.cache().add("test", listener.peer());
@@ -1022,8 +1011,6 @@ OutboundHandshakeSuite::testHelloWithInvalidUtf8DoesNotEscapeHandler()
         send_hello(sock, server_state, "ocm-test-server",
                    {listener.address()});
     });
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     ScratchPeerCache scratch("dqvn-ocm-bad-utf8-test");
     scratch.cache().add("test", listener.peer());

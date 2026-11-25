@@ -88,8 +88,10 @@ public:
             CPPUNIT_ASSERT(proc.wait_for_output(
                 "hello_wait -> established", 3000));
         }
-        // Scope exit closes client; wait for the node to process the close.
-        dqvn_test::sleep_ms(300);
+
+        // Scope exit closes client; wait for the node's own record of the close
+        // before connecting again, rather than guessing with a fixed delay.
+        CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
 
         // Second connection -- same identity, same keypair.
         {
@@ -141,7 +143,10 @@ public:
             CPPUNIT_ASSERT(proc.wait_for_output(
                 "hello_wait -> established", 3000));
         }
-        dqvn_test::sleep_ms(300);
+
+        // Wait for the node's record of the first connection's close, so the
+        // second connect does not overlap a connection the node still has.
+        CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
 
         // Second connection: send a clientHello signed with a different
         // keypair.  The node must reject it with ERR_CLIENT_AUTH_FAIL (42).

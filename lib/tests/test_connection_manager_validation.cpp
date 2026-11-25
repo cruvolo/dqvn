@@ -180,8 +180,6 @@ OutboundValidationSuite::testSrcMismatchRejected()
             // loop end and io.run() return.
         });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-src-mismatch-test");
     scratch.cache().add("test", listener.peer());
 
@@ -296,8 +294,6 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
             // Returning closes the socket, which lets the manager's read loop
             // end and io.run() return.
         });
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     ScratchPeerCache scratch("dqvn-ocm-relay-verify-test");
     scratch.cache().add("test", listener.peer());
@@ -442,8 +438,6 @@ OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignat
             }
         });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-relay-lookup-verify-test");
     scratch.cache().add("test", listener.peer());
 
@@ -582,8 +576,6 @@ OutboundValidationSuite::testErrorV1IsNotAnsweredWithErrorV1()
             // Returning closes the socket, which lets the manager's read loop
             // end and io.run() return.
         });
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     ScratchPeerCache scratch("dqvn-ocm-error-no-reply-test");
     scratch.cache().add("test", listener.peer());

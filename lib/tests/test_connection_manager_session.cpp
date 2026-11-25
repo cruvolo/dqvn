@@ -94,9 +94,6 @@ OutboundSessionSuite::testOutboundPingPong()
             boost::asio::read_until(sock, buf, '\n', ec);
             if (ec) return;
 
-            // Small pause to let OBCM enter established state.
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-
             // --- Send ping_v1 with id=42 ---
             {
                 const int64_t now = dqvn::now();
@@ -133,8 +130,6 @@ OutboundSessionSuite::testOutboundPingPong()
                 }
             }
         });
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     ScratchPeerCache scratch("dqvn-ocm-ping-test");
     scratch.cache().add("test", listener.peer());
@@ -250,8 +245,6 @@ OutboundSessionSuite::testSubscribeReqSentAfterHandshake()
         }
     });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-sub-test");
     scratch.cache().add("test", listener.peer());
 
@@ -360,12 +353,11 @@ OutboundSessionSuite::testDisconnectHandlerOnPeerClose()
             return;
         if (!serve_hello(sock, server_state))
             return;
-        // Let the manager reach its established read loop, then close.
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        // Hang up at once: the manager's established read loop sees EOF either
+        // way, and a closed socket that arrives before that loop is armed is
+        // read as EOF when it is.
         sock.close(ec);
     });
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     ScratchPeerCache scratch("dqvn-ocm-disconnect-test");
     scratch.cache().add("test", listener.peer());
@@ -376,7 +368,15 @@ OutboundSessionSuite::testDisconnectHandlerOnPeerClose()
     boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
+    // Put the teardown on every path: an assertion that throws out of the
+    // loop below unwinds past the cleanup at the end of the test.  Declared
+    // after the manager so it runs before the manager's shared_ptr is released.
+    ConnectionTestGuard guard;
+    guard.add(*mgr);
+    guard.add(listener.acceptor());
+
     bool handler_called = false;
+    std::string handler_error;
     int disconnect_calls = 0;
     std::string disconnect_reason;
     mgr->set_disconnect_handler([&](const std::string& reason) {
@@ -399,13 +399,15 @@ OutboundSessionSuite::testDisconnectHandlerOnPeerClose()
                    std::string /*remote_id*/,
                    std::string error) {
                    handler_called = true;
-                   CPPUNIT_ASSERT(error.empty());
+                   handler_error = std::move(error);
                });
 
     io.run();
 
     CPPUNIT_ASSERT_MESSAGE("connect handler should have been called",
                            handler_called);
+    CPPUNIT_ASSERT_MESSAGE("connect handler reported: " + handler_error,
+                           handler_error.empty());
     CPPUNIT_ASSERT_MESSAGE(
         "disconnect handler should have fired exactly once for the peer close",
         disconnect_calls == 1);
@@ -448,8 +450,6 @@ OutboundSessionSuite::testStopClosesEstablishedConnection()
         wait_for_flag(release_server, 10000);
     });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-stop-test");
     scratch.cache().add("test", listener.peer());
 
@@ -459,7 +459,16 @@ OutboundSessionSuite::testStopClosesEstablishedConnection()
     boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
+    // Put the teardown on every path: an assertion that throws out of the
+    // loop below unwinds past the cleanup at the end of the test.  Declared
+    // after the manager so it runs before the manager's shared_ptr is released.
+    ConnectionTestGuard guard;
+    guard.add(release_server);
+    guard.add(*mgr);
+    guard.add(listener.acceptor());
+
     bool handler_called = false;
+    std::string handler_error;
     int disconnect_calls = 0;
     std::shared_ptr<boost::asio::ip::tcp::socket> handed_socket;
     mgr->set_disconnect_handler([&](const std::string& /*reason*/) {
@@ -483,7 +492,7 @@ OutboundSessionSuite::testStopClosesEstablishedConnection()
                    std::string /*remote_id*/,
                    std::string error) {
                    handler_called = true;
-                   CPPUNIT_ASSERT(error.empty());
+                   handler_error = std::move(error);
                    handed_socket = std::move(socket);
                    // The owner has decided against this connection.
                    mgr->stop();
@@ -496,6 +505,8 @@ OutboundSessionSuite::testStopClosesEstablishedConnection()
 
     CPPUNIT_ASSERT_MESSAGE("connect handler should have been called",
                            handler_called);
+    CPPUNIT_ASSERT_MESSAGE("connect handler reported: " + handler_error,
+                           handler_error.empty());
     CPPUNIT_ASSERT_MESSAGE("the socket should have been handed over",
                            handed_socket != nullptr);
     CPPUNIT_ASSERT_MESSAGE(
@@ -554,8 +565,6 @@ OutboundSessionSuite::testSendMessageAfterDisconnectIsSafe()
         boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
         sock.close(ec);
     });
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     ScratchPeerCache scratch("dqvn-ocm-send-after-close-test");
     scratch.cache().add("test", listener.peer());
@@ -643,9 +652,11 @@ OutboundSessionSuite::testStuffedQueueStillClosesOnPongTimeout()
                 return;
 
             // The peer is wedged: it stops reading here.  It only looks for
-            // the close once the manager has given up on it.
-            while (!release_server.load())
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            // the close once the manager has given up on it.  The wait is
+            // bounded so a failed assertion that unwinds past the release
+            // cannot leave this thread, and the join at the end of the test,
+            // waiting forever.
+            wait_for_flag(release_server, 10000);
 
             char buf[4096];
             for (;;) {
@@ -658,8 +669,6 @@ OutboundSessionSuite::testStuffedQueueStillClosesOnPongTimeout()
             }
         });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-stuffed-queue-test");
     scratch.cache().add("test", listener.peer());
 
@@ -669,7 +678,16 @@ OutboundSessionSuite::testStuffedQueueStillClosesOnPongTimeout()
     boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
+    // Put the teardown on every path: an assertion that throws out of the
+    // loop below unwinds past the cleanup at the end of the test.  Declared
+    // after the manager so it runs before the manager's shared_ptr is released.
+    ConnectionTestGuard guard;
+    guard.add(release_server);
+    guard.add(*mgr);
+    guard.add(listener.acceptor());
+
     int disconnect_calls = 0;
+    std::string handler_error;
     mgr->set_disconnect_handler([&](const std::string&) { ++disconnect_calls; });
 
     // Capture warnings: the discarded frames and the close are logged there.
@@ -691,7 +709,7 @@ OutboundSessionSuite::testStuffedQueueStillClosesOnPongTimeout()
                [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
                    std::string remote_id,
                    std::string error) {
-                   CPPUNIT_ASSERT(error.empty());
+                   handler_error = std::move(error);
 
                    // Established, and the peer will read nothing more: stuff
                    // the queue past its bound.  The frames are queued in one
@@ -714,6 +732,8 @@ OutboundSessionSuite::testStuffedQueueStillClosesOnPongTimeout()
     release_server.store(true);
     server_thread.join();
 
+    CPPUNIT_ASSERT_MESSAGE("connect handler reported: " + handler_error,
+                           handler_error.empty());
     CPPUNIT_ASSERT_EQUAL_MESSAGE("the connection was closed",
                                  1, disconnect_calls);
     CPPUNIT_ASSERT_MESSAGE("the peer saw the connection close",
@@ -757,13 +777,10 @@ OutboundSessionSuite::testSendMessageValidatesOutgoingFrame()
             if (!serve_hello(sock, server_state))
                 return;
 
-            // Give the manager time to reach its established state and run the
-            // connect handler that sends the frames under test.
-            std::this_thread::sleep_for(std::chrono::milliseconds(300));
-
             // Collect whatever arrives during a bounded window.  The peer
             // never sends anything itself, so every frame read is one the
-            // manager sent.
+            // manager sent.  The connect handler sends them immediately after
+            // the handshake, and the window outlasts any scheduling delay.
             sock.non_blocking(true, ec);
             if (ec)
                 return;
@@ -798,8 +815,6 @@ OutboundSessionSuite::testSendMessageValidatesOutgoingFrame()
             }
         });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-send-validation-test");
     scratch.cache().add("test", listener.peer());
 
@@ -809,7 +824,16 @@ OutboundSessionSuite::testSendMessageValidatesOutgoingFrame()
     boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
+    // Put the teardown on every path: an assertion that throws out of the
+    // loop below unwinds past the cleanup at the end of the test.  Declared
+    // after the manager so it runs before the manager's shared_ptr is released.
+    ConnectionTestGuard guard;
+    guard.add(*mgr);
+    guard.add(listener.acceptor());
+
     bool handler_called = false;
+    std::string handler_error;
+    bool invalid_accepted = false;
     std::string fatal_reason;
     bool fatal_thrown = false;
     bool valid_sent = false;
@@ -829,7 +853,7 @@ OutboundSessionSuite::testSendMessageValidatesOutgoingFrame()
                    std::string /*remote_id*/,
                    std::string error) {
                    handler_called = true;
-                   CPPUNIT_ASSERT(error.empty());
+                   handler_error = std::move(error);
 
                    // Install the throwing fatal handler now that the
                    // connection is established.
@@ -851,7 +875,7 @@ OutboundSessionSuite::testSendMessageValidatesOutgoingFrame()
 
                        try {
                            mgr->send_message(bad);
-                           CPPUNIT_FAIL("invalid message was accepted");
+                           invalid_accepted = true;
                        } catch (const FatalOutboundError&) {
                            fatal_thrown = true;
                        }
@@ -869,6 +893,9 @@ OutboundSessionSuite::testSendMessageValidatesOutgoingFrame()
 
     CPPUNIT_ASSERT_MESSAGE("connect handler should have been called",
                            handler_called);
+    CPPUNIT_ASSERT_MESSAGE("connect handler reported: " + handler_error,
+                           handler_error.empty());
+    CPPUNIT_ASSERT_MESSAGE("invalid message was accepted", !invalid_accepted);
     CPPUNIT_ASSERT_MESSAGE("the fatal handler should have thrown",
                            fatal_thrown);
     CPPUNIT_ASSERT_MESSAGE(
@@ -970,12 +997,7 @@ OutboundSessionSuite::testRestartStartsFreshConnectionState()
             // The second connection's socket goes out of scope here, which is
             // the peer hanging up: the manager must notice and report it.
         }
-        // Give the manager a moment to see the last connection close before the
-        // thread returns (the socket is already gone either way).
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
     });
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     ScratchPeerCache scratch("dqvn-ocm-restart-test");
     scratch.cache().add("test", listener.peer());
@@ -985,6 +1007,13 @@ OutboundSessionSuite::testRestartStartsFreshConnectionState()
     // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
     boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
+
+    // Put the teardown on every path: an assertion that throws out of the
+    // loop below unwinds past the cleanup at the end of the test.  Declared
+    // after the manager so it runs before the manager's shared_ptr is released.
+    ConnectionTestGuard guard;
+    guard.add(*mgr);
+    guard.add(listener.acceptor());
 
     LogCapture log(Severity::warn);
 
@@ -1064,8 +1093,6 @@ OutboundSessionSuite::testStartWhileEstablishedIsRefused()
         wait_for_flag(release_server, 10000);
     });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-start-while-established-test");
     scratch.cache().add("test", listener.peer());
 
@@ -1075,9 +1102,18 @@ OutboundSessionSuite::testStartWhileEstablishedIsRefused()
     boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
+    // Put the teardown on every path: an assertion that throws out of the
+    // loop below unwinds past the cleanup at the end of the test.  Declared
+    // after the manager so it runs before the manager's shared_ptr is released.
+    ConnectionTestGuard guard;
+    guard.add(release_server);
+    guard.add(*mgr);
+    guard.add(listener.acceptor());
+
     LogCapture log(Severity::warn);
 
     int handler_calls = 0;
+    std::string handler_error;
     std::shared_ptr<boost::asio::ip::tcp::socket> handed_socket;
 
     // std::function, not auto: the connect handler below calls it again.
@@ -1098,7 +1134,7 @@ OutboundSessionSuite::testStartWhileEstablishedIsRefused()
                        std::string /*remote_id*/,
                        std::string error) {
                        ++handler_calls;
-                       CPPUNIT_ASSERT(error.empty());
+                       handler_error = std::move(error);
                        handed_socket = std::move(socket);
                        // The owner changes its mind and dials again without
                        // ending the connection it already has.
@@ -1112,6 +1148,8 @@ OutboundSessionSuite::testStartWhileEstablishedIsRefused()
 
     CPPUNIT_ASSERT_EQUAL_MESSAGE("only the first start should have connected",
                                  1, handler_calls);
+    CPPUNIT_ASSERT_MESSAGE("connect handler reported: " + handler_error,
+                           handler_error.empty());
     CPPUNIT_ASSERT_MESSAGE("the second start should be refused out loud",
         log.text().find("start() called with a connection established")
             != std::string::npos);
@@ -1165,8 +1203,6 @@ OutboundSessionSuite::testStartAfterStopDialsAgain()
         wait_for_flag(release_server, 1000);
     });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
     ScratchPeerCache scratch("dqvn-ocm-redial-test");
     scratch.cache().add("test", listener.peer());
 
@@ -1176,7 +1212,16 @@ OutboundSessionSuite::testStartAfterStopDialsAgain()
     boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
+    // Put the teardown on every path: an assertion that throws out of the
+    // loop below unwinds past the cleanup at the end of the test.  Declared
+    // after the manager so it runs before the manager's shared_ptr is released.
+    ConnectionTestGuard guard;
+    guard.add(release_server);
+    guard.add(*mgr);
+    guard.add(listener.acceptor());
+
     int handler_calls = 0;
+    std::string handover_error;
     bool second_was_open = false;
     std::shared_ptr<boost::asio::ip::tcp::socket> first_socket;
     std::shared_ptr<boost::asio::ip::tcp::socket> second_socket;
@@ -1199,10 +1244,11 @@ OutboundSessionSuite::testStartAfterStopDialsAgain()
                        std::string /*remote_id*/,
                        std::string error) {
                        const int call = ++handler_calls;
-                       CPPUNIT_ASSERT_MESSAGE("call " + std::to_string(call)
-                                                  + " should have connected: "
-                                                  + error,
-                                              socket && error.empty());
+                       if (!socket || !error.empty()) {
+                           handover_error = "call " + std::to_string(call)
+                                            + " should have connected: "
+                                            + error;
+                       }
                        if (call == 1) {
                            first_socket = std::move(socket);
                            // Stop it and dial again, in this callback: the
@@ -1214,7 +1260,8 @@ OutboundSessionSuite::testStartAfterStopDialsAgain()
                            // Recorded here, at handover: the peer drops its end
                            // once the test's bounded hold on it expires, and
                            // the manager closes its side with it.
-                           second_was_open = second_socket->is_open();
+                           second_was_open = second_socket
+                                             && second_socket->is_open();
                        }
                    });
     };
@@ -1225,6 +1272,8 @@ OutboundSessionSuite::testStartAfterStopDialsAgain()
 
     CPPUNIT_ASSERT_EQUAL_MESSAGE("the restart should have connected too",
                                  2, handler_calls);
+    CPPUNIT_ASSERT_MESSAGE("handover: " + handover_error,
+                           handover_error.empty());
     CPPUNIT_ASSERT_MESSAGE("the stopped connection's socket should be closed",
                            first_socket && !first_socket->is_open());
     CPPUNIT_ASSERT_MESSAGE("the restarted connection should have been up",

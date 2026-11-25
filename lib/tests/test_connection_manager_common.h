@@ -158,8 +158,42 @@ namespace dqvn_ocm_test
     // Wait for `flag` to be set, or `timeout_ms` to elapse.  The same
     // reasoning: a fake peer that holds a connection open until the test is
     // done sets the flag in the test's cleanup, which a failed assertion
-    // unwinds past.
-    void wait_for_flag(const std::atomic<bool>& flag, int timeout_ms);
+    // unwinds past.  Returns the flag's value, so a caller can assert that the
+    // wait actually succeeded rather than silently proceeding after a timeout.
+    bool wait_for_flag(const std::atomic<bool>& flag, int timeout_ms);
+
+    // Runs a connection test's teardown on every path.
+    //
+    // A failed assertion thrown out of io.run() unwinds the test body and
+    // skips the cleanup statements at its end.  The manager is then never
+    // stopped (so its socket stays open), the acceptors stay open, and a
+    // fake-server thread blocked on the connection waits forever, which turns
+    // a reportable failure into a hung test binary.  This guard records those
+    // resources and releases them when it goes out of scope, including during
+    // unwinding.  Add each resource once; repeating an action is harmless.
+    // Declare the guard after the JoiningThread that drives the fake peer and
+    // after the manager's shared_ptr: the guard holds a raw pointer to the
+    // manager, so it must run while the manager is alive and before the join.
+    class ConnectionTestGuard
+    {
+    public:
+        ConnectionTestGuard() = default;
+        ~ConnectionTestGuard();
+
+        ConnectionTestGuard(const ConnectionTestGuard&) = delete;
+        ConnectionTestGuard& operator=(const ConnectionTestGuard&) = delete;
+
+        // Stop `mgr`, close `acceptor`, or set `release` when the guard goes
+        // out of scope.
+        void add(dqvn::OutboundConnectionManager& mgr);
+        void add(boost::asio::ip::tcp::acceptor& acceptor);
+        void add(std::atomic<bool>& release);
+
+    private:
+        std::vector<dqvn::OutboundConnectionManager*> managers_;
+        std::vector<boost::asio::ip::tcp::acceptor*> acceptors_;
+        std::vector<std::atomic<bool>*> releases_;
+    };
 
     // A peer cache in a scratch directory under the system temp directory,
     // removed when the object goes out of scope.  The PeerCache constructor
