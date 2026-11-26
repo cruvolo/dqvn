@@ -25,12 +25,10 @@ CPPFLAGS += $(LIB_BOOST_PROCESS_DEFS)
 # symlink_common.cpp and skip_common.cpp are portable too.
 libdqvn_testsupport_linux_CXXFILES = process_posix.cpp \
                                      env_posix.cpp \
-                                     terminal_posix.cpp \
                                      filemode_posix.cpp
 libdqvn_testsupport_macos_CXXFILES = $(libdqvn_testsupport_linux_CXXFILES)
 libdqvn_testsupport_windows_CXXFILES = process_windows.cpp \
                                        env_windows.cpp \
-                                       terminal_windows.cpp \
                                        filemode_windows.cpp
 
 libdqvn_testsupport_CXXFILES = $(libdqvn_testsupport_$(OS)_CXXFILES) \

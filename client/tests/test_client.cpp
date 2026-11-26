@@ -40,6 +40,7 @@
 #include <Base64.h>
 #include <Identity.h>
 #include <Message.h>
+#include <Platform.h>
 #include <Util.h>
 
 #include <Bytes.h>
@@ -1960,7 +1961,7 @@ class VerboseProgressListener : public CppUnit::TestListener
 {
 public:
     VerboseProgressListener()
-        : color_(dqvn_test::stdout_is_tty())
+        : color_(dqvn::Platform::instance().stdout_is_terminal())
     {
     }
 

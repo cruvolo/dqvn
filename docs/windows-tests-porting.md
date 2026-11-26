@@ -544,9 +544,6 @@ namespace dqvn_test
     std::optional<std::string> env_get(const char* name);
     bool env_set(const char* name, const std::string& value);
     bool env_unset(const char* name);
-
-    // Terminal
-    bool stdout_is_tty();
 }
 ```
 
@@ -601,7 +598,11 @@ Most of the mechanics come from Boost, so the per-OS files are small:
   or `native_handle` type handling. `read_until` plus a `steady_timer` or nonblocking deadline gives
   the byte-level and line-level control the fake servers need.
 - `getaddrinfo`/`freeaddrinfo`/`gai_strerror`: replaced by `ip::tcp::resolver`.
-- `stdout_is_tty`: `_isatty(_fileno(stdout))` on Windows; `isatty(fileno(stdout))` on POSIX.
+- Terminal detection: no helper is needed, because the product already answers it:
+  `Platform::stdout_is_terminal()` is `_isatty(_fileno(stdout))` on Windows and
+  `isatty(STDOUT_FILENO)` on POSIX, and the test runners call it like any other library code.  (An
+  earlier draft had a support `stdout_is_tty()` for this; it was removed once the platform method
+  existed, since two names for one call is one too many.)
 - `env_set`/`env_unset`: only needed for the tests that mutate the parent process's environment
   (`Platform::config_directory`, `TZ`). Use `_putenv_s(name, value)`/`_putenv_s(name, "")` on
   Windows and `setenv`/`unsetenv` on POSIX; call `_tzset()` after setting `TZ` on Windows. Empty is
@@ -668,7 +669,8 @@ limitation for archives). Build the support code as its own static archive inste
 - `test_temp_dir.h`: replace the class with the support `TempDir` (or keep the header as a thin
   alias). Removes `unistd.h`, `mkdtemp`, `P_tmpdir`.
 - `test_connection_manager_common.cpp`: use `TempDir`; removes `unistd.h` and `mkdtemp`.
-- `test_suite_main.cpp`: use `stdout_is_tty()`; removes `unistd.h`, `isatty`, `fileno`.
+- `test_suite_main.cpp`: use `Platform::stdout_is_terminal()`; removes `unistd.h`, `isatty`,
+  `fileno`.
 - `test_platform_public_ip.cpp`: replace `setenv`/`unsetenv` with `env_set`/`env_unset`; add a
   Windows branch to `testConfigDirectoryEnv` using `%LOCALAPPDATA%` (the WindowsPlatform reads
   `LOCALAPPDATA`); the TZ-shift half of `testTimegm` stays POSIX-only, because its `tzset()` call is
@@ -706,7 +708,8 @@ limitation for archives). Build the support code as its own static archive inste
 ### `client/tests`
 
 - `test_client.cpp`: delete the local `run_command` and use `dqvn_test::run_command`; replace the
-  fake node server with `TcpListener`/`TcpClient`; replace `isatty`/`fileno` with `stdout_is_tty`;
+  fake node server with `TcpListener`/`TcpClient`; replace `isatty`/`fileno` with
+  `Platform::stdout_is_terminal()`;
   replace `setenv` with `env_set`; remove `fcntl.h`, `netinet/in.h`, `poll.h`, `sys/select.h`,
   `sys/socket.h`, `sys/types.h`, `sys/wait.h`, and `unistd.h`.
 - The temp-directory path helpers already use `std::filesystem::temp_directory_path()` and stay.
@@ -726,7 +729,7 @@ limitation for archives). Build the support code as its own static archive inste
   - `usleep`: replace with `sleep_ms`.
   - `drain_until`: use the support `wait_readable` instead of `select`.
   - Remove all the POSIX includes and add `test_support.h`.
-- `test_node_main.cpp`: replace `isatty`/`fileno` with `stdout_is_tty`.
+- `test_node_main.cpp`: replace `isatty`/`fileno` with `Platform::stdout_is_terminal()`.
 - `test_node_tcp.cpp`, `test_node_peer.cpp`, `test_node_cli.cpp`: replace `kill(pid, SIGTERM)` and
   `kill(pid, SIGUSR1)` with the platform's requests. That is done: the suites call
   `dqvn_test::terminate_process()`, which asks through `Platform::request_shutdown()`, and

@@ -61,7 +61,7 @@ class VerboseProgressListener : public CppUnit::TestListener
 {
 public:
     VerboseProgressListener()
-        : color_(dqvn_test::stdout_is_tty())
+        : color_(dqvn::Platform::instance().stdout_is_terminal())
     {
     }
 

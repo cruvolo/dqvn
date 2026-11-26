@@ -365,14 +365,6 @@ namespace dqvn_test
     bool env_unset(const char* name);
 
     // -----------------------------------------------------------------
-    // Terminal
-    // -----------------------------------------------------------------
-
-    // Whether standard output is an interactive terminal, so the runner can
-    // decide whether to emit ANSI color escapes.
-    bool stdout_is_tty();
-
-    // -----------------------------------------------------------------
     // Skipped tests
     // -----------------------------------------------------------------
 
