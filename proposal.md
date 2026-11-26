@@ -1010,14 +1010,21 @@ See [protocol.md](protocol.md).
 
 ### Milestone 5: QSO submissions
 
- * Formalize messages for QSO submission
+ * Formalize messages for QSO submission: `qso_v1` -- DONE
+   * maybe rename to `qsoSubmission_v1` ? TBD
  * Client sends QSO submissions to node
    * Uses initialTtlMultihop from config to set TTL
  * Node:
    * Accept messages for QSO submission
-   * Stores QSO records on disk (see [docs/hash-storage.md](hash-storage.md) for plan)
-   * Passes QSO messages to other peers
- * New nodes synchronize QSOs from existing nodes
+   * Should ACK client in some way: `qsoSubmissionAck_v1` perhaps?
+   * Stores submission records on disk (see [docs/hash-storage.md](hash-storage.md) for plan)
+   * Passes submission messages to other peers
+ * New nodes synchronize submissions from existing nodes
+   * Somehow need to order submissions? So that a connecting node can ask for all after X?
+   * Or identify gaps and ask for individual fills?
+   * Must be consistent across the network -- synchronization and split brain problems
+   * Must allow for network self-correction if a node loses a submission
+   * new messages to support this: `qsoSubmissionsReq_v1`, `qsoSubmissionsResp_v1`
 
 ### Milestone 6: Validation
 
