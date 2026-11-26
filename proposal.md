@@ -1013,6 +1013,7 @@ See [protocol.md](protocol.md).
  * Formalize messages for QSO submission: `qso_v1` -- DONE
    * maybe rename to `qsoSubmission_v1` ? TBD
  * Client sends QSO submissions to node
+   * Client generates and keeps a per-callsign keypair
    * Uses initialTtlMultihop from config to set TTL
  * Node:
    * Accept messages for QSO submission

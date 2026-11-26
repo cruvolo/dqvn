@@ -89,20 +89,28 @@ appended to the end of the file. No record is ever modified in place.
 
 ### Record structure
 
-```json
+```jsonc
 {
-  "hash": "a12fb73b...abcd",
-  "submitted": 1745942400,
+  "hash": "a12fb73b...abcd",   // hexadecimal (matches indexing)
+  "submitted": 1745942400,     // seconds since epoch
   "msg": {
     "msgId": "msg_01a2b3c4d5e6",
-    "msgType": "qso_submit",
-    "payload": {
-      "hash": "a12fb73b...abcd",
-      "keyfrag": "7f83b9...",
-      "signature": "..."
-    },
+    "msgType": "qso_v1",
+    "src": "...",
+    "issuedAt": "...",         // make this seconds.microseconds?  used for ordering?
+    "expiresAt": "...",
     "signature": "...",
-    "src": "..."
+    "nonce": "<string>",
+    "publicKey": "...",        // client originator key.  necessary?  needed for trust?
+    "signature": "...",        // signed with client key
+    "payload": {
+      "matchHash": "XYZabc...0123", // base64, as in original message
+      "version": 0,
+      "payload": "..." // AES
+      "keypart": "XYZabc...",  // base64
+      "signature": "..." // signed with callsign key
+      "publicKey": "..." // callsign key
+    },
   }
 }
 ```
