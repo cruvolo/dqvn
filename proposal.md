@@ -430,8 +430,8 @@ sides are identified, the original key can be reconstructed via XOR on the two
 fragments.
 
 ```
-keyfrag1 = hmac_sha256(key, 'constant' + match_string)
-keyfrag2 = key XOR keyfrag1
+keyfrag1 = hmac_sha256(matching_key, 'constant' + match_string)
+keyfrag2 = matching_key XOR keyfrag1
 ```
 
 Note that the key and each key fragment are all the same size, 256 bits.
@@ -451,7 +451,7 @@ Then to reconstruct the original key for decryption upon match, the order is
 unimportant to the XOR operation:
 
 ```
-key = keypartA XOR keypartB
+matching_key = keypartA XOR keypartB
 ```
 
 ### Final construction
