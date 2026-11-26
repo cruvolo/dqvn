@@ -1380,10 +1380,11 @@ PeerCacheSuite::testRemoveIdentity()
     const unsigned long long inode = inode_of(path);
 #endif
     CPPUNIT_ASSERT(!cache.remove_identity("test", "no-such"));
-    // Second remove writes nothing (size is 0, no state change).
+    // Second remove writes nothing (size is 0, no state change): the file the
+    // first remove wrote is still there and unchanged.
 #ifndef _WIN32
-    CPPUNIT_ASSERT(inode == inode_of(path) ||
-                   !fs::exists(path));
+    CPPUNIT_ASSERT(fs::exists(path));
+    CPPUNIT_ASSERT_EQUAL(inode, inode_of(path));
 #endif
 }
 

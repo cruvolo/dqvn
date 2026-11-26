@@ -71,6 +71,12 @@ NodeProcess::wait_for_output(const std::string& needle, int timeout_ms)
     return child_.wait_for_output(needle, timeout_ms);
 }
 
+bool
+NodeProcess::output_contains(const std::string& needle)
+{
+    return contains(child_.out(), needle) || contains(child_.err(), needle);
+}
+
 int
 NodeProcess::wait_exit(int timeout_ms)
 {
@@ -124,6 +130,18 @@ bool
 contains(const std::string& haystack, const std::string& needle)
 {
     return haystack.find(needle) != std::string::npos;
+}
+
+std::string
+listener_line(uint16_t port)
+{
+    return " port " + std::to_string(port) + " (";
+}
+
+std::string
+listener_line_on(const std::string& address, uint16_t port)
+{
+    return address + listener_line(port);
 }
 
 // The IRC discovery nick a node at `address` on `port` registers, as the node

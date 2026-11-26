@@ -14,11 +14,10 @@ using namespace dqvn_node_test;
 
 // Suite for peer discovery: by default the node seeds its peer cache from the
 // configured network's peerDiscoveryDNS name and fallbackSeeds entries and
-// starts one IRC client per public address; --no-discovery suppresses all of
-// it.  The IRC positive path depends on the host's public addresses (and, on
-// an interfaceless host, the ipify lookup), so that test accepts either
-// outcome: peer clients spawned, or a logged warning that discovery was
-// skipped.  Either way the node keeps running its TCP listener.
+// starts one IRC client per advertised address; --no-discovery suppresses all
+// of it.  The IRC path runs against a stub server on loopback (IrcStubServer),
+// so testDiscoveryAttemptsPeers does not depend on the host's public addresses
+// or on the network.  Either way the node keeps running its TCP listener.
 class DiscoverySuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(DiscoverySuite);
@@ -72,9 +71,16 @@ DiscoverySuite::testNoDiscoverySuppressesPeers()
         {"--foreground", "--logstderr", "--debug", "--no-discovery",
          "--listenPort", std::to_string(kTestPort)},
         home.path());
-    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort),
+    CPPUNIT_ASSERT(proc.wait_for_output(listener_line(kTestPort), 3000));
+    // The IRC peer clients are started after the listener, so wait for a line
+    // the node logs after them -- the outbound manager's startup line, which
+    // follows the whole discovery setup -- and require the forbidden line to
+    // be absent from everything written by then.  A bare wait for it not to
+    // appear would also pass on a host where the node had not got that far.
+    CPPUNIT_ASSERT(proc.wait_for_output("node-to-node connection manager: starting",
                                         3000));
-    CPPUNIT_ASSERT(!proc.wait_for_output("irc peer client", 500));
+    CPPUNIT_ASSERT(!proc.output_contains("irc peer client"));
+    CPPUNIT_ASSERT(proc.running());
     proc.stop(2000);
 }
 
@@ -258,8 +264,13 @@ DiscoverySuite::testNoDiscoverySuppressesFallbackSeeds()
         {"--config", config_path, "--foreground", "--logstderr", "--debug",
          "--no-discovery", "--listenPort", std::to_string(kTestPort)},
         home.path());
-    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
-    CPPUNIT_ASSERT(!proc.wait_for_output("peer discovered", 500));
+    CPPUNIT_ASSERT(proc.wait_for_output(listener_line(kTestPort), 3000));
+    // The seeding runs before the listener starts, so the listener line is
+    // logged after any seed would have been discovered; require the seeded
+    // line to be absent from everything written by then, and the node to still
+    // be running.
+    CPPUNIT_ASSERT(!proc.output_contains("peer discovered"));
+    CPPUNIT_ASSERT(proc.running());
     // No seeding ran, so no peer-cache file was written.
     CPPUNIT_ASSERT(!std::filesystem::exists(home.path() + "/dqvn/peer-cache.json"));
     proc.stop(2000);

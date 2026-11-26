@@ -130,8 +130,9 @@ private:
 };
 
 // A throwaway configuration file with the given contents; removed on
-// destruction.  The client tests run in the real config home, so an alternate
-// --config file is needed to exercise the option without touching it.
+// destruction.  Every test runs the client against its own config home (see
+// TempConfigHome), so this is the file a --config option points at, not a
+// stand-in for a real one.
 class TempConfigFile
 {
 public:
@@ -276,9 +277,9 @@ run_canonical_submissions(const std::string& keyfile, CommandResult& result)
 }
 
 // The standard 2026 ratchet salt, the one the shipped default config's "test"
-// network carries, so a config file using it and the real config home (where
-// the runs without --config hash) produce the same hashes for the same bucket
-// geometry.
+// network carries, so a config file using it and the build's own default
+// config (the one a run without --config uses, written into its fresh config
+// home on first run) produce the same hashes for the same bucket geometry.
 const char* const kStandardSalt2026 = "SALT_LTE_2026_OsF28YVFuHHpraRI";
 
 // A minimal configuration file whose "test" network entry has the given
@@ -681,7 +682,6 @@ public:
         // command never touches the network, so the suppression is exercised
         // through test-connection, which otherwise starts the startup IRC join
         // with a default peer cache.
-        const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
         const TempConfigHome home;
         const CommandResult r = run_client_in_config_home(
             home.path(),
@@ -692,7 +692,11 @@ public:
         CPPUNIT_ASSERT(contains(r.out, "[fatal] error: no peers"));
         // no irc connection happened
         CPPUNIT_ASSERT(!contains(r.out, "irc:"));
-        CPPUNIT_ASSERT(!r.err.empty());
+        // The failure is the empty peer cache this run started with: the
+        // pre-init diagnostic says so, and no subscribe was reached (a
+        // subscribe needs the connection the missing peers denied).
+        CPPUNIT_ASSERT(contains(r.err, "Loaded 0 cached peers, 0 for network \"test\""));
+        CPPUNIT_ASSERT(!contains(r.out, "subscribeReq_v1 sent"));
     }
 
     void testStartupDnsSeedsPeerCache()
@@ -753,13 +757,15 @@ public:
             "    }\n"
             "  ]\n"
             "}\n");
-        const TempKeyFile key(
-            dqvn::crypto::Ed25519KeyPair::generate().private_key());
         const TempConfigHome home;
         const CommandResult r = run_client_in_config_home(
             home.path(),
             {"test-connection", "--config", cfg.path() });
-        CPPUNIT_ASSERT(r.exit_code != 0); // expected to fail when connections exhausted
+        // Both seeds refuse the connection, so the run ends on the exhausted
+        // peer set rather than on a crash or a signal: the code and the
+        // failure the client reports are pinned.
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "test-connection: failed: no peers to try"));
         CPPUNIT_ASSERT(contains( r.out, "peer discovered: 127.0.0.1:16231 (fallback seed)"));
         CPPUNIT_ASSERT(contains( r.out, "peer discovered: [::1]:16241 (fallback seed)"));
         // The seeded peers are persisted to the isolated config-home peer
@@ -777,10 +783,11 @@ public:
 
 // Suite for the client's configuration loading: --config selects an alternate
 // configuration file (a valid one is accepted, a malformed one is rejected on
-// stderr), and the default configuration is created on first run in the real
-// config home (exercised implicitly by every run without --config).  The
-// version command is network-free and ignores the configuration entirely, so
-// these tests run through test-submission, which does load it.
+// stderr), and the default configuration is created on first run in whichever
+// config home the client was given (exercised implicitly by every run without
+// --config, each of which gets its own throwaway home).  The version command
+// is network-free and ignores the configuration entirely, so these tests run
+// through test-submission, which does load it.
 class ConfigSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(ConfigSuite);
@@ -852,8 +859,9 @@ ConfigSuite::testVersionDoesNotCreateConfig()
 // Suite: the active network profile from the configuration drives the
 // submission's hashing.  Each test runs test-submission with a --config file
 // whose "test" network entry varies the bucket geometry or hash profiles, and
-// compares the result against the default config's output (the real config
-// home holds the shipped default: 5-minute, 3-bucket, standard salts).
+// compares the result against a run with no --config (which uses the default
+// configuration the client writes into its own config home: 5-minute,
+// 3-bucket, standard salts).
 class ConfigSubmissionSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(ConfigSubmissionSuite);

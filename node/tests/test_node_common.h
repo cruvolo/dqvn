@@ -125,6 +125,17 @@ public:
     const std::string& out() { return child_.out(); }
     const std::string& err() { return child_.err(); }
 
+    // Whether `needle` appears in anything the child has written to stdout or
+    // stderr so far.  Both streams are pumped first, so the answer covers
+    // everything captured to this point.
+    //
+    // This is the assertion side of "a line did NOT appear": a wait of a fixed
+    // span (the old !wait_for_output(needle, 500)) passes for the wrong reason
+    // when the node has not reached the emitting path yet.  Wait first for a
+    // line the node logs after the forbidden one would have been written, then
+    // ask this: the absence is then a fact about a point the node has passed.
+    bool output_contains(const std::string& needle);
+
     // Drain the capture streams for up to timeout_ms without asserting
     // anything, so a diagnostic dump can gather the child's last output (and
     // so a child blocked on a full capture pipe can finish writing it).
@@ -433,6 +444,16 @@ CommandResult run_node(const std::vector<std::string>& args);
 
 // True if `haystack` contains `needle`.
 bool contains(const std::string& haystack, const std::string& needle);
+
+// The listener log line TcpServer::start() emits is "... listening on <addr>
+// port <n> (<family>)".  Matching the delimited form and its trailing " ("
+// keeps a shorter port number from matching as a prefix of a longer one (a
+// node bound to 16241 logs "port 16241", which contains "port 1624"), and
+// keeps the match anchored to the listener record.
+std::string listener_line(uint16_t port);
+
+// As listener_line(), with the bound address in front of the port.
+std::string listener_line_on(const std::string& address, uint16_t port);
 
 // The IRC discovery nick that advertises a node at `address` on `port`.
 std::string discovery_nick(const std::string& address, uint16_t port);

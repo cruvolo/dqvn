@@ -194,22 +194,37 @@ public:
 
     void testQuietSuppressesInfo()
     {
-        // Quiet mode should produce no console output at all; give the node a
-        // moment to start and stay silent.  The process must still be alive
-        // (it runs the event loop), proving it did not crash on the config.
-        // A private config home with a seedless network keeps the node from
-        // dialing the operator's real peers (see write_quiet_logging_config).
+        // Quiet mode should produce no console output at all, from startup
+        // through shutdown.  A node that has not reached the emitting path yet
+        // would also show nothing, so the silence is asserted only after the
+        // node has demonstrably passed its startup.  Quiet suppresses every
+        // line (the pre-init diagnostics included), so that evidence is read
+        // from outside the log: the identity the node generates is persisted
+        // into its configuration file before the listener starts, and the
+        // listener then accepts a loopback connection and sends its greeting
+        // hello, which is what the suppressed "listening on" line would have
+        // reported.  The node must still be running, and stop() requires the
+        // shutdown request to reach it.  A private config home with a seedless
+        // network keeps the node from dialing the operator's real peers (see
+        // write_quiet_logging_config).
         TempConfigHome home;
         const std::string config_path = write_quiet_logging_config(home);
         NodeProcess proc = spawn_node_with_config_home(
             {"--config", config_path, "--foreground", "--logstderr", "--quiet",
              "--no-discovery", "--listenPort", std::to_string(kTestPort)},
             home.path());
-        CPPUNIT_ASSERT(!proc.wait_for_output("dqvn-node", 500));
-        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stdout: " + proc.out(), proc.out().empty());
-        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stderr: " + proc.err(), proc.err().empty());
+        CPPUNIT_ASSERT_MESSAGE(
+            "node did not persist the identity it generated",
+            wait_for_file_contains(config_path, "\"nodeId\": \"", 5000));
+        TcpClient probe(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(contains(probe.recv_line(), "nodeHello_v1"));
+        probe.close();
         CPPUNIT_ASSERT(proc.running());
         proc.stop(2000);
+        // The whole run was silent: the node wrote nothing to either stream
+        // from startup through the clean exit above.
+        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stdout: " + proc.out(), proc.out().empty());
+        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stderr: " + proc.err(), proc.err().empty());
     }
 
     void testQuietWinsWhenBothGiven()
@@ -223,11 +238,19 @@ public:
             {"--config", config_path, "--foreground", "--logstderr", "--quiet",
              "--debug", "--no-discovery", "--listenPort", std::to_string(kTestPort)},
             home.path());
-        CPPUNIT_ASSERT(!proc.wait_for_output("dqvn-node", 500));
-        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stdout: " + proc.out(), proc.out().empty());
-        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stderr: " + proc.err(), proc.err().empty());
+        // As in testQuietSuppressesInfo: wait for the startup the suppressed
+        // line would have reported (the persisted identity, then the listener
+        // answering) before concluding that the console stayed silent.
+        CPPUNIT_ASSERT_MESSAGE(
+            "node did not persist the identity it generated",
+            wait_for_file_contains(config_path, "\"nodeId\": \"", 5000));
+        TcpClient probe(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(contains(probe.recv_line(), "nodeHello_v1"));
+        probe.close();
         CPPUNIT_ASSERT(proc.running());
         proc.stop(2000);
+        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stdout: " + proc.out(), proc.out().empty());
+        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stderr: " + proc.err(), proc.err().empty());
     }
 };
 

@@ -37,22 +37,6 @@ namespace
         // on the assertion rather than spin here forever.
         return pick_free_port();
     }
-
-    // The listener log line TcpServer::start() emits is "... listening on
-    // <addr> port <n> (<family>)".  Matching the delimited form and its
-    // trailing " (" keeps a shorter port number from matching as a prefix of a
-    // longer one, and keeps the expected line anchored to the listener record.
-    std::string
-    listener_line(uint16_t port)
-    {
-        return " port " + std::to_string(port) + " (";
-    }
-
-    std::string
-    listener_line_on(const std::string& address, uint16_t port)
-    {
-        return address + listener_line(port);
-    }
 }
 
 // Suite for the node's configuration loading: on first run the node writes the
@@ -281,7 +265,14 @@ BindSuite::testBindPortOverridesDefault()
          "--listenPort", std::to_string(port)},
         home.path());
     CPPUNIT_ASSERT(proc.wait_for_output(listener_line(port), 3000));
-    CPPUNIT_ASSERT(!proc.wait_for_output(listener_line(kDefaultNodePort), 500));
+    // The listener line for this port is what the node logs once its
+    // configuration took effect, so requiring the default port's line to be
+    // absent from everything written by then is a fact about a point the node
+    // has passed; a bare wait for it not to appear would also pass on a host
+    // where the node had not started listening yet.  The node must still be
+    // running: a node that failed to bind exits instead.
+    CPPUNIT_ASSERT(!proc.output_contains(listener_line(kDefaultNodePort)));
+    CPPUNIT_ASSERT(proc.running());
     proc.stop(2000);
 }
 
@@ -304,7 +295,11 @@ BindSuite::testBindPortOverridesConfig()
          "--listenPort", std::to_string(cli_port)},
         home.path());
     CPPUNIT_ASSERT(proc.wait_for_output(listener_line(cli_port), 3000));
-    CPPUNIT_ASSERT(!proc.wait_for_output(listener_line(config_port), 500));
+    // As in testBindPortOverridesDefault: the CLI port's listener line is
+    // logged after the configuration was applied, so the configured port was
+    // either bound and logged by now or never will be.
+    CPPUNIT_ASSERT(!proc.output_contains(listener_line(config_port)));
+    CPPUNIT_ASSERT(proc.running());
     proc.stop(2000);
 }
 
@@ -468,9 +463,14 @@ IdentitySuite::testNodeIdentityPersistsAcrossRestarts()
             {"--foreground", "--logstderr", "--debug", "--no-discovery",
              "--listenPort", std::to_string(kTestPort)},
             home.path());
-        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
-        // With an existing identity the node must NOT regenerate one.
-        CPPUNIT_ASSERT(!proc.wait_for_output("generated new node identity", 500));
+        CPPUNIT_ASSERT(proc.wait_for_output(listener_line(kTestPort), 3000));
+        // With an existing identity the node must NOT regenerate one.  The
+        // identity is generated before the listener starts, so the line is
+        // either in the output by now or never will be; a bare wait for it not
+        // to appear would also pass on a host where the node was still
+        // starting.
+        CPPUNIT_ASSERT(!proc.output_contains("generated new node identity"));
+        CPPUNIT_ASSERT(proc.running());
         proc.stop(6000);
     }
 }
