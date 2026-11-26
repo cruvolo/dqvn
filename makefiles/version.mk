@@ -6,4 +6,4 @@
 #
 
 # Human-readable version, bumped manually on release.
-VERSION:=0.3.99
+VERSION:=0.4.0

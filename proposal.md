@@ -996,7 +996,7 @@ See [protocol.md](protocol.md).
  * DNS seed fallback
  * Hardcoded IP fallback
 
-### Milestone 4: Connections
+### Milestone 4: Connections -- DONE 2026-11-25
 
  * Formalize message framing, headers, transport
  * Formalize connection message sequence between client and node
