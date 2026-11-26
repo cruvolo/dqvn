@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <ctime>
@@ -38,6 +39,7 @@
 // SetEntriesInAcl) and the EXPLICIT_ACCESS structures.
 #include <aclapi.h>
 #include <accctrl.h>
+#include <io.h>
 #include <iphlpapi.h>
 #include <ws2tcpip.h>
 
@@ -381,6 +383,12 @@ namespace dqvn
         // An administrator token does not bypass file permissions the way POSIX
         // root does, so there is no privileged-bypass case to report.
         return false;
+    }
+
+    bool
+    WindowsPlatform::stdout_is_terminal() const
+    {
+        return ::_isatty(::_fileno(stdout)) != 0;
     }
 
     // Windows has no POSIX strptime, so this uses the standard-library

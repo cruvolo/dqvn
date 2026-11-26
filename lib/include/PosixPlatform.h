@@ -32,6 +32,7 @@ namespace dqvn
         bool make_file_private(const std::string& path) const override;
         bool file_is_private(const std::string& path) const override;
         bool is_root() const override;
+        bool stdout_is_terminal() const override;
         time_t timegm(struct tm& tm) const override;
         bool gmtime(int64_t timestamp, struct tm& result) const override;
         std::vector<std::string> public_ip_addresses() const override;

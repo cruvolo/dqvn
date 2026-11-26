@@ -137,6 +137,16 @@ namespace dqvn
         // does.  Tests use this to skip permission-denial cases root bypasses.
         virtual bool is_root() const = 0;
 
+        // True when standard output is an interactive terminal: a person is
+        // watching it, so a command may prefer its human-readable output to a
+        // format meant for a program to parse.  False when standard output is
+        // a regular file or a pipe -- redirection, a pipeline, or a capture by
+        // a test or a supervisor -- and false when it cannot be examined.
+        //
+        // Implemented with ::isatty(STDOUT_FILENO) on POSIX and
+        // ::_isatty(::_fileno(stdout)) on Windows.
+        virtual bool stdout_is_terminal() const = 0;
+
         // Parse the leading portion of `input` as a timestamp described by
         // `format`, filling `result` with the broken-down time.  `format` uses
         // POSIX strptime(3) conversions (e.g. "%Y-%m-%d %H:%M:%S"); only the

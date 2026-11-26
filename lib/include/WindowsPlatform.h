@@ -30,6 +30,7 @@ namespace dqvn
         bool make_file_private(const std::string& path) const override;
         bool file_is_private(const std::string& path) const override;
         bool is_root() const override;
+        bool stdout_is_terminal() const override;
         size_t strptime(const std::string& input,
                         const std::string& format,
                         struct tm& result) const override;

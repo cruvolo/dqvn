@@ -263,6 +263,12 @@ namespace dqvn
         return ::geteuid() == 0;
     }
 
+    bool
+    PosixPlatform::stdout_is_terminal() const
+    {
+        return ::isatty(STDOUT_FILENO) != 0;
+    }
+
     // The BSD-origin timegm() extension is provided by both glibc and macOS
     // libc: like mktime() but computed in UTC, never consulting the local
     // timezone.  It normalizes out-of-range fields, fills in tm_wday/tm_yday,
