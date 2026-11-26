@@ -5,6 +5,7 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/program_options.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -25,6 +27,7 @@
 #include <Message.h>
 #include <OutboundConnectionManager.h>
 #include <PeerCache.h>
+#include <Platform.h>
 #include <PublicIpAddress.h>
 #include <Qso.h>
 #include <Util.h>
@@ -93,7 +96,8 @@ print_usage(std::ostream& os)
           "Commands:\n"
           "  version          print version information\n"
           "  test-connection  connect to a peer from the cache\n"
-          "  test-submission  build QSO submissions and print them as JSON\n";
+          "  test-submission  build QSO submissions and print them as JSON\n"
+          "  show-peers       report the known peers and where each was learned\n";
 }
 
 // The "version" command and the --version alias: prints the client name and
@@ -228,6 +232,53 @@ test_submission_command(const po::variables_map& vm,
         Log::fatal() << "error: " << e.what();
         return EXIT_FAILURE;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers shared by the commands that dial a node
+// ---------------------------------------------------------------------------
+
+// Fill `state` with the identity this client connects as: the configured
+// client id, the active network, the message-history limits that turn away a
+// duplicated or replayed message, and the signing keypair.  Every DQVN client
+// message is signed and clientHello_v1 carries the client's public key, so a
+// client with no usable signing keypair would send a hello the node must
+// reject: both an absent keypair and one that cannot be loaded are
+// configuration errors, reported here (returning false) rather than warned
+// about after a connection attempt.  `command` names the calling command in
+// those messages.
+bool
+build_client_state(dqvn::ComponentState& state,
+                   const dqvn::config::Config& cfg,
+                   const dqvn::config::Network& network,
+                   const std::string& command)
+{
+    // Unrecoverable validation failures must stop the process instead of unwinding through Asio
+    // handlers, which would swallow the exception and keep running with invalid state.
+    state.set_fatal_error_handler([](const std::string& reason) {
+        Log::fatal() << "client stopping: " << reason;
+        Log::flush();
+        std::_Exit(EXIT_FAILURE);
+    });
+    state.set_network(network.name);
+    // Remember recently accepted message ids and nonces so a duplicate or
+    // replay from the node is refused.  In memory only; 0 disables a field.
+    state.set_message_history_limits(cfg.client_num_message_ids_tracked(),
+                                     cfg.client_num_nonces_tracked());
+    if (cfg.client_key_pair().empty()) {
+        Log::fatal() << command
+                     << ": no client keypair configured; clientHello_v1 requires a signing keypair";
+        return false;
+    }
+    try {
+        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::load_private_key_pem(cfg.client_key_pair()));
+        state.set_keypair(std::move(kp));
+    } catch (const std::exception& e) {
+        Log::fatal() << command << ": failed to load client keypair: " << e.what();
+        return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -459,35 +510,8 @@ test_connection_command(const po::variables_map& vm,
 
     // Build the client's ComponentState from the config identity.
     dqvn::ComponentState client_state(cfg.client_id());
-    // Unrecoverable validation failures must stop the process instead of unwinding through Asio
-    // handlers, which would swallow the exception and keep running with invalid state.
-    client_state.set_fatal_error_handler([](const std::string& reason) {
-        Log::fatal() << "client stopping: " << reason;
-        Log::flush();
-        std::_Exit(EXIT_FAILURE);
-    });
-    client_state.set_network(active->name);
-    // Remember recently accepted message ids and nonces so a duplicate or
-    // replay from the node is refused.  In memory only; 0 disables a field.
-    client_state.set_message_history_limits(
-        cfg.client_num_message_ids_tracked(),
-        cfg.client_num_nonces_tracked());
-    // Every DQVN client message is signed, and clientHello_v1 carries the client's public key, so a
-    // client without a usable signing keypair would send a hello the node must reject.  Both an absent
-    // keypair and one that cannot be loaded are configuration errors: fail before any connection attempt
-    // rather than warn and continue.
-    if (cfg.client_key_pair().empty()) {
-        Log::fatal() << "test-connection: no client keypair configured; clientHello_v1 requires a signing keypair";
+    if (!build_client_state(client_state, cfg, *active, "test-connection"))
         return EXIT_FAILURE;
-    }
-    try {
-        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::load_private_key_pem(cfg.client_key_pair()));
-        client_state.set_keypair(std::move(kp));
-    } catch (const std::exception& e) {
-        Log::fatal() << "test-connection: failed to load client keypair: " << e.what();
-        return EXIT_FAILURE;
-    }
 
     // Create an io_context and run the outbound connection manager.
     boost::asio::io_context io;
@@ -565,6 +589,622 @@ test_connection_command(const po::variables_map& vm,
     return connected ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
+// ---------------------------------------------------------------------------
+// "show-peers" command
+// ---------------------------------------------------------------------------
+
+// How a peer was learned during this run.  Every source the report can name is
+// listed here, and the label each one prints is spelled once, in
+// peer_source_name():
+//
+//   cache     loaded from the peer cache on disk
+//   dns       newly discovered from DNS on this run
+//   fallback  newly discovered from the config's fallback seeds on this run
+//   irc       newly discovered on the IRC discovery channel on this run
+//   node      newly learned from the node's nodeDiscoveryResp_v1 on this run
+enum class PeerSource {
+    cache,
+    dns,
+    fallback,
+    irc,
+    node
+};
+
+// The label a source is reported under, in the table's SOURCE column and in
+// the JSON "source" field.
+const char*
+peer_source_name(PeerSource source)
+{
+    switch (source) {
+    case PeerSource::cache:    return "cache";
+    case PeerSource::dns:      return "dns";
+    case PeerSource::fallback: return "fallback";
+    case PeerSource::irc:      return "irc";
+    case PeerSource::node:     return "node";
+    }
+    // Unreachable: every enumerator is covered above.  Kept to satisfy the
+    // compiler's return-value check.
+    return "unknown";
+}
+
+// The source of every peer and identity the peer cache has been seen to hold
+// during this run, keyed the way the cache keys its entries: address and port
+// for a peer, id for an identity-only record (a node whose id is known but
+// whose listening address is not).
+struct PeerSources
+{
+    std::map<dqvn::Peer, PeerSource> peers;
+    std::map<std::string, PeerSource> identities;
+};
+
+// Label everything in `cache` that carries no label yet with `source`.  Called
+// once before discovery runs and again after each step of it, so the first
+// step to produce a peer owns its label: a peer both DNS and IRC yield is
+// reported as "dns", and a peer the cache was loaded with stays "cache".  No
+// label is ever replaced, which is what makes the order of those calls the
+// rule.
+void
+label_new_peers(const dqvn::PeerCache& cache, const std::string& network,
+                PeerSource source, PeerSources& sources)
+{
+    for (const auto& entry : cache.peers_with_info(network))
+        sources.peers.emplace(entry.first, source);
+    for (const auto& entry : cache.identities(network))
+        sources.identities.emplace(entry.first, source);
+}
+
+// The source recorded for `key`.  A key the last label pass did not see is
+// reported as "cache": every peer the cache holds has been labelled by then,
+// and that label is the closest thing to the truth if one ever is not.
+template <typename Key>
+PeerSource
+source_of(const std::map<Key, PeerSource>& sources, const Key& key)
+{
+    const auto it = sources.find(key);
+    return it != sources.end() ? it->second : PeerSource::cache;
+}
+
+// One peer as the command reports it: where to reach it (both null for an
+// identity-only record), its node id when known, whether a public key is
+// cached for it, where it was learned during this run, and whether a
+// connection to it has ever succeeded.
+struct PeerRow
+{
+    std::optional<std::string> ip;
+    std::optional<uint16_t> port;
+    std::optional<std::string> id;
+    bool has_key = false;
+    PeerSource source = PeerSource::cache;
+    bool success = false;
+};
+
+// The peers to report, in cache order: every address-keyed peer by ascending
+// address and port, then every identity-only record by ascending id.
+std::vector<PeerRow>
+collect_peer_rows(const dqvn::PeerCache& cache, const std::string& network,
+                  const PeerSources& sources)
+{
+    const std::map<dqvn::Peer, dqvn::PeerInfo> peers =
+        cache.peers_with_info(network);
+    const std::map<std::string, dqvn::PeerInfo> identities =
+        cache.identities(network);
+
+    // The ids already reported at an address, so the identity pass below does
+    // not name the same node a second time as an identity-only record.
+    std::set<std::string> addressed_ids;
+    for (const auto& entry : peers) {
+        if (!entry.second.id.empty())
+            addressed_ids.insert(entry.second.id);
+    }
+
+    std::vector<PeerRow> rows;
+    rows.reserve(peers.size() + identities.size());
+    for (const auto& entry : peers) {
+        const dqvn::PeerInfo& info = entry.second;
+        PeerRow row;
+        row.ip = entry.first.address.to_string();
+        row.port = entry.first.port;
+        if (!info.id.empty())
+            row.id = info.id;
+        row.has_key = !info.pubkey.empty();
+        row.source = source_of(sources.peers, entry.first);
+        row.success = info.connectSuccessCount > 0;
+        rows.push_back(std::move(row));
+    }
+    for (const auto& entry : identities) {
+        if (addressed_ids.count(entry.first) != 0)
+            continue;
+        const dqvn::PeerInfo& info = entry.second;
+        PeerRow row;
+        if (!info.id.empty())
+            row.id = info.id;
+        row.has_key = !info.pubkey.empty();
+        row.source = source_of(sources.identities, entry.first);
+        row.success = info.connectSuccessCount > 0;
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+// Write the "+---+---+" rule that opens, separates and closes a table's rows,
+// one dash-run per column: its content width plus one space of padding on
+// either side.
+void
+write_table_rule(std::ostream& os, const std::vector<std::size_t>& widths)
+{
+    os << '+';
+    for (const std::size_t width : widths)
+        os << std::string(width + 2, '-') << '+';
+    os << '\n';
+}
+
+// Write one table row: each cell padded out to its column's width and
+// separated by '|'.
+void
+write_table_row(std::ostream& os, const std::vector<std::string>& cells,
+                const std::vector<std::size_t>& widths)
+{
+    os << '|';
+    for (std::size_t i = 0; i < cells.size(); ++i)
+        os << ' ' << cells[i] << std::string(widths[i] - cells[i].size(), ' ')
+           << " |";
+    os << '\n';
+}
+
+// Print `rows` as an ASCII table, one line per peer, with the columns IP,
+// PORT, ID, SOURCE, HASKEY and SUCCESS.  A value that is not known -- the
+// address of an identity-only record, the id of a peer that has not been
+// identified -- is printed as "-", so that no cell is empty and every column
+// keeps its width.
+void
+print_peer_table(std::ostream& os, const std::vector<PeerRow>& rows)
+{
+    static const char* const kHeaders[] = {
+        "IP", "PORT", "ID", "SOURCE", "HASKEY", "SUCCESS"
+    };
+    constexpr std::size_t kColumns = sizeof(kHeaders) / sizeof(kHeaders[0]);
+
+    std::vector<std::vector<std::string>> cells;
+    cells.reserve(rows.size() + 1);
+    cells.emplace_back(kHeaders, kHeaders + kColumns);
+    for (const PeerRow& row : rows) {
+        cells.push_back({
+            row.ip.value_or("-"),
+            row.port ? std::to_string(*row.port) : std::string("-"),
+            row.id.value_or("-"),
+            peer_source_name(row.source),
+            row.has_key ? "yes" : "no",
+            row.success ? "yes" : "no",
+        });
+    }
+
+    // A column is as wide as its widest cell (the header included).
+    std::vector<std::size_t> widths(kColumns, 0);
+    for (const std::vector<std::string>& cells_row : cells) {
+        for (std::size_t i = 0; i < kColumns; ++i)
+            widths[i] = std::max(widths[i], cells_row[i].size());
+    }
+
+    write_table_rule(os, widths);
+    write_table_row(os, cells[0], widths);
+    write_table_rule(os, widths);
+    for (std::size_t i = 1; i < cells.size(); ++i)
+        write_table_row(os, cells[i], widths);
+    write_table_rule(os, widths);
+}
+
+// Print `rows` as the JSON array of peer objects, each with the fields ip,
+// port, id, source, hasKey and success.  A value that is not known is null
+// (never an empty string), and port is a number, so a consumer can tell
+// "unknown" from a value.  The field order matches the table's column order,
+// and the array is empty when no peer is known.
+void
+print_peer_json(std::ostream& os, const std::vector<PeerRow>& rows)
+{
+    nlohmann::ordered_json array = nlohmann::ordered_json::array();
+    for (const PeerRow& row : rows) {
+        nlohmann::ordered_json entry;
+        entry["ip"] = row.ip ? nlohmann::ordered_json(*row.ip)
+                             : nlohmann::ordered_json(nullptr);
+        entry["port"] = row.port ? nlohmann::ordered_json(*row.port)
+                                 : nlohmann::ordered_json(nullptr);
+        entry["id"] = row.id ? nlohmann::ordered_json(*row.id)
+                             : nlohmann::ordered_json(nullptr);
+        entry["source"] = peer_source_name(row.source);
+        entry["hasKey"] = row.has_key;
+        entry["success"] = row.success;
+        array.push_back(std::move(entry));
+    }
+    os << array.dump(2) << "\n";
+}
+
+// The first peer in `peers` that is not this component itself, in cache order
+// (ascending address and port), or nullopt when the map is empty or holds only
+// self peers.
+std::optional<dqvn::Peer>
+first_dialable_peer(const std::map<dqvn::Peer, dqvn::PeerInfo>& peers)
+{
+    for (const auto& entry : peers) {
+        if (!entry.second.self)
+            return entry.first;
+    }
+    return std::nullopt;
+}
+
+// The options accepted by the "show-peers" command: the two output-mode
+// overrides, which are mutually exclusive.
+po::options_description
+show_peers_options()
+{
+    po::options_description desc("show-peers options");
+    desc.add_options()
+        ("json", "print the peers as JSON (the default when standard output is not a terminal)")
+        ("table", "print the peers as a table (the default when standard output is a terminal)");
+    return desc;
+}
+
+void
+print_show_peers_usage(std::ostream& os)
+{
+    os << "Usage: dqvn-client show-peers [options]\n"
+          "\n"
+          "Run peer discovery (DNS, fallback seeds, IRC), connect to a node,\n"
+          "ask it for the peers it knows, and report every peer known: the ones\n"
+          "just discovered, the ones loaded from the peer cache, and the ones\n"
+          "the node named.  Each peer is reported with its address, port, node\n"
+          "id when known, how it was learned, whether a key is cached for it,\n"
+          "and whether a connection to it has ever succeeded.\n"
+          "\n"
+          "The cached peers are tried in turn until one answers: a peer that\n"
+          "cannot be connected to, or that accepts the connection and then says\n"
+          "nothing, is left for the next one.\n"
+          "\n"
+          "The report goes to standard output and the run's log to standard error,\n"
+          "so the report alone can be piped to a program.  The report is a table\n"
+          "when standard output is a terminal and JSON otherwise, unless --table\n"
+          "or --json forces one.  A value that is not known -- the address of a\n"
+          "node known only by id, the id of a peer that has not been identified --\n"
+          "is null in the JSON and \"-\" in the table.\n"
+          "\n"
+          "The exit status is non-zero when no node could be reached and asked,\n"
+          "though the peers known locally are then reported all the same.\n"
+          "\n"
+       << show_peers_options()
+       << "  --help               print this help message and exit\n";
+}
+
+// The option keys the "show-peers" command accepts.
+std::set<std::string>
+show_peers_option_names()
+{
+    std::set<std::string> names;
+    const po::options_description desc = show_peers_options();
+    for (const auto& opt : desc.options())
+        names.insert(opt->long_name());
+    return names;
+}
+
+// How long one peer gets in the "show-peers" sweep: dialing it (whose own
+// timeouts the manager enforces from the configuration) and then waiting for
+// its nodeDiscoveryResp_v1.  A peer that accepts a connection and then says
+// nothing costs this much before the next peer is tried.
+constexpr std::chrono::seconds kPeerExchangeTimeout(10);
+
+// The ceiling on the whole sweep over the cached peers: however many are tried,
+// the command reports what it has and exits once this much time has passed.
+constexpr std::chrono::seconds kNodeExchangeTimeout(60);
+
+// The next peer to dial out of `remaining`, the peers the sweep has not tried
+// yet: the manager's own choice among them when it has one (it prefers a peer
+// that has never been attempted), otherwise the first in cache order.  The
+// fallback covers the peers a recent failure's backoff is holding back -- the
+// sweep is trying to reach a node now, so a peer is not passed over for a delay
+// it is serving -- and a peer this component marked as itself is never picked,
+// which is what the nullopt answers when only self peers remain.
+std::optional<dqvn::Peer>
+next_peer_to_try(const std::map<dqvn::Peer, dqvn::PeerInfo>& remaining)
+{
+    const std::optional<std::pair<dqvn::Peer, dqvn::PeerInfo>> selected =
+        dqvn::PeerSelection::select(remaining, dqvn::now());
+    if (selected)
+        return selected->first;
+    return first_dialable_peer(remaining);
+}
+
+// End whatever connection `mgr` holds -- a goodbye_v1 when one is established,
+// nothing when the manager is between attempts -- and drain the write and the
+// socket close, so the teardown finishes before the manager is used again.  The
+// io_context is restarted first: a run loop that ran out of work leaves it
+// stopped, and the "show-peers" sweep, which closes a connection between every
+// pair of peers it tries, drives the one context throughout.
+void
+close_and_drain(dqvn::OutboundConnectionManager& mgr,
+                boost::asio::io_context& io)
+{
+    mgr.close_with_goodbye("peer list requested", false);
+    io.restart();
+    io.run();
+}
+
+// The "show-peers" command: report the peers the client knows and where each
+// was learned.  The run is: label what the peer cache holds, run peer
+// discovery (unless --no-discovery), dial the cached peers in turn until one
+// answers with the peers it knows (nodeDiscoveryReq_v1/nodeDiscoveryResp_v1),
+// label what that response added, then print the result.  Every step is
+// best-effort and the report is printed whatever happened, so a network that is
+// down still shows what is known locally and why the rest is missing.
+int
+show_peers_command(const po::variables_map& vm,
+                   dqvn::PeerCache& peer_cache,
+                   const dqvn::config::Config& cfg,
+                   const std::optional<dqvn::config::Network>& active)
+{
+    // -----------------------------------------------------------------------
+    // 1. Choose the output mode
+    // -----------------------------------------------------------------------
+    if (vm.count("json") && vm.count("table")) {
+        Log::fatal() << "cannot use --json and --table options together";
+        return EXIT_FAILURE;
+    }
+    // With neither option the mode follows standard output: a terminal gets the
+    // table, a pipe or a file (a program reading the command's output, or a
+    // test capturing it) the JSON.  main() has already pointed the log at
+    // standard error, so the report written below is the only thing on standard
+    // output.
+    const bool as_json = vm.count("json") ? true
+                       : vm.count("table") ? false
+                       : !dqvn::Platform::instance().stdout_is_terminal();
+
+    if (!active) {
+        Log::fatal() << "show-peers: no active network profile";
+        return EXIT_FAILURE;
+    }
+
+    const std::string network = active->name;
+
+    // -----------------------------------------------------------------------
+    // 2. What the cache holds, then peer discovery
+    // -----------------------------------------------------------------------
+    // Every cached peer is labelled "cache" first, then each discovery step
+    // labels only what it added, so a peer keeps the label of the first source
+    // that produced it in this run (see label_new_peers).
+    PeerSources sources;
+    label_new_peers(peer_cache, network, PeerSource::cache, sources);
+
+    const bool discovery_disabled = vm.count("no-discovery") > 0;
+    if (discovery_disabled) {
+        Log::info() << "show-peers: peer discovery disabled (--no-discovery)";
+    } else {
+        Log::info() << "show-peers: running peer discovery (DNS, fallback seeds, IRC)";
+
+        // The three methods run in the order run_peer_discovery() uses, each
+        // best-effort and each gated on its settings being present at all, as
+        // dqvn::seed_peers() gates the first two.
+        if (!active->peer_discovery_dns.empty()) {
+            dqvn::add_dns_peers(peer_cache, network, active->peer_discovery_dns,
+                                static_cast<uint16_t>(active->default_node_port));
+        }
+        label_new_peers(peer_cache, network, PeerSource::dns, sources);
+
+        if (!active->fallback_seeds.empty())
+            dqvn::add_fallback_seeds(peer_cache, network, active->fallback_seeds);
+        label_new_peers(peer_cache, network, PeerSource::fallback, sources);
+
+        discovery_irc(peer_cache, *active);
+        label_new_peers(peer_cache, network, PeerSource::irc, sources);
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. Dial the cached peers until one answers
+    // -----------------------------------------------------------------------
+    // A node exchange that does not complete leaves the report short of
+    // whatever a node knows, which the exit status has to say.
+    std::string node_error;
+
+    // The peers to try, keyed as the cache keys them.  A peer the cache marks
+    // as this component itself is never dialed, so a cache holding only self
+    // peers leaves nothing to ask (see next_peer_to_try).
+    std::map<dqvn::Peer, dqvn::PeerInfo> remaining =
+        peer_cache.peers_with_info(network);
+
+    if (!next_peer_to_try(remaining)) {
+        Log::warn() << "show-peers: no peer to ask for the peers it knows";
+        node_error = "no peer to connect to";
+    } else {
+        dqvn::ComponentState client_state(cfg.client_id());
+        if (!build_client_state(client_state, cfg, *active, "show-peers"))
+            return EXIT_FAILURE;
+
+        boost::asio::io_context io;
+        auto mgr = std::make_shared<dqvn::OutboundConnectionManager>(
+            io, peer_cache, network);
+        mgr->set_write_limits(
+            static_cast<std::size_t>(cfg.client_write_queue_max_bytes()),
+            static_cast<std::size_t>(cfg.client_write_queue_max_frames()));
+
+        // The manager merges the response into the peer cache before calling
+        // this, so everything the cache gained since the last label pass came
+        // from the node.  The response also ends the attempt it arrived on.
+        bool got_response = false;
+        mgr->set_node_discovery_resp_handler(
+            [&](const std::vector<dqvn::NodeInfo>& nodes) {
+                label_new_peers(peer_cache, network, PeerSource::node, sources);
+                Log::info() << "show-peers: node reported " << nodes.size()
+                            << " peer entries";
+                got_response = true;
+            });
+
+        // The sweep's state.  The peers it has still to try, and what the
+        // attempt in progress has done so far -- which the handlers below read
+        // and write while the wait between them drives the io_context.
+        const std::chrono::steady_clock::time_point sweep_deadline =
+            std::chrono::steady_clock::now() + kNodeExchangeTimeout;
+        std::string target_str;       // the peer being tried, for the log
+        bool attempt_over = false;    // it cannot answer now
+        bool connected = false;       // its connection came up
+
+        // A connection that ends on its own -- the peer hung up, or a keepalive
+        // probe failed -- cannot answer either, so the attempt is over then too.
+        // A connection this command ends itself does not call this: the owner
+        // already knows (see DisconnectHandler).
+        mgr->set_disconnect_handler([&](const std::string& reason) {
+            Log::info() << "show-peers: connection to " << target_str
+                        << " ended: " << reason;
+            attempt_over = true;
+        });
+
+        // Sweep the cached peers until one answers.  A peer that cannot be
+        // connected to is done with at once; a peer that accepts the connection
+        // and then says nothing is given kPeerExchangeTimeout and then left for
+        // the next one.  The sweep ends when a response arrives, when no peer is
+        // left to try, or when its budget is spent, so the command always
+        // reports and exits.  The manager is reused across the attempts: a
+        // start() after the previous one ended is a fresh pass, and each pass
+        // dials the peer chosen here (set_target_peer) and no other.
+        int tried = 0;
+        bool any_connected = false;
+
+        while (!got_response && !remaining.empty()
+               && std::chrono::steady_clock::now() < sweep_deadline) {
+            const std::optional<dqvn::Peer> target = next_peer_to_try(remaining);
+            if (!target)
+                break;  // nothing left but this component's own identities
+            remaining.erase(*target);
+            ++tried;
+
+            target_str = dqvn::format_address_port(target->address.to_string(),
+                                                   target->port);
+            attempt_over = false;
+            connected = false;
+            Log::info() << "show-peers: trying " << target_str;
+
+            mgr->set_target_peer(*target);
+            mgr->start(client_state,
+                       dqvn::ConnectionType::client,
+                       "dqvn-client-show-peers",
+                       active->to_json(),
+                       static_cast<uint32_t>(cfg.client_max_retries()),
+                       cfg.client_tcp_timeout(),
+                       cfg.client_max_clock_skew(),
+                       cfg.client_hello_timeout(),
+                       // No periodic discovery: this command sends the one
+                       // request it waits for itself, so exactly one exchange
+                       // happens per connection.
+                       0,
+                       cfg.client_idle_ping_timeout(),
+                       cfg.client_pong_timeout(),
+                       [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+                           const std::string remote_id,
+                           const std::string error_msg) {
+                           if (!error_msg.empty()) {
+                               // The manager has logged why the peer was not
+                               // reached; this attempt is simply over.
+                               attempt_over = true;
+                               return;
+                           }
+                           connected = true;
+                           Log::info() << "show-peers: connected to " << remote_id;
+
+                           // Ask for the peers the node knows.
+                           // nodeDiscoveryReq_v1 is one-hop: it is addressed to
+                           // the node this client is connected to, not to the
+                           // broadcast wildcard, and is never relayed onward.
+                           // reqCount matches what the manager's own periodic
+                           // discovery asks for.
+                           try {
+                               auto payload =
+                                   std::make_unique<dqvn::NodeDiscoveryReqPayload>();
+                               payload->reqCount = 32;
+
+                               dqvn::Message msg(
+                                   std::move(payload),
+                                   client_state,
+                                   remote_id,
+                                   dqvn::now() + 30);
+
+                               mgr->send_message(msg);
+                               Log::info() << "show-peers: nodeDiscoveryReq_v1 sent to "
+                                           << remote_id;
+                           } catch (const std::exception& e) {
+                               Log::error() << "show-peers: failed to send nodeDiscoveryReq_v1: "
+                                            << e.what();
+                               attempt_over = true;
+                           }
+                       });
+
+            // Drive this attempt until it answers, is known not to be going to,
+            // or runs out of its own time (or the sweep's).  The io_context is
+            // restarted first: a run loop that ran out of work -- which is how a
+            // failed attempt ends -- leaves it stopped, and this sweep drives
+            // the one context across every peer it tries.
+            io.restart();
+            const std::chrono::steady_clock::time_point peer_deadline =
+                std::chrono::steady_clock::now() + kPeerExchangeTimeout;
+            while (!got_response && !attempt_over
+                   && std::chrono::steady_clock::now() < peer_deadline
+                   && std::chrono::steady_clock::now() < sweep_deadline) {
+                io.run_for(std::chrono::milliseconds(100));
+            }
+
+            if (got_response)
+                break;
+
+            if (connected)
+                any_connected = true;
+
+            // The attempt did not end on its own -- no failure to connect, no
+            // goodbye from the peer -- so the wait ended it.  Say which deadline
+            // did it; a peer that accepted the connection and then said nothing
+            // is the common case by far.
+            if (!attempt_over) {
+                if (std::chrono::steady_clock::now() >= peer_deadline)
+                    Log::warn() << "show-peers: no answer from " << target_str
+                                << " within " << kPeerExchangeTimeout.count() << "s";
+                else
+                    Log::warn() << "show-peers: no answer from " << target_str
+                                << ": the sweep ran out of time";
+            }
+
+            // End this attempt -- a goodbye when the connection came up -- and
+            // drain the teardown before the next peer is dialed on the manager.
+            close_and_drain(*mgr, io);
+        }
+
+        if (got_response) {
+            // The connection that answered is still up: end it politely.
+            close_and_drain(*mgr, io);
+        } else {
+            if (any_connected)
+                node_error = "no node answered";
+            else if (tried > 0)
+                node_error = "no peer could be connected to";
+            else
+                node_error = "no peer to connect to";
+
+            Log::warn() << "show-peers: no node answered after " << tried
+                        << " peer" << (tried == 1 ? "" : "s");
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. Report
+    // -----------------------------------------------------------------------
+    const std::vector<PeerRow> rows = collect_peer_rows(peer_cache, network, sources);
+    if (as_json)
+        print_peer_json(std::cout, rows);
+    else
+        print_peer_table(std::cout, rows);
+
+    Log::info() << "show-peers: " << rows.size() << " peer" << (rows.size() == 1 ? "" : "s")
+                << " reported";
+
+    if (!node_error.empty()) {
+        Log::warn() << "show-peers: incomplete report: " << node_error;
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+
 } // namespace
 
 int
@@ -579,6 +1219,7 @@ main(int argc, char* argv[])
     po::options_description opts = command_line_options();
     opts.add(test_submission_options());
     opts.add(test_connection_options());
+    opts.add(show_peers_options());
 
     po::positional_options_description pos;
     pos.add("command", 1);
@@ -625,6 +1266,8 @@ main(int argc, char* argv[])
             print_test_connection_usage(std::cout);
         else if (command == "test-submission")
             print_test_submission_usage(std::cout);
+        else if (command == "show-peers")
+            print_show_peers_usage(std::cout);
         else
             print_usage(std::cout);
         return EXIT_SUCCESS;
@@ -635,6 +1278,7 @@ main(int argc, char* argv[])
     // mistake rather than something to silently ignore.
     const std::set<std::string> allowed_ts = test_submission_option_names();
     const std::set<std::string> allowed_tc = test_connection_option_names();
+    const std::set<std::string> allowed_sp = show_peers_option_names();
     for (const auto& entry : vm) {
         const std::string& key = entry.first;
         if (key == "command" || key == "help" || key == "version"
@@ -644,7 +1288,8 @@ main(int argc, char* argv[])
             continue;
         const bool valid =
             (command == "test-submission" && allowed_ts.count(key)) ||
-            (command == "test-connection" && allowed_tc.count(key));
+            (command == "test-connection" && allowed_tc.count(key)) ||
+            (command == "show-peers" && allowed_sp.count(key));
         if (!valid) {
             Log::fatal() << "error: option --" << key << " is not valid for the \""
                       << command << "\" command";
@@ -656,7 +1301,7 @@ main(int argc, char* argv[])
     // fast instead of first spending up to the discovery timeout on the
     // network.
     if (command != "version" && command != "test-submission"
-        && command != "test-connection") {
+        && command != "test-connection" && command != "show-peers") {
         Log::fatal() << "error: unknown command \"" << command << "\"";
         print_usage(std::cerr);
         return EXIT_FAILURE;
@@ -713,9 +1358,13 @@ main(int argc, char* argv[])
     // Restore the default logging setup: records at info level and above go to
     // standard output.  The global --trace, --debug, and --quiet options move
     // the floor down to trace, debug, or up to warn respectively.  When
-    // multiple are given, the more restrictive level wins.
+    // multiple are given, the more restrictive level wins.  show-peers is the
+    // one command whose standard output carries a result of its own (the peer
+    // report, see show_peers_command()): its log goes to standard error, so the
+    // report is never interleaved with it.
     Log::Config config;
-    config.console = Log::Console::Stdout;
+    config.console = (command == "show-peers") ? Log::Console::Stderr
+                                               : Log::Console::Stdout;
     if (vm.count("quiet"))
         config.min_severity = dqvn::Severity::warn;
     else if (vm.count("debug"))
@@ -813,6 +1462,8 @@ main(int argc, char* argv[])
 
     if (command == "test-connection")
         return test_connection_command(vm, peer_cache, *cfg, active);
+    if (command == "show-peers")
+        return show_peers_command(vm, peer_cache, *cfg, active);
 
     return test_submission_command(vm, *cfg);
 }

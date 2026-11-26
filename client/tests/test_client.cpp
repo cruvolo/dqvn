@@ -1315,6 +1315,642 @@ TestConnectionKeypairSuite::testUnloadableKeypairFatal()
     CPPUNIT_ASSERT(!contains(r.out, "outbound connection manager: attempting"));
 }
 
+// ---------------------------------------------------------------------------
+// "show-peers" command
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+// The bucket geometry and hash profile the show-peers tests configure.  A node
+// validates a peer's hello networkParams against its own configured profile --
+// the network name, the bucket size and count, and each overlapping hash
+// profile's algorithm and parameters -- so a fake node has to advertise exactly
+// what the test's configuration holds.  One set of values is written two ways
+// below: as the configuration file the client loads, and as the networkParams
+// JSON the fake node sends.
+constexpr int kShowPeersBucketSizeMin = 5;
+constexpr int kShowPeersNumBuckets = 3;
+
+// The networkParams a node on that network advertises in its nodeHello_v1.
+nlohmann::json
+show_peers_node_params()
+{
+    nlohmann::json params;
+    params["name"] = "test";
+    params["bucketSize_min"] = kShowPeersBucketSizeMin;
+    params["numBuckets"] = kShowPeersNumBuckets;
+    params["hashProfiles"] = nlohmann::json::array();
+    params["hashProfiles"].push_back({
+        {"first_year", 0},
+        {"last_year", 2026},
+        {"algorithm", "argon2id"},
+        {"params",
+         {{"version", "1.3"},
+          {"iterations", 2},
+          {"memory_mib", 512},
+          {"parallelism", 4},
+          {"salt", kStandardSalt2026}}},
+    });
+    return params;
+}
+
+// The configuration file the show-peers tests run the client against: the
+// "test" network with the geometry above, `port` as its default node port, and
+// the peer discovery settings given.  There is no IRC block, so a discovery run
+// does not try to reach a server: an empty peerDiscoveryDNS seeds nothing, and
+// the absent IRC settings are reported and skipped.
+std::string
+show_peers_config(int port,
+                  const std::string& peer_discovery_dns = std::string(),
+                  const std::vector<std::string>& fallback_seeds = {})
+{
+    nlohmann::json profile = show_peers_node_params();
+    profile["defaultNodePort"] = port;
+    if (!peer_discovery_dns.empty())
+        profile["peerDiscoveryDNS"] = peer_discovery_dns;
+    if (!fallback_seeds.empty())
+        profile["fallbackSeeds"] = fallback_seeds;
+
+    nlohmann::json doc;
+    doc["network"] = "test";
+    doc["networks"] = nlohmann::json::array({profile});
+    return doc.dump(2) + "\n";
+}
+
+// Write a peer cache into the config home at `home_path`, the file the client
+// loads at startup (config_directory()/peer-cache.json).
+void
+write_peer_cache(const std::string& home_path, const std::string& contents)
+{
+    std::filesystem::create_directories(home_path + "/dqvn");
+    std::ofstream cache(home_path + "/dqvn/peer-cache.json");
+    cache << contents;
+}
+
+// The peer cache entry naming one address:port, as the client's cache file
+// spells it.
+std::string
+peer_cache_entry(const std::string& address, uint16_t port)
+{
+    return "{ \"test\": [ { \"address\": \"" + address + "\", \"port\": "
+           + std::to_string(port) + " } ] }\n";
+}
+
+// The entry in a show-peers JSON report whose `field` is `value`.  A report is
+// looked up by a value a test can name -- the peer's id, say -- rather than by
+// position, so a test does not depend on the order peers are reported in.
+nlohmann::json
+find_report_entry(const nlohmann::json& report, const std::string& field,
+                  const nlohmann::json& value)
+{
+    CPPUNIT_ASSERT(report.is_array());
+    for (const nlohmann::json& entry : report) {
+        if (entry.contains(field) && entry[field] == value)
+            return entry;
+    }
+    CPPUNIT_FAIL("no report entry with " + field + " = " + value.dump());
+    return nlohmann::json();  // unreachable: CPPUNIT_FAIL throws
+}
+
+// The id the fake node below presents, so a test can name the entry the client
+// reports for the node it dialed.
+constexpr const char* kFakeNodeId = "N_fakenode1";
+
+// A node that plays one client the way a real node does: it speaks first with
+// its nodeHello_v1, reads the clientHello_v1, answers the
+// nodeDiscoveryReq_v1 with the peers it was given, and holds the connection
+// until the client hangs up.  A client under test reaches it through the peer
+// cache entry the test writes, so a whole show-peers run -- dial, request,
+// response, report -- happens against it with no network in sight.  With
+// `answer` false it stops after the handshake instead, saying nothing at all:
+// the node that accepts a connection and then never replies.
+class FakeNode
+{
+public:
+    // Serve `peers` from a loopback listener on `port` -- 0 for a port the
+    // kernel chooses, or a port of the caller's below the ephemeral range, so
+    // this peer is tried before one on an ephemeral port (see the sweep tests).
+    // `network_params` is what the client validates the hello against, so it
+    // must match the configuration that client loads (see
+    // show_peers_node_params).
+    // `id` is the node identity this fake presents.  Two fake nodes in one
+    // test need different ids: the client pins an identity's key on first use,
+    // so the same id from two keypairs is refused as a mismatch.
+    FakeNode(const std::vector<dqvn::NodeInfo>& peers,
+             const nlohmann::json& network_params,
+             bool answer = true,
+             uint16_t port = 0,
+             const std::string& id = kFakeNodeId)
+        : listener_(AF_INET, port)
+        , state_(id)
+        , network_params_(network_params)
+        , answer_(answer)
+    {
+        state_.set_keypair(std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate()));
+        thread_ = std::thread([this, peers]() { serve(peers); });
+    }
+
+    // Joining in the destructor keeps a failed assertion -- which unwinds past
+    // the test's own join -- from running into std::thread's terminate.
+    ~FakeNode() { join(); }
+
+    FakeNode(const FakeNode&) = delete;
+    FakeNode& operator=(const FakeNode&) = delete;
+
+    // The port the listener bound, which is the address:port a test seeds the
+    // client's peer cache with.
+    uint16_t port() const { return listener_.port(); }
+
+    // Wait for the serving thread to end.  It ends when the client closes the
+    // connection, or when no client appears within its timeout, so it cannot
+    // outlive a run that failed early.  A test calls this before reading what
+    // the node saw.
+    void join()
+    {
+        if (thread_.joinable())
+            thread_.join();
+    }
+
+    // True when the request the client sent was a nodeDiscoveryReq_v1.
+    bool saw_discovery_request() const { return saw_discovery_request_; }
+
+    // The id the client presented in its hello, empty when no client connected.
+    std::string client_id() const { return client_id_; }
+
+private:
+    void serve(std::vector<dqvn::NodeInfo> peers);
+
+    // Long enough that a client which is going to connect has connected, short
+    // enough that a test which never gets one still finishes.
+    static constexpr int kTimeoutMs = 15000;
+
+    dqvn_test::TcpListener listener_;
+    dqvn::ComponentState state_;
+    nlohmann::json network_params_;
+    bool answer_ = true;
+    bool saw_discovery_request_ = false;
+    std::string client_id_;
+    std::thread thread_;
+};
+
+void
+FakeNode::serve(std::vector<dqvn::NodeInfo> peers)
+{
+    // Every step is best-effort: a client that never connects, or that hangs up
+    // early, is an outcome the test reads from the client's own output rather
+    // than an error to report from here.
+    try {
+        if (!listener_.accept_one(kTimeoutMs))
+            return;
+
+        // The node speaks first.  Its hello carries the identity the client
+        // learns for the address it dialed and the parameters it validates.
+        auto hello = std::make_unique<dqvn::NodeHelloPayload>();
+        hello->id = state_.id();
+        hello->userAgent = "dqvn-client-test-fake-node";
+        hello->publicKey = state_.keypair()->public_key_pem();
+        hello->listeningOn.push_back("127.0.0.1:"
+                                     + std::to_string(listener_.port()));
+        hello->networkParams = network_params_;
+
+        // serialize() already ends the frame with a newline.
+        dqvn::Message hello_msg(std::move(hello), state_, "*", dqvn::now() + 30);
+        listener_.send_all(hello_msg.serialize());
+
+        // The client answers with its own hello, then asks for peers.
+        const dqvn::Message client_hello =
+            dqvn::Message::deserialize(listener_.recv_line(kTimeoutMs));
+        client_id_ = client_hello.header().src;
+
+        const dqvn::Message request =
+            dqvn::Message::deserialize(listener_.recv_line(kTimeoutMs));
+        saw_discovery_request_ = request.header().msgType == "nodeDiscoveryReq_v1";
+
+        // A node that was asked to say nothing answers nothing; it holds the
+        // connection the client gave it until the client gives up on it.
+        if (!answer_)
+            listener_.try_recv_line(kTimeoutMs);
+
+        auto resp = std::make_unique<dqvn::NodeDiscoveryRespPayload>();
+        resp->nodes = std::move(peers);
+        dqvn::Message resp_msg(std::move(resp), state_, client_id_,
+                               dqvn::now() + 30);
+        listener_.send_all(resp_msg.serialize());
+
+        // Hold the connection until the client says goodbye and closes it.
+        listener_.try_recv_line(kTimeoutMs);
+    } catch (const std::exception&) {
+        // Reported through the client's output, as described above.
+    }
+    listener_.close();
+}
+
+} // namespace
+
+// Suite for the show-peers command: its usage surface, the output modes, the
+// peers it reports and where it says each was learned.  Every test runs the
+// client binary against a private config home and a peer cache the test writes,
+// so what the command reports is exactly what the test put there.
+class ShowPeersSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ShowPeersSuite);
+    CPPUNIT_TEST(testUsageListsTheCommandAndItsOptions);
+    CPPUNIT_TEST(testJsonAndTableAreMutuallyExclusive);
+    CPPUNIT_TEST(testForeignOptionRejected);
+    CPPUNIT_TEST(testEmptyCacheReportsEmptyJson);
+    CPPUNIT_TEST(testCachePeersReportedInJson);
+    CPPUNIT_TEST(testTableReportsTheSamePeers);
+    CPPUNIT_TEST(testDiscoverySourcesReported);
+    CPPUNIT_TEST(testUnreachableNodeStillReportsCachePeers);
+    CPPUNIT_TEST(testSweepsToTheNextPeerWhenOneRefuses);
+    CPPUNIT_TEST(testSweepsPastAPeerThatSaysNothing);
+    CPPUNIT_TEST(testNodeReportedPeersLearnFromTheNode);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testUsageListsTheCommandAndItsOptions();
+    void testJsonAndTableAreMutuallyExclusive();
+    void testForeignOptionRejected();
+    void testEmptyCacheReportsEmptyJson();
+    void testCachePeersReportedInJson();
+    void testTableReportsTheSamePeers();
+    void testDiscoverySourcesReported();
+    void testUnreachableNodeStillReportsCachePeers();
+    void testSweepsToTheNextPeerWhenOneRefuses();
+    void testSweepsPastAPeerThatSaysNothing();
+    void testNodeReportedPeersLearnFromTheNode();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(ShowPeersSuite);
+
+void
+ShowPeersSuite::testUsageListsTheCommandAndItsOptions()
+{
+    // The global usage names the command, and the command's own usage names the
+    // two output-mode options.
+    const CommandResult global = run_client({"--help"});
+    CPPUNIT_ASSERT_EQUAL(0, global.exit_code);
+    CPPUNIT_ASSERT(contains(global.out, "show-peers"));
+
+    const CommandResult own = run_client({"show-peers", "--help"});
+    CPPUNIT_ASSERT_EQUAL(0, own.exit_code);
+    CPPUNIT_ASSERT(contains(own.out, "Usage: dqvn-client show-peers"));
+    CPPUNIT_ASSERT(contains(own.out, "--json"));
+    CPPUNIT_ASSERT(contains(own.out, "--table"));
+    // The report goes to stdout and the log to stderr, so that piped output is
+    // the report alone.
+    CPPUNIT_ASSERT(contains(own.out, "standard output"));
+    CPPUNIT_ASSERT(contains(own.out, "standard error"));
+}
+
+void
+ShowPeersSuite::testJsonAndTableAreMutuallyExclusive()
+{
+    // Both options ask for a different report of the same peers, so asking for
+    // both is a mistake rather than something to resolve silently.
+    const CommandResult r =
+        run_client({"show-peers", "--no-discovery", "--json", "--table"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "cannot use --json and --table options together"));
+    // Nothing was reported and no peer was looked for.
+    CPPUNIT_ASSERT(r.out.empty());
+}
+
+void
+ShowPeersSuite::testForeignOptionRejected()
+{
+    // --discovery belongs to test-connection; a show-peers run always runs
+    // discovery unless --no-discovery says otherwise.
+    const CommandResult r = run_client({"show-peers", "--discovery"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err,
+                            "option --discovery is not valid for the \"show-peers\" command"));
+}
+
+void
+ShowPeersSuite::testEmptyCacheReportsEmptyJson()
+{
+    // Nothing is known and nothing can be discovered offline: the report is an
+    // empty array, and the exit status says no node was reached.  A run whose
+    // stdout is not a terminal -- here, the pipe the test captures it through --
+    // reports JSON without being asked to.
+    const CommandResult r = run_client({"show-peers", "--no-discovery"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT_EQUAL(std::string("[]\n"), r.out);
+    CPPUNIT_ASSERT(contains(r.err, "no peer to ask for the peers it knows"));
+    CPPUNIT_ASSERT(contains(r.err, "incomplete report"));
+}
+
+void
+ShowPeersSuite::testCachePeersReportedInJson()
+{
+    // Everything the report says about a peer comes from the cache: its
+    // address and port, its id when one is known, whether a key is cached for
+    // it, whether a connection to it ever succeeded, and the source it was
+    // loaded from.
+    const TempConfigHome home;
+    write_peer_cache(home.path(),
+        "{ \"test\": [\n"
+        "  { \"address\": \"127.0.0.1\", \"port\": 16240, \"connectSuccessCount\": 2,\n"
+        "    \"id\": \"N_seen1\",\n"
+        "    \"pubkey\": \"-----BEGIN PUBLIC KEY-----\\nAAAA\\n-----END PUBLIC KEY-----\\n\" },\n"
+        "  { \"address\": \"::1\", \"port\": 16241, \"connectSuccessCount\": 0,\n"
+        "    \"pubkey\": \"-----BEGIN PUBLIC KEY-----\\nBBBB\\n-----END PUBLIC KEY-----\\n\" },\n"
+        "  { \"address\": null, \"port\": null, \"id\": \"N_noaddress1\", \"pubkey\": null }\n"
+        "] }\n");
+
+    const CommandResult r = run_client_in_config_home(
+        home.path(), {"show-peers", "--no-discovery"});
+    // No peer answers on those ports, so no node was reached; the report of
+    // what is known locally is still complete enough to check.
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+
+    const nlohmann::json report = nlohmann::json::parse(r.out);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), report.size());
+
+    // A peer with an identity, a key and a successful connection behind it.
+    const nlohmann::json seen = find_report_entry(report, "id", "N_seen1");
+    CPPUNIT_ASSERT_EQUAL(std::string("127.0.0.1"), seen["ip"].get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(16240, seen["port"].get<int>());
+    CPPUNIT_ASSERT_EQUAL(std::string("cache"), seen["source"].get<std::string>());
+    CPPUNIT_ASSERT(seen["hasKey"].get<bool>());
+    CPPUNIT_ASSERT(seen["success"].get<bool>());
+
+    // An IPv6 peer whose identity has not been learned: the fields that are not
+    // known are null, and the id is one of them.
+    const nlohmann::json anonymous =
+        find_report_entry(report, "ip", "::1");
+    CPPUNIT_ASSERT_EQUAL(16241, anonymous["port"].get<int>());
+    CPPUNIT_ASSERT(anonymous["id"].is_null());
+    CPPUNIT_ASSERT(anonymous["hasKey"].get<bool>());
+    CPPUNIT_ASSERT(!anonymous["success"].get<bool>());
+    CPPUNIT_ASSERT_EQUAL(std::string("cache"), anonymous["source"].get<std::string>());
+
+    // An identity-only record: a node the cache knows by id with no address to
+    // reach it at yet.  Its address fields are null.
+    const nlohmann::json no_address =
+        find_report_entry(report, "id", "N_noaddress1");
+    CPPUNIT_ASSERT(no_address["ip"].is_null());
+    CPPUNIT_ASSERT(no_address["port"].is_null());
+    CPPUNIT_ASSERT(!no_address["hasKey"].get<bool>());
+    CPPUNIT_ASSERT_EQUAL(std::string("cache"), no_address["source"].get<std::string>());
+
+    // The report's field names are the ones a consumer is promised.
+    for (const nlohmann::json& entry : report) {
+        CPPUNIT_ASSERT_EQUAL(std::size_t(6), entry.size());
+        for (const char* field : {"ip", "port", "id", "source", "hasKey", "success"})
+            CPPUNIT_ASSERT_MESSAGE(std::string("field ") + field + " is missing",
+                                   entry.contains(field));
+    }
+}
+
+void
+ShowPeersSuite::testTableReportsTheSamePeers()
+{
+    // The table is the same report in columns, with the values a terminal can
+    // read at a glance: "yes"/"no" for the booleans and "-" for a value that is
+    // not known.
+    const TempConfigHome home;
+    write_peer_cache(home.path(),
+        "{ \"test\": [\n"
+        "  { \"address\": \"127.0.0.1\", \"port\": 16240, \"connectSuccessCount\": 1,\n"
+        "    \"id\": \"N_seen1\",\n"
+        "    \"pubkey\": \"-----BEGIN PUBLIC KEY-----\\nAAAA\\n-----END PUBLIC KEY-----\\n\" },\n"
+        "  { \"address\": \"::1\", \"port\": 16241,\n"
+        "    \"pubkey\": \"-----BEGIN PUBLIC KEY-----\\nBBBB\\n-----END PUBLIC KEY-----\\n\" },\n"
+        "  { \"address\": null, \"port\": null, \"id\": \"N_noaddr1\", \"pubkey\": null }\n"
+        "] }\n");
+
+    const CommandResult r = run_client_in_config_home(
+        home.path(), {"show-peers", "--no-discovery", "--table"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+
+    // The whole table, as the columns and their widths add up: each column is
+    // as wide as its widest cell.
+    const std::string expected =
+        "+-----------+-------+-----------+--------+--------+---------+\n"
+        "| IP        | PORT  | ID        | SOURCE | HASKEY | SUCCESS |\n"
+        "+-----------+-------+-----------+--------+--------+---------+\n"
+        "| 127.0.0.1 | 16240 | N_seen1   | cache  | yes    | yes     |\n"
+        "| ::1       | 16241 | -         | cache  | yes    | no      |\n"
+        "| -         | -     | N_noaddr1 | cache  | no     | no      |\n"
+        "+-----------+-------+-----------+--------+--------+---------+\n";
+    CPPUNIT_ASSERT_EQUAL(expected, r.out);
+}
+
+void
+ShowPeersSuite::testDiscoverySourcesReported()
+{
+    // A discovery run labels each peer with the source that produced it.  The
+    // peers here come from the two sources that need no server: a DNS name that
+    // is a numeric literal (so it resolves with no network round trip) and a
+    // fallback seed from the configuration.  The profile has no IRC block, so
+    // no IRC client is started and the run stays offline.
+    const TempConfigFile cfg(
+        show_peers_config(16232, "127.0.0.1", {"127.0.0.1:16233"}));
+    const TempConfigHome home;
+    const CommandResult r = run_client_in_config_home(
+        home.path(), {"show-peers", "--config", cfg.path()});
+
+    // Neither peer answers (the default node port is one nothing listens on),
+    // so no node was reached.
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+
+    const nlohmann::json report = nlohmann::json::parse(r.out);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), report.size());
+
+    const nlohmann::json dns = find_report_entry(report, "port", 16232);
+    CPPUNIT_ASSERT_EQUAL(std::string("127.0.0.1"), dns["ip"].get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("dns"), dns["source"].get<std::string>());
+    CPPUNIT_ASSERT(!dns["hasKey"].get<bool>());
+
+    const nlohmann::json fallback = find_report_entry(report, "port", 16233);
+    CPPUNIT_ASSERT_EQUAL(std::string("127.0.0.1"), fallback["ip"].get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("fallback"), fallback["source"].get<std::string>());
+
+    // The discovered peers are persisted to the isolated peer cache, as the
+    // other commands' discovery is.
+    std::ifstream in(home.path() + "/dqvn/peer-cache.json");
+    std::ostringstream contents;
+    contents << in.rdbuf();
+    CPPUNIT_ASSERT(contains(contents.str(), "16232"));
+    CPPUNIT_ASSERT(contains(contents.str(), "16233"));
+}
+
+void
+ShowPeersSuite::testUnreachableNodeStillReportsCachePeers()
+{
+    // A node that cannot be reached is a missing source, not a failed command:
+    // the peers known locally are still reported, and the exit status says the
+    // report is short of whatever that node knows.
+    const TempConfigHome home;
+    // A port on which nothing listens, so the dial is refused at once.
+    write_peer_cache(home.path(), peer_cache_entry("127.0.0.1", 16239));
+
+    const CommandResult r =
+        run_client_in_config_home(home.path(), {"show-peers", "--no-discovery"});
+    CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "show-peers: trying 127.0.0.1:16239"));
+    CPPUNIT_ASSERT(contains(r.err, "no node answered after 1 peer"));
+    CPPUNIT_ASSERT(contains(r.err, "incomplete report"));
+
+    const nlohmann::json report = nlohmann::json::parse(r.out);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), report.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("127.0.0.1"), report[0]["ip"].get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(16239, report[0]["port"].get<int>());
+    CPPUNIT_ASSERT_EQUAL(std::string("cache"), report[0]["source"].get<std::string>());
+    // The attempt failed, so no successful connection is recorded.
+    CPPUNIT_ASSERT(!report[0]["success"].get<bool>());
+}
+
+void
+ShowPeersSuite::testSweepsToTheNextPeerWhenOneRefuses()
+{
+    // A peer that cannot be connected to does not end the run: the next cached
+    // peer is tried, and the run reports what that one says.  The first peer
+    // here is a port nothing listens on -- below the ephemeral range, so the
+    // manager's own candidate order puts it first -- and the second is a node
+    // that answers.
+    FakeNode node({}, show_peers_node_params());
+
+    const TempConfigFile cfg(show_peers_config(16234));
+    const TempConfigHome home;
+    write_peer_cache(home.path(),
+        "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": 16239 },\n"
+        "            { \"address\": \"127.0.0.1\", \"port\": "
+            + std::to_string(node.port()) + " } ] }\n");
+
+    const CommandResult r = run_client_in_config_home(
+        home.path(), {"show-peers", "--no-discovery", "--config", cfg.path()});
+
+    // The second peer answered, so the exchange completed.
+    CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+    CPPUNIT_ASSERT(!contains(r.err, "incomplete report"));
+
+    // Both peers were tried, in that order.
+    const std::string refused = "show-peers: trying 127.0.0.1:16239";
+    const std::string answered = "show-peers: trying 127.0.0.1:"
+                                 + std::to_string(node.port());
+    CPPUNIT_ASSERT(contains(r.err, refused));
+    CPPUNIT_ASSERT(contains(r.err, answered));
+    CPPUNIT_ASSERT_MESSAGE("the refused peer was not tried first",
+                           r.err.find(refused) < r.err.find(answered));
+
+    // The peer that answered is reported with the connection it just made.
+    const nlohmann::json dialed =
+        find_report_entry(nlohmann::json::parse(r.out), "id", kFakeNodeId);
+    CPPUNIT_ASSERT_EQUAL(std::string("cache"), dialed["source"].get<std::string>());
+    CPPUNIT_ASSERT(dialed["success"].get<bool>());
+
+    node.join();
+}
+
+void
+ShowPeersSuite::testSweepsPastAPeerThatSaysNothing()
+{
+    // A peer that accepts the connection, completes the handshake and then
+    // never answers is given its own time and then left for the next peer: a
+    // node that is up but wedged must not cost the whole run.  The silent peer
+    // is bound below the ephemeral range so the manager's candidate order puts
+    // it first, and the node behind it answers.
+    FakeNode silent({}, show_peers_node_params(), false, 16235, "N_silent1");
+    FakeNode node({}, show_peers_node_params());
+
+    const TempConfigFile cfg(show_peers_config(16234));
+    const TempConfigHome home;
+    write_peer_cache(home.path(),
+        "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": 16235 },\n"
+        "            { \"address\": \"127.0.0.1\", \"port\": "
+            + std::to_string(node.port()) + " } ] }\n");
+
+    const CommandResult r = run_client_in_config_home(
+        home.path(), {"show-peers", "--no-discovery", "--config", cfg.path()});
+
+    CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+    CPPUNIT_ASSERT(!contains(r.err, "incomplete report"));
+
+    // The silent peer was waited on and then dropped, and the peer behind it
+    // was tried and answered.
+    CPPUNIT_ASSERT(contains(r.err, "show-peers: trying 127.0.0.1:16235"));
+    CPPUNIT_ASSERT(contains(r.err, "show-peers: no answer from 127.0.0.1:16235"));
+    CPPUNIT_ASSERT(contains(r.err, "show-peers: trying 127.0.0.1:"
+                                   + std::to_string(node.port())));
+
+    // The silent peer's handshake completed, so the client did connect to it.
+    CPPUNIT_ASSERT(contains(r.err, "show-peers: connected to"));
+
+    // The peer that answered is the one the report names as a node source after
+    // the sweep, and the run reports it with the connection it just made.
+    const nlohmann::json dialed =
+        find_report_entry(nlohmann::json::parse(r.out), "id", kFakeNodeId);
+    CPPUNIT_ASSERT_EQUAL(std::string("cache"), dialed["source"].get<std::string>());
+    CPPUNIT_ASSERT(dialed["success"].get<bool>());
+
+    node.join();
+    silent.join();
+    CPPUNIT_ASSERT(silent.saw_discovery_request());
+}
+
+void
+ShowPeersSuite::testNodeReportedPeersLearnFromTheNode()
+{
+    // The whole run against a node: the client dials it from the peer cache,
+    // asks it for the peers it knows, and reports the peers in that answer as
+    // learned from the node -- while the node it dialed keeps the source it was
+    // cached under and gains the record of the connection that just succeeded.
+    const uint16_t advertised_port = dqvn_test::pick_free_port();
+    dqvn::NodeInfo advertised;
+    advertised.id = "N_advpeer1";
+    advertised.userAgent = "advertised-agent";
+    advertised.publicKey =
+        dqvn::crypto::Ed25519KeyPair::generate().public_key_pem();
+    advertised.listeningOn.push_back("127.0.0.1:"
+                                     + std::to_string(advertised_port));
+
+    FakeNode node({advertised}, show_peers_node_params());
+
+    const TempConfigFile cfg(show_peers_config(16234));
+    const TempConfigHome home;
+    write_peer_cache(home.path(), peer_cache_entry("127.0.0.1", node.port()));
+
+    const CommandResult r = run_client_in_config_home(
+        home.path(), {"show-peers", "--no-discovery", "--config", cfg.path()});
+
+    // The exchange completed, so the report is not short of anything.
+    CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+    CPPUNIT_ASSERT(contains(r.err, "show-peers: connected to"));
+    CPPUNIT_ASSERT(contains(r.err, "nodeDiscoveryReq_v1 sent to"));
+    CPPUNIT_ASSERT(!contains(r.err, "incomplete report"));
+
+    const nlohmann::json report = nlohmann::json::parse(r.out);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), report.size());
+
+    const nlohmann::json dialed = find_report_entry(report, "id", kFakeNodeId);
+    CPPUNIT_ASSERT_EQUAL(std::string("127.0.0.1"), dialed["ip"].get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(node.port()), dialed["port"].get<int>());
+    CPPUNIT_ASSERT_EQUAL(std::string("cache"), dialed["source"].get<std::string>());
+    // The node's key was learned from its hello, and the connection to it
+    // succeeded, so both flags are set.
+    CPPUNIT_ASSERT(dialed["hasKey"].get<bool>());
+    CPPUNIT_ASSERT(dialed["success"].get<bool>());
+
+    const nlohmann::json learned = find_report_entry(report, "id", "N_advpeer1");
+    CPPUNIT_ASSERT_EQUAL(std::string("127.0.0.1"), learned["ip"].get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(advertised_port),
+                         learned["port"].get<int>());
+    CPPUNIT_ASSERT_EQUAL(std::string("node"), learned["source"].get<std::string>());
+    CPPUNIT_ASSERT(learned["hasKey"].get<bool>());
+    CPPUNIT_ASSERT(!learned["success"].get<bool>());
+
+    // The node saw exactly the exchange the report claims: a client hello, then
+    // a discovery request.
+    node.join();
+    CPPUNIT_ASSERT(node.saw_discovery_request());
+    CPPUNIT_ASSERT_EQUAL(std::string("C_"), node.client_id().substr(0, 2));
+}
+
 // Report each test's outcome on stdout as it runs: the test's duration in
 // seconds (three decimals, right-aligned on the decimal point), its
 // PASS/FAIL/SKIP status, and the test name.  Detailed failure diagnostics are

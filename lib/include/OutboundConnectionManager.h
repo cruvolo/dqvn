@@ -7,6 +7,7 @@
 
 #include "ComponentState.h"
 #include "KeepaliveController.h"
+#include "Message.h"
 #include "PeerCache.h"
 #include "WriteQueue.h"
 
@@ -26,9 +27,6 @@
 
 namespace dqvn
 {
-
-// Forward declarations.
-class Message;
 
 // ---------------------------------------------------------------------------
 // PeerSelection
@@ -253,6 +251,28 @@ public:
     // otherwise ignored.
     void set_relay_callback(RelayCallback cb);
 
+    // Callback invoked when a nodeDiscoveryResp_v1 has been received on the
+    // established connection and its entries have been merged into the peer
+    // cache.  `nodes` is the response's entry list as it arrived: each entry
+    // names a node the remote knows, with its listening addresses and, when
+    // the remote has learned them, its id and public key.
+    //
+    // The manager merges the response into the peer cache on its own, as it
+    // does for the responses its periodic discovery requests elicit, so this
+    // callback is for an owner that must act on the answer itself -- the
+    // client's show-peers command, which reports where each peer it lists was
+    // learned.  It runs inside the read handler that dispatched the message:
+    // keep it brief, and an exception that escapes it is caught and logged
+    // rather than allowed to reach the event loop.
+    //
+    // Must be set before start(); the default is no callback.
+    using NodeDiscoveryRespHandler =
+        std::function<void(const std::vector<NodeInfo>& nodes)>;
+
+    // Set the callback invoked when a nodeDiscoveryResp_v1 has been handled
+    // (see NodeDiscoveryRespHandler).
+    void set_node_discovery_resp_handler(NodeDiscoveryRespHandler handler);
+
     // Look up the public key (PEM) known for a message originator, used to
     // verify a message relayed through this connection.  Returns nullopt when
     // the originator's key is not known; such a message cannot be verified and
@@ -361,7 +381,8 @@ private:
     // records).  An address already cached keeps what it has and gains the
     // identity the response names for it, so a peer first learned as a bare
     // address (an IRC nick, a DNS seed, a fallback seed) stops being anonymous
-    // (see PeerCache::add_with_identity).
+    // (see PeerCache::add_with_identity).  An installed
+    // NodeDiscoveryRespHandler is invoked once the merge is done.
     void handle_nodeDiscoveryResp(const Message& msg);
 
     // Handle a subscribeResp_v1 message: compare the callsign patterns the peer
@@ -492,6 +513,7 @@ private:
     ConnectHandler handler_;
     DisconnectHandler disconnect_handler_;
     RelayCallback relay_callback_;
+    NodeDiscoveryRespHandler node_discovery_resp_handler_;
     OriginatorKeyLookup originator_key_lookup_;
     OriginatorKeyInvalidHandler originator_key_invalid_handler_;
     std::string userAgent_;

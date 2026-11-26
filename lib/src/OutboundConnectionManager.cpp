@@ -382,6 +382,13 @@ OutboundConnectionManager::set_relay_callback(RelayCallback cb)
 }
 
 void
+OutboundConnectionManager::set_node_discovery_resp_handler(
+    NodeDiscoveryRespHandler handler)
+{
+    node_discovery_resp_handler_ = std::move(handler);
+}
+
+void
 OutboundConnectionManager::set_originator_key_lookup(OriginatorKeyLookup lookup)
 {
     originator_key_lookup_ = std::move(lookup);
@@ -1402,6 +1409,20 @@ OutboundConnectionManager::handle_nodeDiscoveryResp(const Message& msg)
     }
 
     Log::debug() << "outbound connection manager: " << added << " new peers from nodeDiscoveryResp";
+
+    // The merge is done, so an owner that acts on the answer sees the cache in
+    // the state the response left it.  This runs inside the read handler that
+    // dispatched the message, so what it throws must not reach the event loop:
+    // the response is merged and the owner is not told, which is all a failure
+    // here can mean.
+    if (node_discovery_resp_handler_) {
+        try {
+            node_discovery_resp_handler_(resp.nodes);
+        } catch (const std::exception& e) {
+            Log::error() << "outbound connection manager: the owner's "
+                            "nodeDiscoveryResp handler threw: " << e.what();
+        }
+    }
 }
 
 void
