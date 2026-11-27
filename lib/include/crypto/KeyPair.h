@@ -6,6 +6,7 @@
 #define DQVN_CRYPTO_KEYPAIR_H
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,10 @@ namespace dqvn::crypto
     // Subclasses provide key generation, PEM loading, and construction from
     // raw key bytes; this base supplies the shared one-shot EVP sign/verify
     // plumbing, ported from the POC's sign_data() (dqvn-poc/dqvn_generator.cpp)
-    // and validate_decrypted_string() (dqvn-poc/dqvn_validator.cpp).
+    // and validate_decrypted_string() (dqvn-poc/dqvn_validator.cpp).  It also
+    // supplies algorithm-agnostic PEM loaders, for a caller that holds a key
+    // of an unspecified make (a peer or trust-store key, say) and cannot know
+    // whether it is Ed25519 or RSA beforehand.
     class KeyPair
     {
     public:
@@ -75,6 +79,21 @@ namespace dqvn::crypto
         virtual std::vector<uint8_t> sign(const std::vector<uint8_t>& data) const = 0;
         virtual bool verify(const std::vector<uint8_t>& signature,
                             const std::vector<uint8_t>& data) const = 0;
+
+        // --- algorithm-agnostic PEM loaders ----------------------------------
+
+        // Load a key from a PEM string without knowing its algorithm: the
+        // type is read from the PEM and dispatched to the matching subclass,
+        // so the result is an Ed25519KeyPair or an RsaKeyPair (returned as the
+        // abstract base).  The public-key loader produces a verify-only
+        // keypair, the private-key loader one that can sign.  These are the
+        // subclass loaders' counterparts for a caller that does not already
+        // know what it holds; an algorithm these classes do not implement
+        // throws std::invalid_argument.  A malformed PEM throws
+        // std::runtime_error; an RSA key whose modulus is outside the loader
+        // policy throws std::invalid_argument, as RsaKeyPair's own loaders do.
+        static std::unique_ptr<KeyPair> load_public_key_pem(const std::string& pem);
+        static std::unique_ptr<KeyPair> load_private_key_pem(const std::string& pem);
 
         // --- shared low-level helpers (public; usable from subclass
         //     anonymous-namespace helpers and external code) ----------------
