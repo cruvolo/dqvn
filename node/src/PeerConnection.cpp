@@ -102,12 +102,15 @@ PeerConnection::set_state(ConnectionState s)
 void
 PeerConnection::start()
 {
-    // Resolve the remote endpoint for logging before any async work.
+    // Resolve the remote endpoint for logging before any async work.  The
+    // bare address is kept separately for the client cache; origin_ is the
+    // display form.
     boost::system::error_code ec;
     const boost::asio::ip::tcp::endpoint remote =
         socket_->remote_endpoint(ec);
     if (ec) {
         origin_ = "unknown";
+        remote_host_ = "unknown";
     } else {
         const boost::asio::ip::address addr = remote.address();
         std::string host;
@@ -116,6 +119,7 @@ PeerConnection::start()
         else
             host = addr.to_string();
         origin_ = dqvn::format_address_port(host, remote.port());
+        remote_host_ = host;
     }
 
     Log::info() << "connection " << origin_ << ": accepted";
@@ -683,48 +687,122 @@ PeerConnection::handle_frame(const std::string& line)
                 }
 
                 const auto& hello = static_cast<const ClientHelloPayload&>(parsed->payload());
+
+                // A client hello is held to exactly the validation a node
+                // hello gets: the payload must be well formed (including a
+                // publicKey that parses as an Ed25519 PEM), and the frame's
+                // signature must verify against the key the client is pinned
+                // to.  Without this, any peer could claim an unused client id
+                // without proving that it holds the key, and an empty or
+                // garbage publicKey would be pinned on first contact, locking
+                // the genuine client out with ERR_CLIENT_AUTH_FAIL until the
+                // entry was removed.
+                //
+                // Validation runs before any state is touched.  A refused
+                // hello is dropped in silence -- no error_v1, no goodbye_v1 --
+                // so a hostile peer cannot make this node allocate a response;
+                // the reason is logged for the operator.  Nothing is pinned,
+                // recorded, or established on this path.
+                const std::string payload_error = hello.validate();
+                if (!payload_error.empty()) {
+                    Log::warn() << "connection " << origin_ << ": clientHello_v1 from \""
+                                << remote_id_ << "\" rejected: " << payload_error
+                                << "; closing connection without a response";
+                    close();
+                    return;
+                }
+
                 remote_pubkey_pem_ = hello.publicKey;
 
-                // Mark this connection as a client connection and record its
-                // identity in the tracked slot.
+                const std::string network = node_.network();
+                const std::optional<ClientInfo> existing =
+                    client_cache_.client_info(network, remote_id_);
+
+                // TOFU: a known client must present the key pinned for it.  An
+                // entry with no key is "known id, key not yet pinned" -- the
+                // state an earlier release left when it accepted a hello
+                // without checking it -- and is repaired by this first
+                // validated hello rather than treated as a mismatch, so an
+                // already poisoned cache can recover.
+                if (existing && !existing->pubkey.empty()
+                        && existing->pubkey != remote_pubkey_pem_) {
+                    Log::error()
+                        << "connection " << origin_
+                        << ": TOFU violation for client " << remote_id_
+                        << " -- pubkey mismatch, rejecting";
+                    send_error_and_goodbye_and_close(
+                        parsed->header().msgId,
+                        ERR_CLIENT_AUTH_FAIL,
+                        "client authentication failed: "
+                        "public key mismatch",
+                        "TOFU violation: public key mismatch",
+                        false);
+                    return;
+                }
+
+                // Validate the hello: its signature must match the key it
+                // presents, which for a known id is the cached key the TOFU
+                // check above has just required it to match.  A hello carrying
+                // a key it cannot sign with is dropped: the "client" has not
+                // proven that it holds the key it wants this node to trust.
+                try {
+                    const crypto::Ed25519KeyPair hello_key =
+                        crypto::Ed25519KeyPair::load_public_key_pem(
+                            existing && !existing->pubkey.empty()
+                                ? existing->pubkey
+                                : remote_pubkey_pem_);
+                    parsed->validate_incoming(hello_key, max_clock_skew_);
+                } catch (const ProtocolException& e) {
+                    Log::warn() << "connection " << origin_
+                                << ": clientHello_v1 from " << remote_id_
+                                << " failed validation: " << e.what()
+                                << "; closing connection without a response";
+                    close();
+                    return;
+                } catch (const std::exception& e) {
+                    // Defense in depth: payload validation above has already
+                    // refused an empty, malformed, or non-Ed25519 presented
+                    // key, so the only way to reach this is a cached key that
+                    // cannot be loaded (a corrupted cache entry, say).  That
+                    // is still a refused hello, not an internal fault worth a
+                    // response: log it and close, exactly as for an invalid
+                    // presented key.
+                    Log::warn() << "connection " << origin_
+                                << ": clientHello_v1 from " << remote_id_
+                                << " could not be validated: " << e.what()
+                                << "; closing connection without a response";
+                    close();
+                    return;
+                }
+
+                // Only a validated hello is recorded, pinned, and given
+                // runtime state: an unauthenticated peer must never reach
+                // record_peer_identity(), and the client cache must not gain an
+                // entry for a peer that never proved its key.
                 record_peer_identity(ConnectionType::client, hello.userAgent, hello.comment);
 
-                // Create runtime state for this client immediately so it exists before any subscribeReq can
-                // arrive.  Keyed by this connection, so a second connection presenting the same client id keeps
-                // its own state.
+                // Create runtime state for this client immediately so it
+                // exists before any subscribeReq can arrive.  Keyed by this
+                // connection, so a second connection presenting the same
+                // client id keeps its own state.
                 node_.add_client_runtime_state(conn_id_, remote_id_);
 
-                // TOFU check: look up this client's identity in the
-                // persisted cache.
-                const std::string network = node_.network();
-                const std::optional<ClientInfo> existing = client_cache_.client_info(network, remote_id_);
                 if (existing) {
-                    // Client known: verify pubkey matches (TOFU -- the
-                    // pubkey stored on first use is the only trusted one).
-                    if (existing->pubkey != remote_pubkey_pem_) {
-                        Log::error()
-                            << "connection " << origin_
-                            << ": TOFU violation for client " << remote_id_
-                            << " -- pubkey mismatch, rejecting";
-                        send_error_and_goodbye_and_close(
-                            parsed->header().msgId,
-                            ERR_CLIENT_AUTH_FAIL,
-                            "client authentication failed: "
-                            "public key mismatch",
-                            "TOFU violation: public key mismatch",
-                            false);
-                        return;
+                    // A known client whose entry has no key yet gets the
+                    // validated key pinned now; the TOFU check above refused
+                    // any differing key, so this never replaces one.  Its
+                    // last-seen fields are refreshed either way.
+                    if (existing->pubkey.empty()) {
+                        if (client_cache_.set_pubkey(network, remote_id_, remote_pubkey_pem_)) {
+                            Log::info() << "connection " << origin_
+                                        << ": pinned pubkey for known client "
+                                        << remote_id_;
+                        }
                     }
-                    // Pubkey matches: update address and timestamp.
-                    // Extract the IP portion from origin_ ("host:port").
-                    const std::size_t colon = origin_.rfind(':');
-                    const std::string host = colon != std::string::npos ? origin_.substr(0, colon) : origin_;
-                    client_cache_.update_last_seen(network, remote_id_, host, dqvn::now());
+                    client_cache_.update_last_seen(network, remote_id_, remote_host_, dqvn::now());
                 } else {
-                    // First use: trust this pubkey and persist it.
-                    const std::size_t colon = origin_.rfind(':');
-                    const std::string host = colon != std::string::npos ? origin_.substr(0, colon) : origin_;
-                    ClientInfo ci{remote_id_, remote_pubkey_pem_, host, dqvn::now()};
+                    // First use: trust this validated pubkey and persist it.
+                    ClientInfo ci{remote_id_, remote_pubkey_pem_, remote_host_, dqvn::now()};
                     client_cache_.add(network, ci);
                     Log::info()
                         << "connection " << origin_

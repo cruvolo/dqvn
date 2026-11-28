@@ -42,6 +42,33 @@ namespace
         result.err = proc.err();
         return result;
     }
+
+    // Rewrite one field of a serialized frame's payload, keeping the header --
+    // and therefore the signature, which is now stale -- as it was.  A null
+    // `value` erases the field.  The returned frame has no trailing newline;
+    // callers add one with send_line().  Used to build a frame that is valid
+    // except for one payload value or the signature that covers it.
+    std::string
+    rewrite_payload_field(const std::string& frame,
+                          const std::string& field,
+                          const nlohmann::json& value)
+    {
+        const nlohmann::json hdr = nlohmann::json::parse(frame);
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        nlohmann::json payload = nlohmann::json::parse(
+            std::string(reinterpret_cast<const char*>(raw.data()), raw.size()));
+        if (value.is_null())
+            payload.erase(field);
+        else
+            payload[field] = value;
+
+        nlohmann::json forged = hdr;
+        const std::string payload_json = payload.dump();
+        forged["payload"] = dqvn::Base64::encode_urlsafe(
+            std::vector<uint8_t>(payload_json.begin(), payload_json.end()));
+        return forged.dump();
+    }
 } // namespace
 
 NodeProcess::NodeProcess(const std::vector<std::string>& argv,
@@ -582,23 +609,57 @@ make_node_hello_signed_by_other(
     const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& presented_key,
     const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key)
 {
-    const std::string signed_frame = make_node_hello_as(node_id, signing_key);
+    // Sign the frame with signing_key, then replace the payload's publicKey
+    // with presented_key's and keep the header (including the now-invalid
+    // signature) as-is.
+    return rewrite_payload_field(make_node_hello_as(node_id, signing_key),
+                                 "publicKey",
+                                 presented_key->public_key_pem());
+}
 
-    // Decode the payload, replace the publicKey, and re-encode.  The header
-    // (including the signature over the original payload) is kept as-is, so the
-    // frame no longer verifies.
-    const nlohmann::json hdr = nlohmann::json::parse(signed_frame);
-    const std::vector<uint8_t> raw =
-        dqvn::Base64::decode(hdr.at("payload").get<std::string>());
-    nlohmann::json payload = nlohmann::json::parse(
-        std::string(reinterpret_cast<const char*>(raw.data()), raw.size()));
-    payload["publicKey"] = presented_key->public_key_pem();
+// Build a clientHello_v1 frame presenting `client_id` and signed by
+// `signing_key`, with `public_key` as the payload's publicKey string.
+std::string
+make_client_hello_with_public_key(
+    const std::string& client_id,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key,
+    const std::string& public_key)
+{
+    dqvn::ComponentState state(client_id);
+    state.set_keypair(signing_key);
 
-    nlohmann::json forged = hdr;
-    const std::string payload_json = payload.dump();
-    forged["payload"] = dqvn::Base64::encode_urlsafe(
-        std::vector<uint8_t>(payload_json.begin(), payload_json.end()));
-    return forged.dump();
+    auto ch = std::make_unique<dqvn::ClientHelloPayload>();
+    ch->id = client_id;
+    ch->userAgent = std::string("dqvn-test ") + dqvn::library_version();
+    ch->publicKey = public_key;
+
+    dqvn::Message msg(std::move(ch), state);
+    return msg.serialize();
+}
+
+// As make_node_hello_signed_by_other(), for a clientHello_v1.
+std::string
+make_client_hello_signed_by_other(
+    const std::string& client_id,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& presented_key,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key)
+{
+    return rewrite_payload_field(make_client_hello_as(client_id, signing_key),
+                                 "publicKey",
+                                 presented_key->public_key_pem());
+}
+
+// Build a clientHello_v1 frame from make_client_hello_as() with the payload's
+// publicKey field removed.  The frame parses as JSON, but the typed payload
+// rejects the missing field before any key can be used.
+std::string
+make_client_hello_without_public_key(
+    const std::string& client_id,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp)
+{
+    return rewrite_payload_field(make_client_hello_as(client_id, kp),
+                                 "publicKey",
+                                 nlohmann::json(nullptr));
 }
 
 void

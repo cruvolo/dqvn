@@ -243,6 +243,13 @@ namespace dqvn::node
         // Serialises writes: Boost.Asio allows only one write per socket.
         std::shared_ptr<dqvn::WriteQueue> writes_;
         std::string origin_;
+        // The peer's address as a bare string ("192.0.2.1", "2001:db8::1"),
+        // or "unknown" when the endpoint could not be resolved.  Kept apart
+        // from origin_, which is a display string ("host:port", IPv6
+        // bracketed): the client cache stores an address, and parsing one back
+        // out of origin_ would have to cope with the brackets and the
+        // sentinel.
+        std::string remote_host_;
         std::string remote_id_;   // peer's node id, captured from hello
         std::string remote_pubkey_pem_;  // peer's public key PEM, from hello
         int max_clock_skew_ = 60;        // from config (default 60s)

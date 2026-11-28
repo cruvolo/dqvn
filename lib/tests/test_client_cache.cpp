@@ -47,6 +47,7 @@ class ClientCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testCacheFileIsOwnerOnly);
     CPPUNIT_TEST(testCacheWriteIsAtomic);
     CPPUNIT_TEST(testUpdateUnknownClientAddsNothing);
+    CPPUNIT_TEST(testSetPubkeyPinsOnlyWhenEmpty);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -54,6 +55,7 @@ public:
     void testCacheFileIsOwnerOnly();
     void testCacheWriteIsAtomic();
     void testUpdateUnknownClientAddsNothing();
+    void testSetPubkeyPinsOnlyWhenEmpty();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ClientCacheSuite);
@@ -163,4 +165,49 @@ ClientCacheSuite::testUpdateUnknownClientAddsNothing()
                                      "c_ghost\n"
                                      "-----END PUBLIC KEY-----\n"),
                          info->pubkey);
+}
+
+// set_pubkey() repairs an entry whose key was never learned, and only that
+// one: it refuses an entry that already carries a key (the TOFU invariant --
+// the caller rejects a mismatch separately), an unknown id, and an unknown
+// network, and it ignores an empty key.  The repair is persisted, so a restart
+// keeps it.
+void
+ClientCacheSuite::testSetPubkeyPinsOnlyWhenEmpty()
+{
+    dqvn_test::TempDir scratch("dqvn-clientcache-test-");
+    const fs::path path = scratch.path() / "client-info.json";
+    {
+        dqvn::ClientCache cache(path.string());
+
+        // An entry with no key: what a hello accepted without validation left
+        // behind.
+        dqvn::ClientInfo keyless;
+        keyless.id = "c_unpinned";
+        keyless.lastAddress = "192.0.2.7";
+        keyless.lastMessage = 1700000000;
+        CPPUNIT_ASSERT(cache.add("test", keyless));
+
+        // A key is pinned once.
+        CPPUNIT_ASSERT(cache.set_pubkey("test", "c_unpinned", "pem-first"));
+        // A second key never replaces it.
+        CPPUNIT_ASSERT(!cache.set_pubkey("test", "c_unpinned", "pem-second"));
+        // An unknown id, an unknown network, and an empty key change nothing.
+        CPPUNIT_ASSERT(!cache.set_pubkey("test", "c_unknown", "pem-first"));
+        CPPUNIT_ASSERT(!cache.set_pubkey("other", "c_unpinned", "pem-first"));
+        CPPUNIT_ASSERT(!cache.set_pubkey("test", "c_unpinned", ""));
+
+        const std::optional<dqvn::ClientInfo> info =
+            cache.client_info("test", "c_unpinned");
+        CPPUNIT_ASSERT(info.has_value());
+        CPPUNIT_ASSERT_EQUAL(std::string("pem-first"), info->pubkey);
+        CPPUNIT_ASSERT(!cache.has("test", "c_unknown"));
+        CPPUNIT_ASSERT(!cache.has("other", "c_unpinned"));
+    }
+
+    dqvn::ClientCache reloaded(path.string());
+    const std::optional<dqvn::ClientInfo> info =
+        reloaded.client_info("test", "c_unpinned");
+    CPPUNIT_ASSERT(info.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("pem-first"), info->pubkey);
 }

@@ -13,7 +13,75 @@
 
 #include <cppunit/extensions/HelperMacros.h>
 
+#include <crypto/RsaKeyPair.h>
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+
 using namespace dqvn_node_test;
+
+namespace
+{
+    // Spawn the node binary with `home` as its private config home and wait for
+    // its listener.  `home` must outlive the returned process.
+    NodeProcess
+    spawn_test_node(const TempConfigHome& home)
+    {
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        return proc;
+    }
+
+    // The client-cache entry for `id` in the node's "test" network, read back
+    // from the file the node writes at shutdown; nullopt when the id is not
+    // cached (or the file was never written).
+    std::optional<nlohmann::json>
+    cached_client(const std::string& config_home, const std::string& id)
+    {
+        const std::string text = read_file(config_home + "/dqvn/client-info.json");
+        if (text.empty())
+            return std::nullopt;
+        const nlohmann::json doc = nlohmann::json::parse(text);
+        if (!doc.contains("test") || !doc["test"].is_array())
+            return std::nullopt;
+        for (const auto& entry : doc["test"]) {
+            if (entry.contains("id") && entry["id"].is_string()
+                    && entry["id"].get<std::string>() == id)
+                return entry;
+        }
+        return std::nullopt;
+    }
+
+    // Write a client-cache file holding one entry for `id` with `pubkey`.  An
+    // empty `pubkey` writes a null one: the state an unvalidated hello left
+    // behind in a cache written by an earlier release.  The node loads this
+    // file before any connection can be checked against it.
+    void
+    write_client_cache_entry(const std::string& config_home,
+                             const std::string& id,
+                             const std::string& pubkey,
+                             const std::string& last_address = "192.0.2.1",
+                             int64_t last_message = 1700000000)
+    {
+        const std::string dir = config_home + "/dqvn";
+        std::filesystem::create_directories(dir);
+        nlohmann::json entry;
+        entry["id"] = id;
+        entry["pubkey"] = pubkey.empty() ? nlohmann::json(nullptr)
+                                         : nlohmann::json(pubkey);
+        entry["lastAddress"] = last_address;
+        entry["lastMessage"] = last_message;
+        nlohmann::json doc;
+        doc["test"] = nlohmann::json::array({entry});
+        write_file(dir + "/client-info.json", doc.dump(2) + "\n");
+    }
+} // namespace
 
 // ---------------------------------------------------------------------------
 // ClientCacheSuite: TOFU lifecycle and subscription cleanup tests
@@ -446,3 +514,351 @@ public:
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ClientCacheSuite);
+
+// ---------------------------------------------------------------------------
+// ClientHelloValidationSuite: an inbound client hello must prove its key
+// ---------------------------------------------------------------------------
+// The node validates a clientHello_v1 exactly as it validates a nodeHello_v1:
+// the payload must be well formed, its publicKey must parse as an Ed25519 PEM,
+// and the frame's signature must verify against the key the client is pinned
+// to (or, on first contact, the key it presents).  Before the fix the client
+// branch accepted any client hello -- it never parsed the PEM, never checked
+// the signature, and never called the payload validator -- so any peer could
+// claim an unused client id, and an empty or garbage publicKey was pinned on
+// first contact, locking the genuine client out with ERR_CLIENT_AUTH_FAIL
+// (42) until the entry was removed.
+//
+// A refused client hello is dropped in silence (no error_v1, no goodbye_v1,
+// as protocol.md requires for hello validation failures), the connection is
+// closed, the reason is logged, and nothing is pinned, recorded, or
+// established.  A known id whose cached entry has no key is repaired by the
+// first validated hello rather than refused.
+class ClientHelloValidationSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ClientHelloValidationSuite);
+    CPPUNIT_TEST(testEmptyPublicKeyRejected);
+    CPPUNIT_TEST(testWhitespacePublicKeyRejected);
+    CPPUNIT_TEST(testGarbagePublicKeyRejected);
+    CPPUNIT_TEST(testMissingPublicKeyRejected);
+    CPPUNIT_TEST(testTruncatedPemRejected);
+    CPPUNIT_TEST(testCorruptedPemBodyRejected);
+    CPPUNIT_TEST(testRsaPublicKeyRejected);
+    CPPUNIT_TEST(testForgedSignatureRejected);
+    CPPUNIT_TEST(testEmptyCachedPubkeyRepaired);
+    CPPUNIT_TEST(testKnownIdMatchingKeyUpdatesLastSeen);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testEmptyPublicKeyRejected();
+    void testWhitespacePublicKeyRejected();
+    void testGarbagePublicKeyRejected();
+    void testMissingPublicKeyRejected();
+    void testTruncatedPemRejected();
+    void testCorruptedPemBodyRejected();
+    void testRsaPublicKeyRejected();
+    void testForgedSignatureRejected();
+    void testEmptyCachedPubkeyRepaired();
+    void testKnownIdMatchingKeyUpdatesLastSeen();
+
+private:
+    // Send a clientHello_v1 for C_badkeyclient with `public_key` as its
+    // presented key and assert the whole refusal: no response frame, the
+    // logged reason, a closed connection, no pin or established state, and a
+    // node still serving.  `log_detail` is the part of the payload validation
+    // message that says what was wrong with the key.
+    void expect_public_key_rejected(const std::string& public_key,
+                                    const std::string& log_detail);
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(ClientHelloValidationSuite);
+
+void
+ClientHelloValidationSuite::expect_public_key_rejected(
+    const std::string& public_key,
+    const std::string& log_detail)
+{
+    TempConfigHome home;
+    NodeProcess proc = spawn_test_node(home);
+
+    TcpClient client(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+    CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
+
+    client.send_line(make_client_hello_with_public_key(
+        "C_badkeyclient", test_keypair(), public_key));
+
+    // A refused hello is dropped in silence: no error_v1, no goodbye_v1.  The
+    // frame would arrive well inside the 500 ms wait if it were sent.
+    const std::optional<std::string> reply = client.try_recv_line(500);
+    CPPUNIT_ASSERT_MESSAGE(
+        "a refused client hello was answered: "
+            + (reply ? *reply : std::string()),
+        !reply);
+
+    // The reason appears in the log, and the connection is closed.
+    CPPUNIT_ASSERT(proc.wait_for_output("publicKey " + log_detail, 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "closing connection without a response", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
+
+    // Nothing was established, and nothing was pinned.
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refused client hello established",
+        !contains(proc.err(),
+                  "hello_wait -> established (clientHello_v1, id=C_badkeyclient)"));
+    const std::string cache =
+        read_file(home.path() + "/dqvn/client-info.json");
+    CPPUNIT_ASSERT_MESSAGE("the refused client key was pinned: " + cache,
+                           !contains(cache, "C_badkeyclient"));
+
+    // The node kept serving: a fresh connection with a valid hello
+    // establishes.  This is the assertion the pre-fix tree fails -- there the
+    // malformed key was accepted, pinned, and established.
+    TcpClient second(AF_INET, kTestPort);
+    second.recv_line(3000);
+    second.send_line(make_client_hello_as("C_aliveafterbadkey", test_keypair()));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "hello_wait -> established (clientHello_v1, id=C_aliveafterbadkey)",
+        3000));
+
+    client.close();
+    second.close();
+    proc.stop(2000);
+}
+
+void
+ClientHelloValidationSuite::testEmptyPublicKeyRejected()
+{
+    expect_public_key_rejected("", "is empty");
+}
+
+void
+ClientHelloValidationSuite::testWhitespacePublicKeyRejected()
+{
+    expect_public_key_rejected("  \t  ",
+                               "is not a valid Ed25519 public key PEM");
+}
+
+void
+ClientHelloValidationSuite::testGarbagePublicKeyRejected()
+{
+    expect_public_key_rejected("x", "is not a valid Ed25519 public key PEM");
+}
+
+// A payload with no publicKey field at all is refused while the frame is
+// decoded, before the client branch is reached: the connection is closed in
+// silence and nothing is recorded.
+void
+ClientHelloValidationSuite::testMissingPublicKeyRejected()
+{
+    TempConfigHome home;
+    NodeProcess proc = spawn_test_node(home);
+
+    TcpClient client(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+    CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
+
+    client.send_line(make_client_hello_without_public_key(
+        "C_missingkey", test_keypair()));
+
+    const std::optional<std::string> reply = client.try_recv_line(500);
+    CPPUNIT_ASSERT_MESSAGE(
+        "a client hello without a key was answered: "
+            + (reply ? *reply : std::string()),
+        !reply);
+    CPPUNIT_ASSERT(proc.wait_for_output("bad frame from hello_wait", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
+    CPPUNIT_ASSERT_MESSAGE(
+        "the key-less client hello established",
+        !contains(proc.err(), "hello_wait -> established"));
+
+    TcpClient second(AF_INET, kTestPort);
+    second.recv_line(3000);
+    second.send_line(make_client_hello_as("C_aliveaftermissing", test_keypair()));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "hello_wait -> established (clientHello_v1, id=C_aliveaftermissing)",
+        3000));
+
+    client.close();
+    second.close();
+    proc.stop(2000);
+}
+
+void
+ClientHelloValidationSuite::testTruncatedPemRejected()
+{
+    const std::string pem = test_keypair()->public_key_pem();
+    expect_public_key_rejected(pem.substr(0, pem.size() / 2),
+                               "is not a valid Ed25519 public key PEM");
+}
+
+void
+ClientHelloValidationSuite::testCorruptedPemBodyRejected()
+{
+    // The PEM headers are intact; one body character is outside the base64
+    // alphabet, so libcrypto cannot parse the key.
+    std::string pem = test_keypair()->public_key_pem();
+    const std::size_t body = pem.find('\n');
+    CPPUNIT_ASSERT(body != std::string::npos);
+    CPPUNIT_ASSERT(body + 5 < pem.size());
+    pem[body + 5] = '@';
+    expect_public_key_rejected(pem, "is not a valid Ed25519 public key PEM");
+}
+
+void
+ClientHelloValidationSuite::testRsaPublicKeyRejected()
+{
+    // A genuine RSA SubjectPublicKeyInfo PEM: RSA is for LoTW certificates,
+    // never an identity key.
+    static const std::string rsa_pem =
+        dqvn::crypto::RsaKeyPair::generate().public_key_pem();
+    expect_public_key_rejected(rsa_pem, "is not a valid Ed25519 public key PEM");
+}
+
+// A client hello whose payload names one key but is signed by another is
+// refused: the signature is the proof that the client holds the key it asks
+// the node to trust.  The connection is closed in silence and the id stays
+// free, so the genuine client can still claim it.
+void
+ClientHelloValidationSuite::testForgedSignatureRejected()
+{
+    const auto presented_key =
+        std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+    const auto signing_key =
+        std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+
+    TempConfigHome home;
+    NodeProcess proc = spawn_test_node(home);
+
+    TcpClient forged(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+    CPPUNIT_ASSERT(contains(forged.recv_line(), "nodeHello_v1"));
+    forged.send_line(make_client_hello_signed_by_other(
+        "C_forgedclient", presented_key, signing_key));
+
+    // No error_v1 and no goodbye_v1: the hello failed validation.
+    const std::optional<std::string> reply = forged.try_recv_line(500);
+    CPPUNIT_ASSERT_MESSAGE(
+        "a forged client hello was answered: "
+            + (reply ? *reply : std::string()),
+        !reply);
+
+    // The log names the failure and its protocol error number.
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "clientHello_v1 from C_forgedclient failed validation: [27] "
+        "Signature does not match source key",
+        3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "closing connection without a response", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
+
+    CPPUNIT_ASSERT_MESSAGE(
+        "the forged client hello established",
+        !contains(proc.err(),
+                  "hello_wait -> established (clientHello_v1, id=C_forgedclient)"));
+
+    // The id is still free and no key is pinned for it.  The genuine client
+    // (the shared test keypair) establishes and is pinned.  Before the fix the
+    // forged hello was accepted and pinned presented_key, so this hello was
+    // refused with ERR_CLIENT_AUTH_FAIL (42).
+    TcpClient genuine(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+    genuine.recv_line(3000);
+    genuine.send_line(make_client_hello_as("C_forgedclient", test_keypair()));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "hello_wait -> established (clientHello_v1, id=C_forgedclient)", 3000));
+
+    forged.close();
+    genuine.close();
+    proc.stop(2000);
+
+    const std::optional<nlohmann::json> entry =
+        cached_client(home.path(), "C_forgedclient");
+    CPPUNIT_ASSERT(entry.has_value());
+    CPPUNIT_ASSERT_EQUAL(test_keypair()->public_key_pem(),
+                         entry->at("pubkey").get<std::string>());
+}
+
+// A cache entry with no pubkey -- what an earlier release wrote when it
+// accepted a client hello without checking it -- must be repaired by the first
+// validated hello, not treated as a TOFU mismatch.  After the repair the same
+// client reconnects normally.
+void
+ClientHelloValidationSuite::testEmptyCachedPubkeyRepaired()
+{
+    TempConfigHome home;
+    write_client_cache_entry(home.path(), kTestClientId, "");
+    NodeProcess proc = spawn_test_node(home);
+
+    {
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+        CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
+        client.send_line(make_client_hello_as(kTestClientId, test_keypair()));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            std::string("hello_wait -> established (clientHello_v1, id=")
+                + kTestClientId + ")",
+            3000));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            std::string("pinned pubkey for known client ") + kTestClientId,
+            3000));
+    }
+
+    CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
+
+    {
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+        client.recv_line(3000);
+        client.send_line(make_client_hello_as(kTestClientId, test_keypair()));
+        CPPUNIT_ASSERT(wait_for_output_count(
+            proc,
+            std::string("hello_wait -> established (clientHello_v1, id=")
+                + kTestClientId + ")",
+            2, 3000));
+    }
+
+    proc.stop(2000);
+
+    const std::optional<nlohmann::json> entry =
+        cached_client(home.path(), kTestClientId);
+    CPPUNIT_ASSERT(entry.has_value());
+    CPPUNIT_ASSERT_EQUAL(test_keypair()->public_key_pem(),
+                         entry->at("pubkey").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("127.0.0.1"),
+                         entry->at("lastAddress").get<std::string>());
+}
+
+// A known client presenting the pinned key passes validation and has its
+// last-seen address and timestamp refreshed in the cache.
+void
+ClientHelloValidationSuite::testKnownIdMatchingKeyUpdatesLastSeen()
+{
+    TempConfigHome home;
+    write_client_cache_entry(home.path(), kTestClientId,
+                             test_keypair()->public_key_pem());
+    NodeProcess proc = spawn_test_node(home);
+
+    TcpClient client(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+    CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
+    client.send_line(make_client_hello_as(kTestClientId, test_keypair()));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        std::string("hello_wait -> established (clientHello_v1, id=")
+            + kTestClientId + ")",
+        3000));
+
+    client.close();
+    proc.stop(2000);
+
+    const std::optional<nlohmann::json> entry =
+        cached_client(home.path(), kTestClientId);
+    CPPUNIT_ASSERT(entry.has_value());
+    CPPUNIT_ASSERT_EQUAL(test_keypair()->public_key_pem(),
+                         entry->at("pubkey").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("127.0.0.1"),
+                         entry->at("lastAddress").get<std::string>());
+    CPPUNIT_ASSERT(entry->at("lastMessage").get<int64_t>() > 1700000000);
+}

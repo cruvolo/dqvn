@@ -271,6 +271,8 @@ close, so either order is safe, but keep the two branches consistent).
 
 **Related:** Task 1, task 2, task 4, task 10.
 
+***Status:*** DONE
+
 ---
 
 ### 4. Hellos are not recorded, so a captured hello can be replayed

@@ -210,6 +210,27 @@ ClientCache::add(const std::string& network, const ClientInfo& info)
     return true;
 }
 
+bool
+ClientCache::set_pubkey(const std::string& network,
+                        const std::string& id,
+                        const std::string& pubkey)
+{
+    if (id.empty() || pubkey.empty())
+        return false;
+    const auto net_it = clients_.find(network);
+    if (net_it == clients_.end())
+        return false;
+    const auto id_it = net_it->second.find(id);
+    if (id_it == net_it->second.end())
+        return false;
+    // TOFU invariant: an existing key is never replaced.
+    if (!id_it->second.pubkey.empty())
+        return false;
+    id_it->second.pubkey = pubkey;
+    request_save();
+    return true;
+}
+
 void
 ClientCache::update_last_seen(const std::string& network,
                                const std::string& id,

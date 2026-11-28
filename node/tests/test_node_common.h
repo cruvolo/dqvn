@@ -603,6 +603,30 @@ std::string make_node_hello_signed_by_other(
     const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& presented_key,
     const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key);
 
+// Build a clientHello_v1 frame presenting `client_id` and signed by
+// `signing_key`, with `public_key` as the payload's publicKey string.  As
+// make_node_hello_with_public_key(), for the client hello: the signature is
+// valid over the exact payload bytes, so the presented key string is the only
+// thing wrong with the frame.
+std::string make_client_hello_with_public_key(
+    const std::string& client_id,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key,
+    const std::string& public_key);
+
+// Build a clientHello_v1 frame presenting `client_id` with the public key of
+// `presented_key` in the payload but signed by `signing_key`.  As
+// make_node_hello_signed_by_other(), for the client hello.
+std::string make_client_hello_signed_by_other(
+    const std::string& client_id,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& presented_key,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key);
+
+// Build a clientHello_v1 frame from make_client_hello_as() with the payload's
+// publicKey field removed.
+std::string make_client_hello_without_public_key(
+    const std::string& client_id,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp);
+
 // Write a peer-cache file into `config_home`/dqvn/peer-cache.json carrying one
 // identity-only record (no address or port) for `id` with `pubkey` and
 // `comment`.  This is the state a node is in when it has learned a peer's

@@ -78,6 +78,19 @@ namespace dqvn
         // is the TOFU invariant).
         bool add(const std::string& network, const ClientInfo& info);
 
+        // Pin the public key for a cached client that does not have one yet.
+        // TOFU: once a key is stored it is never replaced, so this returns
+        // false and writes nothing when the client already carries a key
+        // (matching or not -- a mismatch is the caller's to reject), and false
+        // when the id is not cached at all.  Returns true and persists the key
+        // only when it was learned for the first time.  Used to repair an entry
+        // cached before a key was known: an entry left empty by a hello that
+        // was accepted without proving its key is filled in by the first
+        // validated hello, so an already-poisoned cache can recover.
+        bool set_pubkey(const std::string& network,
+                        const std::string& id,
+                        const std::string& pubkey);
+
         // Update the lastAddress and lastMessage fields on an existing entry
         // for `network` and `id`.  The caller must already have verified that
         // the client's pubkey matches the stored value.  Does nothing when the
