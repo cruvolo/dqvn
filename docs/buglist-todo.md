@@ -121,6 +121,20 @@ test).
 **Related:** Task 3 (client hello has the same problem with no check at all), task 9 (dialer-side hello
 errors), task 10.
 
+***User response:*** This bug is confirmed.  Verified with:
+
+```sh
+./decode.sh < /tmp/testmsg.json \
+    | sed -e 's/"publicKey": "[^"]*"/"publicKey": ""/; s/"\(src\|id\)": *"[^"]*"/"\1": "N_abc123"/g' \
+    | ./repack.sh \
+    | nc localhost 16230
+```
+
+***User design response:*** Ed25519 is the only algo currently allowed for node keys, client keys or callsign
+keys.  RSA will be used for LoTW certificates only.  Sending an invalid Hello with RSA or an empty publicKey
+field should be rejected by immediately closing the connection without error_v1 or goodbye_v1 message.  There
+must be relevant log lines as to why the message was rejected.
+
 ---
 
 ### 2. Error or goodbye addressed to an invalid peer id terminates the node
@@ -170,6 +184,9 @@ recorded.  On the current tree the node process exits; the test must prove that 
 **Fuzzer:** Task 10 adds valid-payload hellos with malformed ids.
 
 **Related:** Task 3, task 10.
+
+***User response:*** do the latter fix: validate the remote id and close connection immediately.  Log
+appropriately.
 
 ---
 
@@ -234,8 +251,9 @@ close, so either order is safe, but keep the two branches consistent).
 
 **Tests:** `node/tests/test_node_client_cache.cpp` and `node/tests/test_node_peer.cpp`.
 
-- Forged key: a clientHello whose payload names key A but is signed by key B is refused with
-  `ERR_SIGNATURE_MISMATCH` (27) plus goodbye, never establishes, and pins nothing.
+- Forged key: a clientHello whose payload names key A but is signed by key B is refused by closing the
+  connection immediately without error_v1 or goodbye_v1.  A log line with `ERR_SIGNATURE_MISMATCH` (27) must
+  be made.  The connection never establishes, and pins nothing.
 - Empty, missing, whitespace, garbage, truncated, and RSA PEMs are refused with the task 1 code.
 - A valid clientHello establishes and pins the key (existing first-contact log line).
 - Known id with the cached key and a valid signature is accepted and updates `lastSeen`.
@@ -300,6 +318,11 @@ hello), `lib/tests/test_connection_manager_handshake.cpp` (dialer side).
 **Fuzzer:** Task 10 adds a replay category.
 
 **Related:** Task 3, task 10, task 28.
+
+***User response:*** Rejected Hello messages must be silently dropped without polluting the MessageHistory.
+The connection must be closed immediately without error_v1 or goodbye_v1 generated or sent.  The log must
+contain a descriptive error about why the message failed validation.  This is to prevent resource consumption
+by a malicious actor and to prevent amplification attacks.  `protocol.md` is updated with this.
 
 ---
 
