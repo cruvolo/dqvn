@@ -2067,6 +2067,34 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
             "differs from the one cached for that id");
     }
 
+    // An accepted hello is an accepted inbound message, so record its msgId
+    // and nonce in the component's message history now that every signature
+    // and by-id check has passed.  Without this a captured hello can be
+    // replayed inside the clock-skew window: the frame was signed by the
+    // genuine peer, so it passes both the signature check and the TOFU check
+    // above without the replayer holding any private key.  The history belongs
+    // to the component (state_->message_history()), so the repeat is
+    // recognized across attempts and connections.
+    //
+    // Recording happens before the TOFU pin and the cache writes below, so a
+    // hello refused by the history check leaves no key, address, or
+    // descriptive field behind for the id it claimed.  A repeat is a refused
+    // hello: the caller sends no error_v1 and no goodbye_v1 for it (only
+    // ERR_NODE_AUTH_FAIL is reported on the wire), logs this reason, and
+    // closes the attempt, so a hostile peer cannot consume resources or be
+    // amplified through a reply.  The history is left unchanged, because
+    // MessageHistory::record checks both values before recording either.
+    if (state_ != nullptr) {
+        try {
+            msg.remember_as_seen(state_->message_history());
+        } catch (const ProtocolException& e) {
+            Log::warn() << "outbound connection manager: replayed hello from "
+                        << remote_id << ": " << e.what()
+                        << "; closing connection without a response";
+            throw;
+        }
+    }
+
     // TOFU: an id known without a key -- one learned from a peer exchange that
     // carried no publicKey -- has the key this hello presents pinned to it
     // here, exactly as the node's inbound path pins it, so both ends of a link

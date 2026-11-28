@@ -106,6 +106,7 @@ class OutboundHandshakeSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testKnownIdWithDifferentKeyRefused);
     CPPUNIT_TEST(testKnownIdWithoutKeyPinsKey);
     CPPUNIT_TEST(testRefusedHelloDoesNotPinKey);
+    CPPUNIT_TEST(testReplayedHelloRefused);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -121,6 +122,7 @@ public:
     void testKnownIdWithDifferentKeyRefused();
     void testKnownIdWithoutKeyPinsKey();
     void testRefusedHelloDoesNotPinKey();
+    void testReplayedHelloRefused();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundHandshakeSuite);
@@ -1065,6 +1067,163 @@ OutboundHandshakeSuite::testHelloWithInvalidUtf8DoesNotEscapeHandler()
         log_text.find("failed to build or send our hello") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE("the log should name the bad text: " + log_text,
         log_text.find("UTF-8") != std::string::npos);
+
+    // Clean up.
+    mgr->stop();
+    listener.acceptor().close();
+    server_thread.join();
+}
+
+void
+OutboundHandshakeSuite::testReplayedHelloRefused()
+{
+    using namespace dqvn;
+
+    // The same serialized nodeHello_v1 is offered on two successive attempts.
+    // The first attempt accepts it; the second is a replay and must be
+    // refused.  The manager holds no per-connection hello state -- the message
+    // history is the component's -- so the repeat is recognized across
+    // attempts.  Without that, a captured hello could be replayed inside the
+    // clock-skew window without the replayer holding any private key, since
+    // the frame's signature still verifies.
+    LoopbackListener listener;
+    ComponentState server_state = make_state("N_replayserver1");
+
+    std::string hello_frame;
+    {
+        auto nh = std::make_unique<NodeHelloPayload>();
+        nh->id = server_state.id();
+        nh->userAgent = "ocm-replay-server";
+        nh->publicKey = server_state.keypair()->public_key_pem();
+        nh->listeningOn = {listener.address()};
+        nh->networkParams = nlohmann::json::object();
+        nh->networkParams["name"] = "test";
+        Message msg(std::move(nh), server_state, "*", dqvn::now() + 30);
+        hello_frame = msg.serialize();
+    }
+
+    std::atomic<std::size_t> replay_reply_bytes(0);
+
+    JoiningThread server_thread(
+        [&listener, &hello_frame, &replay_reply_bytes]() {
+            boost::system::error_code ec;
+
+            // First connection: the hello exchange completes.
+            boost::asio::ip::tcp::socket first(listener.io());
+            if (!accept_with_deadline(listener.acceptor(), first, 10000))
+                return;
+            boost::asio::write(first, boost::asio::buffer(hello_frame), ec);
+            if (ec)
+                return;
+            {
+                boost::asio::streambuf buf;
+                boost::asio::read_until(first, buf, '\n', ec);
+                if (ec)
+                    return;
+            }
+
+            // Second connection: the identical frame.  The manager refuses a
+            // replay without a reply, so this read ends with the connection
+            // closing and nothing buffered.
+            boost::asio::ip::tcp::socket second(listener.io());
+            if (!accept_with_deadline(listener.acceptor(), second, 10000))
+                return;
+            boost::asio::write(second, boost::asio::buffer(hello_frame), ec);
+            if (ec)
+                return;
+            boost::asio::streambuf reply;
+            boost::asio::read_until(second, reply, '\n', ec);
+            replay_reply_bytes.store(reply.size());
+        });
+
+    ScratchPeerCache scratch("dqvn-ocm-hello-replay-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_testclient1");
+    // The node configures this in production; the test sets it explicitly so
+    // the hello replay check is enabled.
+    state.set_message_history_limits(64, 64);
+
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    auto mgr = std::make_shared<OutboundConnectionManager>(
+        io, scratch.cache(), "test");
+
+    // Put the teardown on every path: an assertion that throws out of the
+    // handler unwinds past the cleanup at the end of the test.
+    ConnectionTestGuard guard;
+    guard.add(*mgr);
+    guard.add(listener.acceptor());
+
+    LogCapture log(Severity::warn);
+
+    int handler_calls = 0;
+    std::string first_error;
+    std::string second_error;
+
+    // std::function, not auto: the first call's handler starts the second
+    // attempt.  A budget of zero means either attempt ends the pass.
+    std::function<void()> start_manager;
+    start_manager = [&]() {
+        mgr->start(state,
+                   ConnectionType::client,
+                   "dqvn-ocm-hello-replay-test",
+                   nlohmann::json::object(),
+                   0,       // maxRetries (one attempt per pass)
+                   1,       // tcpTimeout
+                   60,      // maxClockSkew
+                   10,      // helloTimeout (should never fire)
+                   0,       // peerDiscoveryInterval (0 = disabled)
+                   0,       // idlePingTimeout (0 = disabled)
+                   0,       // pongTimeout (0 = disabled)
+                   [&](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                       std::string,
+                       std::string error) {
+                       const int call = ++handler_calls;
+                       if (call == 1) {
+                           first_error = error;
+                           // End the handshake and dial the same peer again;
+                           // the peer answers every attempt with the frame it
+                           // sent the first time.
+                           mgr->stop();
+                           start_manager();
+                       } else {
+                           second_error = error;
+                       }
+                   });
+    };
+
+    start_manager();
+    io.run_for(std::chrono::seconds(20));
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "the handshake and the refused replay should each report once",
+        2, handler_calls);
+    CPPUNIT_ASSERT_MESSAGE("the first handshake failed: " + first_error,
+                           first_error.empty());
+    CPPUNIT_ASSERT_MESSAGE(
+        "the replay should fail the attempt, not connect: " + second_error,
+        second_error.find("no peers to try") != std::string::npos);
+
+    // A refused hello gets no error_v1 and no goodbye_v1: the peer must not
+    // be given a reply it can use to consume resources or amplify traffic.
+    CPPUNIT_ASSERT_MESSAGE(
+        "the replayed hello was answered with a frame",
+        replay_reply_bytes.load() == 0);
+
+    const std::string log_text = log.text();
+    CPPUNIT_ASSERT_MESSAGE("the replay should be logged: " + log_text,
+                           log_text.find("replayed hello") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("the replay reason should name the duplicate: "
+                               + log_text,
+                           log_text.find("already seen") != std::string::npos);
+
+    // Only the accepted hello is in the history; the refused replay added
+    // nothing, and the manager's own outbound hello is not recorded.
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1),
+                         state.message_history().message_id_count());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1),
+                         state.message_history().nonce_count());
 
     // Clean up.
     mgr->stop();

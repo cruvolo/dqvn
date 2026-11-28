@@ -644,6 +644,19 @@ PeerConnection::handle_frame(const std::string& line)
                     return;
                 }
 
+                // The hello has passed payload validation and its signature
+                // has been verified.  Accept it into the node's message
+                // history before any identity is pinned or recorded: a hello
+                // is an accepted inbound message like any other, and
+                // recording it is what stops a captured hello from being
+                // replayed inside the clock-skew window, since the signature
+                // still verifies for a replayer who does not hold the key.  A
+                // repeat is refused in silence -- no error_v1, no goodbye_v1
+                // -- so a hostile peer cannot make the node allocate a reply,
+                // and the history is left unchanged.
+                if (!remember_hello(*parsed))
+                    return;
+
                 // TOFU: pin the id, key, and descriptive fields on first
                 // contact.  The id-only form is used because the peer's
                 // address:port is not known here -- an inbound peer may be
@@ -774,6 +787,18 @@ PeerConnection::handle_frame(const std::string& line)
                     close();
                     return;
                 }
+
+                // The client hello has passed payload validation and its
+                // signature has been verified.  Accept it into the node's
+                // message history before any identity is recorded or any
+                // runtime state exists: a hello is an accepted inbound message
+                // like any other, and recording it stops a captured hello
+                // from being replayed inside the clock-skew window.  A repeat
+                // is refused in silence -- no error_v1, no goodbye_v1 -- so a
+                // hostile peer cannot make the node allocate a reply, and the
+                // history is left unchanged.
+                if (!remember_hello(*parsed))
+                    return;
 
                 // Only a validated hello is recorded, pinned, and given
                 // runtime state: an unauthenticated peer must never reach
@@ -1581,6 +1606,38 @@ PeerConnection::peer_addressable() const
     // Message::validate_outgoing() refuses it, and send_message() treats that
     // refusal as an internal fault that stops the node.
     return !remote_id_.empty() && dqvn::is_valid_id(remote_id_);
+}
+
+bool
+PeerConnection::remember_hello(const Message& hello)
+{
+    // An accepted hello is an accepted inbound message, so its msgId and nonce
+    // belong in the node's message history.  Without this a captured hello can
+    // be replayed within the clock-skew window: the frame was signed by the
+    // genuine peer, so it passes both the signature check and the TOFU check
+    // without the replayer holding any private key, and the duplicate node
+    // resolution would then tear down the genuine peer's connection.  The
+    // history is the node's, not this connection's, so the second copy is
+    // recognized even when it arrives on a different connection.
+    //
+    // A refused hello gets no error_v1 and no goodbye_v1: the connection is
+    // closed at once.  The peer already holds a frame this node accepted (or
+    // copied one), so it neither needs nor deserves a diagnostic round trip,
+    // and a reply would let a hostile peer consume node resources and amplify
+    // its traffic.  The reason is logged for the operator instead.  A refused
+    // hello leaves the history unchanged, because MessageHistory::record
+    // checks both values before recording either.
+    try {
+        hello.remember_as_seen(node_.message_history());
+    } catch (const ProtocolException& e) {
+        Log::warn() << "connection " << origin_ << ": "
+                    << hello.header().msgType << " from \"" << remote_id_
+                    << "\" rejected: " << e.what()
+                    << "; closing connection without a response";
+        close();
+        return false;
+    }
+    return true;
 }
 
 void

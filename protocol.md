@@ -99,10 +99,11 @@ slowloris-style dribblers are bounded as well as large-frame senders.
 * TCP connection opens, listening node sends nodeHello_v1
 * peer sends nodeHello_v1
 
-Each side must validate the hello message received.  If there is a validation failure or an error processing
-the hello message, the connection must be closed immediately without an `error_v1` or `goodbye_v1` message
-being sent.  The reason for the failure must appear in logs.  This is to prevent resource consumption by a
-malicious connection, and to prevent amplification attacks.
+Each side must validate the hello message received (structure, semantic, uniqueness for nonce and Id, etc.).
+If there is a validation failure or an error processing the hello message, the connection must be closed
+immediately without an `error_v1` or `goodbye_v1` message being sent.  The reason for the failure must appear
+in logs.  This is to prevent resource consumption by a malicious connection, and to prevent amplification
+attacks.
 
 After validation of the hello messages, the listening node then enters the
 normal connection event handler, waiting for state change or requests from the
@@ -122,10 +123,11 @@ have the same state and be in sync.
 * TCP connection opens, listening node sends nodeHello_v1
 * client sends clientHello_v1
 
-Each side must validate the hello message received.  If there is a validation failure or an error processing
-the hello message, the connection must be closed immediately without an `error_v1` or `goodbye_v1` message
-being sent.  The reason for the failure must appear in logs.  This is to prevent resource consumption by a
-malicious connection, and to prevent amplification attacks.
+Each side must validate the hello message received (structure, semantic, uniqueness for nonce and Id, etc.).
+If there is a validation failure or an error processing the hello message, the connection must be closed
+immediately without an `error_v1` or `goodbye_v1` message being sent.  The reason for the failure must appear
+in logs.  This is to prevent resource consumption by a malicious connection, and to prevent amplification
+attacks.
 
 After validation of the hello messages, the listening node then enters the
 normal connection event handler, waiting for state change or requests from the

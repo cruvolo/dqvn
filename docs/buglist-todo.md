@@ -326,10 +326,13 @@ hello), `lib/tests/test_connection_manager_handshake.cpp` (dialer side).
 
 **Related:** Task 3, task 10, task 28.
 
-***User response:*** Rejected Hello messages must be silently dropped without polluting the MessageHistory.
-The connection must be closed immediately without error_v1 or goodbye_v1 generated or sent.  The log must
-contain a descriptive error about why the message failed validation.  This is to prevent resource consumption
-by a malicious actor and to prevent amplification attacks.  `protocol.md` is updated with this.
+***User response:*** Yes, record accepted Hello messages in MessageHistory.  Rejected Hello messages must be
+silently dropped without polluting the MessageHistory.  The connection must be closed immediately without
+error_v1 or goodbye_v1 generated or sent.  The log must contain a descriptive error about why the message
+failed validation.  This is to prevent resource consumption by a malicious actor and to prevent amplification
+attacks.  `protocol.md` is updated with this.
+
+***Status:*** DONE
 
 ---
 

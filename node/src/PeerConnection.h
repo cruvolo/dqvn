@@ -202,6 +202,16 @@ namespace dqvn::node
         // an internal fault that stops the node.
         bool peer_addressable() const;
 
+        // Record an accepted hello in the node's message history, so a
+        // captured hello cannot be replayed inside the clock-skew window: the
+        // frame's signature still verifies for a replayer who does not hold
+        // the private key, but its msgId and nonce are already known.  A
+        // repeat of either is a refused hello: the reason is logged, the
+        // connection is closed without an error_v1 or goodbye_v1, and false is
+        // returned.  The history is left unchanged for a refused hello, since
+        // MessageHistory::record checks both values before it records either.
+        bool remember_hello(const Message& hello);
+
         // Send an error_v1 message back to the peer.  `in_response_to` is the
         // msgId of the message that triggered the error.  Logs at info level.
         void send_error_v1(const std::string& in_response_to,

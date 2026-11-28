@@ -556,6 +556,15 @@ bool ipv6_loopback_available();
 // network: name, bucket geometry, and the 2026/2027 hash profiles.
 nlohmann::json test_network_params();
 
+// Rewrite one field of a serialized frame's payload, keeping the header -- and
+// therefore the signature, which is now stale -- as it was.  A null `value`
+// erases the field.  The returned frame has no trailing newline; callers add
+// one with send_line().  Used to build a frame that is valid except for one
+// payload value or the signature that covers it.
+std::string rewrite_payload_field(const std::string& frame,
+                                  const std::string& field,
+                                  const nlohmann::json& value);
+
 // Build a valid wire-format hello frame (nodeHello_v1 or clientHello_v1) that
 // a test client can send back to the node under test.
 std::string make_hello_frame(

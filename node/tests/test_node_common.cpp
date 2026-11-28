@@ -43,33 +43,34 @@ namespace
         return result;
     }
 
-    // Rewrite one field of a serialized frame's payload, keeping the header --
-    // and therefore the signature, which is now stale -- as it was.  A null
-    // `value` erases the field.  The returned frame has no trailing newline;
-    // callers add one with send_line().  Used to build a frame that is valid
-    // except for one payload value or the signature that covers it.
-    std::string
-    rewrite_payload_field(const std::string& frame,
-                          const std::string& field,
-                          const nlohmann::json& value)
-    {
-        const nlohmann::json hdr = nlohmann::json::parse(frame);
-        const std::vector<uint8_t> raw =
-            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
-        nlohmann::json payload = nlohmann::json::parse(
-            std::string(reinterpret_cast<const char*>(raw.data()), raw.size()));
-        if (value.is_null())
-            payload.erase(field);
-        else
-            payload[field] = value;
-
-        nlohmann::json forged = hdr;
-        const std::string payload_json = payload.dump();
-        forged["payload"] = dqvn::Base64::encode_urlsafe(
-            std::vector<uint8_t>(payload_json.begin(), payload_json.end()));
-        return forged.dump();
     }
-} // namespace
+
+// Rewrite one field of a serialized frame's payload, keeping the header --
+// and therefore the signature, which is now stale -- as it was.  A null
+// `value` erases the field.  The returned frame has no trailing newline;
+// callers add one with send_line().  Used to build a frame that is valid
+// except for one payload value or the signature that covers it.
+std::string
+rewrite_payload_field(const std::string& frame,
+                      const std::string& field,
+                      const nlohmann::json& value)
+{
+    const nlohmann::json hdr = nlohmann::json::parse(frame);
+    const std::vector<uint8_t> raw =
+        dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+    nlohmann::json payload = nlohmann::json::parse(
+        std::string(reinterpret_cast<const char*>(raw.data()), raw.size()));
+    if (value.is_null())
+        payload.erase(field);
+    else
+        payload[field] = value;
+
+    nlohmann::json forged = hdr;
+    const std::string payload_json = payload.dump();
+    forged["payload"] = dqvn::Base64::encode_urlsafe(
+        std::vector<uint8_t>(payload_json.begin(), payload_json.end()));
+    return forged.dump();
+}
 
 NodeProcess::NodeProcess(const std::vector<std::string>& argv,
                          const std::map<std::string, std::string>& env)
