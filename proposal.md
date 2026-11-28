@@ -1166,8 +1166,12 @@ See [protocol.md](protocol.md).
      hashes on node
    * Implement direct-to-node shard data synchronization
    * Test auto-scaling and auto-sharding
+ * accept connections via packet radio:
+   * KISS port
+   * AGWPE port
+   * Data2G support
  * Browser-based client
-   * Webassembly (wasm) for fast client-side hashing
-   * Websocket for connection to nodes
+   * Webassembly (wasm) for fast client-side hashing?
+   * Websocket for connection to nodes?
  * Cross-band or satellite modes
 
