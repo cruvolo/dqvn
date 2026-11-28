@@ -1010,6 +1010,13 @@ See [protocol.md](protocol.md).
 
 ### Milestone 5: QSO submissions
 
+ * Add placeholder values for cross-band and satellite support in the match string
+   * Call1 < Call2, so Call1 is first, so do Call1's perspective: `|80m|40m|`
+   * Without crossband, just one: `|80m||`
+   * Satellites are also usually crossband.  Add a `via sat` field: analog to `SAT_NAME` in adif
+     * Empty string for terrestrial/ionospheric/EME QSO
+   * Truncate extra |||| at the end of match string?  TBD
+   * This is not yet in the M5 plan document
  * Formalize messages for QSO submission: `qso_v1` -- DONE
    * maybe rename to `qsoSubmission_v1` ? TBD
  * Client sends QSO submissions to node
