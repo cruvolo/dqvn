@@ -525,6 +525,30 @@ make_node_hello_as(const std::string& node_id,
     return msg.serialize();
 }
 
+// Build a nodeHello_v1 frame presenting `node_id` and signed by `signing_key`,
+// with an explicit string in the payload's publicKey field.  The frame is
+// otherwise valid: the signature is made by signing_key over the exact payload
+// bytes, so the caller controls only the presented key string.
+std::string
+make_node_hello_with_public_key(
+    const std::string& node_id,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key,
+    const std::string& public_key)
+{
+    dqvn::ComponentState state(node_id);
+    state.set_keypair(signing_key);
+
+    auto nh = std::make_unique<dqvn::NodeHelloPayload>();
+    nh->id = node_id;
+    nh->userAgent = std::string("dqvn-test ") + dqvn::library_version();
+    nh->publicKey = public_key;
+    nh->listeningOn.push_back("127.0.0.1:16230");
+    nh->networkParams = test_network_params();
+
+    dqvn::Message msg(std::move(nh), state);
+    return msg.serialize();
+}
+
 // A nodeHello_v1 that presents one key in its payload but is signed by another.
 // The node under test must refuse it: the signature proves key possession, and
 // a hello signed by a key it does not present proves nothing about the

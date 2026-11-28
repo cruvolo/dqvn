@@ -43,6 +43,16 @@
 using dqvn_test::make_signed_frame;
 using dqvn_test::make_test_state;
 
+// A valid Ed25519 public-key PEM rendered as a JSON string literal, quotes
+// included.  The frames below are built as literal JSON so their key order and
+// field set are under the test's control; a hello that is validated must now
+// carry a real identity key, since the payload validator parses it.
+static std::string
+json_escaped_public_key_pem()
+{
+    return nlohmann::json(dqvn_test::test_public_key_pem()).dump();
+}
+
 // ---- ComponentState -------------------------------------------------------
 
 class ComponentStateSuite : public CppUnit::TestFixture
@@ -724,7 +734,8 @@ MessageSuite::testVerifyAcceptsOmittedOptionalField()
     // would compute a different hash and reject a validly signed message.
     const std::string payload_json =
         R"({"id":"N_nodeomit","userAgent":"dqvn/0.3.0",)"
-        R"("listeningOn":["tcp://1.2.3.4:16230"],"publicKey":"key"})";
+        R"("listeningOn":["tcp://1.2.3.4:16230"],"publicKey":)"
+        + json_escaped_public_key_pem() + R"(})";
 
     const std::string wire = make_signed_frame(state, "omit-msg-1",
                                                "nodeHello_v1", payload_json);
@@ -757,7 +768,8 @@ MessageSuite::testVerifyAcceptsDifferentKeyOrder()
     // type dumps (which sorts keys).
     const std::string payload_json =
         R"({"userAgent":"dqvn/0.3.0","id":"N_nodeorder",)"
-        R"("listeningOn":["tcp://1.2.3.4:16230"],"publicKey":"key"})";
+        R"("listeningOn":["tcp://1.2.3.4:16230"],"publicKey":)"
+        + json_escaped_public_key_pem() + R"(})";
 
     const std::string wire = make_signed_frame(state, "order-msg-1",
                                                "nodeHello_v1", payload_json);
@@ -1660,7 +1672,7 @@ MessageSuite::testValidatePayloads()
         p.id = "N_node1";
         p.userAgent = "ua";
         p.listeningOn = {"tcp://1.2.3.4:16230"};
-        p.publicKey = "key";
+        p.publicKey = dqvn_test::test_public_key_pem();
         CPPUNIT_ASSERT(p.validate().empty());
         p.id.clear();
         CPPUNIT_ASSERT(!p.validate().empty());
@@ -1670,7 +1682,7 @@ MessageSuite::testValidatePayloads()
     {
         ClientHelloPayload p;
         p.id = "C_client1";
-        p.publicKey = "key";
+        p.publicKey = dqvn_test::test_public_key_pem();
         CPPUNIT_ASSERT(p.validate().empty());
         p.id.clear();
         CPPUNIT_ASSERT(!p.validate().empty());

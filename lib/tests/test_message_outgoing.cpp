@@ -125,14 +125,14 @@ valid_cases()
              p->id = id;
              p->userAgent = "dqvn-test/1.0";
              p->listeningOn = {"tcp://1.2.3.4:16230"};
-             p->publicKey = "node-public-key";
+             p->publicKey = dqvn_test::test_public_key_pem();
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
         {"clientHello", "C_client1", [](const std::string& id) {
              auto p = std::make_unique<dqvn::ClientHelloPayload>();
              p->id = id;
              p->userAgent = "dqvn-test/1.0";
-             p->publicKey = "client-public-key";
+             p->publicKey = dqvn_test::test_public_key_pem();
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
         {"ping", "N_node1", [](const std::string&) {

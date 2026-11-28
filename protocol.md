@@ -47,6 +47,14 @@ from its header `src`, or whose ID is in the other namespace, is refused.  IDs
 appear in the `src`, `dest`, `sourceRoute`, and `seenBy` header fields and in
 `msgId`.
 
+An identity public key travels as an Ed25519 SubjectPublicKeyInfo PEM.  Ed25519
+is the only identity algorithm: node keys, client keys, and callsign keys are
+all Ed25519.  RSA keys are used for LoTW certificates only and are never an
+identity key, so a hello whose `publicKey` is empty, not parseable, or an
+algorithm other than Ed25519 is refused exactly as any other invalid hello:
+the connection is closed immediately without an `error_v1` or `goodbye_v1`, and
+the reason is logged (see "Connection sequence").
+
 ### Framing
 
 Each message is a single JSON object, serialized compactly (no whitespace

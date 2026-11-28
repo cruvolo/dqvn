@@ -49,6 +49,20 @@ make_test_state(const std::string& id)
     return cs;
 }
 
+// A valid Ed25519 public-key PEM, for the payload fields that must carry one
+// (a hello's publicKey).  The hello payload validators parse the field with the
+// same loader the handshake uses, so a placeholder string such as "key" is
+// refused.  Generated once per test process; the key itself is never used to
+// sign anything here.
+inline const std::string&
+test_public_key_pem()
+{
+    static const dqvn::crypto::Ed25519KeyPair key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+    static const std::string pem = key.public_key_pem();
+    return pem;
+}
+
 // Build a wire-format frame whose payload is exactly `payload_json` (the bytes
 // that travel, base64-encoded into header.payload) and whose signature is
 // computed over those bytes with `state`'s key.  This stands in for a peer

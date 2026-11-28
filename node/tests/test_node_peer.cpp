@@ -8,6 +8,8 @@
 
 #include "test_node_common.h"
 
+#include <crypto/RsaKeyPair.h>
+
 #include <cppunit/extensions/HelperMacros.h>
 
 using namespace dqvn_node_test;
@@ -946,6 +948,158 @@ public:
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(NodeHelloTofuSuite);
+
+// ---------------------------------------------------------------------------
+// NodeHelloPublicKeySuite: the identity algorithm of a hello's publicKey
+// ---------------------------------------------------------------------------
+// Ed25519 is the only identity algorithm.  A hello whose publicKey is empty,
+// not parseable, truncated, corrupted, or a valid PEM of another algorithm
+// (RSA is for LoTW certificates only) must be refused without any response:
+// the connection is closed immediately, no error_v1 or goodbye_v1 is sent, the
+// reason is logged, and nothing is pinned or established.  Before the fix a
+// malformed PEM made the key loader throw std::runtime_error, which is not a
+// ProtocolException, and the exception escaped the Asio handler, stopped the
+// io_context, and terminated the node process.
+class NodeHelloPublicKeySuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(NodeHelloPublicKeySuite);
+    CPPUNIT_TEST(testEmptyPublicKeyRejected);
+    CPPUNIT_TEST(testWhitespacePublicKeyRejected);
+    CPPUNIT_TEST(testGarbagePublicKeyRejected);
+    CPPUNIT_TEST(testTruncatedPemRejected);
+    CPPUNIT_TEST(testCorruptedPemBodyRejected);
+    CPPUNIT_TEST(testRsaPublicKeyRejected);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testEmptyPublicKeyRejected();
+    void testWhitespacePublicKeyRejected();
+    void testGarbagePublicKeyRejected();
+    void testTruncatedPemRejected();
+    void testCorruptedPemBodyRejected();
+    void testRsaPublicKeyRejected();
+
+private:
+    NodeProcess spawn(const TempConfigHome& home)
+    {
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery",
+             "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        return proc;
+    }
+
+    // Send a nodeHello_v1 with `public_key` as its presented key and assert the
+    // whole refusal: no response frame, the logged reason, a closed
+    // connection, no pin or established state, and a node still serving.
+    // `log_detail` is the part of the payload validation message that says
+    // what was wrong with the key.
+    void expect_public_key_rejected(const std::string& public_key,
+                                    const std::string& log_detail)
+    {
+        TempConfigHome home;
+        NodeProcess proc = spawn(home);
+
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
+        CPPUNIT_ASSERT(!client.recv_line(3000).empty());
+
+        client.send_line(make_node_hello_with_public_key(
+            "N_badkeynode", test_keypair(), public_key));
+
+        // A refused hello is dropped in silence: no error_v1, no goodbye_v1.
+        // The frame would arrive well inside the 500 ms wait if it were sent.
+        const std::optional<std::string> reply = client.try_recv_line(500);
+        CPPUNIT_ASSERT_MESSAGE(
+            "a refused hello was answered: "
+                + (reply ? *reply : std::string()),
+            !reply);
+
+        // The reason appears in the log, and the connection is closed.
+        CPPUNIT_ASSERT(proc.wait_for_output("publicKey " + log_detail, 3000));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "closing connection without a response", 3000));
+        CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
+
+        // Nothing was established, and no identity was pinned.
+        CPPUNIT_ASSERT_MESSAGE(
+            "the refused hello established",
+            !contains(proc.err(),
+                      "hello_wait -> established (nodeHello_v1, id=N_badkeynode)"));
+        const std::string cache =
+            read_file(home.path() + "/dqvn/peer-cache.json");
+        CPPUNIT_ASSERT_MESSAGE("the refused key was pinned: " + cache,
+                               !contains(cache, "N_badkeynode"));
+
+        // The node kept serving: a fresh connection with a valid hello
+        // establishes.  This is the assertion the pre-fix tree fails -- there
+        // the node process has already exited.
+        TcpClient second(AF_INET, kTestPort);
+        second.recv_line(3000);
+        second.send_line(make_node_hello_as("N_aliveafterbadkey", test_keypair()));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established (nodeHello_v1, id=N_aliveafterbadkey)",
+            3000));
+
+        client.close();
+        second.close();
+        proc.stop(2000);
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(NodeHelloPublicKeySuite);
+
+void
+NodeHelloPublicKeySuite::testEmptyPublicKeyRejected()
+{
+    expect_public_key_rejected("", "is empty");
+}
+
+void
+NodeHelloPublicKeySuite::testWhitespacePublicKeyRejected()
+{
+    expect_public_key_rejected("  \t  ",
+                               "is not a valid Ed25519 public key PEM");
+}
+
+void
+NodeHelloPublicKeySuite::testGarbagePublicKeyRejected()
+{
+    expect_public_key_rejected("x", "is not a valid Ed25519 public key PEM");
+}
+
+void
+NodeHelloPublicKeySuite::testTruncatedPemRejected()
+{
+    const std::string pem = test_keypair()->public_key_pem();
+    expect_public_key_rejected(pem.substr(0, pem.size() / 2),
+                               "is not a valid Ed25519 public key PEM");
+}
+
+void
+NodeHelloPublicKeySuite::testCorruptedPemBodyRejected()
+{
+    // The PEM headers are intact; one body character is outside the base64
+    // alphabet, so libcrypto cannot parse the key.
+    std::string pem = test_keypair()->public_key_pem();
+    const std::size_t body = pem.find('\n');
+    CPPUNIT_ASSERT(body != std::string::npos);
+    CPPUNIT_ASSERT(body + 5 < pem.size());
+    pem[body + 5] = '@';
+    expect_public_key_rejected(pem, "is not a valid Ed25519 public key PEM");
+}
+
+void
+NodeHelloPublicKeySuite::testRsaPublicKeyRejected()
+{
+    // A genuine RSA SubjectPublicKeyInfo PEM: RSA is for LoTW certificates,
+    // never an identity key.
+    static const std::string rsa_pem =
+        dqvn::crypto::RsaKeyPair::generate().public_key_pem();
+    expect_public_key_rejected(rsa_pem, "is not a valid Ed25519 public key PEM");
+}
 
 // ---------------------------------------------------------------------------
 // OutboundDialIdentitySuite: the identity a dialed peer must answer with

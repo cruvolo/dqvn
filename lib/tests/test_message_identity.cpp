@@ -17,6 +17,8 @@
 #include "Message.h"
 #include "ProtocolErrors.h"
 
+#include "crypto/RsaKeyPair.h"
+
 #include "test_message_common.h"
 
 using dqvn_test::make_test_state;
@@ -46,7 +48,9 @@ class MessageIdentitySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSeenByAcceptsClientOriginator);
     CPPUNIT_TEST(testMalformedSeenByRefused);
     CPPUNIT_TEST(testNodeHelloRequiresNodeId);
+    CPPUNIT_TEST(testNodeHelloPublicKeyMustBeEd25519);
     CPPUNIT_TEST(testClientHelloRequiresClientId);
+    CPPUNIT_TEST(testClientHelloPublicKeyMustBeEd25519);
     CPPUNIT_TEST(testDiscoveryRespRequiresNodeIds);
     CPPUNIT_TEST_SUITE_END();
 
@@ -60,7 +64,9 @@ public:
     void testSeenByAcceptsClientOriginator();
     void testMalformedSeenByRefused();
     void testNodeHelloRequiresNodeId();
+    void testNodeHelloPublicKeyMustBeEd25519();
     void testClientHelloRequiresClientId();
+    void testClientHelloPublicKeyMustBeEd25519();
     void testDiscoveryRespRequiresNodeIds();
 };
 
@@ -230,7 +236,7 @@ MessageIdentitySuite::testNodeHelloRequiresNodeId()
     dqvn::NodeHelloPayload p;
     p.userAgent = "dqvn/0.3.0";
     p.listeningOn = {"tcp://1.2.3.4:16230"};
-    p.publicKey = "key";
+    p.publicKey = dqvn_test::test_public_key_pem();
 
     p.id = "N_node1";
     CPPUNIT_ASSERT(p.validate().empty());
@@ -256,7 +262,7 @@ MessageIdentitySuite::testClientHelloRequiresClientId()
 {
     dqvn::ClientHelloPayload p;
     p.userAgent = "dqvn/0.3.0";
-    p.publicKey = "key";
+    p.publicKey = dqvn_test::test_public_key_pem();
 
     p.id = "C_client1";
     CPPUNIT_ASSERT(p.validate().empty());
@@ -271,6 +277,105 @@ MessageIdentitySuite::testClientHelloRequiresClientId()
     try {
         msg.validate_without_signature(3600);
         CPPUNIT_FAIL("a clientHello_v1 claiming a node id was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_PAYLOAD_INVALID, e.error());
+    }
+}
+
+void
+MessageIdentitySuite::testNodeHelloPublicKeyMustBeEd25519()
+{
+    const std::string valid_pem = dqvn_test::test_public_key_pem();
+
+    dqvn::NodeHelloPayload p;
+    p.id = "N_node1";
+    p.userAgent = "dqvn/0.3.0";
+    p.listeningOn = {"tcp://1.2.3.4:16230"};
+    p.publicKey = valid_pem;
+    CPPUNIT_ASSERT(p.validate().empty());
+
+    // A PEM cut off mid-body is not parseable.
+    const std::string truncated = valid_pem.substr(0, valid_pem.size() / 2);
+    // A PEM whose body has a character outside the base64 alphabet is not
+    // parseable either.  The first body character follows the BEGIN line.
+    std::string corrupted = valid_pem;
+    const std::size_t body = corrupted.find('\n');
+    CPPUNIT_ASSERT(body != std::string::npos);
+    CPPUNIT_ASSERT(body + 5 < corrupted.size());
+    corrupted[body + 5] = '@';
+
+    // RSA is for LoTW certificates, never an identity key.  The key is
+    // generated here so the PEM is a genuine RSA SubjectPublicKeyInfo block,
+    // not a string that merely looks like one.
+    static const std::string rsa_pem =
+        dqvn::crypto::RsaKeyPair::generate().public_key_pem();
+
+    struct Case
+    {
+        const char* name;
+        std::string pem;
+        const char* expect_detail;
+    };
+    const std::vector<Case> cases = {
+        {"empty", "", "is empty"},
+        {"whitespace", "  \n\t  ", "not a valid Ed25519 public key PEM"},
+        {"garbage", "not a pem", "not a valid Ed25519 public key PEM"},
+        {"truncated", truncated, "not a valid Ed25519 public key PEM"},
+        {"corrupted body", corrupted, "not a valid Ed25519 public key PEM"},
+        {"rsa", rsa_pem, "not a valid Ed25519 public key PEM"},
+    };
+
+    for (const Case& c : cases) {
+        p.publicKey = c.pem;
+        const std::string error = p.validate();
+        CPPUNIT_ASSERT_MESSAGE(std::string("accepted publicKey: ") + c.name,
+                               !error.empty());
+        CPPUNIT_ASSERT_MESSAGE(std::string("wrong detail for ") + c.name + ": " + error,
+                               error.find(c.expect_detail) != std::string::npos);
+        CPPUNIT_ASSERT_MESSAGE(std::string("detail does not name the field for ") + c.name,
+                               error.find("publicKey") != std::string::npos);
+    }
+
+    // The same refusal on the message path, as ERR_PAYLOAD_INVALID: every
+    // consumer of the payload validator is protected, not just the node's
+    // hello handler.
+    p.publicKey = "not a pem";
+    const dqvn::ComponentState state = make_test_state("N_node1");
+    auto payload = std::make_unique<dqvn::NodeHelloPayload>(p);
+    dqvn::Message msg(std::move(payload), state, "*");
+    try {
+        msg.validate_without_signature(3600);
+        CPPUNIT_FAIL("a nodeHello_v1 with a malformed publicKey was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_PAYLOAD_INVALID, e.error());
+    }
+}
+
+void
+MessageIdentitySuite::testClientHelloPublicKeyMustBeEd25519()
+{
+    dqvn::ClientHelloPayload p;
+    p.id = "C_client1";
+    p.userAgent = "dqvn/0.3.0";
+    p.publicKey = dqvn_test::test_public_key_pem();
+    CPPUNIT_ASSERT(p.validate().empty());
+
+    // The client hello carries an identity key too, so it obeys the same
+    // algorithm rule as the node hello.
+    p.publicKey.clear();
+    CPPUNIT_ASSERT(!p.validate().empty());
+
+    p.publicKey = "not a pem";
+    const std::string error = p.validate();
+    CPPUNIT_ASSERT(error.find("not a valid Ed25519 public key PEM")
+                   != std::string::npos);
+
+    const dqvn::ComponentState state = make_test_state("C_client1");
+    auto payload = std::make_unique<dqvn::ClientHelloPayload>(p);
+    dqvn::Message msg(std::move(payload), state, "*");
+    try {
+        msg.validate_without_signature(3600);
+        CPPUNIT_FAIL("a clientHello_v1 with a malformed publicKey was accepted");
     } catch (const dqvn::ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(dqvn::ERR_PAYLOAD_INVALID, e.error());
     }

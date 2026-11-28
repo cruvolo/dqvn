@@ -124,6 +124,7 @@ errors), task 10.
 ***User response:*** This bug is confirmed.  Verified with:
 
 ```sh
+nc -t 1 localhost 16230 > /tmp/testmsg.json
 ./decode.sh < /tmp/testmsg.json \
     | sed -e 's/"publicKey": "[^"]*"/"publicKey": ""/; s/"\(src\|id\)": *"[^"]*"/"\1": "N_abc123"/g' \
     | ./repack.sh \

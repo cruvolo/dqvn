@@ -22,6 +22,7 @@
 #include "Log.h"
 #include "ProtocolErrors.h"
 #include "Util.h"
+#include "crypto/Ed25519KeyPair.h"
 #include "crypto/Sha256.h"
 
 namespace dqvn
@@ -371,6 +372,34 @@ invalid_id_detail(const std::string& field, const std::string& value)
            "(\"N_\" for a node, \"C_\" for a client, then 1-32 alphanumeric characters)";
 }
 
+// The detail for a hello publicKey that failed validation: names the message
+// type, reports why the PEM cannot be used, and states the algorithm rule, so
+// the log says both what was wrong and what a hello must carry.
+//
+// Ed25519 is the only identity algorithm: node keys, client keys, and callsign
+// keys are all Ed25519 SPKI PEMs.  RSA keys exist for LoTW certificates only
+// and are never an identity key, so an RSA PEM in a hello is as invalid as an
+// empty one.  The check parses with the same loader the handshake uses
+// (Ed25519KeyPair::load_public_key_pem()), so validation cannot accept an
+// algorithm that the signature check would later refuse.  The loader throws
+// std::invalid_argument for a well-formed PEM of another algorithm and
+// std::runtime_error for a PEM libcrypto cannot parse at all.
+std::string
+invalid_hello_public_key_detail(const char* msg_type, const std::string& pem)
+{
+    const std::string field = std::string(msg_type) + ": publicKey";
+    if (pem.empty())
+        return field + " is empty";
+    try {
+        crypto::Ed25519KeyPair::load_public_key_pem(pem);
+    } catch (const std::exception& e) {
+        return field + " is not a valid Ed25519 public key PEM "
+               "(Ed25519 is the only identity algorithm; RSA is for LoTW "
+               "certificates only): " + e.what();
+    }
+    return "";
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -425,8 +454,9 @@ NodeHelloPayload::validate() const
 {
     if (id.empty())
         return "nodeHello_v1: id is empty";
-    if (publicKey.empty())
-        return "nodeHello_v1: publicKey is empty";
+    const std::string key_error = invalid_hello_public_key_detail("nodeHello_v1", publicKey);
+    if (!key_error.empty())
+        return key_error;
     if (listeningOn.empty())
         return "nodeHello_v1: listeningOn is empty";
     // A node hello may only claim a node id: the id names the namespace whose
@@ -473,8 +503,9 @@ ClientHelloPayload::validate() const
 {
     if (id.empty())
         return "clientHello_v1: id is empty";
-    if (publicKey.empty())
-        return "clientHello_v1: publicKey is empty";
+    const std::string key_error = invalid_hello_public_key_detail("clientHello_v1", publicKey);
+    if (!key_error.empty())
+        return key_error;
     // A client hello may only claim a client id, for the same reason a node
     // hello may only claim a node id.
     if (!is_valid_client_id(id))

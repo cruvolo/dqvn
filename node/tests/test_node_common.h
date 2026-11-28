@@ -573,6 +573,17 @@ std::string make_node_hello_as(
     const std::string& node_id,
     const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp);
 
+// Build a nodeHello_v1 frame presenting `node_id` and signed by `signing_key`,
+// with `public_key` as the payload's publicKey string.  The frame itself is
+// well formed -- the signature is made by signing_key over the exact payload
+// bytes -- so the presented key string is the only thing wrong with it.  Used
+// to exercise the hello publicKey validation (empty, malformed, truncated, or
+// a valid PEM of an algorithm the identity policy refuses).
+std::string make_node_hello_with_public_key(
+    const std::string& node_id,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key,
+    const std::string& public_key);
+
 // Build a nodeHello_v1 frame presenting `node_id` with the public key of
 // `presented_key` in the payload but signed by `signing_key`.  The node under
 // test only accepts a hello whose signature matches the key it presents, so a

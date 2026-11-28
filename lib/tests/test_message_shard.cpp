@@ -100,7 +100,7 @@ make_shard_node_hello(uint16_t mask, uint16_t value)
     p.id = "N_nodeshardhello";
     p.userAgent = "dqvn-node v0.0.1";
     p.listeningOn.push_back("tcp://5.6.7.8:16230");
-    p.publicKey = "key";
+    p.publicKey = dqvn_test::test_public_key_pem();
     p.shardBitmask = mask;
     p.shardValue = value;
     return p;
@@ -180,7 +180,7 @@ MessageShardSuite::testShardRoundTrip()
         p->userAgent = "dqvn-node v0.0.1";
         p->comment = "administered by CALLSIGN";
         p->listeningOn = {"tcp://5.6.7.8:16230"};
-        p->publicKey = "key-hello";
+        p->publicKey = dqvn_test::test_public_key_pem();
         p->shardBitmask = 0xF000;
         p->shardValue = 0x4000;
         p->networkParams = nlohmann::json::parse(R"({"name":"test"})");
@@ -393,10 +393,15 @@ MessageShardSuite::testInvalidShardRefusedOnTheWire()
 
     const ComponentState state = make_test_state("N_nodeshardwire");
 
+    // A real identity key for the node hello frames below, rendered as a JSON
+    // string literal, because the payload validator parses publicKey.
+    const std::string pem_json =
+        nlohmann::json(dqvn_test::test_public_key_pem()).dump();
+
     struct FrameCase
     {
         const char* msg_type;
-        const char* json;
+        std::string json;
         const char* field;    // named in the error detail
     };
     const FrameCase bad_frames[] = {
@@ -421,7 +426,7 @@ MessageShardSuite::testInvalidShardRefusedOnTheWire()
         // 0xF000 the pieces are 0x0000, 0x1000, ... 0xF000, not 0x0F00.
         {"nodeHello_v1",
          R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
-         R"("publicKey":"k","shardBitmask":61440,"shardValue":3840})",
+         R"("publicKey":)" + pem_json + R"(,"shardBitmask":61440,"shardValue":3840})",
          "shardValue"},
     };
     for (const FrameCase& c : bad_frames) {
@@ -450,11 +455,11 @@ MessageShardSuite::testInvalidShardRefusedOnTheWire()
         {"nodeDiscoveryReq_v1", R"({"reqCount":8})", "shardBitmask"},
         {"nodeHello_v1",
          R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
-         R"("publicKey":"k","shardBitmask":61440,"shardValue":16384})",
+         R"("publicKey":)" + pem_json + R"(,"shardBitmask":61440,"shardValue":16384})",
          "shardBitmask"},
         {"nodeHello_v1",
          R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
-         R"("publicKey":"k"})",
+         R"("publicKey":)" + pem_json + R"(})",
          "shardBitmask"},
         {"nodeDiscoveryResp_v1",
          R"({"nodes":[{"listeningOn":["tcp://1.2.3.4:16230"],)"

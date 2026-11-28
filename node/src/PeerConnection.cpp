@@ -527,6 +527,27 @@ PeerConnection::handle_frame(const std::string& line)
                 }
 
                 const auto& hello = static_cast<const NodeHelloPayload&>(parsed->payload());
+
+                // Validate the payload before any of its contents is used or
+                // any state is touched.  The publicKey check is the load-
+                // bearing part: it must run before the PEM is parsed in the
+                // signature step below, because a malformed PEM makes the
+                // loader throw std::runtime_error, which is not a
+                // ProtocolException.  An empty, malformed, or non-Ed25519
+                // publicKey is a refused hello, not an internal error: the
+                // connection is closed without an error_v1 or goodbye_v1, so a
+                // hostile peer cannot make this node allocate a response, and
+                // the reason is logged for the operator.  Nothing is pinned,
+                // recorded, or established on this path.
+                const std::string payload_error = hello.validate();
+                if (!payload_error.empty()) {
+                    Log::warn() << "connection " << origin_ << ": nodeHello_v1 from \""
+                                << remote_id_ << "\" rejected: " << payload_error
+                                << "; closing connection without a response";
+                    close();
+                    return;
+                }
+
                 remote_pubkey_pem_ = hello.publicKey;
 
                 // networkParams is required in nodeHello_v1.  A peer that
@@ -603,6 +624,20 @@ PeerConnection::handle_frame(const std::string& line)
                         e.what(),
                         "hello validation failed",
                         false);
+                    return;
+                } catch (const std::exception& e) {
+                    // Defense in depth: payload validation above has already
+                    // refused an empty, malformed, or non-Ed25519 presented
+                    // key, so the only way to reach this is a key that cannot
+                    // be loaded for one of those reasons on the cached copy --
+                    // a corrupted cache entry, say.  That is still a refused
+                    // hello, not an internal fault worth a response: log it and
+                    // close, exactly as for an invalid presented key.
+                    Log::warn() << "connection " << origin_
+                                << ": nodeHello_v1 from " << remote_id_
+                                << " could not be validated: " << e.what()
+                                << "; closing connection without a response";
+                    close();
                     return;
                 }
 
