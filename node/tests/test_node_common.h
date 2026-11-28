@@ -573,6 +573,14 @@ std::string make_node_hello_as(
     const std::string& node_id,
     const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp);
 
+// As make_node_hello_as(), for a clientHello_v1 presenting an explicit client
+// id and key.  The header src and the payload id both carry `client_id`, as the
+// node requires.  The id is not validated here, so a test can present an id
+// the node must refuse.
+std::string make_client_hello_as(
+    const std::string& client_id,
+    const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp);
+
 // Build a nodeHello_v1 frame presenting `node_id` and signed by `signing_key`,
 // with `public_key` as the payload's publicKey string.  The frame itself is
 // well formed -- the signature is made by signing_key over the exact payload

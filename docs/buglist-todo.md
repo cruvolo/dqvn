@@ -136,6 +136,8 @@ keys.  RSA will be used for LoTW certificates only.  Sending an invalid Hello wi
 field should be rejected by immediately closing the connection without error_v1 or goodbye_v1 message.  There
 must be relevant log lines as to why the message was rejected.
 
+***Status:*** DONE
+
 ---
 
 ### 2. Error or goodbye addressed to an invalid peer id terminates the node
@@ -188,6 +190,8 @@ recorded.  On the current tree the node process exits; the test must prove that 
 
 ***User response:*** do the latter fix: validate the remote id and close connection immediately.  Log
 appropriately.
+
+***Status:*** DONE
 
 ---
 

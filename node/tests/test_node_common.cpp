@@ -525,6 +525,27 @@ make_node_hello_as(const std::string& node_id,
     return msg.serialize();
 }
 
+// As make_node_hello_as(), for a clientHello_v1 presenting an explicit client
+// id and key.
+std::string
+make_client_hello_as(const std::string& client_id,
+                     const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp)
+{
+    std::shared_ptr<dqvn::crypto::Ed25519KeyPair> key = kp;
+    if (!key)
+        key = test_keypair();
+    dqvn::ComponentState state(client_id);
+    state.set_keypair(key);
+
+    auto ch = std::make_unique<dqvn::ClientHelloPayload>();
+    ch->id = client_id;
+    ch->userAgent = std::string("dqvn-test ") + dqvn::library_version();
+    ch->publicKey = key->public_key_pem();
+
+    dqvn::Message msg(std::move(ch), state);
+    return msg.serialize();
+}
+
 // Build a nodeHello_v1 frame presenting `node_id` and signed by `signing_key`,
 // with an explicit string in the payload's publicKey field.  The frame is
 // otherwise valid: the signature is made by signing_key over the exact payload

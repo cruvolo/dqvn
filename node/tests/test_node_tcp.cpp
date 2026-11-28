@@ -37,21 +37,6 @@ namespace
         msg.prepare_for_relay(relay_id);
         return msg.serialize();
     }
-
-    // A clientHello_v1 presenting an explicit id and key.
-    std::string make_client_hello_as(
-        const std::string& client_id,
-        const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp)
-    {
-        dqvn::ComponentState state(client_id);
-        state.set_keypair(kp);
-        auto ch = std::make_unique<dqvn::ClientHelloPayload>();
-        ch->id = client_id;
-        ch->userAgent = std::string("dqvn-test ") + dqvn::library_version();
-        ch->publicKey = kp->public_key_pem();
-        dqvn::Message msg(std::move(ch), state);
-        return msg.serialize();
-    }
 }
 
 // Suite for the node's TCP listener (on a dynamically selected port): the node

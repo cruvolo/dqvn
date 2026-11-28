@@ -194,6 +194,14 @@ namespace dqvn::node
         // and is_pong_expired on the KeepaliveController and acts on them.
         void on_keepalive_timer(const boost::system::error_code& ec);
 
+        // True when `remote_id_` is a peer this connection may address a
+        // frame to: the hello has been read and its id is a syntactically
+        // valid component id.  Every frame that uses `remote_id_` as its
+        // `dest` is gated on this, because Message::validate_outgoing()
+        // refuses an invalid dest and send_message() treats that refusal as
+        // an internal fault that stops the node.
+        bool peer_addressable() const;
+
         // Send an error_v1 message back to the peer.  `in_response_to` is the
         // msgId of the message that triggered the error.  Logs at info level.
         void send_error_v1(const std::string& in_response_to,

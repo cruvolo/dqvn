@@ -1102,6 +1102,245 @@ NodeHelloPublicKeySuite::testRsaPublicKeyRejected()
 }
 
 // ---------------------------------------------------------------------------
+// PeerIdValidationSuite: a hello whose id is not a valid component id
+// ---------------------------------------------------------------------------
+// The id a hello presents becomes the destination of every reply on the
+// connection.  Message::validate_outgoing() refuses to address a frame to an
+// id that is not a valid component id, and send_message() treats that refusal
+// as an internal fault that stops the node (it is an invariant of the
+// component, not a peer error).  A hello carrying such an id must therefore be
+// refused before any sender can run: the connection is closed immediately, in
+// silence (no error_v1, no goodbye_v1 -- there is no address to send one to),
+// and the reason is logged.  Before the fix the refusal path itself built an
+// error_v1 and a goodbye_v1 addressed to the malformed id, which reached
+// send_message(), failed validation, and terminated the node: one TCP
+// connection and one frame were enough to take it down.
+class PeerIdValidationSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(PeerIdValidationSuite);
+    CPPUNIT_TEST(testNodeIdNoPrefixRejected);
+    CPPUNIT_TEST(testNodeIdWrongPrefixRejected);
+    CPPUNIT_TEST(testNodeIdEmptyBodyRejected);
+    CPPUNIT_TEST(testNodeIdHyphenRejected);
+    CPPUNIT_TEST(testNodeIdUnderscoreRejected);
+    CPPUNIT_TEST(testNodeIdTooLongRejected);
+    CPPUNIT_TEST(testNodeIdEmbeddedNulRejected);
+    CPPUNIT_TEST(testNodeIdWhitespaceRejected);
+    CPPUNIT_TEST(testClientIdNoPrefixRejected);
+    CPPUNIT_TEST(testClientIdEmptyBodyRejected);
+    CPPUNIT_TEST(testClientIdUnderscoreRejected);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testNodeIdNoPrefixRejected();
+    void testNodeIdWrongPrefixRejected();
+    void testNodeIdEmptyBodyRejected();
+    void testNodeIdHyphenRejected();
+    void testNodeIdUnderscoreRejected();
+    void testNodeIdTooLongRejected();
+    void testNodeIdEmbeddedNulRejected();
+    void testNodeIdWhitespaceRejected();
+    void testClientIdNoPrefixRejected();
+    void testClientIdEmptyBodyRejected();
+    void testClientIdUnderscoreRejected();
+
+private:
+    NodeProcess spawn(const TempConfigHome& home)
+    {
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery",
+             "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        return proc;
+    }
+
+    // True when the cache file at `path` holds an entry whose id is exactly
+    // `id`.  The ids under test include the bare prefix ("N_"), which is a
+    // prefix of every valid node id and so cannot be searched for as a raw
+    // substring.
+    static bool cache_holds_id(const std::string& path, const std::string& id)
+    {
+        const std::string text = read_file(path);
+        if (text.empty())
+            return false;
+        const nlohmann::json doc = nlohmann::json::parse(text);
+        for (const auto& net : doc.items()) {
+            if (!net.value().is_array())
+                continue;
+            for (const nlohmann::json& entry : net.value()) {
+                if (entry.contains("id") && entry["id"].is_string()
+                    && entry["id"].get<std::string>() == id)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    // Send `frame`, a hello presenting `bad_id`, and assert the whole refusal:
+    // the connection is closed with no response frame, the reason is logged,
+    // nothing is established or pinned, and the node is still serving.  The
+    // second, valid hello is the assertion the pre-fix tree fails: there the
+    // node process has already exited.
+    void expect_id_rejected(const std::string& frame,
+                            const std::string& bad_id,
+                            const std::string& second_hello,
+                            const std::string& second_established,
+                            const std::string& cache_file)
+    {
+        TempConfigHome home;
+        NodeProcess proc = spawn(home);
+
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
+        CPPUNIT_ASSERT(!client.recv_line(3000).empty());
+
+        client.send_line(frame);
+
+        // The refusal is silent: there is no valid id to address a frame to,
+        // so neither error_v1 nor goodbye_v1 is sent.  A frame would arrive
+        // well inside the 500 ms wait.
+        const std::optional<std::string> reply = client.try_recv_line(500);
+        CPPUNIT_ASSERT_MESSAGE(
+            "a hello with an invalid id was answered: "
+                + (reply ? *reply : std::string()),
+            !reply);
+
+        // The reason is logged, and the connection is closed immediately.
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "is not a valid component id", 3000));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "closing connection without a response", 3000));
+        CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
+
+        // Nothing was established, and no identity was pinned.
+        CPPUNIT_ASSERT_MESSAGE(
+            "the refused hello established",
+            !contains(proc.err(), "hello_wait -> established"));
+        const std::string cache = read_file(home.path() + "/dqvn/" + cache_file);
+        CPPUNIT_ASSERT_MESSAGE(
+            "the refused id was cached: " + cache,
+            !cache_holds_id(home.path() + "/dqvn/" + cache_file, bad_id));
+
+        // The node kept serving: a fresh connection with a valid hello
+        // establishes.
+        TcpClient second(AF_INET, kTestPort);
+        second.recv_line(3000);
+        second.send_line(second_hello);
+        CPPUNIT_ASSERT(proc.wait_for_output(second_established, 3000));
+
+        // The bad id was never written to the cache the node flushes on a
+        // clean shutdown.
+        client.close();
+        second.close();
+        proc.stop(2000);
+        const std::string final_cache =
+            read_file(home.path() + "/dqvn/" + cache_file);
+        CPPUNIT_ASSERT_MESSAGE(
+            "the refused id was cached: " + final_cache,
+            !cache_holds_id(home.path() + "/dqvn/" + cache_file, bad_id));
+    }
+
+    void expect_node_id_rejected(const std::string& bad_id)
+    {
+        expect_id_rejected(make_node_hello_as(bad_id, test_keypair()),
+                           bad_id,
+                           make_node_hello_as("N_aliveafterbadid", test_keypair()),
+                           "hello_wait -> established (nodeHello_v1, "
+                           "id=N_aliveafterbadid)",
+                           "peer-cache.json");
+    }
+
+    void expect_client_id_rejected(const std::string& bad_id)
+    {
+        expect_id_rejected(make_client_hello_as(bad_id, test_keypair()),
+                           bad_id,
+                           make_hello_frame("clientHello_v1"),
+                           std::string("hello_wait -> established (clientHello_v1, "
+                                       "id=")
+                               + kTestClientId + ")",
+                           "client-cache.json");
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(PeerIdValidationSuite);
+
+void
+PeerIdValidationSuite::testNodeIdNoPrefixRejected()
+{
+    // No namespace prefix: an id is "<prefix><body>", never a bare body.
+    expect_node_id_rejected("testnodeid");
+}
+
+void
+PeerIdValidationSuite::testNodeIdWrongPrefixRejected()
+{
+    // A prefix that is neither "N_" nor "C_".
+    expect_node_id_rejected("X_badid");
+}
+
+void
+PeerIdValidationSuite::testNodeIdEmptyBodyRejected()
+{
+    // The bare prefix: an id cannot be filed in a namespace by naming only
+    // the namespace.
+    expect_node_id_rejected("N_");
+}
+
+void
+PeerIdValidationSuite::testNodeIdHyphenRejected()
+{
+    expect_node_id_rejected("N_bad-id");
+}
+
+void
+PeerIdValidationSuite::testNodeIdUnderscoreRejected()
+{
+    // The prefix's underscore is the only underscore an id may hold.
+    expect_node_id_rejected("N_bad_id");
+}
+
+void
+PeerIdValidationSuite::testNodeIdTooLongRejected()
+{
+    // kIdBodyMaxLength is 32; 33 body characters exceed it.
+    expect_node_id_rejected("N_" + std::string(33, 'a'));
+}
+
+void
+PeerIdValidationSuite::testNodeIdEmbeddedNulRejected()
+{
+    // A NUL inside the body survives JSON parsing as a string character; it
+    // is not an id-body character.
+    expect_node_id_rejected(std::string("N_bad") + '\0' + "id");
+}
+
+void
+PeerIdValidationSuite::testNodeIdWhitespaceRejected()
+{
+    expect_node_id_rejected("N_bad id");
+}
+
+void
+PeerIdValidationSuite::testClientIdNoPrefixRejected()
+{
+    expect_client_id_rejected("testclientid");
+}
+
+void
+PeerIdValidationSuite::testClientIdEmptyBodyRejected()
+{
+    expect_client_id_rejected("C_");
+}
+
+void
+PeerIdValidationSuite::testClientIdUnderscoreRejected()
+{
+    expect_client_id_rejected("C_bad_id");
+}
+
+// ---------------------------------------------------------------------------
 // OutboundDialIdentitySuite: the identity a dialed peer must answer with
 // ---------------------------------------------------------------------------
 // A dial goes to an address the cache says belongs to a node, and the peer that

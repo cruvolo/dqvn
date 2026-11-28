@@ -416,11 +416,25 @@ PeerConnection::handle_frame(const std::string& line)
             // branch touches any state.  A refused hello must record no peer
             // identity, leave no client runtime state, and write no cache
             // entry, so these checks cannot live inside the branches below.
+            // Validity comes first: an id that is not a valid component id
+            // cannot be used as the `dest` of any reply, and send_message()
+            // treats an invalid dest as an internal fault that stops the
+            // node.  Such a hello gets no error_v1 and no goodbye_v1; it is
+            // logged and the connection is closed here, before any sender
+            // can run.
+            if (!peer_addressable()) {
+                Log::warn() << "connection " << origin_
+                            << ": " << msg_type << " id \"" << remote_id_
+                            << "\" is not a valid component id; closing connection without a response";
+                close();
+                return;
+            }
+
             // The payload id must agree with the header src (the id the rest
-            // of the node keys on), the id must be valid in the namespace of
-            // the hello that presents it, and an id already known in the
-            // other namespace is refused outright -- a client may not claim a
-            // node's id, nor a node a client's.
+            // of the node keys on), and an id already known in the other
+            // namespace is refused outright -- a client may not claim a
+            // node's id, nor a node a client's.  The header src is valid and
+            // addressable from here on, so the peer can be told why.
             const std::string& payload_id = msg_type == "nodeHello_v1"
                 ? static_cast<const NodeHelloPayload&>(parsed->payload()).id
                 : static_cast<const ClientHelloPayload&>(parsed->payload()).id;
@@ -440,25 +454,10 @@ PeerConnection::handle_frame(const std::string& line)
             }
 
             const std::string id_network = node_.network();
-            // An id that is not a valid component id at all is malformed
-            // (ERR_ID_INVALID); a valid id that names the other kind of
-            // component is a type mismatch (ERR_ID_TYPE_MISMATCH).  The two
-            // are reported distinctly so a peer can tell a bad id string from
-            // an id used in the wrong place.
-            if (!dqvn::is_valid_id(remote_id_)) {
-                Log::warn() << "connection " << origin_
-                            << ": " << msg_type << " id \"" << remote_id_
-                            << "\" is not a valid component id; refusing hello";
-                send_error_and_goodbye_and_close(
-                    parsed->header().msgId,
-                    ERR_ID_INVALID,
-                    msg_type + " id \"" + remote_id_
-                        + "\" is not a valid component id (\"N_\" for a node, "
-                          "\"C_\" for a client, then 1-32 alphanumerics)",
-                    "invalid component id",
-                    false);
-                return;
-            }
+            // A valid id that names the other kind of component is a type
+            // mismatch (ERR_ID_TYPE_MISMATCH).  It is reported distinctly so a
+            // peer can tell an id used in the wrong place from a malformed id
+            // (refused above without a response).
             if (msg_type == "nodeHello_v1") {
                 if (!dqvn::is_valid_node_id(remote_id_)) {
                     Log::warn() << "connection " << origin_
@@ -1494,6 +1493,18 @@ PeerConnection::validate_peer_network_params(const nlohmann::json& peer_params,
     return true;
 }
 
+bool
+PeerConnection::peer_addressable() const
+{
+    // A reply is addressed to the peer, so it can only be sent once the hello
+    // has established a syntactically valid component id.  An empty id means
+    // no hello has been read; an invalid one means the hello named something
+    // that is not a component at all.  Neither can be a message destination:
+    // Message::validate_outgoing() refuses it, and send_message() treats that
+    // refusal as an internal fault that stops the node.
+    return !remote_id_.empty() && dqvn::is_valid_id(remote_id_);
+}
+
 void
 PeerConnection::send_error_v1(const std::string& in_response_to,
                                int error_num,
@@ -1503,10 +1514,10 @@ PeerConnection::send_error_v1(const std::string& in_response_to,
     // established that identity.  Before then `dest` would be empty and there
     // is no id for inResponseTo either: log the detail and suppress the frame
     // rather than write one with a bogus destination.
-    if (remote_id_.empty()) {
+    if (!peer_addressable()) {
         Log::warn() << "connection " << origin_
                     << ": suppressing error_v1 (err=" << error_num << " \""
-                    << error_msg << "\"): peer id not yet known";
+                    << error_msg << "\"): peer id not known or not a valid component id";
         return;
     }
 
@@ -1542,6 +1553,18 @@ PeerConnection::send_error_and_goodbye_and_close(
     if (state_ == ConnectionState::closing ||
         state_ == ConnectionState::closed)
         return;
+
+    // Both frames are addressed to the peer, so neither can be built before
+    // the hello has established a valid component id for it.  Close without a
+    // response instead of constructing a Message with an unusable dest.
+    if (!peer_addressable()) {
+        Log::warn() << "connection " << origin_
+                    << ": suppressing error_v1 (err=" << error_num << " \""
+                    << error_msg << "\") and goodbye_v1 (reason=\"" << goodbye_reason
+                    << "\"): peer id not known or not a valid component id";
+        close();
+        return;
+    }
 
     // Queue the error_v1: the write queue keeps it ahead of the goodbye
     // queued below, so both reach the wire in order before the connection is
@@ -1593,10 +1616,10 @@ PeerConnection::send_goodbye_and_close(const std::string& reason,
     // hello has established that identity.  Before then `dest` would be empty
     // and there is no id for inResponseTo: log the reason and close without a
     // frame, rather than writing one with a bogus destination.
-    if (remote_id_.empty()) {
+    if (!peer_addressable()) {
         Log::warn() << "connection " << origin_
                     << ": suppressing goodbye_v1 (reason=\"" << reason
-                    << "\"): peer id not yet known";
+                    << "\"): peer id not known or not a valid component id";
         close();
         return;
     }
