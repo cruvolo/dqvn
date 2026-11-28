@@ -14,6 +14,13 @@
 // The hello's identity is also held to the id grammar: the payload id and the
 // header src must agree, the id's namespace must match the hello type, and a
 // dialed peer must answer with a nodeHello_v1 (this manager only dials nodes).
+//
+// A dialer, unlike a listening node, answers a refused hello with an error_v1
+// when the hello named an id it can address, so the peer learns which rule
+// refused it: signature mismatch (27), invalid payload or key (28), id
+// conflict (33), wrong id kind or a non-hello answer (34), network
+// incompatibility (40), and trust-on-first-use key mismatch (43).  An absent
+// or malformed id cannot be addressed and gets no frame.
 
 #include "test_connection_manager_common.h"
 
@@ -71,9 +78,9 @@ namespace
     }
 
     // Accept one connection, send the hello built by `send`, then wait for the
-    // manager to close the connection.  The manager refuses these hellos
-    // without replying, so the read ends with an error; a reply, if one ever
-    // came, would end it too.
+    // manager to close the connection.  The reply, when the manager sends one,
+    // is read and discarded: the read ends at the first frame or at the close,
+    // whichever the refusal produces.
     template <typename SendHello>
     void serve_refused_hello(LoopbackListener& listener,
                              SendHello send)
@@ -88,6 +95,126 @@ namespace
 
         boost::asio::streambuf buf;
         boost::asio::read_until(sock, buf, '\n', ec);
+    }
+
+    // What a fake peer read back in answer to the hello it sent, decoded far
+    // enough to check the refusal.
+    struct HelloReply
+    {
+        // False when the manager closed without sending anything.
+        bool received = false;
+        std::string msg_type;
+        std::string src;
+        std::string dest;
+        std::string in_response_to;
+        int error_num = 0;
+        // True when the connection ended after the frame: a second read found
+        // end-of-stream rather than another frame.
+        bool closed_after = false;
+    };
+
+    // Read the manager's answer to the hello `sock` carried.  Reading ends at
+    // the first frame or at end-of-stream, so a manager that closes silently
+    // and one that sends an error then closes both return here; the fields say
+    // which happened.  An error_v1's payload is decoded so the caller can
+    // check the number and the message it answers.
+    HelloReply read_hello_reply(boost::asio::ip::tcp::socket& sock)
+    {
+        using namespace dqvn;
+
+        HelloReply reply;
+
+        boost::system::error_code ec;
+        boost::asio::streambuf buf;
+        boost::asio::read_until(sock, buf, '\n', ec);
+        {
+            std::istream is(&buf);
+            std::string line;
+            if (std::getline(is, line)) {
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+                reply.received = true;
+                try {
+                    const Message msg = Message::deserialize(line);
+                    reply.msg_type = msg.header().msgType;
+                    reply.src = msg.header().src;
+                    reply.dest = msg.header().dest;
+                    if (msg.header().msgType == "error_v1") {
+                        const auto& err =
+                            static_cast<const ErrorPayload&>(msg.payload());
+                        reply.error_num = err.errorNum;
+                        reply.in_response_to = err.inResponseTo;
+                    }
+                } catch (const std::exception&) {
+                    // Left as an unparsed frame: `msg_type` stays empty, which
+                    // no assertion below mistakes for an error_v1.
+                }
+            }
+        }
+
+        // The refused attempt is closed by the manager.  Confirming that here
+        // makes "the connection is then closed" an assertion rather than an
+        // assumption; a second frame, should one ever come, is not a close.
+        boost::system::error_code after_ec;
+        boost::asio::streambuf after;
+        boost::asio::read_until(sock, after, '\n', after_ec);
+        reply.closed_after = static_cast<bool>(after_ec);
+        return reply;
+    }
+
+    // Send a nodeHello_v1 for `signer`'s identity that publishes
+    // `public_key` as its "publicKey".  With the signer's own key this is an
+    // ordinary hello; with any other key the frame is signed by a key it does
+    // not name, which is the signature failure a dialer must report.  The
+    // frame's msgId is stored in `msg_id` so the caller can check the error's
+    // inResponseTo.  Returns false when the write failed.
+    bool send_node_hello_with_key(boost::asio::ip::tcp::socket& sock,
+                                  dqvn::ComponentState& signer,
+                                  const std::string& public_key,
+                                  const std::string& listening_on,
+                                  std::string& msg_id)
+    {
+        using namespace dqvn;
+
+        auto nh = std::make_unique<NodeHelloPayload>();
+        nh->id = signer.id();
+        nh->userAgent = "ocm-test-server";
+        nh->publicKey = public_key;
+        nh->listeningOn = {listening_on};
+        nh->networkParams = nlohmann::json::object();
+        nh->networkParams["name"] = "test";
+
+        Message msg(std::move(nh), signer, "*", dqvn::now() + 30);
+        msg_id = msg.header().msgId;
+
+        boost::system::error_code ec;
+        boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
+        return !ec;
+    }
+
+    // Send a nodeHello_v1 for `signer` with `network_params` as its payload's
+    // networkParams (omitted entirely when null).  The frame's msgId is stored
+    // in `msg_id`.  Returns false when the write failed.
+    bool send_node_hello_with_params(boost::asio::ip::tcp::socket& sock,
+                                     dqvn::ComponentState& signer,
+                                     const nlohmann::json& network_params,
+                                     std::string& msg_id)
+    {
+        using namespace dqvn;
+
+        auto nh = std::make_unique<NodeHelloPayload>();
+        nh->id = signer.id();
+        nh->userAgent = "ocm-test-server";
+        nh->publicKey = signer.keypair()->public_key_pem();
+        nh->listeningOn = {"127.0.0.1:16230"};
+        nh->networkParams = network_params;
+
+        Message msg(std::move(nh), signer, "*", dqvn::now() + 30);
+        msg_id = msg.header().msgId;
+
+        boost::system::error_code ec;
+        boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
+        return !ec;
     }
 }
 
@@ -107,6 +234,13 @@ class OutboundHandshakeSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testKnownIdWithoutKeyPinsKey);
     CPPUNIT_TEST(testRefusedHelloDoesNotPinKey);
     CPPUNIT_TEST(testReplayedHelloRefused);
+    CPPUNIT_TEST(testHelloSignatureMismatchSendsErrorV1);
+    CPPUNIT_TEST(testHelloEmptyPublicKeySendsErrorV1);
+    CPPUNIT_TEST(testHelloMalformedPublicKeySendsErrorV1);
+    CPPUNIT_TEST(testHelloNetworkMismatchSendsErrorV1);
+    CPPUNIT_TEST(testHelloMissingNetworkParamsSendsErrorV1);
+    CPPUNIT_TEST(testHelloWithMalformedIdSendsNoFrame);
+    CPPUNIT_TEST(testNonHelloAnswerSendsNoFrame);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -123,6 +257,13 @@ public:
     void testKnownIdWithoutKeyPinsKey();
     void testRefusedHelloDoesNotPinKey();
     void testReplayedHelloRefused();
+    void testHelloSignatureMismatchSendsErrorV1();
+    void testHelloEmptyPublicKeySendsErrorV1();
+    void testHelloMalformedPublicKeySendsErrorV1();
+    void testHelloNetworkMismatchSendsErrorV1();
+    void testHelloMissingNetworkParamsSendsErrorV1();
+    void testHelloWithMalformedIdSendsNoFrame();
+    void testNonHelloAnswerSendsNoFrame();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundHandshakeSuite);
@@ -505,13 +646,16 @@ OutboundHandshakeSuite::testDialedPeerClientHelloRefused()
     // ERR_ID_TYPE_MISMATCH rather than accepted as a client peer.
     LoopbackListener listener;
     ComponentState server_state = make_state("C_peerclient1");
+    HelloReply reply;
 
-    JoiningThread server_thread([&listener, &server_state]() {
-        serve_refused_hello(
-            listener,
-            [&server_state](boost::asio::ip::tcp::socket& sock) {
-                return send_client_hello(sock, server_state);
-            });
+    JoiningThread server_thread([&listener, &server_state, &reply]() {
+        boost::system::error_code ec;
+        boost::asio::ip::tcp::socket sock(listener.io());
+        if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+            return;
+        if (!send_client_hello(sock, server_state))
+            return;
+        reply = read_hello_reply(sock);
     });
 
     ScratchPeerCache scratch("dqvn-ocm-client-hello-refused-test");
@@ -532,6 +676,19 @@ OutboundHandshakeSuite::testDialedPeerClientHelloRefused()
         "the refusal is ERR_ID_TYPE_MISMATCH: " + log,
         log.find("[34]") != std::string::npos);
 
+    // The hello named a client id, which is valid id syntax, so the dialer
+    // can address the peer and tells it why the connection failed before
+    // closing.
+    CPPUNIT_ASSERT_MESSAGE("the manager answered the refused hello",
+                           reply.received);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.msg_type);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(ERR_ID_TYPE_MISMATCH),
+                         reply.error_num);
+    CPPUNIT_ASSERT_EQUAL(std::string("C_peerclient1"), reply.dest);
+    CPPUNIT_ASSERT_EQUAL(state.id(), reply.src);
+    CPPUNIT_ASSERT_MESSAGE("the connection closed after the error",
+                           reply.closed_after);
+
     listener.acceptor().close();
 }
 
@@ -547,14 +704,17 @@ OutboundHandshakeSuite::testHelloPayloadIdMismatchRefused()
     // the disagreement between the two fields is wrong with it.
     LoopbackListener listener;
     ComponentState server_state = make_state("N_peermismatch1");
+    HelloReply reply;
 
-    JoiningThread server_thread([&listener, &server_state]() {
-        serve_refused_hello(
-            listener,
-            [&server_state](boost::asio::ip::tcp::socket& sock) {
-                return send_node_hello_with_payload_id(
-                    sock, server_state, "N_othernode1", {"127.0.0.1:16230"});
-            });
+    JoiningThread server_thread([&listener, &server_state, &reply]() {
+        boost::system::error_code ec;
+        boost::asio::ip::tcp::socket sock(listener.io());
+        if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+            return;
+        if (!send_node_hello_with_payload_id(
+                sock, server_state, "N_othernode1", {"127.0.0.1:16230"}))
+            return;
+        reply = read_hello_reply(sock);
     });
 
     ScratchPeerCache scratch("dqvn-ocm-hello-id-mismatch-test");
@@ -575,6 +735,17 @@ OutboundHandshakeSuite::testHelloPayloadIdMismatchRefused()
         "the refusal is ERR_ID_INVALID: " + log,
         log.find("[33]") != std::string::npos);
 
+    // The payload id is valid id syntax, so the dialer answers the frame it
+    // cannot trust with an error_v1 naming that id, then closes.
+    CPPUNIT_ASSERT_MESSAGE("the manager answered the refused hello",
+                           reply.received);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.msg_type);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(ERR_ID_INVALID), reply.error_num);
+    CPPUNIT_ASSERT_EQUAL(std::string("N_othernode1"), reply.dest);
+    CPPUNIT_ASSERT_EQUAL(state.id(), reply.src);
+    CPPUNIT_ASSERT_MESSAGE("the connection closed after the error",
+                           reply.closed_after);
+
     listener.acceptor().close();
 }
 
@@ -589,15 +760,18 @@ OutboundHandshakeSuite::testHelloWrongNamespaceRefused()
     // grammar exists to prevent.
     LoopbackListener listener;
     ComponentState server_state = make_state("C_peerclient1");
+    HelloReply reply;
 
-    JoiningThread server_thread([&listener, &server_state]() {
-        serve_refused_hello(
-            listener,
-            [&server_state](boost::asio::ip::tcp::socket& sock) {
-                return send_node_hello_with_payload_id(
-                    sock, server_state, server_state.id(),
-                    {"127.0.0.1:16230"});
-            });
+    JoiningThread server_thread([&listener, &server_state, &reply]() {
+        boost::system::error_code ec;
+        boost::asio::ip::tcp::socket sock(listener.io());
+        if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+            return;
+        if (!send_node_hello_with_payload_id(
+                sock, server_state, server_state.id(),
+                {"127.0.0.1:16230"}))
+            return;
+        reply = read_hello_reply(sock);
     });
 
     ScratchPeerCache scratch("dqvn-ocm-hello-namespace-test");
@@ -616,6 +790,18 @@ OutboundHandshakeSuite::testHelloWrongNamespaceRefused()
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal is ERR_ID_TYPE_MISMATCH: " + log,
         log.find("[34]") != std::string::npos);
+
+    // A client id is valid id syntax, so the answer can be addressed even
+    // though it names the wrong namespace for this hello.
+    CPPUNIT_ASSERT_MESSAGE("the manager answered the refused hello",
+                           reply.received);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.msg_type);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(ERR_ID_TYPE_MISMATCH),
+                         reply.error_num);
+    CPPUNIT_ASSERT_EQUAL(std::string("C_peerclient1"), reply.dest);
+    CPPUNIT_ASSERT_EQUAL(state.id(), reply.src);
+    CPPUNIT_ASSERT_MESSAGE("the connection closed after the error",
+                           reply.closed_after);
 
     listener.acceptor().close();
 }
@@ -1229,4 +1415,432 @@ OutboundHandshakeSuite::testReplayedHelloRefused()
     mgr->stop();
     listener.acceptor().close();
     server_thread.join();
+}
+
+namespace
+{
+    // Run a node-type manager against `listener`, whose fake peer answered
+    // with a nodeHello built by the caller, until the attempt is refused.  The
+    // hello is checked against `network_params`.  Returns the log captured at
+    // info level, which carries the refusal's reason and code.
+    std::string run_refused_node_hello(LoopbackListener& listener,
+                                       ScratchPeerCache& scratch,
+                                       dqvn::ComponentState& state,
+                                       const nlohmann::json& network_params,
+                                       bool& handler_called)
+    {
+        using namespace dqvn;
+
+        // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+        boost::asio::io_context& io = dqvn_test::io_context_for_test();
+        auto mgr = std::make_shared<OutboundConnectionManager>(
+            io, scratch.cache(), "test");
+
+        ConnectionTestGuard guard;
+        guard.add(*mgr);
+        guard.add(listener.acceptor());
+
+        LogCapture log(Severity::info);
+        mgr->set_listening_on({"127.0.0.1:16230"});
+        mgr->start(state,
+                   ConnectionType::node,
+                   "dqvn-ocm-hello-semantic-test",
+                   network_params,
+                   0, 1, 60, 10, 0, 0, 0,
+                   [&handler_called](
+                       std::shared_ptr<boost::asio::ip::tcp::socket>,
+                       std::string,
+                       std::string) {
+                       handler_called = true;
+                   });
+        io.run();
+        mgr->stop();
+        return log.text();
+    }
+}
+
+void
+OutboundHandshakeSuite::testHelloSignatureMismatchSendsErrorV1()
+{
+    using namespace dqvn;
+
+    // A hello whose publicKey names a key that did not sign the frame proves
+    // nothing: the signature must verify against the key the hello presents.
+    // The frame is otherwise well formed and its id is valid, so the dialer
+    // answers with error_v1 carrying ERR_SIGNATURE_MISMATCH before closing,
+    // and the error names the hello it refuses.
+    LoopbackListener listener;
+    const auto other_kp = crypto::Ed25519KeyPair::generate();
+    ComponentState server_state = make_state("N_peersigbad1");
+    std::string hello_msg_id;
+    HelloReply reply;
+
+    JoiningThread server_thread(
+        [&listener, &server_state, &other_kp, &hello_msg_id, &reply]() {
+            boost::asio::ip::tcp::socket sock(listener.io());
+            if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+                return;
+            if (!send_node_hello_with_key(sock, server_state,
+                                          other_kp.public_key_pem(),
+                                          listener.address(), hello_msg_id))
+                return;
+            reply = read_hello_reply(sock);
+        });
+
+    ScratchPeerCache scratch("dqvn-ocm-hello-signature-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_testclient1");
+    bool handler_called = false;
+    const std::string log = run_refused_hello(scratch, state, handler_called);
+
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal is the signature check: " + log,
+        log.find("[27]") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("the manager answered the refused hello",
+                           reply.received);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.msg_type);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(ERR_SIGNATURE_MISMATCH),
+                         reply.error_num);
+    CPPUNIT_ASSERT_EQUAL(server_state.id(), reply.dest);
+    CPPUNIT_ASSERT_EQUAL(state.id(), reply.src);
+    CPPUNIT_ASSERT_EQUAL(hello_msg_id, reply.in_response_to);
+    CPPUNIT_ASSERT_MESSAGE("the connection closed after the error",
+                           reply.closed_after);
+
+    listener.acceptor().close();
+}
+
+void
+OutboundHandshakeSuite::testHelloEmptyPublicKeySendsErrorV1()
+{
+    using namespace dqvn;
+
+    // A hello with no publicKey cannot prove the identity it claims.  The
+    // dialer refuses it as an invalid payload (28) rather than letting the
+    // key loader's exception end the attempt without a word, and the id it
+    // names is valid so the peer is told why.
+    LoopbackListener listener;
+    ComponentState server_state = make_state("N_peernokey1");
+    HelloReply reply;
+
+    JoiningThread server_thread([&listener, &server_state, &reply]() {
+        boost::asio::ip::tcp::socket sock(listener.io());
+        if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+            return;
+        std::string msg_id;
+        if (!send_node_hello_with_key(sock, server_state, std::string(),
+                                      listener.address(), msg_id))
+            return;
+        reply = read_hello_reply(sock);
+    });
+
+    ScratchPeerCache scratch("dqvn-ocm-hello-empty-key-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_testclient1");
+    bool handler_called = false;
+    const std::string log = run_refused_hello(scratch, state, handler_called);
+
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal is the payload check: " + log,
+        log.find("[28]") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal names the missing publicKey: " + log,
+        log.find("no publicKey") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("the manager answered the refused hello",
+                           reply.received);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.msg_type);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(ERR_PAYLOAD_INVALID),
+                         reply.error_num);
+    CPPUNIT_ASSERT_EQUAL(server_state.id(), reply.dest);
+    CPPUNIT_ASSERT_MESSAGE("the connection closed after the error",
+                           reply.closed_after);
+
+    listener.acceptor().close();
+}
+
+void
+OutboundHandshakeSuite::testHelloMalformedPublicKeySendsErrorV1()
+{
+    using namespace dqvn;
+
+    // A publicKey that is present but is not a parseable Ed25519 PEM is the
+    // same refusal as an empty one: the payload, not the protocol, is at
+    // fault, and the loader's std::runtime_error must not escape the read
+    // handler.  Ed25519 is the only identity algorithm, so a truncated or
+    // corrupted PEM is refused rather than tried as another key type.
+    LoopbackListener listener;
+    ComponentState server_state = make_state("N_peergarbagekey1");
+    HelloReply reply;
+
+    JoiningThread server_thread([&listener, &server_state, &reply]() {
+        boost::asio::ip::tcp::socket sock(listener.io());
+        if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+            return;
+        const std::string bad_pem =
+            "-----BEGIN PUBLIC KEY-----\n"
+            "AAAA\n"
+            "-----END PUBLIC KEY-----\n";
+        std::string msg_id;
+        if (!send_node_hello_with_key(sock, server_state, bad_pem,
+                                      listener.address(), msg_id))
+            return;
+        reply = read_hello_reply(sock);
+    });
+
+    ScratchPeerCache scratch("dqvn-ocm-hello-bad-key-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_testclient1");
+    bool handler_called = false;
+    const std::string log = run_refused_hello(scratch, state, handler_called);
+
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal is the payload check: " + log,
+        log.find("[28]") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal names the unparseable publicKey: " + log,
+        log.find("not a valid Ed25519 public key PEM") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("the manager answered the refused hello",
+                           reply.received);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.msg_type);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(ERR_PAYLOAD_INVALID),
+                         reply.error_num);
+    CPPUNIT_ASSERT_EQUAL(server_state.id(), reply.dest);
+    CPPUNIT_ASSERT_MESSAGE("the connection closed after the error",
+                           reply.closed_after);
+
+    listener.acceptor().close();
+}
+
+void
+OutboundHandshakeSuite::testHelloNetworkMismatchSendsErrorV1()
+{
+    using namespace dqvn;
+
+    // A node that answers for a different network cannot be part of this one.
+    // The dialer validates the network parameters it was configured with and
+    // reports the incompatibility as ERR_NETWORK_MISMATCH (40) before
+    // closing.
+    LoopbackListener listener;
+    ComponentState server_state = make_state("N_peerothernet1");
+    HelloReply reply;
+
+    nlohmann::json other_network = nlohmann::json::object();
+    other_network["name"] = "other";
+
+    JoiningThread server_thread(
+        [&listener, &server_state, &other_network, &reply]() {
+            boost::asio::ip::tcp::socket sock(listener.io());
+            if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+                return;
+            std::string msg_id;
+            if (!send_node_hello_with_params(sock, server_state,
+                                             other_network, msg_id))
+                return;
+            reply = read_hello_reply(sock);
+        });
+
+    ScratchPeerCache scratch("dqvn-ocm-hello-network-mismatch-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("N_testnode1");
+    nlohmann::json network_params = nlohmann::json::object();
+    network_params["name"] = "test";
+
+    bool handler_called = false;
+    const std::string log = run_refused_node_hello(
+        listener, scratch, state, network_params, handler_called);
+
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal is the network check: " + log,
+        log.find("[40]") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal names both networks: " + log,
+        log.find("local=\"test\"") != std::string::npos
+            && log.find("peer=\"other\"") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("the manager answered the refused hello",
+                           reply.received);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.msg_type);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(ERR_NETWORK_MISMATCH),
+                         reply.error_num);
+    CPPUNIT_ASSERT_EQUAL(server_state.id(), reply.dest);
+    CPPUNIT_ASSERT_EQUAL(state.id(), reply.src);
+    CPPUNIT_ASSERT_MESSAGE("the connection closed after the error",
+                           reply.closed_after);
+
+    listener.acceptor().close();
+}
+
+void
+OutboundHandshakeSuite::testHelloMissingNetworkParamsSendsErrorV1()
+{
+    using namespace dqvn;
+
+    // networkParams is required in a nodeHello_v1: a peer that omits it
+    // cannot be shown to belong to the same network.  The refusal carries
+    // ERR_NETWORK_MISMATCH (40), as the listening node's check does, rather
+    // than escaping as an unnumbered JSON exception.
+    LoopbackListener listener;
+    ComponentState server_state = make_state("N_peernoparams1");
+    HelloReply reply;
+
+    JoiningThread server_thread([&listener, &server_state, &reply]() {
+        boost::asio::ip::tcp::socket sock(listener.io());
+        if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+            return;
+        std::string msg_id;
+        if (!send_node_hello_with_params(sock, server_state,
+                                         nlohmann::json(), msg_id))
+            return;
+        reply = read_hello_reply(sock);
+    });
+
+    ScratchPeerCache scratch("dqvn-ocm-hello-no-params-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("N_testnode1");
+    nlohmann::json network_params = nlohmann::json::object();
+    network_params["name"] = "test";
+
+    bool handler_called = false;
+    const std::string log = run_refused_node_hello(
+        listener, scratch, state, network_params, handler_called);
+
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal is the network check: " + log,
+        log.find("[40]") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal names the missing parameters: " + log,
+        log.find("missing or has empty networkParams") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("the manager answered the refused hello",
+                           reply.received);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.msg_type);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(ERR_NETWORK_MISMATCH),
+                         reply.error_num);
+    CPPUNIT_ASSERT_MESSAGE("the connection closed after the error",
+                           reply.closed_after);
+
+    listener.acceptor().close();
+}
+
+void
+OutboundHandshakeSuite::testHelloWithMalformedIdSendsNoFrame()
+{
+    using namespace dqvn;
+
+    // A hello whose id is not valid component id syntax has no identity this
+    // component can address: an attacker-supplied string must never become a
+    // frame's destination (the send path treats an invalid dest as an
+    // internal fault and stops the process).  The refusal is reported in the
+    // log and the connection is closed with no frame, exactly as the
+    // listening node handles the same id.
+    LoopbackListener listener;
+    // The fake peer's ComponentState carries the malformed id, so the frame's
+    // header src and payload id agree on it: only the id's syntax is wrong.
+    ComponentState server_state = make_state("X_bad");
+    HelloReply reply;
+
+    JoiningThread server_thread([&listener, &server_state, &reply]() {
+        boost::asio::ip::tcp::socket sock(listener.io());
+        if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+            return;
+        std::string msg_id;
+        if (!send_node_hello_with_key(
+                sock, server_state, server_state.keypair()->public_key_pem(),
+                listener.address(), msg_id))
+            return;
+        reply = read_hello_reply(sock);
+    });
+
+    ScratchPeerCache scratch("dqvn-ocm-hello-bad-id-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_testclient1");
+    bool handler_called = false;
+    const std::string log = run_refused_hello(scratch, state, handler_called);
+
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal is the id check: " + log,
+        log.find("[33]") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("the refusal names the malformed id: " + log,
+                           log.find("X_bad") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(
+        "no frame may be addressed to a malformed id", !reply.received);
+    CPPUNIT_ASSERT_MESSAGE("the connection was closed", reply.closed_after);
+
+    listener.acceptor().close();
+}
+
+void
+OutboundHandshakeSuite::testNonHelloAnswerSendsNoFrame()
+{
+    using namespace dqvn;
+
+    // The dialed peer answers with a well-formed message that is not a hello
+    // at all.  This manager reads only the hello's payload id, so it has no
+    // identity to address; the refusal is classified as
+    // ERR_ID_TYPE_MISMATCH (34) in the log and the connection closes without
+    // a frame.
+    LoopbackListener listener;
+    ComponentState server_state = make_state("N_peernonhello1");
+    HelloReply reply;
+
+    JoiningThread server_thread([&listener, &server_state, &reply]() {
+        boost::system::error_code ec;
+        boost::asio::ip::tcp::socket sock(listener.io());
+        if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+            return;
+
+        auto ping = std::make_unique<PingPayload>();
+        ping->id = 1;
+        Message msg(std::move(ping), server_state, "*", dqvn::now() + 30);
+        boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
+        if (ec)
+            return;
+
+        reply = read_hello_reply(sock);
+    });
+
+    ScratchPeerCache scratch("dqvn-ocm-non-hello-answer-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_testclient1");
+    bool handler_called = false;
+    const std::string log = run_refused_hello(scratch, state, handler_called);
+
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal names the unexpected message type: " + log,
+        log.find("expected hello, got ping_v1") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal is ERR_ID_TYPE_MISMATCH: " + log,
+        log.find("[34]") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(
+        "no frame may be addressed to an id this manager never read",
+        !reply.received);
+    CPPUNIT_ASSERT_MESSAGE("the connection was closed", reply.closed_after);
+
+    listener.acceptor().close();
 }

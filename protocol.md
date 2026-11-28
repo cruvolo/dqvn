@@ -100,10 +100,13 @@ slowloris-style dribblers are bounded as well as large-frame senders.
 * peer sends nodeHello_v1
 
 Each side must validate the hello message received (structure, semantic, uniqueness for nonce and Id, etc.).
-If there is a validation failure or an error processing the hello message, the connection must be closed
-immediately without an `error_v1` or `goodbye_v1` message being sent.  The reason for the failure must appear
-in logs.  This is to prevent resource consumption by a malicious connection, and to prevent amplification
-attacks.
+If there is a validation failure or an error processing the hello message on a node listener (inbound), the
+connection must be closed immediately without an `error_v1` or `goodbye_v1` message being sent.  If there is a
+failure on a dialing (outbound) client or node, an `error_v1` and `goodbye_v1` may be sent.  The listening
+node must log the reported reason the connection is closed for diagnostic purposes.  When a connection is
+closed silently without an error or goodbye, the reason for the failure must appear in logs.  This is to
+prevent resource consumption by a malicious connection, and to prevent amplification attacks.  If a listening
+node receives an error_v1 or goodbye_v1 before a hello message, the connection should be immediately closed.
 
 After validation of the hello messages, the listening node then enters the
 normal connection event handler, waiting for state change or requests from the
@@ -124,10 +127,13 @@ have the same state and be in sync.
 * client sends clientHello_v1
 
 Each side must validate the hello message received (structure, semantic, uniqueness for nonce and Id, etc.).
-If there is a validation failure or an error processing the hello message, the connection must be closed
-immediately without an `error_v1` or `goodbye_v1` message being sent.  The reason for the failure must appear
-in logs.  This is to prevent resource consumption by a malicious connection, and to prevent amplification
-attacks.
+If there is a validation failure or an error processing the hello message on a node listener (inbound), the
+connection must be closed immediately without an `error_v1` or `goodbye_v1` message being sent.  If there is a
+failure on a dialing (outbound) client or node, an `error_v1` and `goodbye_v1` may be sent.  The listening
+node must log the reported reason the connection is closed for diagnostic purposes.  When a connection is
+closed silently without an error or goodbye, the reason for the failure must appear in logs.  This is to
+prevent resource consumption by a malicious connection, and to prevent amplification attacks.  If a listening
+node receives an error_v1 or goodbye_v1 before a hello message, the connection should be immediately closed.
 
 After validation of the hello messages, the listening node then enters the
 normal connection event handler, waiting for state change or requests from the

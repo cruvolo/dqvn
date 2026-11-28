@@ -63,6 +63,23 @@ join_patterns(const Container& patterns)
     return oss.str();
 }
 
+// Load the Ed25519 public key a hello presents.  A PEM that does not parse, or
+// that holds another algorithm, is the payload's fault and is reported as
+// ERR_PAYLOAD_INVALID -- the code the listening node uses for the same frame --
+// rather than escaped as the loader's unnumbered standard exception.  Ed25519
+// is the only identity algorithm; RSA is for LoTW certificates only.
+crypto::Ed25519KeyPair
+load_hello_public_key(const std::string& pem, const std::string& from_id)
+{
+    try {
+        return crypto::Ed25519KeyPair::load_public_key_pem(pem);
+    } catch (const std::exception& e) {
+        throw ProtocolException(ERR_PAYLOAD_INVALID,
+            "hello from " + from_id + " has a publicKey that is not a valid "
+            "Ed25519 public key PEM: " + e.what());
+    }
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -214,6 +231,7 @@ OutboundConnectionManager::start(ComponentState& state,
     closing_ = false;
     current_candidate_.reset();
     remote_id_.clear();
+    hello_msg_id_.clear();
     remote_pubkey_pem_.clear();
     remote_type_ = ConnectionType::unknown;
     requested_subscribe_patterns_.clear();
@@ -955,8 +973,24 @@ OutboundConnectionManager::on_message_read(uint64_t gen,
 
         remote_id_ = parse_hello_response(line);
     } catch (const ProtocolException& e) {
-        if (e.error_num() == ERR_NODE_AUTH_FAIL) {
-            send_error_v1(std::string(), e.error_num(), e.what());
+        // A semantic hello failure is reported to the peer when the hello
+        // named an id this component can address.  A dialer, unlike a
+        // listening node, may answer a failed hello with an error_v1 before
+        // closing (protocol.md, "Connection sequence"): the reply is 1:1 and
+        // tells the peer why, while an id that is missing or malformed cannot
+        // be addressed at all and gets no frame -- an unvalidated id must
+        // never become a frame's destination.
+        //
+        // A replayed hello is the one exception: it is refused in silence.
+        // The frame is a copy of one the genuine peer sent, so a reply would
+        // only reward whoever captured and replayed it, and the genuine peer
+        // uses a fresh hello when it reconnects.  The reason is logged and the
+        // history is left unchanged (see parse_hello_response).
+        const int error_num = e.error_num();
+        const bool replayed = error_num == ERR_MESSAGEID_INVALID
+                              || error_num == ERR_NONCE_INVALID;
+        if (!replayed && is_valid_id(remote_id_)) {
+            send_error_v1(hello_msg_id_, error_num, e.what());
         }
         fail_attempt("bad hello: " + std::string(e.what()));
         return;
@@ -1494,12 +1528,15 @@ OutboundConnectionManager::send_error_v1(const std::string& in_response_to,
                                           int error_num,
                                           const std::string& error_msg)
 {
-    // A frame is addressed to the peer, so reply only once its identity is known from the hello.  Before that,
-    // `dest` would be empty and there is no id for inResponseTo either: the error is logged and the frame is
-    // suppressed rather than written with a bogus destination.
-    if (remote_id_.empty()) {
+    // A frame is addressed to the peer, so reply only once the hello has named an identity this component
+    // can address.  Before that `dest` would be empty; an id that is not valid component id syntax (a hello
+    // that named one, say) is no better: it is attacker-supplied and must never be written as a frame's
+    // destination.  In either case the error is logged and the frame is suppressed.
+    if (!is_valid_id(remote_id_)) {
         Log::warn() << "outbound connection manager: suppressing error_v1 (err=" << error_num << " \""
-                    << sanitize_utf8(error_msg) << "\"): peer id not yet known";
+                    << sanitize_utf8(error_msg) << "\"): peer id "
+                    << (remote_id_.empty() ? std::string("not yet known")
+                                           : "\"" + remote_id_ + "\" is not a valid component id");
         return;
     }
 
@@ -1771,13 +1808,23 @@ OutboundConnectionManager::send_message(const Message& msg,
 std::string
 OutboundConnectionManager::parse_hello_response(const std::string& line)
 {
-    // Parse the incoming Message frame.
+    // Parse the incoming Message frame.  A frame that does not parse has no
+    // id to answer, and Message::deserialize() already named the framing or
+    // decode error with a ProtocolException; it propagates to the caller,
+    // which logs it and closes the attempt without a frame.
     const Message msg = Message::deserialize(line);
+
+    // From here on the frame is well formed, so its msgId can correlate the
+    // error_v1 a refused hello is answered with (see on_message_read).
+    hello_msg_id_ = msg.header().msgId;
+
     const std::string& msg_type = msg.header().msgType;
 
-    // Accept both nodeHello_v1 and clientHello_v1.
+    // Accept both nodeHello_v1 and clientHello_v1.  A different message type
+    // is not a hello at all: it has no payload id this side will read, so the
+    // peer cannot be addressed and the refusal is reported only in the log.
     if (msg_type != "nodeHello_v1" && msg_type != "clientHello_v1") {
-        throw std::invalid_argument(
+        throw ProtocolException(ERR_ID_TYPE_MISMATCH,
             "expected hello, got " + msg_type);
     }
 
@@ -1858,7 +1905,10 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
     }();
 
     if (pubkey_pem.empty()) {
-        throw std::invalid_argument(
+        // The payload's own validate() refuses this too; checking here names
+        // the problem before the network checks below can report something
+        // else first.
+        throw ProtocolException(ERR_PAYLOAD_INVALID,
             "hello from " + remote_id + " has no publicKey");
     }
 
@@ -1881,6 +1931,20 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
     // When only the network name string is known we at least verify the
     // name matches.  If nothing is configured no validation is possible.
     if (msg_type == "nodeHello_v1") {
+        // networkParams is required in nodeHello_v1: without it the peer
+        // cannot be shown to belong to the same network.  Refusing it here
+        // also keeps payload.at() below from throwing an unnumbered JSON
+        // exception.  The listening node draws the same rule (ERR_NETWORK_
+        // MISMATCH) for the same frame.
+        if (!payload.contains("networkParams")
+                || payload["networkParams"].is_null()
+                || !payload["networkParams"].is_object()
+                || payload["networkParams"].empty()) {
+            throw ProtocolException(ERR_NETWORK_MISMATCH,
+                "nodeHello_v1 from \"" + remote_id
+                + "\" is missing or has empty networkParams");
+        }
+
         const nlohmann::json& peer_params = payload.at("networkParams");
 
         // Helper: extract a string field or return "".
@@ -1908,7 +1972,7 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
             const std::string local_name = str_field(network_params_, "name");
             const std::string peer_name = str_field(peer_params, "name");
             if (local_name != peer_name) {
-                throw std::invalid_argument(
+                throw ProtocolException(ERR_NETWORK_MISMATCH,
                     "network name mismatch: local=\""
                     + local_name + "\", peer=\"" + peer_name + "\"");
             }
@@ -1918,7 +1982,7 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
                                                "bucketSize_min");
             const int peer_bucket = int_field(peer_params, "bucketSize_min");
             if (local_bucket != peer_bucket) {
-                throw std::invalid_argument(
+                throw ProtocolException(ERR_NETWORK_MISMATCH,
                     "bucketSize_min mismatch: local="
                     + std::to_string(local_bucket)
                     + ", peer=" + std::to_string(peer_bucket));
@@ -1928,7 +1992,7 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
             const int local_num = int_field(network_params_, "numBuckets");
             const int peer_num = int_field(peer_params, "numBuckets");
             if (local_num != peer_num) {
-                throw std::invalid_argument(
+                throw ProtocolException(ERR_NETWORK_MISMATCH,
                     "numBuckets mismatch: local="
                     + std::to_string(local_num)
                     + ", peer=" + std::to_string(peer_num));
@@ -1992,7 +2056,7 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
                     const std::string peer_algo  = str_field(pp,
                                                              "algorithm");
                     if (local_algo != peer_algo) {
-                        throw std::invalid_argument(
+                        throw ProtocolException(ERR_NETWORK_MISMATCH,
                             "hashProfile algorithm mismatch for years "
                             + std::to_string(std::max(l_first, p_first))
                             + "-"
@@ -2015,7 +2079,7 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
                         return *it;
                     }();
                     if (local_params != peer_params_obj) {
-                        throw std::invalid_argument(
+                        throw ProtocolException(ERR_NETWORK_MISMATCH,
                             "hashProfile params mismatch for years "
                             + std::to_string(std::max(l_first, p_first))
                             + "-"
@@ -2029,25 +2093,28 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
             // string.  At minimum verify the name matches.
             const std::string peer_name = str_field(peer_params, "name");
             if (peer_name != network_) {
-                throw std::invalid_argument(
+                throw ProtocolException(ERR_NETWORK_MISMATCH,
                     "network name mismatch: local=\"" + network_
                     + "\", peer=\"" + peer_name + "\"");
             }
         }
     }
 
-    // Validate the message (signature, timestamps, payload semantics).
-    try {
-        const crypto::Ed25519KeyPair peer_key =
-            crypto::Ed25519KeyPair::load_public_key_pem(pubkey_pem);
-        msg.validate_incoming(peer_key, maxClockSkew_);
-        // Store the peer's public key for use by dispatch_established when
-        // validating incoming messages after the handshake is complete.
-        remote_pubkey_pem_ = pubkey_pem;
-    } catch (const std::exception& e) {
-        throw std::invalid_argument(
-            "hello validation failed for " + remote_id + ": " + e.what());
-    }
+    // Validate the message (signature, timestamps, payload semantics).  The
+    // presented key is loaded first and on its own, so a malformed or
+    // non-Ed25519 PEM is reported as the payload error it is (28) and does
+    // not escape as an unnumbered loader exception.  Everything
+    // msg.validate_incoming() throws already carries the code for the rule it
+    // broke -- signature 27, payload semantics 28, timestamps and clock 22-25
+    // -- and must keep it: converting those to one code would tell the peer
+    // nothing about which check refused it.
+    const crypto::Ed25519KeyPair peer_key = load_hello_public_key(pubkey_pem,
+                                                                 remote_id);
+    msg.validate_incoming(peer_key, maxClockSkew_);
+
+    // Store the peer's public key for use by dispatch_established when
+    // validating incoming messages after the handshake is complete.
+    remote_pubkey_pem_ = pubkey_pem;
 
     // The id this hello presents may already be known to us even when the
     // address we dialed is not: the cache binds an id to a public key on first
@@ -2118,7 +2185,11 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
         const PeerInfo cached = cached_now.value_or(PeerInfo{});
 
         if (!cached.id.empty() && cached.id != remote_id) {
-            throw std::invalid_argument(
+            // The hello's own id is valid and signed for, but it is not the
+            // node the dialed address is known to be.  The id the address is
+            // bound to is the trusted one, so the conflict is an id error the
+            // peer can be told about.
+            throw ProtocolException(ERR_ID_INVALID,
                 "peer identity mismatch for "
                 + dqvn::format_address_port(peer.address.to_string(), peer.port)
                 + ": cache has id \"" + cached.id
@@ -2391,6 +2462,7 @@ OutboundConnectionManager::fail_attempt(const std::string& reason)
 
     current_candidate_.reset();
     remote_id_.clear();
+    hello_msg_id_.clear();
     remote_pubkey_pem_.clear();
     remote_type_ = ConnectionType::unknown;
 

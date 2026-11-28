@@ -610,6 +610,14 @@ private:
     // on_message_read() and on_hello_written() (where succeed() is called).
     std::string remote_id_;
 
+    // The msgId of the hello read for the attempt in progress, from the frame
+    // header and set as soon as the frame deserializes.  A refused hello is
+    // answered with an error_v1 whose inResponseTo names it, so the peer can
+    // correlate the refusal with the frame that caused it (see
+    // on_message_read).  Cleared when the attempt ends, with the rest of the
+    // attempt's identity.
+    std::string hello_msg_id_;
+
     // What the hello revealed the remote to be (node or client).  With this
     // manager's own `type_` it says whether the connection is node-to-node,
     // which decides whether a message may be relayed through it (see
