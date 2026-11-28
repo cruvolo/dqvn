@@ -11,16 +11,36 @@
 // unexpected condition is reached), prints full test details for
 // reproduction and exits with code 1.
 //
-// Usage:
-//   dqvn-fuzzer [--seed <n>] <duration_seconds> <host:port>
+// The categories cover framing, JSON, base64, hello content, hello replay,
+// established-state policy, and multi-step established sessions.  The
+// hello and established categories build validly signed frames from the
+// fuzzer's own throwaway identities, so a mutation is the only defect in a
+// frame the node would otherwise accept.  Policy assertions check the wire
+// response (errorNum and goodbye_v1) as well as the node's liveness.
 //
-// Example:
+// Usage:
+//   dqvn-fuzzer [--seed <n>] [--keep-going] <duration_seconds> <host:port>
+//
+//   --seed <n>      reproduce a run from the seed it printed
+//   --keep-going    record each failing iteration and continue; the exit
+//                   code is 1 if any iteration failed
+//
+// Examples:
 //   dqvn-fuzzer 60 127.0.0.1:16230
 //   dqvn-fuzzer --seed 12345 60 127.0.0.1:16230
+//   dqvn-fuzzer --seed 12345 --keep-going 300 127.0.0.1:16230
 //
 // Build:
 //   Linked against libdqvn for Message/crypto classes used to construct
-//   valid ClientHello frames during established-state tests.
+//   validly signed hello and established-state frames.
+//
+// The node under test should be started with a private config home, so its
+// TOFU caches and message history are empty at the start of the run (for
+// example: DQVN_CONFIG_HOME=$(mktemp -d) dqvn-node --foreground --logstderr
+// --debug --no-discovery --listenPort <port>).  The fuzzer's identities are
+// generated per process: a second run against the same node that did not
+// restart the node would present new keys for ids already pinned, and the
+// established categories would fail at the handshake.
 
 #include <algorithm>
 #include <chrono>
@@ -31,6 +51,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -40,11 +61,16 @@
 #include "test_support.h"
 
 #include <Base64.h>
+#include <Bytes.h>
 #include <ComponentState.h>
 #include <Message.h>
 #include <Util.h>
 #include <crypto/Ed25519KeyPair.h>
+#include <crypto/RsaKeyPair.h>
+#include <crypto/Sha256.h>
 #include <libdqvn.h>
+
+#include <nlohmann/json.hpp>
 
 // ---------------------------------------------------------------------------
 // Global RNG seeded once at startup.  The seed is printed so any run can be
@@ -276,30 +302,516 @@ escape_for_display(const std::string& raw, std::size_t max_len = 256)
 }
 
 // ---------------------------------------------------------------------------
-// Test helper: build a valid ClientHello frame for established-state tests
+// Test fixtures: components the fuzzer speaks as
 // ---------------------------------------------------------------------------
+//
+// A fixture is one component identity: a valid id in the right namespace plus
+// the Ed25519 keypair that id is pinned to.  The node caches the key on first
+// contact, so a fixture reused across iterations keeps its key and every fresh
+// hello (new msgId and nonce) is accepted; a fresh keypair for a reused id
+// would be refused as a trust-on-first-use mismatch.  Each iteration that
+// needs a clean history or cache entry makes a fresh fixture instead.
 
-struct EstablishedFixture {
-    std::string client_hello_frame;
+struct Identity {
+    std::string id;
     std::shared_ptr<dqvn::crypto::Ed25519KeyPair> keypair;
 };
 
-static EstablishedFixture
-make_established_fixture()
+static Identity
+make_identity(bool node)
 {
-    auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+    Identity who;
+    who.id = std::string(node ? "N_fz" : "C_fz") + rand_alphanum(10);
+    who.keypair = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
         dqvn::crypto::Ed25519KeyPair::generate());
-    dqvn::ComponentState state("C_fuzzerclientid");
-    state.set_keypair(kp);
+    return who;
+}
 
-    auto ch = std::make_unique<dqvn::ClientHelloPayload>();
-    ch->id = "C_fuzzerclientid";
-    ch->userAgent = std::string("dqvn-fuzzer ") + dqvn::library_version();
-    ch->comment = "fuzz testing client";
-    ch->publicKey = kp->public_key_pem();
+// A second, independent Ed25519 key.  Used to present a publicKey the frame is
+// not signed by (the forged-key case).
+static std::shared_ptr<dqvn::crypto::Ed25519KeyPair>
+other_ed25519_key()
+{
+    static std::shared_ptr<dqvn::crypto::Ed25519KeyPair> key;
+    if (!key)
+        key = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+            dqvn::crypto::Ed25519KeyPair::generate());
+    return key;
+}
 
-    dqvn::Message msg(std::move(ch), state);
-    return {msg.serialize(), kp};
+// A valid RSA SPKI public-key PEM.  RSA is not an identity algorithm (it is
+// for LoTW certificates only), so a hello presenting one must be refused.  The
+// key is generated once; it is public key material only and never used to
+// sign.
+static const std::string&
+rsa_public_key_pem()
+{
+    static std::string pem;
+    if (pem.empty())
+        pem = dqvn::crypto::RsaKeyPair::generate(2048).public_key_pem();
+    return pem;
+}
+
+// The networkParams JSON the node under test advertises for its default "test"
+// network, matching node/tests/test_node_common.cpp:test_network_params() so a
+// hello built from it passes the node's compatibility check.
+static nlohmann::json
+fuzzer_network_params()
+{
+    nlohmann::json np;
+    np["name"] = "test";
+    np["defaultNodePort"] = 16230;
+    np["peerDiscoveryDNS"] = "seeds-test.dqvn.org";
+    np["bucketSize_min"] = 5;
+    np["numBuckets"] = 3;
+
+    nlohmann::json profiles = nlohmann::json::array();
+
+    nlohmann::json p1;
+    p1["first_year"] = 0;
+    p1["last_year"] = 2026;
+    p1["algorithm"] = "argon2id";
+    nlohmann::json p1p;
+    p1p["version"] = "1.3";
+    p1p["iterations"] = 2;
+    p1p["memory_mib"] = 512;
+    p1p["parallelism"] = 4;
+    p1p["salt"] = "SALT_LTE_2026_OsF28YVFuHHpraRI";
+    p1["params"] = p1p;
+    profiles.push_back(p1);
+
+    nlohmann::json p2;
+    p2["first_year"] = 2027;
+    p2["last_year"] = 2027;
+    p2["algorithm"] = "argon2id";
+    nlohmann::json p2p;
+    p2p["version"] = "1.3";
+    p2p["iterations"] = 3;
+    p2p["memory_mib"] = 512;
+    p2p["parallelism"] = 4;
+    p2p["salt"] = "SALT_EQ_2027_oc1TA4DMVWazMjFV";
+    p2["params"] = p2p;
+    profiles.push_back(p2);
+
+    np["hashProfiles"] = profiles;
+    return np;
+}
+
+// The payload of a fully valid nodeHello_v1 for `id` presenting `public_key`.
+// A mutation case edits one value of this object before the frame is signed.
+static nlohmann::json
+base_node_hello_payload(const std::string& id, const std::string& public_key)
+{
+    nlohmann::json p;
+    p["id"] = id;
+    p["userAgent"] = std::string("dqvn-fuzzer ") + dqvn::library_version();
+    p["comment"] = "fuzz testing node";
+    p["listeningOn"] = nlohmann::json::array({ "127.0.0.1:16230" });
+    p["publicKey"] = public_key;
+    p["shardBitmask"] = 0;
+    p["shardValue"] = 0;
+    p["networkParams"] = fuzzer_network_params();
+    return p;
+}
+
+// As base_node_hello_payload(), for a clientHello_v1.
+static nlohmann::json
+base_client_hello_payload(const std::string& id, const std::string& public_key)
+{
+    nlohmann::json p;
+    p["id"] = id;
+    p["userAgent"] = std::string("dqvn-fuzzer ") + dqvn::library_version();
+    p["comment"] = "fuzz testing client";
+    p["publicKey"] = public_key;
+    return p;
+}
+
+// Recompute a wire header's signature with `kp`, the key the header's payload
+// presents.  The signature input is msgId|msgType|src|dest|issuedAt|expiresAt|
+// nonce|hash(payload), where hash(payload) covers the bytes decoded from
+// header.payload.  Used to build a frame whose one defect is the header value
+// under test: without re-signing, the node would refuse it at the signature
+// check before reaching the rule the case exercises.
+static std::string
+resign_header(nlohmann::json& hdr, const dqvn::crypto::Ed25519KeyPair& kp)
+{
+    const std::vector<uint8_t> payload_bytes =
+        dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+    const std::string payload_hash_b64 = dqvn::Base64::encode_urlsafe(
+        dqvn::crypto::Sha256::hash(payload_bytes));
+
+    const int64_t expires_at =
+        hdr.contains("expiresAt") && !hdr["expiresAt"].is_null()
+            ? hdr.at("expiresAt").get<int64_t>()
+            : 0;
+    const std::string sig_input =
+        hdr.at("msgId").get<std::string>() + "|"
+        + hdr.at("msgType").get<std::string>() + "|"
+        + hdr.at("src").get<std::string>() + "|"
+        + hdr.at("dest").get<std::string>() + "|"
+        + std::to_string(hdr.at("issuedAt").get<int64_t>()) + "|"
+        + std::to_string(expires_at) + "|"
+        + hdr.at("nonce").get<std::string>() + "|"
+        + payload_hash_b64;
+    return dqvn::Base64::encode_urlsafe(
+        kp.sign(dqvn::Bytes::from_string(sig_input)));
+}
+
+// Build a signed wire frame from an explicit header object and payload object.
+// `hdr` must already carry msgId, msgType, src, dest, issuedAt, nonce and ttl;
+// this fills payload and signature.  Returns the frame without a trailing LF.
+static std::string
+build_signed_frame(nlohmann::json hdr, const nlohmann::json& payload,
+                   const dqvn::crypto::Ed25519KeyPair& kp)
+{
+    if (!hdr.contains("expiresAt"))
+        hdr["expiresAt"] = 0;
+    hdr["payload"] = dqvn::Base64::encode_urlsafe(dqvn::Bytes::from_string(
+        payload.dump()));
+    hdr["signature"] = resign_header(hdr, kp);
+    hdr.erase("expiresAt");
+    return hdr.dump();
+}
+
+// A fresh signed hello frame (no trailing LF) for `who`.  The msgId and nonce
+// are new every call, so the node's replay history accepts it while the id and
+// key stay pinned.  `payload` may be overridden by a mutation case.
+static std::string
+build_hello_frame(const std::string& msg_type,
+                  const Identity& who,
+                  const nlohmann::json& payload)
+{
+    nlohmann::json hdr;
+    hdr["msgId"] = msg_type + "_" + rand_alphanum(16);
+    hdr["msgType"] = msg_type;
+    hdr["src"] = who.id;
+    hdr["dest"] = "*";
+    hdr["seenBy"] = nlohmann::json::array({ who.id });
+    hdr["issuedAt"] = dqvn::now();
+    hdr["ttl"] = 1;
+    std::vector<uint8_t> nonce(16);
+    for (std::size_t i = 0; i < nonce.size(); ++i)
+        nonce[i] = rand_byte();
+    hdr["nonce"] = dqvn::Base64::encode_urlsafe(nonce);
+    return build_signed_frame(std::move(hdr), payload, *who.keypair);
+}
+
+static std::string
+make_hello_frame_for(const std::string& msg_type, const Identity& who)
+{
+    const std::string pem = who.keypair->public_key_pem();
+    const nlohmann::json payload = msg_type == "nodeHello_v1"
+        ? base_node_hello_payload(who.id, pem)
+        : base_client_hello_payload(who.id, pem);
+    return build_hello_frame(msg_type, who, payload);
+}
+
+// A valid signed frame of `msg_type` from `who` to `dest` (scope: after the
+// handshake).  `payload` is the typed payload's JSON.  Generated msgId and
+// nonce are fresh, so each call is accepted once.
+static std::string
+build_established_frame(const std::string& msg_type, const Identity& who,
+                        const std::string& dest, const nlohmann::json& payload)
+{
+    nlohmann::json hdr;
+    hdr["msgId"] = msg_type + "_" + rand_alphanum(16);
+    hdr["msgType"] = msg_type;
+    hdr["src"] = who.id;
+    hdr["dest"] = dest;
+    hdr["seenBy"] = nlohmann::json::array({ who.id });
+    hdr["issuedAt"] = dqvn::now();
+    hdr["ttl"] = 1;
+    std::vector<uint8_t> nonce(16);
+    for (std::size_t i = 0; i < nonce.size(); ++i)
+        nonce[i] = rand_byte();
+    hdr["nonce"] = dqvn::Base64::encode_urlsafe(nonce);
+    return build_signed_frame(std::move(hdr), payload, *who.keypair);
+}
+
+// A valid signed ping_v1 frame from `who`, without trailing LF.
+static std::string
+make_ping_frame(const Identity& who, uint64_t ping_id)
+{
+    return build_established_frame("ping_v1", who, "*",
+                                   nlohmann::json{ { "id", ping_id } });
+}
+
+// Remove the trailing LF Message::serialize() adds, for senders that add their
+// own frame terminator.
+static std::string
+strip_lf(std::string s)
+{
+    if (!s.empty() && s.back() == '\n')
+        s.pop_back();
+    return s;
+}
+
+// A valid signed qso_v1 frame (broadcast semantics) from `who` addressed to
+// `dest`.  The payload is structurally valid; the enclosed crypto is dummy
+// material, which qso validation does not check yet.
+static std::string
+make_qso_frame(const Identity& who, const std::string& dest)
+{
+    nlohmann::json p;
+    p["matchHash"] = "fuzzhash";
+    p["version"] = 1;
+    p["payload"] = "fuzzpayload";
+    p["keypart"] = "fuzzkeypart";
+    p["signature"] = "fuzzsignature";
+    p["publicKey"] = who.keypair->public_key_pem();
+    return build_established_frame("qso_v1", who, dest, p);
+}
+
+// ---------------------------------------------------------------------------
+// Reading and parsing frames the node sends
+// ---------------------------------------------------------------------------
+
+// One parsed wire frame.  `payload` is the decoded payload object, or null when
+// the payload could not be decoded (rare for the node's own replies).
+struct WireResponse {
+    std::string msg_type;
+    nlohmann::json header;
+    nlohmann::json payload;
+    std::string raw;
+};
+
+// A buffered word of line-delimited frames from one connection.  The buffer
+// persists between calls, so bytes that arrived after one frame's LF are not
+// lost; create one per connection immediately after it connects.
+class FrameStream {
+public:
+    explicit FrameStream(dqvn_test::TcpClient& client) : client_(client) {}
+
+    // The next frame, or nullopt on timeout or close.
+    std::optional<WireResponse> next(int timeout_ms)
+    {
+        const auto deadline = std::chrono::steady_clock::now()
+            + std::chrono::milliseconds(timeout_ms);
+        for (;;) {
+            const std::size_t nl = buf_.find('\n');
+            if (nl != std::string::npos) {
+                std::string line = buf_.substr(0, nl);
+                buf_.erase(0, nl + 1);
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+                return parse(line);
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline)
+                return std::nullopt;
+            const auto remain = std::chrono::duration_cast<
+                std::chrono::milliseconds>(deadline - now).count();
+            std::string chunk = client_.read_some(
+                static_cast<int>(std::max<long long>(1, std::min<long long>(remain, 250))));
+            if (chunk.empty()) {
+                dqvn_test::sleep_ms(10);
+                continue;
+            }
+            buf_ += chunk;
+        }
+    }
+
+    // Send `line` followed by LF; returns the number of bytes written.  A
+    // short return means the peer closed.
+    std::size_t send_line(const std::string& line)
+    {
+        const std::size_t first = client_.try_send_all(line);
+        if (first != line.size())
+            return first;
+        return first + client_.try_send_all("\n");
+    }
+
+    // Send bytes verbatim; returns the number written.
+    std::size_t send_all(const std::string& data)
+    {
+        return client_.try_send_all(data);
+    }
+
+private:
+    WireResponse parse(const std::string& line)
+    {
+        WireResponse r;
+        r.raw = line;
+        try {
+            r.header = nlohmann::json::parse(line);
+        } catch (const std::exception&) {
+            return r;
+        }
+        if (!r.header.is_object())
+            return r;
+        r.msg_type = r.header.value("msgType", "");
+        if (r.header.contains("payload") && r.header["payload"].is_string()) {
+            try {
+                const std::vector<uint8_t> raw =
+                    dqvn::Base64::decode(r.header["payload"].get<std::string>());
+                if (!raw.empty()) {
+                    const std::string text(
+                        reinterpret_cast<const char*>(raw.data()), raw.size());
+                    r.payload = nlohmann::json::parse(text);
+                }
+            } catch (const std::exception&) {
+                r.payload = nlohmann::json();
+            }
+        }
+        return r;
+    }
+
+    dqvn_test::TcpClient& client_;
+    std::string buf_;
+};
+
+// Read frames until one has the given msgType, or the deadline passes.  Every
+// frame read is appended to `seen`, so a caller can inspect what else arrived.
+static std::optional<WireResponse>
+wait_for_type(FrameStream& stream, const std::string& msg_type,
+              int timeout_ms, std::vector<WireResponse>* seen = nullptr)
+{
+    const auto deadline = std::chrono::steady_clock::now()
+        + std::chrono::milliseconds(timeout_ms);
+    for (;;) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline)
+            return std::nullopt;
+        const auto remain = std::chrono::duration_cast<
+            std::chrono::milliseconds>(deadline - now).count();
+        std::optional<WireResponse> frame =
+            stream.next(static_cast<int>(std::max<long long>(1, remain)));
+        if (!frame)
+            return std::nullopt;
+        const bool match = frame->msg_type == msg_type;
+        if (seen)
+            seen->push_back(*frame);
+        if (match)
+            return frame;
+    }
+}
+
+// Read whatever arrives in the window, up to `max_frames`.
+static std::vector<WireResponse>
+collect_frames(FrameStream& stream, int timeout_ms, std::size_t max_frames = 8)
+{
+    std::vector<WireResponse> frames;
+    const auto deadline = std::chrono::steady_clock::now()
+        + std::chrono::milliseconds(timeout_ms);
+    while (frames.size() < max_frames) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline)
+            break;
+        const auto remain = std::chrono::duration_cast<
+            std::chrono::milliseconds>(deadline - now).count();
+        std::optional<WireResponse> frame =
+            stream.next(static_cast<int>(std::max<long long>(1, remain)));
+        if (!frame)
+            break;
+        frames.push_back(*frame);
+    }
+    return frames;
+}
+
+static std::string
+describe_frames(const std::vector<WireResponse>& frames)
+{
+    if (frames.empty())
+        return "(no frames)";
+    std::ostringstream oss;
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        if (i != 0)
+            oss << " | ";
+        oss << (frames[i].msg_type.empty() ? "<unparseable>" : frames[i].msg_type);
+        if (frames[i].payload.is_object() && frames[i].payload.contains("errorNum"))
+            oss << " errorNum=" << frames[i].payload["errorNum"].dump();
+    }
+    return oss.str();
+}
+
+// The errorNum of the first error_v1 among `frames`, or -1 when there is none.
+static int
+first_error_num(const std::vector<WireResponse>& frames)
+{
+    for (const WireResponse& f : frames) {
+        if (f.msg_type == "error_v1" && f.payload.is_object()) {
+            const auto it = f.payload.find("errorNum");
+            if (it != f.payload.end() && it->is_number_integer())
+                return it->get<int>();
+        }
+    }
+    return -1;
+}
+
+static bool
+first_error_in(const std::vector<WireResponse>& frames,
+               const std::set<int>& codes)
+{
+    const int num = first_error_num(frames);
+    return num >= 0 && codes.count(num) != 0;
+}
+
+// A ping id unique within this fuzzer run, so a pong can be matched to the
+// ping that asked for it.
+static uint64_t
+next_ping_id()
+{
+    static uint64_t next = 1;
+    return next++;
+}
+
+// True when `frames` holds a pong carrying `ping_id`.
+static bool
+answered_with_pong(const std::vector<WireResponse>& frames, uint64_t ping_id)
+{
+    for (const WireResponse& f : frames) {
+        if (f.msg_type == "pong_v1" && f.payload.is_object()
+                && f.payload.value("id", (uint64_t)0) == ping_id)
+            return true;
+    }
+    return false;
+}
+
+// Send a valid signed ping over an established connection and wait for its
+// pong.  This is the liveness proof: a connection the node has closed, or one
+// still in hello_wait, does not answer.
+static bool
+link_answers_ping(FrameStream& stream, const Identity& who,
+                  uint64_t ping_id, int timeout_ms = 900)
+{
+    const std::string frame = make_ping_frame(who, ping_id);
+    if (stream.send_line(frame) != frame.size() + 1)
+        return false;
+    const std::optional<WireResponse> pong =
+        wait_for_type(stream, "pong_v1", timeout_ms);
+    if (!pong || !pong->payload.is_object())
+        return false;
+    try {
+        return pong->payload.at("id").get<uint64_t>() == ping_id;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+// Read and dispose of the node's greeting on accept.  FrameStream is the only
+// reader created for the connection, so it keeps any bytes after the greeting.
+static std::optional<WireResponse>
+read_node_hello(FrameStream& stream)
+{
+    return wait_for_type(stream, "nodeHello_v1", 2000);
+}
+
+// The stable client and node identities the established-state categories
+// speak as.  The key is generated once per fuzzer process, so the node's
+// trust-on-first-use cache keeps it across iterations; every session presents a
+// fresh hello (new msgId and nonce) for the same id.
+static const Identity&
+stable_client_identity()
+{
+    static const Identity who = make_identity(false);
+    return who;
+}
+
+static const Identity&
+stable_node_identity()
+{
+    static const Identity who = make_identity(true);
+    return who;
 }
 
 // ---------------------------------------------------------------------------
@@ -323,7 +835,11 @@ enum FuzzCategory : int {
     CAT_UTF8_ENCODING    = 11,
     CAT_FIELD_MUTATION   = 12,
     CAT_NODEHELLO_MUTATION = 13,
-    CAT_COUNT            = 14
+    CAT_HELLO_CONTENT_MUTATION = 14,
+    CAT_HELLO_REPLAY     = 15,
+    CAT_ESTABLISHED_POLICY = 16,
+    CAT_MULTI_STEP       = 17,
+    CAT_COUNT            = 18
 };
 
 // Weighted category selection: prefer parser-exercising categories.
@@ -342,6 +858,32 @@ static const int kCategoryWeights[CAT_COUNT] = {
     2,  // CAT_UTF8_ENCODING
     3,  // CAT_FIELD_MUTATION
     3,  // CAT_NODEHELLO_MUTATION
+    5,  // CAT_HELLO_CONTENT_MUTATION
+    3,  // CAT_HELLO_REPLAY
+    4,  // CAT_ESTABLISHED_POLICY
+    3,  // CAT_MULTI_STEP
+};
+
+// Names for the per-category statistics, in FuzzCategory order.
+static const char* const kCategoryNames[CAT_COUNT] = {
+    "binary_garbage",
+    "valid_json_not_dqvn",
+    "oversized_frames",
+    "almost_valid_hello",
+    "established_attack",
+    "json_toxicity",
+    "protocol_edge",
+    "connection_abuse",
+    "multi_frame",
+    "frame_violations",
+    "malformed_base64",
+    "utf8_encoding",
+    "field_mutation",
+    "nodehello_type_mutation",
+    "hello_content_mutation",
+    "hello_replay",
+    "established_policy",
+    "multi_step",
 };
 
 static int
@@ -816,58 +1358,52 @@ test_established_attack(const ParsedTarget& target)
 
     // For established-state tests, we need a valid fixture to construct
     // properly signed messages.
-    EstablishedFixture fixture = make_established_fixture();
+    const Identity& who = stable_client_identity();
 
     switch (v) {
-        case 0: { // Unknown msgType
-            dqvn::ComponentState state("C_fuzzerclientid");
-            state.set_keypair(fixture.keypair);
-            auto pong = std::make_unique<dqvn::PingPayload>();
-            pong->id = rand_int(1, 999999);
-            dqvn::Message msg(std::move(pong), state);
-            frame = msg.serialize();
-            desc = "ping_v1 in established (unknown to node)";
+        case 0: { // Valid ping_v1 in established (node answers pong)
+            dqvn::ComponentState state(who.id);
+            state.set_keypair(who.keypair);
+            auto ping = std::make_unique<dqvn::PingPayload>();
+            ping->id = rand_int(1, 999999);
+            dqvn::Message msg(std::move(ping), state);
+            frame = strip_lf(msg.serialize());
+            desc = "ping_v1 in established (valid; node answers pong)";
             break;
         }
         case 1: { // nodeDiscoveryReq_v1 but with negative reqCount
-            dqvn::ComponentState state("C_fuzzerclientid");
-            state.set_keypair(fixture.keypair);
+            dqvn::ComponentState state(who.id);
+            state.set_keypair(who.keypair);
             auto nd = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
             const int req_count = rand_int(-100, 0);
             nd->reqCount = req_count;
             dqvn::Message msg(std::move(nd), state);
-            frame = msg.serialize();
+            frame = strip_lf(msg.serialize());
             desc = "nodeDiscoveryReq_v1 with reqCount=" +
                    std::to_string(req_count);
             break;
         }
         case 2: { // nodeDiscoveryReq_v1 with huge reqCount
-            dqvn::ComponentState state("C_fuzzerclientid");
-            state.set_keypair(fixture.keypair);
+            dqvn::ComponentState state(who.id);
+            state.set_keypair(who.keypair);
             auto nd = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
             const int req_count = rand_int(100000, 1000000);
             nd->reqCount = req_count;
             dqvn::Message msg(std::move(nd), state);
-            frame = msg.serialize();
+            frame = strip_lf(msg.serialize());
             desc = "nodeDiscoveryReq_v1 with huge reqCount=" +
                    std::to_string(req_count);
             break;
         }
         case 3: { // Message with TTL=0 (should fail validate_incoming)
-            dqvn::ComponentState state("C_fuzzerclientid");
-            state.set_keypair(fixture.keypair);
-            auto nd = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
-            nd->reqCount = 5;
-            // We need to manually construct a message with TTL=0, but the
-            // Message constructor doesn't expose TTL directly.  Instead,
-            // build the JSON manually with a valid signature.  Since we
-            // control the key, we can sign arbitrary content.
-            // For now, use a simpler approach: build JSON manually.
+            // The Message constructor does not expose TTL, so build the JSON
+            // manually.  The signature is not valid, but validate_common()
+            // rejects TTL before the signature is checked.
             const std::string nonce = dqvn::Base64::encode_urlsafe(
                 std::vector<uint8_t>(16, 0));
             frame = "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
                     "\"msgType\":\"nodeDiscoveryReq_v1\","
-                    "\"src\":\"C_fuzzerclientid\",\"dest\":\"*\","
+                    "\"src\":\"" + who.id + "\",\"dest\":\"*\","
                     "\"issuedAt\":" + now + ",\"ttl\":0,"
                     "\"nonce\":\"" + nonce + "\","
                     "\"payload\":\"eyJxZXFDbnVudENRb2VudENRYW50iOjIxMDALCg==\","
@@ -876,20 +1412,11 @@ test_established_attack(const ParsedTarget& target)
             break;
         }
         case 4: { // src = dest loopback
-            dqvn::ComponentState state("C_fuzzerclientid");
-            state.set_keypair(fixture.keypair);
-            auto nd = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
-            nd->reqCount = 5;
-            dqvn::Message msg(std::move(nd), state);
-            // Serialize, then hack the dest to match src.
-            std::string serialized = msg.serialize();
-            // Find {"msgId"... and add/modify dest.  Easiest: rebuild.
-            // Better approach: use JSON manipulation.
             const std::string nonce = dqvn::Base64::encode_urlsafe(
                 std::vector<uint8_t>(16, 0));
             frame = "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
                     "\"msgType\":\"nodeDiscoveryReq_v1\","
-                    "\"src\":\"C_fuzzerclientid\",\"dest\":\"C_fuzzerclientid\","
+                    "\"src\":\"" + who.id + "\",\"dest\":\"" + who.id + "\","
                     "\"issuedAt\":" + now + ",\"ttl\":10,"
                     "\"nonce\":\"" + nonce + "\","
                     "\"payload\":\"eyJxZXFDbnVudENRb2VudENRYW50iOjIxMDALCg==\","
@@ -899,12 +1426,12 @@ test_established_attack(const ParsedTarget& target)
         }
         case 5: { // Wrong signature (valid key, mismatched data)
             // Build a valid message with fixture, then corrupt the signature.
-            dqvn::ComponentState state("C_fuzzerclientid");
-            state.set_keypair(fixture.keypair);
+            dqvn::ComponentState state(who.id);
+            state.set_keypair(who.keypair);
             auto nd = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
             nd->reqCount = rand_int(1, 100);
             dqvn::Message msg(std::move(nd), state);
-            frame = msg.serialize();
+            frame = strip_lf(msg.serialize());
             // Replace the last 5 base64 chars of the signature.
             std::size_t sig_pos = frame.rfind("\"signature\":\"");
             if (sig_pos != std::string::npos) {
@@ -920,12 +1447,12 @@ test_established_attack(const ParsedTarget& target)
         }
         case 6: { // Wrong keypair (valid signature from different key)
             auto other_kp = dqvn::crypto::Ed25519KeyPair::generate();
-            dqvn::ComponentState state("C_fuzzerclientid");
+            dqvn::ComponentState state(who.id);
             state.set_keypair(std::make_shared<dqvn::crypto::Ed25519KeyPair>(other_kp));
             auto nd = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
             nd->reqCount = rand_int(1, 100);
             dqvn::Message msg(std::move(nd), state);
-            frame = msg.serialize();
+            frame = strip_lf(msg.serialize());
             desc = "validly signed but with different keypair";
             break;
         }
@@ -957,12 +1484,12 @@ test_established_attack(const ParsedTarget& target)
             break;
         }
         case 9: { // Empty nonce
-            dqvn::ComponentState state("C_fuzzerclientid");
-            state.set_keypair(fixture.keypair);
+            dqvn::ComponentState state(who.id);
+            state.set_keypair(who.keypair);
             auto nd = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
             nd->reqCount = rand_int(1, 100);
             dqvn::Message msg(std::move(nd), state);
-            frame = msg.serialize();
+            frame = strip_lf(msg.serialize());
             // Remove nonce from the JSON.
             std::size_t npos = frame.find("\"nonce\":\"");
             if (npos != std::string::npos) {
@@ -979,7 +1506,7 @@ test_established_attack(const ParsedTarget& target)
                 std::vector<uint8_t>(16, 0));
             frame = "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
                     "\"msgType\":\"nodeDiscoveryReq_v1\","
-                    "\"src\":\"C_fuzzerclientid\",\"dest\":\"*\","
+                    "\"src\":\"" + who.id + "\",\"dest\":\"*\","
                     "\"issuedAt\":" + past + ",\"ttl\":10,"
                     "\"nonce\":\"" + nonce + "\","
                     "\"payload\":\"eyJxZXFDbnVudENRb2VudENRYW50iOjIxMDALCg==\","
@@ -993,7 +1520,7 @@ test_established_attack(const ParsedTarget& target)
                 std::vector<uint8_t>(16, 0));
             frame = "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
                     "\"msgType\":\"nodeDiscoveryReq_v1\","
-                    "\"src\":\"C_fuzzerclientid\",\"dest\":\"*\","
+                    "\"src\":\"" + who.id + "\",\"dest\":\"*\","
                     "\"issuedAt\":" + now + ",\"ttl\":10,"
                     "\"nonce\":\"" + nonce + "\","
                     "\"payload\":\"" + huge_b64 + "\","
@@ -1007,7 +1534,7 @@ test_established_attack(const ParsedTarget& target)
                 std::vector<uint8_t>(16, 0));
             frame = "{\"msgId\":\"f-" + rand_alphanum(12) + "\","
                     "\"msgType\":\"nodeDiscoveryReq_v1\","
-                    "\"src\":\"C_fuzzerclientid\",\"dest\":\"*\","
+                    "\"src\":\"" + who.id + "\",\"dest\":\"*\","
                     "\"issuedAt\":" + now + ",\"expiresAt\":1,\"ttl\":10,"
                     "\"nonce\":\"" + nonce + "\","
                     "\"payload\":\"eyJxZXFDbnVudENRb2VudENRYW50iOjIxMDALCg==\","
@@ -1023,7 +1550,7 @@ test_established_attack(const ParsedTarget& target)
                 std::vector<uint8_t>(16, 1));
             frame = "{\"msgId\":\"" + shared_id + "\","
                     "\"msgType\":\"nodeDiscoveryReq_v1\","
-                    "\"src\":\"C_fuzzerclientid\",\"dest\":\"*\","
+                    "\"src\":\"" + who.id + "\",\"dest\":\"*\","
                     "\"issuedAt\":" + now + ",\"expiresAt\":" + now + ",\"ttl\":10,"
                     "\"nonce\":\"" + nonce1 + "\","
                     "\"payload\":\"eyJxZXFDbnVudENRb2VudENRYW50iOjIxMDALCg==\","
@@ -1054,7 +1581,7 @@ test_established_attack(const ParsedTarget& target)
         dqvn_test::sleep_ms(200);
 
         // Send a valid ClientHello to transition to established.
-        send_all(*conn, fixture.client_hello_frame);
+        send_all(*conn, make_hello_frame_for("clientHello_v1", who) + "\n");
         dqvn_test::sleep_ms(300);
 
         // Now send the attack payload.
@@ -2280,42 +2807,1475 @@ test_node_hello_type_mutation(const ParsedTarget& target)
 }
 
 // ---------------------------------------------------------------------------
+// Category 14: Hello content mutation (valid hello, one mutated payload value)
+// ---------------------------------------------------------------------------
+
+enum HelloExpectKind : int {
+    HE_SILENT = 0,   // refused with no frame at all; connection not usable
+    HE_ERROR  = 1,   // error_v1 with one of the listed codes, goodbye, closed
+    HE_ACCEPT = 2    // accepted; a signed ping is answered with a pong
+};
+
+struct HelloMutationCase {
+    const char* name;
+    const char* msg_type;   // "" = node or client hello, chosen at random
+    HelloExpectKind expect;
+    int code1;              // expected errorNum, or -1
+    int code2;              // second acceptable errorNum, or -1
+};
+
+// Expectations follow protocol.md and the decisions recorded for tasks 1-4:
+// a hello the listener refuses is closed without an error_v1 or goodbye_v1,
+// except for the semantic conditions that are reported with a code (an id
+// naming the other component kind, and incompatible network parameters).  A
+// case whose code is not yet decided accepts either candidate, so the fuzzer
+// asserts refusal without pinning a design that is still open.
+static const HelloMutationCase kHelloMutations[] = {
+    { "publicKey empty",                 "", HE_SILENT, -1, -1 },
+    { "publicKey whitespace",            "", HE_SILENT, -1, -1 },
+    { "publicKey \"x\"",                 "", HE_SILENT, -1, -1 },
+    { "publicKey random printable",      "", HE_SILENT, -1, -1 },
+    { "publicKey corrupted PEM body",    "", HE_SILENT, -1, -1 },
+    { "publicKey valid Ed25519, other key", "", HE_SILENT, -1, -1 },
+    { "publicKey valid RSA SPKI PEM",    "", HE_SILENT, -1, -1 },
+    { "id missing prefix",               "", HE_SILENT, -1, -1 },
+    { "id empty body",                   "", HE_SILENT, -1, -1 },
+    { "id 40 alnum body",                "", HE_SILENT, -1, -1 },
+    { "id hyphen in body",               "", HE_SILENT, -1, -1 },
+    { "id underscore in body",           "", HE_SILENT, -1, -1 },
+    { "id embedded NUL",                 "", HE_SILENT, -1, -1 },
+    { "id 10000 chars",                  "", HE_SILENT, -1, -1 },
+    { "node id in clientHello",          "clientHello_v1", HE_ERROR, 34, -1 },
+    { "client id in nodeHello",          "nodeHello_v1", HE_ERROR, 34, -1 },
+    { "publicKey absent",                "", HE_SILENT, -1, -1 },
+    { "publicKey null",                  "", HE_SILENT, -1, -1 },
+    { "publicKey number",                "", HE_SILENT, -1, -1 },
+    { "publicKey array",                 "", HE_SILENT, -1, -1 },
+    { "publicKey object",                "", HE_SILENT, -1, -1 },
+    { "networkParams absent",            "nodeHello_v1", HE_ERROR, 28, 40 },
+    { "networkParams null",              "nodeHello_v1", HE_ERROR, 28, 40 },
+    { "networkParams empty object",      "nodeHello_v1", HE_ERROR, 28, 40 },
+    { "networkParams string",            "nodeHello_v1", HE_ERROR, 28, 40 },
+    { "networkParams incompatible name", "nodeHello_v1", HE_ERROR, 40, -1 },
+    { "networkParams bucketSize_min",    "nodeHello_v1", HE_ERROR, 40, -1 },
+    { "networkParams numBuckets",        "nodeHello_v1", HE_ERROR, 40, -1 },
+    { "hashProfile algorithm",           "nodeHello_v1", HE_ERROR, 40, -1 },
+    { "hashProfile version",             "nodeHello_v1", HE_ERROR, 40, -1 },
+    { "hashProfile iterations",          "nodeHello_v1", HE_ERROR, 40, -1 },
+    { "hashProfile memory_mib",          "nodeHello_v1", HE_ERROR, 40, -1 },
+    { "hashProfile parallelism",         "nodeHello_v1", HE_ERROR, 40, -1 },
+    { "hashProfile salt",                "nodeHello_v1", HE_ERROR, 40, -1 },
+    { "hashProfile first_year",          "nodeHello_v1", HE_ERROR, 40, -1 },
+    { "hashProfile last_year",           "nodeHello_v1", HE_ERROR, 40, -1 },
+    { "networkParams extra nested fields", "nodeHello_v1", HE_ACCEPT, -1, -1 },
+    { "listeningOn empty array",         "nodeHello_v1", HE_SILENT, -1, -1 },
+    { "listeningOn string",              "nodeHello_v1", HE_SILENT, -1, -1 },
+    { "listeningOn non-string entry",    "nodeHello_v1", HE_SILENT, -1, -1 },
+    { "listeningOn 5000 entries",        "nodeHello_v1", HE_ACCEPT, -1, -1 },
+    { "listeningOn very long address",   "nodeHello_v1", HE_ACCEPT, -1, -1 },
+    // The forged-key case has two dispatch paths, and the listener branches
+    // treat them differently today: the client branch closes in silence, the
+    // node branch answers with error 27 and a goodbye.  Name each explicitly
+    // so both are always exercised.
+    { "publicKey other Ed25519 key (nodeHello)", "nodeHello_v1", HE_SILENT, -1, -1 },
+    { "publicKey other Ed25519 key (clientHello)", "clientHello_v1", HE_SILENT, -1, -1 },
+};
+
+static const int kHelloMutationCount =
+    static_cast<int>(sizeof(kHelloMutations) / sizeof(kHelloMutations[0]));
+
+// Apply mutation `idx` to `payload`, updating `who.id` when the case mutates
+// the identity too (header src and payload id must stay equal, as the node
+// requires).
+static void
+apply_hello_mutation(int idx, Identity& who, nlohmann::json& payload)
+{
+    const std::string prefix =
+        (!who.id.empty() && who.id[0] == 'N') ? "N_" : "C_";
+
+    switch (idx) {
+        case 0:
+            payload["publicKey"] = "";
+            break;
+        case 1:
+            payload["publicKey"] = "   \t  ";
+            break;
+        case 2:
+            payload["publicKey"] = "x";
+            break;
+        case 3:
+            payload["publicKey"] = rand_printable_ascii(rand_int(1, 64));
+            break;
+        case 4:
+            payload["publicKey"] =
+                "-----BEGIN PUBLIC KEY-----\n"
+                + rand_alphanum(rand_int(20, 60))
+                + "\n-----END PUBLIC KEY-----\n";
+            break;
+        case 5:
+            payload["publicKey"] = other_ed25519_key()->public_key_pem();
+            break;
+        case 6:
+            payload["publicKey"] = rsa_public_key_pem();
+            break;
+        case 7:
+            who.id = who.id.substr(2);
+            payload["id"] = who.id;
+            break;
+        case 8:
+            who.id = prefix;
+            payload["id"] = who.id;
+            break;
+        case 9:
+            who.id = prefix + rand_alphanum(40);
+            payload["id"] = who.id;
+            break;
+        case 10:
+            who.id = prefix + "abc-def";
+            payload["id"] = who.id;
+            break;
+        case 11:
+            who.id = prefix + "abc_def";
+            payload["id"] = who.id;
+            break;
+        case 12:
+            who.id = prefix + std::string("abc") + '\0' + "def";
+            payload["id"] = who.id;
+            break;
+        case 13:
+            who.id = prefix + rand_alphanum(10000);
+            payload["id"] = who.id;
+            break;
+        case 14:
+            who.id = "N_" + rand_alphanum(8);
+            payload["id"] = who.id;
+            break;
+        case 15:
+            who.id = "C_" + rand_alphanum(8);
+            payload["id"] = who.id;
+            break;
+        case 16:
+            payload.erase("publicKey");
+            break;
+        case 17:
+            payload["publicKey"] = nullptr;
+            break;
+        case 18:
+            payload["publicKey"] = rand_int(0, 9999);
+            break;
+        case 19:
+            payload["publicKey"] = nlohmann::json::array({ 1, 2, 3 });
+            break;
+        case 20:
+            payload["publicKey"] = nlohmann::json{ { "x", 1 } };
+            break;
+        case 21:
+            payload.erase("networkParams");
+            break;
+        case 22:
+            payload["networkParams"] = nullptr;
+            break;
+        case 23:
+            payload["networkParams"] = nlohmann::json::object();
+            break;
+        case 24:
+            payload["networkParams"] = "not an object";
+            break;
+        case 25:
+            payload["networkParams"]["name"] = "fuzz-incompatible";
+            break;
+        case 26:
+            payload["networkParams"]["bucketSize_min"] = 7;
+            break;
+        case 27:
+            payload["networkParams"]["numBuckets"] = 9;
+            break;
+        case 28:
+            payload["networkParams"]["hashProfiles"][0]["algorithm"] = "argon2d";
+            break;
+        case 29:
+            payload["networkParams"]["hashProfiles"][0]["params"]["version"] = "1.4";
+            break;
+        case 30:
+            payload["networkParams"]["hashProfiles"][0]["params"]["iterations"] = 9;
+            break;
+        case 31:
+            payload["networkParams"]["hashProfiles"][0]["params"]["memory_mib"] = 64;
+            break;
+        case 32:
+            payload["networkParams"]["hashProfiles"][0]["params"]["parallelism"] = 1;
+            break;
+        case 33:
+            payload["networkParams"]["hashProfiles"][0]["params"]["salt"] = "SALT_OTHER";
+            break;
+        case 34:
+            payload["networkParams"]["hashProfiles"][0]["first_year"] = 2025;
+            break;
+        case 35:
+            payload["networkParams"]["hashProfiles"][0]["last_year"] = 2020;
+            break;
+        case 36:
+            payload["networkParams"]["extra"] =
+                nlohmann::json{ { "deeply", { { "nested", { { "field", "value" } } } } } };
+            break;
+        case 37:
+            payload["listeningOn"] = nlohmann::json::array();
+            break;
+        case 38:
+            payload["listeningOn"] = "not an array";
+            break;
+        case 39:
+            payload["listeningOn"] = nlohmann::json::array({ "127.0.0.1:16230", 42 });
+            break;
+        case 40: {
+            nlohmann::json addresses = nlohmann::json::array();
+            for (int i = 0; i < 5000; ++i)
+                addresses.push_back("10.0." + std::to_string(i / 250)
+                                    + "." + std::to_string(i % 250) + ":16230");
+            payload["listeningOn"] = addresses;
+            break;
+        }
+        case 41:
+            payload["listeningOn"] =
+                nlohmann::json::array({ std::string(8000, 'a') + ":16230" });
+            break;
+        case 42:
+        case 43:
+            payload["publicKey"] = other_ed25519_key()->public_key_pem();
+            break;
+    }
+}
+
+// The node refuses a hello that fails validation by closing the connection
+// without a frame (protocol.md "Connection sequence"), so the check is "no
+// frame at all, and a later ping is not answered".
+static bool
+hello_rejected_silently(FrameStream& stream, const Identity& who,
+                        std::string& why)
+{
+    const std::vector<WireResponse> frames = collect_frames(stream, 800);
+    if (!frames.empty()) {
+        why = "answered with " + describe_frames(frames);
+        return false;
+    }
+    if (link_answers_ping(stream, who, next_ping_id(), 700)) {
+        why = "connection stayed usable after a refused hello";
+        return false;
+    }
+    return true;
+}
+
+// The node refuses the hello with an error_v1 carrying one of `codes`,
+// followed by a goodbye_v1 that does not ask for an immediate reconnect, then
+// closes.
+static bool
+hello_rejected_with_error(FrameStream& stream, const Identity& who,
+                          const std::set<int>& codes, std::string& why)
+{
+    std::vector<WireResponse> seen;
+    const std::optional<WireResponse> err =
+        wait_for_type(stream, "error_v1", 1500, &seen);
+    if (!err) {
+        // Say whether the hello was accepted instead, so the report
+        // distinguishes "refused silently" from "not refused at all".
+        const bool established = link_answers_ping(stream, who,
+                                                   next_ping_id(), 700);
+        why = established
+            ? "hello was accepted and the connection established"
+            : "no error_v1 and not established; observed "
+              + describe_frames(seen);
+        return false;
+    }
+    const int num = first_error_num(seen);
+    if (codes.count(num) == 0) {
+        why = "errorNum " + std::to_string(num)
+            + " not in the expected set; observed " + describe_frames(seen);
+        return false;
+    }
+    const std::optional<WireResponse> goodbye =
+        wait_for_type(stream, "goodbye_v1", 1000, &seen);
+    if (!goodbye) {
+        why = "error_v1 without a goodbye_v1; observed " + describe_frames(seen);
+        return false;
+    }
+    bool reconnect = true;
+    try {
+        reconnect = goodbye->payload.value("shouldReconnect", true);
+    } catch (const std::exception&) {
+    }
+    if (reconnect) {
+        why = "goodbye_v1 asked the refused peer to reconnect";
+        return false;
+    }
+    if (link_answers_ping(stream, who, next_ping_id(), 700)) {
+        why = "connection stayed usable after a refused hello";
+        return false;
+    }
+    return true;
+}
+
+// The node accepts the hello and the connection reaches established state.
+static bool
+hello_accepted(FrameStream& stream, const Identity& who, std::string& why)
+{
+    const std::vector<WireResponse> early = collect_frames(stream, 400);
+    for (const WireResponse& f : early) {
+        if (f.msg_type == "error_v1" || f.msg_type == "goodbye_v1") {
+            why = "hello refused; observed " + describe_frames(early);
+            return false;
+        }
+    }
+    if (!link_answers_ping(stream, who, next_ping_id(), 1000)) {
+        why = "accepted hello did not establish: no pong";
+        return false;
+    }
+    return true;
+}
+
+static TestResult
+test_hello_content_mutation(const ParsedTarget& target)
+{
+    const int idx = rand_int(0, kHelloMutationCount - 1);
+    const HelloMutationCase& c = kHelloMutations[idx];
+
+    std::string msg_type;
+    if (c.msg_type && c.msg_type[0] != '\0')
+        msg_type = c.msg_type;
+    else
+        msg_type = (rand_int(0, 1) != 0) ? "nodeHello_v1" : "clientHello_v1";
+    const bool node = msg_type == "nodeHello_v1";
+
+    Identity who = make_identity(node);
+    nlohmann::json payload = node
+        ? base_node_hello_payload(who.id, who.keypair->public_key_pem())
+        : base_client_hello_payload(who.id, who.keypair->public_key_pem());
+    apply_hello_mutation(idx, who, payload);
+    const std::string frame = build_hello_frame(msg_type, who, payload);
+
+    TestResult r;
+    r.category = "hello_content_mutation";
+    r.description = std::string(msg_type) + " " + c.name;
+    r.data_sent = escape_for_display(frame);
+
+    Connection conn;
+    try {
+        conn = tcp_connect(target);
+        FrameStream stream(*conn);
+        if (!read_node_hello(stream)) {
+            r.passed = false;
+            r.error_details = "no nodeHello_v1 on connect";
+            safe_close(conn);
+            return r;
+        }
+        const std::size_t written = stream.send_line(frame);
+        if (written != frame.size() + 1) {
+            r.passed = false;
+            r.error_details = "short write on hello: " + std::to_string(written)
+                              + " of " + std::to_string(frame.size() + 1);
+            safe_close(conn);
+            return r;
+        }
+
+        std::string why;
+        bool ok = false;
+        switch (c.expect) {
+            case HE_SILENT:
+                ok = hello_rejected_silently(stream, who, why);
+                break;
+            case HE_ERROR: {
+                std::set<int> codes;
+                if (c.code1 >= 0)
+                    codes.insert(c.code1);
+                if (c.code2 >= 0)
+                    codes.insert(c.code2);
+                ok = hello_rejected_with_error(stream, who, codes, why);
+                break;
+            }
+            case HE_ACCEPT:
+                ok = hello_accepted(stream, who, why);
+                break;
+        }
+        r.passed = ok;
+        if (!ok) {
+            r.observed = why;
+            r.error_details = "expected " + std::string(
+                c.expect == HE_SILENT ? "silent close" :
+                c.expect == HE_ERROR ? "error+goodbye+close" : "established")
+                + ": " + why;
+        }
+    } catch (const std::exception& e) {
+        r.passed = false;
+        r.error_details = e.what();
+    }
+    safe_close(conn);
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+// Category 15: Hello replay
+// ---------------------------------------------------------------------------
+
+static TestResult
+test_hello_replay(const ParsedTarget& target)
+{
+    const bool node = rand_int(0, 1) != 0;
+    const bool nonce_variant = rand_int(0, 1) != 0;
+    const std::string msg_type = node ? "nodeHello_v1" : "clientHello_v1";
+    const Identity who = make_identity(node);
+
+    const std::string hello = make_hello_frame_for(msg_type, who);
+    std::string replay = hello;
+    if (nonce_variant) {
+        // Same nonce, fresh msgId, re-signed: only the nonce identifies it as
+        // a replay.
+        nlohmann::json hdr = nlohmann::json::parse(hello);
+        hdr["msgId"] = msg_type + "_nonce_" + rand_alphanum(12);
+        hdr["signature"] = resign_header(hdr, *who.keypair);
+        replay = hdr.dump();
+    }
+
+    TestResult r;
+    r.category = "hello_replay";
+    r.description = std::string(node ? "node" : "client")
+        + (nonce_variant ? " hello: same nonce, new msgId"
+                         : " hello: verbatim replay");
+    r.data_sent = escape_for_display(replay);
+
+    Connection a;
+    Connection b;
+    try {
+        a = tcp_connect(target);
+        FrameStream a_stream(*a);
+        if (!read_node_hello(a_stream)) {
+            r.passed = false;
+            r.error_details = "no nodeHello_v1 on connection A";
+            safe_close(a);
+            return r;
+        }
+        if (a_stream.send_line(hello) != hello.size() + 1) {
+            r.passed = false;
+            r.error_details = "short write on connection A";
+            safe_close(a);
+            return r;
+        }
+        if (!link_answers_ping(a_stream, who, next_ping_id(), 1200)) {
+            r.passed = false;
+            r.error_details = "first hello did not establish on connection A";
+            safe_close(a);
+            return r;
+        }
+
+        b = tcp_connect(target);
+        FrameStream b_stream(*b);
+        if (!read_node_hello(b_stream)) {
+            r.passed = false;
+            r.error_details = "no nodeHello_v1 on connection B";
+            safe_close(a);
+            safe_close(b);
+            return r;
+        }
+        b_stream.send_line(replay);
+
+        std::string why;
+        if (!hello_rejected_silently(b_stream, who, why)) {
+            r.passed = false;
+            r.observed = why;
+            r.error_details = "replay was not refused silently: " + why;
+            safe_close(a);
+            safe_close(b);
+            return r;
+        }
+
+        // The genuine connection must survive the replay; a duplicate node
+        // resolution would have torn it down.
+        if (!link_answers_ping(a_stream, who, next_ping_id(), 1200)) {
+            r.passed = false;
+            r.error_details = "replayed hello closed the genuine connection";
+            safe_close(a);
+            safe_close(b);
+            return r;
+        }
+        r.passed = true;
+    } catch (const std::exception& e) {
+        r.passed = false;
+        r.error_details = e.what();
+    }
+    safe_close(a);
+    safe_close(b);
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+// Category 16: Established-state policy cases
+// ---------------------------------------------------------------------------
+
+enum SessionKind : int {
+    SK_CLIENT = 0,
+    SK_NODE   = 1
+};
+
+// Open a connection, complete the handshake as `who`, and prove the link is
+// established with a ping/pong.  `node_id`, when non-null, receives the id the
+// node presented in its greeting.  The FrameStream that carried the greeting is
+// returned to the caller so any bytes after it are not lost.
+static bool
+establish_session(const ParsedTarget& target, SessionKind kind,
+                  const Identity& who, Connection& conn,
+                  std::unique_ptr<FrameStream>& stream,
+                  std::string* node_id, std::string& why)
+{
+    const std::string msg_type =
+        kind == SK_NODE ? "nodeHello_v1" : "clientHello_v1";
+    try {
+        conn = tcp_connect(target);
+    } catch (const std::exception& e) {
+        why = std::string("connect failed: ") + e.what();
+        return false;
+    }
+    stream = std::make_unique<FrameStream>(*conn);
+    const std::optional<WireResponse> greeting = read_node_hello(*stream);
+    if (!greeting) {
+        why = "no nodeHello_v1 on connect";
+        return false;
+    }
+    if (node_id && greeting->payload.is_object())
+        *node_id = greeting->payload.value("id", "");
+
+    const std::string hello = make_hello_frame_for(msg_type, who);
+    if (stream->send_line(hello) != hello.size() + 1) {
+        why = "short write on hello";
+        return false;
+    }
+
+    const std::vector<WireResponse> early = collect_frames(*stream, 250);
+    for (const WireResponse& f : early) {
+        if (f.msg_type == "error_v1" || f.msg_type == "goodbye_v1") {
+            why = "hello refused; observed " + describe_frames(early);
+            return false;
+        }
+    }
+    if (!link_answers_ping(*stream, who, next_ping_id(), 1200)) {
+        why = "hello did not establish: no pong";
+        return false;
+    }
+    return true;
+}
+
+// Send a frame and assert the node answers no error_v1 or goodbye_v1, keeping
+// the link usable.  Used for a received reply that must never be answered with
+// an error_v1 (protocol.md "Error"), and for a message that is dropped.
+static bool
+expect_no_reply_keep_link(FrameStream& stream, const Identity& who,
+                          std::string& why)
+{
+    const std::vector<WireResponse> frames = collect_frames(stream, 900);
+    for (const WireResponse& f : frames) {
+        if (f.msg_type == "error_v1" || f.msg_type == "goodbye_v1") {
+            why = "answered with " + describe_frames(frames);
+            return false;
+        }
+    }
+    if (!link_answers_ping(stream, who, next_ping_id(), 900)) {
+        why = "link did not answer a ping after the message";
+        return false;
+    }
+    return true;
+}
+
+// Send a frame and assert the node answers with an error_v1 whose errorNum is
+// one of `codes`, then keeps the link (semantic validation failure on a
+// well-formed message, protocol.md / task 6).
+static bool
+expect_error_keep_link(FrameStream& stream, const Identity& who,
+                       const std::set<int>& codes, std::string& why)
+{
+    std::vector<WireResponse> seen;
+    const std::optional<WireResponse> err =
+        wait_for_type(stream, "error_v1", 1500, &seen);
+    if (!err) {
+        why = "no error_v1; observed " + describe_frames(seen);
+        return false;
+    }
+    const int num = first_error_num(seen);
+    if (codes.count(num) == 0) {
+        why = "errorNum " + std::to_string(num)
+            + " not in the expected set; observed " + describe_frames(seen);
+        return false;
+    }
+    if (!link_answers_ping(stream, who, next_ping_id(), 900)) {
+        why = "link did not answer a ping after errorNum "
+            + std::to_string(num);
+        return false;
+    }
+    return true;
+}
+
+// Send a frame and assert the node answers with an error_v1 whose errorNum is
+// one of `codes`, then a goodbye_v1 that does not ask for an immediate
+// reconnect, then closes (framing violation, protocol.md "Framing").
+static bool
+expect_error_then_close(FrameStream& stream, const Identity& who,
+                        const std::set<int>& codes, std::string& why)
+{
+    std::vector<WireResponse> seen;
+    const std::optional<WireResponse> err =
+        wait_for_type(stream, "error_v1", 2000, &seen);
+    if (!err) {
+        why = "no error_v1; observed " + describe_frames(seen);
+        return false;
+    }
+    const int num = first_error_num(seen);
+    if (codes.count(num) == 0) {
+        why = "errorNum " + std::to_string(num)
+            + " not in the expected set; observed " + describe_frames(seen);
+        return false;
+    }
+    const std::optional<WireResponse> goodbye =
+        wait_for_type(stream, "goodbye_v1", 1000, &seen);
+    if (!goodbye) {
+        why = "error_v1 without a goodbye_v1; observed " + describe_frames(seen);
+        return false;
+    }
+    bool reconnect = true;
+    try {
+        reconnect = goodbye->payload.value("shouldReconnect", true);
+    } catch (const std::exception&) {
+    }
+    if (reconnect) {
+        why = "goodbye_v1 asked the peer to reconnect";
+        return false;
+    }
+    if (link_answers_ping(stream, who, next_ping_id(), 700)) {
+        why = "connection stayed usable after a framing violation";
+        return false;
+    }
+    return true;
+}
+
+// Send a frame and assert the node closes silently (no error_v1, no
+// goodbye_v1) and the link is no longer usable.
+static bool
+expect_silent_close(FrameStream& stream, const Identity& who, std::string& why)
+{
+    const std::vector<WireResponse> frames = collect_frames(stream, 900);
+    if (!frames.empty()) {
+        why = "answered with " + describe_frames(frames);
+        return false;
+    }
+    if (link_answers_ping(stream, who, next_ping_id(), 700)) {
+        why = "connection stayed usable";
+        return false;
+    }
+    return true;
+}
+
+// Replace a header field of a serialized frame and re-sign it.  `frame` is
+// without a trailing LF.  Used to make the named field the only defect: the
+// signature still covers the frame that travels.
+static std::string
+frame_with_header_field(const std::string& frame, const std::string& field,
+                        const nlohmann::json& value,
+                        const dqvn::crypto::Ed25519KeyPair& kp)
+{
+    nlohmann::json hdr = nlohmann::json::parse(frame);
+    hdr[field] = value;
+    hdr["signature"] = resign_header(hdr, kp);
+    return hdr.dump();
+}
+
+// Set a nonce that is not the canonical 16 random bytes, and re-sign, so the
+// nonce is the only defect in an otherwise valid message.
+static std::string
+frame_with_nonce(const std::string& frame, const std::string& nonce,
+                 const dqvn::crypto::Ed25519KeyPair& kp)
+{
+    return frame_with_header_field(frame, "nonce", nonce, kp);
+}
+
+static TestResult
+test_established_policy(const ParsedTarget& target)
+{
+    const int variant = rand_int(0, 16);
+
+    // Some cases are only meaningful on a client-to-node link; every other
+    // case chooses a role at random so both dispatch paths are covered.
+    SessionKind kind = (variant == 2 || variant == 16)
+        ? SK_CLIENT
+        : (rand_int(0, 1) != 0 ? SK_NODE : SK_CLIENT);
+    const Identity& who =
+        kind == SK_NODE ? stable_node_identity() : stable_client_identity();
+
+    const std::string err_msg_id = "fuzz_" + rand_alphanum(12);
+
+    TestResult r;
+    r.category = "established_policy";
+
+    Connection conn;
+    std::unique_ptr<FrameStream> stream;
+    std::string node_id;
+    std::string why;
+
+    try {
+        if (!establish_session(target, kind, who, conn, stream,
+                               variant == 16 ? &node_id : nullptr, why)) {
+            r.passed = false;
+            r.error_details = "could not establish: " + why;
+            safe_close(conn);
+            return r;
+        }
+        why.clear();
+
+        bool ok = false;
+        std::string sent;
+        switch (variant) {
+            case 0: { // Empty frame: LF and CRLF
+                const bool crlf = rand_int(0, 1) != 0;
+                if (crlf) {
+                    sent = "\\r\\n";
+                    stream->send_all("\r\n");
+                } else {
+                    sent = "\\n";
+                    stream->send_line("");
+                }
+                r.description = "empty frame (" + sent + ")";
+                ok = expect_error_then_close(*stream, who, { 3, 7 }, why);
+                break;
+            }
+            case 1: { // error_v1 with a corrupted signature: no error_v1 reply
+                nlohmann::json p;
+                p["origin"] = who.id;
+                p["inResponseTo"] = err_msg_id;
+                p["errorNum"] = 28;
+                p["errorMsg"] = "fuzz";
+                std::string frame = build_established_frame(
+                    "error_v1", who, "*", p);
+                nlohmann::json hdr = nlohmann::json::parse(frame);
+                hdr["signature"] = dqvn::Base64::encode_urlsafe(
+                    std::vector<uint8_t>(64, 0x5A));
+                sent = hdr.dump();
+                stream->send_line(sent);
+                r.description = "error_v1 with corrupted signature";
+                ok = expect_no_reply_keep_link(*stream, who, why);
+                break;
+            }
+            case 2: { // error_v1 whose src is not the peer: no error_v1 reply
+                Identity other = make_identity(false);
+                nlohmann::json p;
+                p["origin"] = other.id;
+                p["inResponseTo"] = err_msg_id;
+                p["errorNum"] = 28;
+                p["errorMsg"] = "fuzz";
+                std::string frame = build_established_frame(
+                    "error_v1", other, "*", p);
+                nlohmann::json hdr = nlohmann::json::parse(frame);
+                // seenBy is unsigned; name the relaying peer last so a
+                // node-to-node link would accept the frame as relayed.
+                hdr["seenBy"] = nlohmann::json::array({ other.id, who.id });
+                sent = hdr.dump();
+                stream->send_line(sent);
+                r.description = "error_v1 whose src is not the peer";
+                ok = expect_no_reply_keep_link(*stream, who, why);
+                break;
+            }
+            case 3: { // Unexpected pong id
+                nlohmann::json p;
+                p["id"] = rand_int(1000000, 9999999);
+                sent = build_established_frame("pong_v1", who, "*", p);
+                stream->send_line(sent);
+                r.description = "pong_v1 with an unexpected id";
+                ok = expect_silent_close(*stream, who, why);
+                break;
+            }
+            case 4: { // Known message type in the wrong context
+                const int pick = rand_int(0, 2);
+                if (pick == 0) {
+                    sent = build_established_frame("nodeDiscoveryResp_v1", who,
+                                                   "*",
+                                                   nlohmann::json{ { "nodes", nlohmann::json::array() } });
+                    r.description = "nodeDiscoveryResp_v1 on an established "
+                                    "link";
+                } else if (pick == 1) {
+                    sent = build_established_frame("subscribeResp_v1", who, "*",
+                                                   nlohmann::json{ { "callsigns", { "K2CR" } } });
+                    r.description = "subscribeResp_v1 on an established link";
+                } else {
+                    sent = make_hello_frame_for(
+                        kind == SK_NODE ? "nodeHello_v1" : "clientHello_v1",
+                        who);
+                    r.description = "second hello on an established link";
+                }
+                stream->send_line(sent);
+                ok = expect_error_keep_link(*stream, who, { 46 }, why);
+                break;
+            }
+            case 5: { // Frame over the 1 MiB maximum, terminated by LF
+                sent = std::string(1200000, 'A') + "\n";
+                const std::size_t written = stream->send_all(sent);
+                r.description = "oversized frame (" +
+                    std::to_string(sent.size()) + " bytes) with LF";
+                if (written != sent.size()) {
+                    why = "node closed before the whole frame was written ("
+                        + std::to_string(written) + " of "
+                        + std::to_string(sent.size()) + " bytes)";
+                    ok = false;
+                } else {
+                    ok = expect_error_then_close(*stream, who, { 3, 7 }, why);
+                }
+                break;
+            }
+            case 6: { // seenBy as a non-array (task 25)
+                sent = make_ping_frame(who, next_ping_id());
+                nlohmann::json hdr = nlohmann::json::parse(sent);
+                hdr["seenBy"] = "not-an-array";
+                sent = hdr.dump();
+                stream->send_line(sent);
+                r.description = "seenBy is a string, not an array";
+                ok = expect_error_keep_link(*stream, who, { 5 }, why);
+                break;
+            }
+            case 7: { // sourceRoute as a non-array (task 25)
+                sent = make_ping_frame(who, next_ping_id());
+                nlohmann::json hdr = nlohmann::json::parse(sent);
+                hdr["sourceRoute"] = nlohmann::json{ { "not", "an array" } };
+                sent = hdr.dump();
+                stream->send_line(sent);
+                r.description = "sourceRoute is an object, not an array";
+                ok = expect_error_keep_link(*stream, who, { 5 }, why);
+                break;
+            }
+            case 8: // Nonce empty (ERR_NONCE_MISSING)
+            case 9:  // Nonce 1 byte
+            case 10: // Nonce 15 bytes
+            case 11: // Nonce 17 bytes
+            case 12: // Nonce not base64
+            case 13: { // Nonce with whitespace padding
+                std::string base = make_ping_frame(who, next_ping_id());
+                std::string nonce;
+                std::set<int> codes;
+                std::string desc;
+                switch (variant) {
+                    case 8:
+                        nonce = "";
+                        codes = { 26 };
+                        desc = "nonce empty";
+                        break;
+                    case 9: {
+                        // Random content, so a repeat of this case is not
+                        // refused as a replay before the length rule is
+                        // reached.
+                        std::vector<uint8_t> bytes(1);
+                        bytes[0] = rand_byte();
+                        nonce = dqvn::Base64::encode_urlsafe(bytes);
+                        codes = { 5, 31 };
+                        desc = "nonce 1 byte";
+                        break;
+                    }
+                    case 10: {
+                        std::vector<uint8_t> bytes(15);
+                        for (std::size_t i = 0; i < bytes.size(); ++i)
+                            bytes[i] = rand_byte();
+                        nonce = dqvn::Base64::encode_urlsafe(bytes);
+                        codes = { 5, 31 };
+                        desc = "nonce 15 bytes";
+                        break;
+                    }
+                    case 11: {
+                        std::vector<uint8_t> bytes(17);
+                        for (std::size_t i = 0; i < bytes.size(); ++i)
+                            bytes[i] = rand_byte();
+                        nonce = dqvn::Base64::encode_urlsafe(bytes);
+                        codes = { 5, 31 };
+                        desc = "nonce 17 bytes";
+                        break;
+                    }
+                    case 12:
+                        nonce = "!!!" + rand_alphanum(20) + "!!!";
+                        codes = { 5, 31 };
+                        desc = "nonce is not base64";
+                        break;
+                    default: {
+                        std::vector<uint8_t> bytes(16);
+                        for (std::size_t i = 0; i < bytes.size(); ++i)
+                            bytes[i] = rand_byte();
+                        const std::string canonical =
+                            dqvn::Base64::encode_urlsafe(bytes);
+                        nonce = canonical.substr(0, 8) + " "
+                            + canonical.substr(8);
+                        codes = { 5, 31 };
+                        desc = "nonce has whitespace padding";
+                        break;
+                    }
+                }
+                sent = frame_with_nonce(base, nonce, *who.keypair);
+                stream->send_line(sent);
+                r.description = desc;
+                ok = expect_error_keep_link(*stream, who, codes, why);
+                break;
+            }
+            case 14: { // Empty msgId (task 16)
+                sent = frame_with_header_field(
+                    make_ping_frame(who, next_ping_id()), "msgId", "", *who.keypair);
+                stream->send_line(sent);
+                r.description = "empty msgId";
+                ok = expect_error_keep_link(*stream, who, { 5, 33 }, why);
+                break;
+            }
+            case 15: { // Broadcast with a concrete dest (task 17)
+                const std::string other_id =
+                    "N_othernode" + rand_alphanum(6);
+                sent = make_qso_frame(who, other_id);
+                stream->send_line(sent);
+                r.description = "broadcast qso_v1 with dest " + other_id;
+                ok = expect_error_keep_link(*stream, who, { 5, 29, 33 }, why);
+                break;
+            }
+            case 16: { // Task 8 seenBy poisoning of the history
+                const uint64_t ping_id = static_cast<uint64_t>(
+                    rand_int(100000, 999999));
+                const std::string genuine = make_ping_frame(who, ping_id);
+                nlohmann::json hdr = nlohmann::json::parse(genuine);
+                hdr["seenBy"] = nlohmann::json::array({ node_id, who.id });
+                const std::string poisoned = hdr.dump();
+                sent = poisoned;
+                stream->send_line(poisoned);
+                r.description = "seenBy poisoned with the node's id, then "
+                                 "the genuine frame";
+                const std::vector<WireResponse> after_poison =
+                    collect_frames(*stream, 600);
+                if (answered_with_pong(after_poison, ping_id)) {
+                    why = "poisoned frame was processed as a ping";
+                    ok = false;
+                } else {
+                    // The genuine frame has the same msgId and nonce.  A loop
+                    // drop must not have consumed them.
+                    stream->send_line(genuine);
+                    const std::optional<WireResponse> pong =
+                        wait_for_type(*stream, "pong_v1", 1200);
+                    if (!pong || !pong->payload.is_object()
+                            || pong->payload.value("id", (uint64_t)0) != ping_id) {
+                        why = "genuine frame after a loop-dropped copy was "
+                              "not answered with a pong";
+                        ok = false;
+                    } else {
+                        // A true duplicate is still refused.
+                        stream->send_line(genuine);
+                        std::vector<WireResponse> seen;
+                        wait_for_type(*stream, "error_v1", 1200, &seen);
+                        if (!first_error_in(seen, { 30 })) {
+                            why = "true duplicate was not refused with 30; "
+                                  "observed " + describe_frames(seen);
+                            ok = false;
+                        } else if (!link_answers_ping(*stream, who,
+                                                      next_ping_id(), 900)) {
+                            why = "link did not answer a ping after the "
+                                  "duplicate refusal";
+                            ok = false;
+                        } else {
+                            ok = true;
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        r.passed = ok;
+        r.data_sent = escape_for_display(sent);
+        if (!ok) {
+            if (why.empty())
+                why = "unexpected outcome";
+            r.observed = why;
+            r.error_details = why;
+        }
+    } catch (const std::exception& e) {
+        r.passed = false;
+        r.error_details = e.what();
+    }
+    safe_close(conn);
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+// Category 17: Multi-step established sessions
+// ---------------------------------------------------------------------------
+//
+// Establish a client or node connection, then keep sending messages of
+// changing types, each mutated by one or more of the mutation kinds the
+// single-frame categories use.  The session continues until the node sends a
+// goodbye_v1, closes the socket, or the message budget runs out; the node must
+// survive every step.  This is the test that catches a state-dependent fault a
+// single message cannot reach.
+
+// A frame mutated into a state the node must survive, with the description of
+// what was done.  `terminated` is false for a mutation that deliberately sends
+// no LF, leaving the frame incomplete.
+struct MutatedFrame {
+    std::string data;
+    bool terminated = true;
+    std::string description;
+};
+
+// Pick one random key from a parsed header object.
+static std::string
+random_json_key(const nlohmann::json& obj)
+{
+    std::vector<std::string> keys;
+    for (auto it = obj.begin(); it != obj.end(); ++it)
+        keys.push_back(it.key());
+    if (keys.empty())
+        return "";
+    return rand_pick(keys);
+}
+
+static MutatedFrame
+mutate_frame_once(const std::string& base, int op)
+{
+    MutatedFrame m;
+    m.data = base;
+
+    switch (op) {
+        case 0: { // Flip one byte
+            if (!m.data.empty())
+                m.data[rand_int(0, static_cast<int>(m.data.size()) - 1)] =
+                    static_cast<char>(rand_byte());
+            m.description = "byte flip";
+            break;
+        }
+        case 1: { // Delete a span
+            if (m.data.size() > 2) {
+                const std::size_t start = static_cast<std::size_t>(
+                    rand_int(0, static_cast<int>(m.data.size()) - 2));
+                const std::size_t len = static_cast<std::size_t>(
+                    rand_int(1, static_cast<int>(m.data.size() - start)));
+                m.data.erase(start, len);
+            }
+            m.description = "delete span";
+            break;
+        }
+        case 2: { // Insert random bytes
+            const std::size_t pos = m.data.empty() ? 0
+                : static_cast<std::size_t>(
+                    rand_int(0, static_cast<int>(m.data.size())));
+            m.data.insert(pos, rand_bytes(rand_int(1, 64)));
+            m.description = "insert random bytes";
+            break;
+        }
+        case 3: { // Truncate
+            if (!m.data.empty())
+                m.data = m.data.substr(0, static_cast<std::size_t>(
+                    rand_int(0, static_cast<int>(m.data.size()) - 1)));
+            m.description = "truncate";
+            break;
+        }
+        case 4: // Replace with binary garbage
+            m.data = rand_bytes(rand_int(1, 4096));
+            m.description = "replace with binary garbage";
+            break;
+        case 5: { // Give a random header field a different-typed value
+            try {
+                nlohmann::json hdr = nlohmann::json::parse(m.data);
+                const std::string key = random_json_key(hdr);
+                if (!key.empty()) {
+                    switch (rand_int(0, 4)) {
+                        case 0:
+                            hdr[key] = rand_int(-100000, 100000);
+                            break;
+                        case 1:
+                            hdr[key] = rand_alphanum(rand_int(1, 40));
+                            break;
+                        case 2:
+                            hdr[key] = nullptr;
+                            break;
+                        case 3:
+                            hdr[key] = nlohmann::json::array({ 1, 2, 3 });
+                            break;
+                        default:
+                            hdr[key] = nlohmann::json{ { "wrong", "type" } };
+                            break;
+                    }
+                    m.data = hdr.dump();
+                }
+                m.description = "mutate header field \"" + key + "\"";
+            } catch (const std::exception&) {
+                m.data = rand_bytes(rand_int(1, 512));
+                m.description = "mutate field (unparseable base)";
+            }
+            break;
+        }
+        case 6: { // Remove a random header field
+            try {
+                nlohmann::json hdr = nlohmann::json::parse(m.data);
+                const std::string key = random_json_key(hdr);
+                if (!key.empty()) {
+                    hdr.erase(key);
+                    m.data = hdr.dump();
+                }
+                m.description = "remove header field \"" + key + "\"";
+            } catch (const std::exception&) {
+                m.data = rand_bytes(rand_int(1, 512));
+                m.description = "remove field (unparseable base)";
+            }
+            break;
+        }
+        case 7: { // Duplicate a header key (repeated JSON key)
+            try {
+                nlohmann::json hdr = nlohmann::json::parse(m.data);
+                const std::string key = random_json_key(hdr);
+                if (!key.empty()) {
+                    const std::string token = "\"" + key + "\":"
+                        + hdr[key].dump();
+                    const std::size_t brace = m.data.rfind('}');
+                    if (brace != std::string::npos)
+                        m.data.insert(brace, "," + token);
+                }
+                m.description = "duplicate header key \"" + key + "\"";
+            } catch (const std::exception&) {
+                m.data = rand_bytes(rand_int(1, 512));
+                m.description = "duplicate key (unparseable base)";
+            }
+            break;
+        }
+        case 8: { // Corrupt the payload base64
+            try {
+                nlohmann::json hdr = nlohmann::json::parse(m.data);
+                hdr["payload"] = rand_pick<std::string>(
+                    { "!!!!", "e30", "====", rand_base64(rand_int(1, 40)) });
+                m.data = hdr.dump();
+                m.description = "corrupt payload base64";
+            } catch (const std::exception&) {
+                m.data = rand_bytes(rand_int(1, 512));
+                m.description = "corrupt payload (unparseable base)";
+            }
+            break;
+        }
+        case 9: { // Empty msgId
+            try {
+                nlohmann::json hdr = nlohmann::json::parse(m.data);
+                hdr["msgId"] = "";
+                m.data = hdr.dump();
+                m.description = "empty msgId";
+            } catch (const std::exception&) {
+                m.data = rand_bytes(rand_int(1, 512));
+                m.description = "empty msgId (unparseable base)";
+            }
+            break;
+        }
+        case 10: { // Empty nonce
+            try {
+                nlohmann::json hdr = nlohmann::json::parse(m.data);
+                hdr["nonce"] = "";
+                m.data = hdr.dump();
+                m.description = "empty nonce";
+            } catch (const std::exception&) {
+                m.data = rand_bytes(rand_int(1, 512));
+                m.description = "empty nonce (unparseable base)";
+            }
+            break;
+        }
+        case 11: { // Change msgType to another known type
+            try {
+                nlohmann::json hdr = nlohmann::json::parse(m.data);
+                hdr["msgType"] = rand_pick<std::string>(
+                    { "ping_v1", "pong_v1", "error_v1", "goodbye_v1",
+                      "nodeHello_v1", "clientHello_v1",
+                      "nodeDiscoveryReq_v1", "nodeDiscoveryResp_v1",
+                      "subscribeReq_v1", "subscribeResp_v1", "qso_v1",
+                      "qsl_v1" });
+                m.data = hdr.dump();
+                m.description = "change msgType to " + hdr["msgType"].get<std::string>();
+            } catch (const std::exception&) {
+                m.data = rand_bytes(rand_int(1, 512));
+                m.description = "change msgType (unparseable base)";
+            }
+            break;
+        }
+        case 12: { // Change msgType to an unknown type
+            try {
+                nlohmann::json hdr = nlohmann::json::parse(m.data);
+                hdr["msgType"] = "bogus_" + rand_alphanum(rand_int(1, 20));
+                m.data = hdr.dump();
+                m.description = "change msgType to an unknown type";
+            } catch (const std::exception&) {
+                m.data = rand_bytes(rand_int(1, 512));
+                m.description = "unknown msgType (unparseable base)";
+            }
+            break;
+        }
+        case 13: { // Swap src and dest
+            try {
+                nlohmann::json hdr = nlohmann::json::parse(m.data);
+                const nlohmann::json src = hdr["src"];
+                hdr["src"] = hdr["dest"];
+                hdr["dest"] = src;
+                m.data = hdr.dump();
+                m.description = "swap src and dest";
+            } catch (const std::exception&) {
+                m.data = rand_bytes(rand_int(1, 512));
+                m.description = "swap src/dest (unparseable base)";
+            }
+            break;
+        }
+        case 14: // Empty frame first, then the message
+            m.data = "\n" + base;
+            m.description = "leading empty frame";
+            break;
+        case 15: // CRLF terminator
+            m.data = base + "\r";
+            m.description = "CRLF terminator";
+            break;
+        case 16: // Trailing garbage after the JSON object
+            m.data = base + rand_printable_ascii(rand_int(1, 80));
+            m.description = "trailing garbage";
+            break;
+        case 17: { // Invalid UTF-8 inside a string value
+            m.data = base;
+            const std::size_t pos = m.data.empty() ? 0
+                : static_cast<std::size_t>(rand_int(0, static_cast<int>(m.data.size())));
+            m.data.insert(pos, std::string("\xC0\x80\xFE\xFF", 4));
+            m.description = "invalid UTF-8 bytes";
+            break;
+        }
+        case 18: // Empty frame
+            m.data = "";
+            m.description = "empty frame";
+            break;
+        case 19: // Whitespace-only frame
+            m.data = "   \t   ";
+            m.description = "whitespace-only frame";
+            break;
+        case 20: // Incomplete frame, no LF
+            m.data = base.substr(0, base.size() / 2);
+            m.terminated = false;
+            m.description = "incomplete frame without LF";
+            break;
+        default: { // Combined: two byte-level mutations
+            m.data = base;
+            const int first = rand_int(0, 4);
+            MutatedFrame a = mutate_frame_once(m.data, first);
+            m.data = a.data;
+            const std::string second = rand_bytes(rand_int(1, 8));
+            const std::size_t pos = m.data.empty() ? 0
+                : static_cast<std::size_t>(rand_int(0, static_cast<int>(m.data.size())));
+            m.data.insert(pos, second);
+            m.description = "combined mutation";
+            break;
+        }
+    }
+    return m;
+}
+
+// A valid message of a randomly chosen type, appropriate to an established
+// session of `kind`.  The types are the ones the node knows; some are legal
+// here and some are known-but-unexpected, which is the point.
+static std::string
+random_base_message(const Identity& who)
+{
+    switch (rand_int(0, 8)) {
+        case 0:
+            return make_ping_frame(who, static_cast<uint64_t>(
+                rand_int(1, 1000000)));
+        case 1:
+            return build_established_frame("pong_v1", who, "*",
+                nlohmann::json{ { "id", rand_int(1, 1000000) } });
+        case 2:
+            return build_established_frame("nodeDiscoveryReq_v1", who, "*",
+                nlohmann::json{ { "reqCount", rand_int(1, 8) },
+                                { "shardBitmask", 0 },
+                                { "shardValue", 0 } });
+        case 3:
+            return build_established_frame("subscribeReq_v1", who, "*",
+                nlohmann::json{ { "callsigns", { "K2CR" } }, { "after", 0 } });
+        case 4: {
+            nlohmann::json p;
+            p["origin"] = who.id;
+            p["inResponseTo"] = "fuzz_" + rand_alphanum(10);
+            p["errorNum"] = 28;
+            p["errorMsg"] = "fuzz";
+            return build_established_frame("error_v1", who, "*", p);
+        }
+        case 5:
+            return build_established_frame("nodeDiscoveryResp_v1", who, "*",
+                nlohmann::json{ { "nodes", nlohmann::json::array() } });
+        case 6:
+            return build_established_frame("subscribeResp_v1", who, "*",
+                nlohmann::json{ { "callsigns", { "K2CR" } } });
+        case 7:
+            return build_established_frame("qsl_v1", who, "*",
+                nlohmann::json{
+                    { "qsl", { { "qsoDateUtc", "2026-11-28" } } },
+                    { "signedBy", nlohmann::json::array({
+                        { { "id", "N_fzqsl" + rand_alphanum(6) },
+                          { "signature", "fuzzsignature" },
+                          { "publicKey", who.keypair->public_key_pem() } } }) }
+                });
+        default: {
+            nlohmann::json p;
+            p["matchHash"] = "fuzzhash";
+            p["version"] = 1;
+            p["payload"] = "fuzzpayload";
+            p["keypart"] = "fuzzkeypart";
+            p["signature"] = "fuzzsignature";
+            p["publicKey"] = who.keypair->public_key_pem();
+            return build_established_frame("qso_v1", who, "*", p);
+        }
+    }
+}
+
+static TestResult
+test_multi_step_session(const ParsedTarget& target)
+{
+    const SessionKind kind = rand_int(0, 1) != 0 ? SK_NODE : SK_CLIENT;
+    const Identity& who =
+        kind == SK_NODE ? stable_node_identity() : stable_client_identity();
+    const int message_budget = rand_int(3, 10);
+
+    TestResult r;
+    r.category = "multi_step";
+    r.description = std::string(kind == SK_NODE ? "node" : "client")
+        + " session, up to " + std::to_string(message_budget) + " messages";
+
+    Connection conn;
+    std::unique_ptr<FrameStream> stream;
+    std::string why;
+    try {
+        if (!establish_session(target, kind, who, conn, stream, nullptr, why)) {
+            r.passed = false;
+            r.error_details = "could not establish: " + why;
+            safe_close(conn);
+            return r;
+        }
+
+        std::ostringstream log;
+        for (int i = 0; i < message_budget; ++i) {
+            const std::string base = random_base_message(who);
+            const int op = rand_int(0, 21);
+            MutatedFrame m = mutate_frame_once(base, op);
+            if (rand_int(0, 4) == 0)
+                m = mutate_frame_once(m.data, rand_int(0, 4));
+
+            std::size_t written = 0;
+            if (m.terminated)
+                written = stream->send_line(m.data);
+            else
+                written = stream->send_all(m.data);
+            if (i != 0)
+                log << "; ";
+            log << m.description;
+            if (written < m.data.size()) {
+                log << " (peer closed after " << written << " bytes)";
+                break;
+            }
+
+            // Give the node a moment to act; a goodbye ends the session.
+            const std::vector<WireResponse> frames =
+                collect_frames(*stream, 60, 3);
+            bool goodbye = false;
+            for (const WireResponse& f : frames) {
+                if (f.msg_type == "goodbye_v1")
+                    goodbye = true;
+            }
+            if (goodbye)
+                break;
+        }
+        r.passed = true;
+        r.data_sent = log.str();
+    } catch (const std::exception& e) {
+        r.passed = false;
+        r.error_details = e.what();
+    }
+    safe_close(conn);
+    return r;
+}
+
+// ---------------------------------------------------------------------------
 // Main fuzz loop
 // ---------------------------------------------------------------------------
+// Print the full detail of one failing iteration, in the form needed to
+// reproduce it.
+static void
+print_failure(const TestResult& result, unsigned int seed, int duration_sec,
+              const std::string& target_spec, int total)
+{
+    std::cerr << "\nFAILURE after " << total << " tests\n";
+    std::cerr << "seed=" << seed
+              << " (reproduce: dqvn-fuzzer --seed " << seed
+              << " " << duration_sec
+              << " " << target_spec << ")\n";
+    std::cerr << "\n--- Test Details ---\n";
+    std::cerr << "  category:    " << result.category << "\n";
+    std::cerr << "  description: " << result.description << "\n";
+    std::cerr << "  data_sent:   " << result.data_sent << "\n";
+    std::cerr << "  observed:    " << result.observed << "\n";
+    if (!result.error_details.empty())
+        std::cerr << "  error:       " << result.error_details << "\n";
+    std::cerr << std::endl;
+}
+
 int
 main(int argc, char** argv)
 {
-    // Parse optional --seed argument.
     unsigned int seed = 0;
     bool seed_provided = false;
+    bool keep_going = false;
     int arg_idx = 1;
 
-    if (argc >= 3 && std::string("--seed") == argv[1]) {
-        if (argc < 5) {
-            std::cerr << "Usage: dqvn-fuzzer [--seed <n>] <duration_seconds> <host:port>\n";
-            std::cerr << "Example: dqvn-fuzzer 60 127.0.0.1:16230\n";
-            std::cerr << "         dqvn-fuzzer --seed 12345 60 127.0.0.1:16230\n";
+    for (; arg_idx < argc; ++arg_idx) {
+        const std::string arg = argv[arg_idx];
+        if (arg == "--seed") {
+            if (arg_idx + 1 >= argc) {
+                std::cerr << "--seed requires a value\n";
+                return 1;
+            }
+            try {
+                seed = static_cast<unsigned int>(std::stoul(argv[++arg_idx]));
+            } catch (const std::exception&) {
+                std::cerr << "--seed value is not a number\n";
+                return 1;
+            }
+            seed_provided = true;
+        } else if (arg == "--keep-going") {
+            keep_going = true;
+        } else if (arg == "-h" || arg == "--help") {
+            std::cerr
+                << "Usage: dqvn-fuzzer [--seed <n>] [--keep-going] "
+                   "<duration_seconds> <host:port>\n"
+                << "  --seed <n>      reproduce a run from its printed seed\n"
+                << "  --keep-going    record each failure and continue; "
+                   "exit 1 at the end\n"
+                << "Example: dqvn-fuzzer 60 127.0.0.1:16230\n"
+                << "         dqvn-fuzzer --seed 12345 60 127.0.0.1:16230\n";
+            return 0;
+        } else if (!arg.empty() && arg[0] == '-') {
+            std::cerr << "unknown option: " << arg << "\n"
+                      << "Usage: dqvn-fuzzer [--seed <n>] [--keep-going] "
+                         "<duration_seconds> <host:port>\n";
             return 1;
+        } else {
+            break;
         }
-        seed = static_cast<unsigned int>(std::stoul(argv[2]));
-        seed_provided = true;
-        arg_idx = 3;
     }
 
-    if (argc != arg_idx + 2) {
-        std::cerr << "Usage: dqvn-fuzzer [--seed <n>] <duration_seconds> <host:port>\n";
-        std::cerr << "Example: dqvn-fuzzer 60 127.0.0.1:16230\n";
-        std::cerr << "         dqvn-fuzzer --seed 12345 60 127.0.0.1:16230\n";
+    if (argc - arg_idx != 2) {
+        std::cerr << "Usage: dqvn-fuzzer [--seed <n>] [--keep-going] "
+                     "<duration_seconds> <host:port>\n"
+                  << "Example: dqvn-fuzzer 60 127.0.0.1:16230\n"
+                  << "         dqvn-fuzzer --seed 12345 60 127.0.0.1:16230\n";
         return 1;
     }
 
-    const int duration_sec = std::stoi(argv[arg_idx]);
+    int duration_sec = 0;
+    try {
+        duration_sec = std::stoi(argv[arg_idx]);
+    } catch (const std::exception&) {
+        std::cerr << "duration must be a number\n";
+        return 1;
+    }
     if (duration_sec <= 0) {
         std::cerr << "duration must be positive\n";
         return 1;
     }
 
-    const ParsedTarget target = parse_target(argv[arg_idx + 1]);
+    const std::string target_spec = argv[arg_idx + 1];
+    const ParsedTarget target = parse_target(target_spec);
 
     // Seed the RNG.  Use the provided seed or generate one from the clock.
     if (!seed_provided) {
@@ -2326,7 +4286,11 @@ main(int argc, char** argv)
     rng = std::mt19937(seed);
     std::cerr << "seed=" << seed << " target="
               << target.host << ":" << target.port
-              << " duration=" << duration_sec << "s\n";
+              << " duration=" << duration_sec << "s"
+              << (keep_going ? " keep-going" : "") << "\n";
+    std::cerr << "reproduce: dqvn-fuzzer --seed " << seed
+              << (keep_going ? " --keep-going " : " ")
+              << duration_sec << " " << target_spec << "\n";
 
     // Verify the node is alive before starting.
     std::cerr << "checking node...";
@@ -2337,9 +4301,6 @@ main(int argc, char** argv)
         return 1;
     }
     std::cerr << " OK\n";
-
-    // Allocate the one fixture we'll reuse for established-state tests
-    // (re-creating each call is fine too, random overhead).
     std::cerr << "fuzzing...\n";
 
     const auto start_time = std::chrono::steady_clock::now();
@@ -2350,6 +4311,7 @@ main(int argc, char** argv)
     int category_counts[CAT_COUNT] = {0};
     int category_passes[CAT_COUNT] = {0};
     int total = 0;
+    int failures = 0;
 
     // Main fuzz loop.
     while (std::chrono::steady_clock::now() < end_time) {
@@ -2400,6 +4362,18 @@ main(int argc, char** argv)
             case CAT_NODEHELLO_MUTATION:
                 result = test_node_hello_type_mutation(target);
                 break;
+            case CAT_HELLO_CONTENT_MUTATION:
+                result = test_hello_content_mutation(target);
+                break;
+            case CAT_HELLO_REPLAY:
+                result = test_hello_replay(target);
+                break;
+            case CAT_ESTABLISHED_POLICY:
+                result = test_established_policy(target);
+                break;
+            case CAT_MULTI_STEP:
+                result = test_multi_step_session(target);
+                break;
             default:
                 continue;
         }
@@ -2409,45 +4383,22 @@ main(int argc, char** argv)
         if (result.passed)
             ++category_passes[cat];
 
-        // Check if the node is still alive after each test.
-        if (!result.passed || !node_is_alive(target)) {
-            // Node is dead or test failed -- print full details.
-            std::cerr << "\nFAILURE after " << total << " tests\n";
-            std::cerr << "seed=" << seed
-                      << " (reproduce: dqvn-fuzzer --seed " << seed
-                      << " " << duration_sec
-                      << " " << argv[arg_idx + 1] << ")\n";
-            std::cerr << "\n--- Last Test Details ---\n";
-            std::cerr << "  category:    " << result.category << "\n";
-            std::cerr << "  description: " << result.description << "\n";
-            std::cerr << "  data_sent:   " << result.data_sent << "\n";
-            std::cerr << "  observed:    " << result.observed << "\n";
-            if (!result.passed)
-                std::cerr << "  error:       "
-                          << result.error_details << "\n";
-            if (!node_is_alive(target))
-                std::cerr << "  node_status: DEAD (not accepting connections)\n";
-            std::cerr << std::endl;
+        // A dead node is always fatal: every later result would be noise.
+        if (!node_is_alive(target)) {
+            print_failure(result, seed, duration_sec, target_spec, total);
+            std::cerr << "  node_status: DEAD (not accepting connections)\n";
             return 1;
         }
 
-        // Print running count using \r so it overwrites.
-        std::cerr << "\r  tests: " << total
-                  << " (B:" << category_counts[CAT_BINARY_GARBAGE]
-                  << " J:" << category_counts[CAT_VALID_JSON_NOT_DQVN]
-                  << " O:" << category_counts[CAT_OVERSIZED_FRAMES]
-                  << " H:" << category_counts[CAT_ALMOST_VALID_HELLO]
-                  << " E:" << category_counts[CAT_ESTABLISHED_ATTACK]
-                  << " T:" << category_counts[CAT_JSON_TOXICITY]
-                  << " P:" << category_counts[CAT_PROTOCOL_EDGE]
-                  << " C:" << category_counts[CAT_CONNECTION_ABUSE]
-                  << " M:" << category_counts[CAT_MULTI_FRAME]
-                  << " F:" << category_counts[CAT_FRAME_VIOLATIONS]
-                  << " M:" << category_counts[CAT_MALFORMED_BASE64]
-                  << " U:" << category_counts[CAT_UTF8_ENCODING]
-                  << " K:" << category_counts[CAT_FIELD_MUTATION]
-                  << " N:" << category_counts[CAT_NODEHELLO_MUTATION]
-                  << " )";
+        if (!result.passed) {
+            ++failures;
+            print_failure(result, seed, duration_sec, target_spec, total);
+            std::cerr << "  category failures: " << failures << "\n";
+            if (!keep_going)
+                return 1;
+        }
+
+        std::cerr << "\r  tests: " << total << "  failures: " << failures;
         std::cerr.flush();
     }
 
@@ -2455,51 +4406,18 @@ main(int argc, char** argv)
     const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now() - start_time).count();
     std::cerr << "\n\n=== Fuzzer Report ===\n";
+    std::cerr << "seed: " << seed << "\n";
     std::cerr << "Duration: " << elapsed << "s\n";
     std::cerr << "Total tests: " << total << "\n";
+    std::cerr << "Failures: " << failures << "\n";
     std::cerr << "\n";
-    std::cerr << "  binary_garbage:      "
-              << category_passes[CAT_BINARY_GARBAGE] << "/"
-              << category_counts[CAT_BINARY_GARBAGE] << "\n";
-    std::cerr << "  valid_json_not_dqvn: "
-              << category_passes[CAT_VALID_JSON_NOT_DQVN] << "/"
-              << category_counts[CAT_VALID_JSON_NOT_DQVN] << "\n";
-    std::cerr << "  oversized_frames:    "
-              << category_passes[CAT_OVERSIZED_FRAMES] << "/"
-              << category_counts[CAT_OVERSIZED_FRAMES] << "\n";
-    std::cerr << "  almost_valid_hello:  "
-              << category_passes[CAT_ALMOST_VALID_HELLO] << "/"
-              << category_counts[CAT_ALMOST_VALID_HELLO] << "\n";
-    std::cerr << "  established_attack:  "
-              << category_passes[CAT_ESTABLISHED_ATTACK] << "/"
-              << category_counts[CAT_ESTABLISHED_ATTACK] << "\n";
-    std::cerr << "  json_toxicity:       "
-              << category_passes[CAT_JSON_TOXICITY] << "/"
-              << category_counts[CAT_JSON_TOXICITY] << "\n";
-    std::cerr << "  protocol_edge:       "
-              << category_passes[CAT_PROTOCOL_EDGE] << "/"
-              << category_counts[CAT_PROTOCOL_EDGE] << "\n";
-    std::cerr << "  connection_abuse:    "
-              << category_passes[CAT_CONNECTION_ABUSE] << "/"
-              << category_counts[CAT_CONNECTION_ABUSE] << "\n";
-    std::cerr << "  multi_frame:         "
-              << category_passes[CAT_MULTI_FRAME] << "/"
-              << category_counts[CAT_MULTI_FRAME] << "\n";
-    std::cerr << "  frame_violations:    "
-              << category_passes[CAT_FRAME_VIOLATIONS] << "/"
-              << category_counts[CAT_FRAME_VIOLATIONS] << "\n";
-    std::cerr << "  malformed_base64:    "
-              << category_passes[CAT_MALFORMED_BASE64] << "/"
-              << category_counts[CAT_MALFORMED_BASE64] << "\n";
-    std::cerr << "  utf8_encoding:       "
-              << category_passes[CAT_UTF8_ENCODING] << "/"
-              << category_counts[CAT_UTF8_ENCODING] << "\n";
-    std::cerr << "  field_mutation:      "
-              << category_passes[CAT_FIELD_MUTATION] << "/"
-              << category_counts[CAT_FIELD_MUTATION] << "\n";
-    std::cerr << "  nodehello_type_mutation: "
-              << category_passes[CAT_NODEHELLO_MUTATION] << "/"
-              << category_counts[CAT_NODEHELLO_MUTATION] << "\n";
+    for (int i = 0; i < CAT_COUNT; ++i) {
+        std::cerr << "  " << kCategoryNames[i] << ": "
+                  << category_passes[i] << "/" << category_counts[i]
+                  << "  (failures: " << (category_counts[i]
+                                          - category_passes[i]) << ")\n";
+    }
+    std::cerr << "\n";
 
-    return 0;
+    return failures == 0 ? 0 : 1;
 }

@@ -16,10 +16,10 @@ Severity:
 - Medium: correctness or observability gap with a plausible operational impact.
 - Low: cleanup, hardening, or a decision needed before more code is built on top.
 
-Process: one item per triage unit, producing `docs/bug-<n>-plan.md` and `docs/bug-<n>.patch` per the
-established workflow.  Every fix lands with regression tests that fail on the current tree.  Verify with
-`make clean && make -j8` then `make test`.  Never commit; leave the working tree for review.  Items marked
-`Design question` need a written decision, and usually a `protocol.md` update, before or with the patch.
+Process: one item per triage unit.  Every fix lands with regression tests that fail on the current tree.
+Verify with `make clean && make -j16` then `make test`.  Never commit; leave the working tree for review.
+Items marked `Design question` need a written decision, and usually a `protocol.md` update, before or with the
+patch.
 
 ## Summary
 
@@ -592,6 +592,8 @@ crash).
 
 **Related:** Tasks 1, 2, 4, 10.
 
+***Status:*** DONE
+
 ---
 
 ### 10. Extend dqvn-fuzzer: hello content mutation, replay, and policy cases
@@ -646,13 +648,17 @@ crash).
    response so assertions can check codes rather than only liveness.
 5. Record the current-tree behavior for each new case in the task plan (crash, wrong code, or silently
    accepted) so the regression intent is clear.
+6. Make multi-step tests for all existing test types so that a Hello is accepted, and then the test begins in
+   the established state.  Continue to send randomized messages until the connection is terminated by the
+   other side.  Variations: Node and Client connection types; change message type for the following messages.
+   Mutate in ways described by all other tests.  Combine mutation types.
 
 **Sequencing:** Run the new categories against the current tree first to demonstrate the crashes; then
 land them with the fixes.  A fuzzer that reliably kills an unfixed node is not a useful CI target, so
 merge it only after tasks 1-4 (or keep the new cases behind a `--known-broken` switch during development,
 then remove the switch).  The fuzzer is not part of `make test`; document the invocation in the plan.
 
-**Tests:** The fuzzer itself is the test; run it for at least 120 s against a node started with a private
+**Tests:** The fuzzer itself is the test; run it for at least 300 s against a node started with a private
 config home, with a fixed seed, and check the reported per-category pass counts.
 
 **Related:** Tasks 1-9, 11-19, 24, 25.
