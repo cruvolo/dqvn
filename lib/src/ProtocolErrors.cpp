@@ -43,7 +43,7 @@ protocol_error_message(int err)
         // Frame / content errors
         {ERR_UNKNOWN_MSG_TYPE,      "Unknown message type"},
         {ERR_BAD_PAYLOAD_ENCODING,  "Payload is not valid base64"},
-        {ERR_BAD_PAYLOAD_JSON,      "Decoded payload is not valid JSON"},
+        {ERR_BAD_PAYLOAD_JSON,      "Decoded payload is not valid JSON or is not a JSON object"},
         {ERR_MISSING_HEADER_FIELD,  "Required header field is missing"},
         {ERR_DUPE_JSON_KEY,         "JSON object contains a duplicate key"},
         {ERR_BAD_FRAME,             "Frame cannot be parsed as one JSON object "

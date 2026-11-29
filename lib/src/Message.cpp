@@ -1273,6 +1273,16 @@ Message::deserialize(const std::string& frame)
     nlohmann::json payload_doc;
     try {
         payload_doc = parse_rejecting_duplicate_keys(Bytes::to_string(payload_bytes), "payload");
+        // Every payload type is a JSON object with named fields.  A document
+        // of another shape (an array, a string, a number, null, or a boolean)
+        // is refused here with the payload code: handing it to from_json()
+        // would fail at the first field read and report ERR_BAD_FIELD (5),
+        // implying one field's type was wrong when the whole document was not
+        // a payload.  The duplicate-key parse runs first so a repeated key
+        // keeps its own error, and this check precedes from_json() so no
+        // payload class has to defend against a non-object document itself.
+        if (!payload_doc.is_object())
+            throw ProtocolException(ERR_BAD_PAYLOAD_JSON, "payload document is not a JSON object");
         payload->from_json(payload_doc);
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("payload is not valid JSON: ") + e.what());

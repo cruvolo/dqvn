@@ -57,9 +57,10 @@ expect_frame_error(const std::string& frame,
 std::string
 frame_with_payload(const dqvn::ComponentState& state,
                    const std::string& msg_id,
-                   const std::string& payload_json)
+                   const std::string& payload_json,
+                   const std::string& msg_type = "ping_v1")
 {
-    return make_signed_frame(state, msg_id, "ping_v1", payload_json);
+    return make_signed_frame(state, msg_id, msg_type, payload_json);
 }
 
 } // namespace
@@ -74,6 +75,8 @@ class MessageFramingSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testDuplicateHeaderKeyIsNotAFramingError);
     CPPUNIT_TEST(testDuplicatePayloadKey);
     CPPUNIT_TEST(testPayloadParseErrorStaysPayloadError);
+    CPPUNIT_TEST(testNonObjectPayloadDocumentIsRecognized);
+    CPPUNIT_TEST(testTypedPayloadFieldErrors);
     CPPUNIT_TEST(testValidFrameIsAccepted);
     CPPUNIT_TEST_SUITE_END();
 
@@ -85,6 +88,8 @@ public:
     void testDuplicateHeaderKeyIsNotAFramingError();
     void testDuplicatePayloadKey();
     void testPayloadParseErrorStaysPayloadError();
+    void testNonObjectPayloadDocumentIsRecognized();
+    void testTypedPayloadFieldErrors();
     void testValidFrameIsAccepted();
 };
 
@@ -218,8 +223,13 @@ MessageFramingSuite::testPayloadParseErrorStaysPayloadError()
         "not json",   // not JSON at all
         "{\"id\":",   // truncated
         "[]",         // JSON, but not the object a payload must be
+        "[1,2]",      // JSON array of other values
         "\"x\"",      // JSON string
+        "1",          // JSON number
+        "-0.5",       // JSON number
         "null",       // JSON null
+        "true",       // JSON boolean
+        "false",      // JSON boolean
         "{}",         // an object missing the required field
     };
 
@@ -227,6 +237,67 @@ MessageFramingSuite::testPayloadParseErrorStaysPayloadError()
         const std::string frame = frame_with_payload(state, "bad-payload", doc);
         expect_frame_error(frame, ERR_BAD_PAYLOAD_JSON, "payload document \"" + doc + "\"");
     }
+}
+
+void
+MessageFramingSuite::testNonObjectPayloadDocumentIsRecognized()
+{
+    using namespace dqvn;
+
+    // The shape check runs in deserialize() before any payload class reads a
+    // field, so it answers the same way for a typed payload as for ping_v1.
+    // The detail names the rule, which distinguishes this refusal from a
+    // field-level type error (5), and is what pins the check itself rather
+    // than a downstream from_json() failure.
+    const ComponentState state = make_test_state("N_payloadshape");
+
+    const std::vector<std::string> docs = {
+        "[]",
+        "[1,2]",
+        "\"x\"",
+        "1",
+        "-0.5",
+        "null",
+        "true",
+        "false",
+    };
+
+    for (const std::string& doc : docs) {
+        const std::string frame =
+            frame_with_payload(state, "shape", doc, "nodeHello_v1");
+        try {
+            Message::deserialize(frame);
+            CPPUNIT_FAIL("non-object nodeHello payload was accepted: " + doc);
+        } catch (const ProtocolException& e) {
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(doc, int(ERR_BAD_PAYLOAD_JSON), e.error_num());
+            CPPUNIT_ASSERT_MESSAGE(
+                doc,
+                std::string(e.what()).find("payload document is not a JSON object") != std::string::npos);
+        }
+    }
+}
+
+void
+MessageFramingSuite::testTypedPayloadFieldErrors()
+{
+    using namespace dqvn;
+
+    // The shape check must not swallow the field-level distinction: an object
+    // that is missing a required field is not a valid payload document (3),
+    // while a required field present with the wrong JSON type is a bad field
+    // (5).  nodeHello_v1 reads its fields with j.at(), which is the case the
+    // audit named.
+    const ComponentState state = make_test_state("N_typedhello");
+
+    expect_frame_error(frame_with_payload(state, "hello-missing", R"({"userAgent":"x"})", "nodeHello_v1"),
+                       ERR_BAD_PAYLOAD_JSON,
+                       "nodeHello payload missing \"id\"");
+    expect_frame_error(frame_with_payload(state,
+                                          "hello-type",
+                                          R"({"id":1,"userAgent":"x","listeningOn":[],"publicKey":"x"})",
+                                          "nodeHello_v1"),
+                       ERR_BAD_FIELD,
+                       "nodeHello payload \"id\" is a number");
 }
 
 void

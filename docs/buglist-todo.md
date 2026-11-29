@@ -1340,6 +1340,21 @@ and rejected later by `validate()` with 108; that is different behavior and belo
 
 **Related:** Task 22.
 
+Decision: Use ERR_BAD_PAYLOAD_JSON
+
+***Status:*** DONE -- `Message::deserialize()` now requires the decoded payload document to be a JSON object.
+A document of another shape (array, string, number, null, boolean) is refused with `ERR_BAD_PAYLOAD_JSON`
+(3) and the detail "payload document is not a JSON object" before any payload class reads a field; the
+duplicate-key parse still runs first, so a repeated key keeps `ERR_DUPE_JSON_KEY` (6).  A missing required
+field remains 3 and a present field of the wrong JSON type remains `ERR_BAD_FIELD` (5), as the task
+requires.  Code 3's description now covers the non-object case in `ProtocolErrors.h`,
+`ProtocolErrors.cpp`, and the `protocol.md` error table.  Tests: `lib/tests/test_message_framing.cpp`
+gained `testNonObjectPayloadDocumentIsRecognized` (nodeHello_v1 with `[]`, `[1,2]`, `"x"`, `1`, `-0.5`,
+`null`, `true`, `false`; asserts code 3 and the new detail) and `testTypedPayloadFieldErrors` (missing
+field is 3, wrong-typed field is 5), and the ping_v1 payload list in `testPayloadParseErrorStaysPayloadError`
+now includes the array, number, and boolean documents.  On the pre-fix tree the nodeHello_v1 non-object
+cases report 5 (from `j.at()` type errors), so the new test fails without the fix.
+
 ---
 
 ### 25. Non-array sourceRoute/seenBy is silently discarded

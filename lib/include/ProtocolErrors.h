@@ -40,7 +40,7 @@ enum ProtocolError : int {
 
     ERR_UNKNOWN_MSG_TYPE = 1,         // msgType is not a known protocol type
     ERR_BAD_PAYLOAD_ENCODING = 2,     // payload field is not valid base64
-    ERR_BAD_PAYLOAD_JSON = 3,         // decoded payload is not valid JSON
+    ERR_BAD_PAYLOAD_JSON = 3,         // decoded payload is not valid JSON or is not a JSON object
     ERR_MISSING_HEADER_FIELD = 4,     // a required header field is absent
     ERR_BAD_FIELD = 5,                // a field does not have the type expected
     ERR_DUPE_JSON_KEY = 6,            // a JSON object repeats a key

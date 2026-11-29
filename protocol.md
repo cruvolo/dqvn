@@ -405,7 +405,7 @@ other problem.  Uses source routing.
 |------|------|-------------|
 |  1 | `ERR_UNKNOWN_MSG_TYPE`     | msgType is not a known protocol type |
 |  2 | `ERR_BAD_PAYLOAD_ENCODING` | payload field is not valid base64 |
-|  3 | `ERR_BAD_PAYLOAD_JSON`     | decoded payload is not valid JSON |
+|  3 | `ERR_BAD_PAYLOAD_JSON`     | decoded payload is not valid JSON or is not a JSON object |
 |  4 | `ERR_MISSING_HEADER_FIELD` | a required header field is absent |
 |  5 | `ERR_BAD_FIELD`            | a field does not have the type expected |
 |  6 | `ERR_DUPE_JSON_KEY`        | a JSON object repeats a key |
