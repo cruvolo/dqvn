@@ -173,13 +173,17 @@ Semantics:
   message's `ttl` value may be significantly lower than the input message
 * `dest` names the recipient.  Its legal values depend on the message's routing semantics; see "Routing
   semantics and dest" below
-* `sourceRoute`, if present, must be an array of ids and must be popped as the message traverses hop to hop
-* `seenBy` must be appended to as the message traverses the network.  The
-  originator seeds it with its own id and each hop appends its own, so the last
-  entry must always name the component that last handled the message -- the peer
-  it arrived from, at the moment it is received, and the sender, at the moment
-  it is sent.  A message that would return to a component already named in
-  `seenBy` is a routing loop: it must not be relayed and is dropped.
+* `sourceRoute`, if present, must be an array of ids and must be popped as the message traverses hop to hop.  On a
+  one-hop or broadcast message it has no meaning and must be absent, null, or an empty array; a null is accepted
+  there as "no route".  On a source-routed message the field must be an array: an empty array means the message
+  has reached its final recipient, and a null is `ERR_ROUTE_INVALID`.
+* `seenBy` must be an array of ids and must never be null.  It must be appended to as the message traverses the
+  network.  The originator seeds it with its own id and each hop appends its own, so the first entry must equal
+  the header's `src` and the last entry must always name the component that last handled the message -- the peer
+  it arrived from, at the moment it is received, and the sender, at the moment it is sent.  A message that would
+  return to a component already named in `seenBy` is a routing loop: it must not be relayed and is dropped.  A
+  wrong-typed, null, or empty `seenBy` is refused: `ERR_BAD_FIELD` for a present non-array (including null),
+  `ERR_SEENBY_INVALID` for a list that is empty or does not start with `src`.
 * `issuedAt` is required and contains the unix timestamp of the message origination
 * `expiresAt` is optional and contains the unix timestamp when the message becomes invalid
 * `nonce` base64 of cryptographically random sequence of 16 bytes, never to be reused
@@ -422,10 +426,10 @@ other problem.  Uses source routing.
 | 109 | `ERR_SRC_MISMATCH`         | src is not the peer on the connection, or a relayed src names the local id |
 | 110 | `ERR_MESSAGEID_INVALID`    | msgId is malformed (see "Header") or was already seen (duplicate or replay) |
 | 111 | `ERR_NONCE_INVALID`        | nonce is not base64 of 16 bytes or was already seen |
-| 112 | `ERR_SEENBY_INVALID`       | seenBy is absent, empty, or its last entry is not the peer the message arrived from |
+| 112 | `ERR_SEENBY_INVALID`       | seenBy is absent, empty, does not start with src, or its last entry is not the peer the message arrived from |
 | 113 | `ERR_ID_INVALID`           | an id is malformed, or a hello's payload id and header src disagree |
 | 114 | `ERR_ID_TYPE_MISMATCH`     | a valid id names the wrong kind of component here |
-| 115 | `ERR_ROUTE_INVALID`        | source route has a loop, or last entry doesn't match dest |
+| 115 | `ERR_ROUTE_INVALID`        | source route has a loop, last entry doesn't match dest, or is null on a source-routed message |
 | 116 | `ERR_ROUTE_UNAVAIL`        | the next peer in the source route is not available from this node |
 | 200 | `ERR_NETWORK_MISMATCH`     | networkParams incompatible differences |
 | 201 | `ERR_HELLO_TIMEOUT`        | no valid hello received within timeout |

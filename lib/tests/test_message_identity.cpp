@@ -212,15 +212,18 @@ void
 MessageIdentitySuite::testSeenByAcceptsClientOriginator()
 {
     // seenBy's first entry is the originator, which may be a client; later
-    // entries are the relaying nodes.
+    // entries are the relaying nodes.  The frame's src names the same
+    // originator, since seenBy must start with it.
     const dqvn::ComponentState state = make_test_state("N_nodehop");
-    dqvn::Message msg = make_ping_message(state);
-    msg.header_mutable().seenBy = {"C_clientorigin", "N_nodehop"};
 
+    dqvn::Message msg = make_ping_message(state);
+    msg.header_mutable().src = "C_clientorigin";
+    msg.header_mutable().seenBy = {"C_clientorigin", "N_nodehop"};
     CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature(test_receiver_id(), 3600, "N_nodehop"));
 
     // A node originator is accepted the same way.
     dqvn::Message node_origin = make_ping_message(state);
+    node_origin.header_mutable().src = "N_nodeorigin";
     node_origin.header_mutable().seenBy = {"N_nodeorigin", "N_nodehop"};
     CPPUNIT_ASSERT_NO_THROW(
         node_origin.validate_without_signature(test_receiver_id(), 3600, "N_nodehop"));

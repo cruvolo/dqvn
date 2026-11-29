@@ -112,13 +112,16 @@ opt_integer(const nlohmann::json& j, const char* key, const char* what, T dflt)
 }
 
 // Defined with the payload field helpers below.  Declared here because
-// MsgHeader::from_json() uses it: absent and null mean "no entries"; a present
-// value of another type, or an entry that is not a string, is ERR_BAD_FIELD
-// naming the field.  A wrong-typed field used to be dropped silently, which for
-// sourceRoute turned a source-routed frame into a route-less one -- and a
-// source-routed frame with no route is treated as having reached its
-// destination.
-std::vector<std::string> opt_string_array(const nlohmann::json& j, const char* key);
+// MsgHeader::from_json() uses it.  `null_ok` selects how a JSON null is read:
+// true treats it as "no entries", which is right for sourceRoute on a
+// message that never routes; false refuses it as ERR_BAD_FIELD, which is
+// right for seenBy, whose list must never be null.  In both forms an absent
+// field means "no entries", and a present value of another type, or an entry
+// that is not a string, is ERR_BAD_FIELD naming the field.  A wrong-typed
+// field used to be dropped silently, which for sourceRoute turned a
+// source-routed frame into a route-less one -- and a source-routed frame with
+// no route is treated as having reached its destination.
+std::vector<std::string> string_array(const nlohmann::json& j, const char* key, bool null_ok);
 
 } // namespace
 
@@ -188,11 +191,13 @@ MsgHeader::from_json(const nlohmann::json& j)
         h.payload = j.at("payload").get<std::string>();
         h.signature = j.at("signature").get<std::string>();
         // sourceRoute is optional, but a present non-null value must be an
-        // array of id strings; a null is the same as absent.  seenBy is still
-        // parsed leniently: this change is scoped to the route.
-        h.sourceRoute = opt_string_array(j, "sourceRoute");
-        if (j.contains("seenBy") && j["seenBy"].is_array())
-            h.seenBy = j["seenBy"].get<std::vector<std::string>>();
+        // array of id strings; a null is the same as absent, and the
+        // semantics decide whether that is acceptable.  seenBy must never be
+        // null: the originator seeds it with its own id, so an explicitly
+        // null field is a type error, not an empty list.
+        h.sourceRoute = string_array(j, "sourceRoute", true);
+        h.sourceRouteWasNull = j.contains("sourceRoute") && j["sourceRoute"].is_null();
+        h.seenBy = string_array(j, "seenBy", false);
         if (j.contains("expiresAt") && !j["expiresAt"].is_null())
             h.expiresAt = require_integer<int64_t>(
                 j, "expiresAt", "header field \"expiresAt\"", ERR_MISSING_HEADER_FIELD);
@@ -240,12 +245,18 @@ opt_bool(const nlohmann::json& j, const char* key, bool dflt)
 }
 
 std::vector<std::string>
-opt_string_array(const nlohmann::json& j, const char* key)
+string_array(const nlohmann::json& j, const char* key, bool null_ok)
 {
     std::vector<std::string> result;
     const auto it = j.find(key);
-    if (it == j.end() || it->is_null())
+    if (it == j.end())
         return result;
+    if (it->is_null()) {
+        if (null_ok)
+            return result;
+        throw ProtocolException(ERR_BAD_FIELD,
+                                std::string("field \"") + key + "\" must not be null; it is an array of ids");
+    }
     if (!it->is_array())
         throw ProtocolException(ERR_BAD_FIELD, std::string("field \"") + key + "\" must be an array");
     result.reserve(it->size());
@@ -255,6 +266,12 @@ opt_string_array(const nlohmann::json& j, const char* key)
         result.push_back(entry.get<std::string>());
     }
     return result;
+}
+
+std::vector<std::string>
+opt_string_array(const nlohmann::json& j, const char* key)
+{
+    return string_array(j, key, true);
 }
 
 // A shard bitmask selects a contiguous run of the most significant bits of the
@@ -1413,10 +1430,6 @@ Message::validate_outgoing(const std::string& local_id,
                                                                                            local_id))
                                     + " times; a message must not loop back through a component");
     }
-    if (locally_originated && header_.seenBy.front() != header_.src) {
-        throw ProtocolException(ERR_SEENBY_INVALID,
-                                "seenBy does not start with the originator \"" + header_.src + "\"");
-    }
 
     if (header_.signature.empty()) {
         throw ProtocolException(ERR_SIGNATURE_MISMATCH, "signature is empty");
@@ -1492,6 +1505,19 @@ Message::validate_common(int max_clock_skew, bool check_clock) const
                 ERR_ID_INVALID,
                 invalid_id_detail("seenBy[" + std::to_string(i) + "]", header_.seenBy[i]));
         }
+    }
+
+    // seenBy begins with the message's originator: the sender seeds the list
+    // with its own id and each hop appends its own, so the first entry must be
+    // src.  A list that starts elsewhere contradicts the header's claim about
+    // where the message came from (a relay may rewrite seenBy, but a genuine
+    // frame keeps its originator first).  An empty list has no first entry to
+    // check here: validate_seenby() refuses it on the receive path and
+    // validate_outgoing() refuses it on the send path.
+    if (!header_.seenBy.empty() && header_.seenBy.front() != header_.src) {
+        throw ProtocolException(ERR_SEENBY_INVALID,
+                                "seenBy starts with \"" + header_.seenBy.front()
+                                    + "\", not the originator \"" + header_.src + "\"");
     }
 
     // A zero or negative TTL could not have been set by a well-behaved
@@ -1618,6 +1644,16 @@ Message::validate_dest_and_route(const std::string& local_id, bool receiving) co
         throw ProtocolException(ERR_ROUTE_INVALID,
                                 "a source-routed " + payload_->msg_type()
                                     + " message must name its final recipient in dest, not \"*\"");
+    }
+
+    // A source-routed message carries its route as an array.  Null is only
+    // tolerated on the semantics that never route, where it means the same as
+    // an absent field; here an array is required, and an empty one has its own
+    // meaning (the message has reached its final recipient).
+    if (header_.sourceRouteWasNull) {
+        throw ProtocolException(ERR_ROUTE_INVALID,
+                                "a source-routed " + payload_->msg_type()
+                                    + " message must carry sourceRoute as an array, not null");
     }
 
     if (!header_.sourceRoute.empty()) {

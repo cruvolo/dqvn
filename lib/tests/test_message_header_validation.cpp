@@ -541,6 +541,18 @@ namespace
         return dqvn::Message(std::move(hello), state, dest);
     }
 
+    // Reparse `msg` from the wire with `field` set to JSON null.  The
+    // signature covers only the payload bytes (protocol.md "Header"), so a
+    // rewritten sourceRoute or seenBy still verifies; these tests call the
+    // validators directly and do not need it to.
+    dqvn::Message
+    with_null_header_field(const dqvn::Message& msg, const std::string& field)
+    {
+        nlohmann::json frame = nlohmann::json::parse(msg.serialize());
+        frame[field] = nullptr;
+        return dqvn::Message::deserialize(frame.dump());
+    }
+
     // The protocol error number `msg` is refused with when received at
     // `local_id`, or 0 when it is accepted.
     int
@@ -579,6 +591,7 @@ class MessageDestRouteSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSourceRouteTtl);
     CPPUNIT_TEST(testRouteOnOtherSemanticsRejected);
     CPPUNIT_TEST(testSourceRouteFieldParsing);
+    CPPUNIT_TEST(testSourceRouteNullBySemantics);
     CPPUNIT_TEST(testSourceRouteSeenByLoopRejected);
     CPPUNIT_TEST_SUITE_END();
 
@@ -591,6 +604,7 @@ public:
     void testSourceRouteTtl();
     void testRouteOnOtherSemanticsRejected();
     void testSourceRouteFieldParsing();
+    void testSourceRouteNullBySemantics();
     void testSourceRouteSeenByLoopRejected();
 };
 
@@ -775,8 +789,10 @@ MessageDestRouteSuite::testRouteOnOtherSemanticsRejected()
 // strings.  A wrong-typed value used to be dropped in silence, which turned a
 // source-routed frame into a route-less one -- and a route-less source-routed
 // frame is treated as having reached its destination.  It is now refused at
-// parse time with ERR_BAD_FIELD, naming the field.  A null value is absent, as
-// with the other optional header fields.
+// parse time with ERR_BAD_FIELD, naming the field.  A null value parses as
+// "no route" (recorded in sourceRouteWasNull); whether that is acceptable is
+// decided by the message's semantics, which testSourceRouteNullBySemantics()
+// covers.
 void
 MessageDestRouteSuite::testSourceRouteFieldParsing()
 {
@@ -811,20 +827,70 @@ MessageDestRouteSuite::testSourceRouteFieldParsing()
         }
     }
 
-    // null is the same as absent, and an empty array is an empty route.
+    // null is "no route", and an empty array is an empty route.
     nlohmann::json null_route = base;
     null_route["sourceRoute"] = nullptr;
-    CPPUNIT_ASSERT(dqvn::Message::deserialize(null_route.dump()).header().sourceRoute.empty());
+    const dqvn::Message parsed_null = dqvn::Message::deserialize(null_route.dump());
+    CPPUNIT_ASSERT(parsed_null.header().sourceRoute.empty());
+    CPPUNIT_ASSERT(parsed_null.header().sourceRouteWasNull);
 
     nlohmann::json empty_route = base;
     empty_route["sourceRoute"] = nlohmann::json::array();
-    CPPUNIT_ASSERT(dqvn::Message::deserialize(empty_route.dump()).header().sourceRoute.empty());
+    const dqvn::Message parsed_empty = dqvn::Message::deserialize(empty_route.dump());
+    CPPUNIT_ASSERT(parsed_empty.header().sourceRoute.empty());
+    CPPUNIT_ASSERT(!parsed_empty.header().sourceRouteWasNull);
 
     // A valid array parses to the entries in order.
     const dqvn::Message parsed = dqvn::Message::deserialize(base.dump());
     CPPUNIT_ASSERT_EQUAL(std::size_t(2), parsed.header().sourceRoute.size());
     CPPUNIT_ASSERT_EQUAL(std::string("N_hop"), parsed.header().sourceRoute[0]);
     CPPUNIT_ASSERT_EQUAL(std::string("N_final"), parsed.header().sourceRoute[1]);
+}
+
+// A null sourceRoute means "no route".  On a one-hop or broadcast message,
+// which never carries a route, that is the same as an absent field and is
+// accepted.  On a source-routed message the field must be an array: an empty
+// array says the message has reached its final recipient, while a null is
+// ERR_ROUTE_INVALID.  This is the distinction that makes a null worth
+// recording at parse time.
+void
+MessageDestRouteSuite::testSourceRouteNullBySemantics()
+{
+    const dqvn::ComponentState state = dqvn_test::make_test_state("N_routenull");
+    const std::string local = dqvn_test::test_receiver_id();
+
+    // one_hop: accepted, with an empty route.
+    const dqvn::Message hop = with_null_header_field(make_ping(state, local), "sourceRoute");
+    CPPUNIT_ASSERT(hop.header().sourceRoute.empty());
+    CPPUNIT_ASSERT(hop.header().sourceRouteWasNull);
+    CPPUNIT_ASSERT_EQUAL(0, receive_error(hop, local));
+    CPPUNIT_ASSERT_EQUAL(0, send_error(hop, state));
+
+    // broadcast: accepted the same way.
+    const dqvn::Message bcast =
+        with_null_header_field(make_broadcast(state, "*"), "sourceRoute");
+    CPPUNIT_ASSERT_EQUAL(0, receive_error(bcast, local));
+    CPPUNIT_ASSERT_EQUAL(0, send_error(bcast, state));
+
+    // source_route: the route is the header field that names the path, so it
+    // must be an array.  The frame below would be accepted if the null were
+    // read as an empty route and the message were at its final recipient, so
+    // the refusal proves the null is what is being rejected.
+    const dqvn::Message local_route = make_source_routed(state, local, {local});
+    const dqvn::Message null_route = with_null_header_field(local_route, "sourceRoute");
+    CPPUNIT_ASSERT(null_route.header().sourceRoute.empty());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID),
+                         receive_error(null_route, local));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID), send_error(null_route, state));
+
+    // An empty array on the same frame is legal: it says the message has
+    // reached its final recipient, which is `local`.
+    nlohmann::json frame = nlohmann::json::parse(local_route.serialize());
+    frame["sourceRoute"] = nlohmann::json::array();
+    const dqvn::Message empty_route = dqvn::Message::deserialize(frame.dump());
+    CPPUNIT_ASSERT(!empty_route.header().sourceRouteWasNull);
+    CPPUNIT_ASSERT_EQUAL(0, receive_error(empty_route, local));
+    CPPUNIT_ASSERT_EQUAL(0, send_error(empty_route, state));
 }
 
 // A route may not lead back through a component the message has already
@@ -857,4 +923,115 @@ MessageDestRouteSuite::testSourceRouteSeenByLoopRejected()
         make_source_routed(state, "N_final", {"N_hop", "N_mid", "N_final"});
     CPPUNIT_ASSERT_EQUAL(0, receive_error(ahead, "N_hop"));
     CPPUNIT_ASSERT_EQUAL(0, send_error(ahead, state));
+}
+
+// ---------------------------------------------------------------------------
+// seenBy field parsing and the originator rule
+// ---------------------------------------------------------------------------
+//
+// seenBy is an array of ids, never null, and it always starts with the
+// message's originator: the sender seeds the list with its own id and each hop
+// appends its own.  protocol.md "Header".  A wrong-typed value is a type error
+// (ERR_BAD_FIELD), not an empty list that the receiver later reports as
+// ERR_SEENBY_INVALID, which would name the wrong problem.
+
+class MessageSeenBySuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(MessageSeenBySuite);
+    CPPUNIT_TEST(testSeenByFieldParsing);
+    CPPUNIT_TEST(testSeenByStartsWithSource);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testSeenByFieldParsing();
+    void testSeenByStartsWithSource();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(MessageSeenBySuite);
+
+void
+MessageSeenBySuite::testSeenByFieldParsing()
+{
+    const dqvn::ComponentState state = dqvn_test::make_test_state("N_seenbyparse");
+    const nlohmann::json base =
+        nlohmann::json::parse(make_ping(state, dqvn_test::test_receiver_id()).serialize());
+
+    struct BadValue
+    {
+        const char* what;
+        nlohmann::json value;
+    };
+    const std::vector<BadValue> bad = {
+        { "string",                   "N_origin" },
+        { "object",                   nlohmann::json{{"hop", "N_origin"}} },
+        { "number",                   7 },
+        { "boolean",                  true },
+        { "null",                     nullptr },
+        { "array with a number entry", nlohmann::json::array({"N_origin", 7}) },
+    };
+    for (const BadValue& c : bad) {
+        nlohmann::json frame = base;
+        frame["seenBy"] = c.value;
+        try {
+            dqvn::Message::deserialize(frame.dump());
+            CPPUNIT_FAIL(std::string("seenBy as a ") + c.what + " was accepted");
+        } catch (const dqvn::ProtocolException& e) {
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(c.what, dqvn::ERR_BAD_FIELD, e.error());
+            CPPUNIT_ASSERT_EQUAL(5, e.error_num());
+            CPPUNIT_ASSERT_MESSAGE(std::string("detail does not name the field for ") + c.what,
+                                   std::string(e.what()).find("seenBy") != std::string::npos);
+        }
+    }
+
+    // An empty array is a list with no entries.  It parses, and the sender
+    // side refuses it: a sent message must name its handler.
+    nlohmann::json empty = base;
+    empty["seenBy"] = nlohmann::json::array();
+    const dqvn::Message empty_msg = dqvn::Message::deserialize(empty.dump());
+    CPPUNIT_ASSERT(empty_msg.header().seenBy.empty());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_SEENBY_INVALID), send_error(empty_msg, state));
+
+    // A valid array parses to the entries in order.
+    nlohmann::json valid = base;
+    valid["seenBy"] = nlohmann::json::array({state.id(), "N_relay"});
+    const dqvn::Message parsed = dqvn::Message::deserialize(valid.dump());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), parsed.header().seenBy.size());
+    CPPUNIT_ASSERT_EQUAL(state.id(), parsed.header().seenBy[0]);
+    CPPUNIT_ASSERT_EQUAL(std::string("N_relay"), parsed.header().seenBy[1]);
+}
+
+// The first seenBy entry is the originator, so it must equal src; a list that
+// starts elsewhere contradicts the header.  The last-entry check against the
+// peer on the connection is separate (validate_seenby()).
+void
+MessageSeenBySuite::testSeenByStartsWithSource()
+{
+    const dqvn::ComponentState state = dqvn_test::make_test_state("N_seenbyorigin");
+    const std::string local = dqvn_test::test_receiver_id();
+
+    // A locally built message seeds seenBy with its own id on both sides.
+    const dqvn::Message good = make_ping(state, local);
+    CPPUNIT_ASSERT_EQUAL(0, send_error(good, state));
+    CPPUNIT_ASSERT_NO_THROW(good.validate_without_signature(local, 3600, state.id()));
+
+    // A relayed message keeps the originator first and appends the hop that
+    // passed it on.
+    dqvn::Message relayed = make_ping(state, local);
+    relayed.header_mutable().seenBy = {state.id(), "N_relay"};
+    CPPUNIT_ASSERT_NO_THROW(relayed.validate_without_signature(local, 3600, "N_relay"));
+
+    // A list that starts elsewhere is refused in both directions, even when
+    // its last entry names the expected peer.
+    dqvn::Message bad = make_ping(state, local);
+    bad.header_mutable().seenBy = {"N_someoneelse", state.id()};
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_SEENBY_INVALID), send_error(bad, state));
+    try {
+        bad.validate_without_signature(local, 3600, state.id());
+        CPPUNIT_FAIL("a seenBy that does not start with src was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_SEENBY_INVALID, e.error());
+        CPPUNIT_ASSERT_EQUAL(112, e.error_num());
+        CPPUNIT_ASSERT(std::string(e.what()).find("seenBy") != std::string::npos);
+        CPPUNIT_ASSERT(std::string(e.what()).find(state.id()) != std::string::npos);
+    }
 }

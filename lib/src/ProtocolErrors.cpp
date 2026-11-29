@@ -62,10 +62,12 @@ protocol_error_message(int err)
         {ERR_SRC_MISMATCH,          "Source is not the peer on this connection or names the local id"},
         {ERR_MESSAGEID_INVALID,     "Message ID is malformed or was already seen"},
         {ERR_NONCE_INVALID,         "Nonce is not base64 of 16 bytes or was already seen"},
-        {ERR_SEENBY_INVALID,        "seenBy does not name the peer the message arrived from"},
+        {ERR_SEENBY_INVALID,        "seenBy is absent, empty, does not start with src, "
+                                    "or does not name the peer the message arrived from"},
         {ERR_ID_INVALID,            "Component id is malformed or does not match the message identity"},
         {ERR_ID_TYPE_MISMATCH,      "Component id names the wrong kind of component"},
-        {ERR_ROUTE_INVALID,         "Source route has a loop, or last entry doesn't match dest"},
+        {ERR_ROUTE_INVALID,         "Source route has a loop, last entry doesn't match dest, "
+                                    "or is null on a source-routed message"},
         {ERR_ROUTE_UNAVAIL,         "Next peer in the source route is not available from this node"},
 
         // Protocol-level semantic errors

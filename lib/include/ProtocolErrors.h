@@ -64,10 +64,12 @@ enum ProtocolError : int {
                                       // message names the local id
     ERR_MESSAGEID_INVALID = 110,      // message ID is malformed or was reused
     ERR_NONCE_INVALID = 111,          // nonce is not base64 of 16 bytes, or was reused
-    ERR_SEENBY_INVALID = 112,         // incoming message peer doesn't match message's "seenBy" field
+    ERR_SEENBY_INVALID = 112,         // seenBy is absent, empty, does not start with src, or its last
+                                      // entry is not the peer the message arrived from
     ERR_ID_INVALID = 113,             // an id is malformed, or a hello's payload id and header src disagree
     ERR_ID_TYPE_MISMATCH = 114,       // a valid id names the wrong kind of component here
-    ERR_ROUTE_INVALID = 115,          // source route has a loop, or last entry doesn't match dest
+    ERR_ROUTE_INVALID = 115,          // source route has a loop, last entry doesn't match dest, or is
+                                      // null on a source-routed message
     ERR_ROUTE_UNAVAIL = 116,          // the next peer in the source route is not available from this node
 
     // --- Protocol-level semantic errors (200-299) ---

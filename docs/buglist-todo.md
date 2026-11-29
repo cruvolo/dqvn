@@ -1384,6 +1384,28 @@ gets 5, not 112; with a wrong-typed `sourceRoute` gets 5, not silent broadcast b
 
 **Related:** Task 16 (same new test file), task 18.
 
+User decisions: null value is okay for sourceRoute in messages with one_hop or broadcast semantics.  An array
+of IDs is required in multi-hop messages.  seenBy must never be null, it should always contain at least the
+origination id (client/node), and the first seenBy must match the header source id field.
+
+***Status:*** DONE -- `MsgHeader::from_json()` now parses seenBy with the same array helper as sourceRoute, so a
+present non-array (string, object, number, boolean, array with a non-string entry) is `ERR_BAD_FIELD` (5) naming
+the field instead of being dropped and later reported as `ERR_SEENBY_INVALID` (112); a null seenBy is also 5,
+since the list is never null.  An explicitly null sourceRoute is recorded in `MsgHeader::sourceRouteWasNull` and
+`validate_dest_and_route()` refuses it with `ERR_ROUTE_INVALID` (115) on a source-routed message, while a
+one-hop or broadcast message still accepts null as "no route"; an empty array on a source-routed message keeps
+its meaning of "reached the final recipient".  `validate_common()` now requires a non-empty seenBy to start
+with `src` for every message and both directions (`ERR_SEENBY_INVALID`, 112), which replaces the
+locally-originated-only check in `validate_outgoing()`.  `protocol.md` (header semantics, 112/115 rows),
+`ProtocolErrors.h`, and `ProtocolErrors.cpp` carry the same rules.  Tests:
+`lib/tests/test_message_header_validation.cpp` gained `MessageSeenBySuite::testSeenByFieldParsing`,
+`testSeenByStartsWithSource`, and `MessageDestRouteSuite::testSourceRouteNullBySemantics`; the client-originator
+case in `lib/tests/test_message_identity.cpp` sets the matching src; and
+`node/tests/test_node_peer.cpp` gained `InboundHeaderTypeSuite`, which sends each wrong type on a fresh
+connection and asserts error_v1 code 5 with the right `inResponseTo` (the node answers with error_v1 then
+closes, which is the task 6 link policy, so the close is not asserted here), plus a null sourceRoute on a
+one-hop ping being answered.
+
 ---
 
 ### 26. networkParams requirement lives only in the consumers

@@ -41,6 +41,13 @@ namespace dqvn
         std::string dest;
         std::vector<std::string> sourceRoute;
         std::vector<std::string> seenBy;
+        // True when the wire frame carried sourceRoute as an explicit JSON
+        // null.  Null is accepted as "no route" for the semantics that never
+        // route (one_hop, broadcast), but a source-routed message must carry
+        // an array -- an empty array says the message has reached its final
+        // recipient -- so validate_dest_and_route() refuses a null there.
+        // Never serialized: a parsed null route is re-emitted as absent.
+        bool sourceRouteWasNull = false;
         int64_t issuedAt = 0;    // unix timestamp (seconds), required
         int64_t expiresAt = 0;   // unix timestamp (seconds), 0 = absent
         std::string nonce;       // base64 of 16 random bytes, required
@@ -350,8 +357,9 @@ namespace dqvn
     //
     // Validation is split by direction.  validate_incoming() and validate_without_signature() check a frame this
     // component received; validate_outgoing() checks one it is about to send.  Both require a non-empty seenBy
-    // whose last entry names the peer that handed the message over (incoming) or this component (outgoing); a
-    // message that would name a component twice is a routing loop and is not allowed.
+    // whose first entry is src (the originator seeds the list) and whose last entry names the peer that handed
+    // the message over (incoming) or this component (outgoing); a message that would name a component twice is a
+    // routing loop and is not allowed.
     class Message
     {
     public:
@@ -411,10 +419,11 @@ namespace dqvn
         // Validate the header and payload of a deserialized incoming message
         // without checking its signature: src != dest (when dest is not "*"),
         // ttl > 0, the timestamps and expiry, the nonce, payload_->validate(),
-        // the dest and sourceRoute rules for the message's semantics, and
-        // seenBy (when received_from_id is non-empty).  The absolute
-        // difference between the current wall clock and issuedAt must not
-        // exceed `max_clock_skew` seconds.
+        // the dest and sourceRoute rules for the message's semantics, and a
+        // seenBy that starts with src (when received_from_id is non-empty, it
+        // must also be non-empty and its last entry must name that peer).  The
+        // absolute difference between the current wall clock and issuedAt must
+        // not exceed `max_clock_skew` seconds.
         //
         // `local_id` is this component's own id: the receiver the message
         // arrived at.  A one-hop message must be addressed to it (a hello may
@@ -461,10 +470,10 @@ namespace dqvn
         //
         // Both roles require: valid ids, ttl > 0, a nonce that is base64 of exactly 16 bytes, a non-empty
         // signature, a semantically valid payload, a dest and sourceRoute valid for the message's semantics (see
-        // validate_dest_and_route()), and a seenBy that is non-empty, ends with `local_id`, and names `local_id`
-        // exactly once (loops are not allowed).  Locally originated messages additionally get seenBy.front() ==
-        // src and the clock-skew and expiry checks.  Relayed messages skip the wall-clock checks: those describe
-        // the originator's clock and were already applied on receipt.
+        // validate_dest_and_route()), and a seenBy that is non-empty, starts with src, ends with `local_id`, and
+        // names `local_id` exactly once (loops are not allowed).  Locally originated messages additionally get the
+        // clock-skew and expiry checks.  Relayed messages skip the wall-clock checks: those describe the
+        // originator's clock and were already applied on receipt.
         //
         // Throws ProtocolException on the first failure.  A failure here means this component is about to put
         // bogus data on the wire; the caller treats it as a fatal error, because it indicates wrong logic or
@@ -516,10 +525,11 @@ namespace dqvn
                                int max_ttl = 0);
 
     private:
-        // Checks shared by the incoming and outgoing validators: the msgId grammar, loopback, id syntax, ttl,
-        // issuedAt and expiresAt bounds, the nonce (present, base64, decoding to exactly 16 bytes), and the
-        // payload.  `check_clock` adds the wall-clock skew and expiry window, which apply to a message received
-        // here and to one this component originated, but not to one it is merely relaying.
+        // Checks shared by the incoming and outgoing validators: the msgId grammar, loopback, id syntax, the
+        // seenBy originator rule (a non-empty seenBy must start with src), ttl, issuedAt and expiresAt bounds,
+        // the nonce (present, base64, decoding to exactly 16 bytes), and the payload.  `check_clock` adds the
+        // wall-clock skew and expiry window, which apply to a message received here and to one this component
+        // originated, but not to one it is merely relaying.
         void validate_common(int max_clock_skew, bool check_clock) const;
 
         // Check `dest` and `sourceRoute` against the message's routing semantics (MsgPayload::semantics()):
@@ -529,11 +539,12 @@ namespace dqvn
         //                A one-hop message received at this component (`receiving`) must be addressed to
         //                `local_id` -- for a hello, "*" or `local_id`.  A one-hop message this component sends
         //                must not use "*" unless it is a hello.  A violation is ERR_ID_INVALID.
-        //   source_route dest names the final recipient and may be a node or a client.  When sourceRoute is
-        //                non-empty its last entry must equal dest, no id may appear in it more than once (a
-        //                repeat is a loop), its first entry must be this component when the message is received
-        //                (the next hop), and its length may not exceed the ttl.  A message received with an
-        //                empty sourceRoute must have reached its final recipient, `local_id`.  These are
+        //   source_route dest names the final recipient and may be a node or a client.  sourceRoute must be an
+        //                array, not null (null means "no route" only on the semantics that never route).  When
+        //                it is non-empty its last entry must equal dest, no id may appear in it more than once
+        //                (a repeat is a loop), its first entry must be this component when the message is
+        //                received (the next hop), and its length may not exceed the ttl.  A message received
+        //                with an empty sourceRoute must have reached its final recipient, `local_id`.  These are
         //                ERR_ROUTE_INVALID, except the ttl check, which is ERR_TTL_INVALID.
         //
         // A sourceRoute on any other semantics is ERR_ROUTE_INVALID: a route is set by the originator, never
