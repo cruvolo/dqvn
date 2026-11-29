@@ -409,7 +409,7 @@ other problem.  Uses source routing.
 |  4 | `ERR_MISSING_HEADER_FIELD` | a required header field is absent |
 |  5 | `ERR_BAD_FIELD`            | a field does not have the type expected |
 |  6 | `ERR_DUPE_JSON_KEY`        | a JSON object repeats a key |
-|  7 | `ERR_BAD_FRAME`            | frame is not a JSON object or exceeds the maximum frame size |
+|  7 | `ERR_BAD_FRAME`            | frame cannot be parsed as one JSON object, or exceeds the maximum frame size |
 | 100 | `ERR_SRC_DEST_LOOPBACK`    | src and dest are identical for non-* |
 | 101 | `ERR_TTL_INVALID`          | TTL is zero or negative, or TTL is insufficient for source route |
 | 102 | `ERR_ISSUEDAT_INVALID`     | issuedAt is not a positive timestamp |

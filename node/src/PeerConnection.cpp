@@ -252,7 +252,8 @@ PeerConnection::do_read()
 void
 PeerConnection::abort_framing_failure(const std::string& detail)
 {
-    Log::error() << "connection " << origin_ << ": bad frame: " << detail;
+    Log::error() << "connection " << origin_
+                 << ": bad frame: " << dqvn::sanitize_utf8(detail);
 
     // A framing violation is a connection-level fault (protocol.md,
     // "Framing"): the stream cannot be resynchronized, so stop reading and
@@ -343,48 +344,44 @@ PeerConnection::handle_frame(const std::string& line)
     try {
         parsed = std::make_unique<Message>(Message::deserialize(line));
     } catch (const nlohmann::json::parse_error& e) {
-        if (state_ == ConnectionState::hello_wait) {
-            Log::warn() << "connection " << origin_
-                        << ": bad frame from hello_wait: json parse error at byte "
-                        << e.byte << ": " << e.what();
-            close();
-        } else {
-            Log::warn() << "connection " << origin_
-                        << ": bad frame from established: "
-                        << "json parse error at byte " << e.byte
-                        << ": " << e.what();
-            send_error_and_goodbye_and_close(
-                "",
-                ERR_BAD_PAYLOAD_JSON,
-                "bad frame: json parse error at byte " + std::to_string(e.byte) + ": " + e.what(),
-                "bad frame: json parse error",
-                true);
-        }
+        // Defense in depth, deliberately kept: Message::deserialize() catches
+        // every nlohmann exception and reports the frame as
+        // ProtocolException(ERR_BAD_FRAME), so this catch cannot fire against
+        // the current library and the ProtocolException catch below handles
+        // the case.  It stays so that a future nlohmann release that throws
+        // where this one does not still takes the framing-violation path
+        // rather than escaping as an unhandled exception or as a payload
+        // diagnostic.
+        abort_framing_failure(
+            "json parse error at byte " + std::to_string(e.byte) + ": " + e.what());
         return;
     } catch (const nlohmann::json::exception& e) {
-        if (state_ == ConnectionState::hello_wait) {
-            Log::warn() << "connection " << origin_
-                        << ": json exception during hello_wait: " << e.what();
-            close();
-        } else {
-            Log::warn() << "connection " << origin_
-                        << ": json exception from established: " << e.what();
-            send_error_and_goodbye_and_close(
-                "",
-                ERR_BAD_PAYLOAD_JSON,
-                std::string("bad frame: json exception from established: ") + e.what(),
-                "bad frame: json exception from established",
-                true);
-        }
+        // As above: unreachable with the current Message::deserialize(), kept
+        // as a guard against a future library change.  A frame-level JSON
+        // failure is a framing violation, never a payload error.
+        abort_framing_failure(std::string("json exception: ") + e.what());
+        return;
     } catch (const dqvn::ProtocolException& e) {
+        if (e.error() == ERR_BAD_FRAME) {
+            // The outer frame did not parse (protocol.md, "Framing").  It is a
+            // connection-level fault, so it takes the same path as an
+            // oversized frame: in established state an error_v1 with an empty
+            // inResponseTo, a goodbye_v1 that does not invite a reconnect, and
+            // a close; in the handshake states there is no id to address and
+            // abort_framing_failure() closes without a frame.
+            abort_framing_failure(e.what());
+            return;
+        }
         if (state_ == ConnectionState::hello_wait) {
-            Log::warn() << "connection " << origin_ << ": bad frame from hello_wait: " << e.what();
+            Log::warn() << "connection " << origin_ << ": bad frame from hello_wait: "
+                        << dqvn::sanitize_utf8(e.what());
             close();
         } else {
-            Log::warn() << "connection " << origin_ << ": bad frame from established: " << e.what();
-            // The JSON was parseable (otherwise we'd be in the
-            // json_parse_error catch), so try to extract the msgId
-            // from the raw frame to give the peer a useful response.
+            Log::warn() << "connection " << origin_ << ": bad frame from established: "
+                        << dqvn::sanitize_utf8(e.what());
+            // The frame itself parsed (a framing violation would have been
+            // ERR_BAD_FRAME, handled above), so try to extract the msgId from
+            // the raw frame to give the peer a useful response.
             std::string msg_id;
             try {
                 // note: no need to use parse_rejecting_duplicate_keys() here,
@@ -1742,7 +1739,8 @@ PeerConnection::send_error_v1(const std::string& in_response_to,
     if (!peer_addressable()) {
         Log::warn() << "connection " << origin_
                     << ": suppressing error_v1 (err=" << error_num << " \""
-                    << error_msg << "\"): peer id not known or not a valid component id";
+                    << dqvn::sanitize_utf8(error_msg)
+                    << "\"): peer id not known or not a valid component id";
         return;
     }
 
@@ -1767,7 +1765,8 @@ PeerConnection::send_error_v1(const std::string& in_response_to,
 
         Log::info() << "connection " << origin_
                     << ": sending error_v1 (err=" << error_num << " \""
-                    << error_msg << "\") in response to " << correlated_id;
+                    << dqvn::sanitize_utf8(error_msg)
+                    << "\") in response to " << correlated_id;
 
         send_message(msg);
     } catch (const std::exception& e) {
@@ -1794,7 +1793,9 @@ PeerConnection::send_error_and_goodbye_and_close(
     if (!peer_addressable()) {
         Log::warn() << "connection " << origin_
                     << ": suppressing error_v1 (err=" << error_num << " \""
-                    << error_msg << "\") and goodbye_v1 (reason=\"" << goodbye_reason
+                    << dqvn::sanitize_utf8(error_msg)
+                    << "\") and goodbye_v1 (reason=\""
+                    << dqvn::sanitize_utf8(goodbye_reason)
                     << "\"): peer id not known or not a valid component id";
         close();
         return;
@@ -1826,7 +1827,8 @@ PeerConnection::send_error_and_goodbye_and_close(
 
         Log::info() << "connection " << origin_
                     << ": sending error_v1 (err=" << error_num << " \""
-                    << error_msg << "\") in response to " << correlated_id;
+                    << dqvn::sanitize_utf8(error_msg)
+                    << "\") in response to " << correlated_id;
 
         send_message(msg);
     } catch (const std::exception& e) {
@@ -1861,7 +1863,8 @@ PeerConnection::send_goodbye_and_close(const std::string& reason,
     // frame, rather than writing one with a bogus destination.
     if (!peer_addressable()) {
         Log::warn() << "connection " << origin_
-                    << ": suppressing goodbye_v1 (reason=\"" << reason
+                    << ": suppressing goodbye_v1 (reason=\""
+                    << dqvn::sanitize_utf8(reason)
                     << "\"): peer id not known or not a valid component id";
         close();
         return;
@@ -1874,13 +1877,13 @@ PeerConnection::send_goodbye_and_close(const std::string& reason,
     if (correlated_id != in_response_to) {
         Log::warn() << "connection " << origin_
                     << ": dropping malformed inResponseTo msgId for goodbye_v1"
-                    << " (reason=\"" << reason << "\")";
+                    << " (reason=\"" << dqvn::sanitize_utf8(reason) << "\")";
     }
 
     Log::info() << "connection " << origin_
                 << ": sending goodbye_v1 (shouldReconnect="
                 << (shouldReconnect ? "true" : "false")
-                << ", reason=\"" << reason << "\")"
+                << ", reason=\"" << dqvn::sanitize_utf8(reason) << "\")"
                 << (correlated_id.empty()
                         ? "" : " in response to " + correlated_id);
 
@@ -1888,7 +1891,11 @@ PeerConnection::send_goodbye_and_close(const std::string& reason,
         auto payload = std::make_unique<GoodbyePayload>();
         payload->origin = node_.id();
         payload->inResponseTo = correlated_id;
-        payload->reason = reason;
+        // The reason may quote bytes from a malformed frame (a framing
+        // violation forwards the parser's message, which can carry the bad
+        // bytes themselves).  Sanitize before serializing: nlohmann's dump()
+        // throws on invalid UTF-8 and the goodbye would never reach the peer.
+        payload->reason = dqvn::sanitize_utf8(reason);
         payload->shouldReconnect = shouldReconnect;
 
         const auto now = dqvn::now();

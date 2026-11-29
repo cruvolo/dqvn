@@ -1088,7 +1088,8 @@ OutboundConnectionManager::start_established_read()
 void
 OutboundConnectionManager::abort_framing_failure(const std::string& detail)
 {
-    Log::error() << "outbound connection manager: bad frame: " << detail;
+    Log::error() << "outbound connection manager: bad frame: "
+                 << sanitize_utf8(detail);
 
     // A framing violation is a connection-level fault (protocol.md,
     // "Framing").  An established connection has a validated peer id, so the
@@ -1198,10 +1199,19 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
         msg = std::make_unique<Message>(Message::deserialize(line));
     } catch (const ProtocolException& e) {
         Log::warn() << "outbound connection manager: bad frame in established: "
-                     << e.what();
-        // Try to extract msgId from the raw JSON.  A ProtocolException
-        // means the JSON was parseable (the error is semantic, not
-        // syntactic), so msgId should be available.
+                     << sanitize_utf8(e.what());
+        if (e.error() == ERR_BAD_FRAME) {
+            // The outer frame did not parse (protocol.md, "Framing").  It is a
+            // connection-level fault, so it takes the same path as an
+            // oversized frame: an error_v1 with an empty inResponseTo, a
+            // goodbye_v1 that does not invite a reconnect, and a close at the
+            // manager's established-read layer.
+            abort_framing_failure(e.what());
+            return;
+        }
+        // Try to extract msgId from the raw JSON.  Any other ProtocolException
+        // means the frame parsed (the error is semantic, not syntactic), so
+        // msgId should be available.
         std::string msg_id;
         try {
             // note: no need to use parse_rejecting_duplicate_keys() here,

@@ -1231,14 +1231,24 @@ Message::deserialize(const std::string& frame)
 {
     // A single message is one compact JSON object; a trailing LF is tolerated.
     // An object that repeats a key is refused: see parse_rejecting_duplicate_keys().
+    //
+    // A frame that is not one valid JSON object is a framing violation and is
+    // reported as ERR_BAD_FRAME, not ERR_BAD_PAYLOAD_JSON: the outer frame
+    // could not be read, which is what the peer needs to know, while code 3 is
+    // reserved for the decoded payload (protocol.md, "Framing").  This covers
+    // input that is not JSON at all, truncated JSON, invalid UTF-8, a document
+    // that is not an object, and trailing data after the object.  A repeated
+    // key is not a framing violation: parse_rejecting_duplicate_keys() reports
+    // it as ERR_DUPE_JSON_KEY and that exception passes through the catch
+    // below untouched (ProtocolException is not a nlohmann::json::exception).
     nlohmann::json parsed;
     try {
         parsed = parse_rejecting_duplicate_keys(frame, "frame");
     } catch (const nlohmann::json::exception& e) {
-        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("cannot parse frame: ") + e.what());
+        throw ProtocolException(ERR_BAD_FRAME, std::string("cannot parse frame: ") + e.what());
     }
     if (!parsed.is_object())
-        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, "frame must be a JSON object");
+        throw ProtocolException(ERR_BAD_FRAME, "frame must be a JSON object");
 
     MsgHeader header = MsgHeader::from_json(parsed);
 
