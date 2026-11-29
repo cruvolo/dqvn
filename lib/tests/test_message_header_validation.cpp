@@ -8,14 +8,14 @@
 //
 // The nonce must be present, valid base64, and decode to exactly 16 bytes.  A
 // malformed nonce is a replay-key problem rather than a missing field, so it
-// is refused with ERR_NONCE_INVALID (31), while an empty one remains
-// ERR_NONCE_MISSING (26).  The base64 spelling is not canonicalized (url-safe
+// is refused with ERR_NONCE_INVALID (111), while an empty one remains
+// ERR_NONCE_MISSING (106).  The base64 spelling is not canonicalized (url-safe
 // or standard alphabet, optional padding, ignored ASCII whitespace); the
 // history keys decoded bytes so every accepted spelling is one entry, which
 // test_message_history.cpp covers.
 //
 // The msgId must be 1 to 128 printable ASCII characters other than '|'.  A
-// value that fails that grammar is refused with ERR_MESSAGEID_INVALID (30),
+// value that fails that grammar is refused with ERR_MESSAGEID_INVALID (110),
 // the same code a reused msgId gets.  error_v1 and goodbye_v1 hold their
 // origin to a valid component id and, when present, their inResponseTo to the
 // msgId grammar, since both are attacker-supplied fields echoed into logs.
@@ -157,7 +157,7 @@ MessageHeaderValidationSuite::testEmptyNonceIsMissing()
     const dqvn::ComponentState state = dqvn_test::make_test_state("N_noncemissing");
     const int err = nonce_error(state, "");
     CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_NONCE_MISSING), err);
-    CPPUNIT_ASSERT_EQUAL(26, err);
+    CPPUNIT_ASSERT_EQUAL(106, err);
 }
 
 // Text that is not base64, or is too short to encode even a byte, is refused
@@ -178,7 +178,7 @@ MessageHeaderValidationSuite::testInvalidTextNonceRejected()
         const int err = nonce_error(state, nonce);
         CPPUNIT_ASSERT_EQUAL_MESSAGE(std::string("nonce \"") + nonce + "\"",
                                      static_cast<int>(dqvn::ERR_NONCE_INVALID), err);
-        CPPUNIT_ASSERT_EQUAL(31, err);
+        CPPUNIT_ASSERT_EQUAL(111, err);
     }
 }
 
@@ -241,7 +241,7 @@ MessageHeaderValidationSuite::testEmptyMsgIdRejected()
     const dqvn::ComponentState state = dqvn_test::make_test_state("N_msgidempty");
     const int err = msg_id_error(state, "");
     CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_MESSAGEID_INVALID), err);
-    CPPUNIT_ASSERT_EQUAL(30, err);
+    CPPUNIT_ASSERT_EQUAL(110, err);
 }
 
 // Values that carry a byte outside the grammar: a space (whitespace is not

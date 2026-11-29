@@ -140,7 +140,7 @@ MessageHistorySuite::testRecordsIdsAndNonces()
 }
 
 // A repeated msgId is a duplicate frame and must be refused with
-// ERR_MESSAGEID_INVALID (30).
+// ERR_MESSAGEID_INVALID (110).
 void
 MessageHistorySuite::testDuplicateMessageIdThrows()
 {
@@ -152,12 +152,12 @@ MessageHistorySuite::testDuplicateMessageIdThrows()
         CPPUNIT_FAIL("a repeated msgId was accepted");
     } catch (const dqvn::ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(dqvn::ERR_MESSAGEID_INVALID, e.error());
-        CPPUNIT_ASSERT_EQUAL(30, e.error_num());
+        CPPUNIT_ASSERT_EQUAL(110, e.error_num());
     }
 }
 
 // A repeated nonce in a new frame is a replay and must be refused with
-// ERR_NONCE_INVALID (31).
+// ERR_NONCE_INVALID (111).
 void
 MessageHistorySuite::testDuplicateNonceThrows()
 {
@@ -169,7 +169,7 @@ MessageHistorySuite::testDuplicateNonceThrows()
         CPPUNIT_FAIL("a repeated nonce was accepted");
     } catch (const dqvn::ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(dqvn::ERR_NONCE_INVALID, e.error());
-        CPPUNIT_ASSERT_EQUAL(31, e.error_num());
+        CPPUNIT_ASSERT_EQUAL(111, e.error_num());
     }
 }
 
@@ -461,7 +461,7 @@ MessageRelayValidationSuite::testSeenByAbsentThrows()
         CPPUNIT_FAIL("a message with an empty seenBy was accepted");
     } catch (const dqvn::ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(dqvn::ERR_SEENBY_INVALID, e.error());
-        CPPUNIT_ASSERT_EQUAL(32, e.error_num());
+        CPPUNIT_ASSERT_EQUAL(112, e.error_num());
     }
 }
 

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //
 // msgId validation on the wire.  A frame whose msgId does not satisfy the protocol.md "Header" grammar (1-128
-// printable ASCII characters other than '|') must be refused with ERR_MESSAGEID_INVALID (30), the frame must
+// printable ASCII characters other than '|') must be refused with ERR_MESSAGEID_INVALID (110), the frame must
 // not be processed, the connection must stay usable, and the node must survive.  The reply must not echo the
 // malformed id in inResponseTo: that field is held to the same grammar, so the node leaves it empty (null on
 // the wire) rather than put back into the payload a value its own validator refuses.
@@ -128,7 +128,7 @@ NodeMsgIdSuite::testMalformedMsgIdRefusedAndLinkKept()
                                      hdr.at("msgType").get<std::string>());
         const nlohmann::json payload = decode_payload(response);
         CPPUNIT_ASSERT_EQUAL_MESSAGE("errorNum for a " + c.second + " msgId",
-                                     30, payload.at("errorNum").get<int>());
+                                     110, payload.at("errorNum").get<int>());
         // The malformed id must not be echoed: inResponseTo is empty, which to_json() writes as null.
         CPPUNIT_ASSERT_MESSAGE("inResponseTo echoed for a " + c.second + " msgId",
                                payload.at("inResponseTo").is_null());

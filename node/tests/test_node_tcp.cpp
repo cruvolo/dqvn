@@ -493,7 +493,7 @@ public:
 
         // Build a valid ping_v1 message, then modify the serialized JSON so
         // that dest equals src (the connection's own id, non-"*") for
-        // ERR_SRC_DEST_LOOPBACK (20).  src has to stay the identity the
+        // ERR_SRC_DEST_LOOPBACK (100).  src has to stay the identity the
         // connection established, or ERR_SRC_MISMATCH would be reported
         // first.
         dqvn::ComponentState state(kTestClientId);
@@ -519,7 +519,7 @@ public:
         CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
         CPPUNIT_ASSERT_EQUAL(sent_msg_id,
                              payload.at("inResponseTo").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(20, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(100, payload.at("errorNum").get<int>());
         client.close();
         proc.stop(2000);
     }
@@ -570,7 +570,7 @@ public:
                 nlohmann::json::parse(std::string(raw.begin(), raw.end()));
             CPPUNIT_ASSERT_EQUAL(ping_msg.header().msgId,
                                  payload.at("inResponseTo").get<std::string>());
-            CPPUNIT_ASSERT_EQUAL(29, payload.at("errorNum").get<int>());
+            CPPUNIT_ASSERT_EQUAL(109, payload.at("errorNum").get<int>());
         }
 
         // The mismatch is logged, and the ping was not answered.
@@ -596,7 +596,7 @@ public:
                 dqvn::Base64::decode(hdr.at("payload").get<std::string>());
             const nlohmann::json payload =
                 nlohmann::json::parse(std::string(raw.begin(), raw.end()));
-            CPPUNIT_ASSERT_EQUAL(29, payload.at("errorNum").get<int>());
+            CPPUNIT_ASSERT_EQUAL(109, payload.at("errorNum").get<int>());
         }
         CPPUNIT_ASSERT(!contains(proc.err(), "subscribed to"));
         CPPUNIT_ASSERT(!contains(proc.err(), "is not the connected client"));
@@ -622,7 +622,7 @@ public:
                 dqvn::Base64::decode(hdr.at("payload").get<std::string>());
             const nlohmann::json payload =
                 nlohmann::json::parse(std::string(raw.begin(), raw.end()));
-            CPPUNIT_ASSERT_EQUAL(29, payload.at("errorNum").get<int>());
+            CPPUNIT_ASSERT_EQUAL(109, payload.at("errorNum").get<int>());
         }
 
         client.close();
@@ -670,7 +670,7 @@ public:
                 dqvn::Base64::decode(hdr.at("payload").get<std::string>());
             const nlohmann::json payload =
                 nlohmann::json::parse(std::string(raw.begin(), raw.end()));
-            CPPUNIT_ASSERT_EQUAL(29, payload.at("errorNum").get<int>());
+            CPPUNIT_ASSERT_EQUAL(109, payload.at("errorNum").get<int>());
         }
 
         // Relayable (broadcast, not one-hop), foreign src, signed by the
@@ -886,11 +886,11 @@ public:
                 dqvn::Base64::decode(hdr.at("payload").get<std::string>());
             const nlohmann::json payload =
                 nlohmann::json::parse(std::string(raw.begin(), raw.end()));
-            // 27 is ERR_SIGNATURE_MISMATCH.
+            // 107 is ERR_SIGNATURE_MISMATCH.
             CPPUNIT_ASSERT_EQUAL_MESSAGE(
                 "a relayed message signed by anyone but its originator must be "
                 "refused",
-                27, payload.at("errorNum").get<int>());
+                107, payload.at("errorNum").get<int>());
         }
 
         relay.close();
@@ -923,7 +923,7 @@ public:
 
         // A client claims that node's id, with a key of its own.  The node
         // refuses the hello: the id is a valid node id, so the answer says it
-        // names the wrong kind of component -- ERR_ID_TYPE_MISMATCH (34) --
+        // names the wrong kind of component -- ERR_ID_TYPE_MISMATCH (114) --
         // followed by a goodbye_v1.  Nothing is pinned to the node's id.
         auto attacker_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
             dqvn::crypto::Ed25519KeyPair::generate());
@@ -932,7 +932,7 @@ public:
             CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
             client.send_all(make_client_hello_as("N_peernodea", attacker_kp));
             const auto both = recv_error_and_goodbye_payloads(client);
-            CPPUNIT_ASSERT_EQUAL(34, both.first.at("errorNum").get<int>());
+            CPPUNIT_ASSERT_EQUAL(114, both.first.at("errorNum").get<int>());
         }
 
         // Wait for the node's record of the refused connection's close rather
@@ -971,9 +971,9 @@ public:
                 dqvn::Base64::decode(hdr.at("payload").get<std::string>());
             const nlohmann::json payload =
                 nlohmann::json::parse(std::string(raw.begin(), raw.end()));
-            // 27 is ERR_SIGNATURE_MISMATCH.
+            // 107 is ERR_SIGNATURE_MISMATCH.
             CPPUNIT_ASSERT_EQUAL_MESSAGE(
-                "a message forged in the node's name must be refused", 27,
+                "a message forged in the node's name must be refused", 107,
                 payload.at("errorNum").get<int>());
         }
 
@@ -1093,7 +1093,7 @@ public:
         CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
         CPPUNIT_ASSERT_EQUAL(sent_msg_id,
                              payload.at("inResponseTo").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(21, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(101, payload.at("errorNum").get<int>());
         client.close();
         proc.stop(2000);
     }
@@ -1142,7 +1142,7 @@ public:
         CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
         CPPUNIT_ASSERT_EQUAL(sent_msg_id,
                              payload.at("inResponseTo").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(22, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(102, payload.at("errorNum").get<int>());
         client.close();
         proc.stop(2000);
     }
@@ -1191,7 +1191,7 @@ public:
         CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
         CPPUNIT_ASSERT_EQUAL(sent_msg_id,
                              payload.at("inResponseTo").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(23, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(103, payload.at("errorNum").get<int>());
         client.close();
         proc.stop(2000);
     }
@@ -1241,7 +1241,7 @@ public:
         CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
         CPPUNIT_ASSERT_EQUAL(sent_msg_id,
                              payload.at("inResponseTo").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(24, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(104, payload.at("errorNum").get<int>());
         client.close();
         proc.stop(2000);
     }
@@ -1290,7 +1290,7 @@ public:
         CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
         CPPUNIT_ASSERT_EQUAL(sent_msg_id,
                              payload.at("inResponseTo").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(26, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(106, payload.at("errorNum").get<int>());
         client.close();
         proc.stop(2000);
     }
@@ -1300,7 +1300,7 @@ public:
         // Use the shared test keypair for the hello (so the TOFU check
         // passes) and a DIFFERENT keypair for the test message so the
         // node's validate_incoming detects a signature mismatch
-        // (ERR_SIGNATURE_MISMATCH, 27).
+        // (ERR_SIGNATURE_MISMATCH, 107).
         ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> hello_kp
             = test_keypair();
         auto msg_kp =
@@ -1345,7 +1345,7 @@ public:
         CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
         CPPUNIT_ASSERT_EQUAL(sent_msg_id,
                              payload.at("inResponseTo").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(27, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(107, payload.at("errorNum").get<int>());
         client.close();
         proc.stop(2000);
     }
@@ -1375,7 +1375,7 @@ public:
         // Build a nodeDiscoveryReq_v1 message with reqCount=0.  The
         // payload passes deserialize (from_json accepts any reqCount)
         // but NodeDiscoveryReqPayload::validate() returns false for
-        // reqCount < 1, triggering ERR_PAYLOAD_INVALID (28).
+        // reqCount < 1, triggering ERR_PAYLOAD_INVALID (108).
         dqvn::ComponentState state(kTestClientId);
         state.set_keypair(kp);
         auto req = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
@@ -1397,13 +1397,13 @@ public:
         CPPUNIT_ASSERT(!payload.at("inResponseTo").is_null());
         CPPUNIT_ASSERT_EQUAL(sent_msg_id,
                              payload.at("inResponseTo").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(28, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(108, payload.at("errorNum").get<int>());
         client.close();
         proc.stop(2000);
     }
 
     // A msgId the node has already accepted is a duplicate: the same frame
-    // arriving twice must be refused with ERR_MESSAGEID_INVALID (30) rather
+    // arriving twice must be refused with ERR_MESSAGEID_INVALID (110) rather
     // than processed and relayed a second time.  The first copy is accepted
     // and answered with a pong.
     void testDuplicateMessageIdSendsErrorV1()
@@ -1452,7 +1452,7 @@ public:
             nlohmann::json::parse(std::string(raw.begin(), raw.end()));
         CPPUNIT_ASSERT_EQUAL(sent_msg_id,
                              payload.at("inResponseTo").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(30, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(110, payload.at("errorNum").get<int>());
         CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
                                 "already seen"));
 
@@ -1461,7 +1461,7 @@ public:
     }
 
     // A frame whose nonce the node has already seen is a replay and must be
-    // refused with ERR_NONCE_INVALID (31).  Both msgId and nonce are part of
+    // refused with ERR_NONCE_INVALID (111).  Both msgId and nonce are part of
     // the signed input, so a replaying peer cannot rewrite either without
     // breaking the signature: the only replay that reaches the nonce check is
     // the original frame arriving again, and the msgId window would refuse it
@@ -1529,7 +1529,7 @@ public:
             nlohmann::json::parse(std::string(raw.begin(), raw.end()));
         CPPUNIT_ASSERT_EQUAL(first_msg_id,
                              payload.at("inResponseTo").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(31, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(111, payload.at("errorNum").get<int>());
         CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
                                 "nonce"));
 
@@ -1538,7 +1538,7 @@ public:
     }
 
     // A message whose seenBy does not end with the peer that handed it over is
-    // refused with ERR_SEENBY_INVALID (32).  A peer cannot attribute a frame to
+    // refused with ERR_SEENBY_INVALID (112).  A peer cannot attribute a frame to
     // someone else by rewriting the unsigned field.
     void testSeenByMismatchSendsErrorV1()
     {
@@ -1584,7 +1584,7 @@ public:
             nlohmann::json::parse(std::string(raw.begin(), raw.end()));
         CPPUNIT_ASSERT_EQUAL(sent_msg_id,
                              payload.at("inResponseTo").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(32, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(112, payload.at("errorNum").get<int>());
         CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
                                 "seenBy"));
 

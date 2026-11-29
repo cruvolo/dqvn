@@ -73,7 +73,7 @@ public:
             CPPUNIT_FAIL(std::string("expected error_v1+goodbye_v1, got: ")
                          + e.what());
         }
-        CPPUNIT_ASSERT_EQUAL(44, err_payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(204, err_payload.at("errorNum").get<int>());
         CPPUNIT_ASSERT_EQUAL(false,
                              goodbye_payload.at("shouldReconnect").get<bool>());
 
@@ -119,7 +119,7 @@ public:
             CPPUNIT_FAIL(std::string("expected error_v1+goodbye_v1, got: ")
                          + e.what());
         }
-        CPPUNIT_ASSERT_EQUAL(45, err_payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(205, err_payload.at("errorNum").get<int>());
         CPPUNIT_ASSERT_EQUAL(false,
                              goodbye_payload.at("shouldReconnect").get<bool>());
 
@@ -157,7 +157,7 @@ public:
         TcpClient node2(AF_INET, kTestPort);
         answer_hello(node2, "nodeHello_v1");
         const auto rejected = recv_error_and_goodbye_payloads(node2);
-        CPPUNIT_ASSERT_EQUAL(44, rejected.first.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(204, rejected.first.at("errorNum").get<int>());
 
         // Disconnect the first node.  The node logs one close for the rejected
         // connection and one for node1, so the second is the reclaimed slot.
@@ -199,7 +199,7 @@ public:
         TcpClient client2(AF_INET, kTestPort);
         answer_hello(client2, "clientHello_v1");
         const auto rejected = recv_error_and_goodbye_payloads(client2);
-        CPPUNIT_ASSERT_EQUAL(45, rejected.first.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(205, rejected.first.at("errorNum").get<int>());
 
         // Disconnect the first client; the node logs both closes, freeing the
         // slot (and cleaning up the client's subscription runtime state).

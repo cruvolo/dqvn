@@ -1578,7 +1578,7 @@ MessageSuite::testValidateIncomingExpiresAtOverflowRejected()
             // one that overflows.  A message reported as expired here would
             // mean the addition was reached.
             CPPUNIT_ASSERT_EQUAL(ERR_EXPIRESAT_INVALID, e.error());
-            CPPUNIT_ASSERT_EQUAL(23, e.error_num());
+            CPPUNIT_ASSERT_EQUAL(103, e.error_num());
             CPPUNIT_ASSERT(std::string(e.what()).find("out of bounds")
                            != std::string::npos);
         }

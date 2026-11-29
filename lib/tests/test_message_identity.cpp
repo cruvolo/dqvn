@@ -111,7 +111,7 @@ MessageIdentitySuite::testMalformedSrcRefused()
             CPPUNIT_FAIL("src \"" + id + "\" was accepted");
         } catch (const dqvn::ProtocolException& e) {
             CPPUNIT_ASSERT_EQUAL(dqvn::ERR_ID_INVALID, e.error());
-            CPPUNIT_ASSERT_EQUAL(33, e.error_num());
+            CPPUNIT_ASSERT_EQUAL(113, e.error_num());
             CPPUNIT_ASSERT(std::string(e.what()).find("src") != std::string::npos);
         }
     }
@@ -163,7 +163,7 @@ MessageIdentitySuite::testMalformedDestRefused()
             CPPUNIT_FAIL("dest \"" + id + "\" was accepted");
         } catch (const dqvn::ProtocolException& e) {
             CPPUNIT_ASSERT_EQUAL(dqvn::ERR_ID_INVALID, e.error());
-            CPPUNIT_ASSERT_EQUAL(33, e.error_num());
+            CPPUNIT_ASSERT_EQUAL(113, e.error_num());
             CPPUNIT_ASSERT(std::string(e.what()).find("dest") != std::string::npos);
         }
     }
@@ -202,7 +202,7 @@ MessageIdentitySuite::testMalformedSourceRouteRefused()
         CPPUNIT_FAIL("a malformed sourceRoute entry was accepted");
     } catch (const dqvn::ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(dqvn::ERR_ID_INVALID, e.error());
-        CPPUNIT_ASSERT_EQUAL(33, e.error_num());
+        CPPUNIT_ASSERT_EQUAL(113, e.error_num());
         CPPUNIT_ASSERT(std::string(e.what()).find("sourceRoute[1]")
                        != std::string::npos);
     }
@@ -240,7 +240,7 @@ MessageIdentitySuite::testMalformedSeenByRefused()
         CPPUNIT_FAIL("a malformed seenBy entry was accepted");
     } catch (const dqvn::ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(dqvn::ERR_ID_INVALID, e.error());
-        CPPUNIT_ASSERT_EQUAL(33, e.error_num());
+        CPPUNIT_ASSERT_EQUAL(113, e.error_num());
         CPPUNIT_ASSERT(std::string(e.what()).find("seenBy[1]")
                        != std::string::npos);
     }

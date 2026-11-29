@@ -438,7 +438,7 @@ MessageShardSuite::testInvalidShardRefusedOnTheWire()
                          + c.json + ") was accepted");
         } catch (const ProtocolException& e) {
             CPPUNIT_ASSERT_EQUAL(ERR_PAYLOAD_INVALID, e.error());
-            CPPUNIT_ASSERT_EQUAL(28, e.error_num());
+            CPPUNIT_ASSERT_EQUAL(108, e.error_num());
             CPPUNIT_ASSERT(std::string(e.what()).find(c.field) != std::string::npos);
         }
     }

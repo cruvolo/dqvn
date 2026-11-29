@@ -17,9 +17,9 @@
 //
 // A dialer, unlike a listening node, answers a refused hello with an error_v1
 // when the hello named an id it can address, so the peer learns which rule
-// refused it: signature mismatch (27), invalid payload or key (28), id
-// conflict (33), wrong id kind or a non-hello answer (34), network
-// incompatibility (40), and trust-on-first-use key mismatch (43).  An absent
+// refused it: signature mismatch (107), invalid payload or key (108), id
+// conflict (113), wrong id kind or a non-hello answer (114), network
+// incompatibility (200), and trust-on-first-use key mismatch (203).  An absent
 // or malformed id cannot be addressed and gets no frame.
 
 #include "test_connection_manager_common.h"
@@ -298,7 +298,7 @@ OutboundHandshakeSuite::testPubkeyMismatchSendsErrorV1()
         send_hello(sock, server_state, "tofu-test-server", {listener.address()});
 
         // Read the response.  The OCM should send an error_v1 with
-        // errorNum=43 (ERR_NODE_AUTH_FAIL) before disconnecting.
+        // errorNum=203 (ERR_NODE_AUTH_FAIL) before disconnecting.
         boost::asio::streambuf read_buf;
         {
             std::string line;
@@ -674,7 +674,7 @@ OutboundHandshakeSuite::testDialedPeerClientHelloRefused()
             != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal is ERR_ID_TYPE_MISMATCH: " + log,
-        log.find("[34]") != std::string::npos);
+        log.find("[114]") != std::string::npos);
 
     // The hello named a client id, which is valid id syntax, so the dialer
     // can address the peer and tells it why the connection failed before
@@ -733,7 +733,7 @@ OutboundHandshakeSuite::testHelloPayloadIdMismatchRefused()
             && log.find("N_peermismatch1") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal is ERR_ID_INVALID: " + log,
-        log.find("[33]") != std::string::npos);
+        log.find("[113]") != std::string::npos);
 
     // The payload id is valid id syntax, so the dialer answers the frame it
     // cannot trust with an error_v1 naming that id, then closes.
@@ -789,7 +789,7 @@ OutboundHandshakeSuite::testHelloWrongNamespaceRefused()
         log.find("which names a client, not a node") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal is ERR_ID_TYPE_MISMATCH: " + log,
-        log.find("[34]") != std::string::npos);
+        log.find("[114]") != std::string::npos);
 
     // A client id is valid id syntax, so the answer can be addressed even
     // though it names the wrong namespace for this hello.
@@ -886,7 +886,7 @@ OutboundHandshakeSuite::testKnownIdWithDifferentKeyRefused()
             return;
 
         // The refusal is reported to the peer as error_v1 carrying
-        // ERR_NODE_AUTH_FAIL (43) before the connection is dropped.
+        // ERR_NODE_AUTH_FAIL (203) before the connection is dropped.
         boost::asio::streambuf read_buf;
         boost::asio::read_until(sock, read_buf, '\n', ec);
         if (ec)
@@ -1499,7 +1499,7 @@ OutboundHandshakeSuite::testHelloSignatureMismatchSendsErrorV1()
     CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal is the signature check: " + log,
-        log.find("[27]") != std::string::npos);
+        log.find("[107]") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE("the manager answered the refused hello",
                            reply.received);
     CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.msg_type);
@@ -1520,7 +1520,7 @@ OutboundHandshakeSuite::testHelloEmptyPublicKeySendsErrorV1()
     using namespace dqvn;
 
     // A hello with no publicKey cannot prove the identity it claims.  The
-    // dialer refuses it as an invalid payload (28) rather than letting the
+    // dialer refuses it as an invalid payload (108) rather than letting the
     // key loader's exception end the attempt without a word, and the id it
     // names is valid so the peer is told why.
     LoopbackListener listener;
@@ -1550,7 +1550,7 @@ OutboundHandshakeSuite::testHelloEmptyPublicKeySendsErrorV1()
     CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal is the payload check: " + log,
-        log.find("[28]") != std::string::npos);
+        log.find("[108]") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal names the missing publicKey: " + log,
         log.find("no publicKey") != std::string::npos);
@@ -1607,7 +1607,7 @@ OutboundHandshakeSuite::testHelloMalformedPublicKeySendsErrorV1()
     CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal is the payload check: " + log,
-        log.find("[28]") != std::string::npos);
+        log.find("[108]") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal names the unparseable publicKey: " + log,
         log.find("not a valid Ed25519 public key PEM") != std::string::npos);
@@ -1630,7 +1630,7 @@ OutboundHandshakeSuite::testHelloNetworkMismatchSendsErrorV1()
 
     // A node that answers for a different network cannot be part of this one.
     // The dialer validates the network parameters it was configured with and
-    // reports the incompatibility as ERR_NETWORK_MISMATCH (40) before
+    // reports the incompatibility as ERR_NETWORK_MISMATCH (200) before
     // closing.
     LoopbackListener listener;
     ComponentState server_state = make_state("N_peerothernet1");
@@ -1667,7 +1667,7 @@ OutboundHandshakeSuite::testHelloNetworkMismatchSendsErrorV1()
     CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal is the network check: " + log,
-        log.find("[40]") != std::string::npos);
+        log.find("[200]") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal names both networks: " + log,
         log.find("local=\"test\"") != std::string::npos
@@ -1692,7 +1692,7 @@ OutboundHandshakeSuite::testHelloMissingNetworkParamsSendsErrorV1()
 
     // networkParams is required in a nodeHello_v1: a peer that omits it
     // cannot be shown to belong to the same network.  The refusal carries
-    // ERR_NETWORK_MISMATCH (40), as the listening node's check does, rather
+    // ERR_NETWORK_MISMATCH (200), as the listening node's check does, rather
     // than escaping as an unnumbered JSON exception.
     LoopbackListener listener;
     ComponentState server_state = make_state("N_peernoparams1");
@@ -1725,7 +1725,7 @@ OutboundHandshakeSuite::testHelloMissingNetworkParamsSendsErrorV1()
     CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal is the network check: " + log,
-        log.find("[40]") != std::string::npos);
+        log.find("[200]") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal names the missing parameters: " + log,
         log.find("missing or has empty networkParams") != std::string::npos);
@@ -1781,7 +1781,7 @@ OutboundHandshakeSuite::testHelloWithMalformedIdSendsNoFrame()
     CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal is the id check: " + log,
-        log.find("[33]") != std::string::npos);
+        log.find("[113]") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE("the refusal names the malformed id: " + log,
                            log.find("X_bad") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE(
@@ -1799,7 +1799,7 @@ OutboundHandshakeSuite::testNonHelloAnswerSendsNoFrame()
     // The dialed peer answers with a well-formed message that is not a hello
     // at all.  This manager reads only the hello's payload id, so it has no
     // identity to address; the refusal is classified as
-    // ERR_ID_TYPE_MISMATCH (34) in the log and the connection closes without
+    // ERR_ID_TYPE_MISMATCH (114) in the log and the connection closes without
     // a frame.
     LoopbackListener listener;
     ComponentState server_state = make_state("N_peernonhello1");
@@ -1836,7 +1836,7 @@ OutboundHandshakeSuite::testNonHelloAnswerSendsNoFrame()
         log.find("expected hello, got ping_v1") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal is ERR_ID_TYPE_MISMATCH: " + log,
-        log.find("[34]") != std::string::npos);
+        log.find("[114]") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE(
         "no frame may be addressed to an id this manager never read",
         !reply.received);

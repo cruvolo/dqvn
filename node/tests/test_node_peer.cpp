@@ -419,7 +419,7 @@ public:
     }
 
     // Shared setup for network mismatch tests: connect, drain hello, send a
-    // mismatched nodeHello, and verify error_v1 with errorNum=40 followed by
+    // mismatched nodeHello, and verify error_v1 with errorNum=200 followed by
     // goodbye_v1.  `network_params` is a modified version of the default.
     void do_network_mismatch_test(const nlohmann::json& network_params,
                                   const std::string& expected_log_fragment)
@@ -441,7 +441,7 @@ public:
         client.send_line(
             make_node_hello_with_network(network_params, nullptr));
 
-        // Verify the error_v1 response has errorNum=40 (ERR_NETWORK_MISMATCH).
+        // Verify the error_v1 response has errorNum=200 (ERR_NETWORK_MISMATCH).
         nlohmann::json err_payload;
         try {
             err_payload = recv_error_and_goodbye(client);
@@ -449,7 +449,7 @@ public:
             CPPUNIT_FAIL(std::string("expected error_v1+goodbye_v1, got: ")
                          + e.what());
         }
-        CPPUNIT_ASSERT_EQUAL(40, err_payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(200, err_payload.at("errorNum").get<int>());
         CPPUNIT_ASSERT(contains(err_payload.at("errorMsg").get<std::string>(),
                                 expected_log_fragment));
 
@@ -831,10 +831,10 @@ public:
         client.recv_line();
         client.send_line(make_node_hello_as("N_pinnednodeid", other_key));
 
-        // ERR_NODE_AUTH_FAIL (43) followed by goodbye_v1 with shouldReconnect
+        // ERR_NODE_AUTH_FAIL (203) followed by goodbye_v1 with shouldReconnect
         // false: a key mismatch is not a transient condition worth redialing.
         const auto [err, goodbye] = recv_error_and_goodbye_payloads(client);
-        CPPUNIT_ASSERT_EQUAL(43, err.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(203, err.at("errorNum").get<int>());
         CPPUNIT_ASSERT_EQUAL(false, goodbye.at("shouldReconnect").get<bool>());
 
         CPPUNIT_ASSERT(proc.wait_for_output(
@@ -870,10 +870,10 @@ public:
         client.send_line(make_node_hello_signed_by_other(
             "N_forgednodeid", presented_key, signing_key));
 
-        // ERR_SIGNATURE_MISMATCH (27): the payload's key did not sign the
+        // ERR_SIGNATURE_MISMATCH (107): the payload's key did not sign the
         // frame.  The connection is refused and no identity is pinned.
         const auto [err, goodbye] = recv_error_and_goodbye_payloads(client);
-        CPPUNIT_ASSERT_EQUAL(27, err.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(107, err.at("errorNum").get<int>());
         CPPUNIT_ASSERT_EQUAL(false, goodbye.at("shouldReconnect").get<bool>());
 
         CPPUNIT_ASSERT(proc.wait_for_output(
@@ -921,7 +921,7 @@ public:
         impostor.send_line(make_node_hello_as("N_victimnodeid", impostor_key));
 
         const auto [err, goodbye] = recv_error_and_goodbye_payloads(impostor);
-        CPPUNIT_ASSERT_EQUAL(43, err.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(203, err.at("errorNum").get<int>());
         CPPUNIT_ASSERT_EQUAL(false, goodbye.at("shouldReconnect").get<bool>());
 
         // No duplicate was resolved: the genuine connection was not closed.

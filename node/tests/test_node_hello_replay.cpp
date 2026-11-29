@@ -170,7 +170,7 @@ HelloReplaySuite::testNodeHelloReplayRefused()
     replay.send_line(hello);
 
     // Refused as a duplicate: the msgId was accepted once already.
-    CPPUNIT_ASSERT(proc.wait_for_output("rejected: [30]", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output("rejected: [110]", 3000));
     CPPUNIT_ASSERT(proc.wait_for_output("was already seen", 3000));
 
     // The replay gets no frame at all: no error_v1, no goodbye_v1, just a
@@ -218,7 +218,7 @@ HelloReplaySuite::testClientHelloReplayRefused()
     replay.recv_line();
     replay.send_line(hello);
 
-    CPPUNIT_ASSERT(proc.wait_for_output("rejected: [30]", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output("rejected: [110]", 3000));
     CPPUNIT_ASSERT_MESSAGE(
         "a replayed client hello was answered with a frame",
         !replay.try_recv_line(500).has_value());
@@ -263,7 +263,7 @@ HelloReplaySuite::testHelloNonceReplayRefused()
     replay.recv_line();
     replay.send_line(nonce_replay);
 
-    CPPUNIT_ASSERT(proc.wait_for_output("rejected: [31]", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output("rejected: [111]", 3000));
     CPPUNIT_ASSERT_MESSAGE(
         "a hello replaying a nonce was answered with a frame",
         !replay.try_recv_line(500).has_value());
@@ -303,7 +303,7 @@ HelloReplaySuite::testRejectedHelloDoesNotEnterHistory()
     forged.recv_line();
     forged.send_line(forged_hello);
     const auto [err, goodbye] = recv_error_and_goodbye_payloads(forged);
-    CPPUNIT_ASSERT_EQUAL(27, err.at("errorNum").get<int>());
+    CPPUNIT_ASSERT_EQUAL(107, err.at("errorNum").get<int>());
     CPPUNIT_ASSERT_EQUAL(false, goodbye.at("shouldReconnect").get<bool>());
 
     // The genuine frame carries the same msgId and nonce.  It is accepted.

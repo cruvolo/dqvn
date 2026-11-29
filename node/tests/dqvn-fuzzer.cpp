@@ -2855,28 +2855,28 @@ static const HelloMutationCase kHelloMutations[] = {
     { "id underscore in body",           "", HE_SILENT, -1, -1 },
     { "id embedded NUL",                 "", HE_SILENT, -1, -1 },
     { "id 10000 chars",                  "", HE_SILENT, -1, -1 },
-    { "node id in clientHello",          "clientHello_v1", HE_ERROR, 34, -1 },
-    { "client id in nodeHello",          "nodeHello_v1", HE_ERROR, 34, -1 },
+    { "node id in clientHello",          "clientHello_v1", HE_ERROR, 114, -1 },
+    { "client id in nodeHello",          "nodeHello_v1", HE_ERROR, 114, -1 },
     { "publicKey absent",                "", HE_SILENT, -1, -1 },
     { "publicKey null",                  "", HE_SILENT, -1, -1 },
     { "publicKey number",                "", HE_SILENT, -1, -1 },
     { "publicKey array",                 "", HE_SILENT, -1, -1 },
     { "publicKey object",                "", HE_SILENT, -1, -1 },
-    { "networkParams absent",            "nodeHello_v1", HE_ERROR, 28, 40 },
-    { "networkParams null",              "nodeHello_v1", HE_ERROR, 28, 40 },
-    { "networkParams empty object",      "nodeHello_v1", HE_ERROR, 28, 40 },
-    { "networkParams string",            "nodeHello_v1", HE_ERROR, 28, 40 },
-    { "networkParams incompatible name", "nodeHello_v1", HE_ERROR, 40, -1 },
-    { "networkParams bucketSize_min",    "nodeHello_v1", HE_ERROR, 40, -1 },
-    { "networkParams numBuckets",        "nodeHello_v1", HE_ERROR, 40, -1 },
-    { "hashProfile algorithm",           "nodeHello_v1", HE_ERROR, 40, -1 },
-    { "hashProfile version",             "nodeHello_v1", HE_ERROR, 40, -1 },
-    { "hashProfile iterations",          "nodeHello_v1", HE_ERROR, 40, -1 },
-    { "hashProfile memory_mib",          "nodeHello_v1", HE_ERROR, 40, -1 },
-    { "hashProfile parallelism",         "nodeHello_v1", HE_ERROR, 40, -1 },
-    { "hashProfile salt",                "nodeHello_v1", HE_ERROR, 40, -1 },
-    { "hashProfile first_year",          "nodeHello_v1", HE_ERROR, 40, -1 },
-    { "hashProfile last_year",           "nodeHello_v1", HE_ERROR, 40, -1 },
+    { "networkParams absent",            "nodeHello_v1", HE_ERROR, 108, 200 },
+    { "networkParams null",              "nodeHello_v1", HE_ERROR, 108, 200 },
+    { "networkParams empty object",      "nodeHello_v1", HE_ERROR, 108, 200 },
+    { "networkParams string",            "nodeHello_v1", HE_ERROR, 108, 200 },
+    { "networkParams incompatible name", "nodeHello_v1", HE_ERROR, 200, -1 },
+    { "networkParams bucketSize_min",    "nodeHello_v1", HE_ERROR, 200, -1 },
+    { "networkParams numBuckets",        "nodeHello_v1", HE_ERROR, 200, -1 },
+    { "hashProfile algorithm",           "nodeHello_v1", HE_ERROR, 200, -1 },
+    { "hashProfile version",             "nodeHello_v1", HE_ERROR, 200, -1 },
+    { "hashProfile iterations",          "nodeHello_v1", HE_ERROR, 200, -1 },
+    { "hashProfile memory_mib",          "nodeHello_v1", HE_ERROR, 200, -1 },
+    { "hashProfile parallelism",         "nodeHello_v1", HE_ERROR, 200, -1 },
+    { "hashProfile salt",                "nodeHello_v1", HE_ERROR, 200, -1 },
+    { "hashProfile first_year",          "nodeHello_v1", HE_ERROR, 200, -1 },
+    { "hashProfile last_year",           "nodeHello_v1", HE_ERROR, 200, -1 },
     { "networkParams extra nested fields", "nodeHello_v1", HE_ACCEPT, -1, -1 },
     { "listeningOn empty array",         "nodeHello_v1", HE_SILENT, -1, -1 },
     { "listeningOn string",              "nodeHello_v1", HE_SILENT, -1, -1 },
@@ -2885,7 +2885,7 @@ static const HelloMutationCase kHelloMutations[] = {
     { "listeningOn very long address",   "nodeHello_v1", HE_ACCEPT, -1, -1 },
     // The forged-key case has two dispatch paths, and the listener branches
     // treat them differently today: the client branch closes in silence, the
-    // node branch answers with error 27 and a goodbye.  Name each explicitly
+    // node branch answers with error 107 and a goodbye.  Name each explicitly
     // so both are always exercised.
     { "publicKey other Ed25519 key (nodeHello)", "nodeHello_v1", HE_SILENT, -1, -1 },
     { "publicKey other Ed25519 key (clientHello)", "clientHello_v1", HE_SILENT, -1, -1 },
@@ -3617,7 +3617,7 @@ test_established_policy(const ParsedTarget& target)
                     r.description = "second hello on an established link";
                 }
                 stream->send_line(sent);
-                ok = expect_error_keep_link(*stream, who, { 46 }, why);
+                ok = expect_error_keep_link(*stream, who, { 206 }, why);
                 break;
             }
             case 5: { // Frame over the 1 MiB maximum, terminated by LF
@@ -3668,7 +3668,7 @@ test_established_policy(const ParsedTarget& target)
                 switch (variant) {
                     case 8:
                         nonce = "";
-                        codes = { 26 };
+                        codes = { 106 };
                         desc = "nonce empty";
                         break;
                     case 9: {
@@ -3678,7 +3678,7 @@ test_established_policy(const ParsedTarget& target)
                         std::vector<uint8_t> bytes(1);
                         bytes[0] = rand_byte();
                         nonce = dqvn::Base64::encode_urlsafe(bytes);
-                        codes = { 5, 31 };
+                        codes = { 5, 111 };
                         desc = "nonce 1 byte";
                         break;
                     }
@@ -3687,7 +3687,7 @@ test_established_policy(const ParsedTarget& target)
                         for (std::size_t i = 0; i < bytes.size(); ++i)
                             bytes[i] = rand_byte();
                         nonce = dqvn::Base64::encode_urlsafe(bytes);
-                        codes = { 5, 31 };
+                        codes = { 5, 111 };
                         desc = "nonce 15 bytes";
                         break;
                     }
@@ -3696,13 +3696,13 @@ test_established_policy(const ParsedTarget& target)
                         for (std::size_t i = 0; i < bytes.size(); ++i)
                             bytes[i] = rand_byte();
                         nonce = dqvn::Base64::encode_urlsafe(bytes);
-                        codes = { 5, 31 };
+                        codes = { 5, 111 };
                         desc = "nonce 17 bytes";
                         break;
                     }
                     case 12:
                         nonce = "!!!" + rand_alphanum(20) + "!!!";
-                        codes = { 5, 31 };
+                        codes = { 5, 111 };
                         desc = "nonce is not base64";
                         break;
                     default: {
@@ -3713,7 +3713,7 @@ test_established_policy(const ParsedTarget& target)
                             dqvn::Base64::encode_urlsafe(bytes);
                         nonce = canonical.substr(0, 8) + " "
                             + canonical.substr(8);
-                        codes = { 5, 31 };
+                        codes = { 5, 111 };
                         desc = "nonce has whitespace padding";
                         break;
                     }
@@ -3727,7 +3727,7 @@ test_established_policy(const ParsedTarget& target)
             case 14: { // Malformed msgId (task 16)
                 // The grammar is 1-128 printable ASCII characters other than
                 // '|' (protocol.md "Header"), and a violation is reported as
-                // ERR_MESSAGEID_INVALID (30).  The signature is rebuilt over
+                // ERR_MESSAGEID_INVALID (110).  The signature is rebuilt over
                 // the chosen id, so the grammar is the only defect.
                 std::string msg_id;
                 switch (rand_int(0, 5)) {
@@ -3759,7 +3759,7 @@ test_established_policy(const ParsedTarget& target)
                 sent = frame_with_header_field(
                     make_ping_frame(who, next_ping_id(), node_id), "msgId", msg_id, *who.keypair);
                 stream->send_line(sent);
-                ok = expect_error_keep_link(*stream, who, { 30 }, why);
+                ok = expect_error_keep_link(*stream, who, { 110 }, why);
                 break;
             }
             case 15: { // Broadcast with a concrete dest (task 17)
@@ -3768,7 +3768,7 @@ test_established_policy(const ParsedTarget& target)
                 sent = make_qso_frame(who, other_id);
                 stream->send_line(sent);
                 r.description = "broadcast qso_v1 with dest " + other_id;
-                ok = expect_error_keep_link(*stream, who, { 5, 29, 33 }, why);
+                ok = expect_error_keep_link(*stream, who, { 5, 109, 113 }, why);
                 break;
             }
             case 16: { // Task 8 seenBy poisoning of the history
@@ -3803,8 +3803,8 @@ test_established_policy(const ParsedTarget& target)
                         stream->send_line(genuine);
                         std::vector<WireResponse> seen;
                         wait_for_type(*stream, "error_v1", 1200, &seen);
-                        if (!first_error_in(seen, { 30 })) {
-                            why = "true duplicate was not refused with 30; "
+                        if (!first_error_in(seen, { 110 })) {
+                            why = "true duplicate was not refused with 110; "
                                   "observed " + describe_frames(seen);
                             ok = false;
                         } else if (!link_answers_ping(*stream, who,

@@ -207,7 +207,7 @@ OutboundValidationSuite::testSrcMismatchRejected()
     server_thread.join();
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
         "a message claiming another src must be refused with ERR_SRC_MISMATCH",
-        29, error_num.load());
+        109, error_num.load());
 
     mgr->stop();
     listener.acceptor().close();

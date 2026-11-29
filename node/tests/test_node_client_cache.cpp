@@ -182,7 +182,7 @@ public:
 
     // Connect with the standard keypair (which succeeds), then connect a
     // second time with a DIFFERENT keypair on the same client id.  The second
-    // connection must be rejected with ERR_CLIENT_AUTH_FAIL (42).
+    // connection must be rejected with ERR_CLIENT_AUTH_FAIL (202).
     void testReconnectDifferentKey()
     {
         // Generate a keypair distinct from test_keypair().
@@ -217,7 +217,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
 
         // Second connection: send a clientHello signed with a different
-        // keypair.  The node must reject it with ERR_CLIENT_AUTH_FAIL (42).
+        // keypair.  The node must reject it with ERR_CLIENT_AUTH_FAIL (202).
         {
             TcpClient client(AF_INET, kTestPort);
             CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
@@ -228,7 +228,7 @@ public:
             client.send_line(
                 make_hello_frame("clientHello_v1", wrong_kp));
 
-            // Expect error_v1 with errorNum=42 (ERR_CLIENT_AUTH_FAIL).
+            // Expect error_v1 with errorNum=202 (ERR_CLIENT_AUTH_FAIL).
             std::string response = client.recv_line();
             nlohmann::json hdr = nlohmann::json::parse(response);
             CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
@@ -240,7 +240,7 @@ public:
             const nlohmann::json payload =
                 nlohmann::json::parse(
                     ::std::string(raw.begin(), raw.end()));
-            CPPUNIT_ASSERT_EQUAL(42,
+            CPPUNIT_ASSERT_EQUAL(202,
                                  payload.at("errorNum").get<int>());
 
             // Expect goodbye_v1 after the error.
@@ -413,7 +413,7 @@ public:
     // not be able to register a subscription: the entry would be keyed to a
     // connection that is never cleaned up as a client, so it would leak, and
     // the node would deliver a client's notices to a relaying node.  The
-    // request is refused with ERR_UNEXPECTED_MSG_TYPE (46) and no
+    // request is refused with ERR_UNEXPECTED_MSG_TYPE (206) and no
     // subscription is recorded.
     void testNodeConnectionSubscribeReqRefused()
     {
@@ -443,7 +443,7 @@ public:
 
         // The node answers with error_v1 carrying ERR_UNEXPECTED_MSG_TYPE.
         const ::nlohmann::json err = recv_and_decode_payload(node);
-        CPPUNIT_ASSERT_EQUAL(46, err.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(206, err.at("errorNum").get<int>());
         CPPUNIT_ASSERT_EQUAL(msg.header().msgId,
                              err.at("inResponseTo").get<::std::string>());
 
@@ -493,9 +493,9 @@ public:
 
         // The node refuses the hello: the id is a valid node id, so the
         // answer says it names the wrong kind of component --
-        // ERR_ID_TYPE_MISMATCH (34) -- followed by a goodbye_v1.
+        // ERR_ID_TYPE_MISMATCH (114) -- followed by a goodbye_v1.
         const auto both = recv_error_and_goodbye_payloads(client);
-        CPPUNIT_ASSERT_EQUAL(34, both.first.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(114, both.first.at("errorNum").get<int>());
 
         client.close();
         proc.stop(2000);
@@ -747,7 +747,7 @@ ClientHelloValidationSuite::testForgedSignatureRejected()
 
     // The log names the failure and its protocol error number.
     CPPUNIT_ASSERT(proc.wait_for_output(
-        "clientHello_v1 from C_forgedclient failed validation: [27] "
+        "clientHello_v1 from C_forgedclient failed validation: [107] "
         "Signature does not match source key",
         3000));
     CPPUNIT_ASSERT(proc.wait_for_output(
@@ -762,7 +762,7 @@ ClientHelloValidationSuite::testForgedSignatureRejected()
     // The id is still free and no key is pinned for it.  The genuine client
     // (the shared test keypair) establishes and is pinned.  Before the fix the
     // forged hello was accepted and pinned presented_key, so this hello was
-    // refused with ERR_CLIENT_AUTH_FAIL (42).
+    // refused with ERR_CLIENT_AUTH_FAIL (202).
     TcpClient genuine(AF_INET, kTestPort);
     CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
     genuine.recv_line(3000);
