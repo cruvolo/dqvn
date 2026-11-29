@@ -927,6 +927,29 @@ with a `|` in `msgId` and assert the chosen code and node survival.
 
 **Related:** Task 28.
 
+User decisions:
+
+ 1. Extend the definition of `ERR_MESSAGEID_INVALID` for this case.
+ 2. Let's make msgId printing ASCII excluding the `|` pipe character.  So `'!' <= c && c <= '~' && c != '|'`
+ 3. Limit msgId to 128 characters
+
+***Status:*** DONE
+
+Implementation notes: `is_valid_msg_id()` (declared in `lib/include/Message.h`, defined in `lib/src/Message.cpp`)
+implements the decided grammar: 1 to `kMsgIdMaxLength` (128) characters, each `'!' <= c && c <= '~' && c != '|'`.
+`validate_common()` calls it first for every inbound and outgoing message and reports
+`ERR_MESSAGEID_INVALID` (30), whose description and `protocol.md` table entry now cover a malformed id as well
+as a reused one.  `ErrorPayload::validate()` and `GoodbyePayload::validate()` hold `origin` to a valid component
+id and, when present, `inResponseTo` to the msgId grammar; the error detail renders untrusted bytes as `?` and
+truncates long values, so a control character or a 10k-character id cannot forge or inflate a log line or an
+`errorMsg`.  The reply senders in `node/src/PeerConnection.cpp` and `lib/src/OutboundConnectionManager.cpp`
+drop an invalid `inResponseTo` instead of echoing it: an invalid payload would make the reply itself fail
+outgoing validation, which is a fatal error for the node.  Tests: `lib/tests/test_message_header_validation.cpp`
+gained the msgId grammar, generated-id, outgoing-path, and reply-payload cases; the new
+`node/tests/test_node_msg_id.cpp` sends signed established-state frames with empty, piped, LF, NUL, spaced,
+non-ASCII, and over-long msgIds, asserts 30 with a null `inResponseTo`, then proves the connection and the node
+survive; the fuzzer's established-policy msgId case now covers the same variants and expects 30.
+
 ---
 
 ### 17. dest is not enforced against message semantics or the receiver
