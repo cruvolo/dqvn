@@ -3712,12 +3712,42 @@ test_established_policy(const ParsedTarget& target)
                 ok = expect_error_keep_link(*stream, who, codes, why);
                 break;
             }
-            case 14: { // Empty msgId (task 16)
+            case 14: { // Malformed msgId (task 16)
+                // The grammar is 1-128 printable ASCII characters other than
+                // '|' (protocol.md "Header"), and a violation is reported as
+                // ERR_MESSAGEID_INVALID (30).  The signature is rebuilt over
+                // the chosen id, so the grammar is the only defect.
+                std::string msg_id;
+                switch (rand_int(0, 5)) {
+                    case 0:
+                        msg_id = "";
+                        r.description = "empty msgId";
+                        break;
+                    case 1:
+                        msg_id = "fuzz|pipe|" + rand_alphanum(8);
+                        r.description = "msgId containing '|'";
+                        break;
+                    case 2:
+                        msg_id = std::string(dqvn::kMsgIdMaxLength + 1, 'a');
+                        r.description = "msgId over the 128-character limit";
+                        break;
+                    case 3:
+                        msg_id = "fuzz\nline" + rand_alphanum(4);
+                        r.description = "msgId containing LF";
+                        break;
+                    case 4:
+                        msg_id = "fuzz id " + rand_alphanum(4);
+                        r.description = "msgId containing a space";
+                        break;
+                    default:
+                        msg_id = "\xc3\xa9" "fuzz" + rand_alphanum(4);
+                        r.description = "msgId with a non-ASCII character";
+                        break;
+                }
                 sent = frame_with_header_field(
-                    make_ping_frame(who, next_ping_id()), "msgId", "", *who.keypair);
+                    make_ping_frame(who, next_ping_id()), "msgId", msg_id, *who.keypair);
                 stream->send_line(sent);
-                r.description = "empty msgId";
-                ok = expect_error_keep_link(*stream, who, { 5, 33 }, why);
+                ok = expect_error_keep_link(*stream, who, { 30 }, why);
                 break;
             }
             case 15: { // Broadcast with a concrete dest (task 17)

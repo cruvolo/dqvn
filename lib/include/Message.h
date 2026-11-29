@@ -9,6 +9,7 @@
 #include "MessageHistory.h"
 #include "crypto/KeyPair.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -50,6 +51,26 @@ namespace dqvn
         nlohmann::json to_json() const;
         static MsgHeader from_json(const nlohmann::json& j);
     };
+
+    // The maximum length of a message id in bytes (protocol.md "Header").
+    constexpr std::size_t kMsgIdMaxLength = 128;
+
+    // True when `msg_id` is a valid start-of-message id per protocol.md
+    // "Header": 1 to kMsgIdMaxLength characters, each a printable ASCII
+    // character other than '|'.  The empty id, an over-long id, any control
+    // character or non-ASCII byte, a space, and a '|' are all false.
+    //
+    // The pipe is excluded because msgId is the first field of the
+    // pipe-separated signature input (msgId|msgType|src|...): a pipe in the
+    // value would make that input ambiguous between two different messages.
+    // Printable ASCII is required because msgId is used as a message-history
+    // key, written to logs, and echoed in an error_v1's inResponseTo, so a
+    // CR/LF or other control character could forge or split a log line.  The
+    // rule is deliberately minimal (not a fixed structure such as
+    // "originator_timestamp_random") so other implementations' unique-id
+    // schemes interoperate; structure may be fixed in a later protocol
+    // version.
+    bool is_valid_msg_id(const std::string& msg_id);
 
     // Abstract base for every message payload type.  Subclasses implement
     // msg_type() (the wire-format msgType string), semantics() (how the message
@@ -467,10 +488,10 @@ namespace dqvn
                                int max_ttl = 0);
 
     private:
-        // Checks shared by the incoming and outgoing validators: loopback, id syntax, ttl, issuedAt and expiresAt
-        // bounds, the nonce (present, base64, decoding to exactly 16 bytes), and the payload.  `check_clock` adds
-        // the wall-clock skew and expiry window, which apply to a message received here and to one this component
-        // originated, but not to one it is merely relaying.
+        // Checks shared by the incoming and outgoing validators: the msgId grammar, loopback, id syntax, ttl,
+        // issuedAt and expiresAt bounds, the nonce (present, base64, decoding to exactly 16 bytes), and the
+        // payload.  `check_clock` adds the wall-clock skew and expiry window, which apply to a message received
+        // here and to one this component originated, but not to one it is merely relaying.
         void validate_common(int max_clock_skew, bool check_clock) const;
 
         // Private default constructor: only used by deserialize() when the

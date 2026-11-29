@@ -114,6 +114,24 @@ opt_integer(const nlohmann::json& j, const char* key, const char* what, T dflt)
 } // namespace
 
 // ---------------------------------------------------------------------------
+// Message ids
+// ---------------------------------------------------------------------------
+
+bool
+is_valid_msg_id(const std::string& msg_id)
+{
+    // One to kMsgIdMaxLength characters, each printable ASCII other than '|';
+    // see the declaration in Message.h for why the grammar is this shape.
+    if (msg_id.empty() || msg_id.size() > kMsgIdMaxLength)
+        return false;
+    for (const char c : msg_id) {
+        if (!(c >= '!' && c <= '~' && c != '|'))
+            return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // MsgHeader
 // ---------------------------------------------------------------------------
 
@@ -372,6 +390,44 @@ invalid_id_detail(const std::string& field, const std::string& value)
            "(\"N_\" for a node, \"C_\" for a client, then 1-32 alphanumeric characters)";
 }
 
+// Render an untrusted value for an error detail.  The detail is logged and
+// sent to the peer in error_v1, and the value (a msgId or an error payload's
+// origin, say) is attacker-controlled and may hold CR/LF, other control bytes,
+// ESC sequences, or arbitrary bytes.  Every byte outside printable ASCII
+// therefore becomes '?', which stops the detail from forging or splitting a
+// log line or driving a terminal, and the rendering is cut at `max_show`
+// characters with "..." appended, so a huge value cannot inflate a log entry
+// or an error frame.  The quoted value is for diagnosis only: the rest of the
+// detail says what the field should have been.
+std::string
+render_untrusted(const std::string& value, std::size_t max_show = 80)
+{
+    std::string shown;
+    const std::size_t count = std::min(value.size(), max_show);
+    shown.reserve(count + 3);
+    for (std::size_t i = 0; i < count; ++i) {
+        const unsigned char u = static_cast<unsigned char>(value[i]);
+        shown += (u < 0x20 || u > 0x7e) ? '?' : value[i];
+    }
+    if (value.size() > max_show)
+        shown += "...";
+    return shown;
+}
+
+// The detail for a msgId that failed validation: the field, the value
+// (rendered safely), its length, and the grammar, so a log or a peer's error
+// report says which field was wrong and why.  The value may be longer than the
+// limit or hold bytes that are not printable ASCII, which is exactly what the
+// rendering and the length report exist for.
+std::string
+invalid_msg_id_detail(const std::string& value)
+{
+    return "msgId \"" + render_untrusted(value) + "\" (" + std::to_string(value.size())
+           + " characters) is not a valid message id "
+           "(1-" + std::to_string(kMsgIdMaxLength)
+           + " printable ASCII characters other than '|')";
+}
+
 // The detail for a hello publicKey that failed validation: names the message
 // type, reports why the PEM cannot be used, and states the algorithm rule, so
 // the log says both what was wrong and what a hello must carry.
@@ -612,8 +668,20 @@ ErrorPayload::from_json(const nlohmann::json& j)
 std::string
 ErrorPayload::validate() const
 {
+    // origin is an id this payload carries on the wire, and it is written to
+    // logs and acted on as a peer id, so it must be a valid component id, not
+    // merely a non-empty string.
     if (origin.empty())
         return "error_v1: origin is empty";
+    if (!is_valid_id(origin))
+        return "error_v1: origin \"" + render_untrusted(origin) + "\" is not a valid component id";
+    // inResponseTo may be absent (an error with no message to correlate, such
+    // as a framing failure), but when present it must satisfy the msgId
+    // grammar: it is attacker-supplied and is echoed into logs.
+    if (!inResponseTo.empty() && !is_valid_msg_id(inResponseTo)) {
+        return "error_v1: inResponseTo \"" + render_untrusted(inResponseTo)
+               + "\" is not a valid message id";
+    }
     if (errorMsg.empty())
         return "error_v1: errorMsg is empty";
     if (errorNum == 0)
@@ -655,8 +723,16 @@ GoodbyePayload::from_json(const nlohmann::json& j)
 std::string
 GoodbyePayload::validate() const
 {
+    // As for error_v1: origin must be a valid component id, and
+    // inResponseTo, when present, must satisfy the msgId grammar.
     if (origin.empty())
         return "goodbye_v1: origin is empty";
+    if (!is_valid_id(origin))
+        return "goodbye_v1: origin \"" + render_untrusted(origin) + "\" is not a valid component id";
+    if (!inResponseTo.empty() && !is_valid_msg_id(inResponseTo)) {
+        return "goodbye_v1: inResponseTo \"" + render_untrusted(inResponseTo)
+               + "\" is not a valid message id";
+    }
     return "";
 }
 
@@ -1340,6 +1416,16 @@ Message::validate_outgoing(const std::string& local_id,
 void
 Message::validate_common(int max_clock_skew, bool check_clock) const
 {
+    // msgId must satisfy the grammar protocol.md "Header" defines.  It is the
+    // first field of the pipe-separated signature input, so a '|' in the value
+    // would make that input ambiguous; it is also a message-history key, a log
+    // field, and the value an error_v1 echoes in inResponseTo, so a control
+    // character could forge a log line.  Refuse it here, before any of those
+    // uses, for every inbound and outgoing message.
+    if (!is_valid_msg_id(header_.msgId)) {
+        throw ProtocolException(ERR_MESSAGEID_INVALID, invalid_msg_id_detail(header_.msgId));
+    }
+
     // The message must not be addressed to itself (loopback), unless the
     // destination is the broadcast wildcard.
     if (header_.dest != "*" && header_.src == header_.dest) {

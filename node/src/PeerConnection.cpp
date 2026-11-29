@@ -33,6 +33,25 @@
 namespace dqvn::node
 {
 
+namespace
+{
+    // The inResponseTo value to put in a reply: the offending frame's msgId
+    // when that is a valid message id, and empty otherwise.  The msgId comes
+    // from a peer and may be malformed (a frame refused for its msgId, in
+    // particular, carries exactly such a value), and ErrorPayload and
+    // GoodbyePayload hold inResponseTo to the same grammar.  Echoing an
+    // invalid id would make this node's own reply fail validate_outgoing()
+    // -- which is a fatal error -- and would copy the peer's bytes into a
+    // payload this node sends.  Empty is always allowed, so the reply still
+    // goes out and the peer is told the error number; the grammar problem is
+    // already in the error detail.
+    std::string
+    safe_in_response_to(const std::string& msg_id)
+    {
+        return dqvn::is_valid_msg_id(msg_id) ? msg_id : std::string();
+    }
+}
+
 PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
                                NodeState& node,
                                dqvn::PeerCache& cache,
@@ -1691,10 +1710,19 @@ PeerConnection::send_error_v1(const std::string& in_response_to,
         return;
     }
 
+    // Echo the peer's msgId only when it is a valid message id; see
+    // safe_in_response_to().
+    const std::string correlated_id = safe_in_response_to(in_response_to);
+    if (correlated_id != in_response_to) {
+        Log::warn() << "connection " << origin_
+                    << ": dropping malformed inResponseTo msgId for error_v1 (err="
+                    << error_num << ")";
+    }
+
     try {
         auto payload = std::make_unique<ErrorPayload>();
         payload->origin = node_.id();
-        payload->inResponseTo = in_response_to;
+        payload->inResponseTo = correlated_id;
         payload->errorNum = error_num;
         payload->errorMsg = dqvn::sanitize_utf8(error_msg);
 
@@ -1703,7 +1731,7 @@ PeerConnection::send_error_v1(const std::string& in_response_to,
 
         Log::info() << "connection " << origin_
                     << ": sending error_v1 (err=" << error_num << " \""
-                    << error_msg << "\") in response to " << in_response_to;
+                    << error_msg << "\") in response to " << correlated_id;
 
         send_message(msg);
     } catch (const std::exception& e) {
@@ -1741,10 +1769,19 @@ PeerConnection::send_error_and_goodbye_and_close(
     // torn down.  Wrap in try-catch because the error message may contain
     // bytes from a malformed frame that survive sanitize_utf8 or slip through
     // other fields.
+    //
+    // The msgId is only echoed when it is a valid message id; see
+    // safe_in_response_to().  The goodbye below is given the same value.
+    const std::string correlated_id = safe_in_response_to(in_response_to);
+    if (correlated_id != in_response_to) {
+        Log::warn() << "connection " << origin_
+                    << ": dropping malformed inResponseTo msgId for the reply (err="
+                    << error_num << ")";
+    }
     try {
         auto payload = std::make_unique<ErrorPayload>();
         payload->origin = node_.id();
-        payload->inResponseTo = in_response_to;
+        payload->inResponseTo = correlated_id;
         payload->errorNum = error_num;
         payload->errorMsg = dqvn::sanitize_utf8(error_msg);
 
@@ -1753,7 +1790,7 @@ PeerConnection::send_error_and_goodbye_and_close(
 
         Log::info() << "connection " << origin_
                     << ": sending error_v1 (err=" << error_num << " \""
-                    << error_msg << "\") in response to " << in_response_to;
+                    << error_msg << "\") in response to " << correlated_id;
 
         send_message(msg);
     } catch (const std::exception& e) {
@@ -1761,7 +1798,7 @@ PeerConnection::send_error_and_goodbye_and_close(
                     << ": failed to serialize error_v1: " << e.what();
     }
 
-    send_goodbye_and_close(goodbye_reason, shouldReconnect, in_response_to);
+    send_goodbye_and_close(goodbye_reason, shouldReconnect, correlated_id);
 }
 
 void
@@ -1794,17 +1831,27 @@ PeerConnection::send_goodbye_and_close(const std::string& reason,
         return;
     }
 
+    // Echo the peer's msgId only when it is a valid message id; see
+    // safe_in_response_to().  A value the caller already sanitized passes
+    // through unchanged.
+    const std::string correlated_id = safe_in_response_to(in_response_to);
+    if (correlated_id != in_response_to) {
+        Log::warn() << "connection " << origin_
+                    << ": dropping malformed inResponseTo msgId for goodbye_v1"
+                    << " (reason=\"" << reason << "\")";
+    }
+
     Log::info() << "connection " << origin_
                 << ": sending goodbye_v1 (shouldReconnect="
                 << (shouldReconnect ? "true" : "false")
                 << ", reason=\"" << reason << "\")"
-                << (in_response_to.empty()
-                        ? "" : " in response to " + in_response_to);
+                << (correlated_id.empty()
+                        ? "" : " in response to " + correlated_id);
 
     try {
         auto payload = std::make_unique<GoodbyePayload>();
         payload->origin = node_.id();
-        payload->inResponseTo = in_response_to;
+        payload->inResponseTo = correlated_id;
         payload->reason = reason;
         payload->shouldReconnect = shouldReconnect;
 

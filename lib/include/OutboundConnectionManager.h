@@ -402,7 +402,10 @@ private:
     void handle_subscribe_resp(const Message& msg);
 
     // Send an error_v1 message to the connected peer.  `in_response_to` is the
-    // msgId of the message that triggered the error.  Logs at info level.
+    // msgId of the message that triggered the error; it is left out of the
+    // payload when it is not a valid message id (see is_valid_msg_id()), since
+    // echoing such a value would make this frame invalid too.  Logs at info
+    // level.
     void send_error_v1(const std::string& in_response_to,
                        int error_num,
                        const std::string& error_msg);
@@ -411,7 +414,8 @@ private:
     // is best-effort: the write handler closes the socket regardless of outcome.
     // `reason` is a human-readable explanation.  `shouldReconnect` tells the
     // peer whether to attempt reconnection.  `in_response_to` indicates which
-    // incoming message the goodbye correlates to (empty when none).
+    // incoming message the goodbye correlates to (empty when none, and also
+    // when the value is not a valid message id).
     void send_goodbye_and_close(const std::string& reason,
                                 bool shouldReconnect,
                                 const std::string& in_response_to = "");

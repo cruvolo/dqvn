@@ -166,7 +166,8 @@ Semantics:
 
 * header may be altered as messages traverse from node to node
 * `msgId`, `msgType`, `src`, `dest`, `issuedAt`, `expiresAt`, `nonce`, `payload` and `signature` must not be modified
-* `msgId` must not be reused, ever
+* `msgId` must not be reused, ever; max 128 characters; must be ASCII printing characters other than `|` -- that
+  is, `'!' <= c && c <= '~' && c != '|'`
 * `msgType` indicates the payload message type, e.g. `nodeHello_v1`
 * `ttl` must be decremented for each hop; if the value is over a maximum value (configurable), then the relayed
   message's `ttl` value may be significantly lower than the input message
@@ -201,11 +202,18 @@ Semantics:
   signature therefore binds the transmitted payload: any change to those bytes
   -- including one that parses to an equal object -- invalidates it.
 
+  The fields are concatenated in the order listed, with a single `|` between
+  each.  Every field is guaranteed to be free of `|`: src/dest ids are
+  alphanumeric, the timestamps are decimal integers, the nonce and payload hash
+  are base64, `msgType` is a known protocol token, and `msgId` excludes the
+  pipe by its header rule.  The signature input therefore cannot be re-split
+  into a different set of fields.
+
 A sender must validate its own outbound frames before putting them on the
-wire.  The frame must carry well-formed `src`, `dest`, and `seenBy` ids, a
-`ttl` greater than zero, a `nonce` that decodes to 16 bytes, a non-empty
-`signature`, and a payload that is valid for its message type, and `seenBy`
-must end with the sender's own id.
+wire.  The frame must carry a `msgId` and well-formed `src`, `dest`, and
+`seenBy` ids, a `ttl` greater than zero, a `nonce` that decodes to 16 bytes, a
+non-empty `signature`, and a payload that is valid for its message type, and
+`seenBy` must end with the sender's own id.
 
 ```json
 {
@@ -373,7 +381,7 @@ other problem.  Uses source routing.
 | 27 | `ERR_SIGNATURE_MISMATCH`   | signature does not match source key |
 | 28 | `ERR_PAYLOAD_INVALID`      | payload semantic validation failed |
 | 29 | `ERR_SRC_MISMATCH`         | src is not the identity of the peer on the connection |
-| 30 | `ERR_MESSAGEID_INVALID`    | msgId was already seen (duplicate or replay) |
+| 30 | `ERR_MESSAGEID_INVALID`    | msgId is malformed (see "Header") or was already seen (duplicate or replay) |
 | 31 | `ERR_NONCE_INVALID`        | nonce is not base64 of 16 bytes or was already seen |
 | 32 | `ERR_SEENBY_INVALID`       | seenBy is absent, empty, or its last entry is not the peer the message arrived from |
 | 33 | `ERR_ID_INVALID`           | an id is malformed, or a hello's payload id and header src disagree |

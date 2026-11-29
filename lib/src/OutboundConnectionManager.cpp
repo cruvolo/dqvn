@@ -81,6 +81,21 @@ load_hello_public_key(const std::string& pem, const std::string& from_id)
     }
 }
 
+// The inResponseTo value to put in a reply: the offending frame's msgId when
+// that is a valid message id, and empty otherwise.  The msgId comes from a
+// peer and may be malformed -- a frame refused for its msgId, in particular,
+// carries exactly such a value -- and inResponseTo is held to the same
+// grammar, so echoing it would make this component's own reply invalid (a
+// fatal error) and would copy the peer's bytes into a payload this component
+// sends.  An empty inResponseTo is always allowed, so the reply still goes
+// out and the peer is told the error number; the grammar problem is already
+// in the error detail.
+std::string
+safe_in_response_to(const std::string& msg_id)
+{
+    return is_valid_msg_id(msg_id) ? msg_id : std::string();
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -1575,9 +1590,18 @@ OutboundConnectionManager::send_error_v1(const std::string& in_response_to,
         return;
     }
 
+    // The peer's msgId is only echoed when it is a valid message id; see
+    // safe_in_response_to().  A dropped value is logged here, since the peer
+    // loses the correlation and the log is the only place it appears.
+    const std::string correlated_id = safe_in_response_to(in_response_to);
+    if (correlated_id != in_response_to) {
+        Log::warn() << "outbound connection manager: dropping malformed inResponseTo msgId for error_v1 (err="
+                    << error_num << ")";
+    }
+
     auto payload = std::make_unique<ErrorPayload>();
     payload->origin = state_->id();
-    payload->inResponseTo = in_response_to;
+    payload->inResponseTo = correlated_id;
     payload->errorNum = error_num;
     payload->errorMsg = sanitize_utf8(error_msg);
 
@@ -1588,7 +1612,7 @@ OutboundConnectionManager::send_error_v1(const std::string& in_response_to,
 
         Log::info() << "outbound connection manager: sending error_v1 (err="
                     << error_num << " \"" << sanitize_utf8(error_msg)
-                    << "\") in response to " << in_response_to;
+                    << "\") in response to " << correlated_id;
 
         send_message(msg);
     } catch (const std::exception& e) {
@@ -1616,15 +1640,22 @@ OutboundConnectionManager::send_goodbye_and_close(
         return;
     }
 
+    // As in send_error_v1(): echo the peer's msgId only when it is valid.
+    const std::string correlated_id = safe_in_response_to(in_response_to);
+    if (correlated_id != in_response_to) {
+        Log::warn() << "outbound connection manager: dropping malformed inResponseTo msgId for goodbye_v1"
+                    << " (reason=\"" << sanitize_utf8(reason) << "\")";
+    }
+
     Log::info() << "outbound connection manager: sending goodbye_v1"
                 << " (shouldReconnect=" << (shouldReconnect ? "true" : "false")
                 << ", reason=\"" << sanitize_utf8(reason) << "\")"
-                << (in_response_to.empty()
-                        ? "" : " in response to " + in_response_to);
+                << (correlated_id.empty()
+                        ? "" : " in response to " + correlated_id);
 
     auto payload = std::make_unique<GoodbyePayload>();
     payload->origin = state_->id();
-    payload->inResponseTo = in_response_to;
+    payload->inResponseTo = correlated_id;
     payload->reason = sanitize_utf8(reason);
     payload->shouldReconnect = shouldReconnect;
 

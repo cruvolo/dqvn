@@ -222,14 +222,18 @@ namespace dqvn::node
         bool remember_hello(const Message& hello);
 
         // Send an error_v1 message back to the peer.  `in_response_to` is the
-        // msgId of the message that triggered the error.  Logs at info level.
+        // msgId of the message that triggered the error; it is left out of the
+        // payload when it is not a valid message id (see
+        // dqvn::is_valid_msg_id()), since echoing such a value would make this
+        // frame invalid too.  Logs at info level.
         void send_error_v1(const std::string& in_response_to,
                            int error_num,
                            const std::string& error_msg);
 
         // Queue error_v1 followed by goodbye_v1 and then close the connection.
         // The write queue keeps them in order and writes one at a time, so both
-        // reach the wire before the socket is closed.
+        // reach the wire before the socket is closed.  `in_response_to` is
+        // omitted from both payloads when it is not a valid message id.
         void send_error_and_goodbye_and_close(
             const std::string& in_response_to,
             int error_num,
@@ -241,8 +245,8 @@ namespace dqvn::node
         // written (or dropped), so the frame reaches the wire before the socket
         // goes.  `reason` is a human-readable explanation.  `shouldReconnect`
         // tells the peer whether to attempt reconnection.  When
-        // `in_response_to` is non-empty, it indicates which incoming message
-        // triggered the goodbye.
+        // `in_response_to` is non-empty and a valid message id, it indicates
+        // which incoming message triggered the goodbye.
         void send_goodbye_and_close(const std::string& reason,
                                     bool shouldReconnect,
                                     const std::string& in_response_to = "");
