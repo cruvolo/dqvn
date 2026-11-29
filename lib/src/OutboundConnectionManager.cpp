@@ -2168,10 +2168,10 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
 
     // Validate the message (signature, timestamps, payload semantics).  The
     // presented key is loaded first and on its own, so a malformed or
-    // non-Ed25519 PEM is reported as the payload error it is (28) and does
+    // non-Ed25519 PEM is reported as the payload error it is (108) and does
     // not escape as an unnumbered loader exception.  Everything
     // msg.validate_incoming() throws already carries the code for the rule it
-    // broke -- signature 27, payload semantics 28, timestamps and clock 22-25
+    // broke -- signature 107, payload semantics 108, timestamps and clock 102-105
     // -- and must keep it: converting those to one code would tell the peer
     // nothing about which check refused it.
     const crypto::Ed25519KeyPair peer_key = load_hello_public_key(pubkey_pem,
