@@ -1085,6 +1085,8 @@ User decisions:
      the route at that point, the message should be considered in error and an `error_v1` with
      `ERR_TTL_INVALID` should be returned to the source.
 
+***Status:*** (a) complete
+
 ---
 
 ### 19. A relayed message may claim the local component id as its src
