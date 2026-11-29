@@ -31,9 +31,10 @@ namespace dqvn
 
 enum ProtocolError : int {
     // --- Frame / content errors (1-19) ---
-    // The message frame is structurally valid JSON but its content is
-    // incorrect: an unknown msgType, bad base64 in the payload field, or
-    // missing required header fields.
+    // ERR_BAD_FRAME reports that the outer frame itself could not be read or
+    // parsed.  The rest report that the frame is structurally valid JSON but
+    // its content is incorrect: an unknown msgType, bad base64 in the payload
+    // field, or missing required header fields.
 
     ERR_UNKNOWN_MSG_TYPE = 1,         // msgType is not a known protocol type
     ERR_BAD_PAYLOAD_ENCODING = 2,     // payload field is not valid base64
@@ -41,6 +42,7 @@ enum ProtocolError : int {
     ERR_MISSING_HEADER_FIELD = 4,     // a required header field is absent
     ERR_BAD_FIELD = 5,                // a field does not have the type expected
     ERR_DUPE_JSON_KEY = 6,            // a JSON object repeats a key
+    ERR_BAD_FRAME = 7,                // framing violation: the outer frame could not be read or parsed
 
     // --- Message validation errors (20-39) ---
     // The message passes framing checks but fails validation of its header

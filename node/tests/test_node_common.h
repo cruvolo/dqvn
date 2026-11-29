@@ -231,6 +231,15 @@ public:
         client_->send_all(data);
     }
 
+    // As send_all(), but stops (without throwing) when the node closes the
+    // connection, returning the number of bytes written.  For a sender whose
+    // payload makes the node close mid-write (an oversized frame), where a
+    // short write is the expected outcome.
+    std::size_t try_send_all(const std::string& data)
+    {
+        return client_->try_send_all(data);
+    }
+
     // Send data followed by '\n', so the node's async_read_until sees a
     // complete line-delimited frame.
     void send_line(const std::string& data)

@@ -1,0 +1,129 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: GPLv3 only
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Framing violations on an established connection: a peer that sends a line
+// longer than the maximum frame size without a terminating LF must be answered
+// with error_v1 (ERR_BAD_FRAME, empty inResponseTo) and goodbye_v1 before the
+// node closes the connection (task 14).  The node must survive, with no
+// connection left established and no read left unarmed.
+
+#include "test_node_common.h"
+
+#include <cppunit/extensions/HelperMacros.h>
+
+using namespace dqvn_node_test;
+
+namespace
+{
+    // One byte more than PeerConnection::kMaxFrameSize (1 MiB).  The node's
+    // streambuf cannot hold this much without a delimiter, so async_read_until
+    // completes with boost::asio::error::not_found.
+    const std::size_t kOversizedFrameBytes = 1 * 1024 * 1024 + 1;
+
+    // Decode the JSON payload of a wire-frame line.
+    nlohmann::json decode_payload(const std::string& line)
+    {
+        const nlohmann::json frame = nlohmann::json::parse(line);
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(frame.at("payload").get<std::string>());
+        return nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+    }
+}
+
+class TcpFramingSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(TcpFramingSuite);
+    CPPUNIT_TEST(testOversizedFrameWithoutLfSendsErrorV1);
+    CPPUNIT_TEST(testOversizedFrameWithLfSendsErrorV1);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testOversizedFrameWithoutLfSendsErrorV1();
+    void testOversizedFrameWithLfSendsErrorV1();
+
+private:
+    // Drive one oversized-frame case.  `tail` is what follows the oversized
+    // run: empty (no terminator at all) or a single LF (a terminator the node
+    // can never reach, because it stops reading at the buffer maximum first).
+    void run_oversized_frame_case(const std::string& tail);
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(TcpFramingSuite);
+
+void
+TcpFramingSuite::run_oversized_frame_case(const std::string& tail)
+{
+    TempConfigHome home;
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+         std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+
+    TcpClient client(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+    const std::string hello = client.recv_line();
+    CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+    client.send_line(make_hello_frame("clientHello_v1"));
+    CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+    // The node stops reading once its buffer holds the maximum frame size, so
+    // it closes while the client may still be writing: a short write is the
+    // expected outcome, not a failure.
+    const std::string oversized(kOversizedFrameBytes, 'x');
+    (void)client.try_send_all(oversized + tail);
+
+    CPPUNIT_ASSERT(proc.wait_for_output("line exceeds the maximum frame size", 5000));
+
+    // error_v1 first: ERR_BAD_FRAME with an empty inResponseTo, because no
+    // frame was parsed and so there is no msgId to correlate.
+    const std::string error_line = client.recv_line(5000);
+    const nlohmann::json error_frame = nlohmann::json::parse(error_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                         error_frame.at("msgType").get<std::string>());
+    const nlohmann::json error_payload = decode_payload(error_line);
+    CPPUNIT_ASSERT(error_payload.at("inResponseTo").is_null());
+    CPPUNIT_ASSERT_EQUAL(7, error_payload.at("errorNum").get<int>()); // ERR_BAD_FRAME
+    CPPUNIT_ASSERT(contains(error_payload.at("errorMsg").get<std::string>(),
+                            "maximum frame size"));
+
+    // Then goodbye_v1, and the connection closes.
+    const std::string goodbye_line = client.recv_line(5000);
+    const nlohmann::json goodbye_frame = nlohmann::json::parse(goodbye_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("goodbye_v1"),
+                         goodbye_frame.at("msgType").get<std::string>());
+    const nlohmann::json goodbye_payload = decode_payload(goodbye_line);
+    CPPUNIT_ASSERT(contains(goodbye_payload.at("reason").get<std::string>(),
+                            "bad frame"));
+    // A peer that could not frame a message is not invited to reconnect at
+    // once.
+    CPPUNIT_ASSERT_EQUAL(false,
+                         goodbye_payload.at("shouldReconnect").get<bool>());
+
+    // Nothing more comes, and the node has closed its side.
+    CPPUNIT_ASSERT(!client.try_recv_line(3000));
+
+    // The node survives the framing violation and still accepts connections.
+    CPPUNIT_ASSERT(proc.running());
+    TcpClient again(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+    CPPUNIT_ASSERT(contains(again.recv_line(), "nodeHello_v1"));
+    again.close();
+
+    client.close();
+    proc.stop(2000);
+}
+
+void
+TcpFramingSuite::testOversizedFrameWithoutLfSendsErrorV1()
+{
+    run_oversized_frame_case("");
+}
+
+void
+TcpFramingSuite::testOversizedFrameWithLfSendsErrorV1()
+{
+    run_oversized_frame_case("\n");
+}

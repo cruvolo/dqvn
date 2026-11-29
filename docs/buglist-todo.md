@@ -663,6 +663,8 @@ config home, with a fixed seed, and check the reported per-category pass counts.
 
 **Related:** Tasks 1-9, 11-19, 24, 25.
 
+***Status:*** DONE
+
 ---
 
 ## Medium
@@ -803,6 +805,11 @@ outbound manager does not leave a zombie, and the node survives.
 **Fuzzer:** Existing `test_oversized_frame` (`:542-598`) plus task 10, item 3.
 
 **Related:** Tasks 11, 22.
+
+User decision: Keep defensive paths, but make sure the connection is closed correctly with no dangling state.
+Send error_v1 and goodbye_v1 in established state when there is an oversized frame.  Then close.
+
+***Status:*** DONE
 
 ---
 

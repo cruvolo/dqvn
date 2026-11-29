@@ -211,13 +211,14 @@ PeerConnection::do_read()
     // Guard against buffer-bloat: if the streambuf already holds more than
     // kMaxFrameSize without a newline, a peer is sending data that never
     // completes a frame.  Reject the oversized accumulation rather than
-    // reading more into an unbounded buffer.
+    // reading more into an unbounded buffer.  The streambuf's maximum makes
+    // this unreachable in practice (async_read_until reports
+    // boost::asio::error::not_found first), but the guard must never leave
+    // the connection established with no read armed.
     if (read_buf_.size() >= kMaxFrameSize) {
-        Log::warn() << "connection " << origin_
-                    << ": bad frame from " << (state_ == ConnectionState::connecting
-                                                   ? "connecting" : "hello_wait")
-                    << ": frame exceeds " << kMaxFrameSize << " bytes";
-        close();
+        abort_framing_failure(
+            "frame exceeds the maximum of " + std::to_string(kMaxFrameSize)
+            + " bytes");
         return;
     }
 
@@ -230,9 +231,43 @@ PeerConnection::do_read()
 }
 
 void
+PeerConnection::abort_framing_failure(const std::string& detail)
+{
+    Log::error() << "connection " << origin_ << ": bad frame: " << detail;
+
+    // A framing violation is a connection-level fault (protocol.md,
+    // "Framing"): the stream cannot be resynchronized, so stop reading and
+    // close.  In established state the peer is addressable and gets the
+    // diagnostic error_v1 the protocol asks for, followed by a goodbye_v1
+    // that does not invite a reconnect: a peer that could not frame a message
+    // is not worth an immediate retry.  In the handshake states
+    // send_error_and_goodbye_and_close() closes without a frame because there
+    // is no id to address.
+    send_error_and_goodbye_and_close("",
+                                     ERR_BAD_FRAME,
+                                     detail,
+                                     "bad frame: " + detail,
+                                     false);
+}
+
+void
 PeerConnection::on_read(const boost::system::error_code& ec, std::size_t n)
 {
+    if (ec == boost::asio::error::not_found) {
+        // async_read_until reports not_found when the streambuf reached its
+        // maximum without a delimiter: a peer sent a line longer than the
+        // maximum frame size without an LF.  That is a framing violation,
+        // not a socket error, so it takes the error_v1 plus goodbye path
+        // whenever the peer is addressable.
+        abort_framing_failure(
+            "line exceeds the maximum frame size of "
+            + std::to_string(kMaxFrameSize) + " bytes without a terminating LF");
+        return;
+    }
+
     if (ec) {
+        // A genuine socket error (reset, EOF) means no write can be expected
+        // to land, so close without a frame.
         Log::info() << "connection " << origin_ << ": bad frame; read error: " << ec.message();
         Log::debug() << "connection " << origin_ << ": received " << total_bytes_ << " bytes total";
         close();

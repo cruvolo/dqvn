@@ -127,6 +127,15 @@ namespace dqvn::node
         // Completion handler for do_read.
         void on_read(const boost::system::error_code& ec, std::size_t n);
 
+        // Report a framing violation detected at the read layer -- an
+        // oversized frame, and any other failure to obtain one complete
+        // line -- and tear the connection down.  In established state the
+        // peer is addressable, so an error_v1 (ERR_BAD_FRAME, empty
+        // inResponseTo) and a goodbye_v1 are sent before the close; in the
+        // handshake states there is no id to address and the connection is
+        // closed without a frame.
+        void abort_framing_failure(const std::string& detail);
+
         // Build and send a NodeHello message.
         void send_hello();
 

@@ -18,6 +18,7 @@
 
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/connect.hpp>
+#include <boost/asio/error.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/read_until.hpp>
 #include <boost/asio/streambuf.hpp>
@@ -1034,11 +1035,15 @@ OutboundConnectionManager::start_established_read()
     if (stopped_)
         return;
 
-    // Guard against buffer bloat.
+    // Guard against buffer bloat.  The streambuf's maximum makes this unreachable
+    // in practice (async_read_until reports boost::asio::error::not_found
+    // first), but the guard must never leave the connection established with
+    // no read armed: it tears the connection down through the same path as an
+    // oversized frame from the read itself.
     if (read_buf_.size() >= kMaxFrameSize) {
-        Log::warn() << "outbound connection manager: established frame exceeds "
-                     << kMaxFrameSize << " bytes";
-        cancel_discovery_timer();
+        abort_framing_failure(
+            "frame exceeds the maximum of " + std::to_string(kMaxFrameSize)
+            + " bytes");
         return;
     }
 
@@ -1049,6 +1054,24 @@ OutboundConnectionManager::start_established_read()
         [this, self, gen](const boost::system::error_code& ec, std::size_t n) {
             on_established_read(gen, ec, n);
         });
+}
+
+void
+OutboundConnectionManager::abort_framing_failure(const std::string& detail)
+{
+    Log::error() << "outbound connection manager: bad frame: " << detail;
+
+    // A framing violation is a connection-level fault (protocol.md,
+    // "Framing").  An established connection has a validated peer id, so the
+    // peer is told why: error_v1 with an empty inResponseTo (there is no
+    // parseable msgId), then goodbye_v1, then close.  The goodbye does not
+    // invite a reconnect: a peer that could not frame a message is not worth
+    // an immediate retry.  send_goodbye_and_close() always ends the connection
+    // -- the goodbye's write callback closes it, and a goodbye that cannot be
+    // built or addressed closes it directly -- so nothing is left established
+    // with its read unarmed.
+    send_error_v1("", ERR_BAD_FRAME, detail);
+    send_goodbye_and_close("bad frame: " + detail, false);
 }
 
 void
@@ -1069,12 +1092,24 @@ OutboundConnectionManager::on_established_read(uint64_t gen,
     if (stopped_ || !is_current_attempt(gen))
         return;
 
+    if (ec == boost::asio::error::not_found) {
+        // async_read_until reports not_found when the streambuf reached its
+        // maximum without a delimiter: a peer sent a line longer than the
+        // maximum frame size without an LF.  That is a framing violation, not
+        // a socket error, so it takes the error_v1 plus goodbye path.
+        abort_framing_failure(
+            "line exceeds the maximum frame size of "
+            + std::to_string(kMaxFrameSize) + " bytes without a terminating LF");
+        return;
+    }
+
     if (ec) {
         Log::info() << "outbound connection manager: established read error: " << ec.message();
         cancel_discovery_timer();
         // The peer closed the connection (EOF) or the socket broke.  Close
         // our side and tell the owner, so it drops this connection and frees
-        // the capacity it held.
+        // the capacity it held.  No frame can be expected to land, so none is
+        // attempted.
         finish_close("connection closed by peer: " + ec.message());
         return;
     }

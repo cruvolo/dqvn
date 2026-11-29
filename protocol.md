@@ -78,9 +78,10 @@ as are a line that is not valid UTF-8 JSON, a line that is not a JSON object,
 and a line with anything before or after the single JSON value.
 
 A framing violation means the connection is likely dead: stop reading, close the
-connection.  A framing or decode error (no parseable msgId) SHOULD still send an
-error_v1 response with inResponseTo set to null/empty before closing, to give the
-peer diagnostic information.  Do not attempt to resynchronize on the same
+connection.  A framing violation (no frame parsed, so no msgId to correlate)
+SHOULD still send an error_v1 response with errorNum `ERR_BAD_FRAME` and
+inResponseTo set to null/empty before closing, to give the peer diagnostic
+information.  Do not attempt to resynchronize on the same
 connection.  Reconnecting is cheap for a legitimate peer, which only hits this on
 a rare mid-message TCP reset; for a broken or hostile peer, the dropped connection
 is exactly the desired outcome.  Semantic errors on well-formed messages (unknown
@@ -361,6 +362,7 @@ other problem.  Uses source routing.
 |  4 | `ERR_MISSING_HEADER_FIELD` | a required header field is absent |
 |  5 | `ERR_BAD_FIELD`            | a field does not have the type expected |
 |  6 | `ERR_DUPE_JSON_KEY`        | a JSON object repeats a key |
+|  7 | `ERR_BAD_FRAME`            | frame is not a JSON object or exceeds the maximum frame size |
 | 20 | `ERR_SRC_DEST_LOOPBACK`    | src and dest are identical for non-* |
 | 21 | `ERR_TTL_INVALID`          | TTL is zero or negative |
 | 22 | `ERR_ISSUEDAT_INVALID`     | issuedAt is not a positive timestamp |

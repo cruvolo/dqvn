@@ -372,6 +372,14 @@ private:
                              const boost::system::error_code& ec,
                              std::size_t n);
 
+    // Report a framing violation detected at the read layer of an established
+    // connection -- an oversized frame, and any other failure to obtain one
+    // complete line -- and tear the connection down.  The peer is addressable
+    // by then, so an error_v1 (ERR_BAD_FRAME, empty inResponseTo) and a
+    // goodbye_v1 are sent before the close, and the connection always ends (no
+    // dangling state, no read left unarmed).
+    void abort_framing_failure(const std::string& detail);
+
     // Dispatch an established-state message by type, logging unhandled types
     // at debug level.
     void dispatch_established(const std::string& line);

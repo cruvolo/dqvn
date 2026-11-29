@@ -106,6 +106,7 @@ class OutboundValidationSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testRelayedMessageVerifiedAgainstOriginatorKey);
     CPPUNIT_TEST(testKnownOriginatorKeyFromLookupRefusesBadRelayedSignature);
     CPPUNIT_TEST(testErrorV1IsNotAnsweredWithErrorV1);
+    CPPUNIT_TEST(testOversizedFrameAbortsConnection);
     CPPUNIT_TEST(testOriginatorPubkeyDispatchesOnNamespace);
     CPPUNIT_TEST_SUITE_END();
 
@@ -114,6 +115,7 @@ public:
     void testRelayedMessageVerifiedAgainstOriginatorKey();
     void testKnownOriginatorKeyFromLookupRefusesBadRelayedSignature();
     void testErrorV1IsNotAnsweredWithErrorV1();
+    void testOversizedFrameAbortsConnection();
     void testOriginatorPubkeyDispatchesOnNamespace();
 };
 
@@ -605,6 +607,115 @@ OutboundValidationSuite::testErrorV1IsNotAnsweredWithErrorV1()
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
         "the connection is still usable after an error_v1",
         4321, pong_id.load());
+
+    mgr->stop();
+    listener.acceptor().close();
+}
+
+void
+OutboundValidationSuite::testOversizedFrameAbortsConnection()
+{
+    using namespace dqvn;
+
+    // A peer that sends more than the maximum frame size without a terminator
+    // makes async_read_until complete with boost::asio::error::not_found.  That
+    // is a framing violation, not a socket error: an established connection
+    // must answer it with error_v1 (ERR_BAD_FRAME, empty inResponseTo) and
+    // goodbye_v1, then close and report the disconnect to its owner.  It must
+    // never be left established with its read unarmed (task 14).
+    LoopbackListener listener;
+
+    ComponentState server_state = make_state("N_oversizeserver1");
+
+    // PeerConnection::kMaxFrameSize is 1 MiB; one byte more cannot fit the
+    // manager's streambuf with no delimiter.
+    const std::size_t kOversizedFrameBytes = 1 * 1024 * 1024 + 1;
+
+    std::atomic<int> error_num(-1);
+    std::atomic<bool> got_goodbye(false);
+
+    JoiningThread server_thread(
+        [&listener, &server_state, &error_num, &got_goodbye, kOversizedFrameBytes]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(listener.io());
+            listener.acceptor().accept(sock, ec);
+            if (ec)
+                return;
+            if (!serve_hello(sock, server_state))
+                return;
+
+            // The manager stops reading once its buffer holds the maximum, so
+            // the write can fail part way; that is the expected outcome.
+            const std::string oversized(kOversizedFrameBytes, 'x');
+            (void)boost::asio::write(sock, boost::asio::buffer(oversized), ec);
+            ec.clear();
+
+            // error_v1 first, then goodbye_v1, then the close.
+            const std::optional<std::string> first = read_frame_with_deadline(
+                sock, listener.io(), std::chrono::milliseconds(3000));
+            if (first) {
+                try {
+                    const Message resp = Message::deserialize(*first);
+                    if (resp.header().msgType == "error_v1") {
+                        const auto& e =
+                            static_cast<const ErrorPayload&>(resp.payload());
+                        error_num.store(e.errorNum);
+                    }
+                } catch (...) {
+                    // error_num stays -1
+                }
+            }
+            const std::optional<std::string> second = read_frame_with_deadline(
+                sock, listener.io(), std::chrono::milliseconds(3000));
+            if (second) {
+                try {
+                    const Message resp = Message::deserialize(*second);
+                    got_goodbye.store(resp.header().msgType == "goodbye_v1");
+                } catch (...) {
+                    // got_goodbye stays false
+                }
+            }
+        });
+
+    ScratchPeerCache scratch("dqvn-ocm-oversized-frame-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_testclient1");
+
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
+
+    // The framing violation is the manager's own decision to close, so the
+    // owner must be told: a connection left established with no read armed
+    // would hold capacity forever.
+    std::atomic<bool> disconnected(false);
+    mgr->set_disconnect_handler(
+        [&disconnected](const std::string&) {
+            disconnected.store(true);
+        });
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-oversized-frame-test",
+               nlohmann::json::object(),
+               0, 1, 60, 10, 0, 0, 0,
+               [](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                  std::string,
+                  std::string) {});
+
+    io.run();
+    server_thread.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "an oversized frame must be reported as ERR_BAD_FRAME (7)",
+        7, error_num.load());
+    CPPUNIT_ASSERT_MESSAGE(
+        "an oversized frame must be followed by goodbye_v1",
+        got_goodbye.load());
+    CPPUNIT_ASSERT_MESSAGE(
+        "the manager must report the connection ended, not leave it established",
+        disconnected.load());
 
     mgr->stop();
     listener.acceptor().close();
