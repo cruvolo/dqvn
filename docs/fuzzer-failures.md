@@ -55,7 +55,7 @@ list, and the node log line that explains the observed behavior.  The "first see
   hello in established state).
 - First seen: test 140 (`subscribeResp_v1`); also tests 458 (second hello) and 714
   (`nodeDiscoveryResp_v1`).
-- Expected: `ERR_UNEXPECTED_MSG_TYPE` (46) with a detail naming the type and the connection kind.
+- Expected: `ERR_UNEXPECTED_MSG_TYPE` (206) with a detail naming the type and the connection kind.
 - Observed: `errorNum` 1 (`ERR_UNKNOWN_MSG_TYPE`) from the generic unhandled-type branch.
 - Fuzzer error: `errorNum 1 not in the expected set; observed error_v1 errorNum=1`.
 - Node log: `unhandled msgType subscribeResp_v1 in established, sending error_v1`, followed by
@@ -66,12 +66,12 @@ list, and the node log line that explains the observed behavior.  The "first see
 - Category: `established_policy`, cases 1 and 2.
 - First seen: test 28 (`src` not the peer) and test 117 (corrupted signature); 1 and 5 occurrences
   respectively.
-- Case 1: an `error_v1` with a corrupted signature.  Expected no reply; observed `error_v1` 27.
+- Case 1: an `error_v1` with a corrupted signature.  Expected no reply; observed `error_v1` 107.
 - Case 2: an `error_v1` whose `src` is not the peer on a client link.  Expected no reply; observed
-  `error_v1` 29.
-- Fuzzer error: `answered with error_v1 errorNum=27` and `... errorNum=29`.
-- Node log: `message validation failed: [27] ...`, `sending error_v1 (err=27 ...)`, and
-  `message src "..." is not the peer on this connection`, `sending error_v1 (err=29 ...)`.
+  `error_v1` 109.
+- Fuzzer error: `answered with error_v1 errorNum=107` and `... errorNum=109`.
+- Node log: `message validation failed: [107] ...`, `sending error_v1 (err=107 ...)`, and
+  `message src "..." is not the peer on this connection`, `sending error_v1 (err=109 ...)`.
 - The duplicate-history path below already implements the no-reply rule for a repeated error_v1; the
   earlier failure paths do not consult it.
 
@@ -79,9 +79,9 @@ list, and the node log line that explains the observed behavior.  The "first see
 
 - Category: `established_policy`, cases 9-13.
 - First seen: test 33 (not base64); also 62 (1 byte), 74 (whitespace), 99 (15 bytes), 187 (17 bytes).
-- Expected: a refusal with code 5, 31, or a new code, and the link stays (task 6 policy).
+- Expected: a refusal with code 5, 111, or a new code, and the link stays (task 6 policy).
 - Observed: the node processes the ping and answers with a pong for a 1-byte, 15-byte, 17-byte,
-  non-base64, and whitespace-padded nonce.  An empty nonce already gets `ERR_NONCE_MISSING` (26), so
+  non-base64, and whitespace-padded nonce.  An empty nonce already gets `ERR_NONCE_MISSING` (106), so
   only the empty case passes.
 - Fuzzer error: `no error_v1; observed pong_v1`.
 - Node log: no validation failure is logged; the connection keeps serving until the fuzzer closes it.
@@ -90,7 +90,7 @@ list, and the node log line that explains the observed behavior.  The "first see
 
 - Category: `established_policy`, case 14.
 - First seen: test 101 (5 occurrences).
-- Expected: an error (5, 33, or a new malformed-msgId code); the link stays.
+- Expected: an error (5, 113, or a new malformed-msgId code); the link stays.
 - Observed: the ping is processed and answered with a pong.
 - Fuzzer error: `no error_v1; observed pong_v1`.
 - Node log: no validation failure; the connection keeps serving until the fuzzer closes it.
@@ -100,11 +100,11 @@ list, and the node log line that explains the observed behavior.  The "first see
 - Category: `established_policy`, cases 6 and 7.
 - First seen: test 107 (`sourceRoute`); also 112 (`seenBy`).
 - Case 6, `seenBy` as a string: the header parser silently discards it, leaving an empty vector; the
-  established validator then reports `ERR_SEENBY_INVALID` (32).  Expected 5, not 32.
+  established validator then reports `ERR_SEENBY_INVALID` (112).  Expected 5, not 112.
 - Case 7, `sourceRoute` as an object: it is silently discarded, and the message is processed normally
   (pong).  Expected `ERR_BAD_FIELD` (5).
-- Fuzzer error: `errorNum 32 not in the expected set` and `no error_v1; observed pong_v1`.
-- Node log: `message validation failed: [32] seenBy is absent or empty` for case 6; no failure for
+- Fuzzer error: `errorNum 112 not in the expected set` and `no error_v1; observed pong_v1`.
+- Node log: `message validation failed: [112] seenBy is absent or empty` for case 6; no failure for
   case 7.
 
 ### 8. A broadcast with a concrete dest is not refused (task 17)
@@ -126,18 +126,18 @@ list, and the node log line that explains the observed behavior.  The "first see
   still verifies, because `seenBy` is unsigned), then the genuine frame with the original `seenBy`.
 - Expected: the poisoned frame is dropped as a routing loop without recording its msgId or nonce; the
   genuine frame is then accepted and answered with a pong; a true duplicate afterwards is refused
-  with 30.
+  with 110.
 - Observed: the poisoned frame is logged as a routing loop and dropped, but it was recorded in the
-  history first.  The genuine frame is refused as a duplicate: `ERR_MESSAGEID_INVALID` (30), no pong.
+  history first.  The genuine frame is refused as a duplicate: `ERR_MESSAGEID_INVALID` (110), no pong.
 - Fuzzer error: `genuine frame after a loop-dropped copy was not answered with a pong`.
 - Node log: `dropping ping_v1 ...: routing loop (seenBy already names this node)`, then
-  `duplicate message refused: [30] ... msgId "..." was already seen`.
+  `duplicate message refused: [110] ... msgId "..." was already seen`.
 
 ### 10. A hashProfile year-range difference is accepted (task 26 area)
 
 - Category: `hello_content_mutation`, cases 34-35.
 - First seen: test 16 (`last_year`) and test 18 (`first_year`).
-- Expected: `ERR_NETWORK_MISMATCH` (40), because changing `first_year`/`last_year` changes which hash
+- Expected: `ERR_NETWORK_MISMATCH` (200), because changing `first_year`/`last_year` changes which hash
   applies to the years the peer no longer covers.  `protocol.md` requires a mismatch for non-additive
   hashProfiles differences.
 - Observed: the hello is accepted and the connection establishes.  The compatibility check only
@@ -154,13 +154,13 @@ list, and the node log line that explains the observed behavior.  The "first see
 - First seen: test 125 (the explicit nodeHello case); case 5 failed at test 152.
 - Expected (task 3 and `protocol.md` "Connection sequence"): a hello whose payload names a key it is
   not signed by is refused by closing the connection, with no `error_v1` or `goodbye_v1`; the reason
-  is logged with `ERR_SIGNATURE_MISMATCH` (27).
+  is logged with `ERR_SIGNATURE_MISMATCH` (107).
 - Observed: the clientHello branch closes silently (case 43 passes), but the nodeHello branch sends
-  `error_v1` 27 followed by `goodbye_v1` (cases 5 and 42 fail).  The two listener branches disagree.
-- Fuzzer error: `expected silent close: answered with error_v1 errorNum=27 | goodbye_v1`.
-- Node log: `nodeHello_v1 from ... failed validation: [27] Signature does not match source key`,
-  `sending error_v1 (err=27 ...)`, and a goodbye.
-- The existing `test_node_peer.cpp::testForgedKeyRejected` asserts the node branch's current 27 plus
+  `error_v1` 107 followed by `goodbye_v1` (cases 5 and 42 fail).  The two listener branches disagree.
+- Fuzzer error: `expected silent close: answered with error_v1 errorNum=107 | goodbye_v1`.
+- Node log: `nodeHello_v1 from ... failed validation: [107] Signature does not match source key`,
+  `sending error_v1 (err=107 ...)`, and a goodbye.
+- The existing `test_node_peer.cpp::testForgedKeyRejected` asserts the node branch's current 107 plus
   goodbye behavior, so the implementation and the task text need a decision; the fuzzer follows the
   task text.
 
@@ -170,7 +170,7 @@ list, and the node log line that explains the observed behavior.  The "first see
   The replay is refused with no frame, and the genuine connection still answers a ping.
 - `established_policy` case 3 (unexpected pong id): the node closes silently, matching the recommended
   keepalive semantics of task 13.
-- `established_policy` case 8 (empty nonce): `ERR_NONCE_MISSING` (26).
+- `established_policy` case 8 (empty nonce): `ERR_NONCE_MISSING` (106).
 - All hello cases with an invalid publicKey or a malformed id are refused, and the node survives.
 - All pre-existing categories pass, and `multi_step` passes: no crash, no unexpected close from the
   established sessions.

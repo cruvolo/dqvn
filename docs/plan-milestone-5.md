@@ -674,10 +674,10 @@ round-trip tests in `lib/tests/test_message_*.cpp`.  Reuse the existing
 
 T20 -- additions to `ProtocolErrors.h`, `ProtocolErrors.cpp` and the table in
 `protocol.md`, all three in lockstep as `CLAUDE.md` requires.  Suggested
-allocations: 35-39 for submission validation (`ERR_QSO_BAD_HASH`,
+allocations: 117-121 for submission validation (`ERR_QSO_BAD_HASH`,
 `ERR_QSO_BAD_KEYPART`, `ERR_QSO_BAD_PAYLOAD`, `ERR_QSO_VERSION_UNSUPPORTED`) and
-47-49 for sync (`ERR_SYNC_RANGE_INVALID`, `ERR_SYNC_BUSY`, `ERR_SYNC_UNAVAILABLE`).
-The 20-34 block is full.  A duplicate submission is an ack status, not an error
+207-209 for sync (`ERR_SYNC_RANGE_INVALID`, `ERR_SYNC_BUSY`, `ERR_SYNC_UNAVAILABLE`).
+The 100-116 block is full.  A duplicate submission is an ack status, not an error
 (DQ2).
 
 T21 -- `lib/src/config/config-default.jsonc` is the single source of truth for

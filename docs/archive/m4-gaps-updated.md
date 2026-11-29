@@ -85,7 +85,7 @@ This infrastructure was the largest M4 gap.  It is fully implemented.
 ### Remaining: networkParams mismatch detection
 - The node sends `networkParams` in its `nodeHello_v1`, and the receiving side
   has the data available, but **no code compares the received `networkParams`
-  against the local network profile**.  An `ERR_NETWORK_MISMATCH` (40) error
+  against the local network profile**.  An `ERR_NETWORK_MISMATCH` (200) error
   number exists in `ProtocolErrors.h` but is never sent or checked.
 - The `ClientHelloPayload` does not carry `networkParams` (matching the spec),
   so mismatch detection only applies to node-to-node connections.
@@ -221,14 +221,14 @@ Still missing from a full client connection flow:
 
 **Status: DONE**
 
-- `ProtocolErrors.h` defines all error numbers from `protocol.md` (1-61):
-  - Frame/content errors (1-4): UNKNOWN_MSG_TYPE, BAD_PAYLOAD_ENCODING,
+- `ProtocolErrors.h` defines all error numbers from `protocol.md` (1-7, 100-116, 200-206, 300-301):
+  - Frame/content errors (1-7): UNKNOWN_MSG_TYPE, BAD_PAYLOAD_ENCODING,
     BAD_PAYLOAD_JSON, MISSING_HEADER_FIELD.
-  - Message validation errors (20-28): SRC_DEST_LOOPBACK, TTL_INVALID,
+  - Message validation errors (100-108): SRC_DEST_LOOPBACK, TTL_INVALID,
     ISSUEDAT_INVALID, EXPIRESAT_INVALID, CLOCK_SKEW_EXCEEDED, MESSAGE_EXPIRED,
     NONCE_MISSING, SIGNATURE_MISMATCH, PAYLOAD_INVALID.
-  - Protocol errors (40-41): NETWORK_MISMATCH, HELLO_TIMEOUT.
-  - Internal errors (60-61): INTERNAL, RATE_LIMITED.
+  - Protocol errors (200-201): NETWORK_MISMATCH, HELLO_TIMEOUT.
+  - Internal errors (300-301): INTERNAL, RATE_LIMITED.
 - `ProtocolException` pairs an error number with a detail string.
 - `ErrorPayload` in `Message.h`/`.cpp` fully implements serialization and
   validation.
@@ -271,7 +271,7 @@ malformed or invalid message should respond with a framed `error_v1` rather than
 - `NodeHelloPayload::networkParams` carries the full network profile (name, hash
   profiles, bucket geometry, IRC settings).  This field is populated in
   `PeerConnection::send_hello()` and `OutboundConnectionManager::send_hello()`.
-- `ProtocolErrors.h` defines `ERR_NETWORK_MISMATCH` (40).
+- `ProtocolErrors.h` defines `ERR_NETWORK_MISMATCH` (200).
 - **No code on either side** compares the received `networkParams` against the
   local configuration.  A node on `main` will happily handshake with a node on
   `test`, and neither will detect the inconsistency.

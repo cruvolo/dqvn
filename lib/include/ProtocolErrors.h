@@ -30,7 +30,7 @@ namespace dqvn
 // ---------------------------------------------------------------------------
 
 enum ProtocolError : int {
-    // --- Frame / content errors (1-19) ---
+    // --- Frame / content errors (1-99) ---
     // ERR_BAD_FRAME reports that the outer frame itself could not be read or
     // parsed.  The rest report that the frame is structurally valid JSON but
     // its content is incorrect: an unknown msgType, bad base64 in the payload
@@ -44,47 +44,47 @@ enum ProtocolError : int {
     ERR_DUPE_JSON_KEY = 6,            // a JSON object repeats a key
     ERR_BAD_FRAME = 7,                // framing violation: the outer frame could not be read or parsed
 
-    // --- Message validation errors (20-39) ---
+    // --- Message validation errors (100-199) ---
     // The message passes framing checks but fails validation of its header
     // fields: routing, timestamps, cryptographic integrity, or payload
     // semantics.
 
-    ERR_SRC_DEST_LOOPBACK = 20,       // src and dest are identical for non-*
-    ERR_TTL_INVALID = 21,             // TTL is zero or negative, or TTL is insufficient for source route
-    ERR_ISSUEDAT_INVALID = 22,        // issuedAt is not a positive timestamp
-    ERR_EXPIRESAT_INVALID = 23,       // expiresAt is negative or <= issuedAt
-    ERR_CLOCK_SKEW_EXCEEDED = 24,     // |now - issuedAt| > max_clock_skew
-    ERR_MESSAGE_EXPIRED = 25,         // message has expired (expiresAt < now)
-    ERR_NONCE_MISSING = 26,           // nonce field is empty or absent
-    ERR_SIGNATURE_MISMATCH = 27,      // signature does not match source key
-    ERR_PAYLOAD_INVALID = 28,         // payload semantic validation failed
-    ERR_SRC_MISMATCH = 29,            // src is not the identity of the peer on the connection
-    ERR_MESSAGEID_INVALID = 30,       // message ID is malformed or was reused
-    ERR_NONCE_INVALID = 31,           // nonce is not base64 of 16 bytes, or was reused
-    ERR_SEENBY_INVALID = 32,          // incoming message peer doesn't match message's "seenBy" field
-    ERR_ID_INVALID = 33,              // an id is malformed, or a hello's payload id and header src disagree
-    ERR_ID_TYPE_MISMATCH = 34,        // a valid id names the wrong kind of component here
-    ERR_ROUTE_INVALID = 35,           // source route has a loop, or last entry doesn't match dest
-    ERR_ROUTE_UNAVAIL = 36,           // the next peer in the source route is not available from this node
+    ERR_SRC_DEST_LOOPBACK = 100,      // src and dest are identical for non-*
+    ERR_TTL_INVALID = 101,            // TTL is zero or negative, or TTL is insufficient for source route
+    ERR_ISSUEDAT_INVALID = 102,       // issuedAt is not a positive timestamp
+    ERR_EXPIRESAT_INVALID = 103,      // expiresAt is negative or <= issuedAt
+    ERR_CLOCK_SKEW_EXCEEDED = 104,    // |now - issuedAt| > max_clock_skew
+    ERR_MESSAGE_EXPIRED = 105,        // message has expired (expiresAt < now)
+    ERR_NONCE_MISSING = 106,          // nonce field is empty or absent
+    ERR_SIGNATURE_MISMATCH = 107,     // signature does not match source key
+    ERR_PAYLOAD_INVALID = 108,        // payload semantic validation failed
+    ERR_SRC_MISMATCH = 109,           // src is not the identity of the peer on the connection
+    ERR_MESSAGEID_INVALID = 110,      // message ID is malformed or was reused
+    ERR_NONCE_INVALID = 111,          // nonce is not base64 of 16 bytes, or was reused
+    ERR_SEENBY_INVALID = 112,         // incoming message peer doesn't match message's "seenBy" field
+    ERR_ID_INVALID = 113,             // an id is malformed, or a hello's payload id and header src disagree
+    ERR_ID_TYPE_MISMATCH = 114,       // a valid id names the wrong kind of component here
+    ERR_ROUTE_INVALID = 115,          // source route has a loop, or last entry doesn't match dest
+    ERR_ROUTE_UNAVAIL = 116,          // the next peer in the source route is not available from this node
 
-    // --- Protocol-level semantic errors (40-59) ---
+    // --- Protocol-level semantic errors (200-299) ---
     // Higher-level protocol negotiation errors that occur when two peers
     // cannot agree on network parameters, protocol versions, etc.
 
-    ERR_NETWORK_MISMATCH = 40,        // networkParams incompatible differences
-    ERR_HELLO_TIMEOUT = 41,           // no valid hello received within timeout
-    ERR_CLIENT_AUTH_FAIL = 42,        // client public key does not match stored TOFU identity
-    ERR_NODE_AUTH_FAIL = 43,          // node public key does not match stored TOFU identity
-    ERR_TOO_MANY_NODES = 44,          // node connection limit (node.maxNodes) reached
-    ERR_TOO_MANY_CLIENTS = 45,        // client connection limit (node.maxClients) reached
-    ERR_UNEXPECTED_MSG_TYPE = 46,     // message type is not valid on this kind of connection
+    ERR_NETWORK_MISMATCH = 200,       // networkParams incompatible differences
+    ERR_HELLO_TIMEOUT = 201,          // no valid hello received within timeout
+    ERR_CLIENT_AUTH_FAIL = 202,       // client public key does not match stored TOFU identity
+    ERR_NODE_AUTH_FAIL = 203,         // node public key does not match stored TOFU identity
+    ERR_TOO_MANY_NODES = 204,         // node connection limit (node.maxNodes) reached
+    ERR_TOO_MANY_CLIENTS = 205,       // client connection limit (node.maxClients) reached
+    ERR_UNEXPECTED_MSG_TYPE = 206,    // message type is not valid on this kind of connection
 
-    // --- Internal / resource errors (60-79) ---
+    // --- Internal / resource errors (300-399) ---
     // The recipient encountered an internal condition (not the sender's
     // fault) that prevents processing the message.
 
-    ERR_INTERNAL = 60,                // unspecified internal error
-    ERR_RATE_LIMITED = 61,            // too many requests / rate limited
+    ERR_INTERNAL = 300,               // unspecified internal error
+    ERR_RATE_LIMITED = 301,           // too many requests / rate limited
 };
 
 // ---------------------------------------------------------------------------

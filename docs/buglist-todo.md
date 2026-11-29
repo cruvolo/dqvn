@@ -33,7 +33,7 @@ patch.
 | 6  | High     | Bug+Design     | Inbound keeps the link after validation failure; outbound closes   |
 | 7  | High     | Bug+Design     | An invalid error_v1 is answered with an error_v1                   |
 | 8  | High     | Bug            | remember_as_seen before has_seen lets seenBy poison the history    |
-| 9  | High     | Bug            | Outbound handshake failures other than 43 are not reported         |
+| 9  | High     | Bug            | Outbound handshake failures other than 203 are not reported        |
 | 10 | High     | Test           | Extend dqvn-fuzzer: hello content mutation, replay, policy cases   |
 | 11 | Medium   | Bug            | Empty frame in established state is silently ignored inbound       |
 | 12 | Medium   | Bug            | Known-but-unexpected types report ERR_UNKNOWN_MSG_TYPE             |
@@ -82,7 +82,7 @@ An unauthenticated peer can trigger this with one TCP connection and one frame: 
 accept, then send a `nodeHello_v1` with a different id, a valid header, matching payload id, the node's
 own `networkParams`, a non-empty `listeningOn`, and `"publicKey": ""` (or `"x"`, or a valid RSA PEM).
 
-**Expected:** The hello is refused with `ERR_PAYLOAD_INVALID` (28) plus a goodbye, the connection is
+**Expected:** The hello is refused with `ERR_PAYLOAD_INVALID` (108) plus a goodbye, the connection is
 closed, and the node keeps serving.  No identity is pinned and no connection state is recorded.
 
 **Fix:** Two layers, both worth doing:
@@ -111,7 +111,7 @@ handshake.  Do not let the validation loader accept an algorithm the handshake r
 truncated PEM, a valid PEM with a corrupted body, a valid RSA SPKI PEM, and a valid Ed25519 PEM for a key
 other than the one that signed the frame (that last one is the existing `ERR_SIGNATURE_MISMATCH` case and
 must keep working).  For
-each malformed-key case assert: the node survives, the client receives `errorNum` 28 and a goodbye, no
+each malformed-key case assert: the node survives, the client receives `errorNum` 108 and a goodbye, no
 `hello_wait -> established` log line, and no peer-cache entry or pin for the id (use a private config
 home).  Confirm the pre-fix tree fails (`node_status: DEAD` from the fuzzer, or a failed spawn in the
 test).
@@ -257,12 +257,12 @@ close, so either order is safe, but keep the two branches consistent).
 **Tests:** `node/tests/test_node_client_cache.cpp` and `node/tests/test_node_peer.cpp`.
 
 - Forged key: a clientHello whose payload names key A but is signed by key B is refused by closing the
-  connection immediately without error_v1 or goodbye_v1.  A log line with `ERR_SIGNATURE_MISMATCH` (27) must
+  connection immediately without error_v1 or goodbye_v1.  A log line with `ERR_SIGNATURE_MISMATCH` (107) must
   be made.  The connection never establishes, and pins nothing.
 - Empty, missing, whitespace, garbage, truncated, and RSA PEMs are refused with the task 1 code.
 - A valid clientHello establishes and pins the key (existing first-contact log line).
 - Known id with the cached key and a valid signature is accepted and updates `lastSeen`.
-- Known id with a different key is refused with 42 (existing test).
+- Known id with a different key is refused with 202 (existing test).
 - A cache entry with an empty pubkey is repaired by the first validated hello, and a subsequent valid
   hello from the same key succeeds.
 - No forged hello may create a client-cache entry or a `hello_wait -> established` line.
@@ -293,7 +293,7 @@ client hello is easier still, and today requires no signature at all because of 
 
 **Expected:** A hello is an accepted inbound message.  Once accepted, its msgId/nonce is recorded in the
 receiving component's `MessageHistory`, and a later frame with the same msgId or nonce is refused as a
-replay (`ERR_MESSAGEID_INVALID` 30 or `ERR_NONCE_INVALID` 31, whichever fires first) without tearing down
+replay (`ERR_MESSAGEID_INVALID` 110 or `ERR_NONCE_INVALID` 111, whichever fires first) without tearing down
 any existing connection.
 
 **Fix:** On the listener, call `parsed->remember_as_seen(node_.message_history())` after all hello
@@ -316,7 +316,7 @@ the simplest rule, and it is safe because the signature already binds the msgId.
 hello), `lib/tests/test_connection_manager_handshake.cpp` (dialer side).
 
 - Establish a connection with a freshly built hello, keep it open; connect again and send the identical
-  frame.  Assert the second connection is refused with 30/31, the first connection still answers a ping
+  frame.  Assert the second connection is refused with 110/111, the first connection still answers a ping
   or a discovery request, and no duplicate-close is logged.
 - Same for a client hello.
 - A hello with the same nonce but a new msgId is refused (nonce path).
@@ -570,12 +570,12 @@ is unknown or malformed produce no frame (task 2's rule: never address an unvali
 **Fix:** Make `parse_hello_response()` throw `ProtocolException` with the right code for each semantic
 failure rather than bare `std::invalid_argument`:
 
-- id mismatch or malformed id: 33 (`ERR_ID_INVALID`)
-- valid id in the wrong namespace / wrong hello type: 34 (`ERR_ID_TYPE_MISMATCH`)
-- missing or unparseable `publicKey`: 28 (`ERR_PAYLOAD_INVALID`, per task 1's decision)
-- signature failure: 27 (`ERR_SIGNATURE_MISMATCH`)
-- network name, bucket size, bucket count, or hash-profile incompatibility: 40 (`ERR_NETWORK_MISMATCH`)
-- TOFU key mismatch: 43 (`ERR_NODE_AUTH_FAIL`) as today
+- id mismatch or malformed id: 113 (`ERR_ID_INVALID`)
+- valid id in the wrong namespace / wrong hello type: 114 (`ERR_ID_TYPE_MISMATCH`)
+- missing or unparseable `publicKey`: 108 (`ERR_PAYLOAD_INVALID`, per task 1's decision)
+- signature failure: 107 (`ERR_SIGNATURE_MISMATCH`)
+- network name, bucket size, bucket count, or hash-profile incompatibility: 200 (`ERR_NETWORK_MISMATCH`)
+- TOFU key mismatch: 203 (`ERR_NODE_AUTH_FAIL`) as today
 - malformed frame/decode: the frame/payload codes from `Message::deserialize()`
 
 In the caller, send `error_v1` for these when `is_valid_id(remote_id_)`, then close via the normal attempt
@@ -634,8 +634,8 @@ crash).
    cases the protocol rejects, read the first `error_v1` and assert the chosen `errorNum` and that a
    goodbye follows or the connection closes per the task 1/3/9 policy.
 2. Add a `hello_replay` category.  Send a freshly built, valid nodeHello (and separately a clientHello) on
-   connection A, keep A open, then send the identical frame on connection B.  Assert B is refused with 30
-   or 31, connection A remains usable (send a ping and expect a pong, or a discovery request and expect a
+   connection A, keep A open, then send the identical frame on connection B.  Assert B is refused with 110
+   or 111, connection A remains usable (send a ping and expect a pong, or a discovery request and expect a
    response), and no duplicate-close log appears.
 3. Add established-state variants for: empty line (`\n` and `\r\n`), an `error_v1` with a corrupted
    signature (assert no error_v1 reply), an `error_v1` whose src is not the peer, an unexpected pong id,
@@ -703,17 +703,17 @@ and the chosen code.
 **Severity:** Medium
 **Type:** Bug
 **Where:** `node/src/PeerConnection.cpp:947-953`, `lib/src/OutboundConnectionManager.cpp:1350-1355`.
-`ERR_UNEXPECTED_MSG_TYPE` (46) is defined at `lib/include/ProtocolErrors.h:76` and already used at
+`ERR_UNEXPECTED_MSG_TYPE` (206) is defined at `lib/include/ProtocolErrors.h:76` and already used at
 `PeerConnection.cpp:1209-1211`.
 
 **Problem:** The generic "unhandled msgType" branches report code 1, "msgType is not a known protocol
 type".  A truly unknown type never reaches those branches: `payload_factory()` throws
 `ERR_UNKNOWN_MSG_TYPE` during `deserialize()`.  The branches are reached only by a known type used in the
 wrong context (for example `nodeDiscoveryResp_v1` or `subscribeResp_v1` arriving at a node, or a second
-hello on an established link), which is exactly what code 46 describes.  The peer gets a misleading
+hello on an established link), which is exactly what code 206 describes.  The peer gets a misleading
 diagnosis.
 
-**Expected:** Code 46 with a detail naming the type and the connection kind.  The connection disposition
+**Expected:** Code 206 with a detail naming the type and the connection kind.  The connection disposition
 stays as today (error, no close) unless the unification task changes it.
 
 **Fix:** Replace the code in both else branches.  Keep code 1 in `payload_factory()` and in
@@ -721,7 +721,7 @@ stays as today (error, no close) unless the unification task changes it.
 confirm there are no more.
 
 **Tests:** `node/tests/test_node_peer.cpp`: on an established node or client connection send
-`nodeDiscoveryResp_v1`, `subscribeResp_v1`, and a second `clientHello_v1`; assert `errorNum` 46.
+`nodeDiscoveryResp_v1`, `subscribeResp_v1`, and a second `clientHello_v1`; assert `errorNum` 206.
 `lib/tests/test_connection_manager_validation.cpp`: same through the manager.
 
 **Fuzzer:** Task 10, item 3.
@@ -740,19 +740,19 @@ confirm there are no more.
 
 **Problem:** A `pong_v1` whose id matches no outstanding ping is a protocol violation, but the two ends
 react differently and neither sends an `error_v1`: the listener closes silently, the dialer sends a
-goodbye and closes.  There is also no error code that clearly fits ("unexpected pong id"); 46 is about the
-type, not the value, and 5/28 are about fields in a payload.  This is small, but it is a symptom of the
+goodbye and closes.  There is also no error code that clearly fits ("unexpected pong id"); 206 is about the
+type, not the value, and 5/108 are about fields in a payload.  This is small, but it is a symptom of the
 missing policy matrix.
 
 **Expected:** One documented behavior.  Options to decide between:
 
 - Treat it as a keepalive failure: close (or reset) without any frame, as the protocol's "no goodbye on a
   stale connection" rule suggests.  Then remove the outbound goodbye and make both ends silent.
-- Treat it as a protocol violation: send an `error_v1` with a clearly defined code (5, 28, a new code, or
-  extend 46's meaning), then goodbye and close.  Document the code in the table.
+- Treat it as a protocol violation: send an `error_v1` with a clearly defined code (5, 108, a new code, or
+  extend 206's meaning), then goodbye and close.  Document the code in the table.
 
 Recommendation: retain the keepalive semantics (silent close) unless the error is needed for diagnostics;
-if so, add a new code rather than overloading 5/28/46.  Whichever is chosen, state it in `protocol.md` and
+if so, add a new code rather than overloading 5/108/206.  Whichever is chosen, state it in `protocol.md` and
 apply it in one shared place (task 5).
 
 **Tests:** Both roles: establish, send a ping if needed to know the outstanding id, then send a pong with
@@ -837,9 +837,9 @@ reject whitespace and padding outright.  Canonical is recommended because histor
 nonce-derived identifier should see one spelling per nonce; document the exact encoding in
 `protocol.md`.
 
-**Design question:** Which error code?  `ERR_NONCE_MISSING` (26) means empty/absent,
-`ERR_NONCE_INVALID` (31) means already seen.  A malformed nonce is neither.  Options: add a new code
-(for example `ERR_NONCE_MALFORMED`), broaden 31's description to "nonce is not a valid encoding or was
+**Design question:** Which error code?  `ERR_NONCE_MISSING` (106) means empty/absent,
+`ERR_NONCE_INVALID` (111) means already seen.  A malformed nonce is neither.  Options: add a new code
+(for example `ERR_NONCE_MALFORMED`), broaden 111's description to "nonce is not a valid encoding or was
 already seen", or use `ERR_BAD_FIELD` (5).  Recommendation: a distinct code, added to
 `ProtocolErrors.h`, `ProtocolErrors.cpp`, and the `protocol.md` table, because the peer needs a precise
 diagnosis.  If a new code is added, check peers tolerate codes they do not know (the error payload is
@@ -867,8 +867,8 @@ User decisions:
 ***Status:*** DONE
 
 Implementation notes: `validate_common()` rejects a nonce that is not base64 or does not decode to 16 bytes
-with `ERR_NONCE_INVALID` (31), whose description now covers both cases; an empty nonce keeps
-`ERR_NONCE_MISSING` (26).  `MessageHistory` keys nonces by their decoded bytes (tagged to keep the decoded
+with `ERR_NONCE_INVALID` (111), whose description now covers both cases; an empty nonce keeps
+`ERR_NONCE_MISSING` (106).  `MessageHistory` keys nonces by their decoded bytes (tagged to keep the decoded
 and raw-text key spaces apart) and accepts any decoded length, so every spelling of a nonce is one entry
 and a duplicate short or long nonce is refused.  Tests: new `lib/tests/test_message_header_validation.cpp`
 for the wire check, and four new cases in `lib/tests/test_message_history.cpp` for the spellings and
@@ -910,8 +910,8 @@ Also validate the related fields once the grammar exists: `ErrorPayload::inRespo
 / `GoodbyePayload::origin` (must be a valid component id when non-empty; `validate()` currently only
 checks non-empty).  These are currently attacker-controlled strings echoed into logs and payloads.
 
-**Error code:** 30 means "message ID was reused"; 33 is for component ids.  Decide whether a malformed
-msgId gets a new code, 5 (`ERR_BAD_FIELD`), or an extension of 30.  Recommendation: add a code (or use 5)
+**Error code:** 110 means "message ID was reused"; 113 is for component ids.  Decide whether a malformed
+msgId gets a new code, 5 (`ERR_BAD_FIELD`), or an extension of 110.  Recommendation: add a code (or use 5)
 and document it.
 
 **Fix:** Add `is_valid_msg_id()` (same style as `is_valid_id()` in `lib/src/Identity.cpp`) and call it from
@@ -938,7 +938,7 @@ User decisions:
 Implementation notes: `is_valid_msg_id()` (declared in `lib/include/Message.h`, defined in `lib/src/Message.cpp`)
 implements the decided grammar: 1 to `kMsgIdMaxLength` (128) characters, each `'!' <= c && c <= '~' && c != '|'`.
 `validate_common()` calls it first for every inbound and outgoing message and reports
-`ERR_MESSAGEID_INVALID` (30), whose description and `protocol.md` table entry now cover a malformed id as well
+`ERR_MESSAGEID_INVALID` (110), whose description and `protocol.md` table entry now cover a malformed id as well
 as a reused one.  `ErrorPayload::validate()` and `GoodbyePayload::validate()` hold `origin` to a valid component
 id and, when present, `inResponseTo` to the msgId grammar; the error detail renders untrusted bytes as `?` and
 truncates long values, so a control character or a 10k-character id cannot forge or inflate a log line or an
@@ -947,8 +947,8 @@ drop an invalid `inResponseTo` instead of echoing it: an invalid payload would m
 outgoing validation, which is a fatal error for the node.  Tests: `lib/tests/test_message_header_validation.cpp`
 gained the msgId grammar, generated-id, outgoing-path, and reply-payload cases; the new
 `node/tests/test_node_msg_id.cpp` sends signed established-state frames with empty, piped, LF, NUL, spaced,
-non-ASCII, and over-long msgIds, asserts 30 with a null `inResponseTo`, then proves the connection and the node
-survive; the fuzzer's established-policy msgId case now covers the same variants and expects 30.
+non-ASCII, and over-long msgIds, asserts 110 with a null `inResponseTo`, then proves the connection and the node
+survive; the fuzzer's established-policy msgId case now covers the same variants and expects 110.
 
 ---
 
@@ -988,7 +988,7 @@ half of the rule must be enforced in the dispatcher (which knows `node_.id()`/`s
 
 **Fix:** Add the sender-side rules to `validate_outgoing()` (it has `local_id`) and the receiver-side
 rules to the dispatcher or the validation API after the design decision.  Update `protocol.md` and the
-error code usage (33/29 are the likely codes; choose and document).
+error code usage (113/109 are the likely codes; choose and document).
 
 **Tests:** New `lib/tests/test_message_header_validation.cpp` for the pure rules, and
 `node/tests/test_node_peer.cpp` / `lib/tests/test_connection_manager_validation.cpp` for the receive
@@ -1111,8 +1111,8 @@ attribute forged data to this node.
 accept it, relay it, or answer it.  The link stays.
 
 **Fix:** In the dispatcher, after the `from_peer` decision and before validation, reject a relayed frame
-with `src == local_id`.  Which code?  `ERR_SRC_MISMATCH` (29) is closest (the src is a valid id but is not
-legitimate for this path); 33 would suggest malformed, which it is not.  Document the choice.  Also add a
+with `src == local_id`.  Which code?  `ERR_SRC_MISMATCH` (109) is closest (the src is a valid id but is not
+legitimate for this path); 113 would suggest malformed, which it is not.  Document the choice.  Also add a
 defense in depth: make the key resolver treat the local id as always known (or explicitly unknowable for
 relayed messages) so the unverified path is never taken for ourselves.  In the shared handler (task 5),
 this is one check in the src rule set.
@@ -1135,7 +1135,7 @@ helper supports.
 
 **Severity:** Medium
 **Type:** Design question
-**Where:** `lib/include/ProtocolErrors.h:83` (`ERR_RATE_LIMITED = 61`), both established dispatchers,
+**Where:** `lib/include/ProtocolErrors.h:83` (`ERR_RATE_LIMITED = 301`), both established dispatchers,
 `node/src/TcpServer.cpp` (accept path), `node/src/NodeState.cpp` (connection accounting).
 
 **Problem:** Every bad frame buys the sender an `error_v1` reply and, on the outbound side, a goodbye.
@@ -1160,7 +1160,7 @@ crash fixes remove the worst consequences, but the reply path and handshake chur
 
 **Fix:** Implement after the unification task so there is one place for the established path, plus a
 separate accept/hello limiter in `TcpServer`/`PeerConnection`.  Add config and defaults, log the reason,
-and document error 61's meaning in `protocol.md` if it is emitted on the wire.
+and document error 301's meaning in `protocol.md` if it is emitted on the wire.
 
 **Tests:** Integration: open and abandon N connections from one address (hello timeout / bad hello); send
 M invalid frames on one connection; assert the chosen response and that a separate valid peer is
@@ -1256,17 +1256,17 @@ the fuzzer/policy tests.
 **Where:** `node/src/PeerConnection.cpp:882-901` (discovery and subscribe dispatch catches),
 `lib/src/OutboundConnectionManager.cpp:1274-1283` (discovery response catch).
 
-**Problem:** Any exception thrown by a type handler is reported to the peer as `ERR_PAYLOAD_INVALID` (28),
+**Problem:** Any exception thrown by a type handler is reported to the peer as `ERR_PAYLOAD_INVALID` (108),
 with the exception text appended.  The exception may come from cache I/O, allocation, a state bug, or a
-callback, none of which is the peer's fault.  Code 28 tells the peer to change its payload; code 60 is
+callback, none of which is the peer's fault.  Code 108 tells the peer to change its payload; code 300 is
 the honest answer for an internal failure.  If the handler can prove the payload is bad, it should throw
 a `ProtocolException` with the right code and the caller should preserve it.
 
 **Fix:** Wrap handler dispatch in a helper that catches `ProtocolException` and preserves its code, and
-catches `std::exception`/`...` and reports `ERR_INTERNAL` (60), logging the full exception locally.  Use
+catches `std::exception`/`...` and reports `ERR_INTERNAL` (300), logging the full exception locally.  Use
 the helper in both roles and in the shared handler (task 5).  Audit the handlers to make sure validation
 failures are raised as `ProtocolException(ERR_PAYLOAD_INVALID, ...)` where appropriate, so they do not
-get remapped to 60.
+get remapped to 300.
 
 **Tests:** Hard to inject a genuine internal handler failure without a seam.  Options: add a test hook to
 the handler wrapper, or unit-test the wrapper helper directly with a lambda that throws each type; and
@@ -1302,7 +1302,7 @@ check); `{}` is an object, so it reaches `require_integer()` and fails with code
 numeric field \"id\" is absent").  Repeat with one typed payload that uses `j.at()` (for example a
 `nodeHello_v1`) to confirm a missing field is still 3 and a present field of the wrong type is 5.  Do not
 pick a payload whose fields are optional, such as `subscribeReq_v1`, where `{}` is accepted by `from_json`
-and rejected later by `validate()` with 28; that is different behavior and belongs in task 21.
+and rejected later by `validate()` with 108; that is different behavior and belongs in task 21.
 
 **Related:** Task 22.
 
@@ -1317,7 +1317,7 @@ and rejected later by `validate()` with 28; that is different behavior and belon
 **Problem:** `sourceRoute` and `seenBy` are assigned only when the field is present *and* an array.  A
 present value of another type (string, object, number, boolean) is silently ignored, leaving the vector
 empty.  The message is then processed as if the field had been absent.  For `seenBy`, the established
-validator later rejects the empty list as "absent or empty" (32), which is a misleading diagnosis; for
+validator later rejects the empty list as "absent or empty" (112), which is a misleading diagnosis; for
 `sourceRoute`, a wrong-typed route silently becomes a route-less message, which matters once source
 routing exists (task 18).  A `null` value is arguably "absent" and may remain accepted for leniency, but
 a wrong non-null type should be `ERR_BAD_FIELD`.
@@ -1331,7 +1331,7 @@ rejects non-integers; check `networkParams` under task 26.
 **Tests:** `lib/tests/test_message_header_validation.cpp`: `sourceRoute`/`seenBy` as string, object,
 number, boolean, array with a non-string entry, `null`, empty array, and valid arrays.  Assert the code
 and the resulting vector.  Node integration: a hello or established message with a wrong-typed `seenBy`
-gets 5, not 32; with a wrong-typed `sourceRoute` gets 5, not silent broadcast behavior.
+gets 5, not 112; with a wrong-typed `sourceRoute` gets 5, not silent broadcast behavior.
 
 **Related:** Task 16 (same new test file), task 18.
 
@@ -1347,7 +1347,7 @@ does not check it), `node/src/PeerConnection.cpp:532-551`,
 
 **Problem:** The protocol requires `networkParams` in a nodeHello.  `NodeHelloPayload::validate()` does
 not check it; the listener checks non-null/non-empty/object at `PeerConnection.cpp:535-548` and replies
-`ERR_NETWORK_MISMATCH` (40), and the dialer does `payload.at("networkParams")` at
+`ERR_NETWORK_MISMATCH` (200), and the dialer does `payload.at("networkParams")` at
 `OutboundConnectionManager.cpp:1884`, which turns a missing field into an unclassified
 `nlohmann::json::out_of_range` and then a std::exception with no `error_v1` (task 9).  A future consumer
 that calls `validate()` would accept a nodeHello with no network parameters.  Also, `networkParams` is
@@ -1355,10 +1355,10 @@ stored as arbitrary JSON, and a present non-object value is only caught by the c
 
 **Expected:** `NodeHelloPayload::validate()` requires `networkParams` to be a non-empty object, so every
 consumer is protected.  Decide the wire code: a missing required payload field is `ERR_PAYLOAD_INVALID`
-(28), while an *incompatible* set of parameters is `ERR_NETWORK_MISMATCH` (40).  The listener's current
-check runs before `validate_incoming()` and sends 40 for a missing object; if the payload validator is
+(108), while an *incompatible* set of parameters is `ERR_NETWORK_MISMATCH` (200).  The listener's current
+check runs before `validate_incoming()` and sends 200 for a missing object; if the payload validator is
 also added, the consumer check becomes unreachable for missing, and the policy changes.  Decide whether
-that is acceptable, or move the "missing" check after validation and keep 40 for a missing object as a
+that is acceptable, or move the "missing" check after validation and keep 200 for a missing object as a
 network-parameters problem.  Whatever is chosen, write it in `protocol.md` and test both roles.
 
 **Fix:** Add the object/non-empty requirement to `NodeHelloPayload::validate()`; make the consumer's
@@ -1368,7 +1368,7 @@ use the typed payload (task 27).
 
 **Tests:** New or existing message test file: `networkParams` absent, null, empty object, array, string,
 number, and a valid object; assert the chosen code through `validate()`.  Node: hello without
-networkParams gets the chosen code and closes; hello with incompatible params gets 40 (existing tests in
+networkParams gets the chosen code and closes; hello with incompatible params gets 200 (existing tests in
 `test_node_peer.cpp` cover part of this; extend rather than duplicate).
 
 **Related:** Tasks 9, 27.
