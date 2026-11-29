@@ -410,32 +410,32 @@ other problem.  Uses source routing.
 |  5 | `ERR_BAD_FIELD`            | a field does not have the type expected |
 |  6 | `ERR_DUPE_JSON_KEY`        | a JSON object repeats a key |
 |  7 | `ERR_BAD_FRAME`            | frame is not a JSON object or exceeds the maximum frame size |
-| 20 | `ERR_SRC_DEST_LOOPBACK`    | src and dest are identical for non-* |
-| 21 | `ERR_TTL_INVALID`          | TTL is zero or negative, or TTL is insufficient for source route |
-| 22 | `ERR_ISSUEDAT_INVALID`     | issuedAt is not a positive timestamp |
-| 23 | `ERR_EXPIRESAT_INVALID`    | expiresAt is negative or <= issuedAt |
-| 24 | `ERR_CLOCK_SKEW_EXCEEDED`  | `|now - issuedAt| > max_clock_skew` |
-| 25 | `ERR_MESSAGE_EXPIRED`      | message has expired |
-| 26 | `ERR_NONCE_MISSING`        | nonce field is empty or absent |
-| 27 | `ERR_SIGNATURE_MISMATCH`   | signature does not match source key |
-| 28 | `ERR_PAYLOAD_INVALID`      | payload semantic validation failed |
-| 29 | `ERR_SRC_MISMATCH`         | src is not the identity of the peer on the connection |
-| 30 | `ERR_MESSAGEID_INVALID`    | msgId is malformed (see "Header") or was already seen (duplicate or replay) |
-| 31 | `ERR_NONCE_INVALID`        | nonce is not base64 of 16 bytes or was already seen |
-| 32 | `ERR_SEENBY_INVALID`       | seenBy is absent, empty, or its last entry is not the peer the message arrived from |
-| 33 | `ERR_ID_INVALID`           | an id is malformed, or a hello's payload id and header src disagree |
-| 34 | `ERR_ID_TYPE_MISMATCH`     | a valid id names the wrong kind of component here |
-| 35 | `ERR_ROUTE_INVALID`        | source route has a loop, or last entry doesn't match dest |
-| 36 | `ERR_ROUTE_UNAVAIL`        | the next peer in the source route is not available from this node |
-| 40 | `ERR_NETWORK_MISMATCH`     | networkParams incompatible differences |
-| 41 | `ERR_HELLO_TIMEOUT`        | no valid hello received within timeout |
-| 42 | `ERR_CLIENT_AUTH_FAIL`     | client public key does not match stored TOFU identity |
-| 43 | `ERR_NODE_AUTH_FAIL`       | node public key does not match stored TOFU identity |
-| 44 | `ERR_TOO_MANY_NODES`       | node connection limit (`node.maxNodes`) reached |
-| 45 | `ERR_TOO_MANY_CLIENTS`     | client connection limit (`node.maxClients`) reached |
-| 46 | `ERR_UNEXPECTED_MSG_TYPE`  | message type is not valid on this kind of connection |
-| 60 | `ERR_INTERNAL`             | unspecified internal error |
-| 61 | `ERR_RATE_LIMITED`         | too many requests / rate limited |
+| 100 | `ERR_SRC_DEST_LOOPBACK`    | src and dest are identical for non-* |
+| 101 | `ERR_TTL_INVALID`          | TTL is zero or negative, or TTL is insufficient for source route |
+| 102 | `ERR_ISSUEDAT_INVALID`     | issuedAt is not a positive timestamp |
+| 103 | `ERR_EXPIRESAT_INVALID`    | expiresAt is negative or <= issuedAt |
+| 104 | `ERR_CLOCK_SKEW_EXCEEDED`  | `|now - issuedAt| > max_clock_skew` |
+| 105 | `ERR_MESSAGE_EXPIRED`      | message has expired |
+| 106 | `ERR_NONCE_MISSING`        | nonce field is empty or absent |
+| 107 | `ERR_SIGNATURE_MISMATCH`   | signature does not match source key |
+| 108 | `ERR_PAYLOAD_INVALID`      | payload semantic validation failed |
+| 109 | `ERR_SRC_MISMATCH`         | src is not the identity of the peer on the connection |
+| 110 | `ERR_MESSAGEID_INVALID`    | msgId is malformed (see "Header") or was already seen (duplicate or replay) |
+| 111 | `ERR_NONCE_INVALID`        | nonce is not base64 of 16 bytes or was already seen |
+| 112 | `ERR_SEENBY_INVALID`       | seenBy is absent, empty, or its last entry is not the peer the message arrived from |
+| 113 | `ERR_ID_INVALID`           | an id is malformed, or a hello's payload id and header src disagree |
+| 114 | `ERR_ID_TYPE_MISMATCH`     | a valid id names the wrong kind of component here |
+| 115 | `ERR_ROUTE_INVALID`        | source route has a loop, or last entry doesn't match dest |
+| 116 | `ERR_ROUTE_UNAVAIL`        | the next peer in the source route is not available from this node |
+| 200 | `ERR_NETWORK_MISMATCH`     | networkParams incompatible differences |
+| 201 | `ERR_HELLO_TIMEOUT`        | no valid hello received within timeout |
+| 202 | `ERR_CLIENT_AUTH_FAIL`     | client public key does not match stored TOFU identity |
+| 203 | `ERR_NODE_AUTH_FAIL`       | node public key does not match stored TOFU identity |
+| 204 | `ERR_TOO_MANY_NODES`       | node connection limit (`node.maxNodes`) reached |
+| 205 | `ERR_TOO_MANY_CLIENTS`     | client connection limit (`node.maxClients`) reached |
+| 206 | `ERR_UNEXPECTED_MSG_TYPE`  | message type is not valid on this kind of connection |
+| 300 | `ERR_INTERNAL`             | unspecified internal error |
+| 301 | `ERR_RATE_LIMITED`         | too many requests / rate limited |
 
 
 ## Goodbye `goodbye_v1` payload
