@@ -60,7 +60,7 @@ enum ProtocolError : int {
     ERR_PAYLOAD_INVALID = 28,         // payload semantic validation failed
     ERR_SRC_MISMATCH = 29,            // src is not the identity of the peer on the connection
     ERR_MESSAGEID_INVALID = 30,       // message ID was reused
-    ERR_NONCE_INVALID = 31,           // nonce was reused
+    ERR_NONCE_INVALID = 31,           // nonce is not base64 of 16 bytes, or was reused
     ERR_SEENBY_INVALID = 32,          // incoming message peer doesn't match message's "seenBy" field
     ERR_ID_INVALID = 33,              // an id is malformed, or a hello's payload id and header src disagree
     ERR_ID_TYPE_MISMATCH = 34,        // a valid id names the wrong kind of component here

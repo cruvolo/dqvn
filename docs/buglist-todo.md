@@ -854,6 +854,26 @@ survival, and that the connection policy matches task 6.
 
 **Fuzzer:** Task 10, item 3.
 
+User decisions:
+
+  1. Nonce validity must be checked: base64 decode succeeds, 16 bytes binary data is the result
+  2. The description of ERR_NONCE_INVALID should be extended to cover this case.
+  3. MessageHistory must use the decoded binary data, and accept lengths other than 16 bytes (defense in
+     depth: reject messages with duplicate short/long nonces)
+  4. Additional test: both url-safe b64 and standard b64 is decoded to the same value and rejected as
+     duplicate.
+  5. Additional test: Likewise with a whitespace-padded b64.
+
+***Status:*** DONE
+
+Implementation notes: `validate_common()` rejects a nonce that is not base64 or does not decode to 16 bytes
+with `ERR_NONCE_INVALID` (31), whose description now covers both cases; an empty nonce keeps
+`ERR_NONCE_MISSING` (26).  `MessageHistory` keys nonces by their decoded bytes (tagged to keep the decoded
+and raw-text key spaces apart) and accepts any decoded length, so every spelling of a nonce is one entry
+and a duplicate short or long nonce is refused.  Tests: new `lib/tests/test_message_header_validation.cpp`
+for the wire check, and four new cases in `lib/tests/test_message_history.cpp` for the spellings and
+lengths.  `protocol.md` documents the 16-byte requirement and the decoded-bytes comparison.
+
 ---
 
 ### 16. msgId is never validated; signature input separators unguarded

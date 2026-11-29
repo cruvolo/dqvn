@@ -180,7 +180,7 @@ Semantics:
   `seenBy` is a routing loop: it must not be relayed and is dropped.
 * `issuedAt` is required and contains the unix timestamp of the message origination
 * `expiresAt` is optional and contains the unix timestamp when the message becomes invalid
-* `nonce` base64 of cyrptographically random sequence of 16 bytes, never to be reused
+* `nonce` base64 of cryptographically random sequence of 16 bytes, never to be reused
 * `signature` is required and is to be computed based on the following fields:
   * msgId
   * msgType
@@ -203,9 +203,9 @@ Semantics:
 
 A sender must validate its own outbound frames before putting them on the
 wire.  The frame must carry well-formed `src`, `dest`, and `seenBy` ids, a
-`ttl` greater than zero, a non-empty `nonce` and `signature`, and a payload
-that is valid for its message type, and `seenBy` must end with the sender's own
-id.
+`ttl` greater than zero, a `nonce` that decodes to 16 bytes, a non-empty
+`signature`, and a payload that is valid for its message type, and `seenBy`
+must end with the sender's own id.
 
 ```json
 {
@@ -374,7 +374,7 @@ other problem.  Uses source routing.
 | 28 | `ERR_PAYLOAD_INVALID`      | payload semantic validation failed |
 | 29 | `ERR_SRC_MISMATCH`         | src is not the identity of the peer on the connection |
 | 30 | `ERR_MESSAGEID_INVALID`    | msgId was already seen (duplicate or replay) |
-| 31 | `ERR_NONCE_INVALID`        | nonce was already seen (replay) |
+| 31 | `ERR_NONCE_INVALID`        | nonce is not base64 of 16 bytes or was already seen |
 | 32 | `ERR_SEENBY_INVALID`       | seenBy is absent, empty, or its last entry is not the peer the message arrived from |
 | 33 | `ERR_ID_INVALID`           | an id is malformed, or a hello's payload id and header src disagree |
 | 34 | `ERR_ID_TYPE_MISMATCH`     | a valid id names the wrong kind of component here |

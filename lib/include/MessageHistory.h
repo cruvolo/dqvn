@@ -46,6 +46,16 @@ namespace dqvn
         // the respective value is already in its window.  Both checks run
         // before either value is recorded, so a rejected message leaves the
         // history unchanged.  An empty value is not tracked.
+        //
+        // A nonce is keyed by its decoded bytes, not by its wire text: the
+        // url-safe and standard alphabets, optional padding, and ignored
+        // ASCII whitespace are all spellings of one nonce, so every spelling
+        // is the same history entry.  The decoded length is not checked here;
+        // validate_common() requires 16 bytes on the wire, and keying the
+        // bytes is defense in depth so a duplicate short or long nonce is
+        // refused should one arrive by another path.  A nonce that does not
+        // decode is keyed by its raw text so a repeat of the same malformed
+        // frame is still a duplicate.
         void record(const std::string& msg_id, const std::string& nonce);
 
         void clear();
@@ -64,6 +74,8 @@ namespace dqvn
 
         std::deque<std::string> msg_ids_;
         std::unordered_set<std::string> known_msg_ids_;
+        // Nonce entries hold decoded nonce keys (see nonce_key()), not the
+        // wire text.
         std::deque<std::string> nonces_;
         std::unordered_set<std::string> known_nonces_;
         int num_message_ids_tracked_ = 0;

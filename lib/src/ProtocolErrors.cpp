@@ -60,7 +60,7 @@ protocol_error_message(int err)
         {ERR_PAYLOAD_INVALID,       "Payload semantic validation failed"},
         {ERR_SRC_MISMATCH,          "Source does not match the connection peer identity"},
         {ERR_MESSAGEID_INVALID,     "Message ID was already seen"},
-        {ERR_NONCE_INVALID,         "Nonce was already seen"},
+        {ERR_NONCE_INVALID,         "Nonce is not base64 of 16 bytes or was already seen"},
         {ERR_SEENBY_INVALID,        "seenBy does not name the peer the message arrived from"},
         {ERR_ID_INVALID,            "Component id is malformed or does not match the message identity"},
         {ERR_ID_TYPE_MISMATCH,      "Component id names the wrong kind of component"},

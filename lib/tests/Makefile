@@ -39,6 +39,7 @@ CPPFLAGS += -DDQVN_NAMED_EVENT_HARNESS='"$(TOPDIR)/lib/tests/$(OUTDIR)/named-eve
 dqvn-lib-test$E_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_profile.cpp \
 	test_platform_public_ip.cpp test_platform_diagnostic.cpp test_timestamp_qso.cpp \
 	test_log.cpp test_dqvn.cpp test_message_numeric.cpp test_message_shard.cpp \
+	test_message_header_validation.cpp \
 	test_dqvn_crypto.cpp test_irc_client.cpp \
 	test_crypto_keypair_loader.cpp \
 	test_config.cpp test_peer_cache.cpp test_peer_cache_identity.cpp \

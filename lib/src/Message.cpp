@@ -1422,6 +1422,22 @@ Message::validate_common(int max_clock_skew, bool check_clock) const
         throw ProtocolException(ERR_NONCE_MISSING, "nonce must not be empty");
     }
 
+    // nonce must be base64 encoding exactly 16 random bytes.  Decoding uses the
+    // permissive rules of every other base64 field here (url-safe or standard
+    // alphabet, padding optional, ASCII whitespace ignored), so only the
+    // decoded length is checked; see MessageHistory, which keys nonces by the
+    // decoded bytes so that every accepted spelling is the same history entry.
+    std::vector<uint8_t> nonce_bytes;
+    try {
+        nonce_bytes = Base64::decode(header_.nonce);
+    } catch (const std::exception& e) {
+        throw ProtocolException(ERR_NONCE_INVALID, std::string("nonce is not valid base64: ") + e.what());
+    }
+    if (nonce_bytes.size() != 16) {
+        throw ProtocolException(ERR_NONCE_INVALID,
+                                "nonce must decode to 16 bytes, got " + std::to_string(nonce_bytes.size()));
+    }
+
     // The payload must be semantically well-formed.
     const std::string verr = payload_->validate();
     if (!verr.empty()) {

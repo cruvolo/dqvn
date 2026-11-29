@@ -411,11 +411,11 @@ namespace dqvn
         // Pass nullptr for a relayed message whose originator key is unknown; the signature is then only checked
         // for presence.  A locally originated message with a null key is an internal error.
         //
-        // Both roles require: valid ids, ttl > 0, a non-empty nonce and signature, a semantically valid payload,
-        // and a seenBy that is non-empty, ends with `local_id`, and names `local_id` exactly once (loops are not
-        // allowed).  Locally originated messages additionally get seenBy.front() == src and the clock-skew and
-        // expiry checks.  Relayed messages skip the wall-clock checks: those describe the originator's clock and
-        // were already applied on receipt.
+        // Both roles require: valid ids, ttl > 0, a nonce that is base64 of exactly 16 bytes, a non-empty
+        // signature, a semantically valid payload, and a seenBy that is non-empty, ends with `local_id`, and
+        // names `local_id` exactly once (loops are not allowed).  Locally originated messages additionally get
+        // seenBy.front() == src and the clock-skew and expiry checks.  Relayed messages skip the wall-clock
+        // checks: those describe the originator's clock and were already applied on receipt.
         //
         // Throws ProtocolException on the first failure.  A failure here means this component is about to put
         // bogus data on the wire; the caller treats it as a fatal error, because it indicates wrong logic or
@@ -468,9 +468,9 @@ namespace dqvn
 
     private:
         // Checks shared by the incoming and outgoing validators: loopback, id syntax, ttl, issuedAt and expiresAt
-        // bounds, the nonce, and the payload.  `check_clock` adds the wall-clock skew and expiry window, which
-        // apply to a message received here and to one this component originated, but not to one it is merely
-        // relaying.
+        // bounds, the nonce (present, base64, decoding to exactly 16 bytes), and the payload.  `check_clock` adds
+        // the wall-clock skew and expiry window, which apply to a message received here and to one this component
+        // originated, but not to one it is merely relaying.
         void validate_common(int max_clock_skew, bool check_clock) const;
 
         // Private default constructor: only used by deserialize() when the

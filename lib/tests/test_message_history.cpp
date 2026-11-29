@@ -13,7 +13,9 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
+#include <Base64.h>
 #include <ComponentState.h>
 #include <Message.h>
 #include <MessageHistory.h>
@@ -56,6 +58,18 @@ namespace
                 dqvn::crypto::Ed25519KeyPair::generate()));
         return state;
     }
+
+    // A distinct, valid 16-byte nonce per small integer, url-safe base64
+    // encoded the way a sender writes one.  Placeholder text such as
+    // "nonce-1" will not do: it decodes to five bytes, and "nonce-2" decodes
+    // to the same five bytes, so the history keys decoded nonces and these
+    // values must really differ.
+    std::string nonce_for(int n)
+    {
+        std::vector<uint8_t> bytes(16, 0);
+        bytes[0] = static_cast<uint8_t>(n);
+        return dqvn::Base64::encode_urlsafe(bytes);
+    }
 }
 
 // ---- MessageHistory -------------------------------------------------------
@@ -75,6 +89,10 @@ class MessageHistorySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testLoweringLimitEvictsOldest);
     CPPUNIT_TEST(testClearEmptiesHistory);
     CPPUNIT_TEST(testEmptyValueIsNotTracked);
+    CPPUNIT_TEST(testNonceEncodingSpellingsAreOneEntry);
+    CPPUNIT_TEST(testNonceWhitespaceSpellingIsSameEntry);
+    CPPUNIT_TEST(testShortAndLongNoncesTracked);
+    CPPUNIT_TEST(testMalformedNonceTextTracked);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -90,6 +108,10 @@ public:
     void testLoweringLimitEvictsOldest();
     void testClearEmptiesHistory();
     void testEmptyValueIsNotTracked();
+    void testNonceEncodingSpellingsAreOneEntry();
+    void testNonceWhitespaceSpellingIsSameEntry();
+    void testShortAndLongNoncesTracked();
+    void testMalformedNonceTextTracked();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(MessageHistorySuite);
@@ -111,8 +133,8 @@ MessageHistorySuite::testRecordsIdsAndNonces()
     CPPUNIT_ASSERT_EQUAL(4, history.num_message_ids_tracked());
     CPPUNIT_ASSERT_EQUAL(4, history.num_nonces_tracked());
 
-    history.record("id-1", "nonce-1");
-    history.record("id-2", "nonce-2");
+    history.record("id-1", nonce_for(1));
+    history.record("id-2", nonce_for(2));
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), history.message_id_count());
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), history.nonce_count());
 }
@@ -123,10 +145,10 @@ void
 MessageHistorySuite::testDuplicateMessageIdThrows()
 {
     dqvn::MessageHistory history(4, 4);
-    history.record("id-1", "nonce-1");
+    history.record("id-1", nonce_for(1));
 
     try {
-        history.record("id-1", "nonce-2");
+        history.record("id-1", nonce_for(2));
         CPPUNIT_FAIL("a repeated msgId was accepted");
     } catch (const dqvn::ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(dqvn::ERR_MESSAGEID_INVALID, e.error());
@@ -140,10 +162,10 @@ void
 MessageHistorySuite::testDuplicateNonceThrows()
 {
     dqvn::MessageHistory history(4, 4);
-    history.record("id-1", "nonce-1");
+    history.record("id-1", nonce_for(1));
 
     try {
-        history.record("id-2", "nonce-1");
+        history.record("id-2", nonce_for(1));
         CPPUNIT_FAIL("a repeated nonce was accepted");
     } catch (const dqvn::ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(dqvn::ERR_NONCE_INVALID, e.error());
@@ -158,17 +180,17 @@ void
 MessageHistorySuite::testRefusedMessageLeavesHistoryUnchanged()
 {
     dqvn::MessageHistory history(4, 4);
-    history.record("id-1", "nonce-1");
+    history.record("id-1", nonce_for(1));
     const std::size_t ids_before = history.message_id_count();
     const std::size_t nonces_before = history.nonce_count();
 
-    CPPUNIT_ASSERT_THROW(history.record("id-2", "nonce-1"),
+    CPPUNIT_ASSERT_THROW(history.record("id-2", nonce_for(1)),
                          dqvn::ProtocolException);
     CPPUNIT_ASSERT_EQUAL(ids_before, history.message_id_count());
     CPPUNIT_ASSERT_EQUAL(nonces_before, history.nonce_count());
 
     // The fresh msgId was not recorded, so the corrected retry succeeds.
-    CPPUNIT_ASSERT_NO_THROW(history.record("id-2", "nonce-2"));
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-2", nonce_for(2)));
 }
 
 // The window holds the most recent N ids: the oldest is forgotten once a new
@@ -177,33 +199,33 @@ void
 MessageHistorySuite::testWindowEvictsOldestId()
 {
     dqvn::MessageHistory history(2, 2);
-    history.record("id-1", "nonce-1");
-    history.record("id-2", "nonce-2");
-    CPPUNIT_ASSERT_THROW(history.record("id-1", "nonce-3"),
+    history.record("id-1", nonce_for(1));
+    history.record("id-2", nonce_for(2));
+    CPPUNIT_ASSERT_THROW(history.record("id-1", nonce_for(3)),
                          dqvn::ProtocolException);
 
     // id-3 pushes id-1 out of the window; id-2 is still held.
-    history.record("id-3", "nonce-3");
+    history.record("id-3", nonce_for(3));
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), history.message_id_count());
-    CPPUNIT_ASSERT_THROW(history.record("id-2", "nonce-4"),
+    CPPUNIT_ASSERT_THROW(history.record("id-2", nonce_for(4)),
                          dqvn::ProtocolException);
-    CPPUNIT_ASSERT_NO_THROW(history.record("id-1", "nonce-4"));
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-1", nonce_for(4)));
 }
 
 void
 MessageHistorySuite::testWindowEvictsOldestNonce()
 {
     dqvn::MessageHistory history(2, 2);
-    history.record("id-1", "nonce-1");
-    history.record("id-2", "nonce-2");
-    CPPUNIT_ASSERT_THROW(history.record("id-3", "nonce-1"),
+    history.record("id-1", nonce_for(1));
+    history.record("id-2", nonce_for(2));
+    CPPUNIT_ASSERT_THROW(history.record("id-3", nonce_for(1)),
                          dqvn::ProtocolException);
 
-    history.record("id-3", "nonce-3");
+    history.record("id-3", nonce_for(3));
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), history.nonce_count());
-    CPPUNIT_ASSERT_THROW(history.record("id-4", "nonce-2"),
+    CPPUNIT_ASSERT_THROW(history.record("id-4", nonce_for(2)),
                          dqvn::ProtocolException);
-    CPPUNIT_ASSERT_NO_THROW(history.record("id-4", "nonce-1"));
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-4", nonce_for(1)));
 }
 
 // The two windows are separate: a nonce window of 1 must not shorten the id
@@ -212,15 +234,15 @@ void
 MessageHistorySuite::testIndependentIdAndNonceWindows()
 {
     dqvn::MessageHistory history(4, 1);
-    history.record("id-1", "nonce-1");
-    history.record("id-2", "nonce-2");
+    history.record("id-1", nonce_for(1));
+    history.record("id-2", nonce_for(2));
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), history.message_id_count());
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), history.nonce_count());
 
     // The id window still holds id-1; the nonce window has forgotten nonce-1.
-    CPPUNIT_ASSERT_THROW(history.record("id-1", "nonce-3"),
+    CPPUNIT_ASSERT_THROW(history.record("id-1", nonce_for(3)),
                          dqvn::ProtocolException);
-    CPPUNIT_ASSERT_NO_THROW(history.record("id-3", "nonce-1"));
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-3", nonce_for(1)));
 }
 
 // A tracked count of 0 disables that field: nothing is remembered and a repeat
@@ -229,17 +251,17 @@ void
 MessageHistorySuite::testZeroDisablesTracking()
 {
     dqvn::MessageHistory history(0, 0);
-    CPPUNIT_ASSERT_NO_THROW(history.record("id-1", "nonce-1"));
-    CPPUNIT_ASSERT_NO_THROW(history.record("id-1", "nonce-1"));
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-1", nonce_for(1)));
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-1", nonce_for(1)));
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), history.message_id_count());
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), history.nonce_count());
 
     // One field enabled and the other disabled: only the enabled one refuses.
     dqvn::MessageHistory mixed(2, 0);
-    mixed.record("id-1", "nonce-1");
-    CPPUNIT_ASSERT_THROW(mixed.record("id-1", "nonce-2"),
+    mixed.record("id-1", nonce_for(1));
+    CPPUNIT_ASSERT_THROW(mixed.record("id-1", nonce_for(2)),
                          dqvn::ProtocolException);
-    CPPUNIT_ASSERT_NO_THROW(mixed.record("id-2", "nonce-1"));
+    CPPUNIT_ASSERT_NO_THROW(mixed.record("id-2", nonce_for(1)));
 }
 
 // Lowering the window size evicts the oldest entries so the invariant "at most
@@ -248,9 +270,9 @@ void
 MessageHistorySuite::testLoweringLimitEvictsOldest()
 {
     dqvn::MessageHistory history(4, 4);
-    history.record("id-1", "nonce-1");
-    history.record("id-2", "nonce-2");
-    history.record("id-3", "nonce-3");
+    history.record("id-1", nonce_for(1));
+    history.record("id-2", nonce_for(2));
+    history.record("id-3", nonce_for(3));
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(3), history.message_id_count());
 
     history.set_limits(1, 1);
@@ -258,9 +280,9 @@ MessageHistorySuite::testLoweringLimitEvictsOldest()
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), history.nonce_count());
 
     // Only the newest remains tracked; the older two were evicted.
-    CPPUNIT_ASSERT_THROW(history.record("id-3", "nonce-4"),
+    CPPUNIT_ASSERT_THROW(history.record("id-3", nonce_for(4)),
                          dqvn::ProtocolException);
-    CPPUNIT_ASSERT_NO_THROW(history.record("id-1", "nonce-1"));
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-1", nonce_for(1)));
 
     // Setting a size to 0 clears that field.
     history.set_limits(0, 0);
@@ -272,11 +294,11 @@ void
 MessageHistorySuite::testClearEmptiesHistory()
 {
     dqvn::MessageHistory history(4, 4);
-    history.record("id-1", "nonce-1");
+    history.record("id-1", nonce_for(1));
     history.clear();
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), history.message_id_count());
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), history.nonce_count());
-    CPPUNIT_ASSERT_NO_THROW(history.record("id-1", "nonce-1"));
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-1", nonce_for(1)));
 }
 
 // An absent value is not a duplicate: a hello or a locally built message may
@@ -291,9 +313,100 @@ MessageHistorySuite::testEmptyValueIsNotTracked()
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(0), history.nonce_count());
 
     // An empty value alongside a tracked one neither collides nor is recorded.
-    history.record("id-1", "nonce-1");
-    CPPUNIT_ASSERT_NO_THROW(history.record("", "nonce-2"));
+    history.record("id-1", nonce_for(1));
+    CPPUNIT_ASSERT_NO_THROW(history.record("", nonce_for(2)));
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), history.message_id_count());
+}
+
+// The url-safe and standard alphabets are two spellings of the same nonce.
+// The history keys the decoded bytes, so a replay that merely re-spells the
+// nonce is a duplicate, not a fresh entry.
+void
+MessageHistorySuite::testNonceEncodingSpellingsAreOneEntry()
+{
+    // 0xff bytes encode with '/' in the standard alphabet and '_' in the
+    // url-safe one, so the two spellings differ.
+    const std::vector<uint8_t> bytes(16, 0xff);
+    const std::string urlsafe = dqvn::Base64::encode_urlsafe(bytes);
+    const std::string standard = dqvn::Base64::encode_std_padded(bytes);
+    CPPUNIT_ASSERT(urlsafe != standard);
+    CPPUNIT_ASSERT(dqvn::Base64::decode(urlsafe) == bytes);
+    CPPUNIT_ASSERT(dqvn::Base64::decode(standard) == bytes);
+
+    dqvn::MessageHistory urlsafe_first(4, 4);
+    urlsafe_first.record("id-1", urlsafe);
+    try {
+        urlsafe_first.record("id-2", standard);
+        CPPUNIT_FAIL("a re-spelled nonce was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_NONCE_INVALID, e.error());
+    }
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), urlsafe_first.nonce_count());
+
+    // The entry is keyed by bytes, so the order of the spellings does not
+    // matter.
+    dqvn::MessageHistory standard_first(4, 4);
+    standard_first.record("id-1", standard);
+    CPPUNIT_ASSERT_THROW(standard_first.record("id-2", urlsafe),
+                         dqvn::ProtocolException);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), standard_first.nonce_count());
+}
+
+// Base64::decode() ignores ASCII whitespace, so a whitespace-padded spelling
+// decodes to the same bytes and is the same history entry.
+void
+MessageHistorySuite::testNonceWhitespaceSpellingIsSameEntry()
+{
+    const std::vector<uint8_t> bytes(16, 0x5a);
+    const std::string canonical = dqvn::Base64::encode_urlsafe(bytes);
+    const std::string spaced = canonical.substr(0, 4) + " \t\r\n" + canonical.substr(4);
+    CPPUNIT_ASSERT(spaced != canonical);
+    CPPUNIT_ASSERT(dqvn::Base64::decode(spaced) == bytes);
+
+    dqvn::MessageHistory history(4, 4);
+    history.record("id-1", canonical);
+    CPPUNIT_ASSERT_THROW(history.record("id-2", spaced),
+                         dqvn::ProtocolException);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), history.nonce_count());
+}
+
+// validate_common() requires 16 decoded bytes, but the history checks
+// duplicates independently of length: a duplicate short or long nonce is
+// refused too, should one reach the history by another path.
+void
+MessageHistorySuite::testShortAndLongNoncesTracked()
+{
+    const std::string short_nonce = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(3, 0x11));
+    const std::string other_short = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(3, 0x12));
+    const std::string long_nonce = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(17, 0x11));
+
+    dqvn::MessageHistory history(8, 8);
+    history.record("id-1", short_nonce);
+    history.record("id-2", long_nonce);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), history.nonce_count());
+
+    CPPUNIT_ASSERT_THROW(history.record("id-3", short_nonce),
+                         dqvn::ProtocolException);
+    CPPUNIT_ASSERT_THROW(history.record("id-4", long_nonce),
+                         dqvn::ProtocolException);
+
+    // A different short nonce is a distinct entry, not a colliding one.
+    CPPUNIT_ASSERT_NO_THROW(history.record("id-5", other_short));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(3), history.nonce_count());
+}
+
+// A nonce that does not decode is refused by validate_common() before it can
+// reach the history.  If one arrives anyway, it is keyed by its raw text so a
+// repeated malformed frame is still a duplicate.
+void
+MessageHistorySuite::testMalformedNonceTextTracked()
+{
+    dqvn::MessageHistory history(4, 4);
+    history.record("id-1", "not base64!");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), history.nonce_count());
+    CPPUNIT_ASSERT_THROW(history.record("id-2", "not base64!"),
+                         dqvn::ProtocolException);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), history.nonce_count());
 }
 
 // ---- Message: seenBy validation and TTL clamp -----------------------------
