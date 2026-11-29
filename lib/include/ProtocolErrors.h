@@ -19,6 +19,8 @@
 #ifndef DQVN_PROTOCOLERRORS_H
 #define DQVN_PROTOCOLERRORS_H
 
+#include "Log.h"
+
 #include <stdexcept>
 #include <string>
 
@@ -140,6 +142,72 @@ private:
 // error number and the relevant runtime values, or use ProtocolException
 // which composes the canonical message with a detail string automatically.
 std::string protocol_error_message(int err);
+
+// ---------------------------------------------------------------------------
+// Handler failure classification
+// ---------------------------------------------------------------------------
+// A message-type handler (the code that acts on a message once it has been
+// deserialized and validated and dispatch has selected its type) runs inside
+// a connection's read handler.  Whatever it throws must not reach the event
+// loop, and the error_v1 the peer receives must say what actually happened:
+//
+//  - A ProtocolException means the handler proved the message itself is at
+//    fault (a semantic check it alone could make).  Its code -- usually
+//    ERR_PAYLOAD_INVALID -- is the honest answer and is preserved.
+//  - Any other exception (cache I/O, allocation, a state bug, a callback the
+//    handler invoked) is an internal fault, not the peer's.  It is reported
+//    as ERR_INTERNAL: answering ERR_PAYLOAD_INVALID (108) would tell the peer
+//    to change a payload that may be perfectly good and hide the fault.
+//
+// run_message_handler() makes that classification in one place, logs the full
+// exception locally, and leaves the caller only to send the error_v1.
+
+// The error_v1 reply owed to the peer when a handler throws.
+struct HandlerFailure
+{
+    int error_num = ERR_INTERNAL;  // the code to put in the error_v1
+    std::string message;           // the detail text from the exception
+};
+
+class Message;
+
+// Run `handler` (one of the class's per-type handle_*() functions) on `msg`.
+// Return false when it returns normally, true when it throws; on a throw
+// `failure` is filled in and the exception is logged in full under `context`
+// (a prefix such as "connection 1.2.3.4:5000: error handling subscribeReq_v1").
+//
+// The handler is named as a pointer to member rather than a lambda so the
+// call site reads as the plain handler call it is and a debugger steps
+// straight into the handler.
+template <typename HandlerClass>
+bool
+run_message_handler(const std::string& context,
+                    HandlerClass* object,
+                    void (HandlerClass::*handler)(const Message&),
+                    const Message& msg,
+                    HandlerFailure& failure)
+{
+    try {
+        (object->*handler)(msg);
+    } catch (const ProtocolException& e) {
+        // The handler named the code itself; keep it.
+        Log::warn() << context << ": handler reported a protocol error: " << e.what();
+        failure.error_num = e.error_num();
+        failure.message = e.what();
+        return true;
+    } catch (const std::exception& e) {
+        Log::error() << context << ": handler failed (internal error): " << e.what();
+        failure.error_num = ERR_INTERNAL;
+        failure.message = e.what();
+        return true;
+    } catch (...) {
+        Log::error() << context << ": handler failed (unknown exception type)";
+        failure.error_num = ERR_INTERNAL;
+        failure.message = "unknown exception in message handler";
+        return true;
+    }
+    return false;
+}
 
 } // namespace dqvn
 

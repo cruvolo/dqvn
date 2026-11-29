@@ -1403,14 +1403,16 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
     }
 
     if (msg_type == "nodeDiscoveryResp_v1") {
-        try {
-            handle_nodeDiscoveryResp(*msg);
-        } catch (const std::exception& e) {
-            Log::warn() << "outbound connection manager: error handling "
-                         << msg_type << ": " << e.what();
+        HandlerFailure failure;
+        if (run_message_handler(
+                "outbound connection manager: error handling " + msg_type,
+                this,
+                &OutboundConnectionManager::handle_nodeDiscoveryResp,
+                *msg,
+                failure)) {
             send_error_v1(msg->header().msgId,
-                          ERR_PAYLOAD_INVALID,
-                          "error handling " + msg_type + ": " + e.what());
+                          failure.error_num,
+                          "error handling " + msg_type + ": " + failure.message);
         }
     } else if (msg_type == "ping_v1") {
         const auto& ping = static_cast<const PingPayload&>(msg->payload());
@@ -1490,7 +1492,13 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
 void
 OutboundConnectionManager::handle_nodeDiscoveryResp(const Message& msg)
 {
-    // Decode and parse the payload.
+    // Decode and parse the payload.  The message layer has already decoded and
+    // parsed these same bytes and checked the payload's semantics before the
+    // dispatch, so a failure here is not a bad payload the peer sent: it can
+    // only come from an internal fault (allocation, the base64 or JSON
+    // machinery itself), which the dispatcher reports as ERR_INTERNAL.  That
+    // is why this handler throws no ProtocolException of its own: there is no
+    // payload check it can fail that validate() has not already made.
     const std::string payload_json_str = [&]() {
         const std::vector<uint8_t> bytes = Base64::decode(msg.header().payload);
         return Bytes::to_string(bytes);

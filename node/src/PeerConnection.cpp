@@ -1091,24 +1091,30 @@ PeerConnection::handle_frame(const std::string& line)
                 return;
             }
         } else if (msg_type == "nodeDiscoveryReq_v1") {
-            try {
-                handle_discovery_req(*parsed);
-            } catch (const std::exception& e) {
-                Log::warn() << "connection " << origin_ << ": error handling " << msg_type << ": " << e.what();
+            HandlerFailure failure;
+            if (run_message_handler(
+                    "connection " + origin_ + ": error handling " + msg_type,
+                    this,
+                    &PeerConnection::handle_discovery_req,
+                    *parsed,
+                    failure)) {
                 send_error_v1(parsed->header().msgId,
-                              ERR_PAYLOAD_INVALID,
-                              "error handling " + msg_type + ": " + e.what());
+                              failure.error_num,
+                              "error handling " + msg_type + ": " + failure.message);
             }
         } else if (msg_type == "subscribeReq_v1") {
             // subscribeReq_v1 is one-hop: it is addressed to this node and is
             // handled here, never relayed to other peers.
-            try {
-                handle_subscribe_req(*parsed);
-            } catch (const std::exception& e) {
-                Log::warn() << "connection " << origin_ << ": error handling subscribeReq_v1: " << e.what();
+            HandlerFailure failure;
+            if (run_message_handler(
+                    "connection " + origin_ + ": error handling " + msg_type,
+                    this,
+                    &PeerConnection::handle_subscribe_req,
+                    *parsed,
+                    failure)) {
                 send_error_v1(parsed->header().msgId,
-                              ERR_PAYLOAD_INVALID,
-                              std::string("error handling subscribeReq_v1: ") + e.what());
+                              failure.error_num,
+                              "error handling " + msg_type + ": " + failure.message);
             }
         } else if (msg_type == "qso_v1" || msg_type == "qsl_v1") {
             // QSO submissions and QSL notices are flooded across the node

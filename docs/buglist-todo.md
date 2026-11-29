@@ -1299,6 +1299,17 @@ force an internal failure; note that in the plan.
 
 **Related:** Task 5.
 
+***Status:*** DONE -- `run_message_handler()` in `lib/include/ProtocolErrors.h` classifies a handler's
+exception in one place: a `ProtocolException` keeps its code, any other exception (including `...`) is
+logged in full at the call site's context and reported as `ERR_INTERNAL` (300).  It is used for
+`nodeDiscoveryReq_v1` and `subscribeReq_v1` inbound (`PeerConnection`) and `nodeDiscoveryResp_v1` outbound
+(`OutboundConnectionManager`); the task 5 shared handler inherits it when that lands.  Audit: no handler
+raises an untyped exception for a payload fault -- `MsgPayload::validate()` has already reported those as
+108 before dispatch -- and `handle_nodeDiscoveryResp()`'s redundant re-decode can only fail on an internal
+fault, which is now commented there.  User decision: no tests for this item, since a genuine internal
+handler failure cannot be injected without adding a seam to production code; the helper adds no behavior
+the existing suite can observe.  Existing suites pass (925): `make clean && make -j16`, `make test`.
+
 ---
 
 ### 24. Decoded payload is not required to be a JSON object
