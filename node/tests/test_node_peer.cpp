@@ -909,7 +909,7 @@ public:
         // impostor will try to evict.
         TcpClient genuine(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
-        genuine.recv_line();
+        const std::string node_id = recv_node_id(genuine);
         genuine.send_line(make_node_hello_as("N_victimnodeid", genuine_key));
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established (nodeHello_v1, id=N_victimnodeid)", 3000));
@@ -935,7 +935,7 @@ public:
         state.set_keypair(genuine_key);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 4242;
-        dqvn::Message ping_msg(std::move(ping), state);
+        dqvn::Message ping_msg(std::move(ping), state, node_id);
         genuine.send_all(ping_msg.serialize());
         CPPUNIT_ASSERT_EQUAL(std::string("pong_v1"),
                              nlohmann::json::parse(genuine.recv_line())
@@ -1554,8 +1554,10 @@ public:
                     return;
                 first.send_all(make_node_hello_as("N_firstpeerid",
                                                   test_keypair()));
+                std::string node_id;
                 try {
-                    first.recv_line(5000);
+                    node_id = nlohmann::json::parse(first.recv_line(5000))
+                                  .at("src").get<std::string>();
                 } catch (const std::exception&) {
                     return;
                 }
@@ -1570,7 +1572,7 @@ public:
 
                 dqvn::ComponentState state("N_firstpeerid");
                 state.set_keypair(test_keypair());
-                dqvn::Message msg(std::move(resp), state);
+                dqvn::Message msg(std::move(resp), state, node_id);
                 first.send_all(msg.serialize());
 
                 // Hold the connection open so the node does not start another
@@ -1639,3 +1641,121 @@ public:
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundDialIdentitySuite);
+
+// ---------------------------------------------------------------------------
+// Establish-state dest policy
+// ---------------------------------------------------------------------------
+//
+// A message's dest must match its semantics and name this node (protocol.md
+// "Header").  The established dispatcher knows the node's id and passes it to
+// the validators, so a frame addressed elsewhere is refused with error_v1 and
+// ERR_ID_INVALID rather than answered or relayed.  The link is kept: an
+// addressing error is a refused frame, not a failed connection.
+class InboundDestPolicySuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(InboundDestPolicySuite);
+    CPPUNIT_TEST(testOneHopAddressedElsewhereRefused);
+    CPPUNIT_TEST(testBroadcastWithConcreteDestRefused);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testOneHopAddressedElsewhereRefused();
+    void testBroadcastWithConcreteDestRefused();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(InboundDestPolicySuite);
+
+void
+InboundDestPolicySuite::testOneHopAddressedElsewhereRefused()
+{
+    TempConfigHome home;
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+         std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+
+    TcpClient client(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+    const std::string node_id = recv_node_id(client);
+    client.send_line(make_hello_frame("clientHello_v1"));
+    CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+    dqvn::ComponentState state(kTestClientId);
+    state.set_keypair(test_keypair());
+
+    // A ping addressed to a different node.  Without the dest check the node
+    // would answer it with a pong, so its pong-or-error reply is the proof the
+    // rule ran.
+    auto ping = std::make_unique<dqvn::PingPayload>();
+    ping->id = 1234;
+    dqvn::Message bad(std::move(ping), state, "N_othernode");
+    const std::string bad_msg_id = bad.header().msgId;
+    client.send_all(bad.serialize());
+
+    const nlohmann::json error = recv_and_decode_payload(client);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("a ping addressed elsewhere must be refused",
+                                 static_cast<int>(dqvn::ERR_ID_INVALID),
+                                 error.at("errorNum").get<int>());
+    CPPUNIT_ASSERT_EQUAL(bad_msg_id, error.at("inResponseTo").get<std::string>());
+
+    // The connection is still usable: a correctly addressed ping is answered.
+    auto ok = std::make_unique<dqvn::PingPayload>();
+    ok->id = 1235;
+    dqvn::Message good(std::move(ok), state, node_id);
+    client.send_all(good.serialize());
+    const nlohmann::json pong = recv_and_decode_payload(client);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(1235), pong.at("id").get<int>());
+
+    client.close();
+    proc.stop(2000);
+}
+
+void
+InboundDestPolicySuite::testBroadcastWithConcreteDestRefused()
+{
+    TempConfigHome home;
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+         std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+
+    TcpClient client(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+    const std::string node_id = recv_node_id(client);
+    client.send_line(make_hello_frame("clientHello_v1"));
+    CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+    dqvn::ComponentState state(kTestClientId);
+    state.set_keypair(test_keypair());
+
+    // A qso_v1 is a broadcast, so its dest must be the wildcard.  A concrete
+    // dest would narrow it to one recipient, which the submitter cannot ask
+    // for; the node refuses it rather than treat it as a broadcast.
+    auto qso = std::make_unique<dqvn::QsoPayload>();
+    qso->matchHash = "match-hash";
+    qso->version = 1;
+    qso->payload = "encrypted-payload";
+    qso->keypart = "key-fragment";
+    qso->signature = "callsign-signature";
+    qso->publicKey = "callsign-public-key";
+    dqvn::Message bad(std::move(qso), state, node_id);
+    client.send_all(bad.serialize());
+
+    const nlohmann::json error = recv_and_decode_payload(client);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("a broadcast with a concrete dest must be refused",
+                                 static_cast<int>(dqvn::ERR_ID_INVALID),
+                                 error.at("errorNum").get<int>());
+
+    // The connection is still usable.
+    auto ping = std::make_unique<dqvn::PingPayload>();
+    ping->id = 77;
+    dqvn::Message good(std::move(ping), state, node_id);
+    client.send_all(good.serialize());
+    const nlohmann::json pong = recv_and_decode_payload(client);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(77), pong.at("id").get<int>());
+
+    client.close();
+    proc.stop(2000);
+}

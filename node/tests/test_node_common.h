@@ -676,8 +676,14 @@ std::pair<nlohmann::json, nlohmann::json> recv_error_and_goodbye_payloads(
 nlohmann::json recv_goodbye_payload(TcpClient& client);
 
 // Drain the node's own nodeHello_v1 from an already-connected client, then
-// send a hello of `msg_type` back.
-void answer_hello(TcpClient& client, const std::string& msg_type);
+// send a hello of `msg_type` back.  Returns the node id the drained hello named
+// in src: a one-hop message from this connection must use it as its dest.
+std::string answer_hello(TcpClient& client, const std::string& msg_type);
+
+// Read one frame from `client`, which must be the node's greeting nodeHello_v1,
+// and return the node id it names in src.  The id varies per node process
+// (auto-generated), so tests capture it here rather than hard-coding one.
+std::string recv_node_id(TcpClient& client);
 
 // Wait up to timeout_ms for the node's combined stdout+stderr to contain at
 // least `want` occurrences of `needle`.

@@ -46,7 +46,7 @@ make_ping_message(const dqvn::ComponentState& state)
 {
     auto payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 1;
-    return dqvn::Message(std::move(payload), state, "*");
+    return dqvn::Message(std::move(payload), state, "N_node2");
 }
 
 // A valid broadcast payload (ttl 30), so a relayed copy still has hops left
@@ -111,6 +111,7 @@ struct ValidCase
 {
     const char* name;
     const char* state_id;
+    const char* dest;   // the receiver; "*" for a broadcast, which allows no other
     PayloadFactory make;
 };
 
@@ -120,7 +121,7 @@ const std::vector<ValidCase>&
 valid_cases()
 {
     static const std::vector<ValidCase> cases = {
-        {"nodeHello", "N_node1", [](const std::string& id) {
+        {"nodeHello", "N_node1", "*", [](const std::string& id) {
              auto p = std::make_unique<dqvn::NodeHelloPayload>();
              p->id = id;
              p->userAgent = "dqvn-test/1.0";
@@ -128,46 +129,46 @@ valid_cases()
              p->publicKey = dqvn_test::test_public_key_pem();
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"clientHello", "C_client1", [](const std::string& id) {
+        {"clientHello", "C_client1", "N_node2", [](const std::string& id) {
              auto p = std::make_unique<dqvn::ClientHelloPayload>();
              p->id = id;
              p->userAgent = "dqvn-test/1.0";
              p->publicKey = dqvn_test::test_public_key_pem();
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"ping", "N_node1", [](const std::string&) {
+        {"ping", "N_node1", "N_node2", [](const std::string&) {
              auto p = std::make_unique<dqvn::PingPayload>();
              p->id = 7;
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"pong", "N_node1", [](const std::string&) {
+        {"pong", "N_node1", "N_node2", [](const std::string&) {
              auto p = std::make_unique<dqvn::PongPayload>();
              p->id = 7;
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"error", "N_node1", [](const std::string&) {
+        {"error", "N_node1", "N_node2", [](const std::string&) {
              auto p = std::make_unique<dqvn::ErrorPayload>();
              p->origin = "N_node1";
              p->errorNum = 21;
              p->errorMsg = "ttl must be positive";
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"goodbye", "N_node1", [](const std::string&) {
+        {"goodbye", "N_node1", "N_node2", [](const std::string&) {
              auto p = std::make_unique<dqvn::GoodbyePayload>();
              p->origin = "N_node1";
              p->reason = "shutting down";
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"nodeDiscoveryReq", "N_node1", [](const std::string&) {
+        {"nodeDiscoveryReq", "N_node1", "N_node2", [](const std::string&) {
              auto p = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
              p->reqCount = 32;
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"nodeDiscoveryResp-empty", "N_node1", [](const std::string&) {
+        {"nodeDiscoveryResp-empty", "N_node1", "N_node2", [](const std::string&) {
              auto p = std::make_unique<dqvn::NodeDiscoveryRespPayload>();
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"nodeDiscoveryResp-node", "N_node1", [](const std::string&) {
+        {"nodeDiscoveryResp-node", "N_node1", "N_node2", [](const std::string&) {
              auto p = std::make_unique<dqvn::NodeDiscoveryRespPayload>();
              dqvn::NodeInfo n;
              n.id = "N_node2";
@@ -176,20 +177,20 @@ valid_cases()
              p->nodes.push_back(n);
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"subscribeReq", "C_client1", [](const std::string&) {
+        {"subscribeReq", "C_client1", "N_node2", [](const std::string&) {
              auto p = std::make_unique<dqvn::SubscribeReqPayload>();
              p->callsigns = {"K2CR"};
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"subscribeResp", "N_node1", [](const std::string&) {
+        {"subscribeResp", "N_node1", "N_node2", [](const std::string&) {
              auto p = std::make_unique<dqvn::SubscribeRespPayload>();
              p->callsigns = {"K2CR"};
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"qso", "C_client1", [](const std::string&) {
+        {"qso", "C_client1", "*", [](const std::string&) {
              return make_valid_qso_payload();
          }},
-        {"qsl", "C_client1", [](const std::string&) {
+        {"qsl", "C_client1", "*", [](const std::string&) {
              auto p = std::make_unique<dqvn::QslPayload>();
              p->qsl = nlohmann::json{{"qsoDateUtc", "2026-01-01"}};
              p->signedBy.push_back({"N_node1", "qsl-signature", "qsl-public-key"});
@@ -206,33 +207,33 @@ const std::vector<ValidCase>&
 invalid_payload_cases()
 {
     static const std::vector<ValidCase> cases = {
-        {"nodeHello-no-publicKey", "N_node1", [](const std::string& id) {
+        {"nodeHello-no-publicKey", "N_node1", "*", [](const std::string& id) {
              auto p = std::make_unique<dqvn::NodeHelloPayload>();
              p->id = id;
              p->listeningOn = {"tcp://1.2.3.4:16230"};
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"clientHello-no-publicKey", "C_client1", [](const std::string& id) {
+        {"clientHello-no-publicKey", "C_client1", "N_node2", [](const std::string& id) {
              auto p = std::make_unique<dqvn::ClientHelloPayload>();
              p->id = id;
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"error-zero-errorNum", "N_node1", [](const std::string&) {
+        {"error-zero-errorNum", "N_node1", "N_node2", [](const std::string&) {
              auto p = std::make_unique<dqvn::ErrorPayload>();
              p->origin = "N_node1";
              p->errorMsg = "something went wrong";
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"goodbye-no-origin", "N_node1", [](const std::string&) {
+        {"goodbye-no-origin", "N_node1", "N_node2", [](const std::string&) {
              return std::unique_ptr<dqvn::MsgPayload>(
                  std::make_unique<dqvn::GoodbyePayload>());
          }},
-        {"nodeDiscoveryReq-zero-reqCount", "N_node1", [](const std::string&) {
+        {"nodeDiscoveryReq-zero-reqCount", "N_node1", "N_node2", [](const std::string&) {
              auto p = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
              p->reqCount = 0;
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"nodeDiscoveryResp-no-listeningOn", "N_node1", [](const std::string&) {
+        {"nodeDiscoveryResp-no-listeningOn", "N_node1", "N_node2", [](const std::string&) {
              auto p = std::make_unique<dqvn::NodeDiscoveryRespPayload>();
              dqvn::NodeInfo n;
              n.id = "N_node2";
@@ -240,15 +241,15 @@ invalid_payload_cases()
              p->nodes.push_back(n);
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"subscribeReq-no-callsigns", "C_client1", [](const std::string&) {
+        {"subscribeReq-no-callsigns", "C_client1", "N_node2", [](const std::string&) {
              return std::unique_ptr<dqvn::MsgPayload>(
                  std::make_unique<dqvn::SubscribeReqPayload>());
          }},
-        {"subscribeResp-no-callsigns", "N_node1", [](const std::string&) {
+        {"subscribeResp-no-callsigns", "N_node1", "N_node2", [](const std::string&) {
              return std::unique_ptr<dqvn::MsgPayload>(
                  std::make_unique<dqvn::SubscribeRespPayload>());
          }},
-        {"qso-no-matchHash", "C_client1", [](const std::string&) {
+        {"qso-no-matchHash", "C_client1", "*", [](const std::string&) {
              auto p = std::make_unique<dqvn::QsoPayload>();
              p->payload = "encrypted-payload";
              p->keypart = "key-fragment";
@@ -256,7 +257,7 @@ invalid_payload_cases()
              p->publicKey = "callsign-public-key";
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
-        {"qsl-no-qsoDateUtc", "C_client1", [](const std::string&) {
+        {"qsl-no-qsoDateUtc", "C_client1", "*", [](const std::string&) {
              auto p = std::make_unique<dqvn::QslPayload>();
              p->qsl = nlohmann::json::object();
              p->signedBy.push_back({"N_node1", "qsl-signature", "qsl-public-key"});
@@ -309,7 +310,7 @@ MessageOutgoingSuite::testValidLocalMessageForEveryPayloadType()
 {
     for (const ValidCase& c : valid_cases()) {
         const dqvn::ComponentState state = make_test_state(c.state_id);
-        dqvn::Message msg(c.make(c.state_id), state, "*");
+        dqvn::Message msg(c.make(c.state_id), state, c.dest);
         try {
             msg.validate_outgoing(state.id(), state.keypair().get());
         } catch (const dqvn::ProtocolException& e) {
@@ -423,7 +424,7 @@ MessageOutgoingSuite::testInvalidPayloadForEveryTypeRefused()
 {
     for (const ValidCase& c : invalid_payload_cases()) {
         const dqvn::ComponentState state = make_test_state(c.state_id);
-        dqvn::Message msg(c.make(c.state_id), state, "*");
+        dqvn::Message msg(c.make(c.state_id), state, c.dest);
         try {
             msg.validate_outgoing(state.id(), state.keypair().get());
             CPPUNIT_FAIL(std::string(c.name) + " was accepted");

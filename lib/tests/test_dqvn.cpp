@@ -42,6 +42,10 @@
 // the existing call sites read unchanged.
 using dqvn_test::make_signed_frame;
 using dqvn_test::make_test_state;
+// The receiver the built frames are addressed to, and so the local id the
+// receive-side validators are given.  Short enough to keep the assertion lines
+// within the width limit.
+static const std::string& kRecv = dqvn_test::test_receiver_id();
 
 // A valid Ed25519 public-key PEM rendered as a JSON string literal, quotes
 // included.  The frames below are built as literal JSON so their key order and
@@ -473,7 +477,7 @@ MessageSuite::testMsgIdFormat()
 
     auto payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 1;
-    const dqvn::Message msg(std::move(payload), state, "*");
+    const dqvn::Message msg(std::move(payload), state, kRecv);
 
     // Format: <originator>_<millis>_<random8>.  Millis is a variable-length
     // digit string, so anchor on the fixed parts: the originator prefix and
@@ -505,7 +509,7 @@ MessageSuite::testMsgIdUniqueness()
     for (int i = 0; i < 100; ++i) {
         auto payload = std::make_unique<dqvn::PingPayload>();
         payload->id = static_cast<uint64_t>(i);
-        const dqvn::Message msg(std::move(payload), state, "*");
+        const dqvn::Message msg(std::move(payload), state, kRecv);
         CPPUNIT_ASSERT(ids.insert(msg.header().msgId).second);
     }
     const dqvn::ComponentState other = make_test_state("N_node2");
@@ -531,7 +535,7 @@ MessageSuite::testTtlOneHop()
     // PingPayload has one_hop semantics.
     auto payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 1;
-    const dqvn::Message msg(std::move(payload), state, "*");
+    const dqvn::Message msg(std::move(payload), state, kRecv);
     CPPUNIT_ASSERT_EQUAL(1, msg.header().ttl);
 }
 
@@ -558,7 +562,7 @@ MessageSuite::testTtlSourceRoute()
     payload->inResponseTo = "some-id";
     payload->errorNum = 404;
     payload->errorMsg = "Not found";
-    const dqvn::Message msg(std::move(payload), state, "*");
+    const dqvn::Message msg(std::move(payload), state, kRecv);
     CPPUNIT_ASSERT_EQUAL(30, msg.header().ttl);
 }
 
@@ -575,7 +579,7 @@ MessageSuite::testPrepareForRelayTtlAndSeenBy()
     payload->inResponseTo = "some-id";
     payload->errorNum = 1;
     payload->errorMsg = "boom";
-    dqvn::Message msg(std::move(payload), state, "*");
+    dqvn::Message msg(std::move(payload), state, kRecv);
 
     // The constructor seeds seenBy with the originator.
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1),
@@ -662,7 +666,7 @@ MessageSuite::testPrepareForRelayKeepsForeignSourceRoute()
     plain->inResponseTo = "some-id";
     plain->errorNum = 1;
     plain->errorMsg = "boom";
-    dqvn::Message no_route(std::move(plain), state, "*");
+    dqvn::Message no_route(std::move(plain), state, kRecv);
     no_route.prepare_for_relay("N_nodex");
     CPPUNIT_ASSERT(no_route.header().sourceRoute.empty());
 }
@@ -674,7 +678,7 @@ MessageSuite::testSignAndVerify()
 
     auto payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 1;
-    const dqvn::Message msg(std::move(payload), state, "*");
+    const dqvn::Message msg(std::move(payload), state, kRecv);
 
     // The payload JSON string is signed before base64 encoding; verify()
     // reconstructs the same JSON from the payload object and checks it.
@@ -692,7 +696,7 @@ MessageSuite::testTamperedPayloadFailsVerify()
 
     auto payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 1;
-    const dqvn::Message msg(std::move(payload), state, "*");
+    const dqvn::Message msg(std::move(payload), state, kRecv);
     const std::string wire = msg.serialize();
 
     // Round-trips intact and verifies.
@@ -753,7 +757,7 @@ MessageSuite::testVerifyAcceptsOmittedOptionalField()
                    != p.to_json().dump());
 
     CPPUNIT_ASSERT(parsed.verify(*state.keypair()));
-    CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), 3600));
+    CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), kRecv, 3600));
 }
 
 // Key order is part of the transmitted bytes.  A peer whose serializer emits
@@ -778,7 +782,7 @@ MessageSuite::testVerifyAcceptsDifferentKeyOrder()
     CPPUNIT_ASSERT_EQUAL(std::string("N_nodeorder"),
                          dynamic_cast<const dqvn::NodeHelloPayload&>(parsed.payload()).id);
     CPPUNIT_ASSERT(parsed.verify(*state.keypair()));
-    CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), 3600));
+    CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), kRecv, 3600));
 }
 
 // The binding works the other way too: changing any byte of the transported
@@ -792,7 +796,7 @@ MessageSuite::testVerifyBindsTransportedPayloadBytes()
 
     auto payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 7;
-    const dqvn::Message msg(std::move(payload), state, "*");
+    const dqvn::Message msg(std::move(payload), state, kRecv);
     const std::string wire = msg.serialize();
 
     // Sanity: the original verifies.
@@ -815,7 +819,7 @@ MessageSuite::testTamperedHeaderFailsVerify()
 
     auto payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 1;
-    const dqvn::Message msg(std::move(payload), state, "*");
+    const dqvn::Message msg(std::move(payload), state, kRecv);
     const std::string wire = msg.serialize();
 
     // Round-trip verifies correctly.
@@ -851,7 +855,7 @@ MessageSuite::testIssuedAtSet()
     const dqvn::ComponentState state = make_test_state("N_nodets");
     auto payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 1;
-    const dqvn::Message msg(std::move(payload), state, "*");
+    const dqvn::Message msg(std::move(payload), state, kRecv);
 
     const int64_t after = dqvn::now();
 
@@ -873,7 +877,7 @@ MessageSuite::testExpiresAtOptional()
     const dqvn::ComponentState state = make_test_state("N_nodeexp");
     auto payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 1;
-    const dqvn::Message msg(std::move(payload), state, "*");
+    const dqvn::Message msg(std::move(payload), state, kRecv);
 
     CPPUNIT_ASSERT_EQUAL(int64_t(0), msg.header().expiresAt);
 
@@ -901,42 +905,42 @@ MessageSuite::testExpiresAt()
     // valid expiresAt
     auto payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 1;
-    const dqvn::Message msg1(std::move(payload), state, "*", time + 30);
+    const dqvn::Message msg1(std::move(payload), state, kRecv, time + 30);
     const std::string wire1 = msg1.serialize();
     nlohmann::json j1 = nlohmann::json::parse(wire1);
     dqvn::Message m1 = dqvn::Message::deserialize(wire1);
     CPPUNIT_ASSERT_GREATER(m1.header().issuedAt, m1.header().expiresAt);
-    CPPUNIT_ASSERT_NO_THROW(m1.validate_incoming(*state.keypair(), 3600));
+    CPPUNIT_ASSERT_NO_THROW(m1.validate_incoming(*state.keypair(), kRecv, 3600));
 
 
     // invalid expiresAt, before issuedAt
     payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 2;
-    const dqvn::Message msg2(std::move(payload), state, "*", time - 1);
+    const dqvn::Message msg2(std::move(payload), state, kRecv, time - 1);
     const std::string wire2 = msg2.serialize();
     dqvn::Message m2 = dqvn::Message::deserialize(wire2);
     CPPUNIT_ASSERT(m2.header().expiresAt < m2.header().issuedAt);
-    CPPUNIT_ASSERT_THROW(m2.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(m2.validate_incoming(*state.keypair(), kRecv, 3600), std::invalid_argument);
 
     // invalid expiresAt, equals issuedAt
     payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 3;
     time = dqvn::now();
-    const dqvn::Message msg3(std::move(payload), state, "*", time);
+    const dqvn::Message msg3(std::move(payload), state, kRecv, time);
     const std::string wire3 = msg3.serialize();
     dqvn::Message m3 = dqvn::Message::deserialize(wire3);
     CPPUNIT_ASSERT(m3.header().expiresAt == m3.header().issuedAt);
-    CPPUNIT_ASSERT_THROW(m3.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(m3.validate_incoming(*state.keypair(), kRecv, 3600), std::invalid_argument);
 
     // invalid expiresAt, negative
     payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 4;
-    const dqvn::Message msg4(std::move(payload), state, "*", -2000);
+    const dqvn::Message msg4(std::move(payload), state, kRecv, -2000);
     const std::string wire4 = msg4.serialize();
     std::cout << "msg4: " << wire4 << std::endl;
     dqvn::Message m4 = dqvn::Message::deserialize(wire4);
     CPPUNIT_ASSERT(m4.header().expiresAt < 0);
-    CPPUNIT_ASSERT_THROW(m4.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(m4.validate_incoming(*state.keypair(), kRecv, 3600), std::invalid_argument);
 }
 
 void
@@ -948,7 +952,7 @@ MessageSuite::testNonceFormat()
     const dqvn::ComponentState state = make_test_state("N_nodenonce");
     auto payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 1;
-    const dqvn::Message msg(std::move(payload), state, "*");
+    const dqvn::Message msg(std::move(payload), state, kRecv);
 
     const std::string& nonce = msg.header().nonce;
     CPPUNIT_ASSERT(!nonce.empty());
@@ -974,7 +978,7 @@ MessageSuite::testNonceUniqueness()
     for (int i = 0; i < 100; ++i) {
         auto payload = std::make_unique<dqvn::PingPayload>();
         payload->id = static_cast<uint64_t>(i);
-        const dqvn::Message msg(std::move(payload), state, "*");
+        const dqvn::Message msg(std::move(payload), state, kRecv);
         CPPUNIT_ASSERT(nonces.insert(msg.header().nonce).second);
     }
     CPPUNIT_ASSERT_EQUAL(std::size_t(100), nonces.size());
@@ -1104,7 +1108,7 @@ MessageSuite::testRepeatedKeyInDistinctObjectsAccepted()
     // A message built and serialized normally is likewise unaffected.
     auto ping = std::make_unique<dqvn::PingPayload>();
     ping->id = 3;
-    const dqvn::Message msg(std::move(ping), state, "*");
+    const dqvn::Message msg(std::move(ping), state, kRecv);
     CPPUNIT_ASSERT_NO_THROW(dqvn::Message::deserialize(msg.serialize()));
 }
 
@@ -1294,7 +1298,7 @@ MessageSuite::testValidateIncomingValid()
     const Message parsed = Message::deserialize(wire);
 
     // A well-formed message with a matching signature must pass validation.
-    CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), 3600));
+    CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), kRecv, 3600));
 }
 
 void
@@ -1306,7 +1310,7 @@ MessageSuite::testValidateIncomingBadSignature()
 
     auto payload = std::make_unique<PingPayload>();
     payload->id = 1;
-    const Message msg(std::move(payload), state, "*");
+    const Message msg(std::move(payload), state, kRecv);
     const std::string wire = msg.serialize();
 
     // Tamper the signature field: flip a byte in the base64 so the decoded
@@ -1314,7 +1318,7 @@ MessageSuite::testValidateIncomingBadSignature()
     nlohmann::json tampered = nlohmann::json::parse(wire);
     tampered["signature"] = dqvn::Base64::encode_urlsafe({0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
     const Message parsed = Message::deserialize(tampered.dump());
-    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), kRecv, 3600), std::invalid_argument);
 }
 
 void
@@ -1330,7 +1334,7 @@ MessageSuite::testValidateIncomingSrcEqualsDest()
     const Message msg(std::move(payload), state, "N_node1");
     const std::string wire = msg.serialize();
     const Message parsed = Message::deserialize(wire);
-    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), kRecv, 3600), std::invalid_argument);
 }
 
 void
@@ -1343,7 +1347,7 @@ MessageSuite::testValidateIncomingTtlNonPositive()
     // Construct a valid message, then force ttl=0 in the wire frame.
     auto payload = std::make_unique<PingPayload>();
     payload->id = 1;
-    const Message msg(std::move(payload), state, "*");
+    const Message msg(std::move(payload), state, kRecv);
     const std::string wire = msg.serialize();
 
     nlohmann::json tampered = nlohmann::json::parse(wire);
@@ -1356,7 +1360,7 @@ MessageSuite::testValidateIncomingTtlNonPositive()
     // payload JSON, not the whole header.  The payload is unchanged, so the
     // signature is still valid.
     const Message parsed = Message::deserialize(tampered.dump());
-    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), kRecv, 3600), std::invalid_argument);
 }
 
 void
@@ -1368,7 +1372,7 @@ MessageSuite::testValidateIncomingIssuedAtZero()
 
     auto payload = std::make_unique<PingPayload>();
     payload->id = 1;
-    const Message msg(std::move(payload), state, "*");
+    const Message msg(std::move(payload), state, kRecv);
     const std::string wire = msg.serialize();
 
     // Force issuedAt to 0 in the wire frame and recompute the signature so
@@ -1376,7 +1380,7 @@ MessageSuite::testValidateIncomingIssuedAtZero()
     nlohmann::json tampered = nlohmann::json::parse(wire);
     tampered["issuedAt"] = 0;
     const Message parsed = Message::deserialize(tampered.dump());
-    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), kRecv, 3600), std::invalid_argument);
 }
 
 void
@@ -1388,14 +1392,14 @@ MessageSuite::testValidateIncomingNonceEmpty()
 
     auto payload = std::make_unique<PingPayload>();
     payload->id = 1;
-    const Message msg(std::move(payload), state, "*");
+    const Message msg(std::move(payload), state, kRecv);
     const std::string wire = msg.serialize();
 
     // Force nonce to empty in the wire frame.
     nlohmann::json tampered = nlohmann::json::parse(wire);
     tampered["nonce"] = "";
     const Message parsed = Message::deserialize(tampered.dump());
-    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), kRecv, 3600), std::invalid_argument);
 }
 
 void
@@ -1405,10 +1409,10 @@ MessageSuite::testValidateIncomingClockSkewWithinLimit()
     const ComponentState state = make_test_state("N_nodeskewok");
     auto payload = std::make_unique<PingPayload>();
     payload->id = 1;
-    const Message msg(std::move(payload), state, "*");
+    const Message msg(std::move(payload), state, kRecv);
 
     // A message created just now with a generous skew limit passes.
-    CPPUNIT_ASSERT_NO_THROW(msg.validate_incoming(*state.keypair(), 3600));
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_incoming(*state.keypair(), kRecv, 3600));
 }
 
 void
@@ -1433,7 +1437,8 @@ MessageSuite::testValidateIncomingClockSkewExceeded()
 
     // Build the canonical signing input.
     const std::string sig_input =
-        std::string("test_skew_msg|ping_v1|") + state.id() + "|*|"
+        std::string("test_skew_msg|ping_v1|") + state.id() + "|"
+        + kRecv + "|"
         + std::to_string(old_issued) + "|0|" + nonce + "|" + ph_b64;
 
     const std::vector<uint8_t> sig =
@@ -1444,7 +1449,7 @@ MessageSuite::testValidateIncomingClockSkewExceeded()
     frame["msgId"] = "test_skew_msg";
     frame["msgType"] = "ping_v1";
     frame["src"] = state.id();
-    frame["dest"] = "*";
+    frame["dest"] = kRecv;
     frame["issuedAt"] = old_issued;
     frame["nonce"] = nonce;
     frame["ttl"] = 1;
@@ -1454,7 +1459,7 @@ MessageSuite::testValidateIncomingClockSkewExceeded()
     const Message parsed = Message::deserialize(frame.dump());
 
     // With max_clock_skew=60, a message from 2001 must be rejected.
-    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), 60),
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), kRecv, 60),
                          std::invalid_argument);
 }
 
@@ -1472,8 +1477,8 @@ MessageSuite::testValidateIncomingExpiresAtNotExpired()
 
     auto payload = std::make_unique<PingPayload>();
     payload->id = 1;
-    const Message msg(std::move(payload), state, "*", future);
-    CPPUNIT_ASSERT_NO_THROW(msg.validate_incoming(*state.keypair(), 3600));
+    const Message msg(std::move(payload), state, kRecv, future);
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_incoming(*state.keypair(), kRecv, 3600));
 }
 
 void
@@ -1492,10 +1497,10 @@ MessageSuite::testValidateIncomingExpiresAtExpired()
     // expiration is rejected.
     auto payload = std::make_unique<PingPayload>();
     payload->id = 1;
-    const dqvn::Message msg(std::move(payload), state, "*", 1);
+    const dqvn::Message msg(std::move(payload), state, kRecv, 1);
     // expiresAt = 1 (epoch second 1, January 1970), issuedAt is now.
     // 1 <= now, so both checks agree: expired.
-    CPPUNIT_ASSERT_THROW(msg.validate_incoming(*state.keypair(), 3600),
+    CPPUNIT_ASSERT_THROW(msg.validate_incoming(*state.keypair(), kRecv, 3600),
                          std::invalid_argument);
 }
 
@@ -1511,8 +1516,8 @@ MessageSuite::testValidateIncomingExpiresAtZero()
     // checks are satisfied).
     auto payload = std::make_unique<PingPayload>();
     payload->id = 1;
-    const Message msg(std::move(payload), state, "*");
-    CPPUNIT_ASSERT_NO_THROW(msg.validate_incoming(*state.keypair(), 3600));
+    const Message msg(std::move(payload), state, kRecv);
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_incoming(*state.keypair(), kRecv, 3600));
 }
 
 // Build a message whose expiresAt is `expires_at`, signed by `state`, and
@@ -1525,7 +1530,7 @@ make_frame_with_expires_at(const dqvn::ComponentState& state, int64_t expires_at
 {
     auto payload = std::make_unique<dqvn::PingPayload>();
     payload->id = 1;
-    const dqvn::Message msg(std::move(payload), state, "*", expires_at);
+    const dqvn::Message msg(std::move(payload), state, kRecv, expires_at);
     CPPUNIT_ASSERT_EQUAL(expires_at, msg.header().expiresAt);
     return msg.serialize();
 }
@@ -1565,7 +1570,7 @@ MessageSuite::testValidateIncomingExpiresAtOverflowRejected()
         // validate_without_signature() is the pre-signature path a relaying
         // node takes for a message from an unknown originator.
         try {
-            parsed.validate_without_signature(60);
+            parsed.validate_without_signature(kRecv, 60);
             CPPUNIT_FAIL("expiresAt " + std::to_string(expires_at)
                          + " was accepted by validate_without_signature");
         } catch (const ProtocolException& e) {
@@ -1580,7 +1585,7 @@ MessageSuite::testValidateIncomingExpiresAtOverflowRejected()
 
         // The same frame on the signature-checked path is refused the same way.
         try {
-            parsed.validate_incoming(*state.keypair(), 60);
+            parsed.validate_incoming(*state.keypair(), kRecv, 60);
             CPPUNIT_FAIL("expiresAt " + std::to_string(expires_at)
                          + " was accepted by validate_incoming");
         } catch (const ProtocolException& e) {
@@ -1605,19 +1610,19 @@ MessageSuite::testValidateIncomingExpiresAtBound()
     const std::string ok_wire = make_frame_with_expires_at(state, max_expires);
     const Message ok = Message::deserialize(ok_wire);
     CPPUNIT_ASSERT_EQUAL(max_expires, ok.header().expiresAt);
-    CPPUNIT_ASSERT_NO_THROW(ok.validate_incoming(*state.keypair(), 60));
-    CPPUNIT_ASSERT_NO_THROW(ok.validate_without_signature(60));
+    CPPUNIT_ASSERT_NO_THROW(ok.validate_incoming(*state.keypair(), kRecv, 60));
+    CPPUNIT_ASSERT_NO_THROW(ok.validate_without_signature(kRecv, 60));
 
     const std::string over_wire =
         make_frame_with_expires_at(state, max_expires + 1);
     const Message over = Message::deserialize(over_wire);
     try {
-        over.validate_incoming(*state.keypair(), 60);
+        over.validate_incoming(*state.keypair(), kRecv, 60);
         CPPUNIT_FAIL("expiresAt one past the bound was accepted");
     } catch (const ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(ERR_EXPIRESAT_INVALID, e.error());
     }
-    CPPUNIT_ASSERT_THROW(over.validate_without_signature(60), ProtocolException);
+    CPPUNIT_ASSERT_THROW(over.validate_without_signature(kRecv, 60), ProtocolException);
 
     // A past expiresAt that is still within the bound is caught by the
     // structural checks above, never by the expiry check: the skew check
@@ -1630,7 +1635,7 @@ MessageSuite::testValidateIncomingExpiresAtBound()
     const Message past_msg = Message::deserialize(past_wire);
     CPPUNIT_ASSERT(past_msg.header().expiresAt < past_msg.header().issuedAt);
     try {
-        past_msg.validate_without_signature(0);
+        past_msg.validate_without_signature(kRecv, 0);
         CPPUNIT_FAIL("an in-bounds but already-past expiresAt was accepted");
     } catch (const ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(ERR_EXPIRESAT_INVALID, e.error());
@@ -1658,7 +1663,7 @@ MessageSuite::testValidateIncomingPayloadInvalid()
 
     // The signature is valid (it covers the empty-id payload), but the payload
     // field validation must reject it.
-    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), 3600), std::invalid_argument);
+    CPPUNIT_ASSERT_THROW(parsed.validate_incoming(*state.keypair(), kRecv, 3600), std::invalid_argument);
 }
 
 void

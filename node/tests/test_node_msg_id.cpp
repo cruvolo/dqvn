@@ -28,6 +28,7 @@ namespace
     std::string
     make_signed_ping_with_msg_id(const std::string& msg_id,
                                  const std::string& client_id,
+                                 const std::string& node_id,
                                  const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp,
                                  uint64_t ping_id)
     {
@@ -41,14 +42,14 @@ namespace
         const int64_t issued_at = dqvn::now();
 
         const std::string sig_input =
-            msg_id + "|ping_v1|" + client_id + "|*|"
+            msg_id + "|ping_v1|" + client_id + "|" + node_id + "|"
             + std::to_string(issued_at) + "|0|" + nonce + "|" + payload_hash_b64;
 
         nlohmann::json frame;
         frame["msgId"] = msg_id;
         frame["msgType"] = "ping_v1";
         frame["src"] = client_id;
-        frame["dest"] = "*";
+        frame["dest"] = node_id;
         frame["seenBy"] = nlohmann::json::array({ client_id });
         frame["issuedAt"] = issued_at;
         frame["nonce"] = nonce;
@@ -95,8 +96,7 @@ NodeMsgIdSuite::testMalformedMsgIdRefusedAndLinkKept()
     TcpClient client(AF_INET, kTestPort);
     CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
 
-    std::string hello = client.recv_line();
-    CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+    const std::string node_id = recv_node_id(client);
     client.send_line(make_hello_frame("clientHello_v1", kp));
     CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
 
@@ -117,7 +117,7 @@ NodeMsgIdSuite::testMalformedMsgIdRefusedAndLinkKept()
     uint64_t ping_id = 10;
     for (const auto& c : cases) {
         const std::string frame =
-            make_signed_ping_with_msg_id(c.first, kTestClientId, kp, ping_id++);
+            make_signed_ping_with_msg_id(c.first, kTestClientId, node_id, kp, ping_id++);
         client.send_line(frame);
 
         const std::string response = client.recv_line();
@@ -139,7 +139,7 @@ NodeMsgIdSuite::testMalformedMsgIdRefusedAndLinkKept()
     ping->id = 99;
     dqvn::ComponentState state(kTestClientId);
     state.set_keypair(kp);
-    const dqvn::Message ping_msg(std::move(ping), state);
+    const dqvn::Message ping_msg(std::move(ping), state, node_id);
     client.send_line(ping_msg.serialize());
 
     const std::string pong = client.recv_line();

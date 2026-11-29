@@ -50,7 +50,7 @@ protocol_error_message(int err)
 
         // Message validation errors
         {ERR_SRC_DEST_LOOPBACK,     "Source and destination are identical"},
-        {ERR_TTL_INVALID,           "TTL must be positive"},
+        {ERR_TTL_INVALID,           "TTL must be positive and sufficient for source route"},
         {ERR_ISSUEDAT_INVALID,      "issuedAt must be a positive Unix timestamp"},
         {ERR_EXPIRESAT_INVALID,     "expiresAt must be non-negative and greater than issuedAt"},
         {ERR_CLOCK_SKEW_EXCEEDED,   "Clock skew exceeds maximum"},
@@ -64,6 +64,8 @@ protocol_error_message(int err)
         {ERR_SEENBY_INVALID,        "seenBy does not name the peer the message arrived from"},
         {ERR_ID_INVALID,            "Component id is malformed or does not match the message identity"},
         {ERR_ID_TYPE_MISMATCH,      "Component id names the wrong kind of component"},
+        {ERR_ROUTE_INVALID,         "Source route has a loop, or last entry doesn't match dest"},
+        {ERR_ROUTE_UNAVAIL,         "Next peer in the source route is not available from this node"},
 
         // Protocol-level semantic errors
         {ERR_NETWORK_MISMATCH,      "Network parameters differ from local configuration"},

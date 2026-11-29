@@ -669,7 +669,7 @@ PeerConnection::handle_frame(const std::string& line)
                             cached && !cached->pubkey.empty()
                                 ? cached->pubkey
                                 : remote_pubkey_pem_);
-                    parsed->validate_incoming(hello_key, max_clock_skew_);
+                    parsed->validate_incoming(hello_key, node_.id(), max_clock_skew_);
                 } catch (const ProtocolException& e) {
                     Log::warn() << "connection " << origin_
                                 << ": nodeHello_v1 from " << remote_id_
@@ -818,7 +818,7 @@ PeerConnection::handle_frame(const std::string& line)
                             existing && !existing->pubkey.empty()
                                 ? existing->pubkey
                                 : remote_pubkey_pem_);
-                    parsed->validate_incoming(hello_key, max_clock_skew_);
+                    parsed->validate_incoming(hello_key, node_.id(), max_clock_skew_);
                 } catch (const ProtocolException& e) {
                     Log::warn() << "connection " << origin_
                                 << ": clientHello_v1 from " << remote_id_
@@ -967,7 +967,7 @@ PeerConnection::handle_frame(const std::string& line)
             if (from_peer) {
                 const crypto::Ed25519KeyPair peer_key =
                     crypto::Ed25519KeyPair::load_public_key_pem(remote_pubkey_pem_);
-                parsed->validate_incoming(peer_key, max_clock_skew_, remote_id_);
+                parsed->validate_incoming(peer_key, node_.id(), max_clock_skew_, remote_id_);
             } else {
                 // Relayed through a node-to-node link: the signature is the
                 // originator's, so verify it with the originator's own key.
@@ -975,7 +975,7 @@ PeerConnection::handle_frame(const std::string& line)
                 if (originator_key) {
                     const crypto::Ed25519KeyPair key =
                         crypto::Ed25519KeyPair::load_public_key_pem(*originator_key);
-                    parsed->validate_incoming(key, max_clock_skew_, remote_id_);
+                    parsed->validate_incoming(key, node_.id(), max_clock_skew_, remote_id_);
                 } else {
                     // No key for this originator, so the signature cannot be
                     // checked at all.  Accept the message on the strength of
@@ -985,7 +985,7 @@ PeerConnection::handle_frame(const std::string& line)
                                 << ": no public key for originator \"" << parsed->header().src
                                 << "\"; accepting the message relayed by " << remote_id_
                                 << " unverified";
-                    parsed->validate_without_signature(max_clock_skew_, remote_id_);
+                    parsed->validate_without_signature(node_.id(), max_clock_skew_, remote_id_);
                 }
             }
         } catch (const ProtocolException& e) {

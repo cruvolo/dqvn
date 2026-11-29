@@ -229,9 +229,12 @@ namespace dqvn_ocm_test
 
     // send_hello with the shared test agent and address, followed by reading
     // the connecting manager's hello reply.  Returns true when the exchange
-    // completed.
+    // completed.  When `peer_id` is not null it receives the id the connecting
+    // component named in its hello, which a reply the peer must address (a
+    // one-hop message such as ping_v1 or goodbye_v1) needs as its dest.
     bool serve_hello(boost::asio::ip::tcp::socket& sock,
-                     dqvn::ComponentState& state);
+                     dqvn::ComponentState& state,
+                     std::string* peer_id = nullptr);
 
     // Captures log records into a buffer for the lifetime of the object, so a
     // test can assert on what the manager logged.  The sink is installed on

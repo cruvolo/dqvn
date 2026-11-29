@@ -29,7 +29,7 @@ namespace
 {
     // Build a one-hop Message signed by a fresh keypair for `id`.
     dqvn::Message make_message(const dqvn::ComponentState& state,
-                               const std::string& dest = "*")
+                               const std::string& dest = "N_noderelay")
     {
         auto payload = std::make_unique<dqvn::PingPayload>();
         payload->id = 1;
@@ -477,7 +477,7 @@ MessageRelayValidationSuite::testSeenByNamesOtherPeerThrows()
 
     CPPUNIT_ASSERT_THROW(msg.validate_seenby("N_noderelay"),
                          dqvn::ProtocolException);
-    CPPUNIT_ASSERT_THROW(msg.validate_without_signature(60, "N_noderelay"),
+    CPPUNIT_ASSERT_THROW(msg.validate_without_signature("N_noderelay", 60, "N_noderelay"),
                          dqvn::ProtocolException);
 }
 
@@ -494,7 +494,7 @@ MessageRelayValidationSuite::testSeenByNamesArrivingPeerPasses()
     CPPUNIT_ASSERT_EQUAL(std::string("N_noderelay"),
                          msg.header().seenBy.back());
     CPPUNIT_ASSERT_NO_THROW(msg.validate_seenby("N_noderelay"));
-    CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature(60, "N_noderelay"));
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature("N_noderelay", 60, "N_noderelay"));
 }
 
 // An empty received_from_id skips the check: a hello or a locally built message
@@ -506,7 +506,7 @@ MessageRelayValidationSuite::testSeenBySkippedWithoutPeerId()
     dqvn::Message msg = make_message(state);
     msg.header_mutable().seenBy.clear();
 
-    CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature(60));
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature("N_noderelay", 60));
 }
 
 // remember_as_seen records the message's id and nonce in the component's
@@ -565,7 +565,7 @@ MessageRelayValidationSuite::testRelayClampsOversizedTtl()
 
     // Validation deliberately accepts an oversized ttl: the message still has
     // to be handled, and the bound is applied when it is relayed.
-    CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature(60));
+    CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature("N_noderelay", 60));
 
     msg.prepare_for_relay("N_noderelay", 30);
     CPPUNIT_ASSERT_EQUAL(29, msg.header().ttl);

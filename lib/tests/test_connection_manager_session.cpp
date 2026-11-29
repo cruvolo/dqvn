@@ -93,6 +93,15 @@ OutboundSessionSuite::testOutboundPingPong()
             boost::asio::streambuf buf;
             boost::asio::read_until(sock, buf, '\n', ec);
             if (ec) return;
+            std::string client_id;
+            {
+                std::istream is(&buf);
+                std::string line;
+                std::getline(is, line);
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+                client_id = Message::deserialize(line).header().src;
+            }
 
             // --- Send ping_v1 with id=42 ---
             {
@@ -100,7 +109,7 @@ OutboundSessionSuite::testOutboundPingPong()
                 auto ping = std::make_unique<PingPayload>();
                 ping->id = 42;
                 Message msg(std::move(ping), server_state,
-                            "*", now + 30);
+                            client_id, now + 30);
                 boost::asio::write(sock, boost::asio::buffer(msg.serialize()),
                                    ec);
                 if (ec) return;
@@ -552,7 +561,8 @@ OutboundSessionSuite::testSendMessageAfterDisconnectIsSafe()
         listener.acceptor().accept(sock, ec);
         if (ec)
             return;
-        if (!serve_hello(sock, server_state))
+        std::string client_id;
+        if (!serve_hello(sock, server_state, &client_id))
             return;
 
         // Send goodbye_v1, then close.
@@ -561,7 +571,7 @@ OutboundSessionSuite::testSendMessageAfterDisconnectIsSafe()
         payload->reason = "test: server going away";
         payload->shouldReconnect = false;
         const int64_t now = dqvn::now();
-        Message msg(std::move(payload), server_state, "*", now + 30);
+        Message msg(std::move(payload), server_state, client_id, now + 30);
         boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
         sock.close(ec);
     });
@@ -599,7 +609,7 @@ OutboundSessionSuite::testSendMessageAfterDisconnectIsSafe()
             return;
         auto ping = std::make_unique<PingPayload>();
         ping->id = 99;
-        Message msg(std::move(ping), state);
+        Message msg(std::move(ping), state, "N_goodbyeserver1");
         mgr->send_message(
             msg,
             [&](const boost::system::error_code& wec, std::size_t /*n*/) {
@@ -870,7 +880,7 @@ OutboundSessionSuite::testSendMessageValidatesOutgoingFrame()
                        // ttl == 0 fails validation (ERR_TTL_INVALID).
                        auto bad_payload = std::make_unique<PingPayload>();
                        bad_payload->id = 7;
-                       Message bad(std::move(bad_payload), state);
+                       Message bad(std::move(bad_payload), state, "N_validateserver1");
                        bad.header_mutable().ttl = 0;
 
                        try {
@@ -883,7 +893,7 @@ OutboundSessionSuite::testSendMessageValidatesOutgoingFrame()
                        // A valid message still goes out.
                        auto good_payload = std::make_unique<PingPayload>();
                        good_payload->id = 9;
-                       const Message good(std::move(good_payload), state);
+                       const Message good(std::move(good_payload), state, "N_validateserver1");
                        mgr->send_message(good);
                        valid_sent = true;
                    });
@@ -952,6 +962,7 @@ OutboundSessionSuite::testRestartStartsFreshConnectionState()
     // frame, so the log shows how far the manager read.
     const auto send_marked_error =
         [&server_state](boost::asio::ip::tcp::socket& sock,
+                        const std::string& dest,
                         int connection, int frame) -> bool {
             auto payload = std::make_unique<ErrorPayload>();
             payload->origin = server_state.id();
@@ -960,7 +971,7 @@ OutboundSessionSuite::testRestartStartsFreshConnectionState()
                                 + std::to_string(connection)
                                 + "-frame" + std::to_string(frame);
             boost::system::error_code ec;
-            Message msg(std::move(payload), server_state, "*",
+            Message msg(std::move(payload), server_state, dest,
                         dqvn::now() + 30);
             boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
             return !ec;
@@ -972,12 +983,13 @@ OutboundSessionSuite::testRestartStartsFreshConnectionState()
             boost::asio::ip::tcp::socket sock(listener.io());
             if (!accept_with_deadline(listener.acceptor(), sock, 10000))
                 return;
-            if (!serve_hello(sock, server_state))
+            std::string client_id;
+            if (!serve_hello(sock, server_state, &client_id))
                 return;
 
-            if (!send_marked_error(sock, connection, 1))
+            if (!send_marked_error(sock, client_id, connection, 1))
                 return;
-            if (!send_marked_error(sock, connection, 2))
+            if (!send_marked_error(sock, client_id, connection, 2))
                 return;
 
             if (connection == 1) {
@@ -987,7 +999,7 @@ OutboundSessionSuite::testRestartStartsFreshConnectionState()
                 gb->origin = server_state.id();
                 gb->reason = "restart test: first connection done";
                 gb->shouldReconnect = false;
-                Message msg(std::move(gb), server_state, "*",
+                Message msg(std::move(gb), server_state, client_id,
                             dqvn::now() + 30);
                 boost::asio::write(sock,
                                    boost::asio::buffer(msg.serialize()), ec);

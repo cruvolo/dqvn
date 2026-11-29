@@ -63,6 +63,17 @@ test_public_key_pem()
     return pem;
 }
 
+// The id of the receiver the frame builders below address their messages to.
+// A one-hop message must name the component that handles it, so the tests pass
+// this id as the local id to the receive-side validators.  It is deliberately
+// different from the sender ids the suites use, so src != dest.
+inline const std::string&
+test_receiver_id()
+{
+    static const std::string id = "N_receiver1";
+    return id;
+}
+
 // Build a wire-format frame whose payload is exactly `payload_json` (the bytes
 // that travel, base64-encoded into header.payload) and whose signature is
 // computed over those bytes with `state`'s key.  This stands in for a peer
@@ -74,7 +85,8 @@ inline std::string
 make_signed_frame(const dqvn::ComponentState& state,
                   const std::string& msg_id,
                   const std::string& msg_type,
-                  const std::string& payload_json)
+                  const std::string& payload_json,
+                  const std::string& dest = test_receiver_id())
 {
     const std::vector<uint8_t> payload_bytes =
         dqvn::Bytes::from_string(payload_json);
@@ -88,7 +100,7 @@ make_signed_frame(const dqvn::ComponentState& state,
     header["msgId"] = msg_id;
     header["msgType"] = msg_type;
     header["src"] = state.id();
-    header["dest"] = "*";
+    header["dest"] = dest;
     header["seenBy"] = {state.id()};
     header["issuedAt"] = issued_at;
     header["nonce"] = nonce;
@@ -96,7 +108,7 @@ make_signed_frame(const dqvn::ComponentState& state,
     header["payload"] = dqvn::Base64::encode_urlsafe(payload_bytes);
 
     const std::string sig_input =
-        msg_id + "|" + msg_type + "|" + state.id() + "|*|"
+        msg_id + "|" + msg_type + "|" + state.id() + "|" + dest + "|"
         + std::to_string(issued_at) + "|0|" + nonce + "|" + payload_hash_b64;
     header["signature"] = dqvn::Base64::encode_urlsafe(
         state.keypair()->sign(dqvn::Bytes::from_string(sig_input)));

@@ -764,11 +764,18 @@ recv_goodbye_payload(TcpClient& client)
 // send a hello of `msg_type` back.  The drain blocks until the greeting
 // arrives, so no fixed pause is needed; recv_line() preserves any bytes past
 // the first newline for the caller's later reads.
-void
+std::string
 answer_hello(TcpClient& client, const std::string& msg_type)
 {
-    client.recv_line();
+    const std::string hello = client.recv_line();
     client.send_line(make_hello_frame(msg_type));
+    return nlohmann::json::parse(hello).at("src").get<std::string>();
+}
+
+std::string
+recv_node_id(TcpClient& client)
+{
+    return nlohmann::json::parse(client.recv_line()).at("src").get<std::string>();
 }
 
 // Wait up to timeout_ms for the node's combined stdout+stderr to contain at

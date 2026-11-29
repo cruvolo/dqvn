@@ -171,7 +171,8 @@ Semantics:
 * `msgType` indicates the payload message type, e.g. `nodeHello_v1`
 * `ttl` must be decremented for each hop; if the value is over a maximum value (configurable), then the relayed
   message's `ttl` value may be significantly lower than the input message
-* `dest` may be `*` to indicate broadcast messages or initial hello to unknown connection
+* `dest` names the recipient.  Its legal values depend on the message's routing semantics; see "Routing
+  semantics and dest" below
 * `sourceRoute`, if present, must be popped as the message traverses hop to hop
 * `seenBy` must be appended to as the message traverses the network.  The
   originator seeds it with its own id and each hop appends its own, so the last
@@ -209,11 +210,42 @@ Semantics:
   pipe by its header rule.  The signature input therefore cannot be re-split
   into a different set of fields.
 
+### Routing semantics and `dest`
+
+Every message type has one routing semantic, and `dest` -- and, for source routing, `sourceRoute` -- must be
+consistent with it.  The rules apply to a frame a component receives and to one it sends.
+
+* **Broadcast** (`qso_v1`, `qsl_v1`): `dest` must be `*`.  A concrete `dest` would silently narrow the message
+  to one recipient, so it is malformed and refused with `ERR_ID_INVALID`.
+* **One hop** (`nodeHello_v1`, `clientHello_v1`, `ping_v1`, `pong_v1`, `goodbye_v1`, `nodeDiscoveryReq_v1`,
+  `nodeDiscoveryResp_v1`, `subscribeReq_v1`, `subscribeResp_v1`): `dest` must name the component the message
+  is addressed to.  A one-hop message received by a component other than the one it names is refused with
+  `ERR_ID_INVALID`, and one must not be sent with `dest` `*`.  The one exception is a hello: a listening node
+  sends its hello on accept before it has read the peer's hello, so it does not know the peer's id yet and may
+  use `*`.  A component receiving a hello accepts `dest` `*` or its own id.
+* **Source route** (`error_v1`): `dest` names the final recipient, which may be a node or a client, and must
+  not be `*`.  When `sourceRoute` is non-empty:
+  * the first entry is the current hop, the following entries are the remaining hops in order, and the last
+    entry must equal `dest`;
+  * no id may appear more than once.  A repeat is a loop;
+  * the number of entries may not exceed `ttl`, since every hop consumes one;
+  * a component receiving the message must be the first entry (the next hop).
+
+  A violation of a route rule is `ERR_ROUTE_INVALID`, except the `ttl` rule, which is `ERR_TTL_INVALID`.  An
+  empty `sourceRoute` means the message has reached its final recipient, so a received source-routed message
+  with an empty route must name the receiving component in `dest`, or it is refused with `ERR_ROUTE_INVALID`.
+  The forwarding of a source-routed frame (popping the current hop and sending it to the next) and local
+  delivery are not implemented yet; this section defines only the validation every frame must pass.
+
+A `sourceRoute` on any other routing semantic is `ERR_ROUTE_INVALID`.  A route originates with the sender and
+is never added, extended, or replaced by a relay.
+
 A sender must validate its own outbound frames before putting them on the
 wire.  The frame must carry a `msgId` and well-formed `src`, `dest`, and
 `seenBy` ids, a `ttl` greater than zero, a `nonce` that decodes to 16 bytes, a
 non-empty `signature`, and a payload that is valid for its message type, and
-`seenBy` must end with the sender's own id.
+`seenBy` must end with the sender's own id.  Its `dest` and `sourceRoute` must
+also be valid for the message's routing semantics.
 
 ```json
 {
@@ -372,7 +404,7 @@ other problem.  Uses source routing.
 |  6 | `ERR_DUPE_JSON_KEY`        | a JSON object repeats a key |
 |  7 | `ERR_BAD_FRAME`            | frame is not a JSON object or exceeds the maximum frame size |
 | 20 | `ERR_SRC_DEST_LOOPBACK`    | src and dest are identical for non-* |
-| 21 | `ERR_TTL_INVALID`          | TTL is zero or negative |
+| 21 | `ERR_TTL_INVALID`          | TTL is zero or negative, or TTL is insufficient for source route |
 | 22 | `ERR_ISSUEDAT_INVALID`     | issuedAt is not a positive timestamp |
 | 23 | `ERR_EXPIRESAT_INVALID`    | expiresAt is negative or <= issuedAt |
 | 24 | `ERR_CLOCK_SKEW_EXCEEDED`  | `|now - issuedAt| > max_clock_skew` |
@@ -386,6 +418,8 @@ other problem.  Uses source routing.
 | 32 | `ERR_SEENBY_INVALID`       | seenBy is absent, empty, or its last entry is not the peer the message arrived from |
 | 33 | `ERR_ID_INVALID`           | an id is malformed, or a hello's payload id and header src disagree |
 | 34 | `ERR_ID_TYPE_MISMATCH`     | a valid id names the wrong kind of component here |
+| 35 | `ERR_ROUTE_INVALID`        | source route has a loop, or last entry doesn't match dest |
+| 36 | `ERR_ROUTE_UNAVAIL`        | the next peer in the source route is not available from this node |
 | 40 | `ERR_NETWORK_MISMATCH`     | networkParams incompatible differences |
 | 41 | `ERR_HELLO_TIMEOUT`        | no valid hello received within timeout |
 | 42 | `ERR_CLIENT_AUTH_FAIL`     | client public key does not match stored TOFU identity |

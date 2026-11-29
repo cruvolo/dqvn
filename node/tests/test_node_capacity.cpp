@@ -579,7 +579,7 @@ public:
 
         // First node connection establishes and is tracked.
         TcpClient conn1(AF_INET, kTestPort);
-        answer_hello(conn1, "nodeHello_v1");
+        const std::string node_id = answer_hello(conn1, "nodeHello_v1");
         CPPUNIT_ASSERT(wait_for_output_count(proc, established, 1, 3000));
 
         // A second node connection presenting the same remote id: the node
@@ -602,7 +602,7 @@ public:
         state.set_keypair(test_keypair());
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 4242;
-        dqvn::Message ping_msg(std::move(ping), state);
+        dqvn::Message ping_msg(std::move(ping), state, node_id);
         conn2.send_all(ping_msg.serialize());
 
         const std::string pong_line = conn2.recv_line();
@@ -678,7 +678,7 @@ public:
             // duplicate: the node keeps the new inbound and closes the outbound.
             TcpClient inbound(AF_INET, kTestPort);
             trace.mark("inbound test client connected");
-            inbound.recv_line();          // the node's own nodeHello_v1
+            const std::string node_id = recv_node_id(inbound);
             trace.mark("read the node's nodeHello_v1 on the inbound link");
             inbound.send_line(make_node_hello_with_network(test_network_params(),
                                                            test_keypair()));
@@ -715,7 +715,7 @@ public:
             state.set_keypair(test_keypair());
             auto ping = std::make_unique<dqvn::PingPayload>();
             ping->id = 77;
-            dqvn::Message ping_msg(std::move(ping), state);
+            dqvn::Message ping_msg(std::move(ping), state, node_id);
             inbound.send_all(ping_msg.serialize());
             const std::string pong_line = inbound.recv_line();
             trace.mark("read from the inbound link: "

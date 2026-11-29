@@ -971,11 +971,14 @@ source-routed messages are added.
 **Design question:** Define the rules per semantics, including the hello exception (one-hop with `dest ==
 "*"` because the peer is unknown).  Proposed table:
 
-- `broadcast`: `dest == "*"`; a concrete destination is malformed.
-- `one_hop`: `dest == "*"` only for a hello; otherwise `dest == receiver`.
-- `source_route`: `dest` names the final recipient; `sourceRoute` names the remaining hops, next hop
-  first (task 18 defines the exact route rules).  At an intermediate node `dest != local id`; at the
-  final node `dest == local id`.
+- `broadcast`: `dest == "*"`; a concrete destination is malformed. -- `ERR_ID_INVALID`
+- `one_hop`: `dest == "*"` only for a hello; otherwise `dest == receiver`. -- `ERR_ID_INVALID`
+- `source_route`: (`ERR_ROUTE_INVALID`): `dest` names the final recipient; `sourceRoute` names the remaining
+  hops, next hop first (task 18 defines the exact route rules).  At an intermediate node `dest != local id`;
+  at the final node `dest == local id`.  An incoming source routed message on an intermediate node will not
+  match source or dest, but the first item in the route list must match the intermediate node.  All nodes
+  must verify the last entry in `source_route` matches `dest`.  Source route must not have loops.  The length
+  of the source route list must not exceed the TTL (`ERR_TTL_INVALID`).
 
 A complication: `Message::validate_common()` does not know the local component id, so the receiver-side
 half of the rule must be enforced in the dispatcher (which knows `node_.id()`/`state_->id()`) or
@@ -996,6 +999,14 @@ policy matches task 6.  Coordinate with task 18; the route cases need that desig
 **Fuzzer:** Task 10, item 3.
 
 **Related:** Task 18, task 5.
+
+User decisions:
+
+  - Add the local id parameter to the validation methods.
+  - Table needed a change: source route should be validated more.  The final entry in the source route must
+    match dest.  The source route must not have loops.  No entry may appear in the source route more than
+    once.  TTL on packet must be sufficient for number of remaining hops.  New error types have been added for
+    these validations.
 
 ---
 
@@ -1035,7 +1046,7 @@ signatures and seenBy, not from the route.
 **Fix:** Update `protocol.md` first.  Then implement: strict parsing (task 25 rejects a non-array), route
 consistency checks, forwarding in the node's relay path, local delivery when `dest == local id`, and
 `error_v1` return routing.  This is the largest functional item in this list; split the implementation
-plan into (a) validation, (b) forwarding, (c) error return routing, (d) tests.
+plan into (a) validation -- see task #17, (b) forwarding, (c) error return routing, (d) tests.
 
 **Tests:** Node integration with two or three nodes (see the existing multi-node tests in
 `node/tests/test_node_discovery.cpp` and the connection-manager session tests).  A source-routed
@@ -1048,6 +1059,31 @@ chosen code.  A node not named in the route and not `dest` does not deliver.
 suite.
 
 **Related:** Tasks 17, 25, 5.
+
+User decisions:
+
+  1. current hop is first, next hop is second, final destination is last.  `dest` must match the last entry of
+     the route.  `dest` may be a node or client.  intermediate nodes will not be either source or dest, but
+     upon receipt should be top of the source route list.
+  2. when forwarding, an intermediate node should pop itself off the route list, add itself to the seenBy
+     list, decrement ttl, and send the message to the new first entry in the route list.  if there is no
+     connection to that desintation, an error_v1 `ERR_ROUTE_UNAVAIL` should be sent to the originator.
+  3. node decides to deliver locally for source routed messages only if `dest` is the current node.
+  4. `error_v1` should be sent back to the originator by reversing seenBy.  The node should always be able to
+     determine route by reversing seenBy.  If a route is unknown, for now, log it as an error.  The
+     possibility of asking peers for a route to an unknown id will be considered in the future.  See
+     `docs/todo.md`
+  5. TTL must be sufficient for message delivery (length of source route must be <= TTL).  Loops in source
+     route can be detected by seeing the same entry more than once.  (e.g. copy the source route into a
+     temporary list; sort the list; if any ID appears at least twice in a row, there's a loop and the message
+     is invalid (`ERR_ROUTE_INVALID`))  If any node or client receives a message with it's own ID already in
+     `seenBy`, then it must be logged with an error and dropped (for all semantics).  These should also be
+     de-duplicated by msgId.
+  6. Route may not be added to a message.  It must originate at the source with the route.
+  7. Relayed hop count limit is set by TTL.  The node has a max TTL in configuration.  If a TTL larger than
+     the max is received, the TTL must be set to (max - 1) before relaying.  If the TTL is not sufficient for
+     the route at that point, the message should be considered in error and an `error_v1` with
+     `ERR_TTL_INVALID` should be returned to the source.
 
 ---
 

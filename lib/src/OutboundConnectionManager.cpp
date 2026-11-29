@@ -1271,7 +1271,7 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
             const crypto::Ed25519KeyPair peer_key =
                 crypto::Ed25519KeyPair::load_public_key_pem(
                     remote_pubkey_pem_);
-            msg->validate_incoming(peer_key, maxClockSkew_, remote_id_);
+            msg->validate_incoming(peer_key, state_->id(), maxClockSkew_, remote_id_);
         } else {
             // Relayed through a node-to-node link: the signature is the
             // originator's, so verify it with the originator's own key.
@@ -1281,7 +1281,7 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
                 const crypto::Ed25519KeyPair key =
                     crypto::Ed25519KeyPair::load_public_key_pem(
                         *originator_key);
-                msg->validate_incoming(key, maxClockSkew_, remote_id_);
+                msg->validate_incoming(key, state_->id(), maxClockSkew_, remote_id_);
             } else {
                 // No key for this originator, so the signature cannot be
                 // checked at all.  Accept the message on the strength of the
@@ -1291,7 +1291,7 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
                             << "originator \"" << msg->header().src
                             << "\"; accepting the message relayed by "
                             << remote_id_ << " unverified";
-                msg->validate_without_signature(maxClockSkew_, remote_id_);
+                msg->validate_without_signature(state_->id(), maxClockSkew_, remote_id_);
             }
         }
     } catch (const ProtocolException& e) {
@@ -2176,7 +2176,7 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
     // nothing about which check refused it.
     const crypto::Ed25519KeyPair peer_key = load_hello_public_key(pubkey_pem,
                                                                  remote_id);
-    msg.validate_incoming(peer_key, maxClockSkew_);
+    msg.validate_incoming(peer_key, state_->id(), maxClockSkew_);
 
     // Store the peer's public key for use by dispatch_established when
     // validating incoming messages after the handshake is complete.

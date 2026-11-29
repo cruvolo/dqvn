@@ -108,6 +108,7 @@ class OutboundValidationSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testErrorV1IsNotAnsweredWithErrorV1);
     CPPUNIT_TEST(testOversizedFrameAbortsConnection);
     CPPUNIT_TEST(testOriginatorPubkeyDispatchesOnNamespace);
+    CPPUNIT_TEST(testDestPolicyRejectedOnReceive);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -117,6 +118,7 @@ public:
     void testErrorV1IsNotAnsweredWithErrorV1();
     void testOversizedFrameAbortsConnection();
     void testOriginatorPubkeyDispatchesOnNamespace();
+    void testDestPolicyRejectedOnReceive();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundValidationSuite);
@@ -775,4 +777,83 @@ OutboundValidationSuite::testOriginatorPubkeyDispatchesOnNamespace()
     CPPUNIT_ASSERT_MESSAGE("the installed lookup is consulted",
                            lookup_result.has_value());
     CPPUNIT_ASSERT_EQUAL(std::string("lookup-key"), *lookup_result);
+}
+
+// The manager's established dispatcher passes its own id to the validators, so
+// a one-hop message addressed to another component is refused with error_v1 /
+// ERR_ID_INVALID.  The manager treats a validation failure as a bad peer: it
+// answers the frame, says goodbye, and ends the connection.
+void
+OutboundValidationSuite::testDestPolicyRejectedOnReceive()
+{
+    using namespace dqvn;
+
+    LoopbackListener listener;
+
+    ComponentState server_state = make_state("N_destpoliceserver1");
+    std::atomic<int> error_num(-1);
+
+    JoiningThread server_thread(
+        [&listener, &server_state, &error_num]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(listener.io());
+            listener.acceptor().accept(sock, ec);
+            if (ec)
+                return;
+            if (!serve_hello(sock, server_state))
+                return;
+
+            // A ping addressed to a third component.  Without the dest check
+            // the manager would answer it with a pong.
+            auto ping = std::make_unique<PingPayload>();
+            ping->id = 5;
+            Message msg(std::move(ping), server_state, "N_othernode");
+            boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
+            if (ec)
+                return;
+
+            const std::optional<std::string> line = read_frame_with_deadline(
+                sock, listener.io(), std::chrono::milliseconds(3000));
+            if (line) {
+                try {
+                    const Message resp = Message::deserialize(*line);
+                    if (resp.header().msgType == "error_v1") {
+                        const auto& e = static_cast<const ErrorPayload&>(resp.payload());
+                        error_num.store(e.errorNum);
+                    }
+                } catch (...) {
+                    // error_num stays -1
+                }
+            }
+            // Returning closes the socket, which lets the manager's read loop
+            // end and io.run() return.
+        });
+
+    ScratchPeerCache scratch("dqvn-ocm-dest-policy-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_testclient1");
+
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-dest-policy-test",
+               nlohmann::json::object(),
+               0, 1, 60, 10, 0, 0, 0,
+               [](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                  std::string,
+                  std::string) {});
+
+    io.run();
+
+    server_thread.join();
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "a one-hop message addressed elsewhere must be refused with ERR_ID_INVALID",
+        static_cast<int>(ERR_ID_INVALID), error_num.load());
+
+    mgr->stop();
+    listener.acceptor().close();
 }

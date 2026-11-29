@@ -74,7 +74,8 @@ namespace dqvn
 
     // Abstract base for every message payload type.  Subclasses implement
     // msg_type() (the wire-format msgType string), semantics() (how the message
-    // is routed), and to_json()/from_json() for payload serialization.
+    // is routed), is_hello() (for the nodeHello_v1/clientHello_v1 handshake
+    // messages), and to_json()/from_json() for payload serialization.
     class MsgPayload
     {
     public:
@@ -82,6 +83,12 @@ namespace dqvn
 
         virtual std::string msg_type() const = 0;
         virtual MessageSemantics semantics() const = 0;
+
+        // True for the two handshake hellos.  A one-hop hello may be addressed
+        // to the wildcard dest ("*") because the sending side may not know the
+        // peer's id yet; no other one-hop message may.  See Message's dest
+        // rules.
+        virtual bool is_hello() const { return false; }
 
         // Serialize the payload fields to a JSON object.
         virtual nlohmann::json to_json() const = 0;
@@ -106,6 +113,7 @@ namespace dqvn
     public:
         std::string msg_type() const override { return "nodeHello_v1"; }
         MessageSemantics semantics() const override { return MessageSemantics::one_hop; }
+        bool is_hello() const override { return true; }
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
@@ -133,6 +141,7 @@ namespace dqvn
     public:
         std::string msg_type() const override { return "clientHello_v1"; }
         MessageSemantics semantics() const override { return MessageSemantics::one_hop; }
+        bool is_hello() const override { return true; }
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
@@ -384,6 +393,10 @@ namespace dqvn
         // verify() passes for `src_key`.  Throws std::invalid_argument on the
         // first check that fails.
         //
+        // `local_id` is this component's own id, the receiver the message was
+        // addressed to; see validate_without_signature() for the rules it
+        // enables.
+        //
         // `received_from_id` is the id of the peer the message arrived from,
         // as the connection's hello established it; it is the value seenBy's
         // last entry must name.  Pass an empty string when the message did not
@@ -391,27 +404,41 @@ namespace dqvn
         // checked locally, or a hello still in the handshake), which skips the
         // seenBy check.
         void validate_incoming(const crypto::KeyPair& src_key,
+                               const std::string& local_id,
                                int max_clock_skew,
                                const std::string& received_from_id = "") const;
 
         // Validate the header and payload of a deserialized incoming message
         // without checking its signature: src != dest (when dest is not "*"),
         // ttl > 0, the timestamps and expiry, the nonce, payload_->validate(),
-        // and seenBy (when received_from_id is non-empty).  The absolute
+        // the dest and sourceRoute rules for the message's semantics, and
+        // seenBy (when received_from_id is non-empty).  The absolute
         // difference between the current wall clock and issuedAt must not
         // exceed `max_clock_skew` seconds.
+        //
+        // `local_id` is this component's own id: the receiver the message
+        // arrived at.  A one-hop message must be addressed to it (a hello may
+        // instead use "*", because the sender may not know the peer's id yet),
+        // a source-routed message must have this component as the first entry
+        // of its remaining sourceRoute (or, when that list is empty, as its
+        // dest), and a broadcast must use "*".  See validate_dest_and_route().
+        // An empty `local_id` skips the receiver-specific checks; production
+        // callers always pass it.
         //
         // The ttl upper bound is deliberately not enforced here: a node that
         // receives an oversized ttl still has to handle the message, and the
         // bound is applied where it matters, when the message is relayed (see
         // prepare_for_relay(), which reduces it to the configured maximum and
-        // logs a warning).
+        // logs a warning).  A source-routed message is the exception: its ttl
+        // must cover the remaining sourceRoute hops, and a ttl that does not
+        // is refused with ERR_TTL_INVALID.
         //
         // For a message relayed from a third party whose public key is not
         // known, this is all that can be checked: there is no key to verify
         // the signature against.  The caller is responsible for having decided
         // that the message is acceptable anyway.
-        void validate_without_signature(int max_clock_skew,
+        void validate_without_signature(const std::string& local_id,
+                                        int max_clock_skew,
                                         const std::string& received_from_id = "") const;
 
         // Validate the "seenBy" header field: the field must be present and
@@ -433,10 +460,11 @@ namespace dqvn
         // for presence.  A locally originated message with a null key is an internal error.
         //
         // Both roles require: valid ids, ttl > 0, a nonce that is base64 of exactly 16 bytes, a non-empty
-        // signature, a semantically valid payload, and a seenBy that is non-empty, ends with `local_id`, and
-        // names `local_id` exactly once (loops are not allowed).  Locally originated messages additionally get
-        // seenBy.front() == src and the clock-skew and expiry checks.  Relayed messages skip the wall-clock
-        // checks: those describe the originator's clock and were already applied on receipt.
+        // signature, a semantically valid payload, a dest and sourceRoute valid for the message's semantics (see
+        // validate_dest_and_route()), and a seenBy that is non-empty, ends with `local_id`, and names `local_id`
+        // exactly once (loops are not allowed).  Locally originated messages additionally get seenBy.front() ==
+        // src and the clock-skew and expiry checks.  Relayed messages skip the wall-clock checks: those describe
+        // the originator's clock and were already applied on receipt.
         //
         // Throws ProtocolException on the first failure.  A failure here means this component is about to put
         // bogus data on the wire; the caller treats it as a fatal error, because it indicates wrong logic or
@@ -493,6 +521,25 @@ namespace dqvn
         // payload.  `check_clock` adds the wall-clock skew and expiry window, which apply to a message received
         // here and to one this component originated, but not to one it is merely relaying.
         void validate_common(int max_clock_skew, bool check_clock) const;
+
+        // Check `dest` and `sourceRoute` against the message's routing semantics (MsgPayload::semantics()):
+        //
+        //   broadcast    dest == "*", and no sourceRoute.  A concrete dest is ERR_ID_INVALID.
+        //   one_hop      A hello may use dest == "*"; every other one-hop message must name exactly the receiver.
+        //                A one-hop message received at this component (`receiving`) must be addressed to
+        //                `local_id` -- for a hello, "*" or `local_id`.  A one-hop message this component sends
+        //                must not use "*" unless it is a hello.  A violation is ERR_ID_INVALID.
+        //   source_route dest names the final recipient and may be a node or a client.  When sourceRoute is
+        //                non-empty its last entry must equal dest, no id may appear in it more than once (a
+        //                repeat is a loop), its first entry must be this component when the message is received
+        //                (the next hop), and its length may not exceed the ttl.  A message received with an
+        //                empty sourceRoute must have reached its final recipient, `local_id`.  These are
+        //                ERR_ROUTE_INVALID, except the ttl check, which is ERR_TTL_INVALID.
+        //
+        // A sourceRoute on any other semantics is ERR_ROUTE_INVALID: a route is set by the originator, never
+        // added by a relay.  `local_id` is this component's id; an empty value skips the receiver-specific
+        // checks (useful for an outgoing message, whose receiver is not known here).
+        void validate_dest_and_route(const std::string& local_id, bool receiving) const;
 
         // Private default constructor: only used by deserialize() when the
         // header and payload are filled in from a wire-format frame.

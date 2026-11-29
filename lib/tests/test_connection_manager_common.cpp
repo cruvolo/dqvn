@@ -261,7 +261,8 @@ namespace dqvn_ocm_test
     }
 
     bool
-    serve_hello(boost::asio::ip::tcp::socket& sock, ComponentState& state)
+    serve_hello(boost::asio::ip::tcp::socket& sock, ComponentState& state,
+                std::string* peer_id)
     {
         if (!send_hello(sock, state, "ocm-test-server", {"127.0.0.1:16230"}))
             return false;
@@ -269,7 +270,22 @@ namespace dqvn_ocm_test
         boost::system::error_code ec;
         boost::asio::streambuf buf;
         boost::asio::read_until(sock, buf, '\n', ec);
-        return !ec;
+        if (ec)
+            return false;
+
+        if (peer_id != nullptr) {
+            std::istream is(&buf);
+            std::string line;
+            std::getline(is, line);
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            try {
+                *peer_id = Message::deserialize(line).header().src;
+            } catch (const std::exception&) {
+                return false;
+            }
+        }
+        return true;
     }
 
     LogCapture::LogCapture(Severity min_severity)

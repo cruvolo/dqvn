@@ -1314,10 +1314,11 @@ Message::verify(const crypto::KeyPair& key) const
 
 void
 Message::validate_incoming(const crypto::KeyPair& src_key,
+                            const std::string& local_id,
                             int max_clock_skew,
                             const std::string& received_from_id) const
 {
-    validate_without_signature(max_clock_skew, received_from_id);
+    validate_without_signature(local_id, max_clock_skew, received_from_id);
 
     // The signature must match the claimed origin.
     if (!verify(src_key)) {
@@ -1326,10 +1327,16 @@ Message::validate_incoming(const crypto::KeyPair& src_key,
 }
 
 void
-Message::validate_without_signature(int max_clock_skew,
+Message::validate_without_signature(const std::string& local_id,
+                                    int max_clock_skew,
                                     const std::string& received_from_id) const
 {
     validate_common(max_clock_skew, true);
+
+    // dest and sourceRoute are only meaningful once the semantics are known,
+    // and the receiver half needs the local id: a one-hop message is addressed
+    // to this component and a source-routed one names it as the next hop.
+    validate_dest_and_route(local_id, true);
 
     // seenBy names the hops the message has traversed, ending with the peer that handed it to us.  It cannot be
     // trusted on its own (it is not signed), but it can be held to the connection the message arrived on; skipping
@@ -1350,6 +1357,11 @@ Message::validate_outgoing(const std::string& local_id,
     // already checked on receipt, and re-checking them here would create a race that could stop a healthy node for
     // forwarding a message it was entitled to forward.
     validate_common(max_clock_skew, locally_originated);
+
+    // dest and the route have to match the message's semantics, and a route must be complete enough to reach its
+    // destination within the ttl left.  This applies to both a message this component originated and one it is
+    // relaying: a relay is a sender too, and must not forward a frame it cannot route.
+    validate_dest_and_route(local_id, false);
 
     // seenBy must end with this component and name it exactly once.  A repeat means the message has come back
     // around, which is a routing loop, and loops are not allowed.
@@ -1519,6 +1531,109 @@ Message::validate_common(int max_clock_skew, bool check_clock) const
     const std::string verr = payload_->validate();
     if (!verr.empty()) {
         throw ProtocolException(ERR_PAYLOAD_INVALID, verr);
+    }
+}
+
+void
+Message::validate_dest_and_route(const std::string& local_id, bool receiving) const
+{
+    const MessageSemantics semantics = payload_->semantics();
+    const bool hello = payload_->is_hello();
+
+    // A sourceRoute is defined only for a source-routed message.  On any other semantics it is a header field
+    // with no meaning, and a relay that adds one is forging a route the originator did not choose: a route must
+    // originate with the message itself.
+    if (semantics != MessageSemantics::source_route && !header_.sourceRoute.empty()) {
+        throw ProtocolException(ERR_ROUTE_INVALID,
+                                "a " + payload_->msg_type() + " message must not carry a sourceRoute");
+    }
+
+    // A concrete destination on a broadcast would silently narrow it to one recipient, which the sender did not
+    // ask for.  The wildcard is the only valid broadcast dest, whatever the direction.
+    if (semantics == MessageSemantics::broadcast) {
+        if (header_.dest != "*") {
+            throw ProtocolException(ERR_ID_INVALID,
+                                    "a broadcast " + payload_->msg_type() + " message must have dest \"*\", not \""
+                                        + header_.dest + "\"");
+        }
+        return;
+    }
+
+    if (semantics == MessageSemantics::one_hop) {
+        if (receiving && !local_id.empty()) {
+            // A hello may name the wildcard because the sending side may not know the peer's id yet: a listening
+            // node sends its hello on accept, before it has read the peer's hello.  Every other one-hop message
+            // is addressed to the component that handles it, so a ping addressed elsewhere is not ours to answer.
+            const bool addressed_here = hello
+                                            ? (header_.dest == "*" || header_.dest == local_id)
+                                            : header_.dest == local_id;
+            if (!addressed_here) {
+                throw ProtocolException(ERR_ID_INVALID,
+                                        "one-hop " + payload_->msg_type() + " addressed to \"" + header_.dest
+                                            + "\" arrived at \"" + local_id + "\"");
+            }
+        } else if (!hello && header_.dest == "*") {
+            // Sending side (or no receiver context): only a hello may go out with the wildcard dest, since a
+            // one-hop message has no meaning when it names no recipient.
+            throw ProtocolException(ERR_ID_INVALID,
+                                    "one-hop " + payload_->msg_type() + " must not use dest \"*\"");
+        }
+        return;
+    }
+
+    // source_route.  dest names the final recipient; sourceRoute names the hops still to be traversed, next hop
+    // first.  dest may be a node or a client.
+    if (header_.dest == "*") {
+        throw ProtocolException(ERR_ROUTE_INVALID,
+                                "a source-routed " + payload_->msg_type()
+                                    + " message must name its final recipient in dest, not \"*\"");
+    }
+
+    if (!header_.sourceRoute.empty()) {
+        // The route must end at the message's destination, or the frame would be delivered somewhere it was not
+        // addressed to.  Every node checks this, so a route truncated or extended in transit is caught.
+        if (header_.sourceRoute.back() != header_.dest) {
+            throw ProtocolException(ERR_ROUTE_INVALID,
+                                    "the last entry of sourceRoute (\"" + header_.sourceRoute.back()
+                                        + "\") does not name dest (\"" + header_.dest + "\")");
+        }
+
+        // No id may appear more than once: a repeated hop is a loop, and the message would circle the network.
+        // Sorting a copy makes the duplicate obvious without caring where in the route it sits.
+        std::vector<std::string> sorted_route = header_.sourceRoute;
+        std::sort(sorted_route.begin(), sorted_route.end());
+        for (std::size_t i = 1; i < sorted_route.size(); ++i) {
+            if (sorted_route[i] == sorted_route[i - 1]) {
+                throw ProtocolException(ERR_ROUTE_INVALID,
+                                        "sourceRoute names \"" + sorted_route[i]
+                                            + "\" more than once; a route must not loop");
+            }
+        }
+
+        // Each remaining entry is one hop, and every hop consumes one unit of ttl.  A route that cannot be
+        // completed within the ttl would be dropped partway, so the frame is already invalid here.
+        if (header_.ttl < static_cast<int>(header_.sourceRoute.size())) {
+            throw ProtocolException(ERR_TTL_INVALID,
+                                    "ttl " + std::to_string(header_.ttl)
+                                        + " is not sufficient for a sourceRoute of "
+                                        + std::to_string(header_.sourceRoute.size()) + " remaining hop(s)");
+        }
+
+        // A received source-routed message names the next hop first, and this component must be that hop: it
+        // either consumes the message (when it is also the final recipient) or forwards it along the route.  At
+        // an intermediate node neither src nor dest match this component, but the head of the route does.
+        if (receiving && !local_id.empty() && header_.sourceRoute.front() != local_id) {
+            throw ProtocolException(ERR_ROUTE_INVALID,
+                                    "sourceRoute's next hop is \"" + header_.sourceRoute.front()
+                                        + "\", not this component \"" + local_id + "\"");
+        }
+    } else if (receiving && !local_id.empty() && header_.dest != local_id) {
+        // With no remaining hops the message has reached the end of its route, which must be here.  A
+        // source-routed frame addressed elsewhere and carrying no route cannot be delivered from this node.
+        throw ProtocolException(ERR_ROUTE_INVALID,
+                                "source-routed " + payload_->msg_type()
+                                    + " with an empty sourceRoute is addressed to \"" + header_.dest
+                                    + "\", not this component \"" + local_id + "\"");
     }
 }
 

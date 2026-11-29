@@ -530,9 +530,10 @@ build_established_frame(const std::string& msg_type, const Identity& who,
 
 // A valid signed ping_v1 frame from `who`, without trailing LF.
 static std::string
-make_ping_frame(const Identity& who, uint64_t ping_id)
+make_ping_frame(const Identity& who, uint64_t ping_id,
+                const std::string& dest)
 {
-    return build_established_frame("ping_v1", who, "*",
+    return build_established_frame("ping_v1", who, dest,
                                    nlohmann::json{ { "id", ping_id } });
 }
 
@@ -582,6 +583,12 @@ class FrameStream {
 public:
     explicit FrameStream(dqvn_test::TcpClient& client) : client_(client) {}
 
+    // The id the node greeted this connection with.  A one-hop message sent
+    // here must name it as dest; an empty value means the greeting was not
+    // read, so the builders fall back to the wildcard.
+    void set_node_id(const std::string& id) { node_id_ = id; }
+    const std::string& node_id() const { return node_id_; }
+
     // The next frame, or nullopt on timeout or close.
     std::optional<WireResponse> next(int timeout_ms)
     {
@@ -628,6 +635,8 @@ public:
     }
 
 private:
+    std::string node_id_;
+
     WireResponse parse(const std::string& line)
     {
         WireResponse r;
@@ -774,7 +783,8 @@ static bool
 link_answers_ping(FrameStream& stream, const Identity& who,
                   uint64_t ping_id, int timeout_ms = 900)
 {
-    const std::string frame = make_ping_frame(who, ping_id);
+    const std::string dest = stream.node_id().empty() ? "*" : stream.node_id();
+    const std::string frame = make_ping_frame(who, ping_id, dest);
     if (stream.send_line(frame) != frame.size() + 1)
         return false;
     const std::optional<WireResponse> pong =
@@ -3338,8 +3348,11 @@ establish_session(const ParsedTarget& target, SessionKind kind,
         why = "no nodeHello_v1 on connect";
         return false;
     }
-    if (node_id && greeting->payload.is_object())
-        *node_id = greeting->payload.value("id", "");
+    const std::string greeting_id =
+        greeting->payload.is_object() ? greeting->payload.value("id", "") : std::string();
+    if (node_id)
+        *node_id = greeting_id;
+    stream->set_node_id(greeting_id);
 
     const std::string hello = make_hello_frame_for(msg_type, who);
     if (stream->send_line(hello) != hello.size() + 1) {
@@ -3516,8 +3529,7 @@ test_established_policy(const ParsedTarget& target)
     std::string why;
 
     try {
-        if (!establish_session(target, kind, who, conn, stream,
-                               variant == 16 ? &node_id : nullptr, why)) {
+        if (!establish_session(target, kind, who, conn, stream, &node_id, why)) {
             r.passed = false;
             r.error_details = "could not establish: " + why;
             safe_close(conn);
@@ -3548,7 +3560,7 @@ test_established_policy(const ParsedTarget& target)
                 p["errorNum"] = 28;
                 p["errorMsg"] = "fuzz";
                 std::string frame = build_established_frame(
-                    "error_v1", who, "*", p);
+                    "error_v1", who, node_id, p);
                 nlohmann::json hdr = nlohmann::json::parse(frame);
                 hdr["signature"] = dqvn::Base64::encode_urlsafe(
                     std::vector<uint8_t>(64, 0x5A));
@@ -3566,7 +3578,7 @@ test_established_policy(const ParsedTarget& target)
                 p["errorNum"] = 28;
                 p["errorMsg"] = "fuzz";
                 std::string frame = build_established_frame(
-                    "error_v1", other, "*", p);
+                    "error_v1", other, node_id, p);
                 nlohmann::json hdr = nlohmann::json::parse(frame);
                 // seenBy is unsigned; name the relaying peer last so a
                 // node-to-node link would accept the frame as relayed.
@@ -3580,7 +3592,7 @@ test_established_policy(const ParsedTarget& target)
             case 3: { // Unexpected pong id
                 nlohmann::json p;
                 p["id"] = rand_int(1000000, 9999999);
-                sent = build_established_frame("pong_v1", who, "*", p);
+                sent = build_established_frame("pong_v1", who, node_id, p);
                 stream->send_line(sent);
                 r.description = "pong_v1 with an unexpected id";
                 ok = expect_silent_close(*stream, who, why);
@@ -3590,12 +3602,12 @@ test_established_policy(const ParsedTarget& target)
                 const int pick = rand_int(0, 2);
                 if (pick == 0) {
                     sent = build_established_frame("nodeDiscoveryResp_v1", who,
-                                                   "*",
+                                                   node_id,
                                                    nlohmann::json{ { "nodes", nlohmann::json::array() } });
                     r.description = "nodeDiscoveryResp_v1 on an established "
                                     "link";
                 } else if (pick == 1) {
-                    sent = build_established_frame("subscribeResp_v1", who, "*",
+                    sent = build_established_frame("subscribeResp_v1", who, node_id,
                                                    nlohmann::json{ { "callsigns", { "K2CR" } } });
                     r.description = "subscribeResp_v1 on an established link";
                 } else {
@@ -3624,7 +3636,7 @@ test_established_policy(const ParsedTarget& target)
                 break;
             }
             case 6: { // seenBy as a non-array (task 25)
-                sent = make_ping_frame(who, next_ping_id());
+                sent = make_ping_frame(who, next_ping_id(), node_id);
                 nlohmann::json hdr = nlohmann::json::parse(sent);
                 hdr["seenBy"] = "not-an-array";
                 sent = hdr.dump();
@@ -3634,7 +3646,7 @@ test_established_policy(const ParsedTarget& target)
                 break;
             }
             case 7: { // sourceRoute as a non-array (task 25)
-                sent = make_ping_frame(who, next_ping_id());
+                sent = make_ping_frame(who, next_ping_id(), node_id);
                 nlohmann::json hdr = nlohmann::json::parse(sent);
                 hdr["sourceRoute"] = nlohmann::json{ { "not", "an array" } };
                 sent = hdr.dump();
@@ -3649,7 +3661,7 @@ test_established_policy(const ParsedTarget& target)
             case 11: // Nonce 17 bytes
             case 12: // Nonce not base64
             case 13: { // Nonce with whitespace padding
-                std::string base = make_ping_frame(who, next_ping_id());
+                std::string base = make_ping_frame(who, next_ping_id(), node_id);
                 std::string nonce;
                 std::set<int> codes;
                 std::string desc;
@@ -3745,7 +3757,7 @@ test_established_policy(const ParsedTarget& target)
                         break;
                 }
                 sent = frame_with_header_field(
-                    make_ping_frame(who, next_ping_id()), "msgId", msg_id, *who.keypair);
+                    make_ping_frame(who, next_ping_id(), node_id), "msgId", msg_id, *who.keypair);
                 stream->send_line(sent);
                 ok = expect_error_keep_link(*stream, who, { 30 }, why);
                 break;
@@ -3762,7 +3774,7 @@ test_established_policy(const ParsedTarget& target)
             case 16: { // Task 8 seenBy poisoning of the history
                 const uint64_t ping_id = static_cast<uint64_t>(
                     rand_int(100000, 999999));
-                const std::string genuine = make_ping_frame(who, ping_id);
+                const std::string genuine = make_ping_frame(who, ping_id, node_id);
                 nlohmann::json hdr = nlohmann::json::parse(genuine);
                 hdr["seenBy"] = nlohmann::json::array({ node_id, who.id });
                 const std::string poisoned = hdr.dump();
@@ -4097,22 +4109,22 @@ mutate_frame_once(const std::string& base, int op)
 // session of `kind`.  The types are the ones the node knows; some are legal
 // here and some are known-but-unexpected, which is the point.
 static std::string
-random_base_message(const Identity& who)
+random_base_message(const Identity& who, const std::string& node_id)
 {
     switch (rand_int(0, 8)) {
         case 0:
             return make_ping_frame(who, static_cast<uint64_t>(
-                rand_int(1, 1000000)));
+                rand_int(1, 1000000)), node_id);
         case 1:
-            return build_established_frame("pong_v1", who, "*",
+            return build_established_frame("pong_v1", who, node_id,
                 nlohmann::json{ { "id", rand_int(1, 1000000) } });
         case 2:
-            return build_established_frame("nodeDiscoveryReq_v1", who, "*",
+            return build_established_frame("nodeDiscoveryReq_v1", who, node_id,
                 nlohmann::json{ { "reqCount", rand_int(1, 8) },
                                 { "shardBitmask", 0 },
                                 { "shardValue", 0 } });
         case 3:
-            return build_established_frame("subscribeReq_v1", who, "*",
+            return build_established_frame("subscribeReq_v1", who, node_id,
                 nlohmann::json{ { "callsigns", { "K2CR" } }, { "after", 0 } });
         case 4: {
             nlohmann::json p;
@@ -4120,13 +4132,13 @@ random_base_message(const Identity& who)
             p["inResponseTo"] = "fuzz_" + rand_alphanum(10);
             p["errorNum"] = 28;
             p["errorMsg"] = "fuzz";
-            return build_established_frame("error_v1", who, "*", p);
+            return build_established_frame("error_v1", who, node_id, p);
         }
         case 5:
-            return build_established_frame("nodeDiscoveryResp_v1", who, "*",
+            return build_established_frame("nodeDiscoveryResp_v1", who, node_id,
                 nlohmann::json{ { "nodes", nlohmann::json::array() } });
         case 6:
-            return build_established_frame("subscribeResp_v1", who, "*",
+            return build_established_frame("subscribeResp_v1", who, node_id,
                 nlohmann::json{ { "callsigns", { "K2CR" } } });
         case 7:
             return build_established_frame("qsl_v1", who, "*",
@@ -4176,7 +4188,7 @@ test_multi_step_session(const ParsedTarget& target)
 
         std::ostringstream log;
         for (int i = 0; i < message_budget; ++i) {
-            const std::string base = random_base_message(who);
+            const std::string base = random_base_message(who, stream->node_id());
             const int op = rand_int(0, 21);
             MutatedFrame m = mutate_frame_once(base, op);
             if (rand_int(0, 4) == 0)

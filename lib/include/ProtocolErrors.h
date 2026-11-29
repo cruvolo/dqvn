@@ -50,7 +50,7 @@ enum ProtocolError : int {
     // semantics.
 
     ERR_SRC_DEST_LOOPBACK = 20,       // src and dest are identical for non-*
-    ERR_TTL_INVALID = 21,             // TTL is zero or negative
+    ERR_TTL_INVALID = 21,             // TTL is zero or negative, or TTL is insufficient for source route
     ERR_ISSUEDAT_INVALID = 22,        // issuedAt is not a positive timestamp
     ERR_EXPIRESAT_INVALID = 23,       // expiresAt is negative or <= issuedAt
     ERR_CLOCK_SKEW_EXCEEDED = 24,     // |now - issuedAt| > max_clock_skew
@@ -64,6 +64,8 @@ enum ProtocolError : int {
     ERR_SEENBY_INVALID = 32,          // incoming message peer doesn't match message's "seenBy" field
     ERR_ID_INVALID = 33,              // an id is malformed, or a hello's payload id and header src disagree
     ERR_ID_TYPE_MISMATCH = 34,        // a valid id names the wrong kind of component here
+    ERR_ROUTE_INVALID = 35,           // source route has a loop, or last entry doesn't match dest
+    ERR_ROUTE_UNAVAIL = 36,           // the next peer in the source route is not available from this node
 
     // --- Protocol-level semantic errors (40-59) ---
     // Higher-level protocol negotiation errors that occur when two peers

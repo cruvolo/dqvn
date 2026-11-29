@@ -767,7 +767,7 @@ public:
             " port " + std::to_string(kTestPort), 3000));
 
         TcpClient client(AF_INET, kTestPort);
-        CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
+        const std::string node_id = recv_node_id(client);
         client.send_line(make_hello_frame("clientHello_v1"));
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established", 3000));
@@ -780,7 +780,7 @@ public:
         for (int i = 0; i < 200; ++i) {
             auto req = std::make_unique<dqvn::NodeDiscoveryReqPayload>();
             req->reqCount = 32;
-            dqvn::Message msg(std::move(req), state);
+            dqvn::Message msg(std::move(req), state, node_id);
             client.send_all(msg.serialize());
         }
 
@@ -1316,8 +1316,7 @@ public:
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
 
-        std::string hello = client.recv_line();
-        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        const std::string node_id = recv_node_id(client);
         client.send_line(make_hello_frame("clientHello_v1", hello_kp));
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established", 3000));
@@ -1329,7 +1328,7 @@ public:
         state.set_keypair(msg_kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
-        dqvn::Message msg(std::move(ping), state);
+        dqvn::Message msg(std::move(ping), state, node_id);
         const std::string wire = msg.serialize();
         const std::string sent_msg_id = msg.header().msgId;
 
@@ -1421,8 +1420,7 @@ public:
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
 
-        std::string hello = client.recv_line();
-        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        const std::string node_id = recv_node_id(client);
         client.send_line(make_hello_frame("clientHello_v1", kp));
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established", 3000));
@@ -1431,7 +1429,7 @@ public:
         state.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
-        dqvn::Message msg(std::move(ping), state);
+        dqvn::Message msg(std::move(ping), state, node_id);
         const std::string wire = msg.serialize();
         const std::string sent_msg_id = msg.header().msgId;
 
@@ -1489,8 +1487,7 @@ public:
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
 
-        std::string hello = client.recv_line();
-        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        const std::string node_id = recv_node_id(client);
         client.send_line(make_hello_frame("clientHello_v1", kp));
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established", 3000));
@@ -1499,7 +1496,7 @@ public:
         state.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
-        dqvn::Message first(std::move(ping), state);
+        dqvn::Message first(std::move(ping), state, node_id);
         const std::string first_wire = first.serialize();
         const std::string first_msg_id = first.header().msgId;
 
@@ -1513,7 +1510,7 @@ public:
         // the separate nonce window.
         auto ping2 = std::make_unique<dqvn::PingPayload>();
         ping2->id = 43;
-        dqvn::Message second(std::move(ping2), state);
+        dqvn::Message second(std::move(ping2), state, node_id);
         client.send_all(second.serialize());
         CPPUNIT_ASSERT_EQUAL(std::string("pong_v1"),
                              nlohmann::json::parse(client.recv_line())
@@ -1557,8 +1554,7 @@ public:
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
 
-        std::string hello = client.recv_line();
-        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        const std::string node_id = recv_node_id(client);
         client.send_line(make_hello_frame("clientHello_v1", kp));
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established", 3000));
@@ -1570,7 +1566,7 @@ public:
         state.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
-        dqvn::Message msg(std::move(ping), state);
+        dqvn::Message msg(std::move(ping), state, node_id);
         nlohmann::json j = nlohmann::json::parse(msg.serialize());
         j["seenBy"] = nlohmann::json::array({"N_someotherhop"});
         const std::string wire = j.dump() + "\n";
@@ -1785,9 +1781,9 @@ public:
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
 
-        // Drain the node's greeting nodeHello_v1.
-        std::string hello = client.recv_line();
-        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        // Drain the node's greeting nodeHello_v1 and learn the node id, the
+        // dest a one-hop message must name.
+        const std::string node_id = recv_node_id(client);
 
         // Send a clientHello_v1 to transition to established.
         client.send_line(make_hello_frame("clientHello_v1", kp));
@@ -1799,7 +1795,7 @@ public:
         state.set_keypair(kp);
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 42;
-        dqvn::Message msg(std::move(ping), state);
+        dqvn::Message msg(std::move(ping), state, node_id);
         const std::string sent_id = msg.header().msgId;
         client.send_all(msg.serialize());
 
@@ -1888,7 +1884,7 @@ public:
         // response did not take the node or the connection down.
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = 7;
-        dqvn::Message ping_msg(std::move(ping), state);
+        dqvn::Message ping_msg(std::move(ping), state, node_id);
         client.send_all(ping_msg.serialize());
         bool got_pong = false;
         for (int i = 0; i < 10 && !got_pong; ++i) {

@@ -32,7 +32,7 @@ dispatch_error_num(const dqvn::Message& msg,
                    const std::string& from_id)
 {
     try {
-        msg.validate_incoming(key, 3600, from_id);
+        msg.validate_incoming(key, dqvn_test::test_receiver_id(), 3600, from_id);
     } catch (const dqvn::ProtocolException& e) {
         return e.error_num();
     } catch (const std::exception&) {

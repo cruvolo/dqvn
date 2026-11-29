@@ -62,7 +62,8 @@ namespace
         // msgId|msgType|src|dest|issuedAt|expiresAt|nonce|hash(payload);
         // expiresAt is absent and so signs as 0.
         const std::string sig_input =
-            msg_id + "|ping_v1|" + state.id() + "|*|" + std::to_string(issued_at) + "|0|" + nonce
+            msg_id + "|ping_v1|" + state.id() + "|" + dqvn_test::test_receiver_id() + "|"
+            + std::to_string(issued_at) + "|0|" + nonce
             + "|" + payload_hash_b64;
         const std::vector<uint8_t> sig = state.keypair()->sign(dqvn::Bytes::from_string(sig_input));
 
@@ -70,7 +71,7 @@ namespace
         frame["msgId"] = msg_id;
         frame["msgType"] = "ping_v1";
         frame["src"] = state.id();
-        frame["dest"] = "*";
+        frame["dest"] = dqvn_test::test_receiver_id();
         frame["issuedAt"] = issued_at;
         frame["nonce"] = nonce;
         frame["ttl"] = 1;
@@ -92,7 +93,7 @@ namespace
     {
         const dqvn::Message msg = dqvn::Message::deserialize(make_frame(state, "test_nonce_frame", nonce));
         try {
-            msg.validate_incoming(*state.keypair(), 3600);
+            msg.validate_incoming(*state.keypair(), dqvn_test::test_receiver_id(), 3600);
         } catch (const dqvn::ProtocolException& e) {
             return e.error_num();
         }
@@ -106,7 +107,7 @@ namespace
     {
         const dqvn::Message msg = dqvn::Message::deserialize(make_frame(state, msg_id, urlsafe_nonce(16)));
         try {
-            msg.validate_incoming(*state.keypair(), 3600);
+            msg.validate_incoming(*state.keypair(), dqvn_test::test_receiver_id(), 3600);
         } catch (const dqvn::ProtocolException& e) {
             return e.error_num();
         }
@@ -316,7 +317,7 @@ MessageHeaderValidationSuite::testGeneratedMsgIdAccepted()
     const dqvn::ComponentState state = dqvn_test::make_test_state("N_msgidgen");
     auto ping = std::make_unique<dqvn::PingPayload>();
     ping->id = 7;
-    const dqvn::Message msg(std::move(ping), state);
+    const dqvn::Message msg(std::move(ping), state, dqvn_test::test_receiver_id());
 
     const std::string generated = msg.header().msgId;
     CPPUNIT_ASSERT(generated.size() <= dqvn::kMsgIdMaxLength);
@@ -326,7 +327,7 @@ MessageHeaderValidationSuite::testGeneratedMsgIdAccepted()
     // The generated id also passes the full incoming check, signature and all.
     const dqvn::Message parsed = dqvn::Message::deserialize(msg.serialize());
     CPPUNIT_ASSERT(parsed.header().msgId == generated);
-    CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), 3600));
+    CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), dqvn_test::test_receiver_id(), 3600));
 }
 
 // The rule applies to messages this component sends, not only to ones it
@@ -339,7 +340,7 @@ MessageHeaderValidationSuite::testOutgoingMsgIdRejected()
     const dqvn::ComponentState state = dqvn_test::make_test_state("N_msgidout");
     auto ping = std::make_unique<dqvn::PingPayload>();
     ping->id = 9;
-    dqvn::Message msg(std::move(ping), state);
+    dqvn::Message msg(std::move(ping), state, dqvn_test::test_receiver_id());
     msg.header_mutable().msgId = "bad|pipe";
 
     try {
@@ -466,4 +467,302 @@ ReplyPayloadValidationSuite::testBadValuesRenderedSafelyInDetail()
     CPPUNIT_ASSERT(!response_detail.empty());
     CPPUNIT_ASSERT(response_detail.find('\r') == std::string::npos);
     CPPUNIT_ASSERT(response_detail.find('\n') == std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// dest and sourceRoute against the message's semantics
+// ---------------------------------------------------------------------------
+//
+// A message's routing semantics decide which dest values and which
+// sourceRoute shapes are legal (protocol.md "Header"):
+//
+//   broadcast    dest == "*", no sourceRoute.
+//   one_hop      dest == the receiver, except that a hello may use "*" because
+//                the sending side may not know the peer's id yet.
+//   source_route dest names the final recipient and its last sourceRoute entry;
+//                no id repeats in the route; the route fits inside the ttl;
+//                and a received message names this component as its next hop.
+//
+// The receiver-side half needs the local id, which validate_incoming() and
+// validate_without_signature() take.  The sender-side half is enforced by
+// validate_outgoing(), which also knows the local id.
+
+namespace
+{
+    dqvn::Message
+    make_ping(const dqvn::ComponentState& state, const std::string& dest)
+    {
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 1;
+        return dqvn::Message(std::move(ping), state, dest);
+    }
+
+    dqvn::Message
+    make_broadcast(const dqvn::ComponentState& state, const std::string& dest)
+    {
+        auto qso = std::make_unique<dqvn::QsoPayload>();
+        qso->matchHash = "match-hash";
+        qso->version = 1;
+        qso->payload = "encrypted-payload";
+        qso->keypart = "key-fragment";
+        qso->signature = "callsign-signature";
+        qso->publicKey = "callsign-public-key";
+        return dqvn::Message(std::move(qso), state, dest);
+    }
+
+    // An error_v1 is the source-routed payload available today.  A ttl of 0
+    // leaves the constructor's default (30) in place.
+    dqvn::Message
+    make_source_routed(const dqvn::ComponentState& state,
+                       const std::string& dest,
+                       const std::vector<std::string>& route,
+                       int ttl = 0)
+    {
+        auto err = std::make_unique<dqvn::ErrorPayload>();
+        err->origin = state.id();
+        err->inResponseTo = "req-1";
+        err->errorNum = 21;
+        err->errorMsg = "ttl must be positive";
+        dqvn::Message msg(std::move(err), state, dest, 0, route);
+        if (ttl != 0)
+            msg.header_mutable().ttl = ttl;
+        return msg;
+    }
+
+    dqvn::Message
+    make_node_hello(const dqvn::ComponentState& state, const std::string& dest)
+    {
+        auto hello = std::make_unique<dqvn::NodeHelloPayload>();
+        hello->id = state.id();
+        hello->userAgent = "dqvn-test/1.0";
+        hello->listeningOn = {"tcp://1.2.3.4:16230"};
+        hello->publicKey = dqvn_test::test_public_key_pem();
+        hello->networkParams = {{"name", "test"}};
+        return dqvn::Message(std::move(hello), state, dest);
+    }
+
+    // The protocol error number `msg` is refused with when received at
+    // `local_id`, or 0 when it is accepted.
+    int
+    receive_error(const dqvn::Message& msg, const std::string& local_id)
+    {
+        try {
+            msg.validate_without_signature(local_id, 3600);
+        } catch (const dqvn::ProtocolException& e) {
+            return e.error_num();
+        }
+        return 0;
+    }
+
+    // The protocol error number `msg` is refused with when sent by `state`, or
+    // 0 when it is accepted.
+    int
+    send_error(const dqvn::Message& msg, const dqvn::ComponentState& state)
+    {
+        try {
+            msg.validate_outgoing(state.id(), state.keypair().get(), 60);
+        } catch (const dqvn::ProtocolException& e) {
+            return e.error_num();
+        }
+        return 0;
+    }
+}
+
+class MessageDestRouteSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(MessageDestRouteSuite);
+    CPPUNIT_TEST(testBroadcastDest);
+    CPPUNIT_TEST(testOneHopDest);
+    CPPUNIT_TEST(testHelloDest);
+    CPPUNIT_TEST(testSourceRouteStructure);
+    CPPUNIT_TEST(testSourceRouteReceiver);
+    CPPUNIT_TEST(testSourceRouteTtl);
+    CPPUNIT_TEST(testRouteOnOtherSemanticsRejected);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testBroadcastDest();
+    void testOneHopDest();
+    void testHelloDest();
+    void testSourceRouteStructure();
+    void testSourceRouteReceiver();
+    void testSourceRouteTtl();
+    void testRouteOnOtherSemanticsRejected();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(MessageDestRouteSuite);
+
+// A broadcast names the wildcard and nothing else, in either direction: a
+// concrete dest would narrow it to one recipient the sender did not choose.
+void
+MessageDestRouteSuite::testBroadcastDest()
+{
+    const dqvn::ComponentState state = dqvn_test::make_test_state("N_destbc");
+
+    const dqvn::Message same = make_broadcast(state, "*");
+    CPPUNIT_ASSERT_EQUAL(0, receive_error(same, dqvn_test::test_receiver_id()));
+    CPPUNIT_ASSERT_EQUAL(0, send_error(same, state));
+
+    const dqvn::Message narrowed = make_broadcast(state, "N_node2");
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ID_INVALID),
+                         receive_error(narrowed, dqvn_test::test_receiver_id()));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ID_INVALID), send_error(narrowed, state));
+}
+
+// A one-hop message is addressed to the component that handles it.  Only a
+// hello may use the wildcard, so a ping to "*" has no recipient.
+void
+MessageDestRouteSuite::testOneHopDest()
+{
+    const dqvn::ComponentState state = dqvn_test::make_test_state("N_desthop");
+
+    const dqvn::Message here = make_ping(state, dqvn_test::test_receiver_id());
+    CPPUNIT_ASSERT_EQUAL(0, receive_error(here, dqvn_test::test_receiver_id()));
+    CPPUNIT_ASSERT_EQUAL(0, send_error(here, state));
+
+    // Received at a component it does not name.
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ID_INVALID),
+                         receive_error(here, "N_anothernode"));
+
+    // Never sent to the wildcard; received to the wildcard is equally invalid.
+    const dqvn::Message wild = make_ping(state, "*");
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ID_INVALID),
+                         receive_error(wild, dqvn_test::test_receiver_id()));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ID_INVALID), send_error(wild, state));
+
+    // The sending side cannot know the receiver of a direct message, so any
+    // valid concrete dest may go out.
+    const dqvn::Message direct = make_ping(state, "C_client9");
+    CPPUNIT_ASSERT_EQUAL(0, send_error(direct, state));
+}
+
+// A hello may use the wildcard because the listening side sends it on accept,
+// before it has read the peer's hello.  Received at a third component it is
+// still misaddressed.
+void
+MessageDestRouteSuite::testHelloDest()
+{
+    const dqvn::ComponentState state = dqvn_test::make_test_state("N_desthello");
+
+    const dqvn::Message wild = make_node_hello(state, "*");
+    CPPUNIT_ASSERT_EQUAL(0, receive_error(wild, dqvn_test::test_receiver_id()));
+    CPPUNIT_ASSERT_EQUAL(0, send_error(wild, state));
+
+    // The dialing side knows which peer it dialed and names it.
+    const dqvn::Message here = make_node_hello(state, dqvn_test::test_receiver_id());
+    CPPUNIT_ASSERT_EQUAL(0, receive_error(here, dqvn_test::test_receiver_id()));
+    CPPUNIT_ASSERT_EQUAL(0, send_error(here, state));
+
+    // A hello addressed to a third component is not this one's to answer.
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ID_INVALID),
+                         receive_error(here, "N_anothernode"));
+
+    const dqvn::Message elsewhere = make_node_hello(state, "N_node2");
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ID_INVALID),
+                         receive_error(elsewhere, dqvn_test::test_receiver_id()));
+}
+
+// The structural sourceRoute rules: the route ends at dest, no id repeats, and
+// dest is never the wildcard.
+void
+MessageDestRouteSuite::testSourceRouteStructure()
+{
+    const dqvn::ComponentState state = dqvn_test::make_test_state("N_destroute");
+
+    const dqvn::Message ok =
+        make_source_routed(state, "N_final", {"N_hop", "N_final"});
+    CPPUNIT_ASSERT_EQUAL(0, receive_error(ok, "N_hop"));
+    CPPUNIT_ASSERT_EQUAL(0, send_error(ok, state));
+
+    // The last entry must name the final recipient.
+    const dqvn::Message last_mismatch =
+        make_source_routed(state, "N_final", {"N_hop", "N_other"});
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID),
+                         receive_error(last_mismatch, "N_hop"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID), send_error(last_mismatch, state));
+
+    // A repeated hop is a loop.
+    const dqvn::Message loop =
+        make_source_routed(state, "N_final", {"N_hop", "N_a", "N_hop", "N_final"});
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID),
+                         receive_error(loop, "N_hop"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID), send_error(loop, state));
+
+    // A source-routed message names its final recipient, never the wildcard.
+    const dqvn::Message wild = make_source_routed(state, "*", {});
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID),
+                         receive_error(wild, dqvn_test::test_receiver_id()));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID), send_error(wild, state));
+}
+
+// The receiver-side rule: a source-routed message names this component as its
+// next hop (the head of the route), or, with no hops left, as its dest.
+void
+MessageDestRouteSuite::testSourceRouteReceiver()
+{
+    const dqvn::ComponentState state = dqvn_test::make_test_state("N_destrecv");
+
+    const dqvn::Message routed =
+        make_source_routed(state, "N_final", {"N_hop", "N_final"});
+    CPPUNIT_ASSERT_EQUAL(0, receive_error(routed, "N_hop"));
+
+    // Not the next hop: neither the route head nor the destination.
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID),
+                         receive_error(routed, "N_bystander"));
+
+    // The destination, but not yet reached: the route still names N_hop next.
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID),
+                         receive_error(routed, "N_final"));
+
+    // An empty route is the end of the route, so it must be here.
+    const dqvn::Message arrived = make_source_routed(state, "N_final", {});
+    CPPUNIT_ASSERT_EQUAL(0, receive_error(arrived, "N_final"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID),
+                         receive_error(arrived, "N_other"));
+}
+
+// Every remaining hop consumes one unit of ttl, so a route longer than the ttl
+// would be dropped partway and is refused up front.
+void
+MessageDestRouteSuite::testSourceRouteTtl()
+{
+    const dqvn::ComponentState state = dqvn_test::make_test_state("N_destttl");
+
+    const std::vector<std::string> route = {"N_hop", "N_mid", "N_final"};
+
+    const dqvn::Message exact = make_source_routed(state, "N_final", route, 3);
+    CPPUNIT_ASSERT_EQUAL(0, receive_error(exact, "N_hop"));
+    CPPUNIT_ASSERT_EQUAL(0, send_error(exact, state));
+
+    const dqvn::Message short_ttl = make_source_routed(state, "N_final", route, 2);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_TTL_INVALID),
+                         receive_error(short_ttl, "N_hop"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_TTL_INVALID), send_error(short_ttl, state));
+}
+
+// Only a source-routed message carries a route.  On any other semantics the
+// field has no meaning, and a relay must not add one.
+void
+MessageDestRouteSuite::testRouteOnOtherSemanticsRejected()
+{
+    const dqvn::ComponentState state = dqvn_test::make_test_state("N_destnoroute");
+
+    auto ping = std::make_unique<dqvn::PingPayload>();
+    ping->id = 1;
+    const dqvn::Message hop(std::move(ping), state, dqvn_test::test_receiver_id(), 0,
+                            {"N_hop", dqvn_test::test_receiver_id()});
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID),
+                         receive_error(hop, "N_hop"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID), send_error(hop, state));
+
+    auto qso = std::make_unique<dqvn::QsoPayload>();
+    qso->matchHash = "match-hash";
+    qso->payload = "encrypted-payload";
+    qso->keypart = "key-fragment";
+    qso->signature = "callsign-signature";
+    qso->publicKey = "callsign-public-key";
+    const dqvn::Message broadcast(std::move(qso), state, "*", 0, {"N_hop"});
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID),
+                         receive_error(broadcast, dqvn_test::test_receiver_id()));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID), send_error(broadcast, state));
 }

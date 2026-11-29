@@ -120,7 +120,7 @@ MessageShardSuite::testShardRoundTrip()
         p->reqCount = 16;
         p->shardBitmask = 0xFFF0;
         p->shardValue = 0xFFF0;
-        const Message msg(std::move(p), state, "*");
+        const Message msg(std::move(p), state, dqvn_test::test_receiver_id());
 
         // The pair travels in the payload JSON, not merely in the struct.
         const nlohmann::json sent = nlohmann::json::parse(
@@ -134,7 +134,7 @@ MessageShardSuite::testShardRoundTrip()
         CPPUNIT_ASSERT_EQUAL(0xFFF0u, static_cast<unsigned>(np.shardBitmask));
         CPPUNIT_ASSERT_EQUAL(0xFFF0u, static_cast<unsigned>(np.shardValue));
         CPPUNIT_ASSERT(parsed.verify(*state.keypair()));
-        CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), 3600));
+        CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), dqvn_test::test_receiver_id(), 3600));
     }
 
     // Response: two nodes serving different pieces of the same 0xC000 split.
@@ -154,7 +154,7 @@ MessageShardSuite::testShardRoundTrip()
         n2.shardBitmask = 0xC000;
         n2.shardValue = 0xC000;
         p->nodes.push_back(n2);
-        const Message msg(std::move(p), state, "*");
+        const Message msg(std::move(p), state, dqvn_test::test_receiver_id());
 
         const nlohmann::json sent = nlohmann::json::parse(
             Bytes::to_string(Base64::decode(msg.header().payload)));
@@ -169,7 +169,7 @@ MessageShardSuite::testShardRoundTrip()
         CPPUNIT_ASSERT_EQUAL(0xC000u, static_cast<unsigned>(np.nodes[1].shardBitmask));
         CPPUNIT_ASSERT_EQUAL(0xC000u, static_cast<unsigned>(np.nodes[1].shardValue));
         CPPUNIT_ASSERT(parsed.verify(*state.keypair()));
-        CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), 3600));
+        CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), dqvn_test::test_receiver_id(), 3600));
     }
 
     // Node hello: mask 0xF000, value 0x4000 -- one of the sixteen pieces of the
@@ -184,7 +184,7 @@ MessageShardSuite::testShardRoundTrip()
         p->shardBitmask = 0xF000;
         p->shardValue = 0x4000;
         p->networkParams = nlohmann::json::parse(R"({"name":"test"})");
-        const Message msg(std::move(p), state, "*");
+        const Message msg(std::move(p), state, dqvn_test::test_receiver_id());
 
         const nlohmann::json sent = nlohmann::json::parse(
             Bytes::to_string(Base64::decode(msg.header().payload)));
@@ -205,7 +205,7 @@ MessageShardSuite::testShardRoundTrip()
         CPPUNIT_ASSERT_EQUAL(std::string("test"),
                              hp.networkParams.at("name").get<std::string>());
         CPPUNIT_ASSERT(parsed.verify(*state.keypair()));
-        CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), 3600));
+        CPPUNIT_ASSERT_NO_THROW(parsed.validate_incoming(*state.keypair(), dqvn_test::test_receiver_id(), 3600));
     }
 }
 
@@ -433,7 +433,7 @@ MessageShardSuite::testInvalidShardRefusedOnTheWire()
         const Message parsed = Message::deserialize(
             make_signed_frame(state, "shard-bad", c.msg_type, c.json));
         try {
-            parsed.validate_without_signature(3600);
+            parsed.validate_without_signature(dqvn_test::test_receiver_id(), 3600);
             CPPUNIT_FAIL(std::string(c.msg_type) + " carrying an invalid shard ("
                          + c.json + ") was accepted");
         } catch (const ProtocolException& e) {
@@ -469,6 +469,6 @@ MessageShardSuite::testInvalidShardRefusedOnTheWire()
     for (const FrameCase& c : ok_frames) {
         const Message parsed = Message::deserialize(
             make_signed_frame(state, "shard-ok", c.msg_type, c.json));
-        CPPUNIT_ASSERT_NO_THROW(parsed.validate_without_signature(3600));
+        CPPUNIT_ASSERT_NO_THROW(parsed.validate_without_signature(dqvn_test::test_receiver_id(), 3600));
     }
 }

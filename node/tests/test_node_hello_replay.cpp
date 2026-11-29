@@ -114,6 +114,7 @@ private:
     void assert_connection_usable(
         TcpClient& client,
         const std::string& id,
+        const std::string& node_id,
         const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& kp,
         int ping_id)
     {
@@ -122,7 +123,7 @@ private:
 
         auto ping = std::make_unique<dqvn::PingPayload>();
         ping->id = ping_id;
-        dqvn::Message ping_msg(std::move(ping), state);
+        dqvn::Message ping_msg(std::move(ping), state, node_id);
         client.send_all(ping_msg.serialize());
 
         const nlohmann::json response =
@@ -156,7 +157,7 @@ HelloReplaySuite::testNodeHelloReplayRefused()
 
     TcpClient genuine(AF_INET, kTestPort);
     CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
-    genuine.recv_line();
+    const std::string node_id = recv_node_id(genuine);
     genuine.send_line(hello);
     CPPUNIT_ASSERT(proc.wait_for_output(
         std::string("hello_wait -> established (nodeHello_v1, id=")
@@ -180,7 +181,7 @@ HelloReplaySuite::testNodeHelloReplayRefused()
 
     // The genuine connection still works, and it was not resolved away as a
     // duplicate node connection.
-    assert_connection_usable(genuine, kTestNodeId, kp, 4242);
+    assert_connection_usable(genuine, kTestNodeId, node_id, kp, 4242);
     CPPUNIT_ASSERT_MESSAGE(
         "the replayed hello closed the genuine connection",
         !proc.output_contains("duplicate node connection(s)"));
@@ -206,7 +207,7 @@ HelloReplaySuite::testClientHelloReplayRefused()
 
     TcpClient genuine(AF_INET, kTestPort);
     CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
-    genuine.recv_line();
+    const std::string node_id = recv_node_id(genuine);
     genuine.send_line(hello);
     CPPUNIT_ASSERT(proc.wait_for_output(
         std::string("hello_wait -> established (clientHello_v1, id=")
@@ -222,7 +223,7 @@ HelloReplaySuite::testClientHelloReplayRefused()
         "a replayed client hello was answered with a frame",
         !replay.try_recv_line(500).has_value());
 
-    assert_connection_usable(genuine, kTestClientId, kp, 777);
+    assert_connection_usable(genuine, kTestClientId, node_id, kp, 777);
     CPPUNIT_ASSERT_MESSAGE("the node stopped serving", proc.running());
 
     genuine.close();
@@ -251,7 +252,7 @@ HelloReplaySuite::testHelloNonceReplayRefused()
 
     TcpClient genuine(AF_INET, kTestPort);
     CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
-    genuine.recv_line();
+    const std::string node_id = recv_node_id(genuine);
     genuine.send_line(hello);
     CPPUNIT_ASSERT(proc.wait_for_output(
         std::string("hello_wait -> established (nodeHello_v1, id=")
@@ -267,7 +268,7 @@ HelloReplaySuite::testHelloNonceReplayRefused()
         "a hello replaying a nonce was answered with a frame",
         !replay.try_recv_line(500).has_value());
 
-    assert_connection_usable(genuine, kTestNodeId, kp, 4243);
+    assert_connection_usable(genuine, kTestNodeId, node_id, kp, 4243);
     CPPUNIT_ASSERT_MESSAGE("the node stopped serving", proc.running());
 
     genuine.close();
@@ -308,12 +309,12 @@ HelloReplaySuite::testRejectedHelloDoesNotEnterHistory()
     // The genuine frame carries the same msgId and nonce.  It is accepted.
     TcpClient genuine(AF_INET, kTestPort);
     CPPUNIT_ASSERT(wait_for_output_count(proc, ": accepted", 2, 3000));
-    genuine.recv_line();
+    const std::string node_id = recv_node_id(genuine);
     genuine.send_line(genuine_hello);
     CPPUNIT_ASSERT(proc.wait_for_output(
         "hello_wait -> established (nodeHello_v1, id=N_nonpollute1)", 3000));
 
-    assert_connection_usable(genuine, "N_nonpollute1", kp, 4244);
+    assert_connection_usable(genuine, "N_nonpollute1", node_id, kp, 4244);
     CPPUNIT_ASSERT_MESSAGE("the node stopped serving", proc.running());
 
     forged.close();
@@ -338,7 +339,7 @@ HelloReplaySuite::testDistinctHellosStillAccepted()
 
     TcpClient first(AF_INET, kTestPort);
     CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
-    first.recv_line();
+    const std::string node_id = recv_node_id(first);
     first.send_line(first_hello);
     CPPUNIT_ASSERT(proc.wait_for_output(
         "hello_wait -> established (nodeHello_v1, id=N_distinct1)", 3000));
@@ -350,8 +351,8 @@ HelloReplaySuite::testDistinctHellosStillAccepted()
     CPPUNIT_ASSERT(proc.wait_for_output(
         "hello_wait -> established (nodeHello_v1, id=N_distinct2)", 3000));
 
-    assert_connection_usable(first, "N_distinct1", kp, 4245);
-    assert_connection_usable(second, "N_distinct2", kp, 4246);
+    assert_connection_usable(first, "N_distinct1", node_id, kp, 4245);
+    assert_connection_usable(second, "N_distinct2", node_id, kp, 4246);
 
     first.close();
     second.close();
