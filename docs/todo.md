@@ -1,5 +1,21 @@
 # Design questions To Do
 
+[x] verify that all remote input data from the network is sanitized before it hits the logs, console,
+    configuration or datastore -- filter in Log class, etc?
+    - done: `Log::Stream` puts every record's text through `sanitize_log_text()` (printable ASCII only,
+      CR/LF and every other control byte replaced, records capped at `Log::kMaxMessageBytes`), so a
+      peer-supplied reason, errorMsg, comment, glob, or nickname cannot forge a log entry or drive a
+      terminal.  The trace pretty-printer opts out of line-break replacement only (its own layout);
+      its values are JSON-escaped.  The node's one direct `std::cerr` write is sanitized explicitly.
+    - verified: peer/client caches and the log files are the only datastores network data reaches; the
+      caches write JSON (control characters escaped by the serializer) under validated ids and parsed
+      addresses, and peer text is never written outside Log.  Configuration files take no network
+      input.  Console output carrying peer data is JSON (`show-peers --json`) or validated ids and
+      canonical addresses (the table).
+    - open: hello `userAgent`/`comment` and discovery `publicKey` have no length bound (up to the frame
+      limit each, persisted and rebroadcast), and subscribe globs are unvalidated (buglist task 21).
+      Neither is an injection risk; both are size/validation items.
+
 [ ] configurable message logging
   - same format as on-the-wire messages:
 	ascii json with \n separators

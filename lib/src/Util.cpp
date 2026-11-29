@@ -119,15 +119,23 @@ namespace dqvn
     // ---------------------------------------------------------------------------
     // Trace-level message logging
     // ---------------------------------------------------------------------------
+    //
+    // These records are laid out over several lines, so they use
+    // Log::trace_multiline(), which keeps the line breaks.  That is safe
+    // because every line break is one this function writes: the field values
+    // are JSON serializations, and the serializer escapes CR, LF, and the
+    // other control characters inside a string, so a value copied from the
+    // peer cannot open a line of its own.  Everything else in the record is
+    // still made log-safe by Log (see sanitize_log_text()).
 
     void
     trace_incoming(const std::string& peer, const Message& msg)
     {
         nlohmann::json hdr = msg.header().to_json();
         hdr.erase("payload");
-        Log::trace("Incoming message from " + peer + ":\n"
-                   + hdr.dump(4) + "\nPayload:\n"
-                   + msg.payload().to_json().dump(4));
+        Log::trace_multiline("Incoming message from " + peer + ":\n"
+                             + hdr.dump(4) + "\nPayload:\n"
+                             + msg.payload().to_json().dump(4));
     }
 
     void
@@ -146,9 +154,9 @@ namespace dqvn
                     nlohmann::json::parse(Bytes::to_string(raw))
                         .dump(4);
             }
-            Log::trace("Incoming message from " + peer + ":\n"
-                       + hdr.dump(4) + "\nPayload:\n"
-                       + payload_pretty);
+            Log::trace_multiline("Incoming message from " + peer + ":\n"
+                                 + hdr.dump(4) + "\nPayload:\n"
+                                 + payload_pretty);
         } catch (...) {
             Log::trace("Incoming message from " + peer
                        + ": <parse error on raw frame>");
@@ -160,9 +168,9 @@ namespace dqvn
     {
         nlohmann::json hdr = msg.header().to_json();
         hdr.erase("payload");
-        Log::trace("Outgoing message to " + peer + ":\n"
-                   + hdr.dump(4) + "\nPayload:\n"
-                   + msg.payload().to_json().dump(4));
+        Log::trace_multiline("Outgoing message to " + peer + ":\n"
+                             + hdr.dump(4) + "\nPayload:\n"
+                             + msg.payload().to_json().dump(4));
     }
 
     namespace
@@ -251,6 +259,30 @@ namespace dqvn
                 ++i;
             }
         }
+        return out;
+    }
+
+    std::string
+    sanitize_log_text(const std::string& text, std::size_t max_length, bool keep_line_breaks)
+    {
+        // One byte in, one byte out, so the kept prefix has the same length as
+        // the bytes kept; only the truncation marker is added.  Printable ASCII
+        // is passed through.  LF may pass through for a record whose line
+        // breaks the formatter wrote itself; everything else (CR, the other C0
+        // controls, DEL, and all bytes >= 0x80) becomes '?'.
+        const bool truncated = (max_length != 0 && text.size() > max_length);
+        const std::size_t count = truncated ? max_length : text.size();
+        std::string out;
+        out.reserve(count + 3);
+        for (std::size_t i = 0; i < count; ++i) {
+            const unsigned char u = static_cast<unsigned char>(text[i]);
+            if ((u >= 0x20 && u <= 0x7e) || (keep_line_breaks && u == '\n'))
+                out += text[i];
+            else
+                out += '?';
+        }
+        if (truncated)
+            out += "...";
         return out;
     }
 }

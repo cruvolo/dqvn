@@ -21,6 +21,7 @@
 #include <boost/make_shared.hpp>
 
 #include "Platform.h"
+#include "Util.h"
 
 #include <filesystem>
 #include <iostream>
@@ -204,13 +205,19 @@ Log::Stream::~Stream()
     // partial record when the streaming expression itself throws, so unwinding
     // never logs half a message.
     //
+    // This is the one place every record's text passes through, so it is where
+    // the text is made log-safe: values copied from the network (a peer's
+    // reason string, error message, comment, callsign pattern) must not be able
+    // to split or forge a log entry, drive a terminal with escape sequences, or
+    // turn one record into megabytes of output.  See sanitize_log_text().
+    //
     // A plain std::ostringstream is used instead of boost::log::record_ostream
     // to avoid a UBSan false positive in older Boost.Log versions: the
     // record_ostream internally downcasts a streambuf pointer through the class
     // hierarchy, which -fsanitize=undefined flags even though the cast is
     // correct.
     if (m_rec && m_exceptions == boost::core::uncaught_exceptions()) {
-        const std::string msg = m_oss.str();
+        const std::string msg = sanitize_log_text(m_oss.str(), kMaxMessageBytes, m_keep_line_breaks);
         m_rec.attribute_values().insert(
             boost::log::aux::default_attribute_names::message(),
             boost::log::attributes::constant<std::string>(msg).get_value());
@@ -385,6 +392,15 @@ void
 Log::trace(const std::string& message)
 {
     trace() << message;
+}
+
+void
+Log::trace_multiline(const std::string& message)
+{
+    // The temporary Stream commits the record at the end of this statement,
+    // after the flag is set and the message streamed in.
+    Stream s = trace();
+    s.keep_line_breaks() << message;
 }
 
 void

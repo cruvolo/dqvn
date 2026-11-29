@@ -393,25 +393,16 @@ invalid_id_detail(const std::string& field, const std::string& value)
 // Render an untrusted value for an error detail.  The detail is logged and
 // sent to the peer in error_v1, and the value (a msgId or an error payload's
 // origin, say) is attacker-controlled and may hold CR/LF, other control bytes,
-// ESC sequences, or arbitrary bytes.  Every byte outside printable ASCII
-// therefore becomes '?', which stops the detail from forging or splitting a
-// log line or driving a terminal, and the rendering is cut at `max_show`
-// characters with "..." appended, so a huge value cannot inflate a log entry
-// or an error frame.  The quoted value is for diagnosis only: the rest of the
-// detail says what the field should have been.
+// ESC sequences, or arbitrary bytes.  sanitize_log_text() makes it printable
+// ASCII, which stops the detail from forging or splitting a log line or
+// driving a terminal, and cuts it at `max_show` bytes with "..." appended, so a
+// huge value cannot inflate a log entry or an error frame.  The quoted value is
+// for diagnosis only: the rest of the detail says what the field should have
+// been.
 std::string
 render_untrusted(const std::string& value, std::size_t max_show = 80)
 {
-    std::string shown;
-    const std::size_t count = std::min(value.size(), max_show);
-    shown.reserve(count + 3);
-    for (std::size_t i = 0; i < count; ++i) {
-        const unsigned char u = static_cast<unsigned char>(value[i]);
-        shown += (u < 0x20 || u > 0x7e) ? '?' : value[i];
-    }
-    if (value.size() > max_show)
-        shown += "...";
-    return shown;
+    return sanitize_log_text(value, max_show);
 }
 
 // The detail for a msgId that failed validation: the field, the value

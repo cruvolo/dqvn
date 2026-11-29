@@ -27,6 +27,13 @@ namespace dqvn
         fatal
     };
 
+    // The maximum length of a log record's message, in bytes, after which it
+    // is cut and ends with "...".  A frame from the network can be up to a
+    // megabyte, and a record that echoed one whole would let a peer fill the
+    // log (and the console) with a single line; the cap keeps every record
+    // bounded.  8192 leaves ample room for the longest legitimate diagnostic.
+    constexpr std::size_t kMaxMessageBytes = 8192;
+
     // A process-wide logging facade over Boost.Log.  All of the library's log
     // output (daemon startup, peer connections, validation results) is
     // produced through this class: init() installs the sinks described by
@@ -108,6 +115,13 @@ namespace dqvn
         // per-severity accessors below; stream into it and the record is
         // flushed to all sinks when the full expression ends.  Records below
         // min_severity are discarded without being formatted.
+        //
+        // The composed text is put in log-safe form before it reaches a sink
+        // (see sanitize_log_text() in Util.h): every byte outside printable
+        // ASCII becomes '?', and CR/LF do too, so a value copied from the
+        // network cannot split or forge a log entry, drive a terminal with
+        // escape sequences, or hide a control character inside UTF-8.  A
+        // record longer than kMaxMessageBytes is cut and ends with "...".
         class Stream
         {
         public:
@@ -116,6 +130,23 @@ namespace dqvn
             {
                 if (m_rec)
                     m_oss << value;
+                return *this;
+            }
+
+            // Keep LF characters in the composed record.  This is for a record
+            // whose line breaks the caller laid out deliberately -- only the
+            // trace pretty-printer (see trace_multiline()) -- and every
+            // peer-supplied value in it must already be escaped for the line
+            // (the trace records hold JSON serializations, whose strings
+            // escape control characters).  The text uses LF for its line
+            // breaks, and the sink's text-mode stream translates those to the
+            // platform's line ending, so the record reads correctly on Windows
+            // too; CR must not appear, and is replaced along with the other
+            // controls, DEL, and non-ASCII bytes, so a peer value cannot open
+            // a line of its own.
+            Stream& keep_line_breaks()
+            {
+                m_keep_line_breaks = true;
                 return *this;
             }
 
@@ -128,6 +159,7 @@ namespace dqvn
             boost::log::record m_rec;
             std::ostringstream m_oss;
             unsigned int m_exceptions;
+            bool m_keep_line_breaks = false;
         };
 
         // Per-severity record streams, e.g.  Log::error() << "message";
@@ -141,8 +173,15 @@ namespace dqvn
         // Per-severity string forms, e.g.  Log::error("message").  Each is
         // equivalent to streaming the string through the same-severity record
         // stream; provided as a convenience for callers that already hold the
-        // full message text.
+        // full message text.  The text is sanitized like any other record.
         static void trace(const std::string& message);
+
+        // As trace(message), for a message the caller has deliberately laid
+        // out over several lines: LF characters are kept (see
+        // Stream::keep_line_breaks()).  Used only by the trace pretty-printer
+        // in Util.cpp, whose line breaks are its own and whose peer-supplied
+        // values are JSON-escaped.
+        static void trace_multiline(const std::string& message);
         static void debug(const std::string& message);
         static void info(const std::string& message);
         static void warn(const std::string& message);

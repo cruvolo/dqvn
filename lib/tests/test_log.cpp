@@ -6,6 +6,7 @@
 // optional ISO 8601 timestamps, the stdout/stderr console sink, and the
 // optional rotating file sink.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
@@ -18,6 +19,7 @@
 
 #include "Log.h"
 #include "Platform.h"
+#include "Util.h"
 #include "test_support.h"
 
 #include <cppunit/extensions/HelperMacros.h>
@@ -41,6 +43,26 @@ read_file(const std::string& path)
         return std::string();
     return std::string((std::istreambuf_iterator<char>(in)),
                        std::istreambuf_iterator<char>());
+}
+
+// Normalize the platform's record line endings to LF.  Boost.Log writes every
+// line break of a record through the sink's std::ostream, and on Windows those
+// streams are text mode, so each LF the message carries (the record terminator
+// and the line breaks of a multi-line trace record) reaches the file as CRLF.
+// A test about a record's content is not about the sink's line convention, so
+// it reads the file through this.  A CR that is not part of CRLF is kept: that
+// is exactly the bare control character the sanitizer must have removed.
+static std::string
+normalize_record_newlines(const std::string& contents)
+{
+    std::string out;
+    out.reserve(contents.size());
+    for (std::size_t i = 0; i < contents.size(); ++i) {
+        if (contents[i] == '\r' && i + 1 < contents.size() && contents[i + 1] == '\n')
+            continue;
+        out += contents[i];
+    }
+    return out;
 }
 
 // Redirects an ostream's buffer for the lifetime of the guard, restoring the
@@ -85,6 +107,10 @@ class LogSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testResetStopsLogging);
     CPPUNIT_TEST(testBeforeInitLogsToStderr);
     CPPUNIT_TEST(testStringMethods);
+    CPPUNIT_TEST(testRecordsAreSanitized);
+    CPPUNIT_TEST(testRecordLengthIsCapped);
+    CPPUNIT_TEST(testTraceMultilineKeepsLineBreaks);
+    CPPUNIT_TEST(testSanitizeLogTextHelper);
     CPPUNIT_TEST(testFlushBeforeInit);
     CPPUNIT_TEST(testFlushFileSink);
     CPPUNIT_TEST(testLogDirectoryPermissions);
@@ -116,6 +142,10 @@ public:
     void testResetStopsLogging();
     void testBeforeInitLogsToStderr();
     void testStringMethods();
+    void testRecordsAreSanitized();
+    void testRecordLengthIsCapped();
+    void testTraceMultilineKeepsLineBreaks();
+    void testSanitizeLogTextHelper();
     void testFlushBeforeInit();
     void testFlushFileSink();
     void testLogDirectoryPermissions();
@@ -521,4 +551,128 @@ LogSuite::testLogFilePermissions()
     const std::string contents = read_file(path);
     CPPUNIT_ASSERT(contents.find("first run") != std::string::npos);
     CPPUNIT_ASSERT(contents.find("second run") != std::string::npos);
+}
+
+// Text that comes from the network reaches a record unfiltered at the call
+// site (a peer's reason string, error message, or comment is streamed in as
+// an ordinary string), so the Log facade itself must make the record safe.
+// CR and LF would split or forge a log entry, ESC would drive a terminal,
+// NUL and other controls are not text, and bytes >= 0x80 could carry a
+// UTF-8-encoded C1 control (0xC2 0x9B is CSI) or a bidi override.  All of
+// them become '?', and the record stays one line.
+void
+LogSuite::testRecordsAreSanitized()
+{
+    const std::string path = temp_log_dir() + "/sanitized.log";
+
+    Log::Config config;
+    config.iso_timestamps = false;
+    Log::FileSinkConfig file;
+    file.path = path;
+    config.file = file;
+    Log::init(config);
+
+    std::string untrusted = "a\r\nb";
+    untrusted += '\x1b';                 // ESC, the start of a terminal sequence
+    untrusted += "c";
+    untrusted += std::string("\0d", 2);  // embedded NUL
+    untrusted += "\xc2\x9b";             // UTF-8 for U+009B, a C1 CSI
+    untrusted += "\xe2\x80\xae";         // UTF-8 for U+202E RIGHT-TO-LEFT OVERRIDE
+    untrusted += "e";
+    Log::info() << "peer said \"" << untrusted << "\"";
+
+    Log::reset();
+    const std::string contents = normalize_record_newlines(read_file(path));
+
+    // CR, LF, ESC, NUL, and the five non-ASCII bytes each become one '?'.
+    CPPUNIT_ASSERT(contents.find("peer said \"a??b?c?d?????e\"") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find('\r') == std::string::npos);
+    CPPUNIT_ASSERT(contents.find('\x1b') == std::string::npos);
+    CPPUNIT_ASSERT(contents.find('\0') == std::string::npos);
+    // Exactly one line: the terminator the backend adds, and no break from the
+    // value.  A forged record cannot exist.
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1),
+                         static_cast<std::size_t>(
+                             std::count(contents.begin(), contents.end(), '\n')));
+}
+
+// A single record cannot be allowed to grow without bound: a frame may be up
+// to a megabyte, and a trace record re-serializes much of it.  A record over
+// the cap is cut and marked with "...", so the log line stays readable and
+// one peer cannot fill the log with one record.
+void
+LogSuite::testRecordLengthIsCapped()
+{
+    const std::string path = temp_log_dir() + "/capped.log";
+
+    Log::Config config;
+    config.iso_timestamps = false;
+    Log::FileSinkConfig file;
+    file.path = path;
+    config.file = file;
+    Log::init(config);
+
+    Log::info() << std::string(dqvn::kMaxMessageBytes + 500, 'a');
+
+    Log::reset();
+    const std::string contents = normalize_record_newlines(read_file(path));
+
+    CPPUNIT_ASSERT(contents.find(std::string(dqvn::kMaxMessageBytes, 'a') + "...")
+                   != std::string::npos);
+    CPPUNIT_ASSERT(contents.find(std::string(dqvn::kMaxMessageBytes + 1, 'a'))
+                   == std::string::npos);
+    // "[info] " + the capped message + "..." + the terminator.
+    CPPUNIT_ASSERT(contents.size() < dqvn::kMaxMessageBytes + 64);
+}
+
+// The trace pretty-printer lays its JSON out over several lines, so it opts
+// out of line-break replacement.  Its own line breaks survive, while CR and
+// the other controls in it do not, and a normal record still cannot span
+// lines.
+void
+LogSuite::testTraceMultilineKeepsLineBreaks()
+{
+    const std::string path = temp_log_dir() + "/multiline.log";
+
+    Log::Config config;
+    config.iso_timestamps = false;
+    config.min_severity = dqvn::Severity::trace;
+    Log::FileSinkConfig file;
+    file.path = path;
+    config.file = file;
+    Log::init(config);
+
+    Log::trace_multiline("line one\nline two\rline three\x1b");
+    Log::trace() << "single\rline\nbreak";
+    Log::reset();
+    // The pretty-printed record's own LF breaks reach the file as the
+    // platform's line ending; normalize them so the assertion is about the
+    // record's content.  A bare CR from the value would survive and fail the
+    // assertion below.
+    const std::string contents = normalize_record_newlines(read_file(path));
+
+    CPPUNIT_ASSERT(contents.find("line one\nline two?line three?") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find("single?line?break") != std::string::npos);
+    CPPUNIT_ASSERT(contents.find('\r') == std::string::npos);
+    CPPUNIT_ASSERT(contents.find('\x1b') == std::string::npos);
+}
+
+// The sanitizer's rules at the edges: printable ASCII passes through, a line
+// break (and only a line break) may be kept, all other bytes become '?', and
+// the cap keeps exactly max_length bytes before the marker.  A value exactly
+// at the cap is not marked as truncated.
+void
+LogSuite::testSanitizeLogTextHelper()
+{
+    using dqvn::sanitize_log_text;
+    CPPUNIT_ASSERT_EQUAL(std::string("plain ASCII 123!~"),
+                         sanitize_log_text("plain ASCII 123!~"));
+    CPPUNIT_ASSERT_EQUAL(std::string("a?b?c"), sanitize_log_text("a\rb\nc"));
+    CPPUNIT_ASSERT_EQUAL(std::string("a\nb"),
+                         sanitize_log_text("a\nb", 0, /*keep_line_breaks=*/true));
+    CPPUNIT_ASSERT_EQUAL(std::string("a?b"),
+                         sanitize_log_text("a\rb", 0, /*keep_line_breaks=*/true));
+    CPPUNIT_ASSERT_EQUAL(std::string("ab..."), sanitize_log_text("abcdef", 2));
+    CPPUNIT_ASSERT_EQUAL(std::string("ab"), sanitize_log_text("ab", 2));
+    CPPUNIT_ASSERT_EQUAL(std::string(""), sanitize_log_text(""));
 }

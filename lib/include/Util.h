@@ -58,6 +58,32 @@ namespace dqvn
     // byte sitting where a continuation byte was expected is kept (C2 41
     // becomes "?A") and the output is exactly as long as the input.
     std::string sanitize_utf8(const std::string& s);
+
+    // Render untrusted text for a log record, a console line, or any other
+    // human-readable sink.  Every byte outside printable ASCII (0x20..0x7e)
+    // becomes '?', except for an LF when `keep_line_breaks` is set.  CR and LF
+    // would split or forge log entries, C0 controls (ESC among them) would
+    // drive terminal escape sequences, DEL is a control, and bytes >= 0x80
+    // could carry C1 controls (a UTF-8-encoded U+009B is a CSI) or
+    // bidirectional overrides that reorder the visible line.  The output is
+    // therefore printable ASCII whatever the input.  A caller that keeps line
+    // breaks lays its text out with LF only; the sink's stream translates
+    // that to the platform's line ending (CRLF on Windows), so CR never needs
+    // to appear in the composed record.
+    //
+    // `max_length` bounds the kept bytes; 0 means no bound.  A truncated result
+    // ends with "..." (so the output is at most max_length + 3 bytes), which
+    // keeps a peer from filling a log with a single megabyte-sized record.  The
+    // replacement is one byte for one byte, so the output length before the
+    // marker equals the number of bytes kept.
+    //
+    // Every record that passes through dqvn::Log is put in this form (see
+    // Log::Stream), and the trace pretty-printer opts out of line-break
+    // replacement only because its line breaks are the formatter's own and its
+    // values are already JSON-escaped.
+    std::string sanitize_log_text(const std::string& text,
+                                  std::size_t max_length = 0,
+                                  bool keep_line_breaks = false);
 }
 
 #endif

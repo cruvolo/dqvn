@@ -925,7 +925,10 @@ main(int argc, char* argv[])
         Log::fatal() << (startup_complete ? "node failed while running: "
                                           : "node failed to start: ")
                      << e.what();
-        std::cerr << "error: " << e.what() << "\n";
+        // stderr is written directly here, outside Log, so the text is made
+        // log-safe explicitly: an exception that escaped a handler may carry
+        // bytes from a peer's frame, and a console write must not honor them.
+        std::cerr << "error: " << dqvn::sanitize_log_text(e.what()) << "\n";
         return EXIT_FAILURE;
     }
 
