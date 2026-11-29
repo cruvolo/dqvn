@@ -1759,3 +1759,133 @@ InboundDestPolicySuite::testBroadcastWithConcreteDestRefused()
     client.close();
     proc.stop(2000);
 }
+
+// ---------------------------------------------------------------------------
+// Established-state src spoofing
+// ---------------------------------------------------------------------------
+//
+// On a node-to-node link a relayable message (broadcast or source-routed) may
+// name a third party in src, but it may never name this node: it did not
+// originate the frame, and accepting it would attribute forged data to this
+// node -- and if relayed onward, send_message() would treat it as locally
+// originated and can stop the process.  Such a frame is refused with
+// ERR_SRC_MISMATCH before validation (the cache has no key for ourselves, so
+// validation would otherwise take the unverified path) and the link is kept.
+class InboundRelayedSrcSpoofSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(InboundRelayedSrcSpoofSuite);
+    CPPUNIT_TEST(testRelayedFrameClaimingLocalIdRefused);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testRelayedFrameClaimingLocalIdRefused();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(InboundRelayedSrcSpoofSuite);
+
+void
+InboundRelayedSrcSpoofSuite::testRelayedFrameClaimingLocalIdRefused()
+{
+    auto kp = test_keypair();
+    TempConfigHome home;
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+         std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+
+    // A node-to-node link: the node under test is the listener, this test the
+    // connecting node.
+    TcpClient peer(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+    const std::string node_id = recv_node_id(peer);
+    peer.send_line(make_node_hello_as("N_relaynode", kp));
+    CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+    // A frame in which the sender claims this node's own id as its src.  The id
+    // is the listener's, learned from its hello; the frame is signed with the
+    // test's key, as an attacker's would be, and stamped the way a relaying
+    // node stamps a frame it forwards (seenBy ends at the peer, ttl stepped
+    // down).  Built with the local id as the component state so the header src
+    // is the spoofed identity.
+    dqvn::ComponentState spoof(node_id);
+    spoof.set_keypair(kp);
+
+    // An error_v1 is source-routed, so on a node-to-node link the ordinary src
+    // check does not hold it to the peer's identity.  Without the fix this frame
+    // is not recognized as spoofing at all: it falls through to validation,
+    // which takes the unverified path (no cache entry for ourselves) and then
+    // refuses it under a different rule, so the answer names the wrong problem.
+    auto err = std::make_unique<dqvn::ErrorPayload>();
+    err->origin = node_id;
+    err->errorNum = 1;
+    err->errorMsg = "forged";
+    dqvn::Message err_msg(std::move(err), spoof, node_id);
+    err_msg.prepare_for_relay("N_relaynode");
+    const std::string err_msg_id = err_msg.header().msgId;
+    peer.send_all(err_msg.serialize());
+
+    const nlohmann::json err_reply = recv_and_decode_payload(peer);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "a relayed error_v1 claiming this node's id must be refused with ERR_SRC_MISMATCH",
+        static_cast<int>(dqvn::ERR_SRC_MISMATCH),
+        err_reply.at("errorNum").get<int>());
+    CPPUNIT_ASSERT_EQUAL(err_msg_id, err_reply.at("inResponseTo").get<std::string>());
+
+    // The dangerous case: a broadcast qso_v1, which the node would relay.  Its
+    // seenBy holds only the relaying hop -- a forger does not have to stamp the
+    // originator it claims -- so the routing-loop check would not catch it.
+    auto qso = std::make_unique<dqvn::QsoPayload>();
+    qso->matchHash = "match-hash";
+    qso->version = 1;
+    qso->payload = "encrypted-payload";
+    qso->keypart = "key-fragment";
+    qso->signature = "callsign-signature";
+    qso->publicKey = "callsign-public-key";
+    dqvn::Message qso_msg(std::move(qso), spoof);
+    qso_msg.prepare_for_relay("N_relaynode");
+    qso_msg.header_mutable().seenBy = {"N_relaynode"};
+    const std::string qso_msg_id = qso_msg.header().msgId;
+    peer.send_all(qso_msg.serialize());
+
+    const nlohmann::json qso_reply = recv_and_decode_payload(peer);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "a relayed qso_v1 claiming this node's id must be refused with ERR_SRC_MISMATCH",
+        static_cast<int>(dqvn::ERR_SRC_MISMATCH),
+        qso_reply.at("errorNum").get<int>());
+    CPPUNIT_ASSERT_EQUAL(qso_msg_id, qso_reply.at("inResponseTo").get<std::string>());
+
+    // Neither frame was handled, relayed, or accepted through the unverified
+    // path.  Waiting for the second frame's refusal record makes the absence
+    // assertions below facts about a point the node has passed rather than a
+    // race with output capture.  (The first frame's reply has already been
+    // read, so it was processed too.)
+    CPPUNIT_ASSERT_MESSAGE("the second spoofed frame must be logged as refused",
+                           proc.wait_for_output(
+                               "refusing relayed qso_v1 " + qso_msg_id, 3000));
+    CPPUNIT_ASSERT_MESSAGE("the spoofed error_v1 reached the error_v1 handler",
+                           !contains(proc.err(), "received error_v1 from " + node_id));
+    CPPUNIT_ASSERT_MESSAGE("the spoofed qso_v1 was relayed",
+                           !contains(proc.err(), "relaying qso_v1 from " + node_id));
+    CPPUNIT_ASSERT_MESSAGE("the spoofed frame took the unverified path",
+                           !contains(proc.err(),
+                                     "no public key for originator \"" + node_id + "\""));
+
+    // The link stays: an addressing error is a refused frame, not a failed
+    // connection, and the peer may be honestly relaying a forged frame.  A
+    // one-hop ping from the peer is still answered, which also shows the node
+    // is alive.
+    dqvn::ComponentState relay_peer("N_relaynode");
+    relay_peer.set_keypair(kp);
+    auto ping = std::make_unique<dqvn::PingPayload>();
+    ping->id = 5150;
+    dqvn::Message ping_msg(std::move(ping), relay_peer, node_id);
+    peer.send_all(ping_msg.serialize());
+    const nlohmann::json pong = recv_and_decode_payload(peer);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the link must stay up after the refused frames",
+                                 static_cast<int>(5150), pong.at("id").get<int>());
+    CPPUNIT_ASSERT_MESSAGE("the node must stay alive", proc.running());
+
+    peer.close();
+    proc.stop(2000);
+}

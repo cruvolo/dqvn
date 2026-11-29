@@ -1129,6 +1129,8 @@ helper supports.
 
 **Related:** Task 5, task 8.
 
+User decision: Use ERR_SRC_MISMATCH.  Do defense in depth.
+
 ---
 
 ### 20. No rate limiting; ERR_RATE_LIMITED is defined but unused

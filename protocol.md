@@ -419,7 +419,7 @@ other problem.  Uses source routing.
 | 106 | `ERR_NONCE_MISSING`        | nonce field is empty or absent |
 | 107 | `ERR_SIGNATURE_MISMATCH`   | signature does not match source key |
 | 108 | `ERR_PAYLOAD_INVALID`      | payload semantic validation failed |
-| 109 | `ERR_SRC_MISMATCH`         | src is not the identity of the peer on the connection |
+| 109 | `ERR_SRC_MISMATCH`         | src is not the peer on the connection, or a relayed src names the local id |
 | 110 | `ERR_MESSAGEID_INVALID`    | msgId is malformed (see "Header") or was already seen (duplicate or replay) |
 | 111 | `ERR_NONCE_INVALID`        | nonce is not base64 of 16 bytes or was already seen |
 | 112 | `ERR_SEENBY_INVALID`       | seenBy is absent, empty, or its last entry is not the peer the message arrived from |

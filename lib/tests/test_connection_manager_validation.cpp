@@ -105,6 +105,7 @@ class OutboundValidationSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSrcMismatchRejected);
     CPPUNIT_TEST(testRelayedMessageVerifiedAgainstOriginatorKey);
     CPPUNIT_TEST(testKnownOriginatorKeyFromLookupRefusesBadRelayedSignature);
+    CPPUNIT_TEST(testRelayedFrameClaimingLocalIdRejected);
     CPPUNIT_TEST(testErrorV1IsNotAnsweredWithErrorV1);
     CPPUNIT_TEST(testOversizedFrameAbortsConnection);
     CPPUNIT_TEST(testOriginatorPubkeyDispatchesOnNamespace);
@@ -115,6 +116,7 @@ public:
     void testSrcMismatchRejected();
     void testRelayedMessageVerifiedAgainstOriginatorKey();
     void testKnownOriginatorKeyFromLookupRefusesBadRelayedSignature();
+    void testRelayedFrameClaimingLocalIdRejected();
     void testErrorV1IsNotAnsweredWithErrorV1();
     void testOversizedFrameAbortsConnection();
     void testOriginatorPubkeyDispatchesOnNamespace();
@@ -503,6 +505,117 @@ OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignat
         "the known originator key must be used, not skipped as unknown: "
             + logged,
         logged.find("no public key for originator") == std::string::npos);
+
+    mgr->stop();
+    listener.acceptor().close();
+}
+
+// A relayed message may name a third party in src, but never this component.
+// Claiming the local id is spoofing our identity: it must be refused with
+// ERR_SRC_MISMATCH and never handed to the relay callback, which would fan it
+// out as though this component had originated it.  The link stays.  The frame
+// carries only the relaying hop in seenBy, as a forger can, so the routing-loop
+// check does not catch it.
+void
+OutboundValidationSuite::testRelayedFrameClaimingLocalIdRejected()
+{
+    using namespace dqvn;
+
+    LoopbackListener listener;
+
+    ComponentState relay_state = make_state("N_relaynode");
+
+    std::atomic<int> refusal_error_num(-1);
+    std::atomic<int> relayed(0);
+    std::string local_id;
+
+    JoiningThread server_thread(
+        [&listener, &relay_state, &refusal_error_num, &local_id]()
+        {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(listener.io());
+            listener.acceptor().accept(sock, ec);
+            if (ec)
+                return;
+            if (!serve_hello(sock, relay_state, &local_id))
+                return;
+            if (local_id.empty())
+                return;
+
+            // A broadcast qso_v1 is relayable by type.  Its src is the
+            // connecting component's own id -- learned from its hello -- and
+            // it is signed by the relaying node's key, as an attacker's would
+            // be.
+            ComponentState spoof(local_id);
+            spoof.set_keypair(relay_state.keypair());
+            auto qso = std::make_unique<QsoPayload>();
+            qso->matchHash = "match-hash";
+            qso->version = 1;
+            qso->payload = "payload";
+            qso->keypart = "keypart";
+            qso->signature = "callsign-signature";
+            qso->publicKey = "callsign-public-key";
+            Message msg(std::move(qso), spoof);
+            msg.prepare_for_relay(relay_state.id());
+            msg.header_mutable().seenBy = {relay_state.id()};
+            boost::asio::write(sock, boost::asio::buffer(msg.serialize()), ec);
+            if (ec)
+                return;
+
+            // The manager must answer with error_v1 / ERR_SRC_MISMATCH rather
+            // than relay the frame.
+            const std::optional<std::string> line = read_frame_with_deadline(
+                sock, listener.io(), std::chrono::milliseconds(3000));
+            if (line) {
+                try {
+                    const Message resp = Message::deserialize(*line);
+                    if (resp.header().msgType == "error_v1") {
+                        const auto& e =
+                            static_cast<const ErrorPayload&>(resp.payload());
+                        refusal_error_num.store(e.errorNum);
+                    }
+                } catch (...) {
+                    // refusal_error_num stays -1
+                }
+            }
+            // Returning closes the socket, which lets the manager's read loop
+            // end and io.run() return.
+        });
+
+    ScratchPeerCache scratch("dqvn-ocm-self-src-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("N_localspoof1");
+
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    auto mgr = std::make_shared<OutboundConnectionManager>(
+        io, scratch.cache(), "test");
+
+    mgr->set_relay_callback(
+        [&relayed](Message&) {
+            relayed.fetch_add(1);
+        });
+
+    mgr->set_listening_on({"127.0.0.1:16230"});
+    mgr->start(state,
+               ConnectionType::node,
+               "dqvn-ocm-self-src-test",
+               nlohmann::json::object(),
+               0, 1, 60, 10, 0, 0, 0,
+               [](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                  std::string,
+                  std::string) {});
+
+    io.run();
+    server_thread.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "a relayed message claiming the local id must be refused with ERR_SRC_MISMATCH",
+        static_cast<int>(ERR_SRC_MISMATCH), refusal_error_num.load());
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "a relayed message claiming the local id must not be relayed on",
+        0, relayed.load());
 
     mgr->stop();
     listener.acceptor().close();

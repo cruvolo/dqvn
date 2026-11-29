@@ -958,6 +958,29 @@ PeerConnection::handle_frame(const std::string& line)
             return;
         }
 
+        // A relayed message must not claim this node as its originator.  On a
+        // relayable type the src above is allowed to name a third party, but
+        // it may not name us: we did not originate the frame, and accepting it
+        // would let a peer attribute forged data to this node.  It could also
+        // end up relayed onward, where send_message() classifies a frame whose
+        // src is the local id as locally originated, applies the
+        // locally-originated seenBy and clock rules, and can exit the process.
+        // ERR_SRC_MISMATCH is the right code: the src is a valid id, it is
+        // just not a legitimate one for this path.  The link stays -- a peer
+        // may be honestly relaying a forged frame -- and the unverified path
+        // is never reached, because the check runs before validation.  The key
+        // resolver below also knows the local id, as a second layer.
+        if (!from_peer && parsed->header().src == node_.id()) {
+            Log::warn() << "connection " << origin_
+                        << ": refusing relayed " << msg_type << " " << parsed->header().msgId
+                        << " that claims this node's own id as its src";
+            send_error_v1(parsed->header().msgId,
+                          ERR_SRC_MISMATCH,
+                          "relayed message src \"" + parsed->header().src
+                              + "\" is this node's own identity");
+            return;
+        }
+
         // A message's seenBy must end with the peer that handed it to us; a
         // message whose last hop is someone else -- or whose seenBy was
         // stripped -- cannot be attributed to the connection it arrived on and
@@ -1295,6 +1318,19 @@ PeerConnection::peer_type() const
 std::optional<std::string>
 PeerConnection::originator_pubkey(const std::string& id) const
 {
+    // Defense in depth: this node's own id is always known, and its key is
+    // this node's key.  The established dispatcher refuses a relayed frame
+    // whose src is the local id before it reaches this resolver, but should
+    // that check be lost or reordered, returning the local key still keeps
+    // such a frame on the verified path: its signature is checked against our
+    // own key and fails.  The unverified path must never be taken for
+    // ourselves -- it would accept a frame that claims our identity, because
+    // the caches hold no entry for the local id.
+    if (id == node_.id()) {
+        if (const std::shared_ptr<crypto::KeyPair>& local_key = node_.keypair())
+            return local_key->public_key_pem();
+    }
+
     // Dispatch on the id's namespace, not on cache order: a client id is
     // looked up in the client cache and nowhere else, a node id in the peer
     // cache and nowhere else.  An entry filed under an id of the wrong kind

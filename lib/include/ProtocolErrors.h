@@ -58,7 +58,8 @@ enum ProtocolError : int {
     ERR_NONCE_MISSING = 106,          // nonce field is empty or absent
     ERR_SIGNATURE_MISMATCH = 107,     // signature does not match source key
     ERR_PAYLOAD_INVALID = 108,        // payload semantic validation failed
-    ERR_SRC_MISMATCH = 109,           // src is not the identity of the peer on the connection
+    ERR_SRC_MISMATCH = 109,           // src is not the peer on the connection, or a relayed
+                                      // message names the local id
     ERR_MESSAGEID_INVALID = 110,      // message ID is malformed or was reused
     ERR_NONCE_INVALID = 111,          // nonce is not base64 of 16 bytes, or was reused
     ERR_SEENBY_INVALID = 112,         // incoming message peer doesn't match message's "seenBy" field

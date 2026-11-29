@@ -440,6 +440,20 @@ OutboundConnectionManager::originator_pubkey(const std::string& id) const
     if (id.empty())
         return std::nullopt;
 
+    // Defense in depth: this component's own id is always known, and its key
+    // is this component's key.  The established dispatcher refuses a relayed
+    // frame whose src is the local id before it reaches this resolver, but
+    // should that check be lost or reordered, returning the local key still
+    // keeps such a frame on the verified path: its signature is checked
+    // against our own key and fails.  The unverified path must never be taken
+    // for ourselves -- it would accept a frame that claims our identity,
+    // because neither the owner's lookup nor the peer cache holds an entry for
+    // the local id.
+    if (state_ != nullptr && id == state_->id()) {
+        if (const std::shared_ptr<crypto::KeyPair>& local_key = state_->keypair())
+            return local_key->public_key_pem();
+    }
+
     // The installed lookup is the owner's own resolver (a node covers both its
     // peer and client caches there), so it is the first and only choice when
     // present.
@@ -1258,6 +1272,29 @@ OutboundConnectionManager::dispatch_established(const std::string& line)
                       "message src \"" + msg->header().src
                           + "\" is not the identity of the peer on this "
                           "connection");
+        return;
+    }
+
+    // A relayed message must not claim this component as its originator.  A
+    // relayable type may name a third party in src, but it may not name us: we
+    // did not originate the frame, and accepting it would let the peer
+    // attribute forged data to this component.  Accepted and relayed onward,
+    // it would also be classified by send_message() as locally originated and
+    // subject to the locally-originated seenBy and clock rules.  The code is
+    // ERR_SRC_MISMATCH: src is a valid id, just not a legitimate one for this
+    // path.  The link stays, since the peer may be honestly relaying a forged
+    // frame, and the check runs before validation so the unverified path is
+    // never considered.  The key resolver below also knows the local id, as a
+    // second layer.
+    if (!from_peer && state_ != nullptr
+            && msg->header().src == state_->id()) {
+        Log::warn() << "outbound connection manager: refusing relayed "
+                    << msg_type << " " << msg->header().msgId
+                    << " that claims this component's own id as its src";
+        send_error_v1(msg->header().msgId,
+                      ERR_SRC_MISMATCH,
+                      "relayed message src \"" + msg->header().src
+                          + "\" is this component's own identity");
         return;
     }
 
