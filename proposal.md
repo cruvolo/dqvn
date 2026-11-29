@@ -1063,6 +1063,7 @@ See [protocol.md](protocol.md).
    * When key becomes trusted, nodes go back and sign old QSLs
  * Detect and ban malicious nodes
  * Detect and ban malicious clients
+ * Rate limiting
 
 ### Milestone 9: Award submissions
 
