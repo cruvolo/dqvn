@@ -1131,6 +1131,8 @@ helper supports.
 
 User decision: Use ERR_SRC_MISMATCH.  Do defense in depth.
 
+***Status:*** DONE
+
 ---
 
 ### 20. No rate limiting; ERR_RATE_LIMITED is defined but unused
@@ -1170,6 +1172,8 @@ unaffected.  Unit tests for the limiter (clock injection, window edges) rather t
 tests fast and use randomized ports/temp paths per the test rules.
 
 **Related:** Tasks 5, 6.
+
+***Status:*** This is future work, milestone 8.
 
 ---
 
@@ -1221,14 +1225,14 @@ helper directly and test the payload validator through `Message::deserialize` + 
 
 **Severity:** Low
 **Type:** Bug + Design question
-**Where:** `lib/src/Message.cpp:1120-1133` (`deserialize` wraps every `nlohmann::json::exception` as 3),
-`lib/include/ProtocolErrors.h:33-43`, `protocol.md:60-80` and the error table.
+**Where:** `lib/src/Message.cpp:1230-1251` (`deserialize` wraps every `nlohmann::json::exception` as 3),
+`lib/include/ProtocolErrors.h:33-45`, `protocol.md:75-83` and the error table.
 
 **Problem:** Code 3 is documented as "decoded payload is not valid JSON", but `deserialize()` uses it for
 the outer frame too: "cannot parse frame: ...", including a frame that is not an object and duplicate-key
 errors in the header (duplicate key has its own code 6, which is used correctly).  A peer reading
 `errorNum` cannot distinguish a malformed frame from a malformed payload.  The PeerConnection's
-`nlohmann::json::parse_error` catch at `:287-305` is effectively unreachable because `deserialize()` wraps
+`nlohmann::json::parse_error` catch at `:287-305` was effectively unreachable because `deserialize()` wraps
 the exception first.
 
 **Design question:** Add a frame-level code.  Codes 7 through 19 are free in the 1-19 "frame/content"
@@ -1236,7 +1240,8 @@ range.  Recommendation: add `ERR_BAD_FRAME = 7` ("frame is not a valid JSON obje
 to `ProtocolErrors.h`, `ProtocolErrors.cpp`, `protocol.md`, and any peer-facing documentation.  It is an
 additive change; peers treat unknown numbers as opaque, but confirm the client's error display handles
 unknown codes gracefully.  Alternative: keep code 3 and correct its description to cover the frame; this
-loses diagnostic precision but avoids a new number.
+loses diagnostic precision but avoids a new number.  (Decided during task 14: `ERR_BAD_FRAME = 7` was
+added then, so this item is now the wiring described below.)
 
 **Fix:** Use the chosen code for the outer-frame parse error, a frame that is not an object, and any
 trailing-data violation; keep 3 for the decoded payload and 6 for duplicate keys (in either the header or
@@ -1246,6 +1251,21 @@ the payload).  Remove or repurpose the dead catch in `PeerConnection::handle_fra
 truncated JSON, JSON array/string/number/null, leading/trailing garbage, duplicate header key, duplicate
 payload key, and a valid frame with an invalid payload document.  Assert each code.  Node integration in
 the fuzzer/policy tests.
+
+User decision: `ERR_BAD_FRAME = 7` was added by the task 14 work and is already documented in
+`protocol.md`; the remaining work is to use it for the outer frame.  Keep the `nlohmann` catches in
+`PeerConnection::handle_frame` as defense in depth against a future library change that lets an
+exception escape `deserialize()`; comment them as such.  A frame-level failure must go through
+`abort_framing_failure()` (inbound node) and the equivalent path in `OutboundConnectionManager`, so
+the peer gets the framing error_v1 and a goodbye that does not invite a reconnect, matching the
+oversized-frame path, rather than the reconnect-inviting goodbye used for semantic errors.
+
+***Status:*** DONE -- `deserialize()` reports `ERR_BAD_FRAME` for unparseable, non-object, invalid UTF-8,
+and trailing-data frames; code 3 and 6 keep their payload/duplicate-key meanings.  Unit tests in
+`lib/tests/test_message_framing.cpp`, established-state integration tests in
+`lib/tests/test_connection_manager_validation.cpp` and `node/tests/test_node_framing.cpp`, the code-3
+assertion in `node/tests/test_node_tcp.cpp` updated to 7, and fuzzer cases 17/18 cover the same class
+on the wire.
 
 **Related:** Tasks 11, 14, 24.
 
