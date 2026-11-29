@@ -97,6 +97,125 @@ namespace
         std::string id_;
         std::string pubkey_pem_;
     };
+
+    // Drive one malformed-frame case against a connecting manager.  The fake
+    // peer completes the handshake and then sends `frame` as one line.  A
+    // frame that is not a single JSON object is a framing violation
+    // (protocol.md, "Framing"): the manager must answer error_v1
+    // (ERR_BAD_FRAME, empty inResponseTo) and goodbye_v1 (shouldReconnect
+    // false), close, and report the disconnect to its owner.  `what` names the
+    // case for the failure messages.
+    void
+    run_malformed_frame_case(const std::string& frame, const std::string& what)
+    {
+        using namespace dqvn;
+
+        LoopbackListener listener;
+        ComponentState server_state = make_state("N_badframeserver1");
+
+        std::atomic<int> error_num(-1);
+        std::atomic<bool> in_response_empty(false);
+        std::atomic<bool> got_goodbye(false);
+        std::atomic<bool> goodbye_reconnect(true);
+
+        JoiningThread server_thread(
+            [&listener, &server_state, &frame, &error_num, &in_response_empty,
+             &got_goodbye, &goodbye_reconnect]() {
+                boost::system::error_code ec;
+                boost::asio::ip::tcp::socket sock(listener.io());
+                listener.acceptor().accept(sock, ec);
+                if (ec)
+                    return;
+                if (!serve_hello(sock, server_state))
+                    return;
+
+                const std::string line = frame + "\n";
+                boost::asio::write(sock, boost::asio::buffer(line), ec);
+                if (ec)
+                    return;
+
+                // error_v1 first, then goodbye_v1, then the close.
+                const std::optional<std::string> first = read_frame_with_deadline(
+                    sock, listener.io(), std::chrono::milliseconds(3000));
+                if (first) {
+                    try {
+                        const Message resp = Message::deserialize(*first);
+                        if (resp.header().msgType == "error_v1") {
+                            const auto& e =
+                                static_cast<const ErrorPayload&>(resp.payload());
+                            error_num.store(e.errorNum);
+                            in_response_empty.store(e.inResponseTo.empty());
+                        }
+                    } catch (...) {
+                        // error_num stays -1
+                    }
+                }
+                const std::optional<std::string> second = read_frame_with_deadline(
+                    sock, listener.io(), std::chrono::milliseconds(3000));
+                if (second) {
+                    try {
+                        const Message resp = Message::deserialize(*second);
+                        if (resp.header().msgType == "goodbye_v1") {
+                            got_goodbye.store(true);
+                            const auto& g =
+                                static_cast<const GoodbyePayload&>(resp.payload());
+                            goodbye_reconnect.store(g.shouldReconnect);
+                        }
+                    } catch (...) {
+                        // got_goodbye stays false
+                    }
+                }
+            });
+
+        ScratchPeerCache scratch("dqvn-ocm-malformed-frame-test");
+        scratch.cache().add("test", listener.peer());
+
+        ComponentState state = make_state("C_testclient1");
+
+        // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+        boost::asio::io_context& io = dqvn_test::io_context_for_test();
+        auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
+
+        // The framing violation is the manager's own decision to close, so the
+        // owner must be told: a connection left established with no read armed
+        // would hold capacity forever.
+        std::atomic<bool> disconnected(false);
+        mgr->set_disconnect_handler(
+            [&disconnected](const std::string&) {
+                disconnected.store(true);
+            });
+
+        mgr->start(state,
+                   ConnectionType::client,
+                   "dqvn-ocm-malformed-frame-test",
+                   nlohmann::json::object(),
+                   0, 1, 60, 10, 0, 0, 0,
+                   [](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                      std::string,
+                      std::string) {});
+
+        io.run();
+        server_thread.join();
+
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            what + ": must be reported as ERR_BAD_FRAME (7)",
+            7, error_num.load());
+        CPPUNIT_ASSERT_MESSAGE(
+            what + ": the error_v1 must carry an empty inResponseTo "
+                   "(no frame parsed, so no msgId to correlate)",
+            in_response_empty.load());
+        CPPUNIT_ASSERT_MESSAGE(what + ": must be followed by goodbye_v1",
+                               got_goodbye.load());
+        CPPUNIT_ASSERT_MESSAGE(
+            what + ": the goodbye_v1 must not invite an immediate reconnect",
+            !goodbye_reconnect.load());
+        CPPUNIT_ASSERT_MESSAGE(
+            what + ": the manager must report the connection ended, not leave it established",
+            disconnected.load());
+
+        mgr->stop();
+        listener.acceptor().close();
+    }
 }
 
 class OutboundValidationSuite : public CppUnit::TestFixture
@@ -108,6 +227,8 @@ class OutboundValidationSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testRelayedFrameClaimingLocalIdRejected);
     CPPUNIT_TEST(testErrorV1IsNotAnsweredWithErrorV1);
     CPPUNIT_TEST(testOversizedFrameAbortsConnection);
+    CPPUNIT_TEST(testUnparseableFrameAbortsConnection);
+    CPPUNIT_TEST(testNonObjectFrameAbortsConnection);
     CPPUNIT_TEST(testOriginatorPubkeyDispatchesOnNamespace);
     CPPUNIT_TEST(testDestPolicyRejectedOnReceive);
     CPPUNIT_TEST_SUITE_END();
@@ -119,6 +240,8 @@ public:
     void testRelayedFrameClaimingLocalIdRejected();
     void testErrorV1IsNotAnsweredWithErrorV1();
     void testOversizedFrameAbortsConnection();
+    void testUnparseableFrameAbortsConnection();
+    void testNonObjectFrameAbortsConnection();
     void testOriginatorPubkeyDispatchesOnNamespace();
     void testDestPolicyRejectedOnReceive();
 };
@@ -834,6 +957,24 @@ OutboundValidationSuite::testOversizedFrameAbortsConnection()
 
     mgr->stop();
     listener.acceptor().close();
+}
+
+void
+OutboundValidationSuite::testUnparseableFrameAbortsConnection()
+{
+    // A line that is not JSON at all has no outer frame to act on.  It is a
+    // framing violation reported as ERR_BAD_FRAME, not as a malformed payload
+    // (task 22).
+    run_malformed_frame_case("not json", "unparseable frame");
+}
+
+void
+OutboundValidationSuite::testNonObjectFrameAbortsConnection()
+{
+    // A JSON array parses, but a message is a single JSON object: the frame
+    // scope refuses it with ERR_BAD_FRAME rather than reporting a payload
+    // problem (task 22).
+    run_malformed_frame_case("[1,2,3]", "non-object frame");
 }
 
 void

@@ -225,9 +225,11 @@ public:
             nlohmann::json::parse(std::string(raw.begin(), raw.end()));
 
         CPPUNIT_ASSERT(payload.at("inResponseTo").is_null());
-        CPPUNIT_ASSERT_EQUAL(3, payload.at("errorNum").get<int>());
+        // The outer frame did not parse: ERR_BAD_FRAME (7), not a payload
+        // error (task 22).
+        CPPUNIT_ASSERT_EQUAL(7, payload.at("errorNum").get<int>());
         CPPUNIT_ASSERT(contains(payload.at("errorMsg").get<std::string>(),
-                                "Decoded payload is not valid JSON"));
+                                "cannot parse frame"));
 
         client.close();
         proc.stop(2000);
@@ -1594,17 +1596,20 @@ public:
 
     void testNonUtf8FrameSendsErrorV1()
     {
-        // Non-UTF-8 bytes in an inbound JSON frame cause nlohmann's parse()
-        // to throw parse_error.  Before the sanitize_utf8 fix, the parser's
-        // what() (which may carry the raw non-UTF-8 byte in its "last read"
-        // context) was used directly in the ErrorPayload.errorMsg field, and
-        // nlohmann's dump() would throw "type_error.316: invalid UTF-8 byte"
-        // when serializing the error_v1 response -- silently dropping the
-        // connection without an error reaching the peer.
+        // Non-UTF-8 bytes in an inbound JSON frame make the frame unparseable,
+        // so nlohmann's parse() throws parse_error.  That is a framing
+        // violation: the node answers with error_v1 (ERR_BAD_FRAME) and a
+        // goodbye_v1 that does not invite a reconnect, then closes
+        // (protocol.md, "Framing").  Before the sanitize_utf8 fix, the
+        // parser's what() (which may carry the raw non-UTF-8 byte in its "last
+        // read" context) was used directly in the ErrorPayload.errorMsg field,
+        // and nlohmann's dump() would throw "type_error.316: invalid UTF-8
+        // byte" when serializing the error_v1 response -- silently dropping
+        // the connection without an error reaching the peer.
         //
         // This test verifies that the node sends a valid error_v1 (and then
-        // goodbye_v1) instead of crashing, and that the errorMsg field
-        // decodes as valid JSON.
+        // goodbye_v1) instead of crashing, that the errorMsg field decodes as
+        // valid JSON, and that the framing error is reported as ERR_BAD_FRAME.
         ::std::shared_ptr<::dqvn::crypto::Ed25519KeyPair> kp
             = test_keypair();
         TempConfigHome home;
@@ -1646,14 +1651,24 @@ public:
         const nlohmann::json payload =
             nlohmann::json::parse(std::string(raw.begin(), raw.end()));
         CPPUNIT_ASSERT(payload.contains("errorMsg"));
-        // errorNum=3 for ERR_BAD_PAYLOAD_JSON.
-        CPPUNIT_ASSERT_EQUAL(3, payload.at("errorNum").get<int>());
+        // No frame was parsed, so there is no msgId to correlate.
+        CPPUNIT_ASSERT(payload.at("inResponseTo").is_null());
+        // errorNum=7 for ERR_BAD_FRAME: the outer frame did not parse, which
+        // is a framing violation and not a payload error.
+        CPPUNIT_ASSERT_EQUAL(7, payload.at("errorNum").get<int>());
 
-        // Read the goodbye_v1 that follows the error_v1.
+        // Read the goodbye_v1 that follows the error_v1: a peer that could not
+        // frame a message is not invited to reconnect at once.
         response = client.recv_line();
         hdr = nlohmann::json::parse(response);
         CPPUNIT_ASSERT_EQUAL(std::string("goodbye_v1"),
                              hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> goodbye_raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json goodbye_payload =
+            nlohmann::json::parse(std::string(goodbye_raw.begin(), goodbye_raw.end()));
+        CPPUNIT_ASSERT_EQUAL(false,
+                             goodbye_payload.at("shouldReconnect").get<bool>());
 
         client.close();
         proc.stop(2000);
@@ -1693,7 +1708,9 @@ public:
         const nlohmann::json err_payload =
             nlohmann::json::parse(std::string(raw1.begin(), raw1.end()));
         CPPUNIT_ASSERT(err_payload.at("inResponseTo").is_null());
-        CPPUNIT_ASSERT_EQUAL(3, err_payload.at("errorNum").get<int>());
+        // A frame that does not parse is a framing violation: ERR_BAD_FRAME
+        // (7), not a payload error (task 22).
+        CPPUNIT_ASSERT_EQUAL(7, err_payload.at("errorNum").get<int>());
 
         // Read the goodbye_v1 response and verify it.
         response = client.recv_line();
@@ -1706,7 +1723,9 @@ public:
             nlohmann::json::parse(std::string(raw2.begin(), raw2.end()));
         CPPUNIT_ASSERT(!goodbye_payload.at("origin").get<std::string>().empty());
         CPPUNIT_ASSERT(!goodbye_payload.at("reason").get<std::string>().empty());
-        CPPUNIT_ASSERT_EQUAL(true,
+        // A frame-level parse failure is a framing violation, so the peer is
+        // not invited to reconnect at once (protocol.md, "Framing").
+        CPPUNIT_ASSERT_EQUAL(false,
                              goodbye_payload.at("shouldReconnect").get<bool>());
 
         client.close();

@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //
 // Framing violations on an established connection: a peer that sends a line
-// longer than the maximum frame size without a terminating LF must be answered
+// longer than the maximum frame size without a terminating LF, a line that is
+// not JSON at all, or a line that is JSON but not an object must be answered
 // with error_v1 (ERR_BAD_FRAME, empty inResponseTo) and goodbye_v1 before the
-// node closes the connection (task 14).  The node must survive, with no
+// node closes the connection (tasks 14 and 22).  The node must survive, with no
 // connection left established and no read left unarmed.
 
 #include "test_node_common.h"
@@ -36,17 +37,26 @@ class TcpFramingSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(TcpFramingSuite);
     CPPUNIT_TEST(testOversizedFrameWithoutLfSendsErrorV1);
     CPPUNIT_TEST(testOversizedFrameWithLfSendsErrorV1);
+    CPPUNIT_TEST(testUnparseableFrameSendsErrorV1);
+    CPPUNIT_TEST(testNonObjectFrameSendsErrorV1);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testOversizedFrameWithoutLfSendsErrorV1();
     void testOversizedFrameWithLfSendsErrorV1();
+    void testUnparseableFrameSendsErrorV1();
+    void testNonObjectFrameSendsErrorV1();
 
 private:
     // Drive one oversized-frame case.  `tail` is what follows the oversized
     // run: empty (no terminator at all) or a single LF (a terminator the node
     // can never reach, because it stops reading at the buffer maximum first).
     void run_oversized_frame_case(const std::string& tail);
+
+    // Drive one frame-parse case: a complete established-state line that is
+    // not a single JSON object.  `detail` is a fragment the error's message
+    // must name, so the node has to identify which rule the frame broke.
+    void run_bad_frame_case(const std::string& line, const std::string& detail);
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(TcpFramingSuite);
@@ -126,4 +136,79 @@ void
 TcpFramingSuite::testOversizedFrameWithLfSendsErrorV1()
 {
     run_oversized_frame_case("\n");
+}
+
+void
+TcpFramingSuite::run_bad_frame_case(const std::string& line,
+                                    const std::string& detail)
+{
+    TempConfigHome home;
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+         std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+
+    TcpClient client(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+    const std::string hello = client.recv_line();
+    CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+    client.send_line(make_hello_frame("clientHello_v1"));
+    CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+
+    // One complete line that is not a single JSON object.  It is a framing
+    // violation, not a malformed payload.
+    client.send_line(line);
+    CPPUNIT_ASSERT(proc.wait_for_output("bad frame", 5000));
+
+    // error_v1 first: ERR_BAD_FRAME with an empty inResponseTo, because no
+    // frame was parsed and so there is no msgId to correlate.
+    const std::string error_line = client.recv_line(5000);
+    const nlohmann::json error_frame = nlohmann::json::parse(error_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                         error_frame.at("msgType").get<std::string>());
+    const nlohmann::json error_payload = decode_payload(error_line);
+    CPPUNIT_ASSERT(error_payload.at("inResponseTo").is_null());
+    CPPUNIT_ASSERT_EQUAL(7, error_payload.at("errorNum").get<int>()); // ERR_BAD_FRAME
+    CPPUNIT_ASSERT(contains(error_payload.at("errorMsg").get<std::string>(),
+                            detail));
+
+    // Then goodbye_v1, and the connection closes.
+    const std::string goodbye_line = client.recv_line(5000);
+    const nlohmann::json goodbye_frame = nlohmann::json::parse(goodbye_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("goodbye_v1"),
+                         goodbye_frame.at("msgType").get<std::string>());
+    const nlohmann::json goodbye_payload = decode_payload(goodbye_line);
+    CPPUNIT_ASSERT(contains(goodbye_payload.at("reason").get<std::string>(),
+                            "bad frame"));
+    CPPUNIT_ASSERT_EQUAL(false,
+                         goodbye_payload.at("shouldReconnect").get<bool>());
+
+    // Nothing more comes, and the node has closed its side.
+    CPPUNIT_ASSERT(!client.try_recv_line(3000));
+
+    // The node survives the framing violation and still accepts connections.
+    CPPUNIT_ASSERT(proc.running());
+    TcpClient again(AF_INET, kTestPort);
+    CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+    CPPUNIT_ASSERT(contains(again.recv_line(), "nodeHello_v1"));
+    again.close();
+
+    client.close();
+    proc.stop(2000);
+}
+
+void
+TcpFramingSuite::testUnparseableFrameSendsErrorV1()
+{
+    // Not JSON at all: there is no outer frame to act on.
+    run_bad_frame_case("not json", "cannot parse frame");
+}
+
+void
+TcpFramingSuite::testNonObjectFrameSendsErrorV1()
+{
+    // Valid JSON, but a message is a single JSON object.
+    run_bad_frame_case("[1,2,3]", "frame must be a JSON object");
 }

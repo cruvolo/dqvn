@@ -3508,7 +3508,7 @@ frame_with_nonce(const std::string& frame, const std::string& nonce,
 static TestResult
 test_established_policy(const ParsedTarget& target)
 {
-    const int variant = rand_int(0, 16);
+    const int variant = rand_int(0, 18);
 
     // Some cases are only meaningful on a client-to-node link; every other
     // case chooses a role at random so both dispatch paths are covered.
@@ -3631,7 +3631,7 @@ test_established_policy(const ParsedTarget& target)
                         + std::to_string(sent.size()) + " bytes)";
                     ok = false;
                 } else {
-                    ok = expect_error_then_close(*stream, who, { 3, 7 }, why);
+                    ok = expect_error_then_close(*stream, who, { 7 }, why);
                 }
                 break;
             }
@@ -3817,6 +3817,43 @@ test_established_policy(const ParsedTarget& target)
                         }
                     }
                 }
+                break;
+            }
+            case 17: { // Non-object JSON frame in established state (task 22)
+                const std::vector<std::string> docs = {
+                    "[]", "[1,2,3]", "\"fuzz\"", "12345", "null", "true"
+                };
+                sent = docs[static_cast<std::size_t>(
+                    rand_int(0, static_cast<int>(docs.size()) - 1))];
+                r.description =
+                    "non-object JSON frame in established state: " + sent;
+                stream->send_line(sent);
+                ok = expect_error_then_close(*stream, who, { 7 }, why);
+                break;
+            }
+            case 18: { // Frame-level parse failure in established state (task 22)
+                std::string frame;
+                switch (rand_int(0, 3)) {
+                    case 0:
+                        frame = "{\"msgId\":\"fuzz\"}garbage";
+                        r.description = "trailing data after a JSON object";
+                        break;
+                    case 1:
+                        frame = "garbage{\"msgId\":\"fuzz\"}";
+                        r.description = "leading data before a JSON object";
+                        break;
+                    case 2:
+                        frame = "{\"msgId\":\"fuzz\"";
+                        r.description = "truncated JSON object";
+                        break;
+                    default:
+                        frame = std::string("{\"msgId\":\"\xFF\xFE\"}");
+                        r.description = "invalid UTF-8 in a JSON string";
+                        break;
+                }
+                sent = frame;
+                stream->send_line(frame);
+                ok = expect_error_then_close(*stream, who, { 7 }, why);
                 break;
             }
         }
