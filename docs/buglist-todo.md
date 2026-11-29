@@ -53,6 +53,7 @@ patch.
 | 26 | Low      | Bug+Design     | networkParams requirement lives only in the consumers              |
 | 27 | Low      | Refactor       | OutboundConnectionManager decodes the payload a second time        |
 | 28 | Low      | Design         | Bounded history cannot honor "msgId must never be reused"          |
+| 29 | Medium   | Test           | dqvn-fuzzer reports false failures against the current policy      |
 
 Design questions requiring a decision (in addition to the fix): 5, 6, 7, 13, 15, 16, 17, 18, 20, 21, 22,
 26, 28.  Recommended reading order for a designer: 17 and 18 together, then 5, then the rest.
@@ -1472,6 +1473,58 @@ beyond the allowed horizon is refused with the chosen code.
 
 ---
 
+### 29. dqvn-fuzzer reports false failures against the current policy
+
+**Severity:** Medium
+**Type:** Test
+**Where:** `node/tests/dqvn-fuzzer.cpp`: `read_node_hello` (`:804-807`), `link_answers_ping`
+(`:783-797`), `test_hello_replay` (`:3229`), `test_hello_content_mutation` (`:3146`), `hello_accepted`
+(`:3129`), the nonce-whitespace case of `test_established_policy` (`:3706-3718`), and `kHelloMutations`
+(`:2843-2880`).
+
+**Problem:** After the recent protocol changes the fuzzer's own expectations are stale, so its pass/fail
+report no longer separates real defects from fuzzer drift.  A 150 s run of seed 12345 reported 51
+failures of 409, and the largest groups are not defects in the node:
+
+1. The greeting id is not recorded.  `read_node_hello()` reads the nodeHello but never calls
+   `FrameStream::set_node_id()`, and `test_hello_replay` and `test_hello_content_mutation` never set it
+   themselves.  `link_answers_ping()` (`:787`) then falls back to the wildcard and sends a one-hop ping
+   addressed to `"*"`, which the dest policy of task 17 refuses with `ERR_ID_INVALID` (113).  This is
+   the whole `hello_replay` category (0/23, "first hello did not establish on connection A") and every
+   HE_ACCEPT `hello_content_mutation` case (`listeningOn very long address`, `listeningOn 5000 entries`
+   fail with "accepted hello did not establish: no pong").  `establish_session()` does set the id, which
+   is why the established categories are unaffected.
+2. The nonce-with-whitespace-padding case (`:3706-3718`) still expects `{5,111}`, but task 15 decided that
+   a nonce whose base64 spelling carries ASCII whitespace is valid when it decodes to 16 bytes (deduped
+   by decoded bytes).  The node answers with a pong, recorded as "no error_v1; observed pong_v1".
+3. Two `kHelloMutations` rows disagree with current behavior and need a decision, not a looser
+   assertion: `publicKey valid Ed25519, other key` (`:2849`) is `HE_SILENT` but the node answers
+   `ERR_SIGNATURE_MISMATCH` (107) plus goodbye, because the hello still names a valid, addressable id;
+   `hashProfile last_year` (`:2879`) expects 200 plus goodbye but the node closes silently.  Re-derive
+   both from `protocol.md` ("Connection sequence" and the error table) and the task 6/9 decisions.
+
+The remaining failures are expected while their items are open and should be left as they are; they are
+not fuzzer bugs: task 11 (empty frame), task 12 (known-but-unexpected types still answer 1, not 206),
+task 25 (`seenBy` still 112, not 5), task 7 (an attacked error_v1 is answered with 109), task 8 (poisoned
+seenBy history blocks the genuine frame), and task 6 (a header failure such as an object `sourceRoute`
+still answers 5 and closes instead of keeping the link).
+
+**Fix:** Parse the greeting's payload id inside `read_node_hello()` and record it, so every category gets
+it, and make `link_answers_ping()` fail with a clear message when the id is empty instead of silently
+addressing `"*"`.  Update the nonce-whitespace case to expect a pong, plus a separate sub-case that
+re-sends the same padded nonce and expects `ERR_NONCE_INVALID` (111).  Settle the two hello rows against
+the protocol first; do not change the node to match the fuzzer without that decision.  Finally, refresh
+`docs/fuzzer-failures.md` with a seed, duration, total and the list of expected open-item failures, so a
+new failure is distinguishable from the known set.
+
+**Tests:** The fuzzer is the test.  Run the same seed and duration before and after: `hello_replay` must
+go from 0/23 to all pass, the HE_ACCEPT cases and the nonce case must pass, and the remaining failures
+must be exactly the documented open-item set.  The node and library suites are unaffected.
+
+**Related:** Tasks 6, 7, 8, 10, 11, 12, 15, 17, 25.
+
+---
+
 ## File lanes for parallel triage
 
 Use these groups to avoid collisions.  Do not run two items from the same lane at once unless the plan
@@ -1489,8 +1542,8 @@ says the hunks are disjoint.
 - Lane D (subscriptions): 21.  Files: `lib/src/Message.cpp` (subscribe payloads), a new callsign helper,
   `node/src/PeerConnection.cpp` (subscription handler).
 - Lane E (rate limiting): 20.  Do after task 5.
-- Lane F (fuzzer): 10.  Single file `node/tests/dqvn-fuzzer.cpp`; can be prepared in parallel, merged
-  after tasks 1-4.
+- Lane F (fuzzer): 10, 29.  Single file `node/tests/dqvn-fuzzer.cpp`; task 10 was prepared in parallel and
+  merged after tasks 1-4; task 29 can run any time after the referenced tasks are settled.
 - Lane G (refactor/design only): 27 (may fold into 5), 28.
 
 ## Notes for implementers
