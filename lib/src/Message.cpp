@@ -111,6 +111,15 @@ opt_integer(const nlohmann::json& j, const char* key, const char* what, T dflt)
     return require_integer<T>(j, key, what, ERR_BAD_FIELD);
 }
 
+// Defined with the payload field helpers below.  Declared here because
+// MsgHeader::from_json() uses it: absent and null mean "no entries"; a present
+// value of another type, or an entry that is not a string, is ERR_BAD_FIELD
+// naming the field.  A wrong-typed field used to be dropped silently, which for
+// sourceRoute turned a source-routed frame into a route-less one -- and a
+// source-routed frame with no route is treated as having reached its
+// destination.
+std::vector<std::string> opt_string_array(const nlohmann::json& j, const char* key);
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -178,8 +187,10 @@ MsgHeader::from_json(const nlohmann::json& j)
             j, "ttl", "header field \"ttl\"", ERR_MISSING_HEADER_FIELD);
         h.payload = j.at("payload").get<std::string>();
         h.signature = j.at("signature").get<std::string>();
-        if (j.contains("sourceRoute") && j["sourceRoute"].is_array())
-            h.sourceRoute = j["sourceRoute"].get<std::vector<std::string>>();
+        // sourceRoute is optional, but a present non-null value must be an
+        // array of id strings; a null is the same as absent.  seenBy is still
+        // parsed leniently: this change is scoped to the route.
+        h.sourceRoute = opt_string_array(j, "sourceRoute");
         if (j.contains("seenBy") && j["seenBy"].is_array())
             h.seenBy = j["seenBy"].get<std::vector<std::string>>();
         if (j.contains("expiresAt") && !j["expiresAt"].is_null())
@@ -1607,6 +1618,19 @@ Message::validate_dest_and_route(const std::string& local_id, bool receiving) co
                 throw ProtocolException(ERR_ROUTE_INVALID,
                                         "sourceRoute names \"" + sorted_route[i]
                                             + "\" more than once; a route must not loop");
+            }
+        }
+
+        // The route may not lead back through a component the message has already visited either.  sourceRoute
+        // names the hops still to come and seenBy the hops already traversed (including the peer that handed the
+        // message over), so an id in both is a loop just like a repeated route entry, caught here across the two
+        // fields instead of within one.  checked_seen is built once so the route walk does not rescan the list.
+        const std::set<std::string> checked_seen(header_.seenBy.begin(), header_.seenBy.end());
+        for (const std::string& hop : header_.sourceRoute) {
+            if (checked_seen.count(hop) != 0) {
+                throw ProtocolException(ERR_ROUTE_INVALID,
+                                        "sourceRoute names \"" + hop
+                                            + "\", which the message has already traversed (seenBy)");
             }
         }
 

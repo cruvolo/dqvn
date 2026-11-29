@@ -173,7 +173,7 @@ Semantics:
   message's `ttl` value may be significantly lower than the input message
 * `dest` names the recipient.  Its legal values depend on the message's routing semantics; see "Routing
   semantics and dest" below
-* `sourceRoute`, if present, must be popped as the message traverses hop to hop
+* `sourceRoute`, if present, must be an array of ids and must be popped as the message traverses hop to hop
 * `seenBy` must be appended to as the message traverses the network.  The
   originator seeds it with its own id and each hop appends its own, so the last
   entry must always name the component that last handled the message -- the peer
@@ -223,11 +223,13 @@ consistent with it.  The rules apply to a frame a component receives and to one 
   `ERR_ID_INVALID`, and one must not be sent with `dest` `*`.  The one exception is a hello: a listening node
   sends its hello on accept before it has read the peer's hello, so it does not know the peer's id yet and may
   use `*`.  A component receiving a hello accepts `dest` `*` or its own id.
-* **Source route** (`error_v1`): `dest` names the final recipient, which may be a node or a client, and must
-  not be `*`.  When `sourceRoute` is non-empty:
+* **Source route** (`error_v1`, future): `dest` names the final recipient, which may be a node or a client,
+  and must not be `*`.  When `sourceRoute` is non-empty:
   * the first entry is the current hop, the following entries are the remaining hops in order, and the last
     entry must equal `dest`;
   * no id may appear more than once.  A repeat is a loop;
+  * no entry may name a component already listed in `seenBy`.  The message has already passed through that
+    component, so routing through it again is a loop;
   * the number of entries may not exceed `ttl`, since every hop consumes one;
   * a component receiving the message must be the first entry (the next hop).
 
@@ -239,6 +241,11 @@ consistent with it.  The rules apply to a frame a component receives and to one 
 
 A `sourceRoute` on any other routing semantic is `ERR_ROUTE_INVALID`.  A route originates with the sender and
 is never added, extended, or replaced by a relay.
+
+`sourceRoute` is not part of the signature, so a relay on the path can rewrite it, and a receiver can hold it
+only to the structural rules above.  The authenticity of a message comes from its signature, and what is
+known of where it has been comes from `seenBy`, which each receiver checks against the connection the frame
+arrived on.
 
 A sender must validate its own outbound frames before putting them on the
 wire.  The frame must carry a `msgId` and well-formed `src`, `dest`, and

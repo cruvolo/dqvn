@@ -578,6 +578,8 @@ class MessageDestRouteSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSourceRouteReceiver);
     CPPUNIT_TEST(testSourceRouteTtl);
     CPPUNIT_TEST(testRouteOnOtherSemanticsRejected);
+    CPPUNIT_TEST(testSourceRouteFieldParsing);
+    CPPUNIT_TEST(testSourceRouteSeenByLoopRejected);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -588,6 +590,8 @@ public:
     void testSourceRouteReceiver();
     void testSourceRouteTtl();
     void testRouteOnOtherSemanticsRejected();
+    void testSourceRouteFieldParsing();
+    void testSourceRouteSeenByLoopRejected();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(MessageDestRouteSuite);
@@ -765,4 +769,92 @@ MessageDestRouteSuite::testRouteOnOtherSemanticsRejected()
     CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID),
                          receive_error(broadcast, dqvn_test::test_receiver_id()));
     CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID), send_error(broadcast, state));
+}
+
+// sourceRoute is optional, but a present non-null value must be an array of
+// strings.  A wrong-typed value used to be dropped in silence, which turned a
+// source-routed frame into a route-less one -- and a route-less source-routed
+// frame is treated as having reached its destination.  It is now refused at
+// parse time with ERR_BAD_FIELD, naming the field.  A null value is absent, as
+// with the other optional header fields.
+void
+MessageDestRouteSuite::testSourceRouteFieldParsing()
+{
+    const dqvn::ComponentState state = dqvn_test::make_test_state("N_routeparse");
+    const dqvn::Message routed =
+        make_source_routed(state, "N_final", {"N_hop", "N_final"});
+    const nlohmann::json base = nlohmann::json::parse(routed.serialize());
+
+    struct BadValue
+    {
+        const char* what;
+        nlohmann::json value;
+    };
+    const std::vector<BadValue> bad = {
+        { "string",                  "N_hop" },
+        { "object",                  nlohmann::json{{"hop", "N_hop"}} },
+        { "number",                  7 },
+        { "boolean",                 true },
+        { "array with a number entry", nlohmann::json::array({"N_hop", 7}) },
+    };
+    for (const BadValue& c : bad) {
+        nlohmann::json frame = base;
+        frame["sourceRoute"] = c.value;
+        try {
+            dqvn::Message::deserialize(frame.dump());
+            CPPUNIT_FAIL(std::string("sourceRoute as a ") + c.what + " was accepted");
+        } catch (const dqvn::ProtocolException& e) {
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(c.what, dqvn::ERR_BAD_FIELD, e.error());
+            CPPUNIT_ASSERT_EQUAL(5, e.error_num());
+            CPPUNIT_ASSERT_MESSAGE(std::string("detail does not name the field for ") + c.what,
+                                   std::string(e.what()).find("sourceRoute") != std::string::npos);
+        }
+    }
+
+    // null is the same as absent, and an empty array is an empty route.
+    nlohmann::json null_route = base;
+    null_route["sourceRoute"] = nullptr;
+    CPPUNIT_ASSERT(dqvn::Message::deserialize(null_route.dump()).header().sourceRoute.empty());
+
+    nlohmann::json empty_route = base;
+    empty_route["sourceRoute"] = nlohmann::json::array();
+    CPPUNIT_ASSERT(dqvn::Message::deserialize(empty_route.dump()).header().sourceRoute.empty());
+
+    // A valid array parses to the entries in order.
+    const dqvn::Message parsed = dqvn::Message::deserialize(base.dump());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), parsed.header().sourceRoute.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_hop"), parsed.header().sourceRoute[0]);
+    CPPUNIT_ASSERT_EQUAL(std::string("N_final"), parsed.header().sourceRoute[1]);
+}
+
+// A route may not lead back through a component the message has already
+// traversed: sourceRoute names future hops and seenBy names past ones, so an id
+// in both is a loop, exactly like a repeated route entry.
+void
+MessageDestRouteSuite::testSourceRouteSeenByLoopRejected()
+{
+    const dqvn::ComponentState state = dqvn_test::make_test_state("N_routeloop");
+
+    // The originator is in seenBy from construction, so a route that passes
+    // back through it is a loop.
+    const dqvn::Message back_through_origin =
+        make_source_routed(state, "N_final", {"N_hop", state.id(), "N_final"});
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID),
+                         receive_error(back_through_origin, "N_hop"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID),
+                         send_error(back_through_origin, state));
+
+    // The same rule for a hop already traversed on a relayed message: seenBy
+    // carries the originator and the relaying node, and the route may not name
+    // the relaying node again.
+    dqvn::Message relay = make_source_routed(state, "N_final", {"N_hop", "N_relay", "N_final"});
+    relay.header_mutable().seenBy = {state.id(), "N_relay"};
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID),
+                         receive_error(relay, "N_hop"));
+
+    // A route whose hops are all still ahead is accepted.
+    const dqvn::Message ahead =
+        make_source_routed(state, "N_final", {"N_hop", "N_mid", "N_final"});
+    CPPUNIT_ASSERT_EQUAL(0, receive_error(ahead, "N_hop"));
+    CPPUNIT_ASSERT_EQUAL(0, send_error(ahead, state));
 }
