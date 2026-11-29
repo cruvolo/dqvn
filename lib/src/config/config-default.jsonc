@@ -1,5 +1,5 @@
 {
-  "network": "test",    // which network profile to use, matched to the "name" key;
+  "network": "dev",     // which network profile to use, matched to the "name" key; main/test/dev
   //"callsign": "N0CALL", // optional, used to populate some fields like comment below
 
   "node": {
@@ -119,7 +119,7 @@
         { "first_year": 2027, "last_year": 2027, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 3, "memory_mib":  512, "parallelism": 4, "salt": "SALT_EQ_2027_oc1TA4DMVWazMjFV" } },
         { "first_year": 2028, "last_year": 2028, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib":  768, "parallelism": 4, "salt": "SALT_EQ_2028_L4sLluSniFYSSCi3" } },
         { "first_year": 2029, "last_year": 2029, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 3, "memory_mib":  768, "parallelism": 4, "salt": "SALT_EQ_2029_P4AsLNAuKbyhAaRo" } },
-        { "first_year": 2030, "last_year": 2030, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib": 1024, "parallelism": 4, "salt": "SALT_EQ_2030_FxEqCGpc3s8BKx2B" } },
+        { "first_year": 2030, "last_year": 2030, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib": 1024, "parallelism": 4, "salt": "SALT_EQ_2030_FxEqCGpc3s8B/x2B" } },
         { "first_year": 2031, "last_year": 2031, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 3, "memory_mib": 1024, "parallelism": 4, "salt": "SALT_EQ_2031_tHxq19Alg4dAS5aC" } }
       ]
     },
@@ -138,12 +138,36 @@
       "bucketSize_min": 5,
       "numBuckets": 3,
       "hashProfiles": [
-        { "first_year":    0, "last_year": 2026, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib":  512, "parallelism": 4, "salt": "SALT_LTE_2026_OsF28YVFuHHpraRI" } },
-        { "first_year": 2027, "last_year": 2027, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 3, "memory_mib":  512, "parallelism": 4, "salt": "SALT_EQ_2027_oc1TA4DMVWazMjFV" } },
-        { "first_year": 2028, "last_year": 2028, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib":  768, "parallelism": 4, "salt": "SALT_EQ_2028_L4sLluSniFYSSCi3" } },
-        { "first_year": 2029, "last_year": 2029, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 3, "memory_mib":  768, "parallelism": 4, "salt": "SALT_EQ_2029_P4AsLNAuKbyhAaRo" } },
-        { "first_year": 2030, "last_year": 2030, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib": 1024, "parallelism": 4, "salt": "SALT_EQ_2030_FxEqCGpc3s8BKx2B" } },
-        { "first_year": 2031, "last_year": 2031, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 3, "memory_mib": 1024, "parallelism": 4, "salt": "SALT_EQ_2031_tHxq19Alg4dAS5aC" } }
+        { "first_year":    0, "last_year": 2026, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib":  512, "parallelism": 4, "salt": "SALT_LTE_2026_D11lQMfGSF22fbAU" } },
+        { "first_year": 2027, "last_year": 2027, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 3, "memory_mib":  512, "parallelism": 4, "salt": "SALT_EQ_2027_RepokpPuEqrbBn63" } },
+        { "first_year": 2028, "last_year": 2028, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib":  768, "parallelism": 4, "salt": "SALT_EQ_2028_80N9mnIS+KBQJT11" } },
+        { "first_year": 2029, "last_year": 2029, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 3, "memory_mib":  768, "parallelism": 4, "salt": "SALT_EQ_2029_QH3z4ljMdVgUqZhY" } },
+        { "first_year": 2030, "last_year": 2030, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib": 1024, "parallelism": 4, "salt": "SALT_EQ_2030_1FbEgif7AspvHLef" } },
+        { "first_year": 2031, "last_year": 2031, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 3, "memory_mib": 1024, "parallelism": 4, "salt": "SALT_EQ_2031_oya0nVeCC5SlgWYL" } }
+      ]
+    },
+    {
+      "name": "dev",
+      "defaultNodePort": 16220,
+      "peerDiscoveryDNS": "seeds-dev.dqvn.org",
+      "fallbackSeeds": [ "127.0.0.1:16220", "[::1]:16220" ],
+      "irc": {
+        "server": "irc.ruvolo.net",
+        "serverPort": 6667,
+        "channel": "#dqvn-peers-dev",
+        "nickNodePrefix": "dq__",
+        "nickClientPrefix": "dq_"
+      },
+      "bucketSize_min": 5,
+      "numBuckets": 3,
+      "hashProfiles": [
+        // detuned for speed
+        { "first_year":    0, "last_year": 2026, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 1, "memory_mib":   32, "parallelism": 1, "salt": "SALT_LTE_2026_8C3B0vkOx0eVhiqz" } },
+        { "first_year": 2027, "last_year": 2027, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib":   32, "parallelism": 1, "salt": "SALT_EQ_2027_iDjqW3szPtB4D93v" } },
+        { "first_year": 2028, "last_year": 2028, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 1, "memory_mib":   64, "parallelism": 1, "salt": "SALT_EQ_2028_we8APR9ujeTzINNc" } },
+        { "first_year": 2029, "last_year": 2029, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib":   64, "parallelism": 1, "salt": "SALT_EQ_2029_ENBVPr/JA2i4Uo5C" } },
+        { "first_year": 2030, "last_year": 2030, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 1, "memory_mib":  128, "parallelism": 1, "salt": "SALT_EQ_2030_6X0pvjjVzgmSIyAo" } },
+        { "first_year": 2031, "last_year": 2031, "algorithm": "argon2id", "params": { "version": "1.3", "iterations": 2, "memory_mib":  128, "parallelism": 1, "salt": "SALT_EQ_2031_hUxiI6Ww8PsjkvlJ" } }
       ]
     }
   ]
