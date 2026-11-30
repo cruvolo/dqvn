@@ -1,5 +1,5 @@
 {
-  "network": "dev",     // which network profile to use, matched to the "name" key; main/test/dev
+  "network": "test",    // which network profile to use, matched to the "name" key; main/test/dev
   //"callsign": "N0CALL", // optional, used to populate some fields like comment below
 
   "node": {
@@ -153,7 +153,8 @@
       "fallbackSeeds": [ "127.0.0.1:16220", "[::1]:16220" ],
       "irc": {
         "server": "irc.ruvolo.net",
-        "serverPort": 6667,
+        "serverPort": 6697,
+        "tls": "noauth",                          // "off", "noauth" (ignore certs), "tofu" (pin cert), "ca" (full CA auth) (FUTURE WORK)
         "channel": "#dqvn-peers-dev",
         "nickNodePrefix": "dq__",
         "nickClientPrefix": "dq_"
