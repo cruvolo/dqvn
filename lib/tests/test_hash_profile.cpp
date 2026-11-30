@@ -35,12 +35,12 @@ struct ExpectedProfile
 };
 
 static const ExpectedProfile kExpectedRatchet[] = {
-    {"SALT_LTE_2026_OsF28YVFuHHpraRI", 0, 2026, 2, 512, 4},
-    {"SALT_EQ_2027_oc1TA4DMVWazMjFV", 2027, 2027, 3, 512, 4},
-    {"SALT_EQ_2028_L4sLluSniFYSSCi3", 2028, 2028, 2, 768, 4},
-    {"SALT_EQ_2029_P4AsLNAuKbyhAaRo", 2029, 2029, 3, 768, 4},
-    {"SALT_EQ_2030_FxEqCGpc3s8BKx2B", 2030, 2030, 2, 1024, 4},
-    {"SALT_EQ_2031_tHxq19Alg4dAS5aC", 2031, 2031, 3, 1024, 4},
+    {"SALT_LTE_2026_D11lQMfGSF22fbAU", 0, 2026, 2, 512, 4},
+    {"SALT_EQ_2027_RepokpPuEqrbBn63", 2027, 2027, 3, 512, 4},
+    {"SALT_EQ_2028_80N9mnIS+KBQJT11", 2028, 2028, 2, 768, 4},
+    {"SALT_EQ_2029_QH3z4ljMdVgUqZhY", 2029, 2029, 3, 768, 4},
+    {"SALT_EQ_2030_1FbEgif7AspvHLef", 2030, 2030, 2, 1024, 4},
+    {"SALT_EQ_2031_oya0nVeCC5SlgWYL", 2031, 2031, 3, 1024, 4},
 };
 
 // Builds a minimal profile for tests that craft their own profile sets.

@@ -216,7 +216,7 @@ ConfigSuite::testWritesDefaultWhenMissing()
     CPPUNIT_ASSERT_EQUAL(std::string("IP_ADDR_ANY"), cfg.node_listen_addr());
     CPPUNIT_ASSERT(!cfg.node_listen_port().has_value());
     CPPUNIT_ASSERT(!cfg.client_assume_port().has_value());
-    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), cfg.networks().size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), cfg.networks().size());
 }
 
 // The parser accepts // and /* */ comments, so a commented file loads and a
@@ -248,7 +248,7 @@ ConfigSuite::testPartialConfigKeepsDefaults()
     dqvn::config::Config cfg(path.string());
     CPPUNIT_ASSERT_EQUAL(std::string("test"), cfg.network());
     CPPUNIT_ASSERT_EQUAL(std::string("IP_ADDR_ANY"), cfg.node_listen_addr());
-    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), cfg.networks().size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), cfg.networks().size());
 
     write_text(path, "{ \"network\": \"main\" }");
     dqvn::config::Config cfg2(path.string());
@@ -307,7 +307,7 @@ ConfigSuite::testNetworkParsing()
     const fs::path path = scratch_dir() / "config.jsonc";
     dqvn::config::Config cfg(path.string());
     const std::vector<dqvn::config::Network> networks = cfg.networks();
-    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(2), networks.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), networks.size());
 
     const dqvn::config::Network& test = networks[1];
     CPPUNIT_ASSERT_EQUAL(std::string("test"), test.name);
@@ -364,10 +364,25 @@ ConfigSuite::testHashProfilesFromNestedParams()
         CPPUNIT_ASSERT_EQUAL(std::string("1.3"), first.version);
         CPPUNIT_ASSERT_EQUAL(0, first.first_year);
         CPPUNIT_ASSERT_EQUAL(2026, first.last_year);
-        CPPUNIT_ASSERT_EQUAL(2, first.iterations);
-        CPPUNIT_ASSERT_EQUAL(512, first.memory_mib);
-        CPPUNIT_ASSERT_EQUAL(4, first.parallelism);
-        CPPUNIT_ASSERT_EQUAL(std::string("SALT_LTE_2026_OsF28YVFuHHpraRI"), first.salt);
+        if (network.name == "main" || network.name == "test") {
+            CPPUNIT_ASSERT_EQUAL(2, first.iterations);
+            CPPUNIT_ASSERT_EQUAL(512, first.memory_mib);
+            CPPUNIT_ASSERT_EQUAL(4, first.parallelism);
+        } else if (network.name == "dev") {
+            CPPUNIT_ASSERT_EQUAL(1, first.iterations);
+            CPPUNIT_ASSERT_EQUAL(32, first.memory_mib);
+            CPPUNIT_ASSERT_EQUAL(1, first.parallelism);
+        } else {
+            CPPUNIT_FAIL(std::string("unexpected network: ") + network.name);
+        }
+        if (network.name == "main")
+            CPPUNIT_ASSERT_EQUAL(std::string("SALT_LTE_2026_OsF28YVFuHHpraRI"), first.salt);
+        else if (network.name == "test")
+            CPPUNIT_ASSERT_EQUAL(std::string("SALT_LTE_2026_D11lQMfGSF22fbAU"), first.salt);
+        else if (network.name == "dev")
+            CPPUNIT_ASSERT_EQUAL(std::string("SALT_LTE_2026_8C3B0vkOx0eVhiqz"), first.salt);
+        else
+            CPPUNIT_FAIL("unexpected network");
     }
 }
 
