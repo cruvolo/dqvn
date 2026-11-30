@@ -1033,6 +1033,7 @@ See [protocol.md](protocol.md).
    * Must be consistent across the network -- synchronization and split brain problems
    * Must allow for network self-correction if a node loses a submission
    * new messages to support this: `qsoSubmissionsReq_v1`, `qsoSubmissionsResp_v1`
+ * IRC Client: add basic TLS support (unauthenticated)
 
 ### Milestone 6: Validation
 
@@ -1051,6 +1052,7 @@ See [protocol.md](protocol.md).
  * Nodes to published QSL records as "untrusted" if insufficient trust
  * Clients load ADIF logs for QSO submissions
  * NAT traversal: UPnP IGD, NAT PMP, PCP (RFC 6887), TURN relays
+ * Default network is set to "test"
  * ***Early access release***
 
 ### Milestone 8: Peer network resilience, trust model
@@ -1101,6 +1103,7 @@ See [protocol.md](protocol.md).
 
 ### Milestone 11: Cross-platform deployments/builds, Alpha release
 
+ * IRC Client: add full CA-verified TLS support, obtaining certificates from OS store
  * Docker container for node
  * Debian package builds for lib, node, client (amd64/arm64)
  * Linux appImage
@@ -1141,6 +1144,7 @@ See [protocol.md](protocol.md).
  * Extensive documentation
  * Binaries and deployments tested
  * dqvn.org domain registration and test dns seeds, irc host?
+ * Default network is set to "test"
  * ***BETA RELEASE***
 
 ### Milestone 16: Learn lessons from beta
@@ -1157,6 +1161,7 @@ See [protocol.md](protocol.md).
 
 ### Release 1.0 on `main` network
 
+ * Default network is set to "main"
  * As needed
 
 ### Release 2.0
