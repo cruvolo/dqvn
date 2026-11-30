@@ -2862,10 +2862,15 @@ static const HelloMutationCase kHelloMutations[] = {
     { "publicKey number",                "", HE_SILENT, -1, -1 },
     { "publicKey array",                 "", HE_SILENT, -1, -1 },
     { "publicKey object",                "", HE_SILENT, -1, -1 },
-    { "networkParams absent",            "nodeHello_v1", HE_ERROR, 108, 200 },
-    { "networkParams null",              "nodeHello_v1", HE_ERROR, 108, 200 },
-    { "networkParams empty object",      "nodeHello_v1", HE_ERROR, 108, 200 },
-    { "networkParams string",            "nodeHello_v1", HE_ERROR, 108, 200 },
+    // A networkParams object that is missing or not an object is a payload the
+    // protocol does not define, so it is refused like any other bad payload: the
+    // listening node closes in silence (ERR_PAYLOAD_INVALID is the code the
+    // dialer would report).  Only a well-formed object whose values differ from
+    // the node's network draws the 200-and-goodbye path below.
+    { "networkParams absent",            "nodeHello_v1", HE_SILENT, -1, -1 },
+    { "networkParams null",              "nodeHello_v1", HE_SILENT, -1, -1 },
+    { "networkParams empty object",      "nodeHello_v1", HE_SILENT, -1, -1 },
+    { "networkParams string",            "nodeHello_v1", HE_SILENT, -1, -1 },
     { "networkParams incompatible name", "nodeHello_v1", HE_ERROR, 200, -1 },
     { "networkParams bucketSize_min",    "nodeHello_v1", HE_ERROR, 200, -1 },
     { "networkParams numBuckets",        "nodeHello_v1", HE_ERROR, 200, -1 },

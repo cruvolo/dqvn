@@ -1444,6 +1444,45 @@ networkParams gets the chosen code and closes; hello with incompatible params ge
 
 **Related:** Tasks 9, 27.
 
+Decision: missing networkParams is `ERR_PAYLOAD_INVALID`.  Incompatible differences between networkParams are
+`ERR_NETWORK_MISMATCH`.  The structure of networkParams should be validated.  It must contain: name,
+bucketSize_min, numBuckets, and hashProfiles.  HashProfiles must contain first_year, last_year, algorithm, and
+a "params" object -- but the contents of params is unspecified as it would be particular to the algorithm.
+
+***Status:*** DONE -- `NodeHelloPayload::validate()` now owns the networkParams rule, so every consumer is
+protected and one end cannot accept what another refuses. It requires a non-empty JSON object (a null member
+covers both "absent" and "present but null", which `from_json()` stores the same way) with a non-empty
+`name` string, positive integer `bucketSize_min` and `numBuckets`, and a `hashProfiles` array holding at least
+one profile, each carrying `first_year`, `last_year` (integers), a non-empty `algorithm` string, and a
+`params` object. An empty array is refused as `"hashProfiles" is empty`: a network with no profile cannot
+compute a match hash, so it has nothing to advertise. Missing or malformed is `ERR_PAYLOAD_INVALID` (108);
+the error detail names the object, the field, and the profile index. The consumers no longer keep their own
+copy of the rule: the listener's missing/empty check (which answered `ERR_NETWORK_MISMATCH`, 200) is gone, and
+the dialer's is gone with it -- its `validate_incoming()` call moved above the network-parameters comparison,
+so a malformed object is 108 and only a well-formed but incompatible one is 200, which is also the
+listener's order.
+
+`Message::validate_outgoing()` is now strict in two ways. The non-empty profile rule applies to the send path
+through `validate()`: a node whose configuration leaves the set empty fails its own hello validation instead
+of advertising a network it cannot use, so `node/tests/test_node_common.cpp:write_quiet_logging_config()`
+(written before) now builds its "test" network from `test_network_params()`, and the client's fake node in
+`client/tests/test_client.cpp` advertises the profile its configuration carries. Separately, a hello is
+refused when sent for another component: `validate_outgoing()` reports `ERR_SRC_MISMATCH` (109) for an
+outgoing `nodeHello_v1`/`clientHello_v1` whose `src` is not the local id. A hello is the sender's own identity
+claim and is never relayed, and this closes the relay path's gap where an unknown originator key leaves the
+signature unchecked. `protocol.md` ("Node Hello", "Client Hello", the 109 row) states the required shape, both
+codes, and the no-relay rule.
+
+Tests: new `lib/tests/test_message_network_params.cpp` (ten cases: absent, null, empty object, non-object,
+each required field missing/retyped, the empty profile set, malformed profile, acceptance of well-formed and
+of extra fields, the wire code through `deserialize()` + the validators, and the strict outgoing path), a new
+`testHelloMalformedNetworkParamsSendsErrorV1` and the updated `testHelloMissingNetworkParamsSendsErrorV1` (now
+108, was 200) in `test_connection_manager_handshake.cpp`, and a new `NodeHelloNetworkParamsSuite` in
+`node/tests/test_node_hello_network_params.cpp` (six refusals asserted in full -- silent close, logged
+reason, nothing pinned or established, node still serving -- plus an acceptance case). The fuzzer's four
+networkParams rows moved from `HE_ERROR 200` to `HE_SILENT`, which is the listener's hello refusal policy.
+`make clean && make -j16` is clean and every suite passes: lib 733, node 176, client 42.
+
 ---
 
 ### 27. OutboundConnectionManager decodes the payload a second time

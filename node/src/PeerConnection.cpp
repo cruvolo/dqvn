@@ -604,24 +604,16 @@ PeerConnection::handle_frame(const std::string& line)
 
                 remote_pubkey_pem_ = hello.publicKey;
 
-                // networkParams is required in nodeHello_v1.  A peer that
-                // omits it (or sends null) cannot participate in the same
-                // network -- reject with ERR_NETWORK_MISMATCH.
-                if (hello.networkParams.is_null()
-                        || !hello.networkParams.is_object()
-                        || hello.networkParams.empty()) {
-                    Log::warn() << "connection " << origin_
-                                << ": peer nodeHello_v1 missing or empty "
-                                << "networkParams";
-                    send_error_and_goodbye_and_close(
-                        parsed->header().msgId,
-                        ERR_NETWORK_MISMATCH,
-                        "nodeHello_v1 missing or empty networkParams",
-                        "network mismatch: missing network parameters",
-                        false);
-                    return;
-                }
-
+                // networkParams is required and structurally checked by
+                // hello.validate() above: a peer that omits it, or sends one
+                // that is missing or mistyping a required field, has already
+                // been refused as a bad payload (ERR_PAYLOAD_INVALID) and the
+                // connection closed without a response.  What is left here is
+                // the comparison against the local network: a well-formed
+                // object whose values differ in a way that would change the
+                // hash is ERR_NETWORK_MISMATCH.  The object is known to be a
+                // non-empty JSON object at this point, so the comparison can
+                // read its fields directly.
                 if (!validate_peer_network_params(hello.networkParams, parsed->header().msgId)) {
                     return;
                 }

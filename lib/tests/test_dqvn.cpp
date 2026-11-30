@@ -739,7 +739,9 @@ MessageSuite::testVerifyAcceptsOmittedOptionalField()
     const std::string payload_json =
         R"({"id":"N_nodeomit","userAgent":"dqvn/0.3.0",)"
         R"("listeningOn":["tcp://1.2.3.4:16230"],"publicKey":)"
-        + json_escaped_public_key_pem() + R"(})";
+        + json_escaped_public_key_pem()
+        + R"(,"networkParams":)" + dqvn_test::test_network_params().dump()
+        + R"(})";
 
     const std::string wire = make_signed_frame(state, "omit-msg-1",
                                                "nodeHello_v1", payload_json);
@@ -773,7 +775,9 @@ MessageSuite::testVerifyAcceptsDifferentKeyOrder()
     const std::string payload_json =
         R"({"userAgent":"dqvn/0.3.0","id":"N_nodeorder",)"
         R"("listeningOn":["tcp://1.2.3.4:16230"],"publicKey":)"
-        + json_escaped_public_key_pem() + R"(})";
+        + json_escaped_public_key_pem()
+        + R"(,"networkParams":)" + dqvn_test::test_network_params().dump()
+        + R"(})";
 
     const std::string wire = make_signed_frame(state, "order-msg-1",
                                                "nodeHello_v1", payload_json);
@@ -1292,6 +1296,7 @@ MessageSuite::testValidateIncomingValid()
     payload->comment = "Hello from test";
     payload->listeningOn = {"tcp://1.2.3.4:16230"};
     payload->publicKey = state.keypair()->public_key_pem();
+    payload->networkParams = dqvn_test::test_network_params();
 
     const Message msg(std::move(payload), state, "*");
     const std::string wire = msg.serialize();
@@ -1678,6 +1683,7 @@ MessageSuite::testValidatePayloads()
         p.userAgent = "ua";
         p.listeningOn = {"tcp://1.2.3.4:16230"};
         p.publicKey = dqvn_test::test_public_key_pem();
+        p.networkParams = dqvn_test::test_network_params();
         CPPUNIT_ASSERT(p.validate().empty());
         p.id.clear();
         CPPUNIT_ASSERT(!p.validate().empty());

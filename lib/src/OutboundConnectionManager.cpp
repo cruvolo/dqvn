@@ -2046,26 +2046,33 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
         return payload["userAgent"].get<std::string>();
     }();
 
+    // Validate the message (signature, timestamps, payload semantics) before
+    // any of its contents is compared against the local network parameters.
+    // The presented key is loaded first and on its own, so a malformed or
+    // non-Ed25519 PEM is reported as the payload error it is (108) and does
+    // not escape as an unnumbered loader exception.  Everything
+    // msg.validate_incoming() throws already carries the code for the rule it
+    // broke -- signature 107, payload semantics 108, timestamps and clock 102-105
+    // -- and must keep it: converting those to one code would tell the peer
+    // nothing about which check refused it.  Validating first also means
+    // NodeHelloPayload::validate() has already refused a missing or malformed
+    // networkParams as a payload error (108), so the comparison below reads a
+    // well-formed object and reports only genuine differences (200), exactly as
+    // the listening node does.
+    const crypto::Ed25519KeyPair peer_key = load_hello_public_key(pubkey_pem,
+                                                                 remote_id);
+    msg.validate_incoming(peer_key, state_->id(), maxClockSkew_);
+
     // Network parameters validation (nodeHello_v1 only).  When the local
     // network_params_ is populated (non-empty JSON) we validate name,
     // bucketSize_min, numBuckets, and hashProfile year-range compatibility.
     // When only the network name string is known we at least verify the
     // name matches.  If nothing is configured no validation is possible.
     if (msg_type == "nodeHello_v1") {
-        // networkParams is required in nodeHello_v1: without it the peer
-        // cannot be shown to belong to the same network.  Refusing it here
-        // also keeps payload.at() below from throwing an unnumbered JSON
-        // exception.  The listening node draws the same rule (ERR_NETWORK_
-        // MISMATCH) for the same frame.
-        if (!payload.contains("networkParams")
-                || payload["networkParams"].is_null()
-                || !payload["networkParams"].is_object()
-                || payload["networkParams"].empty()) {
-            throw ProtocolException(ERR_NETWORK_MISMATCH,
-                "nodeHello_v1 from \"" + remote_id
-                + "\" is missing or has empty networkParams");
-        }
-
+        // networkParams is required and structurally checked by the payload
+        // validator reached through validate_incoming() above, so the field is
+        // present and an object here.  What remains is the comparison against
+        // the local network's values.
         const nlohmann::json& peer_params = payload.at("networkParams");
 
         // Helper: extract a string field or return "".
@@ -2220,18 +2227,6 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
             }
         }
     }
-
-    // Validate the message (signature, timestamps, payload semantics).  The
-    // presented key is loaded first and on its own, so a malformed or
-    // non-Ed25519 PEM is reported as the payload error it is (108) and does
-    // not escape as an unnumbered loader exception.  Everything
-    // msg.validate_incoming() throws already carries the code for the rule it
-    // broke -- signature 107, payload semantics 108, timestamps and clock 102-105
-    // -- and must keep it: converting those to one code would tell the peer
-    // nothing about which check refused it.
-    const crypto::Ed25519KeyPair peer_key = load_hello_public_key(pubkey_pem,
-                                                                 remote_id);
-    msg.validate_incoming(peer_key, state_->id(), maxClockSkew_);
 
     // Store the peer's public key for use by dispatch_established when
     // validating incoming messages after the handshake is complete.

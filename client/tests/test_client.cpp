@@ -1149,7 +1149,19 @@ serve_subscribe_request(dqvn_test::TcpListener& listener,
     nh->networkParams["name"] = "test";
     nh->networkParams["bucketSize_min"] = 5;
     nh->networkParams["numBuckets"] = 3;
-    nh->networkParams["hashProfiles"] = nlohmann::json::array();
+    // A nodeHello_v1 must carry at least one hash profile, and the client
+    // compares it with its own network, so this is network_config()'s 2026
+    // profile: a peer with an empty set is refused as a bad payload.
+    nlohmann::json profile;
+    profile["first_year"] = 0;
+    profile["last_year"] = 2026;
+    profile["algorithm"] = "argon2id";
+    profile["params"] = {{"version", "1.3"},
+                         {"iterations", 2},
+                         {"memory_mib", 512},
+                         {"parallelism", 4},
+                         {"salt", kStandardSalt2026}};
+    nh->networkParams["hashProfiles"] = nlohmann::json::array({profile});
 
     Message msg(std::move(nh), server_state, "*", dqvn::now() + 30);
     listener.send_all(msg.serialize());

@@ -51,8 +51,7 @@ namespace
         nh->userAgent = "ocm-test-server";
         nh->publicKey = state.keypair()->public_key_pem();
         nh->listeningOn = listening_on;
-        nh->networkParams = nlohmann::json::object();
-        nh->networkParams["name"] = "test";
+        nh->networkParams = test_network_params();
 
         boost::system::error_code ec;
         Message msg(std::move(nh), state, "*", dqvn::now() + 30);
@@ -181,8 +180,7 @@ namespace
         nh->userAgent = "ocm-test-server";
         nh->publicKey = public_key;
         nh->listeningOn = {listening_on};
-        nh->networkParams = nlohmann::json::object();
-        nh->networkParams["name"] = "test";
+        nh->networkParams = test_network_params();
 
         Message msg(std::move(nh), signer, "*", dqvn::now() + 30);
         msg_id = msg.header().msgId;
@@ -239,6 +237,7 @@ class OutboundHandshakeSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testHelloMalformedPublicKeySendsErrorV1);
     CPPUNIT_TEST(testHelloNetworkMismatchSendsErrorV1);
     CPPUNIT_TEST(testHelloMissingNetworkParamsSendsErrorV1);
+    CPPUNIT_TEST(testHelloMalformedNetworkParamsSendsErrorV1);
     CPPUNIT_TEST(testHelloWithMalformedIdSendsNoFrame);
     CPPUNIT_TEST(testNonHelloAnswerSendsNoFrame);
     CPPUNIT_TEST_SUITE_END();
@@ -262,6 +261,7 @@ public:
     void testHelloMalformedPublicKeySendsErrorV1();
     void testHelloNetworkMismatchSendsErrorV1();
     void testHelloMissingNetworkParamsSendsErrorV1();
+    void testHelloMalformedNetworkParamsSendsErrorV1();
     void testHelloWithMalformedIdSendsNoFrame();
     void testNonHelloAnswerSendsNoFrame();
 };
@@ -463,8 +463,7 @@ OutboundHandshakeSuite::testNodeHelloAdvertisesNetworkAndListeningOn()
     boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
-    nlohmann::json network_params = nlohmann::json::object();
-    network_params["name"] = "test";
+    nlohmann::json network_params = test_network_params();
 
     mgr->set_target_peer(peer);
     mgr->set_listening_on({"127.0.0.1:16230"});
@@ -546,8 +545,7 @@ OutboundHandshakeSuite::testSelfHelloDroppedBeforeReply()
     guard.add(*mgr);
     guard.add(listener.acceptor());
 
-    nlohmann::json network_params = nlohmann::json::object();
-    network_params["name"] = "test";
+    nlohmann::json network_params = test_network_params();
 
     int handler_calls = 0;
     bool handler_socket_null = false;
@@ -1282,8 +1280,7 @@ OutboundHandshakeSuite::testReplayedHelloRefused()
         nh->userAgent = "ocm-replay-server";
         nh->publicKey = server_state.keypair()->public_key_pem();
         nh->listeningOn = {listener.address()};
-        nh->networkParams = nlohmann::json::object();
-        nh->networkParams["name"] = "test";
+        nh->networkParams = test_network_params();
         Message msg(std::move(nh), server_state, "*", dqvn::now() + 30);
         hello_frame = msg.serialize();
     }
@@ -1631,12 +1628,13 @@ OutboundHandshakeSuite::testHelloNetworkMismatchSendsErrorV1()
     // A node that answers for a different network cannot be part of this one.
     // The dialer validates the network parameters it was configured with and
     // reports the incompatibility as ERR_NETWORK_MISMATCH (200) before
-    // closing.
+    // closing.  Both objects are otherwise well formed, so the payload
+    // validator passes and the difference is the only fault.
     LoopbackListener listener;
     ComponentState server_state = make_state("N_peerothernet1");
     HelloReply reply;
 
-    nlohmann::json other_network = nlohmann::json::object();
+    nlohmann::json other_network = test_network_params();
     other_network["name"] = "other";
 
     JoiningThread server_thread(
@@ -1655,8 +1653,7 @@ OutboundHandshakeSuite::testHelloNetworkMismatchSendsErrorV1()
     scratch.cache().add("test", listener.peer());
 
     ComponentState state = make_state("N_testnode1");
-    nlohmann::json network_params = nlohmann::json::object();
-    network_params["name"] = "test";
+    nlohmann::json network_params = test_network_params();
 
     bool handler_called = false;
     const std::string log = run_refused_node_hello(
@@ -1690,10 +1687,12 @@ OutboundHandshakeSuite::testHelloMissingNetworkParamsSendsErrorV1()
 {
     using namespace dqvn;
 
-    // networkParams is required in a nodeHello_v1: a peer that omits it
-    // cannot be shown to belong to the same network.  The refusal carries
-    // ERR_NETWORK_MISMATCH (200), as the listening node's check does, rather
-    // than escaping as an unnumbered JSON exception.
+    // networkParams is required in a nodeHello_v1, and the payload validator
+    // owns that rule: a peer that omits it has sent a payload the protocol does
+    // not define, so the refusal is ERR_PAYLOAD_INVALID (108) rather than the
+    // ERR_NETWORK_MISMATCH (200) that a well-formed but incompatible object
+    // draws.  The dialer can address the id the hello named, so it answers with
+    // error_v1 carrying the code before closing.
     LoopbackListener listener;
     ComponentState server_state = make_state("N_peernoparams1");
     HelloReply reply;
@@ -1713,8 +1712,7 @@ OutboundHandshakeSuite::testHelloMissingNetworkParamsSendsErrorV1()
     scratch.cache().add("test", listener.peer());
 
     ComponentState state = make_state("N_testnode1");
-    nlohmann::json network_params = nlohmann::json::object();
-    network_params["name"] = "test";
+    nlohmann::json network_params = test_network_params();
 
     bool handler_called = false;
     const std::string log = run_refused_node_hello(
@@ -1724,16 +1722,76 @@ OutboundHandshakeSuite::testHelloMissingNetworkParamsSendsErrorV1()
 
     CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
     CPPUNIT_ASSERT_MESSAGE(
-        "the refusal is the network check: " + log,
-        log.find("[200]") != std::string::npos);
+        "the refusal is the payload check: " + log,
+        log.find("[108]") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal names the missing parameters: " + log,
-        log.find("missing or has empty networkParams") != std::string::npos);
+        log.find("networkParams is missing") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE("the manager answered the refused hello",
                            reply.received);
     CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.msg_type);
-    CPPUNIT_ASSERT_EQUAL(static_cast<int>(ERR_NETWORK_MISMATCH),
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(ERR_PAYLOAD_INVALID),
                          reply.error_num);
+    CPPUNIT_ASSERT_MESSAGE("the connection closed after the error",
+                           reply.closed_after);
+
+    listener.acceptor().close();
+}
+
+void
+OutboundHandshakeSuite::testHelloMalformedNetworkParamsSendsErrorV1()
+{
+    using namespace dqvn;
+
+    // A networkParams object that is present but does not have the shape
+    // protocol.md defines (here: no hashProfiles) is refused by the payload
+    // validator as ERR_PAYLOAD_INVALID (108), not as the ERR_NETWORK_MISMATCH
+    // (200) that a well-formed object with different values draws.  The check
+    // runs before the comparison against the local network, so the peer is told
+    // its payload is malformed rather than that its network differs, and the
+    // comparison never reads a field that is not there.
+    LoopbackListener listener;
+    ComponentState server_state = make_state("N_peermalformed1");
+    HelloReply reply;
+
+    nlohmann::json malformed = test_network_params();
+    malformed.erase("hashProfiles");
+
+    JoiningThread server_thread(
+        [&listener, &server_state, &malformed, &reply]() {
+            boost::asio::ip::tcp::socket sock(listener.io());
+            if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+                return;
+            std::string msg_id;
+            if (!send_node_hello_with_params(sock, server_state, malformed,
+                                             msg_id))
+                return;
+            reply = read_hello_reply(sock);
+        });
+
+    ScratchPeerCache scratch("dqvn-ocm-hello-bad-params-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("N_testnode1");
+    bool handler_called = false;
+    const std::string log = run_refused_node_hello(
+        listener, scratch, state, test_network_params(), handler_called);
+
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal is the payload check: " + log,
+        log.find("[108]") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal names the malformed field: " + log,
+        log.find("is missing \"hashProfiles\"") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("the manager answered the refused hello",
+                           reply.received);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.msg_type);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(ERR_PAYLOAD_INVALID),
+                         reply.error_num);
+    CPPUNIT_ASSERT_EQUAL(server_state.id(), reply.dest);
     CPPUNIT_ASSERT_MESSAGE("the connection closed after the error",
                            reply.closed_after);
 

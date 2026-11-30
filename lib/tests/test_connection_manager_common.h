@@ -62,9 +62,21 @@
 #include <boost/asio/write.hpp>
 
 #include "test_support.h"
+#include "test_message_common.h"
 
 namespace dqvn_ocm_test
 {
+    // A well-formed nodeHello_v1 networkParams object for the tests' "test"
+    // network.  A nodeHello_v1 must carry one (protocol.md, "Node Hello"), so
+    // both the fake peer's hello and the object the manager under test is
+    // started with are built from this rather than from a bare {"name": "test"};
+    // the manager validates its own outgoing hello too, and a partial object is
+    // refused as a payload error.
+    inline nlohmann::json test_network_params()
+    {
+        return dqvn_test::test_network_params();
+    }
+
     // A thread that joins on destruction.
     //
     // Several tests drive a fake peer on a second thread and join it at the

@@ -127,6 +127,7 @@ valid_cases()
              p->userAgent = "dqvn-test/1.0";
              p->listeningOn = {"tcp://1.2.3.4:16230"};
              p->publicKey = dqvn_test::test_public_key_pem();
+             p->networkParams = dqvn_test::test_network_params();
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
         {"clientHello", "C_client1", "N_node2", [](const std::string& id) {

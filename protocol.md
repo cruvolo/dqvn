@@ -287,19 +287,35 @@ payload -- is not a repeat and is legal.
 ## Node Hello `nodeHello_v1` payload
 
 Semantics: one hop, sent by listening node upon receiving a connection.  May
-also be sent from node to node upon connecting.
+also be sent from node to node upon connecting.  A hello is the sender's own
+identity claim and is never relayed: only the component it names as `src` may
+send it (`ERR_SRC_MISMATCH` otherwise).
 
 After a listening node sends a `nodeHello_v1` upon connecting, it waits up to
 a configured time period (default 10 seconds) to receive a `nodeHello_v1` or
 `clientHello_v1` in response.  If a valid hello message is not received in
 that time period, the connection must be terminated.
 
+Every `nodeHello_v1` must carry `networkParams`, and the object must have the
+structure shown below: a non-empty `name` string, positive integer
+`bucketSize_min` and `numBuckets`, and a `hashProfiles` array holding at least
+one profile, each giving the years it covers (`first_year`, `last_year`), its
+`algorithm`, and a `params` object.  The contents of a profile's `params` are
+particular to the algorithm and are not otherwise constrained; fields beyond
+those listed are allowed and ignored.  A node cannot compute a match hash
+without a profile, so it has nothing to advertise when the array is empty.
+
 Both the listening node and connecting component must validate networkParams.
-If there are incompatible differences in the network name, or that would
-affect the hash (bucketSize_min, numBuckets, non-additive hashProfiles
-differences), there should be an error and the connection should terminate.  If
-there are other differences to networkParams, the differences should be logged
-at "warn" levels and the connection should continue.
+A hello that omits the object, or sends one that is missing or mistyping a
+required field, is not a payload the protocol defines: it is refused as
+`ERR_PAYLOAD_INVALID` (108), following the hello rules in "Connection sequence"
+-- silently by a listening node, with an `error_v1` by a dialer.  A
+well-formed object whose values are incompatible with the receiver's network --
+a different `name`, or a difference that would change the hash
+(`bucketSize_min`, `numBuckets`, or overlapping `hashProfiles` whose `algorithm`
+or `params` differ) -- is `ERR_NETWORK_MISMATCH` (200), and the connection is
+terminated.  If there are other differences to networkParams, the differences
+should be logged at "warn" levels and the connection should continue.
 
 The sharding fields are optional and hold the same 16-bit bitmask/value pair as
 the discovery messages (`nodeDiscoveryReq_v1`, below); leaving them out is
@@ -354,7 +370,8 @@ without another wire format change.
 ## Client Hello `clientHello_v1` payload
 
 Semantics: one hop, sent by client after receiving Node Hello. This provides
-the public key of the client, not of the callsign.
+the public key of the client, not of the callsign.  Like a node hello it is
+never relayed: only the component it names as `src` may send it.
 
 ```json
 {
@@ -423,7 +440,7 @@ other problem.  Uses source routing.
 | 106 | `ERR_NONCE_MISSING`        | nonce field is empty or absent |
 | 107 | `ERR_SIGNATURE_MISMATCH`   | signature does not match source key |
 | 108 | `ERR_PAYLOAD_INVALID`      | payload semantic validation failed |
-| 109 | `ERR_SRC_MISMATCH`         | src is not the peer on the connection, or a relayed src names the local id |
+| 109 | `ERR_SRC_MISMATCH`         | src is not the peer on the connection, a relayed src names the local id, or an outgoing hello's src is not the sending component |
 | 110 | `ERR_MESSAGEID_INVALID`    | msgId is malformed (see "Header") or was already seen (duplicate or replay) |
 | 111 | `ERR_NONCE_INVALID`        | nonce is not base64 of 16 bytes or was already seen |
 | 112 | `ERR_SEENBY_INVALID`       | seenBy is absent, empty, does not start with src, or its last entry is not the peer the message arrived from |

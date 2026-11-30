@@ -248,10 +248,10 @@ namespace dqvn_ocm_test
         nh->id = state.id();
         nh->userAgent = user_agent;
         nh->publicKey = state.keypair()->public_key_pem();
-        // nodeHello_v1 requires a non-empty listeningOn list.
+        // nodeHello_v1 requires a non-empty listeningOn list and a well-formed
+        // networkParams object.
         nh->listeningOn = listening_on;
-        nh->networkParams = nlohmann::json::object();
-        nh->networkParams["name"] = "test";
+        nh->networkParams = test_network_params();
 
         boost::system::error_code ec;
         const int64_t now = dqvn::now();

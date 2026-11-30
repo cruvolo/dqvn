@@ -16,6 +16,13 @@
       limit each, persisted and rebroadcast), and subscribe globs are unvalidated (buglist task 21).
       Neither is an injection risk; both are size/validation items.
 
+[ ] consider ways to propagate future hash ratchets in the network.  concerns:
+  - 1. a malicious user introducing a weak algo should be rejected
+  - 2. a malicious user introducing a very strong algo should be rejected (client-side DoS)
+  - 3. consider 51% attacks
+  - 4. consider survey of peers and voting result
+  - 5. consider parameter constraints and runtime restraints compared to previous ratchet
+
 [ ] configurable message logging
   - same format as on-the-wire messages:
 	ascii json with \n separators

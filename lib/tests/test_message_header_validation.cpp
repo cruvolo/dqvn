@@ -537,7 +537,7 @@ namespace
         hello->userAgent = "dqvn-test/1.0";
         hello->listeningOn = {"tcp://1.2.3.4:16230"};
         hello->publicKey = dqvn_test::test_public_key_pem();
-        hello->networkParams = {{"name", "test"}};
+        hello->networkParams = dqvn_test::test_network_params();
         return dqvn::Message(std::move(hello), state, dest);
     }
 

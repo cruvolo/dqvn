@@ -450,13 +450,14 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
 
     // ConnectionType::node: this manager dials as a node, and the peer answers
     // with a nodeHello, so the link is node-to-node and relayable.  A node
-    // hello must advertise at least one listening address, or the outbound
-    // validator rejects the frame.
+    // hello must advertise at least one listening address and carry a
+    // well-formed networkParams object, or the outbound validator rejects the
+    // frame.
     mgr->set_listening_on({"127.0.0.1:16230"});
     mgr->start(state,
                ConnectionType::node,
                "dqvn-ocm-relay-verify-test",
-               nlohmann::json::object(),
+               test_network_params(),
                0, 1, 60, 10, 0, 0, 0,
                [](std::shared_ptr<boost::asio::ip::tcp::socket>,
                   std::string,
@@ -592,12 +593,13 @@ OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignat
 
     LogCapture log(Severity::info);
 
-    // A node hello must advertise at least one listening address.
+    // A node hello must advertise at least one listening address and carry a
+    // well-formed networkParams object.
     mgr->set_listening_on({"127.0.0.1:16230"});
     mgr->start(state,
                ConnectionType::node,
                "dqvn-ocm-relay-lookup-verify-test",
-               nlohmann::json::object(),
+               test_network_params(),
                0, 1, 60, 10, 0, 0, 0,
                [](std::shared_ptr<boost::asio::ip::tcp::socket>,
                   std::string,
@@ -724,7 +726,7 @@ OutboundValidationSuite::testRelayedFrameClaimingLocalIdRejected()
     mgr->start(state,
                ConnectionType::node,
                "dqvn-ocm-self-src-test",
-               nlohmann::json::object(),
+               test_network_params(),
                0, 1, 60, 10, 0, 0, 0,
                [](std::shared_ptr<boost::asio::ip::tcp::socket>,
                   std::string,
@@ -824,12 +826,13 @@ OutboundValidationSuite::testErrorV1IsNotAnsweredWithErrorV1()
     boost::asio::io_context& io = dqvn_test::io_context_for_test();
     auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
 
-    // A node hello must advertise at least one listening address.
+    // A node hello must advertise at least one listening address and carry a
+    // well-formed networkParams object.
     mgr->set_listening_on({"127.0.0.1:16230"});
     mgr->start(local_node_state,
                ConnectionType::node,
                "dqvn-ocm-error-no-reply-test",
-               nlohmann::json::object(),
+               test_network_params(),
                0, 1, 60, 10, 0, 0, 0,
                [](std::shared_ptr<boost::asio::ip::tcp::socket>,
                   std::string,

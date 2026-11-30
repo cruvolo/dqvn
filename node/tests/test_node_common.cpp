@@ -248,17 +248,23 @@ write_file(const std::string& path, const std::string& contents)
 // assertions on the node's startup output never depend on (or connect to) the
 // operator's real peer cache, whose outbound connection attempts log above
 // the --quiet floor.
+//
+// The network entry is a complete profile, built from test_network_params():
+// a nodeHello_v1 must carry a non-empty hashProfiles set, and a node whose
+// network omits one fails its own outgoing validation on the first accepted
+// connection and stops.  Using the same values the test peers build their
+// hellos from also keeps a hello made by make_node_hello_as() compatible with
+// this node's network.
 std::string
 write_quiet_logging_config(const TempConfigHome& home)
 {
     const std::string config_path = home.path() + "/quiet-logging-config.jsonc";
-    write_file(config_path,
-               "{ \"network\": \"test\",\n"
-               "  \"node\": { \"advertiseAddr\": [ \"203.0.113.9:16230\" ] },\n"
-               "  \"networks\": [\n"
-               "    { \"name\": \"test\", \"defaultNodePort\": 16230 }\n"
-               "  ]\n"
-               "}\n");
+
+    nlohmann::json config;
+    config["network"] = "test";
+    config["node"] = {{"advertiseAddr", nlohmann::json::array({"203.0.113.9:16230"})}};
+    config["networks"] = nlohmann::json::array({test_network_params()});
+    write_file(config_path, config.dump(2) + "\n");
     return config_path;
 }
 

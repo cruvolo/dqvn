@@ -74,6 +74,34 @@ test_receiver_id()
     return id;
 }
 
+// A well-formed nodeHello_v1 networkParams object for the tests' "test"
+// network: a name, the bucket geometry, and one hash profile covering the
+// current year with that profile's algorithm parameters.  A nodeHello_v1 must
+// carry all of those (protocol.md, "Node Hello"), so a frame that has to pass
+// validation is built with this rather than with a bare {"name": "test"}.
+inline nlohmann::json
+test_network_params()
+{
+    nlohmann::json profile;
+    profile["first_year"] = 0;
+    profile["last_year"] = 2026;
+    profile["algorithm"] = "argon2id";
+    nlohmann::json params;
+    params["version"] = "1.3";
+    params["iterations"] = 2;
+    params["memory_mib"] = 512;
+    params["parallelism"] = 4;
+    params["salt"] = "SALT_LTE_2026_D11lQMfGSF22fbAU";
+    profile["params"] = params;
+
+    nlohmann::json np;
+    np["name"] = "test";
+    np["bucketSize_min"] = 5;
+    np["numBuckets"] = 3;
+    np["hashProfiles"] = nlohmann::json::array({profile});
+    return np;
+}
+
 // Build a wire-format frame whose payload is exactly `payload_json` (the bytes
 // that travel, base64-encoded into header.payload) and whose signature is
 // computed over those bytes with `state`'s key.  This stands in for a peer

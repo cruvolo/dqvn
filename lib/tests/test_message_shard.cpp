@@ -101,6 +101,7 @@ make_shard_node_hello(uint16_t mask, uint16_t value)
     p.userAgent = "dqvn-node v0.0.1";
     p.listeningOn.push_back("tcp://5.6.7.8:16230");
     p.publicKey = dqvn_test::test_public_key_pem();
+    p.networkParams = dqvn_test::test_network_params();
     p.shardBitmask = mask;
     p.shardValue = value;
     return p;
@@ -183,7 +184,7 @@ MessageShardSuite::testShardRoundTrip()
         p->publicKey = dqvn_test::test_public_key_pem();
         p->shardBitmask = 0xF000;
         p->shardValue = 0x4000;
-        p->networkParams = nlohmann::json::parse(R"({"name":"test"})");
+        p->networkParams = dqvn_test::test_network_params();
         const Message msg(std::move(p), state, dqvn_test::test_receiver_id());
 
         const nlohmann::json sent = nlohmann::json::parse(
@@ -426,7 +427,9 @@ MessageShardSuite::testInvalidShardRefusedOnTheWire()
         // 0xF000 the pieces are 0x0000, 0x1000, ... 0xF000, not 0x0F00.
         {"nodeHello_v1",
          R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
-         R"("publicKey":)" + pem_json + R"(,"shardBitmask":61440,"shardValue":3840})",
+         R"("publicKey":)" + pem_json
+             + R"(,"networkParams":)" + dqvn_test::test_network_params().dump()
+             + R"(,"shardBitmask":61440,"shardValue":3840})",
          "shardValue"},
     };
     for (const FrameCase& c : bad_frames) {
@@ -455,11 +458,15 @@ MessageShardSuite::testInvalidShardRefusedOnTheWire()
         {"nodeDiscoveryReq_v1", R"({"reqCount":8})", "shardBitmask"},
         {"nodeHello_v1",
          R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
-         R"("publicKey":)" + pem_json + R"(,"shardBitmask":61440,"shardValue":16384})",
+         R"("publicKey":)" + pem_json
+             + R"(,"networkParams":)" + dqvn_test::test_network_params().dump()
+             + R"(,"shardBitmask":61440,"shardValue":16384})",
          "shardBitmask"},
         {"nodeHello_v1",
          R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
-         R"("publicKey":)" + pem_json + R"(})",
+         R"("publicKey":)" + pem_json
+             + R"(,"networkParams":)" + dqvn_test::test_network_params().dump()
+             + R"(})",
          "shardBitmask"},
         {"nodeDiscoveryResp_v1",
          R"({"nodes":[{"listeningOn":["tcp://1.2.3.4:16230"],)"

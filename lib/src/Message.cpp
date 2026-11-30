@@ -475,6 +475,131 @@ invalid_hello_public_key_detail(const char* msg_type, const std::string& pem)
     return "";
 }
 
+// The three field checks the networkParams structure rule is built from.  Each
+// returns an empty string when the field is fine, otherwise a detail that names
+// `where` (the object's path) and the field, so a log or a peer's error report
+// says which object and which field were wrong.
+std::string
+network_params_string_field(const nlohmann::json& obj,
+                            const std::string& where,
+                            const char* key)
+{
+    const auto it = obj.find(key);
+    if (it == obj.end())
+        return where + " is missing \"" + key + "\"";
+    if (!it->is_string())
+        return where + " \"" + key + "\" is not a string";
+    if (it->get_ref<const std::string&>().empty())
+        return where + " \"" + key + "\" is empty";
+    return "";
+}
+
+std::string
+network_params_int_field(const nlohmann::json& obj,
+                         const std::string& where,
+                         const char* key,
+                         bool positive)
+{
+    const auto it = obj.find(key);
+    if (it == obj.end())
+        return where + " is missing \"" + key + "\"";
+    if (!it->is_number_integer())
+        return where + " \"" + key + "\" is not an integer";
+    if (positive && it->get<int64_t>() <= 0)
+        return where + " \"" + key + "\" must be positive";
+    return "";
+}
+
+std::string
+network_params_object_field(const nlohmann::json& obj,
+                            const std::string& where,
+                            const char* key)
+{
+    const auto it = obj.find(key);
+    if (it == obj.end())
+        return where + " is missing \"" + key + "\"";
+    if (!it->is_object())
+        return where + " \"" + key + "\" is not a JSON object";
+    return "";
+}
+
+// Validate the structure of a nodeHello_v1 networkParams object, which
+// protocol.md ("Node Hello") requires: a name and the bucket geometry
+// (bucketSize_min, numBuckets), plus a hashProfiles array with at least one
+// profile, each entry giving the years it covers (first_year, last_year), its
+// algorithm, and that algorithm's "params" object.  The contents of "params"
+// are particular to the algorithm and are not inspected here; the other fields
+// are required and type-checked.  Fields beyond these are allowed and ignored.
+//
+// A hello that omits the object, or sends one that is missing or mistyping a
+// required field, is not comparable to the local network at all, so it is a bad
+// payload (ERR_PAYLOAD_INVALID) rather than an incompatibility.  A well-formed
+// object whose values differ from the local network is the consumer's
+// ERR_NETWORK_MISMATCH.  Keeping this rule in the payload validator means every
+// consumer is protected and one end cannot accept what another refuses.
+//
+// Returns an empty string when the object is well formed, otherwise a detail
+// naming the first problem found.
+std::string
+validate_network_params_detail(const nlohmann::json& np)
+{
+    const std::string field = "nodeHello_v1: networkParams";
+
+    // from_json() leaves the member null when the field is absent or null, so a
+    // null here covers both "absent" and "present but null".
+    if (np.is_null())
+        return field + " is missing";
+    if (!np.is_object())
+        return field + " is not a JSON object";
+    if (np.empty())
+        return field + " is empty";
+
+    std::string err = network_params_string_field(np, field, "name");
+    if (!err.empty())
+        return err;
+    err = network_params_int_field(np, field, "bucketSize_min", true);
+    if (!err.empty())
+        return err;
+    err = network_params_int_field(np, field, "numBuckets", true);
+    if (!err.empty())
+        return err;
+
+    const auto profiles = np.find("hashProfiles");
+    if (profiles == np.end())
+        return field + " is missing \"hashProfiles\"";
+    if (!profiles->is_array())
+        return field + " \"hashProfiles\" is not an array";
+
+    // A network with no profiles cannot compute a match hash, so it cannot
+    // participate: a node that advertises an empty set describes a network that
+    // does not exist.  This is also the case the outgoing validator must refuse
+    // (see validate_outgoing()), which is why a node whose configuration omits
+    // the profiles is stopped rather than allowed to advertise them.
+    if (profiles->empty())
+        return field + " \"hashProfiles\" is empty";
+
+    for (std::size_t i = 0; i < profiles->size(); ++i) {
+        const nlohmann::json& profile = (*profiles)[i];
+        const std::string where =
+            field + " hashProfiles[" + std::to_string(i) + "]";
+        if (!profile.is_object())
+            return where + " is not a JSON object";
+        err = network_params_int_field(profile, where, "first_year", false);
+        if (!err.empty())
+            return err;
+        err = network_params_int_field(profile, where, "last_year", false);
+        if (!err.empty())
+            return err;
+        err = network_params_string_field(profile, where, "algorithm");
+        if (!err.empty())
+            return err;
+        err = network_params_object_field(profile, where, "params");
+        if (!err.empty())
+            return err;
+    }
+    return "";
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -540,6 +665,14 @@ NodeHelloPayload::validate() const
     if (!is_valid_node_id(id))
         return "nodeHello_v1: id \"" + id + "\" is not a valid node id "
                "(\"N_\" then 1-32 alphanumeric characters)";
+    // networkParams is required, and its structure is checked here rather than
+    // only in the consumers, so a caller that validates a hello and then reads
+    // the object can rely on it being the object protocol.md defines.  A
+    // missing or malformed object is a payload error; a well-formed object that
+    // differs from the local network is the consumer's ERR_NETWORK_MISMATCH.
+    const std::string params_error = validate_network_params_detail(networkParams);
+    if (!params_error.empty())
+        return params_error;
     return check_shard_state("nodeHello_v1", shardBitmask, shardValue);
 }
 
@@ -1399,6 +1532,21 @@ Message::validate_outgoing(const std::string& local_id,
                            int max_clock_skew) const
 {
     const bool locally_originated = header_.src == local_id;
+
+    // A hello is the sender's own identity claim: it names the component, carries
+    // the key that signed it, and is answered on the connection it arrived on.
+    // It is never relayed, so an outgoing hello whose src is another component is
+    // a frame this component must not send.  Refusing it here also closes the one
+    // gap the relay path leaves open: a relayed message whose originator key is
+    // unknown has its signature taken on the peer's word, which must never be
+    // true of a hello.
+    if (payload_->is_hello() && !locally_originated) {
+        throw ProtocolException(
+            ERR_SRC_MISMATCH,
+            "a " + payload_->msg_type() + " hello must name the sending component "
+            "\"" + local_id + "\" as src, not \"" + header_.src
+            + "\"; a hello is never relayed");
+    }
 
     // The structural checks every message must pass.  The wall-clock checks apply to a message this component
     // originated but not to a relayed one: the latter's timestamps describe the originator's clock and were

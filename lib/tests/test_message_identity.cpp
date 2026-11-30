@@ -256,6 +256,7 @@ MessageIdentitySuite::testNodeHelloRequiresNodeId()
     p.userAgent = "dqvn/0.3.0";
     p.listeningOn = {"tcp://1.2.3.4:16230"};
     p.publicKey = dqvn_test::test_public_key_pem();
+    p.networkParams = dqvn_test::test_network_params();
 
     p.id = "N_node1";
     CPPUNIT_ASSERT(p.validate().empty());
@@ -311,6 +312,7 @@ MessageIdentitySuite::testNodeHelloPublicKeyMustBeEd25519()
     p.userAgent = "dqvn/0.3.0";
     p.listeningOn = {"tcp://1.2.3.4:16230"};
     p.publicKey = valid_pem;
+    p.networkParams = dqvn_test::test_network_params();
     CPPUNIT_ASSERT(p.validate().empty());
 
     // A PEM cut off mid-body is not parseable.
