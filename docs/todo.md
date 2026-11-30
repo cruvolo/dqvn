@@ -1,5 +1,8 @@
 # Design questions To Do
 
+[ ] Config class becomes singleton so that we don't have to pass around config values in function calls all over
+    the codebase.  Instead anywhere in the code we can call Config::instance().getMaxNodes() or similar.
+
 [x] verify that all remote input data from the network is sanitized before it hits the logs, console,
     configuration or datastore -- filter in Log class, etc?
     - done: `Log::Stream` puts every record's text through `sanitize_log_text()` (printable ASCII only,

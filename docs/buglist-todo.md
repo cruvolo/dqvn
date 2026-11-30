@@ -23,37 +23,37 @@ patch.
 
 ## Summary
 
-| #  | Severity | Type           | Title                                                              |
-|----|----------|----------------|--------------------------------------------------------------------|
-| 1  | Critical | Bug            | Malformed or empty publicKey in nodeHello_v1 terminates the node   |
-| 2  | Critical | Bug            | Error/goodbye to an invalid peer id terminates the node            |
-| 3  | High     | Bug            | Inbound clientHello_v1 bypasses signature and payload validation   |
-| 4  | High     | Bug            | Hellos are not recorded, so a captured hello can be replayed       |
-| 5  | High     | Refactor/Design | Unify established-state message handling (inbound and outbound)   |
-| 6  | High     | Bug+Design     | Inbound keeps the link after validation failure; outbound closes   |
-| 7  | High     | Bug+Design     | An invalid error_v1 is answered with an error_v1                   |
-| 8  | High     | Bug            | remember_as_seen before has_seen lets seenBy poison the history    |
-| 9  | High     | Bug            | Outbound handshake failures other than 203 are not reported        |
-| 10 | High     | Test           | Extend dqvn-fuzzer: hello content mutation, replay, policy cases   |
-| 11 | Medium   | Bug            | Empty frame in established state is silently ignored inbound       |
-| 12 | Medium   | Bug            | Known-but-unexpected types report ERR_UNKNOWN_MSG_TYPE             |
-| 13 | Medium   | Design         | Unexpected pong id: define the policy and the error code           |
-| 14 | Medium   | Bug            | Oversized frames and read errors skip the protocol's error_v1      |
-| 15 | Medium   | Bug+Design     | nonce is checked only for emptiness, not base64 or 16 bytes        |
-| 16 | Medium   | Bug+Design     | msgId is never validated; signature input separators unguarded     |
-| 17 | Medium   | Design         | dest is not enforced against message semantics or the receiver     |
-| 18 | Medium   | Design         | sourceRoute is unvalidated and source routing is unimplemented     |
-| 19 | Medium   | Bug            | A relayed message may claim the local component id as its src      |
-| 20 | Medium   | Design         | No rate limiting; ERR_RATE_LIMITED is defined but unused           |
-| 21 | Medium   | Bug+Design     | Subscribe callsign globs and `after` are not validated             |
-| 22 | Low      | Bug+Design     | Frame parse errors are reported as ERR_BAD_PAYLOAD_JSON            |
-| 23 | Low      | Bug            | Handler failures are reported as ERR_PAYLOAD_INVALID               |
-| 24 | Low      | Bug            | Decoded payload is not required to be a JSON object                |
-| 25 | Low      | Bug            | Non-array sourceRoute/seenBy is silently discarded                 |
-| 26 | Low      | Bug+Design     | networkParams requirement lives only in the consumers              |
-| 27 | Low      | Refactor       | OutboundConnectionManager decodes the payload a second time        |
-| 28 | Low      | Design         | Bounded history cannot honor "msgId must never be reused"          |
-| 29 | Medium   | Test           | dqvn-fuzzer reports false failures against the current policy      |
+| #  | Severity | Type           | Title                                                              | Resolution |
+|----|----------|----------------|--------------------------------------------------------------------|------------|
+| 1  | Critical | Bug            | Malformed or empty publicKey in nodeHello_v1 terminates the node   | Fixed      |
+| 2  | Critical | Bug            | Error/goodbye to an invalid peer id terminates the node            | Fixed      |
+| 3  | High     | Bug            | Inbound clientHello_v1 bypasses signature and payload validation   | Fixed      |
+| 4  | High     | Bug            | Hellos are not recorded, so a captured hello can be replayed       | Fixed      |
+| 5  | High     | Refactor/Design| Unify established-state message handling (inbound and outbound)    |            |
+| 6  | High     | Bug+Design     | Inbound keeps the link after validation failure; outbound closes   |            |
+| 7  | High     | Bug+Design     | An invalid error_v1 is answered with an error_v1                   |            |
+| 8  | High     | Bug            | remember_as_seen before has_seen lets seenBy poison the history    |            |
+| 9  | High     | Bug            | Outbound handshake failures other than 203 are not reported        | Fixed      |
+| 10 | High     | Test           | Extend dqvn-fuzzer: hello content mutation, replay, policy cases   | Done       |
+| 11 | Medium   | Bug            | Empty frame in established state is silently ignored inbound       |            |
+| 12 | Medium   | Bug            | Known-but-unexpected types report ERR_UNKNOWN_MSG_TYPE             |            |
+| 13 | Medium   | Design         | Unexpected pong id: define the policy and the error code           |            |
+| 14 | Medium   | Bug            | Oversized frames and read errors skip the protocol's error_v1      | Fixed      |
+| 15 | Medium   | Bug+Design     | nonce is checked only for emptiness, not base64 or 16 bytes        | Fixed      |
+| 16 | Medium   | Bug+Design     | msgId is never validated; signature input separators unguarded     | Fixed      |
+| 17 | Medium   | Design         | dest is not enforced against message semantics or the receiver     | partial    |
+| 18 | Medium   | Design         | sourceRoute is unvalidated and source routing is unimplemented     | partial    |
+| 19 | Medium   | Bug            | A relayed message may claim the local component id as its src      | Fixed      |
+| 20 | Medium   | Design         | No rate limiting; ERR_RATE_LIMITED is defined but unused           | Future     |
+| 21 | Medium   | Bug+Design     | Subscribe callsign globs and `after` are not validated             | Future     |
+| 22 | Low      | Bug+Design     | Frame parse errors are reported as ERR_BAD_PAYLOAD_JSON            | Fixed      |
+| 23 | Low      | Bug            | Handler failures are reported as ERR_PAYLOAD_INVALID               | Fixed      |
+| 24 | Low      | Bug            | Decoded payload is not required to be a JSON object                | Fixed      |
+| 25 | Low      | Bug            | Non-array sourceRoute/seenBy is silently discarded                 | Fixed      |
+| 26 | Low      | Bug+Design     | networkParams requirement lives only in the consumers              | Fixed      |
+| 27 | Low      | Refactor       | OutboundConnectionManager decodes the payload a second time        |            |
+| 28 | Low      | Design         | Bounded history cannot honor "msgId must never be reused"          | Not a bug  |
+| 29 | Medium   | Test           | dqvn-fuzzer reports false failures against the current policy      |            |
 
 Design questions requiring a decision (in addition to the fix): 5, 6, 7, 13, 15, 16, 17, 18, 20, 21, 22,
 26, 28.  Recommended reading order for a designer: 17 and 18 together, then 5, then the rest.
@@ -351,14 +351,40 @@ history, routing-loop check, keepalive notification, and type dispatch.  They ha
 - On a validation failure the inbound path sends an error and keeps the link (`PeerConnection.cpp:800-808`);
   the outbound path sends an error, a goodbye, and closes (`OutboundConnectionManager.cpp:1213-1231`),
   even for a relayed third-party message.
+
+  Desired behavior: send an error and keep the link open for most cases.  send and error and goodbye when the
+  error is severe enough that the connection will not be useful afterwards.  (e.g. framing error, some header
+  errors like signature failure, etc.)
+
 - An empty frame is silently ignored inbound (`PeerConnection.cpp:272-281`) but is a framing error and
   close outbound.
+
+  Desired behavior: empty frame should be a framing error that causes connection to be closed.  When in the
+  established state, an error and goodbye message should be sent before closing.
+
 - The unexpected-pong response differs: silent close versus goodbye plus close.
+
+  Desired behavior: Use goodbye plus close.
+
 - The duplicate-versus-loop ordering is duplicated and both instances are wrong (task 8).
+
+  User decision: To be addressed in task 8, not in this change.
+
 - The handler-error code (`ERR_PAYLOAD_INVALID`) and the unhandled-type code (`ERR_UNKNOWN_MSG_TYPE`)
   are duplicated and both are questionable (tasks 12, 23).
+
+  User decision: Task 23 has been completed.  Further changes will be addressed in task 12, not in this
+  change.
+
 - Only the outbound path re-decodes payloads in helpers (task 27).
+
+  User decision: To be addressed in task 27, not in this change.
+
 - The relay callback, keepalive controller, and connection-type checks are wired differently.
+
+  User decision: there should only be one way to do it, and we should pick the most correct and robust among
+  the different ways this is accomplished.  Aspects of one or the other may be mixed if the result is a better
+  path.
 
 Every future message type and every policy change must be made twice, and a divergence is a behavioral
 bug between the dialing and listening ends of the same link.  This is the root cause of tasks 6, 7, 11,
@@ -389,17 +415,48 @@ goodbye, error) or whether those stay in the callers behind a dispatch interface
 unification, but the handlers need role-specific state (the node's caches and subscription index, the
 manager's discovery callbacks), so a typed handler interface with injected callbacks is likely cleaner.
 
+  User decision: the class should own the handlers for the above messages that are expected in the established
+  state.  Separate handlers may be needed for node-node connections vs client->node or node->client sides.
+  Function callbacks are preferred to lambdas.  (see CLAUDE.md)
+
 Be explicit that the shared layer must not touch sockets or Asio.  It must be unit-testable with fake
 callbacks.
+
+  The shared layer must not touch sockets or Asio.  It must be unit testable in an expedient manner.
 
 **Design decisions to record:**
 
 1. Location (`lib/`), and whether it is public API or an internal header under `lib/src`.
+
+   Decision: Yes, `lib/` and public API so that it can be used by node and client.
+
 2. The callback interface and who owns message objects during dispatch.
+
+   Decision: Yes to std::function typedef callbacks.  Avoid lambdas (see CLAUDE.md).  Message objects are
+   owned by the shared `EstablishedMessageHandler` layer after deserialization during `handle_frame()`.
+   Callbacks get a borrowed `const Message&` and whatever else they need.  Per-type handlers and the relay
+   callbacks can get a borrowed raw frame string as well as the borrowed Message, and may copy fields or use
+   the raw frame string, but must not retain pointers or references to either, or any members.
+   `prepare_for_relay()` must construct a *copy* of the message, modifying header fields only, and preserving
+   the payload, signature, src, dest, etc.  intact.  `prepare_for_relay()` looks at the message's semantics to
+   follow the rules for either broadcast or source route type operations.  The relay callback receives the
+   newly constructed message after the shared layer has run `prepare_for_relay()`, so it is `const` and only
+   fans out. Handlers or callbacks that throw a `ProtocolException` will initiate an error message being sent,
+   and so the `EstablishedMessageHandler` must retain the original message in order to correctly construct the
+   error reply.
+
 3. The reply/close policy matrix (see task 6) and whether it is a table in the shared code.
+
+   Decision: Yes, follow the decisions in task 6.
+
 4. Whether handler-specific logic is virtual methods on a per-role subclass or injected functions.
+
+   Decision: Handler-specific logic can be in a subclass.
+
 5. How the two roles express "src must be the peer" versus "relayed src is allowed" (the existing
    `node_to_node && !one_hop` rule).
+
+   Decision: This has been addressed is tasks 26 and 27.  Validation now depends on the message semantic type.
 
 **Sequence:** Do this after the two critical crashes (tasks 1, 2) but before or instead of the small
 policy fixes (tasks 6, 7, 8, 11, 12, 13, 14, 19, 27).  The small fixes are described independently so they
@@ -435,10 +492,10 @@ consequences depending on which end happened to dial.
 
 - Framing/decode violation (no usable message): `error_v1` when addressable, goodbye, close.
 - Semantic validation failure on a well-formed message from the peer: `error_v1`, keep the link.
-- Semantic validation failure on a relayed third-party message: drop the message, optionally
-  `error_v1` to the relaying peer with the originator's msgId, keep the link.  A relay is not the
-  originator's fault and must not kill the link.
-- Repeat offenders: rate limiting and eventual close (task 20).
+- Semantic validation failure on a relayed third-party message: do not relay the message. send `error_v1` to
+  the source id using a sourceRoute based on the seenBy list.  Reference the frame's msgId, keep the link.  A
+  relay is not the peer's fault and must not kill the link.
+- Repeat offenders: rate limiting and eventual close (task 20, Future work).
 - Internal error while handling: `ERR_INTERNAL`, keep the link unless the state is not usable.
 
 **Fix:** Change the outbound manager to match the inbound behavior for message validation failures (no
@@ -452,6 +509,8 @@ the listener.  Add a relayed case on a node-to-node link whose src is a third pa
 assert the link stays.
 
 **Related:** Task 5, task 20.
+
+User decision: The "recommended matrix" has been edited to show desired behavior.
 
 ---
 
@@ -1574,6 +1633,8 @@ independently, a restart (if persistence is chosen).  Node integration: a messag
 beyond the allowed horizon is refused with the chosen code.
 
 **Related:** Tasks 4, 8, 15, 16.
+
+Status: NOT A BUG.  This is fine.
 
 ---
 
