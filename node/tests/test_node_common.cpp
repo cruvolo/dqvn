@@ -444,7 +444,7 @@ test_network_params()
     p1p["iterations"] = 2;
     p1p["memory_mib"] = 512;
     p1p["parallelism"] = 4;
-    p1p["salt"] = "SALT_LTE_2026_OsF28YVFuHHpraRI";
+    p1p["salt"] = "SALT_LTE_2026_D11lQMfGSF22fbAU";
     p1["params"] = p1p;
     profiles.push_back(p1);
 
@@ -457,7 +457,7 @@ test_network_params()
     p2p["iterations"] = 3;
     p2p["memory_mib"] = 512;
     p2p["parallelism"] = 4;
-    p2p["salt"] = "SALT_EQ_2027_oc1TA4DMVWazMjFV";
+    p2p["salt"] = "SALT_EQ_2027_RepokpPuEqrbBn63";
     p2["params"] = p2p;
     profiles.push_back(p2);
 
