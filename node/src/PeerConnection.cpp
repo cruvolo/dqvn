@@ -1972,6 +1972,13 @@ PeerConnection::send_message(const Message& msg,
 
     try {
         msg.validate_outgoing(node_.id(), signing_key, max_clock_skew_);
+
+        // The frame-level rules cannot see which peer this connection is
+        // talking to; a one-hop message must be addressed to that peer (with
+        // the greeting's "*" when it is not known yet).  This is the second
+        // layer the dest rule needs, and a failure is as fatal as the rest of
+        // this validation: the frame cannot reach the component it names.
+        msg.validate_dest_to_peer(remote_id_);
     } catch (const ProtocolException& e) {
         const dqvn::ConnectionType kind = peer_type();
         std::ostringstream diag;

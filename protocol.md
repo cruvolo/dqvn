@@ -225,8 +225,8 @@ consistent with it.  The rules apply to a frame a component receives and to one 
   `nodeDiscoveryResp_v1`, `subscribeReq_v1`, `subscribeResp_v1`): `dest` must name the component the message
   is addressed to.  A one-hop message received by a component other than the one it names is refused with
   `ERR_ID_INVALID`, and one must not be sent with `dest` `*`.  The one exception is a hello: a listening node
-  sends its hello on accept before it has read the peer's hello, so it does not know the peer's id yet and may
-  use `*`.  A component receiving a hello accepts `dest` `*` or its own id.
+  sends its hello on accept before it has read the peer's hello, so it does not know the peer's id yet and
+  uses `*`.
 * **Source route** (`error_v1`, future): `dest` names the final recipient, which may be a node or a client,
   and must not be `*`.  When `sourceRoute` is non-empty:
   * the first entry is the current hop, the following entries are the remaining hops in order, and the last
@@ -440,11 +440,11 @@ other problem.  Uses source routing.
 | 106 | `ERR_NONCE_MISSING`        | nonce field is empty or absent |
 | 107 | `ERR_SIGNATURE_MISMATCH`   | signature does not match source key |
 | 108 | `ERR_PAYLOAD_INVALID`      | payload semantic validation failed |
-| 109 | `ERR_SRC_MISMATCH`         | src is not the peer on the connection, a relayed src names the local id, or an outgoing hello's src is not the sending component |
+| 109 | `ERR_SRC_MISMATCH`         | src is not the peer on the connection, a relayed src names the local id, or an outgoing one-hop message's src is not the sending component |
 | 110 | `ERR_MESSAGEID_INVALID`    | msgId is malformed (see "Header") or was already seen (duplicate or replay) |
 | 111 | `ERR_NONCE_INVALID`        | nonce is not base64 of 16 bytes or was already seen |
 | 112 | `ERR_SEENBY_INVALID`       | seenBy is absent, empty, does not start with src, or its last entry is not the peer the message arrived from |
-| 113 | `ERR_ID_INVALID`           | an id is malformed, or a hello's payload id and header src disagree |
+| 113 | `ERR_ID_INVALID`           | an id is malformed, dest breaks the message's delivery rule (a broadcast with a concrete dest, a one-hop message addressed elsewhere), or a hello's payload id and header src disagree |
 | 114 | `ERR_ID_TYPE_MISMATCH`     | a valid id names the wrong kind of component here |
 | 115 | `ERR_ROUTE_INVALID`        | source route has a loop, last entry doesn't match dest, or is null on a source-routed message |
 | 116 | `ERR_ROUTE_UNAVAIL`        | the next peer in the source route is not available from this node |

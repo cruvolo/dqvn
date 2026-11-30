@@ -482,6 +482,23 @@ namespace dqvn
                                const crypto::KeyPair* signing_key,
                                int max_clock_skew = 60) const;
 
+        // Check that a one-hop message is addressed to the component at the other end of the connection it is
+        // about to travel on.  The frame-level rules (validate_dest_and_route()) can only see `dest`; the
+        // connection knows which peer it is talking to, and a one-hop message terminates at that peer, so its
+        // `dest` must name it.  Broadcast and source-routed messages are not constrained here: a broadcast
+        // names `*` and a source-routed message names its final recipient, neither of which is the peer at the
+        // other end of this link.
+        //
+        // `peer_id` is the id the connection's hello established.  When it is empty the peer has not identified
+        // itself yet, which is the case only for a listening node's greeting hello: it is sent on accept before
+        // the peer is known, and it is the one one-hop frame that names the wildcard instead.  Every other
+        // one-hop frame is refused unless `dest` equals `peer_id`.
+        //
+        // Throws ProtocolException(ERR_ID_INVALID) on a mismatch.  Like validate_outgoing(), a failure means
+        // this component is about to send a frame the connection cannot deliver to the component it is talking
+        // to; the caller treats it as fatal.
+        void validate_dest_to_peer(const std::string& peer_id) const;
+
         // Record this message's id and nonce as seen, so a repeat of either is
         // refused.  A repeat within the tracked window throws
         // ProtocolException(ERR_MESSAGEID_INVALID) or (ERR_NONCE_INVALID)

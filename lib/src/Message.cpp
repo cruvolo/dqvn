@@ -1533,19 +1533,27 @@ Message::validate_outgoing(const std::string& local_id,
 {
     const bool locally_originated = header_.src == local_id;
 
-    // A hello is the sender's own identity claim: it names the component, carries
-    // the key that signed it, and is answered on the connection it arrived on.
-    // It is never relayed, so an outgoing hello whose src is another component is
-    // a frame this component must not send.  Refusing it here also closes the one
-    // gap the relay path leaves open: a relayed message whose originator key is
-    // unknown has its signature taken on the peer's word, which must never be
-    // true of a hello.
-    if (payload_->is_hello() && !locally_originated) {
+    // A one-hop message is addressed to the peer at the other end of the
+    // connection and terminates there: nothing may relay it, so nothing but
+    // this component may have written it.  A frame claiming another
+    // component's id therefore cannot belong on this path, and that is checked
+    // before the id grammar: a malformed src is not this component either.  On
+    // the receive side the connection reports the same code for a one-hop
+    // frame whose src is not its peer, so both ends of a link agree.
+    //
+    // Refusing it here also closes the one gap the relay path leaves open: a
+    // relayed message whose originator key is unknown has its signature taken
+    // on the peer's word, which must never be true of a one-hop message.
+    // Broadcast and source-routed messages are relayed by design and keep the
+    // src their originator signed.  The value is rendered, not logged raw: on
+    // the refused path it came from a peer.
+    if (payload_->semantics() == MessageSemantics::one_hop && !locally_originated) {
         throw ProtocolException(
             ERR_SRC_MISMATCH,
-            "a " + payload_->msg_type() + " hello must name the sending component "
-            "\"" + local_id + "\" as src, not \"" + header_.src
-            + "\"; a hello is never relayed");
+            "a " + payload_->msg_type() + " one-hop message must name the sending "
+            "component \"" + local_id + "\" as src, not \""
+                + render_untrusted(header_.src)
+                + "\"; a one-hop message is never relayed");
     }
 
     // The structural checks every message must pass.  The wall-clock checks apply to a message this component
@@ -1736,6 +1744,35 @@ Message::validate_common(int max_clock_skew, bool check_clock) const
     const std::string verr = payload_->validate();
     if (!verr.empty()) {
         throw ProtocolException(ERR_PAYLOAD_INVALID, verr);
+    }
+}
+
+void
+Message::validate_dest_to_peer(const std::string& peer_id) const
+{
+    if (payload_->semantics() != MessageSemantics::one_hop)
+        return;
+
+    // A one-hop message terminates at the peer this connection is talking to,
+    // so dest must name it.  The frame-level check (validate_dest_and_route())
+    // cannot know which peer that is; it only refuses the wildcard and, on
+    // receipt, a dest that is not the receiver.  This is the layer that knows
+    // both ends.
+    //
+    // A listening node sends its greeting on accept before the peer has read
+    // (or even sent) a hello, so it does not know the peer's id: that frame,
+    // and only that frame, names the wildcard.  `peer_id` is empty in exactly
+    // that case, and the wildcard is the only dest it may use.
+    const std::string expected = peer_id.empty() ? std::string("*") : peer_id;
+    if (header_.dest != expected) {
+        throw ProtocolException(
+            ERR_ID_INVALID,
+            "one-hop " + payload_->msg_type() + " has dest \""
+                + render_untrusted(header_.dest)
+                + "\" but is being sent on a connection to "
+                + (peer_id.empty()
+                       ? std::string("\"*\" (the peer is not yet known)")
+                       : "\"" + peer_id + "\""));
     }
 }
 

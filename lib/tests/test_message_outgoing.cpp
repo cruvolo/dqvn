@@ -70,6 +70,21 @@ make_broadcast_message(const dqvn::ComponentState& state)
     return dqvn::Message(make_valid_qso_payload(), state, "*");
 }
 
+// A valid node hello from `state`, addressed the way a listening node's
+// greeting is: to the wildcard, because the peer has not identified itself
+// yet.  Used by the peer-dest tests.
+dqvn::Message
+make_greeting_hello(const dqvn::ComponentState& state)
+{
+    auto hello = std::make_unique<dqvn::NodeHelloPayload>();
+    hello->id = state.id();
+    hello->userAgent = "dqvn-test/1.0";
+    hello->listeningOn = {"tcp://1.2.3.4:16230"};
+    hello->publicKey = state.keypair()->public_key_pem();
+    hello->networkParams = dqvn_test::test_network_params();
+    return dqvn::Message(std::move(hello), state, "*");
+}
+
 // Re-sign `msg` with `key` over its current header fields and payload bytes.
 // Used to produce a correctly shaped signature made by the wrong key.
 void
@@ -287,6 +302,8 @@ class MessageOutgoingSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNullKeyForLocalMessageIsInternalError);
     CPPUNIT_TEST(testRelayedMessageSkipsClockChecks);
     CPPUNIT_TEST(testRelayedSignaturePresenceAndVerification);
+    CPPUNIT_TEST(testOneHopMessageCannotBeRelayed);
+    CPPUNIT_TEST(testOneHopDestMustBeThePeer);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -300,6 +317,8 @@ public:
     void testNullKeyForLocalMessageIsInternalError();
     void testRelayedMessageSkipsClockChecks();
     void testRelayedSignaturePresenceAndVerification();
+    void testOneHopMessageCannotBeRelayed();
+    void testOneHopDestMustBeThePeer();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(MessageOutgoingSuite);
@@ -323,16 +342,32 @@ MessageOutgoingSuite::testValidLocalMessageForEveryPayloadType()
 
 // src, dest, a sourceRoute entry, and a seenBy entry are each held to the id
 // grammar, whichever side originated the message.
+//
+// one-hop messages are the exception in one respect: their src must be the
+// sending component, and that is checked before the grammar, so a malformed
+// src on a one-hop frame is reported as ERR_SRC_MISMATCH -- it is not this
+// component either.  The receive side reports the same code for a one-hop
+// frame whose src is not its peer.  A relayable message (broadcast,
+// source-routed) still reports the malformed id itself.
 void
 MessageOutgoingSuite::testMalformedHeaderIdsRefused()
 {
     const dqvn::ComponentState state = make_test_state("N_node1");
 
     {
+        // One-hop: the src rule runs first and names the identity problem.
         dqvn::Message msg = make_ping_message(state);
         msg.header_mutable().src = "bad-id";
-        expect_outgoing_error(dqvn::ERR_ID_INVALID, msg, state.id(),
-                              state.keypair().get(), "malformed src");
+        expect_outgoing_error(dqvn::ERR_SRC_MISMATCH, msg, state.id(),
+                              state.keypair().get(), "malformed src (one-hop)");
+    }
+    {
+        // Relayable: no src rule applies, so the grammar is what refuses it.
+        const dqvn::ComponentState origin = make_test_state("N_origin");
+        dqvn::Message msg = make_broadcast_message(origin);
+        msg.header_mutable().src = "bad-id";
+        expect_outgoing_error(dqvn::ERR_ID_INVALID, msg, state.id(), nullptr,
+                              "malformed src (relayed)");
     }
     {
         dqvn::Message msg = make_ping_message(state);
@@ -546,4 +581,110 @@ MessageOutgoingSuite::testRelayedSignaturePresenceAndVerification()
     relayed.header_mutable().signature.clear();
     expect_outgoing_error(dqvn::ERR_SIGNATURE_MISMATCH, relayed, "N_local",
                           nullptr, "relayed empty signature");
+}
+
+// A one-hop message terminates at the peer it is addressed to, so nothing may
+// relay it: it is always the sending component's own.  A one-hop frame offered
+// for sending with another component's src is refused, whatever the message
+// type and whether or not the originator's key is known.  (A relayed message
+// whose key is unknown has only its signature's presence checked, which must
+// never be enough for a one-hop frame.)
+void
+MessageOutgoingSuite::testOneHopMessageCannotBeRelayed()
+{
+    const dqvn::ComponentState origin = make_test_state("N_origin");
+    const std::string relay_id = "N_relaynode1";
+
+    // A ping is one-hop, not a hello: the rule is about the semantics, not the
+    // handshake.  This is the frame a relay would forward: the originator's
+    // ping stamped with the relaying hop (seenBy ends with it) and signed by
+    // the originator.  It is built by hand rather than with prepare_for_relay(),
+    // whose ttl decrement would hide the src rule behind a ttl error: apart
+    // from the relaying hop the frame is well formed, signed, and has hops
+    // left, so only the one-hop src rule refuses it.
+    dqvn::Message relayed = make_ping_message(origin);
+    relayed.header_mutable().seenBy.push_back(relay_id);
+    resign_with(relayed, *origin.keypair());
+
+    // Originator key known: the signature would verify, and the frame is still
+    // refused because a one-hop message may not be relayed at all.
+    expect_outgoing_error(dqvn::ERR_SRC_MISMATCH, relayed, relay_id,
+                          origin.keypair().get(), "relayed ping");
+
+    // Originator key unknown: the relay path would check only that a signature
+    // is present, which must not be enough for a one-hop message.  Without the
+    // rule this frame passes every other check.
+    expect_outgoing_error(dqvn::ERR_SRC_MISMATCH, relayed, relay_id, nullptr,
+                          "relayed ping with an unknown key");
+
+    // The same frame sent by the component it names is accepted, so the refusal
+    // is the no-relay rule and not a defect in the frame.
+    dqvn::Message own = make_ping_message(origin);
+    CPPUNIT_ASSERT_NO_THROW(
+        (own.validate_outgoing(origin.id(), origin.keypair().get())));
+}
+
+// The connection layer knows which peer it is talking to; a one-hop message
+// must be addressed to that peer.  The one exception is a listening node's
+// greeting hello, sent on accept before the peer has identified itself: the
+// peer id is empty then, and the frame must name the wildcard.
+void
+MessageOutgoingSuite::testOneHopDestMustBeThePeer()
+{
+    const dqvn::ComponentState state = make_test_state("N_node1");
+
+    // A ping from N_node1 to N_node2, sent on the connection to N_node2.
+    dqvn::Message ping = make_ping_message(state);
+    CPPUNIT_ASSERT_EQUAL(std::string("N_node2"), ping.header().dest);
+    CPPUNIT_ASSERT_NO_THROW(ping.validate_dest_to_peer("N_node2"));
+
+    // The same frame on a connection to anyone else cannot be delivered to the
+    // component it names.
+    try {
+        ping.validate_dest_to_peer("N_node3");
+        CPPUNIT_FAIL("a one-hop message addressed to another peer was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ID_INVALID),
+                             e.error_num());
+    }
+
+    // The peer is not yet known: only the greeting's wildcard is valid, so a
+    // concrete dest here is refused too.
+    try {
+        ping.validate_dest_to_peer("");
+        CPPUNIT_FAIL("a one-hop message with a concrete dest was accepted "
+                     "before the peer was known");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ID_INVALID),
+                             e.error_num());
+    }
+
+    // The listener's greeting: dest "*" and no peer known yet.
+    dqvn::Message greeting = make_greeting_hello(state);
+    CPPUNIT_ASSERT_NO_THROW(greeting.validate_dest_to_peer(""));
+
+    // Once the peer is known, the wildcard is no longer a valid dest: the
+    // greeting is the only frame that may use it, and only before the hello.
+    try {
+        greeting.validate_dest_to_peer("N_node2");
+        CPPUNIT_FAIL("the greeting's wildcard dest was accepted on a "
+                     "connection whose peer is known");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ID_INVALID),
+                             e.error_num());
+    }
+
+    // Broadcast and source-routed messages are not addressed to the peer at the
+    // other end, so the peer makes no demand on their dest.
+    dqvn::Message broadcast = make_broadcast_message(state);
+    CPPUNIT_ASSERT_NO_THROW(broadcast.validate_dest_to_peer("N_node2"));
+
+    auto err = std::make_unique<dqvn::ErrorPayload>();
+    err->origin = state.id();
+    err->errorNum = 100;
+    err->errorMsg = "somewhere down the route";
+    dqvn::Message routed(std::move(err), state, "N_final", 0,
+                         {"N_node2", "N_final"});
+    CPPUNIT_ASSERT_NO_THROW(routed.validate_dest_to_peer("N_node2"));
+    CPPUNIT_ASSERT_NO_THROW(routed.validate_dest_to_peer(""));
 }

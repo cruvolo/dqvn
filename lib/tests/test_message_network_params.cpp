@@ -122,7 +122,6 @@ class MessageNetworkParamsSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testDetailNamesTheOffendingField);
     CPPUNIT_TEST(testWireCodeIsPayloadInvalid);
     CPPUNIT_TEST(testOutgoingHelloIsStrict);
-    CPPUNIT_TEST(testRelayedHelloRefused);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -135,7 +134,6 @@ public:
     void testDetailNamesTheOffendingField();
     void testWireCodeIsPayloadInvalid();
     void testOutgoingHelloIsStrict();
-    void testRelayedHelloRefused();
 
 private:
     // The error `np` is refused with as a nodeHello's networkParams, or an
@@ -510,56 +508,5 @@ MessageNetworkParamsSuite::testOutgoingHelloIsStrict()
                                          static_cast<int>(ERR_PAYLOAD_INVALID),
                                          e.error_num());
         }
-    }
-}
-
-void
-MessageNetworkParamsSuite::testRelayedHelloRefused()
-{
-    using namespace dqvn;
-
-    // A hello is the sender's own identity claim and is never relayed.  An
-    // outgoing hello whose src is another component is refused as
-    // ERR_SRC_MISMATCH (109) even when the originator's key is supplied and the
-    // signature verifies: the relay path is exactly where an unknown key would
-    // leave a hello unchecked, so the frame must never get that far.
-    const ComponentState origin = make_test_state("N_originhello");
-    const std::string relay_id = "N_relaynode1";
-
-    auto payload =
-        std::make_unique<NodeHelloPayload>(valid_hello_for(origin.id()));
-    Message msg(std::move(payload), origin, "*");
-
-    // Relayed a hop, the frame names its originator as src, not this node.
-    msg.prepare_for_relay(relay_id);
-    CPPUNIT_ASSERT_EQUAL(origin.id(), msg.header().src);
-    CPPUNIT_ASSERT_EQUAL(relay_id, msg.header().seenBy.back());
-
-    // Known originator key: the signature would verify, and the frame is still
-    // refused because a hello may not be relayed at all.
-    try {
-        msg.validate_outgoing(relay_id, origin.keypair().get(), 3600);
-        CPPUNIT_FAIL("a relayed nodeHello_v1 passed outgoing validation");
-    } catch (const ProtocolException& e) {
-        CPPUNIT_ASSERT_EQUAL(static_cast<int>(ERR_SRC_MISMATCH), e.error_num());
-    }
-
-    // Unknown originator key: the relay would otherwise check only that a
-    // signature is present, which must not be enough for a hello.
-    try {
-        msg.validate_outgoing(relay_id, nullptr, 3600);
-        CPPUNIT_FAIL("a relayed nodeHello_v1 with an unknown key passed "
-                     "outgoing validation");
-    } catch (const ProtocolException& e) {
-        CPPUNIT_ASSERT_EQUAL(static_cast<int>(ERR_SRC_MISMATCH), e.error_num());
-    }
-
-    // The same frame sent by the component it names is accepted, so the refusal
-    // is the relay rule and not a defect in the frame.
-    {
-        auto own = std::make_unique<NodeHelloPayload>(valid_hello_for(origin.id()));
-        const Message local(std::move(own), origin, "*");
-        CPPUNIT_ASSERT_NO_THROW(
-            local.validate_outgoing(origin.id(), origin.keypair().get(), 3600));
     }
 }

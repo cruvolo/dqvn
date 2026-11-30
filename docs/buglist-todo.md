@@ -1466,12 +1466,22 @@ listener's order.
 through `validate()`: a node whose configuration leaves the set empty fails its own hello validation instead
 of advertising a network it cannot use, so `node/tests/test_node_common.cpp:write_quiet_logging_config()`
 (written before) now builds its "test" network from `test_network_params()`, and the client's fake node in
-`client/tests/test_client.cpp` advertises the profile its configuration carries. Separately, a hello is
-refused when sent for another component: `validate_outgoing()` reports `ERR_SRC_MISMATCH` (109) for an
-outgoing `nodeHello_v1`/`clientHello_v1` whose `src` is not the local id. A hello is the sender's own identity
-claim and is never relayed, and this closes the relay path's gap where an unknown originator key leaves the
-signature unchecked. `protocol.md` ("Node Hello", "Client Hello", the 109 row) states the required shape, both
-codes, and the no-relay rule.
+`client/tests/test_client.cpp` advertises the profile its configuration carries. Separately, a one-hop message
+offered for sending with another component's `src` is refused with `ERR_SRC_MISMATCH` (109): a one-hop message
+terminates at its recipient and is never relayed, and this closes the relay path's gap where an unknown
+originator key leaves the signature unchecked. The rule is the payload's semantics, not the hello flag, so it
+covers every one-hop type; it runs before the id grammar (a malformed src is not this component either), which
+is the order the receive side already used.
+
+The send side also gained the destination half of the one-hop rule. `Message::validate_dest_to_peer()` (new)
+refuses a one-hop frame whose `dest` is not the peer of the connection it is being sent on, with
+`ERR_ID_INVALID` (113); both `PeerConnection::send_message()` and `OutboundConnectionManager::send_message()`
+call it after `validate_outgoing()`, in the same fatal-on-failure path. The frame-level rules could only see
+`dest`; the connection is the layer that knows the peer. The single exception is the listening node's greeting
+hello, sent on accept before the peer has identified itself: with no peer known, the only valid dest is `*`,
+which is what that frame uses. This replaces the earlier hello-only form of both rules. `protocol.md`
+("Routing semantics and `dest`", "Node Hello", "Client Hello", the 109 and 113 rows) states the required
+shape, both codes, and the no-relay and peer-addressing rules.
 
 Tests: new `lib/tests/test_message_network_params.cpp` (ten cases: absent, null, empty object, non-object,
 each required field missing/retyped, the empty profile set, malformed profile, acceptance of well-formed and
@@ -1479,9 +1489,16 @@ of extra fields, the wire code through `deserialize()` + the validators, and the
 `testHelloMalformedNetworkParamsSendsErrorV1` and the updated `testHelloMissingNetworkParamsSendsErrorV1` (now
 108, was 200) in `test_connection_manager_handshake.cpp`, and a new `NodeHelloNetworkParamsSuite` in
 `node/tests/test_node_hello_network_params.cpp` (six refusals asserted in full -- silent close, logged
-reason, nothing pinned or established, node still serving -- plus an acceptance case). The fuzzer's four
+reason, nothing pinned or established, node still serving -- plus an acceptance case). The one-hop src and
+peer-dest rules are pinned in `test_message_outgoing.cpp`: `testOneHopMessageCannotBeRelayed()` offers a
+relayed, correctly signed ping with the originator's key known and unknown, and `testMalformedHeaderIdsRefused()`
+now pairs a malformed one-hop src (109, the src rule runs first) with a malformed relayed src (113, the
+grammar); `testOneHopDestMustBeThePeer()` covers the new `validate_dest_to_peer()` -- addressed to the peer,
+addressed elsewhere, the greeting's `*` with no peer known, the wildcard refused once the peer is known, and
+the broadcast/source-routed frames it does not constrain. The connection-layer call is covered by every
+existing node and client integration test, all of which send one-hop replies through it. The fuzzer's four
 networkParams rows moved from `HE_ERROR 200` to `HE_SILENT`, which is the listener's hello refusal policy.
-`make clean && make -j16` is clean and every suite passes: lib 733, node 176, client 42.
+`make clean && make -j16` is clean and every suite passes: lib 734, node 176, client 42.
 
 ---
 
