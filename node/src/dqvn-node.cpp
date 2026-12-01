@@ -786,6 +786,7 @@ main(int argc, char* argv[])
                                 cfg.node_pong_timeout(),
                                 cfg.node_max_nodes(),
                                 cfg.node_max_clients(),
+                                cfg.node_max_ttl(),
                                 cfg.node_write_queue_max_bytes(),
                                 cfg.node_write_queue_max_frames(),
                                 listen_addr, listen_port);
@@ -841,55 +842,25 @@ main(int argc, char* argv[])
         // on a connection this node accepted or one it dialed.  Client
         // connections are not relay targets, and neither is the connection the
         // message arrived on: its peer is in seenBy.
-        // The node's configured TTL ceiling, read once: a relayed message may
-        // leave this node with at most max_ttl - 1, so a message that arrives
-        // with an oversized TTL (a peer running a larger budget, or a forged
-        // one) cannot flood the mesh.  0 disables the ceiling.
-        const int relay_max_ttl = cfg.node_max_ttl();
+        //
+        // The message arrives already prepared for the next hop: the shared
+        // EstablishedMessageHandler in the receiving connection has decremented
+        // the ttl (clamped to the node's configured ceiling), appended this
+        // node's id to seenBy, and dropped any message with no hops left, so
+        // this handler only fans it out.  It is const, and the fan-out below
+        // only sends it.
         auto relay_handler =
-            [&outbound_mgr, node_state, &server, relay_max_ttl]
-            (dqvn::Message& msg)
+            [&outbound_mgr, &server]
+            (const dqvn::Message& msg)
             {
-                // Check TTL before preparing for the next hop.
-                if (msg.header().ttl <= 0)
-                    return;
+                // Build the exclusion set from seenBy (including the hop the
+                // sender just added) so no peer receives the same message
+                // twice, and the connection it arrived on is skipped.
+                std::set<std::string> exclude;
+                for (const auto& id : msg.header().seenBy)
+                    exclude.insert(id);
 
-                // Drop a message whose seenBy already names this node: it has
-                // traveled a routing loop and must not be forwarded again.
-                // prepare_for_relay() appends the local id unconditionally, so
-                // relaying it here would record a loop as a legitimate hop.
-                if (msg.has_seen(node_state->id())) {
-                    Log::debug() << "dropping looped " << msg.header().msgType
-                                 << " " << msg.header().msgId << " from "
-                                 << msg.header().src << ": " << node_state->id()
-                                 << " is already in seenBy";
-                    return;
-                }
-
-                // Reduce an oversized TTL to the configured maximum (logging a
-                // warning), decrement for this hop, and append this node's id
-                // to seenBy unconditionally.  The original signature remains
-                // valid: ttl and seenBy are not in the signature input per
-                // protocol.md.
                 try {
-                    msg.prepare_for_relay(node_state->id(), relay_max_ttl);
-
-                    // A message that arrived with ttl 1 has no hops left after the
-                    // decrement above.  The message may still be consumed locally,
-                    // but it must not be forwarded: validate_* rejects a ttl of 0.
-                    if (msg.header().ttl <= 0) {
-                        Log::debug() << "not forwarding " << msg.header().msgType
-                                     << " " << msg.header().msgId << " from "
-                                     << msg.header().src << ": no ttl remaining";
-                        return;
-                    }
-
-                    // Build exclusion set from seenBy (including the hop we
-                    // just added) so no peer receives the same message twice.
-                    std::set<std::string> exclude;
-                    for (const auto& id : msg.header().seenBy)
-                        exclude.insert(id);
-
                     // Relay to the nodes this node accepted connections from.
                     server.relay_to_all_inbound_nodes(msg, exclude);
                     // Relay to the nodes this node dialed.

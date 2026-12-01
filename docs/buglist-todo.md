@@ -29,15 +29,15 @@ patch.
 | 2  | Critical | Bug            | Error/goodbye to an invalid peer id terminates the node            | Fixed      |
 | 3  | High     | Bug            | Inbound clientHello_v1 bypasses signature and payload validation   | Fixed      |
 | 4  | High     | Bug            | Hellos are not recorded, so a captured hello can be replayed       | Fixed      |
-| 5  | High     | Refactor/Design| Unify established-state message handling (inbound and outbound)    |            |
-| 6  | High     | Bug+Design     | Inbound keeps the link after validation failure; outbound closes   |            |
-| 7  | High     | Bug+Design     | An invalid error_v1 is answered with an error_v1                   |            |
-| 8  | High     | Bug            | remember_as_seen before has_seen lets seenBy poison the history    |            |
+| 5  | High     | Refactor/Design| Unify established-state message handling (inbound and outbound)    | Done       |
+| 6  | High     | Bug+Design     | Inbound keeps the link after validation failure; outbound closes   | Fixed      |
+| 7  | High     | Bug+Design     | An invalid error_v1 is answered with an error_v1                   | Fixed      |
+| 8  | High     | Bug            | remember_as_seen before has_seen lets seenBy poison the history    | Fixed      |
 | 9  | High     | Bug            | Outbound handshake failures other than 203 are not reported        | Fixed      |
 | 10 | High     | Test           | Extend dqvn-fuzzer: hello content mutation, replay, policy cases   | Done       |
-| 11 | Medium   | Bug            | Empty frame in established state is silently ignored inbound       |            |
-| 12 | Medium   | Bug            | Known-but-unexpected types report ERR_UNKNOWN_MSG_TYPE             |            |
-| 13 | Medium   | Design         | Unexpected pong id: define the policy and the error code           |            |
+| 11 | Medium   | Bug            | Empty frame in established state is silently ignored inbound       | Fixed      |
+| 12 | Medium   | Bug            | Known-but-unexpected types report ERR_UNKNOWN_MSG_TYPE             | Fixed      |
+| 13 | Medium   | Design         | Unexpected pong id: define the policy and the error code           | Done       |
 | 14 | Medium   | Bug            | Oversized frames and read errors skip the protocol's error_v1      | Fixed      |
 | 15 | Medium   | Bug+Design     | nonce is checked only for emptiness, not base64 or 16 bytes        | Fixed      |
 | 16 | Medium   | Bug+Design     | msgId is never validated; signature input separators unguarded     | Fixed      |
@@ -51,7 +51,7 @@ patch.
 | 24 | Low      | Bug            | Decoded payload is not required to be a JSON object                | Fixed      |
 | 25 | Low      | Bug            | Non-array sourceRoute/seenBy is silently discarded                 | Fixed      |
 | 26 | Low      | Bug+Design     | networkParams requirement lives only in the consumers              | Fixed      |
-| 27 | Low      | Refactor       | OutboundConnectionManager decodes the payload a second time        |            |
+| 27 | Low      | Refactor       | OutboundConnectionManager decodes the payload a second time        | Done       |
 | 28 | Low      | Design         | Bounded history cannot honor "msgId must never be reused"          | Not a bug  |
 | 29 | Medium   | Test           | dqvn-fuzzer reports false failures against the current policy      |            |
 
@@ -472,6 +472,29 @@ connection dispositions, and callback sequences.  Keep the node-only suite as in
 
 **Related:** Tasks 6, 7, 8, 11, 12, 13, 14, 19, 20, 27.
 
+***Status:*** DONE -- `dqvn::EstablishedMessageHandler`
+(`lib/include/EstablishedMessageHandler.h`, `lib/src/EstablishedMessageHandler.cpp`) is now the one
+implementation of the established-state receive pipeline, used by `node::PeerConnection` (listening
+side) and `dqvn::OutboundConnectionManager` (dialing side).  It owns deserialize disposition, the
+`src` rules (including "relayed frame may not name the local id"), key resolution, validation, the
+loop/duplicate ordering, keepalive notification, per-type dispatch, handler-exception
+classification, and the reply/close policy; the callers own transport, connection state, and their
+role-specific side effects, supplied as `std::function` callbacks bound to their own member functions
+(no lambdas).  It touches no socket and no Asio object, so it is driven directly from a new
+table-driven lib test (`lib/tests/test_established_handler.cpp`, 27 cases).  Rolled in: task 6 (the
+reply/close matrix, below), task 7 (`is_reply_message_type()` consulted in one `reply_error()`
+chokepoint), task 8 (loop check moved before `remember_as_seen()`), task 11 (empty frame is a framing
+violation), task 12 (`ERR_UNEXPECTED_MSG_TYPE`, 206, for a known type in the wrong context), task 13
+(unexpected pong: goodbye plus close), and task 27 (the dialer's `handle_nodeDiscoveryResp()` and
+`parse_hello_response()` now use the typed payload instead of re-decoding `header.payload`).  The
+already-completed task 19 (relayed src spoofing) and task 23 (`run_message_handler`) moved into the
+shared pipeline unchanged.  Supporting changes: `MsgPayload::clone()` on every payload and a `Message`
+copy constructor/assignment, so the relay works on a prepared copy while the original stays intact for
+the error reply; a `std::function` overload of `run_message_handler()`; and the relay callback type is
+now `const Message&` (the shared layer prepares the message, so the node's relay handler only fans
+out).  Design decisions recorded in `protocol.md` ("Established connection errors") and
+`docs/plan-task5-established-handler.md`.  Every existing suite passes: lib 761, node 176, client 42.
+
 ---
 
 ### 6. Inbound keeps the link after a validation failure; outbound closes it
@@ -512,6 +535,8 @@ assert the link stays.
 
 User decision: The "recommended matrix" has been edited to show desired behavior.
 
+***Status:*** DONE
+
 ---
 
 ### 7. An invalid error_v1 is answered with an error_v1
@@ -550,6 +575,8 @@ assert it is logged and not answered (existing behavior).  Send a duplicate `err
 existing silent drop still holds.
 
 **Related:** Task 5, task 13.
+
+***Status:*** DONE
 
 ---
 
@@ -603,6 +630,8 @@ too costly; the integration test is preferred because it pins the dispatcher ord
 **Fuzzer:** Hard to target; a unit test is the right cover.
 
 **Related:** Task 5, task 19, task 28.
+
+***Status:*** DONE
 
 ---
 
@@ -756,6 +785,8 @@ and the chosen code.
 
 **Fuzzer:** Task 10, item 3.
 
+***Status:*** DONE
+
 ---
 
 ### 12. Known-but-unexpected message types report ERR_UNKNOWN_MSG_TYPE
@@ -787,6 +818,8 @@ confirm there are no more.
 **Fuzzer:** Task 10, item 3.
 
 **Related:** Task 5.
+
+***Status:*** DONE
 
 ---
 
@@ -821,6 +854,8 @@ a wrong id (0, random, an old id).  Assert the chosen wire behavior and that the
 **Fuzzer:** Task 10, item 3.
 
 **Related:** Tasks 5, 7.
+
+***Status:*** DONE
 
 ---
 
@@ -1591,6 +1626,8 @@ parse.
 
 **Related:** Task 5 (may subsume), task 26.
 
+***Status:*** DONE
+
 ---
 
 ### 28. Bounded history cannot honor "msgId must never be reused"
@@ -1687,6 +1724,46 @@ go from 0/23 to all pass, the HE_ACCEPT cases and the nonce case must pass, and 
 must be exactly the documented open-item set.  The node and library suites are unaffected.
 
 **Related:** Tasks 6, 7, 8, 10, 11, 12, 15, 17, 25.
+
+***Update after task 5 (the established-state unification landed):*** The node and library suites pass;
+what is stale now is the fuzzer's established-state expectations.  Every case in `test_established_policy`
+must be re-derived from the single policy task 5 implemented in `lib/src/EstablishedMessageHandler.cpp`
+and recorded in `protocol.md` ("Established connection errors").  Concretely:
+
+* **Cases 1 and 2** (`:3575`, `:3594`), both `expect_no_reply_keep_link()`: an error_v1 is still never
+  answered with an error_v1 (task 7), but the failure is classified by the shared pipeline, and 107/109
+  means the peer is not who it claims to be, so the connection ends.  These need a new helper -- "no
+  error_v1, a goodbye_v1 with `shouldReconnect` false, link dead" -- for example
+  `expect_goodbye_only_close()`.  Case 2 is pinned to `SK_CLIENT` for exactly this reason and is the one
+  that produces 109; do not expect it on a node-to-node link, where a source-routed error_v1 with a
+  third-party `src` is relayable and the frame is accepted and logged instead.
+* **Case 3** (`:3603`), `expect_silent_close()`: task 5 chose goodbye plus close for an unexpected pong
+  id.  Same new helper.
+* **Cases 6 and 7** (`:3650`, `:3660`), `expect_error_keep_link({5})`: a wrong-typed `seenBy` or
+  `sourceRoute` fails `MsgHeader::from_json()`, that is, `deserialize()`, so it is a decode violation
+  and not a semantic one: `expect_error_then_close({5})`.
+* **Case 16** (`:3778`) does not test what it says.  Its poisoned `seenBy` is `{node_id, who.id}`, but
+  `validate_common()` requires `seenBy.front() == src`, so validation refuses the frame with
+  `ERR_SEENBY_INVALID` (112) before the loop check runs and the history is left untouched for the wrong
+  reason.  Splice the local id in the middle instead (`{who.id, node_id, who.id}`): the frame then
+  validates, `has_seen(local)` fires, it is dropped with no error_v1, and the genuine copy that follows
+  is answered with a pong.  Task 8's own test recipe above has the same flaw and should be fixed with it.
+
+Already correct under the new policy, so leave them alone: case 0 (empty frame, `{3, 7}` then close; the
+node now answers 7), case 4 (known type in the wrong context, `{206}`, keep), case 5 (oversized,
+`{7}`, close), cases 8-13 (nonce, keep), case 14 (malformed msgId, `{110}`, keep), case 15 (broadcast
+with a concrete dest, `{5, 109, 113}`, keep), and cases 17-18 (non-object and frame-level parse
+failures, `{7}`, close).
+
+The paragraph above listing "remaining failures ... not fuzzer bugs" is now empty: tasks 6, 7, 8, 11
+and 12 all landed with task 5, so an established-state case that still fails is a real defect or new
+drift, not a documented open item.  Re-derive the list against the current tree and record the new
+baseline (seed, duration, total, per-category counts) in `docs/fuzzer-failures.md`, so the next
+regression is distinguishable from the known set.
+
+Unaffected by task 5: every hello-path item above (the greeting id and `link_answers_ping()` wildcard,
+the nonce-whitespace case, and the two `kHelloMutations` rows) is handshake behavior, and task 5
+changed only the established state.
 
 ---
 

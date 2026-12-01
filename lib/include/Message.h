@@ -79,6 +79,15 @@ namespace dqvn
     // version.
     bool is_valid_msg_id(const std::string& msg_id);
 
+    // True when `msg_type` names a message that is itself a reply.  An
+    // error_v1 answers a request; answering an error_v1 with another error_v1
+    // would let two components trade replies forever, so the established-state
+    // handler consults this on every failure path that would otherwise send an
+    // error_v1 and drops the frame instead (protocol.md, "Error").  goodbye_v1
+    // is not a reply in this sense: it ends a connection rather than answering
+    // a request.
+    bool is_reply_message_type(const std::string& msg_type);
+
     // Abstract base for every message payload type.  Subclasses implement
     // msg_type() (the wire-format msgType string), semantics() (how the message
     // is routed), is_hello() (for the nodeHello_v1/clientHello_v1 handshake
@@ -96,6 +105,13 @@ namespace dqvn
         // peer's id yet; no other one-hop message may.  See Message's dest
         // rules.
         virtual bool is_hello() const { return false; }
+
+        // Deep-copy this payload.  Every concrete payload is copyable, so an
+        // override is always std::make_unique<Concrete>(*this).  Message's copy
+        // constructor is built on this: the established-state handler takes a
+        // copy of a received message to hand to the relay (which mutates header
+        // fields only) while keeping the original intact for the error reply.
+        virtual std::unique_ptr<MsgPayload> clone() const = 0;
 
         // Serialize the payload fields to a JSON object.
         virtual nlohmann::json to_json() const = 0;
@@ -121,6 +137,7 @@ namespace dqvn
         std::string msg_type() const override { return "nodeHello_v1"; }
         MessageSemantics semantics() const override { return MessageSemantics::one_hop; }
         bool is_hello() const override { return true; }
+        std::unique_ptr<MsgPayload> clone() const override { return std::make_unique<NodeHelloPayload>(*this); }
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
@@ -149,6 +166,7 @@ namespace dqvn
         std::string msg_type() const override { return "clientHello_v1"; }
         MessageSemantics semantics() const override { return MessageSemantics::one_hop; }
         bool is_hello() const override { return true; }
+        std::unique_ptr<MsgPayload> clone() const override { return std::make_unique<ClientHelloPayload>(*this); }
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
@@ -166,6 +184,7 @@ namespace dqvn
     public:
         std::string msg_type() const override { return "ping_v1"; }
         MessageSemantics semantics() const override { return MessageSemantics::one_hop; }
+        std::unique_ptr<MsgPayload> clone() const override { return std::make_unique<PingPayload>(*this); }
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
@@ -180,6 +199,7 @@ namespace dqvn
     public:
         std::string msg_type() const override { return "pong_v1"; }
         MessageSemantics semantics() const override { return MessageSemantics::one_hop; }
+        std::unique_ptr<MsgPayload> clone() const override { return std::make_unique<PongPayload>(*this); }
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
@@ -194,6 +214,7 @@ namespace dqvn
     public:
         std::string msg_type() const override { return "error_v1"; }
         MessageSemantics semantics() const override { return MessageSemantics::source_route; }
+        std::unique_ptr<MsgPayload> clone() const override { return std::make_unique<ErrorPayload>(*this); }
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
@@ -211,6 +232,7 @@ namespace dqvn
     public:
         std::string msg_type() const override { return "goodbye_v1"; }
         MessageSemantics semantics() const override { return MessageSemantics::one_hop; }
+        std::unique_ptr<MsgPayload> clone() const override { return std::make_unique<GoodbyePayload>(*this); }
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
@@ -228,6 +250,8 @@ namespace dqvn
     public:
         std::string msg_type() const override { return "nodeDiscoveryReq_v1"; }
         MessageSemantics semantics() const override { return MessageSemantics::one_hop; }
+        std::unique_ptr<MsgPayload> clone() const override
+        { return std::make_unique<NodeDiscoveryReqPayload>(*this); }
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
@@ -267,6 +291,8 @@ namespace dqvn
     public:
         std::string msg_type() const override { return "nodeDiscoveryResp_v1"; }
         MessageSemantics semantics() const override { return MessageSemantics::one_hop; }
+        std::unique_ptr<MsgPayload> clone() const override
+        { return std::make_unique<NodeDiscoveryRespPayload>(*this); }
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
@@ -281,6 +307,7 @@ namespace dqvn
     public:
         std::string msg_type() const override { return "subscribeReq_v1"; }
         MessageSemantics semantics() const override { return MessageSemantics::one_hop; }
+        std::unique_ptr<MsgPayload> clone() const override { return std::make_unique<SubscribeReqPayload>(*this); }
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
@@ -296,6 +323,8 @@ namespace dqvn
     public:
         std::string msg_type() const override { return "subscribeResp_v1"; }
         MessageSemantics semantics() const override { return MessageSemantics::one_hop; }
+        std::unique_ptr<MsgPayload> clone() const override
+        { return std::make_unique<SubscribeRespPayload>(*this); }
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
@@ -310,6 +339,7 @@ namespace dqvn
     public:
         std::string msg_type() const override { return "qso_v1"; }
         MessageSemantics semantics() const override { return MessageSemantics::broadcast; }
+        std::unique_ptr<MsgPayload> clone() const override { return std::make_unique<QsoPayload>(*this); }
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
@@ -340,6 +370,7 @@ namespace dqvn
     public:
         std::string msg_type() const override { return "qsl_v1"; }
         MessageSemantics semantics() const override { return MessageSemantics::broadcast; }
+        std::unique_ptr<MsgPayload> clone() const override { return std::make_unique<QslPayload>(*this); }
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;
@@ -379,6 +410,19 @@ namespace dqvn
         // malformed frame, unknown msgType, bad base64, or missing payload
         // fields.  Does NOT verify the signature -- call verify() separately.
         static Message deserialize(const std::string& frame);
+
+        // Deep copy.  The header and the decoded payload bytes are copied
+        // verbatim and the payload object is cloned, so the copy is
+        // independent of the original.  Needed by the established-state
+        // handler, which relays a copy of a received message (mutating header
+        // fields only) while keeping the original intact for the error reply.
+        // The move operations are declared too, because a user-declared copy
+        // constructor suppresses the implicit ones and a moved-from message is
+        // cheaper to build than a cloned one.
+        Message(const Message& other);
+        Message& operator=(const Message& other);
+        Message(Message&& other) noexcept = default;
+        Message& operator=(Message&& other) noexcept = default;
 
         // Serialize to wire format: compact JSON + LF.
         std::string serialize() const;

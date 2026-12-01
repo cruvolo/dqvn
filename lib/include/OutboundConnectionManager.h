@@ -6,6 +6,7 @@
 #define DQVN_OUTBOUNDCONNECTIONMANAGER_H
 
 #include "ComponentState.h"
+#include "EstablishedMessageHandler.h"
 #include "KeepaliveController.h"
 #include "Message.h"
 #include "PeerCache.h"
@@ -214,10 +215,12 @@ public:
     // Callback type for relaying a broadcast message received on this
     // connection to the node's other connections.  Mirrors the inbound
     // PeerConnection callback: a node that receives a broadcast message on a
-    // link it dialed relays it onward just as it does for one it accepted.
-    // The message is passed as mutable so the relay can modify the header
-    // fields (TTL, seenBy, sourceRoute).
-    using RelayCallback = std::function<void(Message& msg)>;
+    // link it dialed relays it onward just as it does for one it accepted.  The
+    // message has already been prepared for the next hop by the shared
+    // EstablishedMessageHandler (ttl decremented, this component appended to
+    // seenBy, this component popped from the head of sourceRoute), so the
+    // callback only fans it out; it is const and must not be retained.
+    using RelayCallback = std::function<void(const Message& msg)>;
 
     // Set the bound on what may be queued for this connection's socket while
     // a write is in flight (see WriteQueue).  Frames already queued are
@@ -250,6 +253,13 @@ public:
     // callback (a client, which does not relay) such a message is logged and
     // otherwise ignored.
     void set_relay_callback(RelayCallback cb);
+
+    // Set the ceiling on the ttl of a relayed message (the node's configured
+    // node.maxTtl).  The shared established handler reduces an inbound ttl
+    // above this to `ttl - 1` before the message leaves, so a peer running a
+    // larger budget cannot flood the mesh.  0 disables the ceiling.  Must be
+    // set before start(); the default is 0.
+    void set_max_ttl(int ttl);
 
     // Callback invoked when a nodeDiscoveryResp_v1 has been received on the
     // established connection and its entries have been merged into the peer
@@ -383,6 +393,22 @@ private:
     // Dispatch an established-state message by type, logging unhandled types
     // at debug level.
     void dispatch_established(const std::string& line);
+
+    // Build the shared EstablishedMessageHandler for this connection once the
+    // handshake has completed.  The handler owns the established-state receive
+    // pipeline; this class supplies transport callbacks and its role-specific
+    // handlers (discovery response, subscription response).
+    void create_established_handler();
+
+    // send_message() without the optional write callback, for use as an
+    // EstablishedMessageHandler callback (std::bind cannot apply a default
+    // argument).
+    void send_message_bound(const Message& msg);
+
+    // Fan a message the shared handler has already prepared for the next hop
+    // out through the relay callback.  Used as the EstablishedMessageHandler
+    // relay callback.
+    void relay_prepared(const Message& msg);
 
     // Handle a nodeDiscoveryResp_v1 message: decode the payload and merge peer
     // information into the PeerCache (addressable peers and identity-only
@@ -639,6 +665,14 @@ private:
     // Remote peer's public key PEM captured during hello validation, used
     // to validate incoming messages in dispatch_established.
     std::string remote_pubkey_pem_;
+
+    // Ceiling on a relayed message's ttl (see set_max_ttl); 0 disables it.
+    int max_ttl_ = 0;
+
+    // The shared established-state receive pipeline (see
+    // EstablishedMessageHandler).  Built once the handshake completes and
+    // destroyed when the connection ends; null before and after.
+    std::unique_ptr<EstablishedMessageHandler> established_handler_;
 
     // Callsign patterns from the most recent subscribeReq_v1 sent over this
     // connection.  A subscribeResp_v1 confirms what the peer believes this

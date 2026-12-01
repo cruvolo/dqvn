@@ -85,7 +85,7 @@ namespace dqvn::node
 
         // Callback type for relaying a broadcast message received on an
         // outbound connection (see OutboundConnectionManager::RelayCallback).
-        using RelayCallback = std::function<void(Message& msg)>;
+        using RelayCallback = std::function<void(const Message& msg)>;
 
         // Set the relay callback installed on every outbound connection, so a
         // broadcast message received on a link this node dialed is forwarded

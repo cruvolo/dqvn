@@ -45,6 +45,19 @@ namespace
 
     }
 
+// Strip the frame terminator Message::serialize() appends, so a frame built for
+// send_line() (which appends its own LF) reaches the wire as exactly one line.
+// A frame sent with two LFs puts an empty line after the message, and an empty
+// line is a framing violation: in the established state the node answers it
+// with error_v1 and closes the connection.
+std::string
+frame_for_send_line(std::string frame)
+{
+    if (!frame.empty() && frame.back() == '\n')
+        frame.pop_back();
+    return frame;
+}
+
 // Rewrite one field of a serialized frame's payload, keeping the header --
 // and therefore the signature, which is now stale -- as it was.  A null
 // `value` erases the field.  The returned frame has no trailing newline;
@@ -507,7 +520,7 @@ make_hello_frame(const std::string& msg_type,
     }
 
     dqvn::Message msg(std::move(payload), state);
-    return msg.serialize();
+    return frame_for_send_line(msg.serialize());
 }
 
 // Build a valid wire-format nodeHello_v1 frame with specific networkParams.
@@ -531,7 +544,7 @@ make_node_hello_with_network(const nlohmann::json& network_params,
     nh->networkParams = network_params;
 
     dqvn::Message msg(std::move(nh), state);
-    return msg.serialize();
+    return frame_for_send_line(msg.serialize());
 }
 
 // Build a valid wire-format nodeHello_v1 frame presenting an explicit node id
@@ -556,7 +569,7 @@ make_node_hello_as(const std::string& node_id,
     nh->networkParams = test_network_params();
 
     dqvn::Message msg(std::move(nh), state);
-    return msg.serialize();
+    return frame_for_send_line(msg.serialize());
 }
 
 // As make_node_hello_as(), for a clientHello_v1 presenting an explicit client
@@ -577,7 +590,7 @@ make_client_hello_as(const std::string& client_id,
     ch->publicKey = key->public_key_pem();
 
     dqvn::Message msg(std::move(ch), state);
-    return msg.serialize();
+    return frame_for_send_line(msg.serialize());
 }
 
 // Build a nodeHello_v1 frame presenting `node_id` and signed by `signing_key`,
@@ -601,7 +614,7 @@ make_node_hello_with_public_key(
     nh->networkParams = test_network_params();
 
     dqvn::Message msg(std::move(nh), state);
-    return msg.serialize();
+    return frame_for_send_line(msg.serialize());
 }
 
 // A nodeHello_v1 that presents one key in its payload but is signed by another.
@@ -641,7 +654,7 @@ make_client_hello_with_public_key(
     ch->publicKey = public_key;
 
     dqvn::Message msg(std::move(ch), state);
-    return msg.serialize();
+    return frame_for_send_line(msg.serialize());
 }
 
 // As make_node_hello_signed_by_other(), for a clientHello_v1.

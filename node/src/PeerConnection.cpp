@@ -64,6 +64,7 @@ PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
                                int pong_timeout,
                                int max_nodes,
                                int max_clients,
+                               int max_ttl,
                                std::size_t write_queue_max_bytes,
                                std::size_t write_queue_max_frames)
     : socket_(std::make_shared<boost::asio::ip::tcp::socket>(
@@ -78,6 +79,7 @@ PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
     , hello_timeout_(hello_timeout)
     , max_nodes_(max_nodes)
     , max_clients_(max_clients)
+    , max_ttl_(max_ttl)
     , hello_timer_(socket_->get_executor())
     , keepalive_timer_(socket_->get_executor())
     , keepalive_(idle_ping_interval, idle_ping_timeout, pong_timeout)
@@ -314,9 +316,11 @@ PeerConnection::on_read(const boost::system::error_code& ec, std::size_t n)
 
     handle_frame(line);
 
-    // Do not re-arm the read when the connection is closed.  A goodbye_v1
-    // may have been sent synchronously and the socket torn down.
-    if (state_ == ConnectionState::closed)
+    // Do not re-arm the read once the connection is going away.  A close() on
+    // any path leaves the state `closed`; a queued goodbye_v1 (or the shared
+    // handler's reply policy) leaves it `closing` until the goodbye's write
+    // callback closes the socket.  Either way there is nothing more to read.
+    if (state_ == ConnectionState::closing || state_ == ConnectionState::closed)
         return;
 
     // Re-arm the reader for the next frame.  The streambuf still holds any
@@ -328,9 +332,48 @@ PeerConnection::on_read(const boost::system::error_code& ec, std::size_t n)
 void
 PeerConnection::handle_frame(const std::string& line)
 {
+    // In the established state every frame -- including an empty line, which is
+    // a framing violation (task 11) -- goes through the shared
+    // EstablishedMessageHandler.  It owns deserialization, the framing policy,
+    // and the whole receive pipeline; this class only acts on the disposition.
+    if (state_ == ConnectionState::established) {
+        if (!established_handler_) {
+            // Should be impossible: the hello branch builds the handler before
+            // it sets the state.  A frame that arrives anyway cannot be
+            // processed without a peer identity, so close rather than guess.
+            Log::error() << "connection " << origin_
+                         << ": established state reached with no message handler; closing";
+            close();
+            return;
+        }
+
+        const dqvn::FrameDisposition disposition =
+            established_handler_->handle_frame(line);
+
+        // Refresh a client connection's last-message timestamp for a message
+        // the handler accepted (it kept the link open).
+        if (disposition == dqvn::FrameDisposition::keep_open
+            && !remote_id_.empty()) {
+            const Connection* slot = node_.connection_by_id(conn_id_);
+            if (slot && slot->type == ConnectionType::client)
+                client_cache_.update_last_message(node_.network(), remote_id_,
+                                                  dqvn::now());
+        }
+
+        // `closing` means a goodbye_v1 is being written and its write callback
+        // will close the socket; `close` means end the connection now.  Either
+        // way the read is not re-armed (on_read checks the state).
+        if (disposition == dqvn::FrameDisposition::close)
+            close();
+        return;
+    }
+
+    // Handshake states.  There is no peer identity yet, so the shared handler
+    // is not built and the frame is parsed here.
     if (line.empty()) {
-        // An empty line is not a valid frame.  In the handshake states
-        // this is a protocol error.
+        // An empty line is not a valid frame.  In hello_wait this is a protocol
+        // error; the peer has not identified itself, so there is no id to
+        // address and the connection is closed without a response.
         if (state_ == ConnectionState::hello_wait) {
             Log::warn() << "connection " << origin_
                         << ": bad frame from hello_wait: empty line";
@@ -426,11 +469,13 @@ PeerConnection::handle_frame(const std::string& line)
         }
     }
 
-    dqvn::trace_incoming(origin_, *parsed);
-
     const std::string& msg_type = parsed->header().msgType;
 
     if (state_ == ConnectionState::hello_wait) {
+        // The established-state handler traces the frames it processes; a
+        // handshake frame is traced here instead.
+        dqvn::trace_incoming(origin_, *parsed);
+
         // Only a hello response transitions us to established.  Accept both
         // nodeHello and clientHello so the node works with either peer type.
         if (msg_type == "nodeHello_v1" || msg_type == "clientHello_v1") {
@@ -884,6 +929,10 @@ PeerConnection::handle_frame(const std::string& line)
                         << ", id=" << remote_id_ << ")";
             set_state(ConnectionState::established);
 
+            // Build the shared established-state handler now that the peer is
+            // identified.  From here every established frame goes through it.
+            create_established_handler();
+
             // Duplicate node id resolution.  This connection just won the
             // race, so any other established node connection (inbound or
             // outbound) with the same remote id is now the older one and is
@@ -910,258 +959,53 @@ PeerConnection::handle_frame(const std::string& line)
                         << ": unexpected msgType " << msg_type
                         << " in hello_wait, ignoring";
         }
-    } else if (state_ == ConnectionState::established) {
-        // Validate the incoming message (signature, timestamps, TTL,
-        // nonce, payload semantics) using the peer's public key captured
-        // from the hello handshake.
-        // In established state the peer's public key must be present.
-        // If it is missing, send an internal error rather than silently
-        // skipping validation.
-        if (remote_pubkey_pem_.empty()) {
-            Log::error() << "connection " << origin_
-                         << ": no peer public key in established state";
-            send_error_v1(parsed->header().msgId,
-                          ERR_INTERNAL,
-                          "no peer public key available");
-            return;
-        }
-        // A message must come from the peer on this connection, with one
-        // exception: a node-to-node link carries broadcast and source-routed
-        // messages relayed from a third party, whose src names that
-        // originator rather than the relaying node.  Being relayable is a
-        // property of the message's semantics -- only a one-hop message is
-        // addressed to this peer alone -- so a node-to-node link holds only
-        // those to the peer's identity.  A connection with a client at either
-        // end is never a relay path and stays strict for every message.
-        const bool node_to_node = peer_type() == ConnectionType::node;
-        const bool one_hop = parsed->payload().semantics() == MessageSemantics::one_hop;
-        const bool from_peer = parsed->header().src == remote_id_;
-        if (!from_peer && (!node_to_node || one_hop)) {
-            Log::warn() << "connection " << origin_
-                        << ": message src \"" << parsed->header().src
-                        << "\" is not the peer on this connection (\"" << remote_id_ << "\")";
-            send_error_v1(parsed->header().msgId,
-                          ERR_SRC_MISMATCH,
-                          "message src \"" + parsed->header().src
-                              + "\" is not the identity of the peer on this connection");
-            return;
-        }
-
-        // A relayed message must not claim this node as its originator.  On a
-        // relayable type the src above is allowed to name a third party, but
-        // it may not name us: we did not originate the frame, and accepting it
-        // would let a peer attribute forged data to this node.  It could also
-        // end up relayed onward, where send_message() classifies a frame whose
-        // src is the local id as locally originated, applies the
-        // locally-originated seenBy and clock rules, and can exit the process.
-        // ERR_SRC_MISMATCH is the right code: the src is a valid id, it is
-        // just not a legitimate one for this path.  The link stays -- a peer
-        // may be honestly relaying a forged frame -- and the unverified path
-        // is never reached, because the check runs before validation.  The key
-        // resolver below also knows the local id, as a second layer.
-        if (!from_peer && parsed->header().src == node_.id()) {
-            Log::warn() << "connection " << origin_
-                        << ": refusing relayed " << msg_type << " " << parsed->header().msgId
-                        << " that claims this node's own id as its src";
-            send_error_v1(parsed->header().msgId,
-                          ERR_SRC_MISMATCH,
-                          "relayed message src \"" + parsed->header().src
-                              + "\" is this node's own identity");
-            return;
-        }
-
-        // A message's seenBy must end with the peer that handed it to us; a
-        // message whose last hop is someone else -- or whose seenBy was
-        // stripped -- cannot be attributed to the connection it arrived on and
-        // is refused.  remote_id_ is that peer, established by its hello.  A
-        // hello is not relayed, so only the established dispatch checks this.
-        try {
-            if (from_peer) {
-                const crypto::Ed25519KeyPair peer_key =
-                    crypto::Ed25519KeyPair::load_public_key_pem(remote_pubkey_pem_);
-                parsed->validate_incoming(peer_key, node_.id(), max_clock_skew_, remote_id_);
-            } else {
-                // Relayed through a node-to-node link: the signature is the
-                // originator's, so verify it with the originator's own key.
-                const std::optional<std::string> originator_key = originator_pubkey(parsed->header().src);
-                if (originator_key) {
-                    const crypto::Ed25519KeyPair key =
-                        crypto::Ed25519KeyPair::load_public_key_pem(*originator_key);
-                    parsed->validate_incoming(key, node_.id(), max_clock_skew_, remote_id_);
-                } else {
-                    // No key for this originator, so the signature cannot be
-                    // checked at all.  Accept the message on the strength of
-                    // the relaying hop, which is assumed to have verified it
-                    // before forwarding: check everything else about it.
-                    Log::info() << "connection " << origin_
-                                << ": no public key for originator \"" << parsed->header().src
-                                << "\"; accepting the message relayed by " << remote_id_
-                                << " unverified";
-                    parsed->validate_without_signature(node_.id(), max_clock_skew_, remote_id_);
-                }
-            }
-        } catch (const ProtocolException& e) {
-            Log::warn() << "connection " << origin_ << ": message validation failed: " << e.what();
-            send_error_v1(parsed->header().msgId, e.error_num(), e.what());
-            return;
-        } catch (const std::exception& e) {
-            Log::warn() << "connection " << origin_ << ": message validation error: " << e.what();
-            send_error_v1(parsed->header().msgId, ERR_INTERNAL, e.what());
-            return;
-        }
-
-        // Refuse a duplicate or replay: a msgId or nonce this node has already
-        // accepted must not be processed or relayed a second time.  The
-        // history belongs to the node (NodeState), so a repeat that arrives on
-        // another connection is refused as well.  An error_v1 is a reply and
-        // must never be answered with an error_v1 (each reply is a fresh
-        // message and the two nodes would spin), so a repeated one is dropped
-        // quietly instead of answered.
-        try {
-            parsed->remember_as_seen(node_.message_history());
-        } catch (const ProtocolException& e) {
-            if (msg_type == "error_v1") {
-                Log::warn() << "connection " << origin_
-                            << ": ignoring duplicate error_v1: " << e.what();
-                return;
-            }
-            Log::warn() << "connection " << origin_ << ": duplicate message refused: "
-                        << e.what();
-            send_error_v1(parsed->header().msgId, e.error_num(), e.what());
-            return;
-        }
-
-        // A message whose seenBy already names this node is one that has
-        // travelled a loop and come back.  It is dropped rather than processed
-        // or relayed again: a loop must not be allowed to circle the network.
-        // The duplicate-message check above catches a repeat msgId or nonce,
-        // but this check stands on its own and still works when message
-        // history is disabled.
-        if (parsed->has_seen(node_.id())) {
-            Log::warn() << "connection " << origin_
-                        << ": dropping " << msg_type
-                        << " " << parsed->header().msgId
-                        << " from " << parsed->header().src
-                        << ": routing loop (seenBy already names this node)";
-            return;
-        }
-
-        // Dispatch messages received in the established state.
-        // Every valid received message resets the keepalive idle timer.
-        const int64_t now = dqvn::now();
-        keepalive_.notify_received(now);
-
-        // Update the last-message timestamp for client connections.
-        const Connection* slot = node_.connection_by_id(conn_id_);
-        if (slot && slot->type == ConnectionType::client
-            && !remote_id_.empty()) {
-            client_cache_.update_last_message(node_.network(), remote_id_, now);
-        }
-
-        if (msg_type == "ping_v1") {
-            // Respond with pong_v1 carrying the same id.  Building and sending
-            // the reply can throw (see send_hello()), and this is the read
-            // handler: the failure is contained here, and the peer's ping
-            // simply goes unanswered, which its own keepalive reports.
-            const auto& ping = static_cast<const PingPayload&>(parsed->payload());
-            keepalive_.on_ping_received(now, ping.id);
-
-            try {
-                auto pong = std::make_unique<PongPayload>();
-                pong->id = ping.id;
-                Message resp(std::move(pong), node_, remote_id_, now + 30);
-                send_message(resp);
-            } catch (const std::exception& e) {
-                Log::error() << "connection " << origin_
-                             << ": could not answer ping_v1: " << e.what();
-            }
-        } else if (msg_type == "pong_v1") {
-            const auto& pong = static_cast<const PongPayload&>(parsed->payload());
-            if (!keepalive_.on_pong_received(pong.id)) {
-                Log::warn() << "connection " << origin_ << ": unexpected pong id " << pong.id << ", closing";
-                close();
-                return;
-            }
-        } else if (msg_type == "nodeDiscoveryReq_v1") {
-            HandlerFailure failure;
-            if (run_message_handler(
-                    "connection " + origin_ + ": error handling " + msg_type,
-                    this,
-                    &PeerConnection::handle_discovery_req,
-                    *parsed,
-                    failure)) {
-                send_error_v1(parsed->header().msgId,
-                              failure.error_num,
-                              "error handling " + msg_type + ": " + failure.message);
-            }
-        } else if (msg_type == "subscribeReq_v1") {
-            // subscribeReq_v1 is one-hop: it is addressed to this node and is
-            // handled here, never relayed to other peers.
-            HandlerFailure failure;
-            if (run_message_handler(
-                    "connection " + origin_ + ": error handling " + msg_type,
-                    this,
-                    &PeerConnection::handle_subscribe_req,
-                    *parsed,
-                    failure)) {
-                send_error_v1(parsed->header().msgId,
-                              failure.error_num,
-                              "error handling " + msg_type + ": " + failure.message);
-            }
-        } else if (msg_type == "qso_v1" || msg_type == "qsl_v1") {
-            // QSO submissions and QSL notices are flooded across the node
-            // mesh: a node that receives one relays it onward to its other
-            // node connections so the whole network sees it.  The message
-            // may arrive over either kind of inbound connection -- a client
-            // submitting its own QSO, or a node flooding one it received --
-            // and both are relayed the same way.
-            //
-            // Local handling is not implemented yet: match-hash storage for
-            // qso_v1, and signature accumulation plus delivery to subscribed
-            // clients for qsl_v1, arrive with those milestones.
-            Log::info() << "connection " << origin_
-                        << ": relaying " << msg_type
-                        << " from " << parsed->header().src;
-            if (relay_callback_) {
-                // The relay is the node's own code, fanning the message out to
-                // its other connections, and it runs inside this read handler:
-                // whatever it throws must not reach the event loop.  The
-                // message is not relayed, which is all a failure here can mean.
-                try {
-                    relay_callback_(*parsed);
-                } catch (const std::exception& e) {
-                    Log::error() << "connection " << origin_ << ": relaying "
-                                 << msg_type << " " << parsed->header().msgId
-                                 << " failed: " << e.what();
-                }
-            }
-        } else if (msg_type == "goodbye_v1") {
-            const auto& gb = static_cast<const GoodbyePayload&>(parsed->payload());
-            Log::info() << "connection " << origin_
-                        << ": received goodbye_v1 from " << remote_id_
-                        << " (origin=" << gb.origin
-                        << ", reason=\"" << gb.reason
-                        << "\", shouldReconnect=" << (gb.shouldReconnect ? "true" : "false")
-                        << ")";
-            close();
-        } else if (msg_type == "error_v1") {
-            const auto& e = static_cast<const ErrorPayload&>(parsed->payload());
-            Log::warn() << "connection " << origin_
-                        << ": received error_v1 from " << e.origin
-                        << " (via " << remote_id_ << ")"
-                        << " (inResponseTo=\"" << e.inResponseTo << "\""
-                        << ", errorNum=" << e.errorNum
-                        << ", errorMsg=\"" << e.errorMsg << "\")";
-            // TODO: source route
-        } else {
-            Log::warn() << "connection " << origin_
-                        << ": unhandled msgType " << msg_type
-                        << " in established, sending error_v1";
-            send_error_v1(parsed->header().msgId,
-                          ERR_UNKNOWN_MSG_TYPE,
-                          "unrecognized message type: " + msg_type);
-        }
     }
+}
+
+void
+PeerConnection::create_established_handler()
+{
+    // The shared handler needs this connection's transport side effects as
+    // callbacks; the bind targets are this class's own member functions, so the
+    // call sites stay debuggable (no lambdas).
+    dqvn::EstablishedMessageHandler::Callbacks callbacks;
+    callbacks.key_resolver =
+        std::bind(&PeerConnection::originator_pubkey, this,
+                  std::placeholders::_1);
+    callbacks.relay =
+        std::bind(&PeerConnection::relay_prepared, this, std::placeholders::_1);
+    callbacks.send_message =
+        std::bind(&PeerConnection::send_message_bound, this,
+                  std::placeholders::_1);
+    callbacks.send_error =
+        std::bind(&PeerConnection::send_error_v1, this,
+                  std::placeholders::_1, std::placeholders::_2,
+                  std::placeholders::_3);
+    callbacks.send_goodbye =
+        std::bind(&PeerConnection::send_goodbye_and_close, this,
+                  std::placeholders::_1, std::placeholders::_2,
+                  std::placeholders::_3);
+
+    established_handler_ = std::make_unique<dqvn::EstablishedMessageHandler>(
+        node_,
+        "connection " + origin_,
+        remote_id_,
+        remote_pubkey_pem_,
+        peer_type() == ConnectionType::node,
+        max_clock_skew_,
+        max_ttl_,
+        keepalive_,
+        std::move(callbacks));
+
+    // The node is the listening side: it answers discovery and subscription
+    // requests.  The responses to those requests arrive at the dialing side, so
+    // they have no handler here and are reported as ERR_UNEXPECTED_MSG_TYPE.
+    established_handler_->set_node_discovery_req_handler(
+        std::bind(&PeerConnection::handle_discovery_req, this,
+                  std::placeholders::_1));
+    established_handler_->set_subscribe_req_handler(
+        std::bind(&PeerConnection::handle_subscribe_req, this,
+                  std::placeholders::_1));
 }
 
 void
@@ -1299,6 +1143,24 @@ void
 PeerConnection::set_relay_callback(RelayCallback cb)
 {
     relay_callback_ = cb;
+}
+
+void
+PeerConnection::relay_prepared(const Message& msg)
+{
+    // The shared handler has already prepared the message for the next hop
+    // (ttl decremented, this node appended to seenBy, this node popped from the
+    // head of sourceRoute) and dropped any message whose ttl ran out, so this
+    // only fans it out through the node's relay callback.  The callback runs
+    // inside the read handler; the handler contains whatever it throws.
+    if (relay_callback_)
+        relay_callback_(msg);
+}
+
+void
+PeerConnection::send_message_bound(const Message& msg)
+{
+    send_message(msg);
 }
 
 ConnectionType

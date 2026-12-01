@@ -459,6 +459,50 @@ other problem.  Uses source routing.
 | 301 | `ERR_RATE_LIMITED`         | too many requests / rate limited |
 
 
+### Established connection errors
+
+Once the hello handshake has completed, a frame that fails is handled by one
+policy, applied identically by the listening node and by the dialing node or
+client (both run the same code, see `EstablishedMessageHandler`).  The reaction
+depends only on the class of failure, never on which end happened to dial:
+
+* **Framing or decode violation** (no usable message: an empty line, an
+  oversized line, or a line that is not one valid JSON object).  The connection
+  cannot be resynchronized, so it is a connection-level fault: send an
+  `error_v1` -- `ERR_BAD_FRAME` when the frame does not parse at all, otherwise
+  the specific decode code (unknown `msgType`, bad base64, bad payload JSON, a
+  missing or mistyped header field, a duplicate key) -- with `inResponseTo`
+  null/empty when the frame was unreadable and the peer is addressable, then a
+  `goodbye_v1` that does not invite a reconnect, then close.  See "Framing".
+* **A failure that means the peer is not who it claims to be**: a message the
+  peer signed that fails its own signature (`ERR_SIGNATURE_MISMATCH`), or a
+  message whose `src` is not the peer (or is the local id) when the connection
+  is not a relay path (`ERR_SRC_MISMATCH`).  Send an `error_v1`, then a
+  `goodbye_v1`, then close.
+* **Any other validation failure on a well-formed message from the peer** (clock
+  skew, expiry, nonce, `seenBy`, `dest`/route, payload semantics, a duplicate
+  msgId/nonce): send an `error_v1` and keep the connection.  The link is still
+  useful, and a transient or per-message fault is no reason to drop it.
+* **A validation failure on a message relayed from a third party** (a
+  node-to-node link carrying a broadcast whose `src` is another node): do not
+  relay the message onward, keep the connection, and send no frame back to the
+  relaying peer -- the relay is not at fault.  (Telling the originator, by
+  sending an `error_v1` to it along a `sourceRoute` reversed from `seenBy`, is
+  future work; until then the failure is logged and the frame is dropped.)
+* **An internal error while handling** (a key that cannot be loaded, an
+  unexpected exception): send an `error_v1` with `ERR_INTERNAL` and keep the
+  connection unless its state is no longer usable.
+* **An `error_v1` is never answered with an `error_v1`**, however it failed.
+  An error is itself a reply, and answering a reply with a reply would let two
+  components trade `error_v1`s forever.  The failure is logged and the frame is
+  dropped; the connection policy above still applies (so an `error_v1` whose
+  signature is bad still closes the connection, but without an error reply).
+
+A message that has already visited this component (`seenBy` names the local id)
+is a routing loop: it is dropped, and its `msgId`/`nonce` are *not* recorded, so
+a genuine copy arriving later by another path is still accepted.
+
+
 ## Goodbye `goodbye_v1` payload
 
 Semantics: one hop, sent to connections when disconnecting.  After receipt,

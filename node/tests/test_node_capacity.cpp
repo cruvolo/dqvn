@@ -264,12 +264,12 @@ public:
 
         CPPUNIT_ASSERT_MESSAGE("node did not dial the first seeded peer",
                                peer_a.accept_one(5000));
-        peer_a.send_all(make_node_hello_as("N_fakenodea", test_keypair()));
+        peer_a.send_all(make_node_hello_as("N_fakenodea", test_keypair()) + "\n");
         CPPUNIT_ASSERT(contains(peer_a.recv_line(5000), "nodeHello_v1"));
 
         CPPUNIT_ASSERT_MESSAGE("node did not dial the second seeded peer",
                                peer_b.accept_one(5000));
-        peer_b.send_all(make_node_hello_as("N_fakenodeb", peer_b_key));
+        peer_b.send_all(make_node_hello_as("N_fakenodeb", peer_b_key) + "\n");
         CPPUNIT_ASSERT(contains(peer_b.recv_line(5000), "nodeHello_v1"));
 
         // Both outbound connections establish and are tracked.
@@ -444,7 +444,7 @@ public:
         // filling the single node slot.
         CPPUNIT_ASSERT_MESSAGE("node did not dial the seeded peer",
                                peer.accept_one(5000));
-        peer.send_all(make_node_hello_as("N_fakenodea", test_keypair()));
+        peer.send_all(make_node_hello_as("N_fakenodea", test_keypair()) + "\n");
         CPPUNIT_ASSERT(contains(peer.recv_line(5000), "nodeHello_v1"));
         CPPUNIT_ASSERT(wait_for_output_count(proc, established, 1, 5000));
 
@@ -457,7 +457,7 @@ public:
         CPPUNIT_ASSERT_MESSAGE(
             "node did not refill the slot freed by the dropped connection",
             peer.accept_one(5000));
-        peer.send_all(make_node_hello_as("N_fakenodea", test_keypair()));
+        peer.send_all(make_node_hello_as("N_fakenodea", test_keypair()) + "\n");
         CPPUNIT_ASSERT(contains(peer.recv_line(5000), "nodeHello_v1"));
         CPPUNIT_ASSERT_MESSAGE(
             "second outbound connection did not establish",
@@ -660,7 +660,7 @@ public:
             // fake peer sends its nodeHello_v1 first (id kTestNodeId, the id
             // make_node_hello_with_network presents), then reads the node's reply.
             fake.send_all(make_node_hello_with_network(test_network_params(),
-                                                       test_keypair()));
+                                                       test_keypair()) + "\n");
             trace.mark("sent nodeHello_v1 on the outbound link; waiting for the "
                        "node's reply");
             const std::string node_hello = fake.recv_line(5000);

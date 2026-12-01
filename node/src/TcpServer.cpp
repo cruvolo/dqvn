@@ -132,6 +132,7 @@ TcpServer::TcpServer(boost::asio::io_context& io,
                      int pong_timeout,
                      int max_nodes,
                      int max_clients,
+                     int max_ttl,
                      int write_queue_max_bytes,
                      int write_queue_max_frames,
                      const std::string& bind_addr,
@@ -146,6 +147,7 @@ TcpServer::TcpServer(boost::asio::io_context& io,
     , idle_ping_interval_(idle_ping_interval)
     , idle_ping_timeout_(idle_ping_timeout)
     , pong_timeout_(pong_timeout)
+    , max_ttl_(max_ttl)
     , max_nodes_(max_nodes)
     , max_clients_(max_clients)
     , write_queue_max_bytes_(static_cast<std::size_t>(write_queue_max_bytes))
@@ -430,6 +432,7 @@ TcpServer::do_accept()
                                                              pong_timeout_,
                                                              max_nodes_,
                                                              max_clients_,
+                                                             max_ttl_,
                                                              write_queue_max_bytes_,
                                                              write_queue_max_frames_);
 

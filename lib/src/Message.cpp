@@ -143,6 +143,13 @@ is_valid_msg_id(const std::string& msg_id)
     return true;
 }
 
+bool
+is_reply_message_type(const std::string& msg_type)
+{
+    // Only error_v1 answers a request; see the declaration in Message.h.
+    return msg_type == "error_v1";
+}
+
 // ---------------------------------------------------------------------------
 // MsgHeader
 // ---------------------------------------------------------------------------
@@ -1292,6 +1299,24 @@ payload_factory(const std::string& msg_type)
 // ---------------------------------------------------------------------------
 
 Message::Message() = default;
+
+Message::Message(const Message& other)
+    : header_(other.header_),
+      payload_(other.payload_ ? other.payload_->clone() : nullptr),
+      payload_bytes_(other.payload_bytes_)
+{
+}
+
+Message&
+Message::operator=(const Message& other)
+{
+    if (this == &other)
+        return *this;
+    header_ = other.header_;
+    payload_ = other.payload_ ? other.payload_->clone() : nullptr;
+    payload_bytes_ = other.payload_bytes_;
+    return *this;
+}
 
 std::string
 Message::generate_msg_id(const std::string& originator_id)

@@ -140,7 +140,12 @@ NodeMsgIdSuite::testMalformedMsgIdRefusedAndLinkKept()
     dqvn::ComponentState state(kTestClientId);
     state.set_keypair(kp);
     const dqvn::Message ping_msg(std::move(ping), state, node_id);
-    client.send_line(ping_msg.serialize());
+    // send_line() appends the LF, and serialize() already ended with one:
+    // strip it so the frame is a single line.
+    std::string ping_frame = ping_msg.serialize();
+    if (!ping_frame.empty() && ping_frame.back() == '\n')
+        ping_frame.pop_back();
+    client.send_line(ping_frame);
 
     const std::string pong = client.recv_line();
     const nlohmann::json pong_hdr = nlohmann::json::parse(pong);

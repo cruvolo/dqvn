@@ -343,7 +343,8 @@ OutboundValidationSuite::testSrcMismatchRejected()
 // is verified with the originator's own key when it is known; when it is not,
 // it cannot be verified at all and is accepted on the strength of the relaying
 // peer, which is assumed to have verified it before forwarding.  A message
-// signed by anyone but its claimed originator is refused.
+// signed by anyone but its claimed originator is dropped: the relay is not the
+// peer's fault, so the link is kept and no error_v1 is sent (task 6).
 void
 OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
 {
@@ -357,13 +358,14 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
     ComponentState impostor_state = make_state("N_impostornode1");
 
     // The accepted messages, in the order the manager handed them to the relay
-    // callback, and the error number the refused one was answered with.
+    // callback, and whether the refused one drew any reply at all.
     std::mutex relayed_mutex;
     std::vector<std::string> relayed_srcs;
-    std::atomic<int> refusal_error_num(-1);
+    std::atomic<bool> refusal_reply_received(false);
 
     JoiningThread server_thread(
-        [&listener, &relay_state, &originator_state, &impostor_state, &refusal_error_num]()
+        [&listener, &relay_state, &originator_state, &impostor_state,
+         &refusal_reply_received]()
         {
             boost::system::error_code ec;
             boost::asio::ip::tcp::socket sock(listener.io());
@@ -398,8 +400,9 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
                                    ec);
             };
 
-            // The accepted messages are answered with nothing; the refused one
-            // gets an error_v1, so it goes last.
+            // The accepted messages are answered with nothing, and the refused
+            // one is too: under the shared policy a relayed third-party message
+            // that fails validation is dropped without a reply.
             relay_one("N_neverseennode", impostor_state.keypair());
             relay_one(originator_state.id(), originator_state.keypair());
             relay_one(originator_state.id(), impostor_state.keypair());
@@ -407,19 +410,8 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
                 return;
 
             const std::optional<std::string> line = read_frame_with_deadline(
-                sock, listener.io(), std::chrono::milliseconds(3000));
-            if (line) {
-                try {
-                    const Message resp = Message::deserialize(*line);
-                    if (resp.header().msgType == "error_v1") {
-                        const auto& e =
-                            static_cast<const ErrorPayload&>(resp.payload());
-                        refusal_error_num.store(e.errorNum);
-                    }
-                } catch (...) {
-                    // refusal_error_num stays -1
-                }
-            }
+                sock, listener.io(), std::chrono::milliseconds(500));
+            refusal_reply_received.store(line.has_value());
             // Returning closes the socket, which lets the manager's read loop
             // end and io.run() return.
         });
@@ -443,7 +435,7 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
     // where the node forwards it to its other node connections: that, and not
     // any reply, is what accepting it means.
     mgr->set_relay_callback(
-        [&relayed_mutex, &relayed_srcs](Message& msg) {
+        [&relayed_mutex, &relayed_srcs](const Message& msg) {
             std::lock_guard<std::mutex> lock(relayed_mutex);
             relayed_srcs.push_back(msg.header().src);
         });
@@ -482,9 +474,10 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
         "a relayed message signed by its known originator verifies",
         std::string("N_originatornode"), accepted[1]);
-    CPPUNIT_ASSERT_EQUAL_MESSAGE(
-        "a relayed message signed by anyone but its originator must be refused",
-        static_cast<int>(ERR_SIGNATURE_MISMATCH), refusal_error_num.load());
+    CPPUNIT_ASSERT_MESSAGE(
+        "a relayed message that fails validation must be dropped without a "
+        "reply, keeping the link",
+        !refusal_reply_received.load());
 
     mgr->stop();
     listener.acceptor().close();
@@ -495,8 +488,8 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
 // client caches, and a key it returns must be used to verify a relayed
 // message.  This locks in the known-key half of the audit: with that key
 // present, a message signed by its originator is accepted and a message whose
-// signature is bad -- even though it names a known originator -- is refused
-// with ERR_SIGNATURE_MISMATCH rather than falling back to the unverified path.
+// signature is bad -- even though it names a known originator -- is dropped
+// rather than falling back to the unverified path.
 void
 OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignature()
 {
@@ -510,11 +503,11 @@ OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignat
 
     std::mutex relayed_mutex;
     std::vector<std::string> relayed_srcs;
-    std::atomic<int> refusal_error_num(-1);
+    std::atomic<bool> refusal_reply_received(false);
 
     JoiningThread server_thread(
         [&listener, &relay_state, &originator_state, &impostor_state,
-         &refusal_error_num]()
+         &refusal_reply_received]()
         {
             boost::system::error_code ec;
             boost::asio::ip::tcp::socket sock(listener.io());
@@ -544,28 +537,17 @@ OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignat
                                    ec);
             };
 
-            // The valid one first and the bad one last: the bad one is
-            // answered with error_v1, and that reply must be the frame read
-            // below.
+            // The valid one first and the bad one last.  Under the shared
+            // policy the bad one is dropped without a reply: the relay is not
+            // the peer's fault, so the link is kept and no frame is sent.
             relay_one(originator_state.id(), originator_state.keypair());
             relay_one(originator_state.id(), impostor_state.keypair());
             if (ec)
                 return;
 
             const std::optional<std::string> line = read_frame_with_deadline(
-                sock, listener.io(), std::chrono::milliseconds(3000));
-            if (line) {
-                try {
-                    const Message resp = Message::deserialize(*line);
-                    if (resp.header().msgType == "error_v1") {
-                        const auto& e =
-                            static_cast<const ErrorPayload&>(resp.payload());
-                        refusal_error_num.store(e.errorNum);
-                    }
-                } catch (...) {
-                    // refusal_error_num stays -1
-                }
-            }
+                sock, listener.io(), std::chrono::milliseconds(500));
+            refusal_reply_received.store(line.has_value());
         });
 
     ScratchPeerCache scratch("dqvn-ocm-relay-lookup-verify-test");
@@ -586,7 +568,7 @@ OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignat
         originator_state.id(), originator_state.keypair()->public_key_pem()));
 
     mgr->set_relay_callback(
-        [&relayed_mutex, &relayed_srcs](Message& msg) {
+        [&relayed_mutex, &relayed_srcs](const Message& msg) {
             std::lock_guard<std::mutex> lock(relayed_mutex);
             relayed_srcs.push_back(msg.header().src);
         });
@@ -622,10 +604,10 @@ OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignat
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
         "a relayed message signed by its known originator verifies",
         std::string("N_originatornode"), accepted[0]);
-    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+    CPPUNIT_ASSERT_MESSAGE(
         "a relayed message with a known originator key and a bad signature "
-        "must be refused with ERR_SIGNATURE_MISMATCH",
-        static_cast<int>(ERR_SIGNATURE_MISMATCH), refusal_error_num.load());
+        "must be dropped without a reply, keeping the link",
+        !refusal_reply_received.load());
     CPPUNIT_ASSERT_MESSAGE(
         "the known originator key must be used, not skipped as unknown: "
             + logged,
@@ -718,7 +700,7 @@ OutboundValidationSuite::testRelayedFrameClaimingLocalIdRejected()
         io, scratch.cache(), "test");
 
     mgr->set_relay_callback(
-        [&relayed](Message&) {
+        [&relayed](const Message&) {
             relayed.fetch_add(1);
         });
 

@@ -75,6 +75,7 @@ public:
               int idle_ping_interval,
               int idle_ping_timeout,
               int pong_timeout,
+              int max_ttl,
               int max_nodes = 0,
               int max_clients = 0,
               int write_queue_max_bytes = 256 * 1024,
@@ -103,15 +104,16 @@ public:
     // remote_id is not in `exclude_ids`.  Client connections are not relay
     // targets -- only nodes participate in the node-to-node flood -- so a
     // connection is skipped until a hello has identified it as a node.  The
-    // caller is responsible for having called msg.prepare_for_relay() if the
-    // message is being forwarded.
+    // caller passes a message already prepared for the next hop by
+    // EstablishedMessageHandler::handle_relayable().
     void relay_to_all_inbound_nodes(const Message& msg,
                                     const std::set<std::string>& exclude_ids);
 
     // Type for relaying broadcast messages to other peers.  The callback is
     // invoked from PeerConnection's established dispatch for messages that
-    // the node should relay (qso_v1, qsl_v1).
-    using RelayCallback = std::function<void(Message& msg)>;
+    // the node should relay (qso_v1, qsl_v1); the message has already been
+    // prepared for the next hop, so the callback is const and only fans out.
+    using RelayCallback = std::function<void(const Message& msg)>;
 
     // Set the relay callback for outbound broadcast forwarding.  The
     // callback is passed through to each new PeerConnection.
@@ -136,6 +138,7 @@ private:
     int idle_ping_interval_ = 60;
     int idle_ping_timeout_ = 90;
     int pong_timeout_ = 30;
+    int max_ttl_ = 0;
     int max_nodes_ = 0;
     int max_clients_ = 0;
     std::size_t write_queue_max_bytes_ = 256 * 1024;

@@ -21,6 +21,7 @@
 
 #include "Log.h"
 
+#include <functional>
 #include <stdexcept>
 #include <string>
 
@@ -191,6 +192,40 @@ run_message_handler(const std::string& context,
 {
     try {
         (object->*handler)(msg);
+    } catch (const ProtocolException& e) {
+        // The handler named the code itself; keep it.
+        Log::warn() << context << ": handler reported a protocol error: " << e.what();
+        failure.error_num = e.error_num();
+        failure.message = e.what();
+        return true;
+    } catch (const std::exception& e) {
+        Log::error() << context << ": handler failed (internal error): " << e.what();
+        failure.error_num = ERR_INTERNAL;
+        failure.message = e.what();
+        return true;
+    } catch (...) {
+        Log::error() << context << ": handler failed (unknown exception type)";
+        failure.error_num = ERR_INTERNAL;
+        failure.message = "unknown exception in message handler";
+        return true;
+    }
+    return false;
+}
+
+// Overload for a handler held as a std::function rather than a pointer to
+// member.  The established-state handler stores its per-type handlers this way
+// (the two roles live in different libraries, so they cannot be one class's
+// virtual methods), and classifies their exceptions by the same rule.  A
+// default-constructed (empty) handler is never called through this: the caller
+// checks for that and reports ERR_UNEXPECTED_MSG_TYPE instead.
+inline bool
+run_message_handler(const std::string& context,
+                    const std::function<void(const Message&)>& handler,
+                    const Message& msg,
+                    HandlerFailure& failure)
+{
+    try {
+        handler(msg);
     } catch (const ProtocolException& e) {
         // The handler named the code itself; keep it.
         Log::warn() << context << ": handler reported a protocol error: " << e.what();

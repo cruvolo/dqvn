@@ -11,12 +11,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 
 #include <ClientCache.h>
 #include <ComponentState.h>
+#include <EstablishedMessageHandler.h>
 #include <KeepaliveController.h>
 #include <Message.h>
 #include <PeerCache.h>
@@ -62,6 +64,7 @@ namespace dqvn::node
                        int pong_timeout,
                        int max_nodes,
                        int max_clients,
+                       int max_ttl,
                        std::size_t write_queue_max_bytes,
                        std::size_t write_queue_max_frames);
 
@@ -104,11 +107,13 @@ namespace dqvn::node
         // Invoked by the connection when it receives a message the node
         // should forward (qso_v1, qsl_v1).  The callback is
         // set by TcpServer when the connection is created and is the relay
-        // handler in dqvn-node.cpp, which prepares the message for the next
-        // hop and fans it out to the node's other connections.  The message
-        // is passed as mutable so the relay can modify header fields (TTL,
-        // seenBy, sourceRoute).
-        using RelayCallback = std::function<void(Message& msg)>;
+        // handler in dqvn-node.cpp, which fans the message out to the node's
+        // other connections.  The message has already been prepared for the
+        // next hop by the shared EstablishedMessageHandler (ttl decremented,
+        // this node appended to seenBy, this node popped from the head of
+        // sourceRoute), so the callback only fans it out; it is const and must
+        // not be retained.
+        using RelayCallback = std::function<void(const Message& msg)>;
 
         // Set the relay callback for this connection.  The callback is
         // invoked from the established dispatch for messages that the node
@@ -182,8 +187,19 @@ namespace dqvn::node
         void set_state(ConnectionState s);
 
         // Parse `line` as a JSON frame and dispatch according to the current
-        // handshake state.
+        // handshake state.  The hello-wait branches close the connection
+        // directly on a refusal; the established branch drives the shared
+        // EstablishedMessageHandler, which reports through the connection state
+        // (closing/closed) whether the read loop should continue.
         void handle_frame(const std::string& line);
+
+        // Build the shared EstablishedMessageHandler for this connection once
+        // the hello has established the peer identity and the connection is
+        // about to enter the established state.  The handler owns the
+        // established-state receive pipeline; this class supplies transport
+        // callbacks and its role-specific handlers (discovery request,
+        // subscription request).
+        void create_established_handler();
 
         // Handle an incoming nodeDiscoveryReq_v1: build a nodeDiscoveryResp_v1
         // with up to reqCount peers from the cache, sorted by last successful
@@ -260,6 +276,18 @@ namespace dqvn::node
         void send_message(const Message& msg,
                           dqvn::WriteQueue::WriteCallback on_write = nullptr);
 
+        // send_message() without the optional write callback, for use as an
+        // EstablishedMessageHandler callback (std::bind cannot apply a default
+        // argument, so the two-argument form cannot be bound to a one-argument
+        // callback).
+        void send_message_bound(const Message& msg);
+
+        // Fan a message the shared handler has already prepared for the next
+        // hop out to the node's other connections, through the relay callback
+        // TcpServer installed.  Used as the EstablishedMessageHandler relay
+        // callback.
+        void relay_prepared(const Message& msg);
+
         // Shared so a queued frame can hold the socket it was written to.
         std::shared_ptr<boost::asio::ip::tcp::socket> socket_;
 
@@ -284,6 +312,7 @@ namespace dqvn::node
         int hello_timeout_ = 10;
         int max_nodes_ = 0;      // node.maxNodes; 0 == unlimited
         int max_clients_ = 0;    // node.maxClients; 0 == unlimited
+        int max_ttl_ = 0;        // node.maxTtl; relayed ttl ceiling, 0 == disabled
 
         boost::asio::steady_timer hello_timer_;
         boost::asio::steady_timer keepalive_timer_;
@@ -291,6 +320,12 @@ namespace dqvn::node
         dqvn::KeepaliveController keepalive_;
         uint64_t total_bytes_ = 0;
         RelayCallback relay_callback_;
+
+        // The shared established-state receive pipeline (see
+        // EstablishedMessageHandler).  Created when the connection enters the
+        // established state and destroyed with the connection; null before
+        // then.
+        std::unique_ptr<dqvn::EstablishedMessageHandler> established_handler_;
 
         // Grace period for the `closing` state: how long a queued goodbye_v1
         // is given to reach the wire before the connection is closed anyway.

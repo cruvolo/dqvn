@@ -4,8 +4,6 @@
 
 #include "OutboundConnectionManager.h"
 
-#include <Base64.h>
-#include <Bytes.h>
 #include <Identity.h>
 #include <Log.h>
 #include <Message.h>
@@ -413,6 +411,12 @@ void
 OutboundConnectionManager::set_relay_callback(RelayCallback cb)
 {
     relay_callback_ = cb;
+}
+
+void
+OutboundConnectionManager::set_max_ttl(int ttl)
+{
+    max_ttl_ = ttl;
 }
 
 void
@@ -837,6 +841,10 @@ OutboundConnectionManager::on_hello_written(uint64_t gen,
     // Our hello sent and peer's hello validated; connection is established.
     set_current_state(ConnectionState::established);
 
+    // Build the shared established-state handler now that the peer is
+    // identified.  From here every established frame goes through it.
+    create_established_handler();
+
     // Start the periodic discovery timer if configured.  Fire the first
     // check immediately (discovery_req_sent_at is 0, so a request will be
     // sent right away), then the timer keeps the interval.
@@ -1156,20 +1164,11 @@ OutboundConnectionManager::on_established_read(uint64_t gen,
     if (!line.empty() && line.back() == '\r')
         line.pop_back();
 
-    // Trace-log the incoming message.
-    {
-        const std::string peer_str = current_candidate_
-            ? dqvn::format_address_port(
-                  current_candidate_->first.address.to_string(),
-                  current_candidate_->first.port)
-            : std::string();
-        dqvn::trace_incoming(peer_str, line);
-    }
-
     // Dispatch by type.  The dispatch runs the owner's callbacks -- the
     // disconnect handler, the relay callback -- and any of them may end this
     // connection, stop the manager, or start a new pass on it, so what the
     // dispatch left behind is what decides whether this read is re-armed.
+    // (The shared handler traces the frame it is given.)
     dispatch_established(line);
 
     // Do not re-arm the read when the connection this read belongs to is no
@@ -1190,322 +1189,121 @@ OutboundConnectionManager::on_established_read(uint64_t gen,
 void
 OutboundConnectionManager::dispatch_established(const std::string& line)
 {
-    // Deserialize the message and dispatch by type.  When deserialization
-    // fails we may still be able to extract the msgId from the raw JSON
-    // frame, which we then use as inResponseTo so the peer can correlate
-    // the error to the offending message.
-    std::unique_ptr<Message> msg;
-    try {
-        msg = std::make_unique<Message>(Message::deserialize(line));
-    } catch (const ProtocolException& e) {
-        Log::warn() << "outbound connection manager: bad frame in established: "
-                     << sanitize_utf8(e.what());
-        if (e.error() == ERR_BAD_FRAME) {
-            // The outer frame did not parse (protocol.md, "Framing").  It is a
-            // connection-level fault, so it takes the same path as an
-            // oversized frame: an error_v1 with an empty inResponseTo, a
-            // goodbye_v1 that does not invite a reconnect, and a close at the
-            // manager's established-read layer.
-            abort_framing_failure(e.what());
-            return;
-        }
-        // Try to extract msgId from the raw JSON.  Any other ProtocolException
-        // means the frame parsed (the error is semantic, not syntactic), so
-        // msgId should be available.
-        std::string msg_id;
-        try {
-            // note: no need to use parse_rejecting_duplicate_keys() here,
-            // this is just for error reporting and error_v1 correlation
-            const nlohmann::json j = nlohmann::json::parse(line);
-            if (j.contains("msgId") && j["msgId"].is_string())
-                msg_id = j["msgId"].get<std::string>();
-        } catch (...) {}
-        send_error_v1(msg_id, e.error_num(), e.what());
-        send_goodbye_and_close("bad frame: protocol error", true, msg_id);
-        return;
-    } catch (const std::exception& e) {
-        Log::warn() << "outbound connection manager: bad frame in established: "
-                     << e.what();
-        // For a generic exception (e.g. an unexpected std::runtime_error
-        // from a lower layer) the JSON may or may not be parseable; try
-        // to extract msgId either way.
-        std::string msg_id;
-        try {
-            // note: no need to use parse_rejecting_duplicate_keys() here,
-            // this is just for error reporting and error_v1 correlation
-            const nlohmann::json j = nlohmann::json::parse(line);
-            if (j.contains("msgId") && j["msgId"].is_string())
-                msg_id = j["msgId"].get<std::string>();
-        } catch (...) {}
-        send_error_v1(msg_id, ERR_INTERNAL, e.what());
-        send_goodbye_and_close("bad frame: internal error", true, msg_id);
-        return;
-    }
-
-    const std::string& msg_type = msg->header().msgType;
-
-    // Validate the incoming message using the peer's public key stored
-    // during the hello handshake.  In established state the key must be
-    // present; if it is missing, send an internal error rather than
-    // silently skipping validation.
-    if (remote_pubkey_pem_.empty()) {
-        Log::error() << "outbound connection manager: "
-                     << "no peer public key available in established state";
-        send_error_v1(msg->header().msgId,
-                      ERR_INTERNAL,
-                      "no peer public key available");
-        send_goodbye_and_close("no peer public key", true,
-                               msg->header().msgId);
-        return;
-    }
-
-    // A message must come from the peer on this connection, with one
-    // exception: a node-to-node link carries broadcast and source-routed
-    // messages relayed from a third party, whose src names that originator
-    // rather than the relaying node.  Being relayable is a property of the
-    // message's semantics -- only a one-hop message is addressed to the peer
-    // at the other end -- so only those are held to its identity.  A
-    // connection with a client at either end is never a relay path and stays
-    // strict for every message.
-    const bool node_to_node = (type_ == ConnectionType::node)
-                              && (remote_type_ == ConnectionType::node);
-    const bool one_hop =
-        msg->payload().semantics() == MessageSemantics::one_hop;
-    const bool from_peer = msg->header().src == remote_id_;
-    if (!from_peer && (!node_to_node || one_hop)) {
-        Log::warn() << "outbound connection manager: "
-                    << "message src \"" << msg->header().src
-                    << "\" is not the peer on this connection (\""
-                    << remote_id_ << "\")";
-        send_error_v1(msg->header().msgId,
-                      ERR_SRC_MISMATCH,
-                      "message src \"" + msg->header().src
-                          + "\" is not the identity of the peer on this "
-                          "connection");
-        return;
-    }
-
-    // A relayed message must not claim this component as its originator.  A
-    // relayable type may name a third party in src, but it may not name us: we
-    // did not originate the frame, and accepting it would let the peer
-    // attribute forged data to this component.  Accepted and relayed onward,
-    // it would also be classified by send_message() as locally originated and
-    // subject to the locally-originated seenBy and clock rules.  The code is
-    // ERR_SRC_MISMATCH: src is a valid id, just not a legitimate one for this
-    // path.  The link stays, since the peer may be honestly relaying a forged
-    // frame, and the check runs before validation so the unverified path is
-    // never considered.  The key resolver below also knows the local id, as a
-    // second layer.
-    if (!from_peer && state_ != nullptr
-            && msg->header().src == state_->id()) {
-        Log::warn() << "outbound connection manager: refusing relayed "
-                    << msg_type << " " << msg->header().msgId
-                    << " that claims this component's own id as its src";
-        send_error_v1(msg->header().msgId,
-                      ERR_SRC_MISMATCH,
-                      "relayed message src \"" + msg->header().src
-                          + "\" is this component's own identity");
-        return;
-    }
-
-    // A message's seenBy must end with the peer that handed it to us; a
-    // message whose last hop is someone else -- or whose seenBy was stripped --
-    // cannot be attributed to the connection it arrived on and is refused.
-    // remote_id_ is that peer, established by its hello.  A hello is not
-    // relayed, so only the established dispatch checks this.
-    try {
-        if (from_peer) {
-            const crypto::Ed25519KeyPair peer_key =
-                crypto::Ed25519KeyPair::load_public_key_pem(
-                    remote_pubkey_pem_);
-            msg->validate_incoming(peer_key, state_->id(), maxClockSkew_, remote_id_);
-        } else {
-            // Relayed through a node-to-node link: the signature is the
-            // originator's, so verify it with the originator's own key.
-            const std::optional<std::string> originator_key =
-                originator_pubkey(msg->header().src);
-            if (originator_key) {
-                const crypto::Ed25519KeyPair key =
-                    crypto::Ed25519KeyPair::load_public_key_pem(
-                        *originator_key);
-                msg->validate_incoming(key, state_->id(), maxClockSkew_, remote_id_);
-            } else {
-                // No key for this originator, so the signature cannot be
-                // checked at all.  Accept the message on the strength of the
-                // relaying peer, which is assumed to have verified it before
-                // forwarding: check everything else about it.
-                Log::info() << "outbound connection manager: no public key for "
-                            << "originator \"" << msg->header().src
-                            << "\"; accepting the message relayed by "
-                            << remote_id_ << " unverified";
-                msg->validate_without_signature(state_->id(), maxClockSkew_, remote_id_);
-            }
-        }
-    } catch (const ProtocolException& e) {
-        Log::warn() << "outbound connection manager: "
-                    << "message validation failed: " << e.what();
-        send_error_v1(msg->header().msgId,
-                      e.error_num(), e.what());
-        send_goodbye_and_close(
-            "message validation failed: " + std::string(e.what()),
-            true, msg->header().msgId);
-        return;
-    } catch (const std::exception& e) {
-        Log::warn() << "outbound connection manager: "
-                    << "message validation error: " << e.what();
-        send_error_v1(msg->header().msgId,
-                      ERR_INTERNAL, e.what());
-        send_goodbye_and_close("message validation error: "
-                               + std::string(e.what()),
-                               true, msg->header().msgId);
-        return;
-    }
-
-    // Refuse a duplicate or replay: a msgId or nonce the component has already
-    // accepted must not be processed or relayed a second time.  The history
-    // belongs to the component (state_->message_history()), so a repeat that
-    // arrives on another connection is refused as well.  An error_v1 is a reply
-    // and must never be answered with an error_v1 (each reply is a fresh
-    // message and the two nodes would spin), so a repeated one is dropped
-    // quietly instead of answered.
-    if (state_ != nullptr) {
-        try {
-            msg->remember_as_seen(state_->message_history());
-        } catch (const ProtocolException& e) {
-            if (msg_type == "error_v1") {
-                Log::warn() << "outbound connection manager: ignoring duplicate error_v1: " << e.what();
-                return;
-            }
-            Log::warn() << "outbound connection manager: duplicate message refused: " << e.what();
-            send_error_v1(msg->header().msgId, e.error_num(), e.what());
-            return;
-        }
-    }
-
-    // A message that already names this component has come back around: that is a routing loop, and loops are not
-    // allowed.  Drop it rather than handling or relaying it.  Message history catches a repeated msgId or nonce
-    // above, but this check is explicit and still works when history is disabled.
-    if (state_ != nullptr && msg->has_seen(state_->id())) {
-        Log::warn() << "outbound connection manager: dropping " << msg_type << " " << msg->header().msgId
-                    << " from " << msg->header().src << ": routing loop (seenBy already names this component)";
-        return;
-    }
-
-    // A valid message from the peer resets the keepalive idle timer.
-    const int64_t now = dqvn::now();
-    keepalive_.notify_received(now);
-
-    // log incoming
-    if (msg_type == "pong_v1" || msg_type == "ping_v1") {
-        Log::trace() << "outbound connection manager: recevied " << msg_type << " from " << msg->header().src;
-    } else {
-        Log::debug() << "outbound connection manager: recevied " << msg_type << " from " << msg->header().src;
-    }
-
-    if (msg_type == "nodeDiscoveryResp_v1") {
-        HandlerFailure failure;
-        if (run_message_handler(
-                "outbound connection manager: error handling " + msg_type,
-                this,
-                &OutboundConnectionManager::handle_nodeDiscoveryResp,
-                *msg,
-                failure)) {
-            send_error_v1(msg->header().msgId,
-                          failure.error_num,
-                          "error handling " + msg_type + ": " + failure.message);
-        }
-    } else if (msg_type == "ping_v1") {
-        const auto& ping = static_cast<const PingPayload&>(msg->payload());
-        keepalive_.on_ping_received(now, ping.id);
-        // Building and sending the reply can throw (see send_hello()); this is
-        // an io handler, so the failure is contained here.  The peer's ping
-        // simply goes unanswered, which its own keepalive reports.
-        try {
-            auto pong = std::make_unique<PongPayload>();
-            pong->id = ping.id;
-            Message resp(std::move(pong), *state_, remote_id_, now + 30);
-            send_message(resp);
-        } catch (const std::exception& e) {
-            Log::error() << "outbound connection manager: failed to answer "
-                            "ping_v1 from " << remote_id_ << ": " << e.what();
-        }
-    } else if (msg_type == "pong_v1") {
-        const auto& pong = static_cast<const PongPayload&>(msg->payload());
-        if (!keepalive_.on_pong_received(pong.id)) {
-            Log::warn() << "outbound connection manager: unexpected pong id " << pong.id << ", closing";
-            send_goodbye_and_close("unexpected pong id", true, msg->header().msgId);
-            return;
-        }
-    } else if (msg_type == "goodbye_v1") {
-        const auto& gb = static_cast<const GoodbyePayload&>(msg->payload());
-        Log::info() << "outbound connection manager: "
-                    << "received goodbye_v1 from " << remote_id_
-                    << " (origin=" << gb.origin
-                    << ", reason=\"" << gb.reason
-                    << "\", shouldReconnect="
-                    << (gb.shouldReconnect ? "true" : "false")
-                    << ")";
+    // The established-state receive path is shared with the listening side
+    // (node/src/PeerConnection.cpp) through dqvn::EstablishedMessageHandler.
+    // That class owns deserialize disposition, the src rules, key resolution,
+    // validation, the loop/duplicate ordering, keepalive notification, per-type
+    // dispatch, and the reply/close policy; this class supplies transport,
+    // connection state, and its role-specific side effects.  The handler is
+    // built when the handshake completes.
+    if (!established_handler_) {
+        // Should be impossible: on_hello_written() builds the handler before
+        // the established read loop starts.  Treat a frame that reaches here
+        // as a connection fault rather than guessing.
+        Log::error() << "outbound connection manager: established frame with no "
+                        "message handler; closing";
         closing_ = true;
         cancel_keepalive_timer();
         cancel_discovery_timer();
-        finish_close("received goodbye_v1 from " + remote_id_);
-    } else if (msg_type == "subscribeResp_v1") {
-        handle_subscribe_resp(*msg);
-    } else if (msg_type == "qso_v1" || msg_type == "qsl_v1") {
-        // QSO submissions and QSL notices are flooded across the node mesh:
-        // a node that receives one relays it onward to its other node
-        // connections so the whole network sees it.  This link was dialed
-        // rather than accepted, but it is still a node-to-node link and
-        // relays the same way.  Local handling is not implemented yet.
-        Log::info() << "outbound connection manager: relaying " << msg_type
-                    << " from " << msg->header().src;
-        if (relay_callback_) {
-            // The relay is the owner's code (it fans the message out to other
-            // connections), and it runs inside this io handler: whatever it
-            // throws must not reach the event loop.  The message is not
-            // relayed, which is all a failure here can mean.
-            try {
-                relay_callback_(*msg);
-            } catch (const std::exception& e) {
-                Log::error() << "outbound connection manager: relaying "
-                             << msg_type << " " << msg->header().msgId
-                             << " failed: " << e.what();
-            }
-        }
-    } else if (msg_type == "error_v1") {
-        const auto& e = static_cast<const ErrorPayload&>(msg->payload());
-        Log::warn() << "outbound connection manager: received error_v1 from " << e.origin
-                    << "(via " << remote_id_ << ")"
-                    << " (inResponseTo=\"" << e.inResponseTo << "\""
-                    << ", errorNum=" << e.errorNum
-                    << ", errorMsg=\"" << e.errorMsg << "\")";
-        // TODO: source route
-    } else {
-        Log::warn() << "outbound connection manager: **unhandled** " << msg_type
-                    << " from " << msg->header().src;
-        send_error_v1(msg->header().msgId,
-                      ERR_UNKNOWN_MSG_TYPE,
-                      "unrecognized message type: " + msg_type);
+        finish_close("established frame with no message handler");
+        return;
     }
+
+    const FrameDisposition disposition = established_handler_->handle_frame(line);
+
+    // `closing` means a goodbye_v1 is being written and its write callback will
+    // finish_close(); `close` means end the connection now.  Either way the
+    // established read loop re-arms only when the connection is still up (see
+    // on_established_read).
+    if (disposition == FrameDisposition::close) {
+        closing_ = true;
+        cancel_keepalive_timer();
+        cancel_discovery_timer();
+        finish_close("connection closed by peer");
+    }
+}
+
+void
+OutboundConnectionManager::create_established_handler()
+{
+    // The shared handler needs this manager's transport side effects as
+    // callbacks; the bind targets are this class's own member functions, so the
+    // call sites stay debuggable (no lambdas).
+    EstablishedMessageHandler::Callbacks callbacks;
+    callbacks.key_resolver =
+        std::bind(&OutboundConnectionManager::originator_pubkey, this,
+                  std::placeholders::_1);
+    callbacks.relay =
+        std::bind(&OutboundConnectionManager::relay_prepared, this,
+                  std::placeholders::_1);
+    callbacks.send_message =
+        std::bind(&OutboundConnectionManager::send_message_bound, this,
+                  std::placeholders::_1);
+    callbacks.send_error =
+        std::bind(&OutboundConnectionManager::send_error_v1, this,
+                  std::placeholders::_1, std::placeholders::_2,
+                  std::placeholders::_3);
+    callbacks.send_goodbye =
+        std::bind(&OutboundConnectionManager::send_goodbye_and_close, this,
+                  std::placeholders::_1, std::placeholders::_2,
+                  std::placeholders::_3);
+
+    const bool node_to_node = (type_ == ConnectionType::node)
+                              && (remote_type_ == ConnectionType::node);
+
+    established_handler_ = std::make_unique<EstablishedMessageHandler>(
+        *state_,
+        "outbound connection manager",
+        remote_id_,
+        remote_pubkey_pem_,
+        node_to_node,
+        maxClockSkew_,
+        max_ttl_,
+        keepalive_,
+        std::move(callbacks));
+
+    // The manager is the dialing side: it consumes the responses to the
+    // discovery and subscription requests it sends.  The requests themselves
+    // arrive at the listening side, so they have no handler here and are
+    // reported as ERR_UNEXPECTED_MSG_TYPE.
+    established_handler_->set_node_discovery_resp_handler(
+        std::bind(&OutboundConnectionManager::handle_nodeDiscoveryResp, this,
+                  std::placeholders::_1));
+    established_handler_->set_subscribe_resp_handler(
+        std::bind(&OutboundConnectionManager::handle_subscribe_resp, this,
+                  std::placeholders::_1));
+}
+
+void
+OutboundConnectionManager::send_message_bound(const Message& msg)
+{
+    send_message(msg);
+}
+
+void
+OutboundConnectionManager::relay_prepared(const Message& msg)
+{
+    // The shared handler has already prepared the message for the next hop (ttl
+    // decremented and clamped, this component appended to seenBy, this
+    // component popped from the head of sourceRoute) and dropped any message
+    // whose ttl ran out, so this only fans it out through the owner's relay
+    // callback.  The callback runs inside the read handler; the handler
+    // contains whatever it throws.
+    if (relay_callback_)
+        relay_callback_(msg);
 }
 
 void
 OutboundConnectionManager::handle_nodeDiscoveryResp(const Message& msg)
 {
-    // Decode and parse the payload.  The message layer has already decoded and
-    // parsed these same bytes and checked the payload's semantics before the
-    // dispatch, so a failure here is not a bad payload the peer sent: it can
-    // only come from an internal fault (allocation, the base64 or JSON
-    // machinery itself), which the dispatcher reports as ERR_INTERNAL.  That
-    // is why this handler throws no ProtocolException of its own: there is no
-    // payload check it can fail that validate() has not already made.
-    const std::string payload_json_str = [&]() {
-        const std::vector<uint8_t> bytes = Base64::decode(msg.header().payload);
-        return Bytes::to_string(bytes);
-    }();
-
-    NodeDiscoveryRespPayload resp;
-    resp.from_json(nlohmann::json::parse(payload_json_str));
+    // Use the typed payload deserialize() already built.  It decoded and
+    // parsed these bytes once and rejected a duplicate key, so there is no
+    // second, more permissive interpretation of the frame (task 27).  The
+    // dynamic cast is safe: the payload factory selected the type from the
+    // frame's msgType.  This handler throws no ProtocolException of its own:
+    // every payload check it could make was already made by validate().
+    const auto& resp =
+        static_cast<const NodeDiscoveryRespPayload&>(msg.payload());
 
     int added = 0;
     for (const NodeInfo& node : resp.nodes) {
@@ -1761,6 +1559,10 @@ OutboundConnectionManager::send_goodbye_and_close(
 void
 OutboundConnectionManager::finish_close(const std::string& reason)
 {
+    // The established handler belongs to the connection that just ended: drop
+    // it so nothing survives into the next attempt.
+    established_handler_.reset();
+
     // Drop anything still queued for the socket; a frame already being
     // written completes on its own.
     writes_->clear();
@@ -1962,14 +1764,25 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
     remote_type_ = (msg_type == "nodeHello_v1") ? ConnectionType::node
                                                 : ConnectionType::client;
 
-    // Decode the payload.
-    const std::string payload_json_str = [&]() {
-        const std::vector<uint8_t> bytes = Base64::decode(msg.header().payload);
-        return Bytes::to_string(bytes);
-    }();
-
-    const nlohmann::json payload = nlohmann::json::parse(payload_json_str);
-    const std::string remote_id = payload.at("id").get<std::string>();
+    // Use the typed payload deserialize() already built (task 27).  It decoded
+    // and parsed these bytes once, ran from_json()'s normalization, and
+    // rejected a duplicate key, so there is no second, more permissive
+    // interpretation of the frame and no unclassified exception from reading a
+    // missing field.  Both hello payload types carry the same identity fields;
+    // only a nodeHello_v1 carries networkParams, and the clientHello_v1 case is
+    // refused below, before the parameters are read.
+    const NodeHelloPayload* node_hello =
+        dynamic_cast<const NodeHelloPayload*>(&msg.payload());
+    const ClientHelloPayload* client_hello =
+        dynamic_cast<const ClientHelloPayload*>(&msg.payload());
+    const std::string& remote_id =
+        node_hello ? node_hello->id : client_hello->id;
+    const std::string& pubkey_pem =
+        node_hello ? node_hello->publicKey : client_hello->publicKey;
+    const std::string& remote_comment =
+        node_hello ? node_hello->comment : client_hello->comment;
+    const std::string& remote_userAgent =
+        node_hello ? node_hello->userAgent : client_hello->userAgent;
 
     // Set remote_id_ early so it's available for send_error_v1() if a
     // ProtocolException is thrown later in this function (e.g. on pubkey
@@ -2024,14 +1837,8 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
 
     Log::debug() << "outbound connection manager: hello from " << remote_id;
 
-    // Extract the peer's public key from the payload.  All hellos are signed,
-    // so a public key must be present.
-    const std::string pubkey_pem = [&]() -> std::string {
-        if (!payload.contains("publicKey") || payload["publicKey"].is_null())
-            return std::string();
-        return payload["publicKey"].get<std::string>();
-    }();
-
+    // The peer's public key must be present: every hello is signed, and the
+    // signature is what proves the peer holds the key it presents.
     if (pubkey_pem.empty()) {
         // The payload's own validate() refuses this too; checking here names
         // the problem before the network checks below can report something
@@ -2039,19 +1846,6 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
         throw ProtocolException(ERR_PAYLOAD_INVALID,
             "hello from " + remote_id + " has no publicKey");
     }
-
-    // Extract the peer's descriptive comment and user agent, both optional.
-    const std::string remote_comment = [&]() -> std::string {
-        if (!payload.contains("comment") || payload["comment"].is_null())
-            return std::string();
-        return payload["comment"].get<std::string>();
-    }();
-
-    const std::string remote_userAgent = [&]() -> std::string {
-        if (!payload.contains("userAgent") || payload["userAgent"].is_null())
-            return std::string();
-        return payload["userAgent"].get<std::string>();
-    }();
 
     // Validate the message (signature, timestamps, payload semantics) before
     // any of its contents is compared against the local network parameters.
@@ -2080,7 +1874,7 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
         // validator reached through validate_incoming() above, so the field is
         // present and an object here.  What remains is the comparison against
         // the local network's values.
-        const nlohmann::json& peer_params = payload.at("networkParams");
+        const nlohmann::json& peer_params = node_hello->networkParams;
 
         // Helper: extract a string field or return "".
         auto str_field = [](const nlohmann::json& j,

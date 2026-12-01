@@ -1,0 +1,254 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
+
+#ifndef DQVN_ESTABLISHEDMESSAGEHANDLER_H
+#define DQVN_ESTABLISHEDMESSAGEHANDLER_H
+
+#include "ComponentState.h"
+#include "KeepaliveController.h"
+#include "Message.h"
+#include "ProtocolErrors.h"
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+
+namespace dqvn
+{
+
+// ---------------------------------------------------------------------------
+// EstablishedMessageHandler
+// ---------------------------------------------------------------------------
+// The one implementation of the established-state receive pipeline, shared by
+// the listening side (node/src/PeerConnection.cpp) and the dialing side
+// (lib/src/OutboundConnectionManager.cpp).  Before this class the two ends of
+// the same link each reimplemented the same steps -- deserialize disposition,
+// the src rules, key resolution, validation, loop and duplicate ordering,
+// keepalive notification, and per-type dispatch -- and had already drifted
+// apart, so a policy change had to be made twice and the two ends could
+// disagree about the same frame.  See docs/buglist-todo.md task 5.
+//
+// The class owns no socket and no Asio object: it is pure protocol logic, so
+// it can be driven from a unit test with fake callbacks and no event loop.  The
+// caller owns the transport, the connection state, and the role-specific side
+// effects, which it supplies as callbacks.
+//
+// Pipeline (handle_frame), in order:
+//
+//   1. empty frame -> framing violation (task 11)
+//   2. deserialize; a decode failure -> framing/decode policy
+//   3. the src rules: the frame must come from the peer, except that a
+//      node-to-node link also carries relayed broadcast/source-routed messages
+//      whose src is a third party; a relayed frame may not name the local id
+//   4. resolve the key to verify with (the peer's, or the originator's for a
+//      relayed frame) and validate the frame
+//   5. routing-loop check (task 8: before the history record, so a frame
+//      dropped as a loop does not consume its msgId/nonce)
+//   6. record the msgId/nonce in the message history; a repeat is a replay
+//   7. notify the keepalive controller of a valid received message
+//   8. per-type dispatch
+//
+// Reply/close policy (task 6; recorded in protocol.md "Established connection
+// errors"):
+//
+//   * framing/decode violation (no usable message): error_v1 when the peer is
+//     addressable, a goodbye_v1, and close.
+//   * a validation failure that means the peer is not who it claims to be --
+//     ERR_SIGNATURE_MISMATCH (107) or ERR_SRC_MISMATCH (109): error_v1, a
+//     goodbye_v1, and close.
+//   * any other validation failure on a well-formed message from the peer:
+//     error_v1, keep the link.
+//   * a validation failure on a relayed third-party message: log and drop it,
+//     keep the link.  The relay is not the peer's fault, and the message must
+//     not be relayed onward.  (Sending the originator an error_v1 back along
+//     the route it came by is task 18(c); see the TODO in handle_frame.)
+//   * an internal error while handling: ERR_INTERNAL, keep the link.
+//   * an error_v1 is never answered with an error_v1, however it failed: the
+//     error is logged and dropped (task 7).
+//
+// The per-type handlers for the messages that appear on an established link
+// are split in two.  The common ones (ping/pong/goodbye/error and the
+// broadcast relay) are implemented here.  The role-specific ones -- discovery
+// and subscription, which are answered by the listening side and whose
+// responses are consumed by the dialing side -- are installed as callbacks;
+// a type with no handler installed is reported as ERR_UNEXPECTED_MSG_TYPE
+// (206), which is what "valid type, wrong kind of connection" means (task 12).
+
+// What the caller's read loop should do after handle_frame() has processed one
+// frame.
+enum class FrameDisposition
+{
+    // The connection remains usable: re-arm the read.
+    keep_open,
+
+    // A goodbye_v1 has been handed to the goodbye callback and the connection
+    // is closing; the caller must not re-arm the read, and must let its own
+    // teardown (which closes the socket once the goodbye is written) run.
+    closing,
+
+    // End the connection now.  No frame is pending: this is a bare close, used
+    // when the peer said goodbye or the connection cannot be addressed.
+    close
+};
+
+class EstablishedMessageHandler
+{
+public:
+    // The public key (PEM) known for the identity `id`, or nullopt when it is
+    // not known.  Consulted to verify a message relayed from a third party.
+    using KeyResolver =
+        std::function<std::optional<std::string>(const std::string& id)>;
+
+    // Relay a prepared broadcast/source-routed message to the component's
+    // other connections.  The message has already been copied and had its
+    // header adjusted for the next hop (ttl decremented, this component
+    // appended to seenBy, this component popped from the head of sourceRoute
+    // when it names this component), so the callback only fans it out.  The
+    // message is borrowed and must not be retained.
+    using RelayCallback = std::function<void(const Message& msg)>;
+
+    // Send a constructed reply over the connection (a pong_v1, or a
+    // discovery/subscription response built by a role handler).  The message is
+    // borrowed and must not be retained.
+    using SendMessageCallback = std::function<void(const Message& msg)>;
+
+    // Send an error_v1 to the peer.  `in_response_to` is the offending frame's
+    // msgId; the implementation drops it when it is not a valid message id,
+    // since echoing such a value would make the reply invalid too.
+    using ErrorCallback = std::function<void(
+        const std::string& in_response_to, int error_num,
+        const std::string& error_msg)>;
+
+    // Send a goodbye_v1 and close the connection once it has been written.
+    // `should_reconnect` tells the peer whether an immediate retry is
+    // warranted.
+    using GoodbyeCallback = std::function<void(
+        const std::string& reason, bool should_reconnect,
+        const std::string& in_response_to)>;
+
+    // A per-type handler for one of the role-specific message types.  It runs
+    // after the frame has been validated and recorded, and may throw a
+    // ProtocolException naming the fault (classified by run_message_handler)
+    // or any other exception (reported as ERR_INTERNAL).
+    using TypedHandler = std::function<void(const Message& msg)>;
+
+    struct Callbacks
+    {
+        KeyResolver key_resolver;
+        RelayCallback relay;
+        SendMessageCallback send_message;
+        ErrorCallback send_error;
+        GoodbyeCallback send_goodbye;
+    };
+
+    // `state` supplies the local identity (id, keypair) and the component-wide
+    // message history.  `context` is a log prefix such as
+    // "connection 192.0.2.1:5000" or "outbound connection manager".  `peer_id`
+    // and `peer_pubkey_pem` are the identity the connection's hello
+    // established; `peer_is_node` is true for a node at the other end, which
+    // (with this component being a node) is what allows relayed third-party
+    // messages.  `keepalive` is notified of every valid received message.  A
+    // callback left unset is a no-op.
+    EstablishedMessageHandler(ComponentState& state,
+                              std::string context,
+                              std::string peer_id,
+                              std::string peer_pubkey_pem,
+                              bool peer_is_node,
+                              int max_clock_skew,
+                              int max_ttl,
+                              KeepaliveController& keepalive,
+                              Callbacks callbacks);
+
+    EstablishedMessageHandler(const EstablishedMessageHandler&) = delete;
+    EstablishedMessageHandler& operator=(const EstablishedMessageHandler&) = delete;
+
+    // Install the handler for one role-specific message type.  With none
+    // installed the type is reported as ERR_UNEXPECTED_MSG_TYPE.
+    void set_node_discovery_req_handler(TypedHandler handler);
+    void set_node_discovery_resp_handler(TypedHandler handler);
+    void set_subscribe_req_handler(TypedHandler handler);
+    void set_subscribe_resp_handler(TypedHandler handler);
+
+    // Process one complete frame (one line, LF already stripped).  Returns what
+    // the caller's read loop should do.  Never throws: every failure is turned
+    // into the reply/close policy above.
+    FrameDisposition handle_frame(const std::string& frame);
+
+private:
+    // --- pipeline stages ---
+
+    // A framing or decode violation: report it (ERR_BAD_FRAME unless the
+    // decoded code says otherwise), send a goodbye, close.  `msg_id` is the
+    // offending frame's msgId when one could be recovered, otherwise empty.
+    FrameDisposition frame_failure(const std::string& msg_id,
+                                   const std::string& msg_type,
+                                   int error_num,
+                                   const std::string& detail,
+                                   bool should_reconnect);
+
+    // A failure that means the peer is not who it claims to be: report it,
+    // send a goodbye, close.
+    FrameDisposition identity_failure(const std::string& msg_type,
+                                      const std::string& msg_id,
+                                      int error_num,
+                                      const std::string& detail);
+
+    // A validation failure on a well-formed message from the peer: report it
+    // and keep the link.
+    FrameDisposition validation_failure(const std::string& msg_type,
+                                        const std::string& msg_id,
+                                        int error_num,
+                                        const std::string& detail);
+
+    // Dispatch a validated message to its per-type handler.
+    FrameDisposition dispatch(const Message& msg, const std::string& frame);
+
+    FrameDisposition handle_ping(const Message& msg);
+    FrameDisposition handle_pong(const Message& msg);
+    FrameDisposition handle_goodbye(const Message& msg);
+    FrameDisposition handle_error(const Message& msg);
+    FrameDisposition handle_relayable(const Message& msg);
+
+    // Run one role-specific handler, classifying whatever it throws, or report
+    // ERR_UNEXPECTED_MSG_TYPE when none is installed.
+    FrameDisposition run_typed(const TypedHandler& handler,
+                               const Message& msg,
+                               const std::string& msg_type);
+
+    // --- helpers ---
+
+    // Hand a goodbye_v1 to the goodbye callback and report that the connection
+    // is closing.  Returns `close` instead when no goodbye callback is
+    // installed, so the caller still tears the connection down.
+    FrameDisposition send_goodbye_and_finish(const std::string& reason,
+                                             bool should_reconnect,
+                                             const std::string& in_response_to);
+
+    // Send the error_v1 reply owed to the peer, unless the offending frame is
+    // itself a reply (task 7: an error_v1 is never answered with an error_v1).
+    void reply_error(const std::string& offending_type,
+                     const std::string& in_response_to,
+                     int error_num,
+                     const std::string& error_msg);
+
+    ComponentState& state_;
+    std::string context_;
+    std::string peer_id_;
+    std::string peer_pubkey_pem_;
+    bool peer_is_node_;
+    int max_clock_skew_;
+    int max_ttl_;
+    KeepaliveController& keepalive_;
+    Callbacks callbacks_;
+
+    TypedHandler node_discovery_req_handler_;
+    TypedHandler node_discovery_resp_handler_;
+    TypedHandler subscribe_req_handler_;
+    TypedHandler subscribe_resp_handler_;
+};
+
+} // namespace dqvn
+
+#endif // DQVN_ESTABLISHEDMESSAGEHANDLER_H
