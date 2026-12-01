@@ -353,8 +353,11 @@ rsa_public_key_pem()
 }
 
 // The networkParams JSON the node under test advertises for its default "test"
-// network, matching node/tests/test_node_common.cpp:test_network_params() so a
-// hello built from it passes the node's compatibility check.
+// network, matching the "test" entry of lib/src/config/config-default.jsonc (and
+// node/tests/test_node_common.cpp:test_network_params()) so a hello built from
+// it passes the node's compatibility check.  The salts are per-network and per
+// year: a peer that sends another network's salts (the "main" network differs)
+// is refused with ERR_NETWORK_MISMATCH (200).
 static nlohmann::json
 fuzzer_network_params()
 {
@@ -376,7 +379,7 @@ fuzzer_network_params()
     p1p["iterations"] = 2;
     p1p["memory_mib"] = 512;
     p1p["parallelism"] = 4;
-    p1p["salt"] = "SALT_LTE_2026_OsF28YVFuHHpraRI";
+    p1p["salt"] = "SALT_LTE_2026_D11lQMfGSF22fbAU";
     p1["params"] = p1p;
     profiles.push_back(p1);
 
@@ -389,7 +392,7 @@ fuzzer_network_params()
     p2p["iterations"] = 3;
     p2p["memory_mib"] = 512;
     p2p["parallelism"] = 4;
-    p2p["salt"] = "SALT_EQ_2027_oc1TA4DMVWazMjFV";
+    p2p["salt"] = "SALT_EQ_2027_RepokpPuEqrbBn63";
     p2["params"] = p2p;
     profiles.push_back(p2);
 
@@ -475,17 +478,22 @@ build_signed_frame(nlohmann::json hdr, const nlohmann::json& payload,
 
 // A fresh signed hello frame (no trailing LF) for `who`.  The msgId and nonce
 // are new every call, so the node's replay history accepts it while the id and
-// key stay pinned.  `payload` may be overridden by a mutation case.
+// key stay pinned.  `payload` may be overridden by a mutation case.  `dest` is
+// the wildcard by default: a listening node sends its greeting before it knows
+// the peer's id, so "*" is the one legal non-specific dest (protocol.md
+// "Routing semantics and dest").  A caller may override it to exercise the rule
+// that every other dest on a one-hop message is refused.
 static std::string
 build_hello_frame(const std::string& msg_type,
                   const Identity& who,
-                  const nlohmann::json& payload)
+                  const nlohmann::json& payload,
+                  const std::string& dest = "*")
 {
     nlohmann::json hdr;
     hdr["msgId"] = msg_type + "_" + rand_alphanum(16);
     hdr["msgType"] = msg_type;
     hdr["src"] = who.id;
-    hdr["dest"] = "*";
+    hdr["dest"] = dest;
     hdr["seenBy"] = nlohmann::json::array({ who.id });
     hdr["issuedAt"] = dqvn::now();
     hdr["ttl"] = 1;
@@ -778,12 +786,27 @@ answered_with_pong(const std::vector<WireResponse>& frames, uint64_t ping_id)
 
 // Send a valid signed ping over an established connection and wait for its
 // pong.  This is the liveness proof: a connection the node has closed, or one
-// still in hello_wait, does not answer.
+// still in hello_wait, does not answer.  `why`, when non-null, receives a
+// diagnostic on failure.
+//
+// The ping must name the id the node greeted with as its dest: a one-hop
+// message addressed to the wildcard is refused with ERR_ID_INVALID (113).  An
+// empty recorded id therefore means the greeting was never read, which is a
+// fuzzer fault, not a dead link; fail rather than send a ping the node can only
+// refuse, so the report names the real cause.
 static bool
 link_answers_ping(FrameStream& stream, const Identity& who,
-                  uint64_t ping_id, int timeout_ms = 900)
+                  uint64_t ping_id, int timeout_ms = 900,
+                  std::string* why = nullptr)
 {
-    const std::string dest = stream.node_id().empty() ? "*" : stream.node_id();
+    if (stream.node_id().empty()) {
+        if (why)
+            *why = "no node id recorded for this connection: the greeting was "
+                   "not read, so a ping would be addressed to the wildcard "
+                   "(dest \"*\") and refused with ERR_ID_INVALID";
+        return false;
+    }
+    const std::string dest = stream.node_id();
     const std::string frame = make_ping_frame(who, ping_id, dest);
     if (stream.send_line(frame) != frame.size() + 1)
         return false;
@@ -798,12 +821,23 @@ link_answers_ping(FrameStream& stream, const Identity& who,
     }
 }
 
-// Read and dispose of the node's greeting on accept.  FrameStream is the only
-// reader created for the connection, so it keeps any bytes after the greeting.
+// Read and dispose of the node's greeting on accept, recording the id it
+// greets with.  Every one-hop message this connection sends must name that id
+// as dest (protocol.md "Routing semantics and dest"), so a connection that
+// skips this step cannot address a ping and its liveness probe would be
+// refused for the wrong reason.  FrameStream is the only reader created for the
+// connection, so it keeps any bytes after the greeting.
 static std::optional<WireResponse>
 read_node_hello(FrameStream& stream)
 {
-    return wait_for_type(stream, "nodeHello_v1", 2000);
+    const std::optional<WireResponse> hello =
+        wait_for_type(stream, "nodeHello_v1", 2000);
+    if (hello && hello->payload.is_object()) {
+        const std::string id = hello->payload.value("id", "");
+        if (!id.empty())
+            stream.set_node_id(id);
+    }
+    return hello;
 }
 
 // The stable client and node identities the established-state categories
@@ -2832,6 +2866,7 @@ struct HelloMutationCase {
     HelloExpectKind expect;
     int code1;              // expected errorNum, or -1
     int code2;              // second acceptable errorNum, or -1
+    const char* dest = nullptr;   // header dest override; nullptr keeps "*"
 };
 
 // Expectations follow protocol.md and the decisions recorded for tasks 1-4:
@@ -2880,8 +2915,14 @@ static const HelloMutationCase kHelloMutations[] = {
     { "hashProfile memory_mib",          "nodeHello_v1", HE_ERROR, 200, -1 },
     { "hashProfile parallelism",         "nodeHello_v1", HE_ERROR, 200, -1 },
     { "hashProfile salt",                "nodeHello_v1", HE_ERROR, 200, -1 },
-    { "hashProfile first_year",          "nodeHello_v1", HE_ERROR, 200, -1 },
-    { "hashProfile last_year",           "nodeHello_v1", HE_ERROR, 200, -1 },
+    // A hashProfile that differs only in the years it covers is not a hash
+    // difference for the years both sides share: the receiver compares the
+    // algorithm and params of the overlapping years only (protocol.md "Node
+    // Hello"), the mirror image of the extra-profile case that is accepted
+    // below.  These assert acceptance; whether a coverage gap should instead be
+    // a mismatch is an open question recorded in docs/buglist-todo.md.
+    { "hashProfile first_year",          "nodeHello_v1", HE_ACCEPT, -1, -1 },
+    { "hashProfile last_year",           "nodeHello_v1", HE_ACCEPT, -1, -1 },
     { "networkParams extra nested fields", "nodeHello_v1", HE_ACCEPT, -1, -1 },
     { "listeningOn empty array",         "nodeHello_v1", HE_SILENT, -1, -1 },
     { "listeningOn string",              "nodeHello_v1", HE_SILENT, -1, -1 },
@@ -2890,10 +2931,20 @@ static const HelloMutationCase kHelloMutations[] = {
     { "listeningOn very long address",   "nodeHello_v1", HE_ACCEPT, -1, -1 },
     // The forged-key case has two dispatch paths, and the listener branches
     // treat them differently today: the client branch closes in silence, the
-    // node branch answers with error 107 and a goodbye.  Name each explicitly
-    // so both are always exercised.
+    // node branch answers with error 107 and a goodbye.  protocol.md
+    // "Connection sequence" requires a listening node to close in silence on a
+    // hello validation failure, so the node branch is what these two rows
+    // expect to change; until it does, the nodeHello rows fail and are recorded
+    // as open items in docs/fuzzer-failures.md (see docs/buglist-todo.md).
     { "publicKey other Ed25519 key (nodeHello)", "nodeHello_v1", HE_SILENT, -1, -1 },
     { "publicKey other Ed25519 key (clientHello)", "clientHello_v1", HE_SILENT, -1, -1 },
+    // dest on a hello: the greeting is the one message a listener may address
+    // to the wildcard, because it is sent before the peer's id is known.  Every
+    // other dest on a one-hop message is ERR_ID_INVALID (113), and these two
+    // rows draw that contrast.
+    { "dest \"*\" (greeting exception)",  "nodeHello_v1", HE_ACCEPT, -1, -1, "*" },
+    { "dest names a third party",         "nodeHello_v1", HE_ERROR, 113, -1,
+      "N_thirdparty0001" },
 };
 
 static const int kHelloMutationCount =
@@ -3073,7 +3124,7 @@ hello_rejected_silently(FrameStream& stream, const Identity& who,
         why = "answered with " + describe_frames(frames);
         return false;
     }
-    if (link_answers_ping(stream, who, next_ping_id(), 700)) {
+    if (link_answers_ping(stream, who, next_ping_id(), 700, &why)) {
         why = "connection stayed usable after a refused hello";
         return false;
     }
@@ -3094,7 +3145,7 @@ hello_rejected_with_error(FrameStream& stream, const Identity& who,
         // Say whether the hello was accepted instead, so the report
         // distinguishes "refused silently" from "not refused at all".
         const bool established = link_answers_ping(stream, who,
-                                                   next_ping_id(), 700);
+                                                   next_ping_id(), 700, &why);
         why = established
             ? "hello was accepted and the connection established"
             : "no error_v1 and not established; observed "
@@ -3122,7 +3173,7 @@ hello_rejected_with_error(FrameStream& stream, const Identity& who,
         why = "goodbye_v1 asked the refused peer to reconnect";
         return false;
     }
-    if (link_answers_ping(stream, who, next_ping_id(), 700)) {
+    if (link_answers_ping(stream, who, next_ping_id(), 700, &why)) {
         why = "connection stayed usable after a refused hello";
         return false;
     }
@@ -3140,7 +3191,7 @@ hello_accepted(FrameStream& stream, const Identity& who, std::string& why)
             return false;
         }
     }
-    if (!link_answers_ping(stream, who, next_ping_id(), 1000)) {
+    if (!link_answers_ping(stream, who, next_ping_id(), 1000, &why)) {
         why = "accepted hello did not establish: no pong";
         return false;
     }
@@ -3165,7 +3216,10 @@ test_hello_content_mutation(const ParsedTarget& target)
         ? base_node_hello_payload(who.id, who.keypair->public_key_pem())
         : base_client_hello_payload(who.id, who.keypair->public_key_pem());
     apply_hello_mutation(idx, who, payload);
-    const std::string frame = build_hello_frame(msg_type, who, payload);
+    // c.dest overrides the header dest (the greeting wildcard by default), so a
+    // case can exercise the one-hop addressing rule at hello time.
+    const std::string dest = (c.dest && c.dest[0] != '\0') ? c.dest : "*";
+    const std::string frame = build_hello_frame(msg_type, who, payload, dest);
 
     TestResult r;
     r.category = "hello_content_mutation";
@@ -3353,11 +3407,15 @@ establish_session(const ParsedTarget& target, SessionKind kind,
         why = "no nodeHello_v1 on connect";
         return false;
     }
-    const std::string greeting_id =
-        greeting->payload.is_object() ? greeting->payload.value("id", "") : std::string();
+    // read_node_hello() recorded the greeted id on the stream; hand it back so
+    // the caller can address later one-hop messages.
+    const std::string greeting_id = stream->node_id();
+    if (greeting_id.empty()) {
+        why = "nodeHello_v1 carried no id; the greeting could not be parsed";
+        return false;
+    }
     if (node_id)
         *node_id = greeting_id;
-    stream->set_node_id(greeting_id);
 
     const std::string hello = make_hello_frame_for(msg_type, who);
     if (stream->send_line(hello) != hello.size() + 1) {
@@ -3372,7 +3430,7 @@ establish_session(const ParsedTarget& target, SessionKind kind,
             return false;
         }
     }
-    if (!link_answers_ping(*stream, who, next_ping_id(), 1200)) {
+    if (!link_answers_ping(*stream, who, next_ping_id(), 1200, &why)) {
         why = "hello did not establish: no pong";
         return false;
     }
@@ -3393,7 +3451,7 @@ expect_no_reply_keep_link(FrameStream& stream, const Identity& who,
             return false;
         }
     }
-    if (!link_answers_ping(stream, who, next_ping_id(), 900)) {
+    if (!link_answers_ping(stream, who, next_ping_id(), 900, &why)) {
         why = "link did not answer a ping after the message";
         return false;
     }
@@ -3420,7 +3478,48 @@ expect_error_keep_link(FrameStream& stream, const Identity& who,
             + " not in the expected set; observed " + describe_frames(seen);
         return false;
     }
-    if (!link_answers_ping(stream, who, next_ping_id(), 900)) {
+    if (!link_answers_ping(stream, who, next_ping_id(), 900, &why)) {
+        why = "link did not answer a ping after errorNum "
+            + std::to_string(num);
+        return false;
+    }
+    return true;
+}
+
+// As expect_error_keep_link(), but the error_v1 must also correlate with the
+// offending frame: its inResponseTo must echo `msg_id`.  The one-hop
+// addressing rule refuses a frame the receiver was not addressed by, and the
+// reply still has to name the message it refuses (protocol.md "Error").
+static bool
+expect_error_keep_link_for(FrameStream& stream, const Identity& who,
+                           const std::set<int>& codes,
+                           const std::string& msg_id, std::string& why)
+{
+    std::vector<WireResponse> seen;
+    const std::optional<WireResponse> err =
+        wait_for_type(stream, "error_v1", 1500, &seen);
+    if (!err) {
+        why = "no error_v1; observed " + describe_frames(seen);
+        return false;
+    }
+    const int num = first_error_num(seen);
+    if (codes.count(num) == 0) {
+        why = "errorNum " + std::to_string(num)
+            + " not in the expected set; observed " + describe_frames(seen);
+        return false;
+    }
+    std::string correlated;
+    try {
+        correlated = err->payload.value("inResponseTo", "");
+    } catch (const std::exception&) {
+        correlated.clear();
+    }
+    if (correlated != msg_id) {
+        why = "error_v1 inResponseTo \"" + correlated
+            + "\" does not name the refused frame \"" + msg_id + "\"";
+        return false;
+    }
+    if (!link_answers_ping(stream, who, next_ping_id(), 900, &why)) {
         why = "link did not answer a ping after errorNum "
             + std::to_string(num);
         return false;
@@ -3429,11 +3528,16 @@ expect_error_keep_link(FrameStream& stream, const Identity& who,
 }
 
 // Send a frame and assert the node answers with an error_v1 whose errorNum is
-// one of `codes`, then a goodbye_v1 that does not ask for an immediate
-// reconnect, then closes (framing violation, protocol.md "Framing").
+// one of `codes`, then a goodbye_v1, then closes.  `should_reconnect` is the
+// flag the goodbye must carry: a framing violation (ERR_BAD_FRAME) is not the
+// peer's to fix and does not invite a reconnect, while the other decode codes
+// (unknown type, bad base64, a mistyped header field, and so on) are, so the
+// goodbye asks the peer to dial again (protocol.md "Established connection
+// errors").
 static bool
 expect_error_then_close(FrameStream& stream, const Identity& who,
-                        const std::set<int>& codes, std::string& why)
+                        const std::set<int>& codes, bool should_reconnect,
+                        std::string& why)
 {
     std::vector<WireResponse> seen;
     const std::optional<WireResponse> err =
@@ -3454,34 +3558,58 @@ expect_error_then_close(FrameStream& stream, const Identity& who,
         why = "error_v1 without a goodbye_v1; observed " + describe_frames(seen);
         return false;
     }
-    bool reconnect = true;
+    bool reconnect = !should_reconnect;
     try {
         reconnect = goodbye->payload.value("shouldReconnect", true);
     } catch (const std::exception&) {
     }
-    if (reconnect) {
-        why = "goodbye_v1 asked the peer to reconnect";
+    if (reconnect != should_reconnect) {
+        why = "goodbye_v1 shouldReconnect="
+            + std::string(reconnect ? "true" : "false") + ", expected "
+            + std::string(should_reconnect ? "true" : "false");
         return false;
     }
-    if (link_answers_ping(stream, who, next_ping_id(), 700)) {
+    if (link_answers_ping(stream, who, next_ping_id(), 700, &why)) {
         why = "connection stayed usable after a framing violation";
         return false;
     }
     return true;
 }
 
-// Send a frame and assert the node closes silently (no error_v1, no
-// goodbye_v1) and the link is no longer usable.
+// Send a frame and assert the node answers no error_v1 at all (an error_v1 is
+// itself a reply and is never answered with one, protocol.md "Established
+// connection errors"), but a goodbye_v1 carrying `should_reconnect`, then
+// closes.  This is the shared "the peer is not who it claims to be" and
+// "unexpected pong" shape: the failure ends the connection, but replying to an
+// error with an error is what the rule forbids.
 static bool
-expect_silent_close(FrameStream& stream, const Identity& who, std::string& why)
+expect_goodbye_only_close(FrameStream& stream, const Identity& who,
+                          bool should_reconnect, std::string& why)
 {
-    const std::vector<WireResponse> frames = collect_frames(stream, 900);
-    if (!frames.empty()) {
-        why = "answered with " + describe_frames(frames);
+    std::vector<WireResponse> seen;
+    const std::optional<WireResponse> goodbye =
+        wait_for_type(stream, "goodbye_v1", 1500, &seen);
+    if (first_error_num(seen) >= 0) {
+        why = "answered with " + describe_frames(seen);
         return false;
     }
-    if (link_answers_ping(stream, who, next_ping_id(), 700)) {
-        why = "connection stayed usable";
+    if (!goodbye) {
+        why = "no goodbye_v1; observed " + describe_frames(seen);
+        return false;
+    }
+    bool reconnect = !should_reconnect;
+    try {
+        reconnect = goodbye->payload.value("shouldReconnect", true);
+    } catch (const std::exception&) {
+    }
+    if (reconnect != should_reconnect) {
+        why = "goodbye_v1 shouldReconnect="
+            + std::string(reconnect ? "true" : "false") + ", expected "
+            + std::string(should_reconnect ? "true" : "false");
+        return false;
+    }
+    if (link_answers_ping(stream, who, next_ping_id(), 700, &why)) {
+        why = "connection stayed usable after the failure";
         return false;
     }
     return true;
@@ -3501,6 +3629,23 @@ frame_with_header_field(const std::string& frame, const std::string& field,
     return hdr.dump();
 }
 
+// Replace several header fields at once and re-sign.  A value of JSON null is
+// written as an explicit null, which is how the source-route cases exercise a
+// field that is present but null; sourceRoute itself is not signed, but dest
+// and the other routing fields are, so re-signing keeps the frame valid apart
+// from the rule under test.
+static std::string
+frame_with_header_fields(const std::string& frame,
+                         const nlohmann::json& overrides,
+                         const dqvn::crypto::Ed25519KeyPair& kp)
+{
+    nlohmann::json hdr = nlohmann::json::parse(frame);
+    for (auto it = overrides.begin(); it != overrides.end(); ++it)
+        hdr[it.key()] = it.value();
+    hdr["signature"] = resign_header(hdr, kp);
+    return hdr.dump();
+}
+
 // Set a nonce that is not the canonical 16 random bytes, and re-sign, so the
 // nonce is the only defect in an otherwise valid message.
 static std::string
@@ -3510,10 +3655,64 @@ frame_with_nonce(const std::string& frame, const std::string& nonce,
     return frame_with_header_field(frame, "nonce", nonce, kp);
 }
 
+// A signed error_v1 from `who`, addressed to `dest`, with `overrides` applied
+// to the header and the frame re-signed.  error_v1 is the source-routed type,
+// so this is the builder the source-route cases share: dest, sourceRoute and
+// ttl together decide which route rule fires.
+static std::string
+make_source_routed_error(const Identity& who, const std::string& dest,
+                         const nlohmann::json& overrides)
+{
+    nlohmann::json p;
+    p["origin"] = who.id;
+    p["inResponseTo"] = "fuzz_" + rand_alphanum(10);
+    p["errorNum"] = 28;
+    p["errorMsg"] = "fuzz";
+    const std::string base = build_established_frame("error_v1", who, dest, p);
+    return frame_with_header_fields(base, overrides, *who.keypair);
+}
+
+// Send a frame the node is expected to accept and assert the ping it carries is
+// answered with a pong, then the link still works.  Used where a frame that
+// looks malformed to a naive reader is in fact valid (a nonce whose base64
+// spelling carries whitespace, task 15): the assertion is that it is accepted,
+// not merely that no error came back.
+static bool
+expect_pong_keep_link(FrameStream& stream, const Identity& who,
+                      uint64_t ping_id, std::string& why)
+{
+    std::vector<WireResponse> seen;
+    const std::optional<WireResponse> pong =
+        wait_for_type(stream, "pong_v1", 1500, &seen);
+    if (first_error_num(seen) >= 0) {
+        why = "answered with " + describe_frames(seen);
+        return false;
+    }
+    bool matched = false;
+    try {
+        matched = pong && pong->payload.is_object()
+            && pong->payload.value("id", (uint64_t)0) == ping_id;
+    } catch (const std::exception&) {
+        matched = false;
+    }
+    if (!matched) {
+        why = "ping was not answered with a pong; observed "
+            + describe_frames(seen);
+        return false;
+    }
+    if (!link_answers_ping(stream, who, next_ping_id(), 900, &why))
+        return false;
+    return true;
+}
+
+// The number of established-state policy variants below.  Kept as one constant
+// so the draw, and any future extension, cannot drift from the switch arms.
+static const int kEstablishedVariantCount = 31;
+
 static TestResult
 test_established_policy(const ParsedTarget& target)
 {
-    const int variant = rand_int(0, 18);
+    const int variant = rand_int(0, kEstablishedVariantCount - 1);
 
     // Some cases are only meaningful on a client-to-node link; every other
     // case chooses a role at random so both dispatch paths are covered.
@@ -3555,7 +3754,7 @@ test_established_policy(const ParsedTarget& target)
                     stream->send_line("");
                 }
                 r.description = "empty frame (" + sent + ")";
-                ok = expect_error_then_close(*stream, who, { 3, 7 }, why);
+                ok = expect_error_then_close(*stream, who, { 3, 7 }, false, why);
                 break;
             }
             case 1: { // error_v1 with a corrupted signature: no error_v1 reply
@@ -3572,7 +3771,11 @@ test_established_policy(const ParsedTarget& target)
                 sent = hdr.dump();
                 stream->send_line(sent);
                 r.description = "error_v1 with corrupted signature";
-                ok = expect_no_reply_keep_link(*stream, who, why);
+                // The frame parses, so the "never answer a reply" rule
+                // applies: no error_v1 comes back.  The bad signature still
+                // means the peer is not who it claims to be, so the link ends
+                // with a goodbye that does not invite a reconnect (task 7).
+                ok = expect_goodbye_only_close(*stream, who, false, why);
                 break;
             }
             case 2: { // error_v1 whose src is not the peer: no error_v1 reply
@@ -3591,7 +3794,7 @@ test_established_policy(const ParsedTarget& target)
                 sent = hdr.dump();
                 stream->send_line(sent);
                 r.description = "error_v1 whose src is not the peer";
-                ok = expect_no_reply_keep_link(*stream, who, why);
+                ok = expect_goodbye_only_close(*stream, who, false, why);
                 break;
             }
             case 3: { // Unexpected pong id
@@ -3600,7 +3803,10 @@ test_established_policy(const ParsedTarget& target)
                 sent = build_established_frame("pong_v1", who, node_id, p);
                 stream->send_line(sent);
                 r.description = "pong_v1 with an unexpected id";
-                ok = expect_silent_close(*stream, who, why);
+                // Task 5 chose goodbye plus close for an unexpected pong, with
+                // shouldReconnect true: the peer's keepalive state is out of
+                // sync, and a fresh connection resets it.
+                ok = expect_goodbye_only_close(*stream, who, true, why);
                 break;
             }
             case 4: { // Known message type in the wrong context
@@ -3636,7 +3842,7 @@ test_established_policy(const ParsedTarget& target)
                         + std::to_string(sent.size()) + " bytes)";
                     ok = false;
                 } else {
-                    ok = expect_error_then_close(*stream, who, { 7 }, why);
+                    ok = expect_error_then_close(*stream, who, { 7 }, false, why);
                 }
                 break;
             }
@@ -3647,7 +3853,11 @@ test_established_policy(const ParsedTarget& target)
                 sent = hdr.dump();
                 stream->send_line(sent);
                 r.description = "seenBy is a string, not an array";
-                ok = expect_error_keep_link(*stream, who, { 5 }, why);
+                // A wrong-typed seenBy fails MsgHeader::from_json(), that is,
+                // deserialize(), so it is a decode violation rather than a
+                // semantic one: ERR_BAD_FIELD with a goodbye, and a reconnect
+                // is invited because the peer's serializer is the fault.
+                ok = expect_error_then_close(*stream, who, { 5 }, true, why);
                 break;
             }
             case 7: { // sourceRoute as a non-array (task 25)
@@ -3657,15 +3867,14 @@ test_established_policy(const ParsedTarget& target)
                 sent = hdr.dump();
                 stream->send_line(sent);
                 r.description = "sourceRoute is an object, not an array";
-                ok = expect_error_keep_link(*stream, who, { 5 }, why);
+                ok = expect_error_then_close(*stream, who, { 5 }, true, why);
                 break;
             }
             case 8: // Nonce empty (ERR_NONCE_MISSING)
             case 9:  // Nonce 1 byte
             case 10: // Nonce 15 bytes
             case 11: // Nonce 17 bytes
-            case 12: // Nonce not base64
-            case 13: { // Nonce with whitespace padding
+            case 12: { // Nonce not base64
                 std::string base = make_ping_frame(who, next_ping_id(), node_id);
                 std::string nonce;
                 std::set<int> codes;
@@ -3705,28 +3914,50 @@ test_established_policy(const ParsedTarget& target)
                         desc = "nonce 17 bytes";
                         break;
                     }
-                    case 12:
+                    default:
                         nonce = "!!!" + rand_alphanum(20) + "!!!";
                         codes = { 5, 111 };
                         desc = "nonce is not base64";
                         break;
-                    default: {
-                        std::vector<uint8_t> bytes(16);
-                        for (std::size_t i = 0; i < bytes.size(); ++i)
-                            bytes[i] = rand_byte();
-                        const std::string canonical =
-                            dqvn::Base64::encode_urlsafe(bytes);
-                        nonce = canonical.substr(0, 8) + " "
-                            + canonical.substr(8);
-                        codes = { 5, 111 };
-                        desc = "nonce has whitespace padding";
-                        break;
-                    }
                 }
                 sent = frame_with_nonce(base, nonce, *who.keypair);
                 stream->send_line(sent);
                 r.description = desc;
                 ok = expect_error_keep_link(*stream, who, codes, why);
+                break;
+            }
+            case 13: { // Nonce with whitespace padding (task 15)
+                // Base64 decoders ignore ASCII whitespace, so a nonce whose
+                // spelling carries a space still decodes to the canonical 16
+                // bytes and is valid; the node de-duplicates by decoded bytes,
+                // not by spelling.  Assert acceptance first, then that the same
+                // decoded nonce under a fresh msgId is refused as a replay
+                // (ERR_NONCE_INVALID), so the acceptance is not simply "the
+                // nonce was never recorded".
+                const uint64_t ping_id = next_ping_id();
+                std::string base = make_ping_frame(who, ping_id, node_id);
+                std::vector<uint8_t> bytes(16);
+                for (std::size_t i = 0; i < bytes.size(); ++i)
+                    bytes[i] = rand_byte();
+                const std::string canonical =
+                    dqvn::Base64::encode_urlsafe(bytes);
+                const std::string padded =
+                    canonical.substr(0, 8) + " " + canonical.substr(8);
+                sent = frame_with_nonce(base, padded, *who.keypair);
+                stream->send_line(sent);
+                r.description = "nonce has whitespace padding (decodes to 16 "
+                                "bytes), then a repeat of the same nonce";
+                ok = expect_pong_keep_link(*stream, who, ping_id, why);
+                if (ok) {
+                    // Re-send the same padded nonce under a new msgId: only the
+                    // nonce can make the second frame a replay.
+                    const std::string replay = frame_with_header_fields(
+                        frame_with_nonce(base, padded, *who.keypair),
+                        nlohmann::json{ { "msgId", "fuzz_nonce_" + rand_alphanum(10) } },
+                        *who.keypair);
+                    stream->send_line(replay);
+                    ok = expect_error_keep_link(*stream, who, { 111 }, why);
+                }
                 break;
             }
             case 14: { // Malformed msgId (task 16)
@@ -3781,12 +4012,20 @@ test_established_policy(const ParsedTarget& target)
                     rand_int(100000, 999999));
                 const std::string genuine = make_ping_frame(who, ping_id, node_id);
                 nlohmann::json hdr = nlohmann::json::parse(genuine);
-                hdr["seenBy"] = nlohmann::json::array({ node_id, who.id });
+                // Splice the local id into the middle of seenBy, not at the
+                // front: validate_common() requires seenBy.front() == src and
+                // seenBy.back() == the peer the frame arrived from, so a
+                // poisoned list that breaks either rule is refused with
+                // ERR_SEENBY_INVALID before the loop check ever runs, and the
+                // test would pass for the wrong reason.  With the local id in
+                // the middle the frame validates and the loop check is what
+                // drops it (task 8).
+                hdr["seenBy"] = nlohmann::json::array({ who.id, node_id, who.id });
                 const std::string poisoned = hdr.dump();
                 sent = poisoned;
                 stream->send_line(poisoned);
-                r.description = "seenBy poisoned with the node's id, then "
-                                 "the genuine frame";
+                r.description = "seenBy poisoned with the node's id in the "
+                                 "middle, then the genuine frame";
                 const std::vector<WireResponse> after_poison =
                     collect_frames(*stream, 600);
                 if (answered_with_pong(after_poison, ping_id)) {
@@ -3813,7 +4052,7 @@ test_established_policy(const ParsedTarget& target)
                                   "observed " + describe_frames(seen);
                             ok = false;
                         } else if (!link_answers_ping(*stream, who,
-                                                      next_ping_id(), 900)) {
+                                                      next_ping_id(), 900, &why)) {
                             why = "link did not answer a ping after the "
                                   "duplicate refusal";
                             ok = false;
@@ -3833,7 +4072,7 @@ test_established_policy(const ParsedTarget& target)
                 r.description =
                     "non-object JSON frame in established state: " + sent;
                 stream->send_line(sent);
-                ok = expect_error_then_close(*stream, who, { 7 }, why);
+                ok = expect_error_then_close(*stream, who, { 7 }, false, why);
                 break;
             }
             case 18: { // Frame-level parse failure in established state (task 22)
@@ -3858,7 +4097,176 @@ test_established_policy(const ParsedTarget& target)
                 }
                 sent = frame;
                 stream->send_line(frame);
-                ok = expect_error_then_close(*stream, who, { 7 }, why);
+                ok = expect_error_then_close(*stream, who, { 7 }, false, why);
+                break;
+            }
+            // ---------------------------------------------------------------
+            // Routing semantics and dest (task 17).  The cases above pin the
+            // builders' routing fields rather than varying them, so none of
+            // these rules was covered on the wire: build_established_frame()
+            // always used node_id as dest and no case ever set a sourceRoute.
+            //
+            // The one-hop rules are observable: the frame is a ping or a
+            // subscribeReq, so the refusal comes back as an error_v1 and the
+            // case asserts the code and the inResponseTo correlation.  The
+            // source-route rules are not: error_v1 is the only source-routed
+            // type, and an error_v1 is never answered with an error_v1
+            // (task 7), so an invalid route can only be observed as "no reply,
+            // link kept".  Those cases name the code they expect in the
+            // description and the node logs it; the code itself is pinned by
+            // the lib-level message suites.
+            // ---------------------------------------------------------------
+            case 19: { // One-hop ping addressed to another component
+                const std::string other = "N_other" + rand_alphanum(8);
+                sent = make_ping_frame(who, next_ping_id(), other);
+                const std::string mid = nlohmann::json::parse(sent)
+                                            .at("msgId").get<std::string>();
+                stream->send_line(sent);
+                r.description = "one-hop ping_v1 addressed to " + other;
+                ok = expect_error_keep_link_for(*stream, who, { 113 }, mid, why);
+                break;
+            }
+            case 20: { // One-hop ping addressed to the wildcard
+                sent = make_ping_frame(who, next_ping_id(), "*");
+                const std::string mid = nlohmann::json::parse(sent)
+                                            .at("msgId").get<std::string>();
+                stream->send_line(sent);
+                r.description = "one-hop ping_v1 addressed to \"*\"";
+                ok = expect_error_keep_link_for(*stream, who, { 113 }, mid, why);
+                break;
+            }
+            case 21: { // One-hop subscribeReq addressed to another component
+                const std::string other = "N_other" + rand_alphanum(8);
+                sent = build_established_frame(
+                    "subscribeReq_v1", who, other,
+                    nlohmann::json{ { "callsigns", { "K2CR" } }, { "after", 0 } });
+                const std::string mid = nlohmann::json::parse(sent)
+                                            .at("msgId").get<std::string>();
+                stream->send_line(sent);
+                r.description = "one-hop subscribeReq_v1 addressed to " + other;
+                ok = expect_error_keep_link_for(*stream, who, { 113 }, mid, why);
+                break;
+            }
+            case 22: { // sourceRoute on a message whose semantics never route
+                sent = frame_with_header_fields(
+                    make_ping_frame(who, next_ping_id(), node_id),
+                    nlohmann::json{ { "sourceRoute",
+                                      nlohmann::json::array({ node_id }) } },
+                    *who.keypair);
+                stream->send_line(sent);
+                r.description = "sourceRoute on a one-hop ping_v1 (115)";
+                ok = expect_error_keep_link(*stream, who, { 115 }, why);
+                break;
+            }
+            case 23: { // Route whose last entry is not dest (115)
+                const std::string other = "N_other" + rand_alphanum(8);
+                sent = make_source_routed_error(
+                    who, node_id,
+                    nlohmann::json{ { "sourceRoute",
+                                      nlohmann::json::array({ node_id, other }) },
+                                    { "ttl", 2 } });
+                stream->send_line(sent);
+                r.description = "error_v1 whose sourceRoute ends at " + other
+                                + " but names dest " + node_id + " (115)";
+                ok = expect_no_reply_keep_link(*stream, who, why);
+                break;
+            }
+            case 24: { // Route naming the same id twice (115)
+                const std::string other = "N_other" + rand_alphanum(8);
+                sent = make_source_routed_error(
+                    who, other,
+                    nlohmann::json{ { "sourceRoute",
+                                      nlohmann::json::array({ node_id, other, other }) },
+                                    { "ttl", 3 } });
+                stream->send_line(sent);
+                r.description = "error_v1 whose sourceRoute names " + other
+                                + " twice (115)";
+                ok = expect_no_reply_keep_link(*stream, who, why);
+                break;
+            }
+            case 25: { // Route naming an id already in seenBy (115)
+                // seenBy must still start at src and end at the peer, so the
+                // repeated id sits in the middle: {who, other, who}.  dest must
+                // differ from src, or ERR_SRC_DEST_LOOPBACK (100) fires first.
+                const std::string other = "N_other" + rand_alphanum(8);
+                sent = make_source_routed_error(
+                    who, other,
+                    nlohmann::json{
+                        { "sourceRoute", nlohmann::json::array({ node_id, other }) },
+                        { "seenBy", nlohmann::json::array({ who.id, other, who.id }) },
+                        { "ttl", 2 } });
+                stream->send_line(sent);
+                r.description = "error_v1 whose sourceRoute names " + other
+                                + ", which is already in seenBy (115)";
+                ok = expect_no_reply_keep_link(*stream, who, why);
+                break;
+            }
+            case 26: { // Route longer than ttl (101)
+                const std::string other = "N_other" + rand_alphanum(8);
+                sent = make_source_routed_error(
+                    who, other,
+                    nlohmann::json{ { "sourceRoute",
+                                      nlohmann::json::array({ node_id, other }) },
+                                    { "ttl", 1 } });
+                stream->send_line(sent);
+                r.description = "error_v1 with a two-hop sourceRoute and ttl 1 "
+                                "(101)";
+                ok = expect_no_reply_keep_link(*stream, who, why);
+                break;
+            }
+            case 27: { // sourceRoute present but null on a source-routed message
+                sent = make_source_routed_error(
+                    who, node_id,
+                    nlohmann::json{ { "sourceRoute", nullptr }, { "ttl", 1 } });
+                stream->send_line(sent);
+                r.description = "error_v1 with sourceRoute explicitly null (115)";
+                ok = expect_no_reply_keep_link(*stream, who, why);
+                break;
+            }
+            case 28: { // Route received at a component that is not its head (115)
+                const std::string other = "N_other" + rand_alphanum(8);
+                sent = make_source_routed_error(
+                    who, node_id,
+                    nlohmann::json{ { "sourceRoute",
+                                      nlohmann::json::array({ other, node_id }) },
+                                    { "ttl", 2 } });
+                stream->send_line(sent);
+                r.description = "error_v1 whose sourceRoute's next hop is "
+                                + other + ", not this node (115)";
+                ok = expect_no_reply_keep_link(*stream, who, why);
+                break;
+            }
+            case 29: { // Empty route addressed elsewhere (115)
+                const std::string other = "N_other" + rand_alphanum(8);
+                sent = make_source_routed_error(
+                    who, other,
+                    nlohmann::json{ { "sourceRoute", nlohmann::json::array() },
+                                    { "ttl", 1 } });
+                stream->send_line(sent);
+                r.description = "error_v1 with an empty sourceRoute addressed "
+                                "to " + other + " (115)";
+                ok = expect_no_reply_keep_link(*stream, who, why);
+                break;
+            }
+            case 30: { // The "deliver to yourself" shape
+                // A route of exactly [node_id] with dest == node_id is the state
+                // task 18(b)'s popping scheme leaves at the final node: the head
+                // is the local component and dest names the same component, so
+                // the frame is delivered locally (task 18 decision 3); it is
+                // not a loop and must not be refused.  Delivered locally, an
+                // error_v1 is logged and draws no reply, so the wire shows only
+                // that the link survives -- but a refusal here would be the
+                // same silence, and the lib suite is where acceptance is
+                // pinned.
+                sent = make_source_routed_error(
+                    who, node_id,
+                    nlohmann::json{ { "sourceRoute",
+                                      nlohmann::json::array({ node_id }) },
+                                    { "ttl", 1 } });
+                stream->send_line(sent);
+                r.description = "source-routed error_v1 delivered locally "
+                                "(sourceRoute [node_id], dest node_id)";
+                ok = expect_no_reply_keep_link(*stream, who, why);
                 break;
             }
         }
