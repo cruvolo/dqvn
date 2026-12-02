@@ -647,7 +647,6 @@ OutboundHandshakeSuite::testDialedPeerClientHelloRefused()
     HelloReply reply;
 
     JoiningThread server_thread([&listener, &server_state, &reply]() {
-        boost::system::error_code ec;
         boost::asio::ip::tcp::socket sock(listener.io());
         if (!accept_with_deadline(listener.acceptor(), sock, 10000))
             return;
@@ -705,7 +704,6 @@ OutboundHandshakeSuite::testHelloPayloadIdMismatchRefused()
     HelloReply reply;
 
     JoiningThread server_thread([&listener, &server_state, &reply]() {
-        boost::system::error_code ec;
         boost::asio::ip::tcp::socket sock(listener.io());
         if (!accept_with_deadline(listener.acceptor(), sock, 10000))
             return;
@@ -761,7 +759,6 @@ OutboundHandshakeSuite::testHelloWrongNamespaceRefused()
     HelloReply reply;
 
     JoiningThread server_thread([&listener, &server_state, &reply]() {
-        boost::system::error_code ec;
         boost::asio::ip::tcp::socket sock(listener.io());
         if (!accept_with_deadline(listener.acceptor(), sock, 10000))
             return;

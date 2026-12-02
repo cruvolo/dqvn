@@ -858,7 +858,7 @@ OutboundValidationSuite::testOversizedFrameAbortsConnection()
     std::atomic<bool> got_goodbye(false);
 
     JoiningThread server_thread(
-        [&listener, &server_state, &error_num, &got_goodbye, kOversizedFrameBytes]() {
+        [&listener, &server_state, &error_num, &got_goodbye]() {
             boost::system::error_code ec;
             boost::asio::ip::tcp::socket sock(listener.io());
             listener.acceptor().accept(sock, ec);
