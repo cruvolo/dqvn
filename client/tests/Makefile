@@ -23,7 +23,19 @@ INCFLAGS += $(INC_CPPUNIT)
 # test process, and the spawned child inherits it via exec.
 CPPFLAGS += -DDQVN_CLIENT_BIN='"$(TOPDIR)/client/src/$(OUTDIR)/dqvn-client$E"'
 
-dqvn-client-test$E_CXXFILES = test_client.cpp
+# The harness self-test reports the flags the test-support archive was built
+# with.  That archive is compiled by another make invocation (lib/tests/support),
+# so a copy left over from a build with different flags is the one failure a
+# single define cannot reveal: it would silently test the wrong code.  The
+# support Makefile writes its flags to this file, and the test reads it.
+CPPFLAGS += -DDQVN_TESTSUPPORT_BUILD_FLAGS='"$(LIB_DQVN_TESTSUPPORT_LDPATH)/build-flags.txt"'
+
+# The harness self-test includes the Boost.Asio and Boost.Process headers
+# directly to report which reactor and wait handle the build selected, so it
+# must be compiled with the same feature defines as the archive it exercises.
+CPPFLAGS += $(LIB_BOOST_ASIO_DEFS) $(LIB_BOOST_PROCESS_DEFS)
+
+dqvn-client-test$E_CXXFILES = test_client.cpp test_harness_selftest.cpp
 dqvn-client-test$E_OBJS = $(dqvn-client-test$E_CXXFILES:.cpp=$O)
 # $(LIB_DQVN_TESTSUPPORT) comes before $(LIB_DQVN): the support archive depends
 # on libdqvn, and GNU ld scans an archive only once on windows (see the note in
