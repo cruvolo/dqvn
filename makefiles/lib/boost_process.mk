@@ -33,8 +33,12 @@ ifeq ($(shell [ -n "$(BOOST_PROCESS_VERSION_NUM)" ] && \
   # MSYS2 keeps the historical "-mt" suffix on its Boost library names.
   LIB_BOOST_PROCESS_windows = -lboost_process-mt -lboost_filesystem-mt
   # The headers must import from the compiled library and use its backend.
-  LIB_BOOST_PROCESS_DEFS = -DBOOST_PROCESS_DYN_LINK
+  LIB_BOOST_PROCESS_DEFS += -DBOOST_PROCESS_DYN_LINK
 else
-  LIB_BOOST_PROCESS_DEFS = -DBOOST_PROCESS_USE_STD_FS
+  LIB_BOOST_PROCESS_DEFS += -DBOOST_PROCESS_USE_STD_FS
 endif
 LIB_BOOST_PROCESS = $(LIB_BOOST_PROCESS_$(OS))
+
+# pidfd only exists in linux kernels 5.3 or newer.  is not detected at runtime.
+LIB_BOOST_PROCESS_DEFS_linux += -DBOOST_PROCESS_V2_DISABLE_PIDFD_OPEN
+LIB_BOOST_PROCESS_DEFS += $(LIB_BOOST_PROCESS_DEFS_$(OS))
