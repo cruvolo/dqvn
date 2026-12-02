@@ -217,7 +217,23 @@ namespace dqvn_test
                     // environment rather than rebuilding it.
                     proc_.emplace(io_, argv.front(), args, stdio);
                 } else {
-                    bp::process_environment child_env(build_child_environment(env));
+                    // The rebuilt environment must outlive the spawn.  Boost's
+                    // POSIX process_environment keeps pointers to the
+                    // key_value_pair objects it is constructed from (its
+                    // build_env() pushes each object's c_str() into the env
+                    // array) rather than copying them, so constructing it from
+                    // a temporary -- process_environment(build_child_environment(...))
+                    // -- would leave the array dangling once the statement ends.
+                    // The child would then exec with a corrupt or empty
+                    // environment, losing PATH, HOME, and the loader search path
+                    // (LD_LIBRARY_PATH/DYLD_LIBRARY_PATH) that the test rule
+                    // sets, so it could not find libdqvn and would abort at
+                    // startup.  Binding the vector to a named local keeps it
+                    // alive across the proc_.emplace() below, which is where
+                    // Boost reads the environment into the child.
+                    const std::vector<bp::environment::key_value_pair> entries =
+                        build_child_environment(env);
+                    bp::process_environment child_env(entries);
                     proc_.emplace(io_, argv.front(), args, stdio, child_env);
                 }
 #else
