@@ -2869,12 +2869,13 @@ struct HelloMutationCase {
     const char* dest = nullptr;   // header dest override; nullptr keeps "*"
 };
 
-// Expectations follow protocol.md and the decisions recorded for tasks 1-4:
-// a hello the listener refuses is closed without an error_v1 or goodbye_v1,
-// except for the semantic conditions that are reported with a code (an id
-// naming the other component kind, and incompatible network parameters).  A
-// case whose code is not yet decided accepts either candidate, so the fuzzer
-// asserts refusal without pinning a design that is still open.
+// Expectations follow protocol.md and the decisions recorded for tasks 1-4: a
+// hello the listener refuses is closed without an error_v1 or goodbye_v1.  The
+// one exception is a well-formed networkParams object whose values differ from
+// the node's network, which protocol.md ("Node Hello") reports with
+// ERR_NETWORK_MISMATCH (200) before closing.  A case whose code is not yet
+// decided accepts either candidate, so the fuzzer asserts refusal without
+// pinning a design that is still open.
 static const HelloMutationCase kHelloMutations[] = {
     { "publicKey empty",                 "", HE_SILENT, -1, -1 },
     { "publicKey whitespace",            "", HE_SILENT, -1, -1 },
@@ -2890,8 +2891,8 @@ static const HelloMutationCase kHelloMutations[] = {
     { "id underscore in body",           "", HE_SILENT, -1, -1 },
     { "id embedded NUL",                 "", HE_SILENT, -1, -1 },
     { "id 10000 chars",                  "", HE_SILENT, -1, -1 },
-    { "node id in clientHello",          "clientHello_v1", HE_ERROR, 114, -1 },
-    { "client id in nodeHello",          "nodeHello_v1", HE_ERROR, 114, -1 },
+    { "node id in clientHello",          "clientHello_v1", HE_SILENT, -1, -1 },
+    { "client id in nodeHello",          "nodeHello_v1",   HE_SILENT, -1, -1 },
     { "publicKey absent",                "", HE_SILENT, -1, -1 },
     { "publicKey null",                  "", HE_SILENT, -1, -1 },
     { "publicKey number",                "", HE_SILENT, -1, -1 },
@@ -2929,22 +2930,18 @@ static const HelloMutationCase kHelloMutations[] = {
     { "listeningOn non-string entry",    "nodeHello_v1", HE_SILENT, -1, -1 },
     { "listeningOn 5000 entries",        "nodeHello_v1", HE_ACCEPT, -1, -1 },
     { "listeningOn very long address",   "nodeHello_v1", HE_ACCEPT, -1, -1 },
-    // The forged-key case has two dispatch paths, and the listener branches
-    // treat them differently today: the client branch closes in silence, the
-    // node branch answers with error 107 and a goodbye.  protocol.md
-    // "Connection sequence" requires a listening node to close in silence on a
-    // hello validation failure, so the node branch is what these two rows
-    // expect to change; until it does, the nodeHello rows fail and are recorded
-    // as open items in docs/fuzzer-failures.md (see docs/buglist-todo.md).
+    // A hello whose payload names a key it is not signed by is refused with no
+    // response on both dispatch paths: the listener closes in silence on any
+    // hello it refuses (protocol.md "Connection sequence"), so neither row
+    // expects a code on the wire.
     { "publicKey other Ed25519 key (nodeHello)", "nodeHello_v1", HE_SILENT, -1, -1 },
     { "publicKey other Ed25519 key (clientHello)", "clientHello_v1", HE_SILENT, -1, -1 },
     // dest on a hello: the greeting is the one message a listener may address
-    // to the wildcard, because it is sent before the peer's id is known.  Every
-    // other dest on a one-hop message is ERR_ID_INVALID (113), and these two
-    // rows draw that contrast.
+    // to the wildcard, because it is sent before the peer's id is known.  A
+    // hello that is addressed elsewhere is refused without a response, like any
+    // other hello the listener refuses; these two rows draw that contrast.
     { "dest \"*\" (greeting exception)",  "nodeHello_v1", HE_ACCEPT, -1, -1, "*" },
-    { "dest names a third party",         "nodeHello_v1", HE_ERROR, 113, -1,
-      "N_thirdparty0001" },
+    { "dest names a third party",         "nodeHello_v1", HE_SILENT, -1, -1, "N_thirdparty0001" },
 };
 
 static const int kHelloMutationCount =

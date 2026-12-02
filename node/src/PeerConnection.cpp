@@ -533,8 +533,9 @@ PeerConnection::handle_frame(const std::string& line)
             // The payload id must agree with the header src (the id the rest
             // of the node keys on), and an id already known in the other
             // namespace is refused outright -- a client may not claim a
-            // node's id, nor a node a client's.  The header src is valid and
-            // addressable from here on, so the peer can be told why.
+            // node's id, nor a node a client's.  As with every other refused
+            // hello, the refusal is silent: no error_v1 and no goodbye_v1, so
+            // a hostile peer cannot make this node allocate a response.
             const std::string& payload_id = msg_type == "nodeHello_v1"
                 ? static_cast<const NodeHelloPayload&>(parsed->payload()).id
                 : static_cast<const ClientHelloPayload&>(parsed->payload()).id;
@@ -543,45 +544,28 @@ PeerConnection::handle_frame(const std::string& line)
                             << ": " << msg_type << " payload id \"" << payload_id
                             << "\" does not match header src \"" << remote_id_
                             << "\"; refusing hello";
-                send_error_and_goodbye_and_close(
-                    parsed->header().msgId,
-                    ERR_ID_INVALID,
-                    "hello payload id \"" + payload_id
-                        + "\" does not match header src \"" + remote_id_ + "\"",
-                    "id mismatch: payload id and header src differ",
-                    false);
+                close();
                 return;
             }
 
             const std::string id_network = node_.network();
             // A valid id that names the other kind of component is a type
-            // mismatch (ERR_ID_TYPE_MISMATCH).  It is reported distinctly so a
-            // peer can tell an id used in the wrong place from a malformed id
-            // (refused above without a response).
+            // mismatch.  It is refused silently, like every other hello
+            // failure, so a peer that presents a client id here learns nothing
+            // from this node about which ids it already knows.
             if (msg_type == "nodeHello_v1") {
                 if (!dqvn::is_valid_node_id(remote_id_)) {
                     Log::warn() << "connection " << origin_
                                 << ": nodeHello_v1 id \"" << remote_id_
                                 << "\" names a client, not a node; refusing hello";
-                    send_error_and_goodbye_and_close(
-                        parsed->header().msgId,
-                        ERR_ID_TYPE_MISMATCH,
-                        "nodeHello_v1 id \"" + remote_id_
-                            + "\" names a client, not a node",
-                        "id type mismatch: node hello carries a client id",
-                        false);
+                    close();
                     return;
                 }
                 if (client_cache_.client_info(id_network, remote_id_)) {
                     Log::warn() << "connection " << origin_
                                 << ": nodeHello_v1 id \"" << remote_id_
                                 << "\" is a known client id; refusing hello";
-                    send_error_and_goodbye_and_close(
-                        parsed->header().msgId,
-                        ERR_ID_TYPE_MISMATCH,
-                        "nodeHello_v1 id \"" + remote_id_ + "\" is a known client id",
-                        "id type mismatch: node id names a client",
-                        false);
+                    close();
                     return;
                 }
             } else {
@@ -589,25 +573,14 @@ PeerConnection::handle_frame(const std::string& line)
                     Log::warn() << "connection " << origin_
                                 << ": clientHello_v1 id \"" << remote_id_
                                 << "\" names a node, not a client; refusing hello";
-                    send_error_and_goodbye_and_close(
-                        parsed->header().msgId,
-                        ERR_ID_TYPE_MISMATCH,
-                        "clientHello_v1 id \"" + remote_id_
-                            + "\" names a node, not a client",
-                        "id type mismatch: client hello carries a node id",
-                        false);
+                    close();
                     return;
                 }
                 if (peer_cache_.identity_info(id_network, remote_id_)) {
                     Log::warn() << "connection " << origin_
                                 << ": clientHello_v1 id \"" << remote_id_
                                 << "\" is a known node id; refusing hello";
-                    send_error_and_goodbye_and_close(
-                        parsed->header().msgId,
-                        ERR_ID_TYPE_MISMATCH,
-                        "clientHello_v1 id \"" + remote_id_ + "\" is a known node id",
-                        "id type mismatch: client id names a node",
-                        false);
+                    close();
                     return;
                 }
             }
@@ -680,12 +653,7 @@ PeerConnection::handle_frame(const std::string& line)
                     Log::error() << "connection " << origin_
                                  << ": TOFU violation for node " << remote_id_
                                  << " -- pubkey mismatch, rejecting";
-                    send_error_and_goodbye_and_close(
-                        parsed->header().msgId,
-                        ERR_NODE_AUTH_FAIL,
-                        "node authentication failed: public key mismatch",
-                        "TOFU violation: public key mismatch",
-                        false);
+                    close();
                     return;
                 }
 
@@ -709,12 +677,7 @@ PeerConnection::handle_frame(const std::string& line)
                                 << ": nodeHello_v1 from " << remote_id_
                                 << " failed validation: " << e.what()
                                 << "; dropping connection";
-                    send_error_and_goodbye_and_close(
-                        parsed->header().msgId,
-                        e.error_num(),
-                        e.what(),
-                        "hello validation failed",
-                        false);
+                    close();
                     return;
                 } catch (const std::exception& e) {
                     // Defense in depth: payload validation above has already
@@ -831,13 +794,7 @@ PeerConnection::handle_frame(const std::string& line)
                         << "connection " << origin_
                         << ": TOFU violation for client " << remote_id_
                         << " -- pubkey mismatch, rejecting";
-                    send_error_and_goodbye_and_close(
-                        parsed->header().msgId,
-                        ERR_CLIENT_AUTH_FAIL,
-                        "client authentication failed: "
-                        "public key mismatch",
-                        "TOFU violation: public key mismatch",
-                        false);
+                    close();
                     return;
                 }
 
@@ -953,11 +910,15 @@ PeerConnection::handle_frame(const std::string& line)
             // a ping should be sent or a pong has timed out.
             start_keepalive_timer();
         } else {
-            // Any other message type in hello_wait is unexpected but not
-            // fatal at this stage -- log and continue waiting for a hello.
+            // Any other message type in hello_wait is unexpected: the peer has
+            // not identified itself and is not answering the greeting, so the
+            // connection is closed rather than left waiting for a hello it may
+            // never send.  protocol.md ("Connection sequence") requires the
+            // close for an error_v1 or goodbye_v1 received before a hello.
             Log::warn() << "connection " << origin_
                         << ": unexpected msgType " << msg_type
-                        << " in hello_wait, ignoring";
+                        << " in hello_wait, closing";
+            close();
         }
     }
 }

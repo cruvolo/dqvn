@@ -671,6 +671,19 @@ nlohmann::json recv_error_and_goodbye(TcpClient& client);
 std::pair<nlohmann::json, nlohmann::json> recv_error_and_goodbye_payloads(
     TcpClient& client);
 
+// Assert that the node refused a frame by closing the connection in silence:
+// no frame of any kind arrives within `window_ms` (an error_v1 or goodbye_v1
+// would arrive well inside it), the refusal is logged with `reason` as a
+// substring, and the connection is closed.  This is the whole policy
+// protocol.md ("Connection sequence") sets for a hello a listening node
+// refuses: close immediately without an error_v1 or goodbye_v1, and log the
+// reason for the operator.  `reason` is the part of the log line that names
+// what was wrong with the frame.
+void expect_silent_close(TcpClient& client,
+                         NodeProcess& proc,
+                         const std::string& reason,
+                         int window_ms = 500);
+
 // Read one line-delimited frame from `client`, assert it is a goodbye_v1, and
 // return its decoded payload.
 nlohmann::json recv_goodbye_payload(TcpClient& client);

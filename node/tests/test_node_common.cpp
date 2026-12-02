@@ -779,6 +779,28 @@ recv_goodbye_payload(TcpClient& client)
         std::string(reinterpret_cast<const char*>(raw.data()), raw.size()));
 }
 
+// Assert the node refused a frame by closing the connection in silence; see the
+// declaration for the policy this pins.
+void
+expect_silent_close(TcpClient& client, NodeProcess& proc,
+                    const std::string& reason, int window_ms)
+{
+    // A refusal that sent a frame would put it on the wire immediately, so a
+    // reply arriving inside the window is the failure.  Nothing is drained
+    // here: recv_line() would report the close itself, which is the expected
+    // outcome and not the assertion.
+    const std::optional<std::string> reply = client.try_recv_line(window_ms);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the node answered a frame it refused silently: "
+            + (reply ? *reply : std::string("(nothing received)")),
+        !reply);
+
+    // The reason is logged for the operator, and the connection is closed.
+    CPPUNIT_ASSERT_MESSAGE("the silent refusal was not logged: " + reason,
+                           proc.wait_for_output(reason, 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
+}
+
 // Drain the node's own nodeHello_v1 from an already-connected client, then
 // send a hello of `msg_type` back.  The drain blocks until the greeting
 // arrives, so no fixed pause is needed; recv_line() preserves any bytes past

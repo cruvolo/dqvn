@@ -938,22 +938,20 @@ public:
             " port " + std::to_string(kTestPort), 3000));
 
         // A client claims that node's id, with a key of its own.  The node
-        // refuses the hello: the id is a valid node id, so the answer says it
-        // names the wrong kind of component -- ERR_ID_TYPE_MISMATCH (114) --
-        // followed by a goodbye_v1.  Nothing is pinned to the node's id.
+        // refuses the hello in silence -- the id is a valid node id, so the
+        // refusal is logged as a type mismatch and the connection is closed
+        // without an error_v1 or goodbye_v1.  Nothing is pinned to the node's
+        // id.  The close is waited for rather than assumed with a fixed delay,
+        // so the relay link below does not open over a connection the node
+        // still has.
         auto attacker_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
             dqvn::crypto::Ed25519KeyPair::generate());
         {
             TcpClient client(AF_INET, kTestPort);
             CPPUNIT_ASSERT(contains(client.recv_line(), "nodeHello_v1"));
             client.send_line(make_client_hello_as("N_peernodea", attacker_kp));
-            const auto both = recv_error_and_goodbye_payloads(client);
-            CPPUNIT_ASSERT_EQUAL(114, both.first.at("errorNum").get<int>());
+            expect_silent_close(client, proc, "names a node, not a client");
         }
-
-        // Wait for the node's record of the refused connection's close rather
-        // than a fixed delay before opening the relay link.
-        CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
 
         // The relay hop: a node-to-node connection, which is what carries a
         // message attributed to a third-party originator.

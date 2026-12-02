@@ -41,7 +41,7 @@ patch.
 | 14 | Medium   | Bug            | Oversized frames and read errors skip the protocol's error_v1      | Fixed      |
 | 15 | Medium   | Bug+Design     | nonce is checked only for emptiness, not base64 or 16 bytes        | Fixed      |
 | 16 | Medium   | Bug+Design     | msgId is never validated; signature input separators unguarded     | Fixed      |
-| 17 | Medium   | Design         | dest is not enforced against message semantics or the receiver     | partial    |
+| 17 | Medium   | Design         | dest is not enforced against message semantics or the receiver     | Fixed      |
 | 18 | Medium   | Design         | sourceRoute is unvalidated and source routing is unimplemented     | partial    |
 | 19 | Medium   | Bug            | A relayed message may claim the local component id as its src      | Fixed      |
 | 20 | Medium   | Design         | No rate limiting; ERR_RATE_LIMITED is defined but unused           | Future     |
@@ -53,10 +53,13 @@ patch.
 | 26 | Low      | Bug+Design     | networkParams requirement lives only in the consumers              | Fixed      |
 | 27 | Low      | Refactor       | OutboundConnectionManager decodes the payload a second time        | Done       |
 | 28 | Low      | Design         | Bounded history cannot honor "msgId must never be reused"          | Not a bug  |
-| 29 | Medium   | Test           | dqvn-fuzzer reports false failures against the current policy      |            |
+| 29 | Medium   | Test           | dqvn-fuzzer reports false failures against the current policy      | Done       |
+| 30 | Medium   | Bug            | A listener answers a forged-key nodeHello_v1 with 107 and goodbye  |            |
+| 31 | Low      | Design         | Decide whether a hashProfiles year-coverage difference is a mismatch|           |
+| 32 | Low      | Test           | MessageDestRouteSuite misses the "deliver to yourself" route shape |            |
 
 Design questions requiring a decision (in addition to the fix): 5, 6, 7, 13, 15, 16, 17, 18, 20, 21, 22,
-26, 28.  Recommended reading order for a designer: 17 and 18 together, then 5, then the rest.
+26, 28, 31.  Recommended reading order for a designer: 17 and 18 together, then 5, then the rest.
 
 ---
 
@@ -1103,6 +1106,8 @@ User decisions:
     once.  TTL on packet must be sufficient for number of remaining hops.  New error types have been added for
     these validations.
 
+***Status:*** DONE, except items that are part of task 18.
+
 ---
 
 ### 18. sourceRoute is unvalidated and source routing is unimplemented
@@ -1764,6 +1769,155 @@ regression is distinguishable from the known set.
 Unaffected by task 5: every hello-path item above (the greeting id and `link_answers_ping()` wildcard,
 the nonce-whitespace case, and the two `kHelloMutations` rows) is handshake behavior, and task 5
 changed only the established state.
+
+***Missing fuzzer coverage (cases to add, not expectations to correct):*** task 10 item 3 and task 17
+both asked for dest and source-route cases that were never written.  The two clean builders pin the
+routing fields rather than varying them: `build_established_frame()` always uses `node_id` as `dest`
+(case 15, built through `make_qso_frame()`, is the sole exception and covers the broadcast rule alone),
+and `build_hello_frame()` always uses `"*"`.  Neither ever sets a `sourceRoute`: the only such values in
+the file are a non-array (case 7, which fails at parse) and the deliberately malformed "almost valid
+hello" template, whose pass criterion is liveness alone.  So task 17's rule set is uncovered on the
+wire.  Add:
+
+* **One-hop addressed elsewhere**: a `ping_v1` (and a `subscribeReq_v1`) whose `dest` names another
+  component.  Expect `ERR_ID_INVALID` (113), error_v1 with the frame's msgId in `inResponseTo`, and the
+  link kept.  This is the case task 17 opened with; `node/tests/test_node_peer.cpp`'s
+  `InboundDestPolicySuite` covers it, the fuzzer does not.
+* **One-hop addressed to `"*"`** (any non-hello one-hop type): 113, keep.
+* **The source-route rules**, as a new group of cases sharing one builder:
+  * a `sourceRoute` on a semantics that never routes (a ping): 115;
+  * a source-routed `error_v1` whose last entry is not `dest`: 115;
+  * a route naming the same id twice: 115;
+  * a route naming an id already in `seenBy`: 115;
+  * a route longer than `ttl`: `ERR_TTL_INVALID` (101);
+  * `sourceRoute` explicitly null on a source-routed message: 115;
+  * received at a component that is not the route's head: 115;
+  * an empty route whose `dest` is not the receiving component: 115.
+  All are validation failures, so all keep the link.
+* **The "deliver to yourself" shape**: a route of exactly `[node_id]` with `dest == node_id`.  That is
+  the state task 18(b)'s popping scheme leaves at the final node, and nothing pins it today.  Settle
+  whether it is accepted or is 115 and assert that; `MessageDestRouteSuite::testSourceRouteReceiver`
+  has the same hole and should be extended with it.
+* **Hello dest** (add rows to `kHelloMutations`): a nodeHello whose `dest` names a third party (113),
+  and one whose `dest` is `"*"` (stays `HE_ACCEPT`, the greeting exception).
+
+Mechanics this implies: `test_established_policy()` selects its variant with a literal
+`rand_int(0, 18)`, so new cases mean raising that bound and adding the arms; the per-category
+statistics, the final report, and the `--seed` reproducibility text must move with it (task 10 item 4).
+`build_established_frame()` takes no `sourceRoute` or `dest` override, so it needs a parameter or a
+header-rewrite helper before the route cases can be written.  The route cases exercise the validation
+path only: with no forwarding (task 18(b)), a node can never be the intermediate hop in a real run.
+
+***Status:*** DONE (fuzzer only).  The greeting id is now parsed and recorded in `read_node_hello()` and
+`link_answers_ping()` fails with a diagnostic instead of addressing the wildcard; the fuzzer's stale
+`networkParams` were corrected to the "test" network's salts (they carried the "main" salts, so every
+node hello was refused with 200); the nonce-whitespace case asserts acceptance and then a 111 replay; the
+established-state cases were re-derived from the task-5 policy (`expect_goodbye_only_close()` for cases
+1-3, `expect_error_then_close(..., should_reconnect)` for the decode failures, the task-8 seenBy poison
+spliced into the middle); and the missing dest/source-route coverage was added (variants 19-30).  Two
+rows were left as open failures on purpose: the nodeHello forged-key branch answers 107 + goodbye where
+protocol.md requires a silent close (see item 30 below), and a hashProfile year-coverage difference is
+accepted where the fuzzer used to expect 200 (item 31).  See `docs/fuzzer-failures.md` for the baseline.
+
+---
+
+### 30. A listener answers a forged-key nodeHello_v1 with error 107 and a goodbye
+
+**Severity:** Medium
+**Type:** Bug
+**Where:** `node/src/PeerConnection.cpp` (the nodeHello branch's `validate_incoming()` failure path),
+`node/tests/test_node_peer.cpp::testForgedKeyRejected` (`:857-891`).
+
+**Problem:** `protocol.md` "Connection sequence" requires a listening node to close the connection
+immediately, without an `error_v1` or `goodbye_v1`, on any hello validation failure ("to prevent resource
+consumption by a malicious connection, and to prevent amplification attacks").  The clientHello branch does
+this, but the nodeHello branch sends `ERR_SIGNATURE_MISMATCH` (107) followed by a `goodbye_v1` when the
+hello names a valid, addressable node id.  The two listener branches therefore disagree, and the node
+replies to a peer that has proven nothing about its identity.  Task 3's user decision ("Rejected Hello
+messages must be silently dropped... closed immediately without error_v1 or goodbye_v1") applies to both
+branches; `test_node_peer.cpp::testForgedKeyRejected` still pins the divergent 107-plus-goodbye behavior
+and must be updated with the fix.
+
+**Fix:** Make the nodeHello signature-validation failure path close silently (log the reason, send no
+frame), as the clientHello branch already does, and update `testForgedKeyRejected` and the fuzzer rows in
+`kHelloMutations` ("publicKey other Ed25519 key (nodeHello)", "publicKey valid Ed25519, other key") to
+expect the silent close.  The fuzzer currently keeps them as `HE_SILENT` and reports them as open
+failures; once the node is fixed they pass without a fuzzer change.
+
+**Related:** Tasks 3, 26, 29.
+
+***Status:*** DONE -- The listener's hello dispatch now closes in silence on every hello it refuses, in both
+branches: the payload-id/header-src mismatch, the id-namespace mismatch (wrong kind, and known in the other
+namespace), the TOFU key mismatch, and the signature-validation failure all call `close()` instead of
+`send_error_and_goodbye_and_close()`, so no `error_v1` or `goodbye_v1` reaches a peer that has proven
+nothing about its identity (protocol.md "Connection sequence").  The only reply left on this path is the
+well-formed-but-incompatible `networkParams` object (200), which protocol.md "Node Hello" requires on the
+wire, and the capacity refusal (204/205), which is not a validation failure.  A message type other than a
+hello in `hello_wait` is now closed rather than ignored, which is what protocol.md requires for an
+`error_v1` or `goodbye_v1` received before a hello.
+
+The tests that pinned the old behavior now assert the silent close through a new shared helper,
+`expect_silent_close()` in `node/tests/test_node_common.h`: `testForgedKeyRejected` (was 107 plus goodbye),
+`testKnownIdDifferentKeyRejected` and `testRejectedHelloDoesNotCloseExistingConnection` (was 203),
+`testReconnectDifferentKey` (was 202), `testClientHelloCannotClaimANodeId` and
+`TcpSuite::testClientCannotClaimANodeIdOrShadowItsKey` (was 114), and
+`HelloReplaySuite::testRejectedHelloDoesNotEnterHistory` (was 107).  A new
+`PeerConnectionSuite::testNonHelloFrameInHelloWaitIsClosed` covers the unexpected-type close.  The fuzzer's
+`kHelloMutations` rows for the forged key (which already expected the silent close), the id-namespace
+mismatch, and the third-party hello `dest` are `HE_SILENT`, and `docs/fuzzer-failures.md` records the new
+baseline (seed 12345, 150 s: 502 tests, 0 failures).  `make test` passes (lib 761, client 42, node 177).
+
+---
+
+### 31. Decide whether a hashProfiles year-coverage difference is a network mismatch
+
+**Severity:** Low
+**Type:** Design question
+**Where:** `node/src/PeerConnection.cpp:1343-1540` (`validate_peer_network_params`),
+`lib/src/Message.cpp:556-604` (`validate_network_params_detail`), `protocol.md` "Node Hello".
+
+**Problem:** `validate_peer_network_params()` compares only the profiles whose year ranges overlap, and
+only their `algorithm` and `params`.  A peer that narrows a profile's coverage (for example `last_year`
+2026 to 2020) or moves its `first_year` is therefore accepted, even though the peer then has no profile
+for the years it dropped and can never produce a matching hash for a QSO in those years.  `protocol.md`
+lists `ERR_NETWORK_MISMATCH` (200) only for a different `name`, `bucketSize_min`, `numBuckets`, or
+"overlapping `hashProfiles` whose `algorithm` or `params` differ", so the current behavior is a
+defensible reading -- and `testExtraPeerProfilesAccepted` already treats the opposite case (extra years)
+as compatible.  It is also inconsistent with the "log other differences at warn" sentence in
+`protocol.md`, since no warning is emitted today.
+
+**Decision needed:** Either (a) confirm that coverage differences are compatible and add the warn-level log
+`protocol.md` calls for, or (b) require the peer's profiles to cover the same years (a coverage gap is a
+hash difference) and return 200.  Whichever is chosen, state it in `protocol.md` and extend
+`test_node_peer.cpp`'s network-params suite.
+
+**Related:** Tasks 26, 29.
+
+***Status:*** Open.  Until the decision, the fuzzer's `hashProfile first_year`/`last_year` rows assert
+acceptance (the current behavior); flip them to `HE_ERROR 200` if (b) is chosen.
+
+---
+
+### 32. MessageDestRouteSuite does not cover the "deliver to yourself" route shape
+
+**Severity:** Low
+**Type:** Test
+**Where:** `lib/tests/test_message_dest_route.cpp` (or wherever `MessageDestRouteSuite` lives),
+`MessageDestRouteSuite::testSourceRouteReceiver`.
+
+**Problem:** A source-routed message whose `sourceRoute` is exactly `[<local id>]` with `dest == <local
+id>` is the shape task 18(b)'s popping scheme leaves at the final node: the head is the local component
+and `dest` names the same component, so it must be delivered locally and not refused as a loop.  No test
+pins this today, and the fuzzer cannot: `error_v1` is the only source-routed type, and an error_v1 is
+never answered with an error_v1 (task 7), so an accepted frame and a refused one look identical on the
+wire.  `testSourceRouteReceiver` should be extended with this case, and the other route rules
+(last-entry-not-dest, repeated entry, an entry in `seenBy`, route longer than `ttl`, explicit null,
+received at a component that is not the head, empty route addressed elsewhere) should be pinned there
+too; the fuzzer only asserts that the link survives them.
+
+**Related:** Tasks 17, 18, 29.
+
+***Status:*** Open.
 
 ---
 

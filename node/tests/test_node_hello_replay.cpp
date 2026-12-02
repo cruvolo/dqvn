@@ -302,9 +302,9 @@ HelloReplaySuite::testRejectedHelloDoesNotEnterHistory()
     CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
     forged.recv_line();
     forged.send_line(forged_hello);
-    const auto [err, goodbye] = recv_error_and_goodbye_payloads(forged);
-    CPPUNIT_ASSERT_EQUAL(107, err.at("errorNum").get<int>());
-    CPPUNIT_ASSERT_EQUAL(false, goodbye.at("shouldReconnect").get<bool>());
+    // The forged copy is refused in silence -- the failed signature validation
+    // is the logged reason -- so it consumes neither the msgId nor the nonce.
+    expect_silent_close(forged, proc, "failed validation");
 
     // The genuine frame carries the same msgId and nonce.  It is accepted.
     TcpClient genuine(AF_INET, kTestPort);

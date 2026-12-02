@@ -182,7 +182,8 @@ public:
 
     // Connect with the standard keypair (which succeeds), then connect a
     // second time with a DIFFERENT keypair on the same client id.  The second
-    // connection must be rejected with ERR_CLIENT_AUTH_FAIL (202).
+    // connection must be refused in silence: the pinned key is the only one
+    // trusted for the id, and a refused hello gets no error_v1 or goodbye_v1.
     void testReconnectDifferentKey()
     {
         // Generate a keypair distinct from test_keypair().
@@ -217,7 +218,8 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(": closed", 3000));
 
         // Second connection: send a clientHello signed with a different
-        // keypair.  The node must reject it with ERR_CLIENT_AUTH_FAIL (202).
+        // keypair.  The node must refuse it in silence -- no error_v1, no
+        // goodbye_v1 -- and log the TOFU violation as the reason.
         {
             TcpClient client(AF_INET, kTestPort);
             CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
@@ -228,33 +230,10 @@ public:
             client.send_line(
                 make_hello_frame("clientHello_v1", wrong_kp));
 
-            // Expect error_v1 with errorNum=202 (ERR_CLIENT_AUTH_FAIL).
-            std::string response = client.recv_line();
-            nlohmann::json hdr = nlohmann::json::parse(response);
-            CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
-                                 hdr.at("msgType").get<std::string>());
-
-            const ::std::vector<uint8_t> raw =
-                ::dqvn::Base64::decode(
-                    hdr.at("payload").get<std::string>());
-            const nlohmann::json payload =
-                nlohmann::json::parse(
-                    ::std::string(raw.begin(), raw.end()));
-            CPPUNIT_ASSERT_EQUAL(202,
-                                 payload.at("errorNum").get<int>());
-
-            // Expect goodbye_v1 after the error.
-            response = client.recv_line();
-            hdr = nlohmann::json::parse(response);
-            CPPUNIT_ASSERT_EQUAL(std::string("goodbye_v1"),
-                                 hdr.at("msgType").get<std::string>());
+            // The refusal is silent, and the reason is logged: proc.err() only
+            // returns data already drained, so wait_for_output() pumps it.
+            expect_silent_close(client, proc, "TOFU violation for client");
         }
-
-        // Verify the TOFU violation was logged.  Use wait_for_output to
-        // drain the stderr pipe (proc.err() only returns data already
-        // drained).
-        CPPUNIT_ASSERT(proc.wait_for_output(
-            "TOFU violation for client", 3000));
 
         proc.stop(2000);
     }
@@ -491,11 +470,10 @@ public:
         ::dqvn::Message msg(::std::move(ch), state);
         client.send_all(msg.serialize());
 
-        // The node refuses the hello: the id is a valid node id, so the
-        // answer says it names the wrong kind of component --
-        // ERR_ID_TYPE_MISMATCH (114) -- followed by a goodbye_v1.
-        const auto both = recv_error_and_goodbye_payloads(client);
-        CPPUNIT_ASSERT_EQUAL(114, both.first.at("errorNum").get<int>());
+        // The node refuses the hello in silence: the id is a valid node id, so
+        // the type mismatch is the logged reason and the connection is closed
+        // with no error_v1 and no goodbye_v1.
+        expect_silent_close(client, proc, "names a node, not a client");
 
         client.close();
         proc.stop(2000);

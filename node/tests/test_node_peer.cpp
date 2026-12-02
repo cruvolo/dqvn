@@ -27,6 +27,7 @@ class PeerConnectionSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNodeHelloResponseTransitionsEstablished);
     CPPUNIT_TEST(testClientHelloResponseTransitionsEstablished);
     CPPUNIT_TEST(testBadJsonClosesConnection);
+    CPPUNIT_TEST(testNonHelloFrameInHelloWaitIsClosed);
     CPPUNIT_TEST(testLargeFrameClosesConnection);
     CPPUNIT_TEST(testDisconnectLogged);
     CPPUNIT_TEST(testHelloTimeout);
@@ -187,6 +188,56 @@ public:
         proc.stop(2000);
     }
 
+    void testNonHelloFrameInHelloWaitIsClosed()
+    {
+        // Before the hello, the only frame this node accepts is a hello.  A
+        // valid, correctly addressed message of any other type is a peer that
+        // is not performing the handshake -- protocol.md ("Connection
+        // sequence") names an error_v1 or goodbye_v1 received before a hello
+        // -- so the connection is closed instead of waiting for a hello that
+        // is not coming, and no frame is sent back.
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(" port " + std::to_string(kTestPort), 3000));
+
+        TcpClient client(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        // The greeting, which names the node: a one-hop message from this
+        // connection must use that id as its dest.
+        const std::string node_id = recv_node_id(client);
+
+        dqvn::ComponentState state(kTestNodeId);
+        state.set_keypair(test_keypair());
+        auto ping = std::make_unique<dqvn::PingPayload>();
+        ping->id = 7;
+        dqvn::Message ping_msg(std::move(ping), state, node_id);
+        client.send_all(ping_msg.serialize());
+
+        // The frame is refused silently, and the unexpected type is the logged
+        // reason.
+        expect_silent_close(client, proc, "unexpected msgType ping_v1 in hello_wait");
+        CPPUNIT_ASSERT_MESSAGE(
+            "a non-hello frame in hello_wait established a connection",
+            !contains(proc.err(), "hello_wait -> established"));
+
+        // The node is still serving: a fresh connection completes the
+        // handshake.
+        TcpClient second(AF_INET, kTestPort);
+        second.recv_line(3000);
+        second.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            std::string("hello_wait -> established (clientHello_v1, id=")
+                + kTestClientId + ")", 3000));
+
+        client.close();
+        second.close();
+        proc.stop(2000);
+    }
+
     void testLargeFrameClosesConnection()
     {
         // Sending a large JSON-like frame (over 1 MiB) causes a "bad frame"
@@ -272,13 +323,9 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
         TcpClient client2(AF_INET, kTestPort);
 
-        // Send a harmless line to client2 that will appear in the node's
-        // log when it tries to process the frame, proving client2's receive
-        // path is running.  Use a short JSON object that deserializes as a
-        // Message (so handle_frame runs) but has an unexpected msgType ("ping_v1"
-        // from the payload-less stub doesn't work -- the payload must be valid
-        // too; instead send a minimal valid Message that the node will ignore
-        // as unexpected in hello_wait).
+        // Send a valid clientHello on client2, so both connections run their
+        // handshake and the node writes a greeting for each: the count below
+        // reads the frames the node sent, not the log lines that describe them.
         client2.send_line(make_hello_frame("clientHello_v1"));
 
         // Drain for a bit to let both connections' hello sends appear.
@@ -715,8 +762,10 @@ CPPUNIT_TEST_SUITE_REGISTRATION(SelfConnectionSuite);
 // close_duplicate_node_connections() would tear down the genuine established
 // connection to that node.  These tests cover the three outcomes: a known id
 // with a matching key establishes, a known id with a different key is refused
-// with ERR_NODE_AUTH_FAIL before anything is recorded or closed, and an unknown
-// id is trusted on first contact and pinned for next time.
+// in silence (protocol.md "Connection sequence": a listening node closes
+// without an error_v1 or goodbye_v1 on any hello it refuses) before anything is
+// recorded or closed, and an unknown id is trusted on first contact and pinned
+// for next time.
 class NodeHelloTofuSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(NodeHelloTofuSuite);
@@ -808,9 +857,9 @@ public:
         proc.stop(2000);
     }
 
-    // A known id presenting a different key is refused with ERR_NODE_AUTH_FAIL
-    // (43) and a goodbye telling the peer not to reconnect.  The connection
-    // never establishes and nothing is recorded for it.
+    // A known id presenting a different key is refused in silence: the
+    // connection is closed with no error_v1 and no goodbye_v1, the reason is
+    // logged, and nothing is recorded for the impostor.
     void testKnownIdDifferentKeyRejected()
     {
         // The key pinned for "N_pinnednodeid" on first contact.
@@ -831,14 +880,11 @@ public:
         client.recv_line();
         client.send_line(make_node_hello_as("N_pinnednodeid", other_key));
 
-        // ERR_NODE_AUTH_FAIL (203) followed by goodbye_v1 with shouldReconnect
-        // false: a key mismatch is not a transient condition worth redialing.
-        const auto [err, goodbye] = recv_error_and_goodbye_payloads(client);
-        CPPUNIT_ASSERT_EQUAL(203, err.at("errorNum").get<int>());
-        CPPUNIT_ASSERT_EQUAL(false, goodbye.at("shouldReconnect").get<bool>());
+        // The key mismatch is the logged reason; the connection is closed
+        // without a response, so a hostile peer cannot make this node allocate
+        // a frame for it.
+        expect_silent_close(client, proc, "TOFU violation for node N_pinnednodeid");
 
-        CPPUNIT_ASSERT(proc.wait_for_output(
-            "TOFU violation for node N_pinnednodeid", 3000));
         CPPUNIT_ASSERT_MESSAGE(
             "the impostor's hello established a connection",
             !contains(proc.err(), "id=N_pinnednodeid"));
@@ -870,14 +916,11 @@ public:
         client.send_line(make_node_hello_signed_by_other(
             "N_forgednodeid", presented_key, signing_key));
 
-        // ERR_SIGNATURE_MISMATCH (107): the payload's key did not sign the
-        // frame.  The connection is refused and no identity is pinned.
-        const auto [err, goodbye] = recv_error_and_goodbye_payloads(client);
-        CPPUNIT_ASSERT_EQUAL(107, err.at("errorNum").get<int>());
-        CPPUNIT_ASSERT_EQUAL(false, goodbye.at("shouldReconnect").get<bool>());
+        // ERR_SIGNATURE_MISMATCH (107) is the logged reason: the payload's key
+        // did not sign the frame.  The connection is closed without a response
+        // and no identity is pinned.
+        expect_silent_close(client, proc, "failed validation");
 
-        CPPUNIT_ASSERT(proc.wait_for_output(
-            "failed validation", 3000));
         CPPUNIT_ASSERT_MESSAGE(
             "a hello with an unproven key was established",
             !contains(proc.err(), "id=N_forgednodeid"));
@@ -920,9 +963,9 @@ public:
         impostor.recv_line();
         impostor.send_line(make_node_hello_as("N_victimnodeid", impostor_key));
 
-        const auto [err, goodbye] = recv_error_and_goodbye_payloads(impostor);
-        CPPUNIT_ASSERT_EQUAL(203, err.at("errorNum").get<int>());
-        CPPUNIT_ASSERT_EQUAL(false, goodbye.at("shouldReconnect").get<bool>());
+        // The impostor is refused in silence: the reason is logged and its
+        // connection is closed, with no error_v1 or goodbye_v1.
+        expect_silent_close(impostor, proc, "TOFU violation for node N_victimnodeid");
 
         // No duplicate was resolved: the genuine connection was not closed.
         CPPUNIT_ASSERT_MESSAGE(
