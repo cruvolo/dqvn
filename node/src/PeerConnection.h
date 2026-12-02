@@ -167,11 +167,14 @@ namespace dqvn::node
                                   const std::string& kind);
 
         // Validate that the peer's networkParams (from a nodeHello_v1) are
-        // compatible with our local configuration.  When the peer has additional
-        // hashProfiles beyond our last configured year, logs at info level.
-        // Returns true if compatible; false on a critical mismatch.
-        // On mismatch, sends error_v1 (ERR_NETWORK_MISMATCH) and goodbye_v1
-        // before closing the connection.
+        // compatible with our local configuration, comparing them year by year
+        // around the current UTC year (dqvn::compare_network_params, shared
+        // with the dialing side).  Years after the current UTC year that only
+        // one side covers are logged at warn level; a difference that would
+        // change the hash of a QSO this node can already validate is a
+        // mismatch.  Returns true if compatible; false on a mismatch, after
+        // sending error_v1 (ERR_NETWORK_MISMATCH) and goodbye_v1 and closing
+        // the connection.
         bool validate_peer_network_params(const nlohmann::json& peer_params,
                                           const std::string& msg_id);
 

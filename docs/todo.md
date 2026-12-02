@@ -19,12 +19,17 @@
       limit each, persisted and rebroadcast), and subscribe globs are unvalidated (buglist task 21).
       Neither is an injection risk; both are size/validation items.
 
+[ ] ask peers about hashProfile years this node has not planned, so a node can
+    learn future ratchet steps from the network instead of only warning about
+    them (networkParams comparison reports the difference today; it does not
+    resolve it)
 [ ] consider ways to propagate future hash ratchets in the network.  concerns:
   - 1. a malicious user introducing a weak algo should be rejected
   - 2. a malicious user introducing a very strong algo should be rejected (client-side DoS)
   - 3. consider 51% attacks
   - 4. consider survey of peers and voting result
   - 5. consider parameter constraints and runtime restraints compared to previous ratchet
+[ ] change HashProfile first year/last year to first date/last date
 
 [ ] configurable message logging
   - same format as on-the-wire messages:
@@ -52,7 +57,6 @@
 [ ] configurable expiresAt maximum? Message::validate_without_signature()
 [ ] move private keys out of config file
 [ ] configurable permissions on config files, logs, etc.
-[ ] change HashProfile first year/last year to first date/last date
 [ ] how to prevent association of public key and callsign?  would reduce hash
     entropy significantly.
 [ ] are anti-spam measures impossible in principle?

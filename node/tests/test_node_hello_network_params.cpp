@@ -45,6 +45,10 @@ class NodeHelloNetworkParamsSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testEmptyHashProfilesRejected);
     CPPUNIT_TEST(testMalformedProfileRejected);
     CPPUNIT_TEST(testWellFormedParamsAccepted);
+    CPPUNIT_TEST(testPeerNarrowedPastCoverageRejected);
+    CPPUNIT_TEST(testPeerMovedFirstYearForwardRejected);
+    CPPUNIT_TEST(testPeerCoverageGapRejected);
+    CPPUNIT_TEST(testLocalFutureYearWarnedAndAccepted);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -55,6 +59,10 @@ public:
     void testEmptyHashProfilesRejected();
     void testMalformedProfileRejected();
     void testWellFormedParamsAccepted();
+    void testPeerNarrowedPastCoverageRejected();
+    void testPeerMovedFirstYearForwardRejected();
+    void testPeerCoverageGapRejected();
+    void testLocalFutureYearWarnedAndAccepted();
 
 private:
     NodeProcess spawn(const TempConfigHome& home)
@@ -136,6 +144,53 @@ private:
 
         client.close();
         second.close();
+        proc.stop(2000);
+    }
+
+    // A hash profile with the given year range, for building a peer's
+    // hashProfiles set in the year-coverage tests.
+    static nlohmann::json coverage_profile(int first_year, int last_year)
+    {
+        nlohmann::json profile;
+        profile["first_year"] = first_year;
+        profile["last_year"] = last_year;
+        profile["algorithm"] = "argon2id";
+        profile["params"] = {{"version", "1.3"},
+                             {"iterations", 2},
+                             {"memory_mib", 512},
+                             {"parallelism", 4},
+                             {"salt", "SALT_COVERAGE_TEST"}};
+        return profile;
+    }
+
+    // Send a nodeHello_v1 carrying `network_params` and assert the node answers
+    // with error_v1 (200, ERR_NETWORK_MISMATCH) followed by a goodbye, naming
+    // `detail_fragment` in the error text, and keeps serving.  `network_params`
+    // is a modified copy of the object the node advertises, so the values that
+    // are not under test match by construction.
+    void expect_network_mismatch(const nlohmann::json& network_params,
+                                 const std::string& detail_fragment)
+    {
+        TempConfigHome home;
+        NodeProcess proc = spawn(home);
+
+        TcpClient client(AF_INET, kTestPort);
+        greeting_params(proc, client);
+        client.send_line(make_node_hello_with_network(network_params, nullptr));
+
+        nlohmann::json err_payload;
+        try {
+            err_payload = recv_error_and_goodbye(client);
+        } catch (const std::exception& e) {
+            CPPUNIT_FAIL(std::string("expected error_v1+goodbye_v1, got: ")
+                         + e.what());
+        }
+        CPPUNIT_ASSERT_EQUAL(200, err_payload.at("errorNum").get<int>());
+        const std::string error_msg = err_payload.at("errorMsg").get<std::string>();
+        CPPUNIT_ASSERT_MESSAGE("errorMsg was: " + error_msg,
+                               contains(error_msg, detail_fragment));
+
+        client.close();
         proc.stop(2000);
     }
 };
@@ -249,6 +304,92 @@ NodeHelloNetworkParamsSuite::testWellFormedParamsAccepted()
         "hello_wait -> established (nodeHello_v1, id="
             + std::string(kTestNodeId) + ")",
         3000));
+
+    client.close();
+    proc.stop(2000);
+}
+
+void
+NodeHelloNetworkParamsSuite::testPeerNarrowedPastCoverageRejected()
+{
+    // The peer's ratchet is contiguous but stops years before the current one.
+    // A QSO from a dropped year can be submitted now, and the peer could not
+    // hash it, so the hello is refused with ERR_NETWORK_MISMATCH (200) and a
+    // goodbye rather than establishing a connection that cannot validate those
+    // QSOs.
+    nlohmann::json np = test_network_params();
+    np["hashProfiles"] = nlohmann::json::array({np["hashProfiles"][0]});
+    np["hashProfiles"][0]["last_year"] = 2020;
+
+    expect_network_mismatch(np, "hashProfile missing for year 2021");
+    expect_network_mismatch(np, "the peer has no profile covering it");
+}
+
+void
+NodeHelloNetworkParamsSuite::testPeerMovedFirstYearForwardRejected()
+{
+    // Moving first_year forward is the other way to shrink coverage: the peer's
+    // ratchet stays contiguous but the early years are gone.
+    nlohmann::json np = test_network_params();
+    np["hashProfiles"][0]["first_year"] = np["hashProfiles"][0]["last_year"].get<int>();
+
+    expect_network_mismatch(np, "hashProfile missing for year 0");
+}
+
+void
+NodeHelloNetworkParamsSuite::testPeerCoverageGapRejected()
+{
+    // A hole in the peer's ratchet: its first profile ends at 2026 and the next
+    // starts at 2028, so no profile covers 2027.  Whether a year is missing in
+    // the past or the future, a hole means a QSO dated in it cannot be hashed,
+    // so it is a mismatch.
+    nlohmann::json np = test_network_params();
+    const int first_last = np["hashProfiles"][0]["last_year"].get<int>();
+    np["hashProfiles"] = nlohmann::json::array(
+        {np["hashProfiles"][0], coverage_profile(first_last + 2, first_last + 2)});
+
+    expect_network_mismatch(np, "hashProfile coverage gap");
+    expect_network_mismatch(np, "peer has no profile for year "
+                                    + std::to_string(first_last + 1));
+}
+
+void
+NodeHelloNetworkParamsSuite::testLocalFutureYearWarnedAndAccepted()
+{
+    // The local network has planned a year the peer has not adopted yet.  The
+    // year is in the future, so no QSO can carry its date: the hello is
+    // accepted, with a warn line naming the year and the profile the peer is
+    // missing (protocol.md "Node Hello").
+    TempConfigHome home;
+    NodeProcess proc = spawn(home);
+
+    TcpClient client(AF_INET, kTestPort);
+    nlohmann::json np = greeting_params(proc, client);
+    CPPUNIT_ASSERT_MESSAGE("the node advertises more than one hashProfile",
+                           np["hashProfiles"].size() > 1);
+
+    int last_year = 0;
+    for (const nlohmann::json& profile : np["hashProfiles"])
+        last_year = std::max(last_year, profile["last_year"].get<int>());
+
+    // Drop the final profile, leaving a contiguous set that stops one year
+    // earlier than the local network's.
+    nlohmann::json trimmed = nlohmann::json::array();
+    for (const nlohmann::json& profile : np["hashProfiles"]) {
+        if (profile["last_year"].get<int>() != last_year)
+            trimmed.push_back(profile);
+    }
+    np["hashProfiles"] = trimmed;
+
+    client.send_line(make_node_hello_with_network(np, nullptr));
+
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "hello_wait -> established (nodeHello_v1, id="
+            + std::string(kTestNodeId) + ")",
+        3000));
+    CPPUNIT_ASSERT(contains(proc.err(),
+                            "hashProfile year " + std::to_string(last_year)));
+    CPPUNIT_ASSERT(contains(proc.err(), "the peer has no profile"));
 
     client.close();
     proc.stop(2000);

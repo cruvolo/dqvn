@@ -55,7 +55,7 @@ patch.
 | 28 | Low      | Design         | Bounded history cannot honor "msgId must never be reused"          | Not a bug  |
 | 29 | Medium   | Test           | dqvn-fuzzer reports false failures against the current policy      | Done       |
 | 30 | Medium   | Bug            | A listener answers a forged-key nodeHello_v1 with 107 and goodbye  | Done       |
-| 31 | Low      | Design         | Decide whether a hashProfiles year-coverage difference is a mismatch|           |
+| 31 | Low      | Design         | Decide whether a hashProfiles year-coverage difference is a mismatch| Done       |
 | 32 | Low      | Test           | MessageDestRouteSuite misses the "deliver to yourself" route shape |            |
 
 Design questions requiring a decision (in addition to the fix): 5, 6, 7, 13, 15, 16, 17, 18, 20, 21, 22,
@@ -1893,7 +1893,7 @@ hash difference) and return 200.  Whichever is chosen, state it in `protocol.md`
 
 **Related:** Tasks 26, 29.
 
-***Status:*** Open.
+***Status:*** DONE.
 
 User decision: For each year that is valid in the local network hashProfile params (starting at 0), make
 sure the peer params are identical.  If the peer has additional years, we can ignore that and log.  If we have
@@ -1922,6 +1922,31 @@ regardless of the key.  This will be future-proofing the comparison in the situa
 name of the parameters changes.  For example, if there was a flaw in argon2id and we had to switch to bcrypt,
 bcrypt takes different parameters.  Comparison of parameters for another algorithm must work as well.  Make it
 generic.
+
+Clarification (asked during implementation): a hole in the peer's ratchet *above* our own coverage (for
+example the peer adding only 2032 when our last profile ends at 2027) is a hole like any other, so it is a 200
+mismatch; the "peer keeps going" warning applies only when the peer's additional years are contiguous with
+the years we cover.  The fuzzer's `hashProfile first_year` / `last_year` rows and
+`testExtraPeerProfilesAccepted` were updated for this.
+
+Implementation notes: the comparison now lives in one place, `dqvn::compare_network_params()`
+(`lib/include/NetworkParams.h`, `lib/src/NetworkParams.cpp`), and both hello paths call it:
+`PeerConnection::validate_peer_network_params()` (listening node) and `parse_hello_response()`
+(`OutboundConnectionManager`, dialing side), replacing the two copies of the previous overlapping-range
+comparison.  It compares name and bucket geometry exactly; requires each side's profiles to be contiguous (a
+hole, an overlap, or an inverted range is a mismatch); compares `algorithm` and the whole `params` object
+(JSON equality, so no argon2id field names are hardcoded and an algorithm with different parameter names
+compares correctly) for every year from 0 through the current UTC year; and walks the year line in ranges
+between profile boundaries so a peer-claimed `last_year` of 10^18 costs no more work than a small one.  Years
+after the current UTC year that only one side covers are returned as warnings, one per year (capped at 32 with
+a summarizing line), and logged at warn level with the year, which side lacks the profile, and the profile in
+compact JSON; the hello is still accepted.  `utc_year_now()` supplies the current UTC year through
+`Platform::gmtime`.  Tests: new `lib/tests/test_network_params_compare.cpp` (19 cases),
+`node/tests/test_node_hello_network_params.cpp` gained four integration cases (narrowed coverage, moved
+first_year, coverage gap, local future year warned and accepted), `test_node_peer.cpp`'s
+`testExtraPeerProfilesAccepted` builds its peer set from the node's advertised params so the extra year is
+contiguous, and the fuzzer's year rows expect 200 (run: seed 12345, 90 s, 308 tests, 0 failures).
+`make test` passes (lib 780, client 42, node 181).
 
 ---
 

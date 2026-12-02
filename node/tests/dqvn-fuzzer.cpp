@@ -2916,14 +2916,16 @@ static const HelloMutationCase kHelloMutations[] = {
     { "hashProfile memory_mib",          "nodeHello_v1", HE_ERROR, 200, -1 },
     { "hashProfile parallelism",         "nodeHello_v1", HE_ERROR, 200, -1 },
     { "hashProfile salt",                "nodeHello_v1", HE_ERROR, 200, -1 },
-    // A hashProfile that differs only in the years it covers is not a hash
-    // difference for the years both sides share: the receiver compares the
-    // algorithm and params of the overlapping years only (protocol.md "Node
-    // Hello"), the mirror image of the extra-profile case that is accepted
-    // below.  These assert acceptance; whether a coverage gap should instead be
-    // a mismatch is an open question recorded in docs/buglist-todo.md.
-    { "hashProfile first_year",          "nodeHello_v1", HE_ACCEPT, -1, -1 },
-    { "hashProfile last_year",           "nodeHello_v1", HE_ACCEPT, -1, -1 },
+    // Year coverage is part of the ratchet, not a detail of a shared range: a
+    // QSO's UTC year selects the profile that hashes it, so every year through
+    // the current UTC year must be covered identically by both sides, and each
+    // side's own set must have no hole.  Narrowing last_year leaves the recent
+    // past uncovered, and moving first_year forward leaves the earlier years
+    // uncovered; each is ERR_NETWORK_MISMATCH (200).  A future year only one
+    // side covers is not a mismatch (it is logged; see protocol.md "Node
+    // Hello"), so it has no row here.
+    { "hashProfile first_year",          "nodeHello_v1", HE_ERROR, 200, -1 },
+    { "hashProfile last_year",           "nodeHello_v1", HE_ERROR, 200, -1 },
     { "networkParams extra nested fields", "nodeHello_v1", HE_ACCEPT, -1, -1 },
     { "listeningOn empty array",         "nodeHello_v1", HE_SILENT, -1, -1 },
     { "listeningOn string",              "nodeHello_v1", HE_SILENT, -1, -1 },

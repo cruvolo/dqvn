@@ -543,23 +543,13 @@ public:
 
     void testExtraPeerProfilesAccepted()
     {
-        // Peer has a profile beyond our last configured year (2032).  This
-        // should be accepted with an info log and the connection should
-        // transition to established.
-        nlohmann::json np = default_test_network_params();
-        nlohmann::json extra;
-        extra["first_year"] = 2032;
-        extra["last_year"] = 2032;
-        extra["algorithm"] = "argon2id";
-        nlohmann::json extra_params;
-        extra_params["version"] = "1.3";
-        extra_params["iterations"] = 4;
-        extra_params["memory_mib"] = 1024;
-        extra_params["parallelism"] = 4;
-        extra_params["salt"] = "SALT_EQ_2032_FUTURE_SALT";
-        extra["params"] = extra_params;
-        np["hashProfiles"].push_back(extra);
-
+        // Peer has a profile beyond our last configured year.  The peer's set
+        // is built from the node's own advertised networkParams, so it covers
+        // every year the local network does (its ratchet is contiguous) and only
+        // the appended year is extra.  A year no QSO can carry a date in yet is
+        // not a hash difference, so the hello is accepted, with a warn line for
+        // the year the local network has not planned (protocol.md "Node
+        // Hello").
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
             {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
@@ -570,21 +560,45 @@ public:
         TcpClient client(AF_INET, kTestPort);
         CPPUNIT_ASSERT(proc.wait_for_output("sending nodeHello_v1", 3000));
 
-        // Drain the node's own nodeHello.
-        client.recv_line();
+        // Read the node's own nodeHello and start from the networkParams it
+        // advertises: matching it for every year it covers leaves the appended
+        // year as the only difference.
+        const std::string greeting = client.recv_line();
+        CPPUNIT_ASSERT_MESSAGE("received the node's greeting", !greeting.empty());
+        const dqvn::Message hello = dqvn::Message::deserialize(greeting);
+        nlohmann::json np =
+            static_cast<const dqvn::NodeHelloPayload&>(hello.payload()).networkParams;
+        CPPUNIT_ASSERT(np["hashProfiles"].is_array());
+        CPPUNIT_ASSERT_MESSAGE("the node advertises at least one hashProfile",
+                               !np["hashProfiles"].empty());
 
-        // Send our nodeHello_v1 with extra profiles.
-        client.send_line(
-            make_node_hello_with_network(np, nullptr));
+        int last_year = 0;
+        for (const nlohmann::json& profile : np["hashProfiles"])
+            last_year = std::max(last_year, profile["last_year"].get<int>());
 
-        // The node should log the extra-profles info and transition to
-        // established.  Wait for the established log message.
+        nlohmann::json extra;
+        extra["first_year"] = last_year + 1;
+        extra["last_year"] = last_year + 1;
+        extra["algorithm"] = "argon2id";
+        extra["params"] = {{"version", "1.3"},
+                           {"iterations", 4},
+                           {"memory_mib", 1024},
+                           {"parallelism", 4},
+                           {"salt", "SALT_EQ_FUTURE_SALT"}};
+        np["hashProfiles"].push_back(extra);
+
+        // Send our nodeHello_v1 with the extra future profile.
+        client.send_line(make_node_hello_with_network(np, nullptr));
+
+        // The node should warn about the year it has not planned and transition
+        // to established.
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established", 3000));
 
-        // Verify the info log about extra profiles appeared.
         CPPUNIT_ASSERT(contains(proc.err(),
-                                "peer has additional hashProfiles"));
+                                "hashProfile year " + std::to_string(last_year + 1)));
+        CPPUNIT_ASSERT(contains(proc.err(),
+                                "the local network has no profile"));
 
         // No error should have been sent.
         CPPUNIT_ASSERT(!contains(proc.err(), "error_v1"));

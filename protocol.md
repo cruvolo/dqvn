@@ -306,16 +306,33 @@ those listed are allowed and ignored.  A node cannot compute a match hash
 without a profile, so it has nothing to advertise when the array is empty.
 
 Both the listening node and connecting component must validate networkParams.
-A hello that omits the object, or sends one that is missing or mistyping a
-required field, is not a payload the protocol defines: it is refused as
-`ERR_PAYLOAD_INVALID` (108), following the hello rules in "Connection sequence"
--- silently by a listening node, with an `error_v1` by a dialer.  A
-well-formed object whose values are incompatible with the receiver's network --
-a different `name`, or a difference that would change the hash
-(`bucketSize_min`, `numBuckets`, or overlapping `hashProfiles` whose `algorithm`
-or `params` differ) -- is `ERR_NETWORK_MISMATCH` (200), and the connection is
-terminated.  If there are other differences to networkParams, the differences
-should be logged at "warn" levels and the connection should continue.
+A well-formed object is compared with the receiver's own network, year by
+year, because a QSO's UTC year selects the profile that hashes it and two nodes
+agree on a QSO's match hash only when they agree on the profile for its year:
+
+- The `name` and the bucket geometry (`bucketSize_min`, `numBuckets`) must match
+  exactly.
+- Each side's profiles must cover their years contiguously: every year from the
+  first profile's `first_year` through the last profile's `last_year` has exactly
+  one profile, with no hole and no overlap.  A hole is a mismatch even in a
+  future year, because the ratchet would otherwise not be a function of the year.
+- For every year from 0 through the current UTC year, both sides must have a
+  profile and the two must agree on `algorithm` and on the profile's `params`
+  object in full (every element, whatever its name, so an algorithm whose
+  parameters are named differently is compared just as well).  A year only one
+  side covers, or a profile the two sides differ on, is a mismatch.
+- Years after the current UTC year are the ratchet's not-yet-reached future.  A
+  year both sides cover is compared as above, but a year only one side covers is
+  not a mismatch: no QSO can carry its date yet.  Each such year is logged at
+  "warn" level, naming the year, which side has no profile for it, and the
+  profile that is present as compact JSON.  (A node may later ask its peers about
+  years it has not been configured with; see `docs/todo.md`.)
+
+A difference under any of those rules -- a different `name`, geometry, or
+per-year profile -- is `ERR_NETWORK_MISMATCH` (200), and the connection is
+terminated whether the receiver is a listening node or a dialer.  If there are
+other differences to networkParams, the differences should be logged at "warn"
+levels and the connection should continue.
 
 The sharding fields are optional and hold the same 16-bit bitmask/value pair as
 the discovery messages (`nodeDiscoveryReq_v1`, below); leaving them out is

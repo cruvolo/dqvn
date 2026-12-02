@@ -7,6 +7,7 @@
 #include <Identity.h>
 #include <Log.h>
 #include <Message.h>
+#include <NetworkParams.h>
 #include <ProtocolErrors.h>
 #include <Util.h>
 
@@ -1865,10 +1866,13 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
     msg.validate_incoming(peer_key, state_->id(), maxClockSkew_);
 
     // Network parameters validation (nodeHello_v1 only).  When the local
-    // network_params_ is populated (non-empty JSON) we validate name,
-    // bucketSize_min, numBuckets, and hashProfile year-range compatibility.
-    // When only the network name string is known we at least verify the
-    // name matches.  If nothing is configured no validation is possible.
+    // network_params_ is populated (non-empty JSON) it is compared with the
+    // peer's, year by year, by the same code the listening node uses
+    // (dqvn::compare_network_params): name and bucket geometry must match, and
+    // every year through the current UTC year must be covered identically, while
+    // a future year only one side covers is logged and accepted.  When only the
+    // network name string is known we at least verify the name matches.  If
+    // nothing is configured no validation is possible.
     if (msg_type == "nodeHello_v1") {
         // networkParams is required and structurally checked by the payload
         // validator reached through validate_incoming() above, so the field is
@@ -1876,151 +1880,37 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
         // the local network's values.
         const nlohmann::json& peer_params = node_hello->networkParams;
 
-        // Helper: extract a string field or return "".
-        auto str_field = [](const nlohmann::json& j,
-                            const char* key) -> std::string {
-            const auto it = j.find(key);
-            if (it == j.end() || !it->is_string())
-                return std::string();
-            return it->get<std::string>();
-        };
-
-        // Helper: extract an int field or return 0.
-        auto int_field = [](const nlohmann::json& j,
-                            const char* key) -> int {
-            const auto it = j.find(key);
-            if (it == j.end() || !it->is_number_integer())
-                return 0;
-            return it->get<int>();
-        };
-
         if (!network_params_.empty()) {
-            // -- Full parameter validation against local network_params_ --
-
-            // 1. Network name must match.
-            const std::string local_name = str_field(network_params_, "name");
-            const std::string peer_name = str_field(peer_params, "name");
-            if (local_name != peer_name) {
-                throw ProtocolException(ERR_NETWORK_MISMATCH,
-                    "network name mismatch: local=\""
-                    + local_name + "\", peer=\"" + peer_name + "\"");
+            NetworkParamsComparison comparison;
+            try {
+                comparison = compare_network_params(network_params_, peer_params,
+                                                    utc_year_now());
+            } catch (const std::exception& e) {
+                // The comparison does not throw on peer input; reaching here
+                // means the local clock or configuration is unusable, which is
+                // this component's problem rather than the peer's.
+                Log::error() << "outbound connection manager: cannot compare "
+                             << "network parameters: " << e.what();
+                throw ProtocolException(ERR_INTERNAL,
+                    std::string("cannot compare network parameters: ") + e.what());
             }
 
-            // 2. bucketSize_min must match.
-            const int local_bucket = int_field(network_params_,
-                                               "bucketSize_min");
-            const int peer_bucket = int_field(peer_params, "bucketSize_min");
-            if (local_bucket != peer_bucket) {
-                throw ProtocolException(ERR_NETWORK_MISMATCH,
-                    "bucketSize_min mismatch: local="
-                    + std::to_string(local_bucket)
-                    + ", peer=" + std::to_string(peer_bucket));
+            for (const NetworkParamsWarning& warning : comparison.warnings) {
+                Log::warn() << "outbound connection manager: nodeHello_v1 from "
+                            << remote_id_ << ": " << warning.format();
             }
 
-            // 3. numBuckets must match.
-            const int local_num = int_field(network_params_, "numBuckets");
-            const int peer_num = int_field(peer_params, "numBuckets");
-            if (local_num != peer_num) {
-                throw ProtocolException(ERR_NETWORK_MISMATCH,
-                    "numBuckets mismatch: local="
-                    + std::to_string(local_num)
-                    + ", peer=" + std::to_string(peer_num));
-            }
-
-            // 4. hashProfiles: check year-range compatibility.
-            auto profiles_array = [](const nlohmann::json& j)
-                -> nlohmann::json {
-                const auto it = j.find("hashProfiles");
-                if (it == j.end() || !it->is_array())
-                    return nlohmann::json::array();
-                return *it;
-            };
-
-            const nlohmann::json local_profiles = profiles_array(
-                network_params_);
-            const nlohmann::json peer_profiles = profiles_array(peer_params);
-
-            // Determine our last configured year.
-            int local_last_year = 0;
-            for (const nlohmann::json& p : local_profiles) {
-                const int ly = int_field(p, "last_year");
-                if (ly > local_last_year)
-                    local_last_year = ly;
-            }
-
-            // Determine the peer's last configured year.
-            int peer_last_year = 0;
-            for (const nlohmann::json& pp : peer_profiles) {
-                const int ly = int_field(pp, "last_year");
-                if (ly > peer_last_year)
-                    peer_last_year = ly;
-            }
-
-            // If peer has additional years beyond ours, log a warning.
-            if (peer_last_year > local_last_year) {
-                Log::warn() << "outbound connection manager: "
-                            << "peer has additional hashProfiles "
-                            << "(peer last_year=" << peer_last_year
-                            << ", local last_year=" << local_last_year
-                            << "); continuing";
-            }
-
-            // For each of our profiles, find the overlapping peer profile
-            // and check algorithm + params match.
-            for (const nlohmann::json& lp : local_profiles) {
-                const int l_first = int_field(lp, "first_year");
-                const int l_last  = int_field(lp, "last_year");
-
-                for (const nlohmann::json& pp : peer_profiles) {
-                    const int p_first = int_field(pp, "first_year");
-                    const int p_last  = int_field(pp, "last_year");
-
-                    // Check if the year ranges overlap.
-                    if (l_first > p_last || p_first > l_last)
-                        continue;
-
-                    // Overlapping years: algorithm must match.
-                    const std::string local_algo = str_field(lp,
-                                                             "algorithm");
-                    const std::string peer_algo  = str_field(pp,
-                                                             "algorithm");
-                    if (local_algo != peer_algo) {
-                        throw ProtocolException(ERR_NETWORK_MISMATCH,
-                            "hashProfile algorithm mismatch for years "
-                            + std::to_string(std::max(l_first, p_first))
-                            + "-"
-                            + std::to_string(std::min(l_last, p_last))
-                            + ": local=\"" + local_algo
-                            + "\", peer=\"" + peer_algo + "\"");
-                    }
-
-                    // Check params match.
-                    const nlohmann::json local_params = [&]() {
-                        const auto it = lp.find("params");
-                        if (it == lp.end() || !it->is_object())
-                            return nlohmann::json::object();
-                        return *it;
-                    }();
-                    const nlohmann::json peer_params_obj = [&]() {
-                        const auto it = pp.find("params");
-                        if (it == pp.end() || !it->is_object())
-                            return nlohmann::json::object();
-                        return *it;
-                    }();
-                    if (local_params != peer_params_obj) {
-                        throw ProtocolException(ERR_NETWORK_MISMATCH,
-                            "hashProfile params mismatch for years "
-                            + std::to_string(std::max(l_first, p_first))
-                            + "-"
-                            + std::to_string(std::min(l_last, p_last))
-                            + ": local and peer params differ");
-                    }
-                }
+            if (!comparison.compatible) {
+                throw ProtocolException(ERR_NETWORK_MISMATCH, comparison.detail);
             }
         } else if (!network_.empty()) {
             // No full network parameters, but we have the network name
             // string.  At minimum verify the name matches.
-            const std::string peer_name = str_field(peer_params, "name");
+            const auto it = peer_params.find("name");
+            const std::string peer_name =
+                (it != peer_params.end() && it->is_string())
+                    ? it->get<std::string>()
+                    : std::string();
             if (peer_name != network_) {
                 throw ProtocolException(ERR_NETWORK_MISMATCH,
                     "network name mismatch: local=\"" + network_
