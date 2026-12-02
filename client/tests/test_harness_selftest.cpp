@@ -156,6 +156,7 @@ read_text(const std::string& path)
     return text;
 }
 
+#if defined(__linux__)
 std::string
 trimmed(std::string s)
 {
@@ -165,6 +166,7 @@ trimmed(std::string s)
     const std::size_t last = s.find_last_not_of(" \t\r\n");
     return s.substr(first, last - first + 1);
 }
+#endif
 
 void
 fact(const std::string& label, const std::string& value)
