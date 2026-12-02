@@ -56,6 +56,11 @@
 #include <cppunit/extensions/HelperMacros.h>
 #include <cppunit/extensions/TestFactoryRegistry.h>
 
+// Prints the harness self-test's platform diagnostics; defined in
+// test_harness_selftest.cpp.  main() calls it before any suite runs so the
+// facts land at the top of the log even when the functional tests fail.
+void harness_print_diagnostics();
+
 namespace
 {
 
@@ -2049,6 +2054,12 @@ main()
     VerboseProgressListener listener;
     controller.addListener(&result);
     controller.addListener(&listener);
+
+    // Print the harness self-test's platform facts before any suite runs, so a
+    // CI log records them even when the functional tests fail for reasons those
+    // facts explain.  Defined in test_harness_selftest.cpp.
+    harness_print_diagnostics();
+
     suite->run(&controller);
 
     CppUnit::CompilerOutputter outputter(&result, std::cerr);
