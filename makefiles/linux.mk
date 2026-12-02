@@ -5,8 +5,8 @@
 # linux.mk -- linux build config
 #
 
-CC=/usr/bin/gcc
-CXX=/usr/bin/g++
+CC=/usr/bin/clang
+CXX=/usr/bin/clang++
 AR=/usr/bin/ar
 
 ARCREATE = crs
