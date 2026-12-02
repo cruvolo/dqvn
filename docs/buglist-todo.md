@@ -54,7 +54,7 @@ patch.
 | 27 | Low      | Refactor       | OutboundConnectionManager decodes the payload a second time        | Done       |
 | 28 | Low      | Design         | Bounded history cannot honor "msgId must never be reused"          | Not a bug  |
 | 29 | Medium   | Test           | dqvn-fuzzer reports false failures against the current policy      | Done       |
-| 30 | Medium   | Bug            | A listener answers a forged-key nodeHello_v1 with 107 and goodbye  |            |
+| 30 | Medium   | Bug            | A listener answers a forged-key nodeHello_v1 with 107 and goodbye  | Done       |
 | 31 | Low      | Design         | Decide whether a hashProfiles year-coverage difference is a mismatch|           |
 | 32 | Low      | Test           | MessageDestRouteSuite misses the "deliver to yourself" route shape |            |
 
@@ -1893,8 +1893,35 @@ hash difference) and return 200.  Whichever is chosen, state it in `protocol.md`
 
 **Related:** Tasks 26, 29.
 
-***Status:*** Open.  Until the decision, the fuzzer's `hashProfile first_year`/`last_year` rows assert
-acceptance (the current behavior); flip them to `HE_ERROR 200` if (b) is chosen.
+***Status:*** Open.
+
+User decision: For each year that is valid in the local network hashProfile params (starting at 0), make
+sure the peer params are identical.  If the peer has additional years, we can ignore that and log.  If we have
+years in the future that the peer does not, we should also log that and warn.  For example, if we have a rule
+for 2032, but the peer does not, and the current date is not in 2032 or later, we can log and warn.
+
+So, to summarize, staring at 1900 to the current year (now 2026), we should check year by year what the local
+profile is and what the peer profile is.  They must agree.  If either is absent, it is a 200 error.  Then, for
+future years, we start at the next year (currently would be 2027), and continue checking the rest of the
+profiles.  In the case where they are both present and do not agree, it is an error and 200 should be
+returned.  In the case where we reach the end of our list, but the peer keeps going, we should log a warning
+and log the json of the profile for each additional year.  In the case where the end of the peer's list is
+reached, but our list continues, we should log a warning for each year, showing json of the profile.  If there
+is any gap in years (e.g. 2028 is present, 2029 is not, and then 2030 is present), that should be a validation
+error and 200 should be returned.
+
+Logged warnings should indicate the peer, the year, whether ours or theirs is the one missing, and compact
+json of the profile.
+
+In the future, we may try to ask all peers on the network in order to learn about additional years, but that
+is not decided yet (see todo.md).
+
+Also note that the current validation of parameters is specific to the currently used argon2id parameters.  We
+must not hardcode the parameter names in the comparison, but rather, we should compare all elements of params
+regardless of the key.  This will be future-proofing the comparison in the situation where the algorithm and
+name of the parameters changes.  For example, if there was a flaw in argon2id and we had to switch to bcrypt,
+bcrypt takes different parameters.  Comparison of parameters for another algorithm must work as well.  Make it
+generic.
 
 ---
 

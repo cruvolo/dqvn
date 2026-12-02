@@ -345,6 +345,10 @@ and the bucket timestamp is in seconds since epoch (Unix time).
 Note that three hashes will be generated for each QSO, one for each timestamp
 bucket.
 
+In the future, hashes other than Argon2id may be selected, but the difficulty
+should be similarly memory-bound, parallelism-bound and cpu-bound.  Any hash
+used must be able to provide at least 512 bits of material.
+
 ### Hash difficulty ratcheting
 
 Year by year, as hardware keeps getting faster and cheaper, it would make
