@@ -522,6 +522,18 @@ bool wait_for_file_contains(const std::string& path,
 // rather than all of it.
 std::string lines_containing(const std::string& text, const std::string& needle);
 
+// The lines of `text` that record a severity below warn -- the `[trace]`,
+// `[debug]` and `[info]` tags the console formatter writes.  This is what a
+// --quiet run must not produce: --quiet raises the floor to warn, so any of
+// these in the output means the floor was not applied.  It is the assertion a
+// quiet test wants, rather than "nothing was written": a warning is above the
+// floor by definition and a quiet run may legitimately write one (a connection
+// whose peer never sent its hello cannot be told goodbye, and the node says so
+// when it shuts such a connection down).  Lines at warn or above are not
+// returned, so the assertion no longer depends on whether such a warning
+// happened to be emitted.
+std::string lines_below_warn(const std::string& text);
+
 // A failure message for an assertion on the node's peer-cache file: what the
 // file holds now, the node's own record of the writes it made (PeerCache lines)
 // and of the peers it cached in memory (discovery lines).  A test that asserts

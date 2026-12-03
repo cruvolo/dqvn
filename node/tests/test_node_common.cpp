@@ -357,6 +357,36 @@ lines_containing(const std::string& text, const std::string& needle)
 }
 
 std::string
+lines_below_warn(const std::string& text)
+{
+    // The console formatter writes the severity as "[" << severity << "] ",
+    // with or without a leading timestamp ("[info] ..." from the pre-init
+    // guard sink, "2026-01-01 00:00:00.000000 [info] ..." from an initialized
+    // one), and never again on the line.  The tag is therefore the first
+    // bracketed token, and matching it there -- rather than anywhere in the
+    // line -- keeps a message body that quotes a tag (a peer's comment, say)
+    // from reading as a record at that severity.
+    static const char* const kTags[] = {"[trace] ", "[debug] ", "[info] "};
+
+    std::string kept;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        const std::size_t bracket = line.find('[');
+        if (bracket == std::string::npos)
+            continue;
+        for (const char* tag : kTags) {
+            const std::size_t len = std::strlen(tag);
+            if (line.compare(bracket, len, tag) == 0) {
+                kept += line + "\n";
+                break;
+            }
+        }
+    }
+    return kept;
+}
+
+std::string
 peer_cache_report(const std::string& config_home, NodeProcess& proc)
 {
     const std::string contents = read_file(config_home + "/dqvn/peer-cache.json");

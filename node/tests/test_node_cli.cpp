@@ -194,19 +194,26 @@ public:
 
     void testQuietSuppressesInfo()
     {
-        // Quiet mode should produce no console output at all, from startup
-        // through shutdown.  A node that has not reached the emitting path yet
-        // would also show nothing, so the silence is asserted only after the
-        // node has demonstrably passed its startup.  Quiet suppresses every
-        // line (the pre-init diagnostics included), so that evidence is read
-        // from outside the log: the identity the node generates is persisted
-        // into its configuration file before the listener starts, and the
-        // listener then accepts a loopback connection and sends its greeting
-        // hello, which is what the suppressed "listening on" line would have
-        // reported.  The node must still be running, and stop() requires the
-        // shutdown request to reach it.  A private config home with a seedless
-        // network keeps the node from dialing the operator's real peers (see
-        // write_quiet_logging_config).
+        // Quiet mode raises the floor to warn, so the run must record nothing
+        // below warn: no trace, debug or info line, from startup through
+        // shutdown.  That is the assertion, rather than "nothing was written":
+        // a warning is above the floor by definition and this run may write
+        // one, because the node warns when it shuts down a connection whose
+        // peer never sent its hello, and the probe below is closed before the
+        // shutdown request (whether the node has reaped that disconnect by
+        // then is a race between two events on its event loop).  A node that
+        // has not reached the emitting path yet would also record nothing
+        // below warn, so the floor is asserted only after the node has
+        // demonstrably passed its startup.  Quiet suppresses every line below
+        // the floor (the pre-init diagnostics included), so that evidence is
+        // read from outside the log: the identity the node generates is
+        // persisted into its configuration file before the listener starts,
+        // and the listener then accepts a loopback connection and sends its
+        // greeting hello, which is what the suppressed "listening on" line
+        // would have reported.  The node must still be running, and stop()
+        // requires the shutdown request to reach it.  A private config home
+        // with a seedless network keeps the node from dialing the operator's
+        // real peers (see write_quiet_logging_config).
         TempConfigHome home;
         const std::string config_path = write_quiet_logging_config(home);
         NodeProcess proc = spawn_node_with_config_home(
@@ -221,17 +228,22 @@ public:
         probe.close();
         CPPUNIT_ASSERT(proc.running());
         proc.stop(2000);
-        // The whole run was silent: the node wrote nothing to either stream
-        // from startup through the clean exit above.
+        // The floor held for the whole run: no record below warn reached
+        // stderr, from startup through the clean exit above, and stdout, which
+        // nothing writes to under --logstderr, stayed empty outright.
         CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stdout: " + proc.out(), proc.out().empty());
-        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stderr: " + proc.err(), proc.err().empty());
+        const std::string err_below = lines_below_warn(proc.err());
+        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote below warn to stderr:\n" + err_below,
+                               err_below.empty());
     }
 
     void testQuietWinsWhenBothGiven()
     {
-        // Same hermetic setup as testQuietSuppressesInfo: --quiet must win
-        // over --debug and stay silent, even though the node would otherwise
-        // dial the operator's cached peers at startup.
+        // Same hermetic setup and same assertion as testQuietSuppressesInfo,
+        // with --debug given as well: --quiet must win, so the floor stays at
+        // warn and no trace, debug or info line is recorded, even though
+        // --debug alone would lower the floor to debug and the node would
+        // otherwise dial the operator's cached peers at startup.
         TempConfigHome home;
         const std::string config_path = write_quiet_logging_config(home);
         NodeProcess proc = spawn_node_with_config_home(
@@ -239,8 +251,10 @@ public:
              "--debug", "--no-discovery", "--listenPort", std::to_string(kTestPort)},
             home.path());
         // As in testQuietSuppressesInfo: wait for the startup the suppressed
-        // line would have reported (the persisted identity, then the listener
-        // answering) before concluding that the console stayed silent.
+        // lines would have reported (the persisted identity, then the listener
+        // answering) before concluding that the floor held.  The debug line
+        // --debug would have added is what tells the two floors apart, so the
+        // node must have passed it: the listener answers only after it.
         CPPUNIT_ASSERT_MESSAGE(
             "node did not persist the identity it generated",
             wait_for_file_contains(config_path, "\"nodeId\": \"", 5000));
@@ -250,7 +264,9 @@ public:
         CPPUNIT_ASSERT(proc.running());
         proc.stop(2000);
         CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stdout: " + proc.out(), proc.out().empty());
-        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote to stderr: " + proc.err(), proc.err().empty());
+        const std::string err_below = lines_below_warn(proc.err());
+        CPPUNIT_ASSERT_MESSAGE("quiet mode wrote below warn to stderr:\n" + err_below,
+                               err_below.empty());
     }
 };
 
