@@ -181,6 +181,16 @@ namespace dqvn::node
         // Close the connection and update the tracked state.
         void close();
 
+        // Discard anything the peer sent that this connection never read, before the socket is closed.  Windows
+        // closes a socket abortively (an RST, not a FIN) when its receive queue still holds data at close time,
+        // and the reset throws away whatever the peer has not yet read -- including the error_v1 and goodbye_v1
+        // this node just wrote.  A framing violation leaves the peer's excess bytes queued by design (the read
+        // stops at the frame-size limit), which is exactly that state, so the diagnostic frames the protocol
+        // requires would be lost on Windows.  Reads only bytes the kernel already holds (available()), so it never
+        // waits on the peer.  Does nothing while an async read is armed: that read owns the receive path, and a
+        // synchronous read beside it would be undefined.
+        void drain_receive_queue();
+
         // Arm the deadline for the `closing` state.  See kClosingGraceSeconds
         // and the definition of this method for why `closing` needs a liveness
         // timer of its own.
@@ -320,6 +330,9 @@ namespace dqvn::node
         boost::asio::steady_timer hello_timer_;
         boost::asio::steady_timer keepalive_timer_;
         boost::asio::streambuf read_buf_ = boost::asio::basic_streambuf(kMaxFrameSize);
+        // Whether an async read is currently outstanding on the socket.  Set when a read starts, cleared by its
+        // completion; it is the condition under which drain_receive_queue() must leave the socket alone.
+        bool read_armed_ = false;
         dqvn::KeepaliveController keepalive_;
         uint64_t total_bytes_ = 0;
         RelayCallback relay_callback_;

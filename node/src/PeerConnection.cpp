@@ -21,6 +21,7 @@
 #include <boost/system/error_code.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <exception>
@@ -246,9 +247,11 @@ PeerConnection::do_read()
     }
 
     auto self = shared_from_this();
+    read_armed_ = true;
     boost::asio::async_read_until(
         *socket_, read_buf_, '\n',
         [this, self](const boost::system::error_code& ec, std::size_t n) {
+            read_armed_ = false;
             on_read(ec, n);
         });
 }
@@ -1833,10 +1836,41 @@ PeerConnection::close()
 
     node_.remove_connection(conn_id_);
 
+    drain_receive_queue();
+
     boost::system::error_code ec;
     // Shut down both send and receive to signal the peer, then close.
     socket_->shutdown(boost::asio::ip::tcp::socket::shutdown_both, ec);
     socket_->close(ec);
+}
+
+void
+PeerConnection::drain_receive_queue()
+{
+    // A read in flight owns the receive path: a synchronous read beside it would be undefined, and the shutdown()
+    // in close() is what completes it.
+    if (read_armed_ || !socket_ || !socket_->is_open())
+        return;
+
+    // Discard what the peer already sent and this connection never read.  Leaving it queued makes the close
+    // abortive on Windows (see the declaration): the RST throws away the error_v1 and goodbye_v1 just written, so
+    // the peer never sees the diagnostic the protocol requires.
+    //
+    // Only bytes the kernel already holds are read: available() reports them without blocking, and a read of at
+    // most that many completes at once even on a blocking socket.  A plain read_some() here would block on the
+    // last read -- the peer, waiting for the reply, sends nothing more -- and hang the connection's event loop.
+    for (;;) {
+        boost::system::error_code avail_ec;
+        const std::size_t avail = socket_->available(avail_ec);
+        if (avail_ec || avail == 0)
+            return;
+        std::array<char, 4096> discard{};
+        const std::size_t want = std::min(avail, discard.size());
+        boost::system::error_code ec;
+        const std::size_t n = socket_->read_some(boost::asio::buffer(discard.data(), want), ec);
+        if (ec || n == 0)
+            return;
+    }
 }
 
 void

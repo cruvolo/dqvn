@@ -627,6 +627,10 @@ private:
     boost::asio::steady_timer discovery_timer_;
     boost::asio::steady_timer keepalive_timer_;
     boost::asio::streambuf read_buf_ = boost::asio::basic_streambuf(kMaxFrameSize);
+    // Whether an async read is currently outstanding on the socket.  Set when a read starts, cleared by its
+    // completion; finish_close() checks it before draining the receive queue, because a synchronous read beside an
+    // in-flight async one is undefined.
+    bool read_armed_ = false;
     std::optional<std::pair<Peer, PeerInfo>> current_candidate_;
 
     // The peer to dial, when the caller chose it (see set_target_peer).

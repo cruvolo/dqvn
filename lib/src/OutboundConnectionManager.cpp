@@ -25,6 +25,7 @@
 #include <boost/system/error_code.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -897,9 +898,11 @@ OutboundConnectionManager::read_message()
     }
 
     auto self = shared_from_this();
+    read_armed_ = true;
     boost::asio::async_read_until(
         *socket_, read_buf_, '\n',
         [this, self, gen](const boost::system::error_code& ec, std::size_t n) {
+            read_armed_ = false;
             on_message_read(gen, ec, n);
         });
 }
@@ -1087,9 +1090,11 @@ OutboundConnectionManager::start_established_read()
 
     auto self = shared_from_this();
     const uint64_t gen = attempt_gen_;
+    read_armed_ = true;
     boost::asio::async_read_until(
         *socket_, read_buf_, '\n',
         [this, self, gen](const boost::system::error_code& ec, std::size_t n) {
+            read_armed_ = false;
             on_established_read(gen, ec, n);
         });
 }
@@ -1586,6 +1591,29 @@ OutboundConnectionManager::finish_close(const std::string& reason)
 
     boost::system::error_code close_ec;
     if (socket_) {
+        // Discard anything the peer sent that this connection never read.  Windows closes a socket abortively (an
+        // RST, not a FIN) when its receive queue still holds data at close time, and the reset throws away
+        // whatever the peer has not yet read -- including the frame just written.  A framing violation leaves the
+        // peer's excess bytes queued by design (the read stops at the frame-size limit), which is exactly that
+        // state.  A read still in flight owns the receive path; a synchronous read beside it would be undefined,
+        // and the shutdown() below is what completes that read.  Only bytes the kernel already holds are read
+        // (available()), so this never waits on the peer: a plain read_some() on a blocking socket would block on
+        // the last read and hang the event loop.
+        if (!read_armed_ && socket_->is_open()) {
+            for (;;) {
+                boost::system::error_code avail_ec;
+                const std::size_t avail = socket_->available(avail_ec);
+                if (avail_ec || avail == 0)
+                    break;
+                std::array<char, 4096> discard{};
+                const std::size_t want = std::min(avail, discard.size());
+                boost::system::error_code drain_ec;
+                const std::size_t nd = socket_->read_some(boost::asio::buffer(discard.data(), want), drain_ec);
+                if (drain_ec || nd == 0)
+                    break;
+            }
+        }
+
         // Shut down before closing.  Windows treats a close on a socket with a pending receive -- the
         // established-state read loop leaves one armed -- as an abort, and sends a RST.  A reset discards data the
         // peer has not read yet, including the goodbye_v1 just written, so the peer sees a connection reset
