@@ -41,16 +41,16 @@ jobs:
 #            artifact-name: libdqvn-macos-intel-debug.dylib
 #            artifact-path: lib/src/out/debug-macos/libdqvn.dylib
 #            shell: bash
-          - name: macos-arm64 # this is the fastest
-            runner: macos-26
-            artifact-name: libdqvn-macos-arm64-debug.dylib
-            artifact-path: lib/src/out/debug-macos/libdqvn.dylib
-            shell: bash
- #         - name: windows-win64
- #           runner: windows-2022
- #           artifact-name: libdqvn-win64-amd64-debug.dll
- #           artifact-path: lib/src/out/debug-windows/libdqvn.dll
- #           shell: msys2 {0}
+#          - name: macos-arm64 # this is the fastest
+#            runner: macos-26
+#            artifact-name: libdqvn-macos-arm64-debug.dylib
+#            artifact-path: lib/src/out/debug-macos/libdqvn.dylib
+#            shell: bash
+          - name: windows-win64
+            runner: windows-2022
+            artifact-name: libdqvn-win64-amd64-debug.dll
+            artifact-path: lib/src/out/debug-windows/libdqvn.dll
+            shell: msys2 {0}
       steps:
       - name: Setup MSYS2 (Windows)
         if: runner.os == 'Windows'
