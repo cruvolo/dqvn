@@ -138,32 +138,32 @@ jobs:
       # log alone does not say where it died.  When the Windows test step fails,
       # re-run each test binary that was built under gdb and print its stack, so
       # a native crash yields a backtrace in the job log.
-      - name: test backtrace (Windows)
-        if: failure() && runner.os == 'Windows'
-        run: |
-          export PATH="$PWD/lib/src/out/debug-windows:$PATH"
-          export PATH="$PWD/client/src/out/debug-windows:$PATH"
-          export PATH="$PWD/node/src/out/debug-windows:$PATH"
-          for exe in \
-              lib/tests/out/debug-windows/dqvn-lib-test.exe \
-              client/tests/out/debug-windows/dqvn-client-test.exe \
-              node/tests/out/debug-windows/dqvn-node-test.exe; do
-            [ -f "$exe" ] || continue
-            echo "========== gdb backtrace: $exe"
-            # The cap keeps a hung test from holding the runner; the tests spawn
-            # child processes, so let the usual job-control signals through
-            # rather than stopping for each one.
-            timeout --kill-after=30 900 gdb --batch --quiet \
-              -ex "set pagination off" \
-              -ex "set print thread-events off" \
-              -ex "handle SIGPIPE nostop noprint pass" \
-              -ex "handle SIGCHLD nostop noprint pass" \
-              -ex "run" \
-              -ex "info program" \
-              -ex "bt full" \
-              -ex "thread apply all bt" \
-              --args "$exe" || true
-          done
+#      - name: test backtrace (Windows)
+#        if: failure() && runner.os == 'Windows'
+#        run: |
+#          export PATH="$PWD/lib/src/out/debug-windows:$PATH"
+#          export PATH="$PWD/client/src/out/debug-windows:$PATH"
+#          export PATH="$PWD/node/src/out/debug-windows:$PATH"
+#          for exe in \
+#              lib/tests/out/debug-windows/dqvn-lib-test.exe \
+#              client/tests/out/debug-windows/dqvn-client-test.exe \
+#              node/tests/out/debug-windows/dqvn-node-test.exe; do
+#            [ -f "$exe" ] || continue
+#            echo "========== gdb backtrace: $exe"
+#            # The cap keeps a hung test from holding the runner; the tests spawn
+#            # child processes, so let the usual job-control signals through
+#            # rather than stopping for each one.
+#            timeout --kill-after=30 900 gdb --batch --quiet \
+#              -ex "set pagination off" \
+#              -ex "set print thread-events off" \
+#              -ex "handle SIGPIPE nostop noprint pass" \
+#              -ex "handle SIGCHLD nostop noprint pass" \
+#              -ex "run" \
+#              -ex "info program" \
+#              -ex "bt full" \
+#              -ex "thread apply all bt" \
+#              --args "$exe" || true
+#          done
 
 # 2026-10-15 commented out for budget reasons
 # 2026-11-14 will fail on linux after change to work around ASIO on windows
