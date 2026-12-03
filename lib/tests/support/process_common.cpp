@@ -33,6 +33,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -184,6 +185,68 @@ namespace dqvn_test
 #endif
     } // namespace
 
+    // The child processes spawned on this thread, each of which owns capture
+    // pipes that must be drained for the child not to block writing to them.
+    //
+    // A thread_local rather than a global: a ChildProcess's io_context and
+    // pipes are driven only by the thread that spawned it.  A test that runs a
+    // peer on a second thread (JoiningThread) and touches a socket there is
+    // then not drained through the wrong thread -- that thread's list is empty,
+    // and its socket waits simply do not drain.  Registration happens in the
+    // Impl constructor and is undone in its destructor, both on the spawning
+    // thread, so every entry refers to a live Impl.
+    //
+    // The list is heap-allocated and deliberately leaked: a test main thread
+    // may have a live ChildProcess when the thread exits, and a container
+    // destroyed as part of thread_local teardown would be freed before that
+    // ChildProcess's destructor runs and unregisters from it.  Leaking it means
+    // the vector outlives every Impl, and its entries carry no ownership.
+    namespace
+    {
+        struct ActiveChild
+        {
+            const void* key = nullptr;
+            std::function<void()> drain;
+        };
+
+        std::vector<ActiveChild>&
+        active_children()
+        {
+            static thread_local std::vector<ActiveChild>* const list =
+                new std::vector<ActiveChild>();
+            return *list;
+        }
+
+        // Whether `entry` is the registration for `key`.
+        bool
+        is_active_child(const void* key, const ActiveChild& entry)
+        {
+            return entry.key == key;
+        }
+
+        void
+        register_active_child(const void* key, std::function<void()> drain)
+        {
+            std::vector<ActiveChild>& list = active_children();
+            list.erase(std::remove_if(list.begin(), list.end(),
+                                      std::bind(is_active_child, key, std::placeholders::_1)),
+                       list.end());
+            ActiveChild entry;
+            entry.key = key;
+            entry.drain = std::move(drain);
+            list.push_back(std::move(entry));
+        }
+
+        void
+        unregister_active_child(const void* key)
+        {
+            std::vector<ActiveChild>& list = active_children();
+            list.erase(std::remove_if(list.begin(), list.end(),
+                                      std::bind(is_active_child, key, std::placeholders::_1)),
+                       list.end());
+        }
+    } // namespace
+
     // The capture state shared by run_command() and ChildProcess.  Boost's
     // readable_pipe drives both streams over one io_context: two read loops
     // drain whatever the child writes, and the pipes report end-of-file once
@@ -247,10 +310,20 @@ namespace dqvn_test
 
             start_read(out_, out_buf_, out_open_, out_text_);
             start_read(err_, err_buf_, err_open_, err_text_);
+
+            // So a socket wait on this thread drains this child while it waits
+            // (see drain_active_child()).  std::bind rather than a lambda: the
+            // registry only calls the std::function it is handed, and the
+            // member function keeps the callback debuggable by name.
+            register_active_child(this, std::bind(&Impl::drain, this));
         }
 
         ~Impl()
         {
+            // Unregister before anything else: the registry's callback captures
+            // `this`, and a later drain must never reach a destroyed Impl.
+            unregister_active_child(this);
+
             // A ChildProcess that goes out of scope must not leave the program
             // running (the node serves forever).  terminate() is the same path
             // the tests call explicitly, so a well-behaved test has already
@@ -371,14 +444,20 @@ namespace dqvn_test
             poll_exit();
         }
 
-        // One non-blocking turn of the io_context, then a reaping check.  This
-        // is what the accessors use: it appends whatever the child has already
-        // written without waiting for more, so a polling loop that reads out()
-        // repeatedly stays cheap even while a daemon keeps its pipes open.
+        // Append whatever the child has written so far without waiting for more, and
+        // check once for exit.  Cheap enough to call on every step of a poll
+        // loop; this is what drain_active_child() calls for a spawn on this
+        // thread.
+        //
+        // poll() rather than run_for(0ms): run_for() with a zero duration
+        // returns before polling any descriptor, so an already-ready read never
+        // completes and nothing is drained (verified directly: a ready pipe
+        // read gives 0 bytes at run_for(0) and 6 bytes at 1 ms).  poll() runs
+        // the ready handlers and returns at once, with no wait and no timer.
         void
         drain()
         {
-            run_for(0);
+            run_asio_poll();
             poll_exit();
         }
 
@@ -396,8 +475,9 @@ namespace dqvn_test
                     static_cast<int>(proc_->native_exit_code()));
             } else {
                 // Still running (or still being torn down); drain as the
-                // caller's poll for liveness.
-                run_for(0);
+                // caller's poll for liveness.  poll(), not run_for(0), which
+                // would not poll a descriptor at all; see drain().
+                run_asio_poll();
             }
         }
 
@@ -414,6 +494,17 @@ namespace dqvn_test
         run_for(int ms)
         {
             io_.run_for(std::chrono::milliseconds(ms));
+            if (io_.stopped())
+                io_.restart();
+        }
+
+        // Run whatever the io_context already has ready and return, waiting for
+        // nothing.  This is the one-turn drain (poll() does not block); it still
+        // restarts the context afterwards, as run_for() does.
+        void
+        run_asio_poll()
+        {
+            io_.poll();
             if (io_.stopped())
                 io_.restart();
         }
@@ -538,6 +629,13 @@ namespace dqvn_test
             impl_->poll_exit();
     }
 
+    void
+    ChildProcess::drain()
+    {
+        if (impl_ != nullptr)
+            impl_->drain();
+    }
+
     bool
     ChildProcess::running() const
     {
@@ -572,6 +670,20 @@ namespace dqvn_test
             return detail::empty_string_impl();
         impl_->drain();
         return impl_->err();
+    }
+
+    void
+    drain_active_child()
+    {
+        // Copy the list first: a drain pumps the io_context, and a completion
+        // handler could in principle destroy a ChildProcess (a test that closes
+        // one from inside a callback), which would unregister while we iterate.
+        // The copied std::functions keep their Impl alive for the duration of
+        // the call, so a drain that runs just before an unregistration on the
+        // same thread is still defined.
+        const std::vector<ActiveChild> snapshot = active_children();
+        for (const ActiveChild& child : snapshot)
+            child.drain();
     }
 
     void

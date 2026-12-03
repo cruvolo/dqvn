@@ -136,6 +136,12 @@ namespace dqvn_test
         // clears running() if the child has gone.
         void poll_exit();
 
+        // Append whatever the child has written so far without waiting for
+        // more, and check once for exit.  Cheap enough to call on every step of
+        // a poll loop; this is what drain_active_child() calls for a spawn on
+        // this thread.
+        void drain();
+
         bool running() const;
         long pid() const;
         int exit_code() const;
@@ -148,6 +154,27 @@ namespace dqvn_test
         class Impl;
         Impl* impl_;
     };
+
+    // Drain the capture streams of every ChildProcess spawned on this thread,
+    // without waiting: one non-blocking turn of each one's io_context.
+    //
+    // A child's stdout and stderr are captured through pipes, and a pipe holds
+    // a bounded amount of data.  A child that logs synchronously -- the node
+    // under --logstderr writes a line per connection and flushes it -- blocks
+    // inside write() once the pipe is full, and then stops serving.  A test
+    // that is waiting on a socket for that child's reply would wait until its
+    // timeout and fail with an unrelated message.  Windows makes this easy to
+    // hit: Boost.Asio creates the capture pipe 8 KiB, while a Linux pipe is
+    // 64 KiB and grows.
+    //
+    // So a ChildProcess registers itself here when it is spawned, and the
+    // blocking socket waits in this library call this function between polls.
+    // A test therefore does not have to remember to pump: the drain happens
+    // wherever the wait is.  Registration is per thread, because a child's
+    // capture state must only be touched by the thread that spawned it; a
+    // socket wait on another thread (a test's peer thread) then simply does
+    // not drain, which is safe.
+    void drain_active_child();
 
     // Sleep for `ms` milliseconds.  Portable replacement for usleep().
     void sleep_ms(int ms);

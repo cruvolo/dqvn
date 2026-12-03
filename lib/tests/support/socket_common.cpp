@@ -15,6 +15,13 @@
 // Sockets are in non-blocking mode, and every wait polls a deadline.  That is
 // what gives the helpers their millisecond timeouts without select() or poll();
 // a 5 ms step keeps an idle wait cheap without spinning a core.
+//
+// Each poll step also drains any child process spawned on this thread (see
+// drain_active_child() in process_common.cpp).  A test waits on these sockets
+// for the reply of a node it spawned, and the node writes its log to a capture
+// pipe; a full pipe blocks it inside write() and it stops serving, so the
+// wait must keep that pipe empty.  Draining here, in the shared wait, is what
+// keeps a test from having to remember to pump around every blocking read.
 
 #include "test_support.h"
 
@@ -98,6 +105,10 @@ namespace dqvn_test
                     last = ec;
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                // The server being dialed may be a child on this thread that is
+                // blocked writing to its full capture pipe; keep that pipe
+                // empty while retrying, or it will never accept.
+                drain_active_child();
             }
             throw std::runtime_error("TcpClient: connect failed: " + last.message());
         }
@@ -192,6 +203,7 @@ namespace dqvn_test
             if (std::chrono::steady_clock::now() >= deadline)
                 return false;
             std::this_thread::sleep_for(std::chrono::milliseconds(kStepMs));
+            drain_active_child();
         }
     }
 
@@ -230,6 +242,7 @@ namespace dqvn_test
             if (std::chrono::steady_clock::now() >= deadline)
                 throw std::runtime_error("TcpListener: timeout waiting for a line");
             std::this_thread::sleep_for(std::chrono::milliseconds(kStepMs));
+            drain_active_child();
         }
     }
 
@@ -262,6 +275,7 @@ namespace dqvn_test
             if (std::chrono::steady_clock::now() >= deadline)
                 return std::nullopt;
             std::this_thread::sleep_for(std::chrono::milliseconds(kStepMs));
+            drain_active_child();
         }
     }
 
@@ -284,6 +298,7 @@ namespace dqvn_test
             if (std::chrono::steady_clock::now() >= deadline)
                 throw std::runtime_error("TcpListener: send timed out");
             std::this_thread::sleep_for(std::chrono::milliseconds(kStepMs));
+            drain_active_child();
         }
     }
 
@@ -393,6 +408,7 @@ namespace dqvn_test
             if (std::chrono::steady_clock::now() >= deadline)
                 return off;
             std::this_thread::sleep_for(std::chrono::milliseconds(kStepMs));
+            drain_active_child();
         }
         return off;
     }
@@ -420,6 +436,7 @@ namespace dqvn_test
             if (std::chrono::steady_clock::now() >= deadline)
                 return std::string();
             std::this_thread::sleep_for(std::chrono::milliseconds(kStepMs));
+            drain_active_child();
         }
     }
 
@@ -449,6 +466,7 @@ namespace dqvn_test
             if (std::chrono::steady_clock::now() >= deadline)
                 throw std::runtime_error("TcpClient: timeout waiting for a line");
             std::this_thread::sleep_for(std::chrono::milliseconds(kStepMs));
+            drain_active_child();
         }
     }
 
@@ -478,6 +496,7 @@ namespace dqvn_test
             if (std::chrono::steady_clock::now() >= deadline)
                 return std::nullopt;
             std::this_thread::sleep_for(std::chrono::milliseconds(kStepMs));
+            drain_active_child();
         }
     }
 
