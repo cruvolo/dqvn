@@ -224,21 +224,17 @@ run_client(const std::vector<std::string>& args)
 // probe (it has no POSIX pipes to speak of).
 enum class CaptureFault { none, harness, client };
 
+#if !defined(_WIN32)
 bool
 capture_works_for(const char* exe, const std::vector<std::string>& args)
 {
-#if defined(_WIN32)
-    (void)exe;
-    (void)args;
-    return true;
-#else
     std::vector<std::string> argv;
     argv.push_back(exe);
     argv.insert(argv.end(), args.begin(), args.end());
     const dqvn_test::CommandResult r = dqvn_test::run_command(argv, 15000);
     return r.exit_code == 0 && !r.out.empty();
-#endif
 }
+#endif
 
 CaptureFault
 classify_capture_fault()
