@@ -29,7 +29,8 @@
   - 3. consider 51% attacks
   - 4. consider survey of peers and voting result
   - 5. consider parameter constraints and runtime restraints compared to previous ratchet
-[ ] change HashProfile first year/last year to first date/last date
+[ ] change HashProfile first year/last year to first date/last date - to allow for mid-year updates if there
+    is a problem with an algorithm (seems increasingly likely with AI research)
 
 [ ] configurable message logging
   - same format as on-the-wire messages:
@@ -62,6 +63,7 @@
 [ ] are anti-spam measures impossible in principle?
 [ ] consider network-wide canonicalization specification of mode, etc.
 [ ] consider client key versioning and rotation
+[ ] consider callsign key versioning and rotation -- requires master key?
 [ ] consider time-limited keys with expiration
 [ ] document key compromise/loss procedures; key revocation?
 [ ] clarify versioned QSOs with updated award data -- need to keep all
@@ -87,7 +89,66 @@
      (amplification attack)
    - Possible issue: client issues N messages in less than 1 second, before
      replies comes to N2, N3 or N4.  Need to prevent additional requests going
-     out.
+     out, or queue up N messages for processing.
+
+[ ] consider post-quantum cryptography algorithms -- see
+    [post-quantum-crypto.md](post-quantum-crypto.md).
+
+[ ] decide whether to key a QSO/QSL entry by a key id instead of an embedded
+    public key (key by reference) -- see `docs/post-quantum-crypto.md` section
+    10, item 3 (`10.3`).  This is the same resolution problem as the unknown-id
+    query just above, and the same method should address both: a node asks its
+    peers for the credential behind an id, with the per-hop delay that lets an
+    earlier hop answer before a later one asks.
+
+    Today every `qso_v1` carries the full `publicKey` inline, three times, once
+    per timestamp bucket.  With Ed25519 that is 113 bytes and lost in the noise.
+    With a post-quantum identity (ML-DSA-87: 3595-byte SPKI PEM, 4627-byte
+    signature) the key alone is ~3.6 KB per frame, so a QSO carries ~10 KB of
+    key that the receiver may already know, and a QSL's `signedBy` array pays it
+    once per signer.  Measured in the report: a 3-signer QSL drops from 37,708
+    to 24,352 deflated base64 bytes with key-by-reference, and a QSO from
+    13,228 to 8,736 bytes per frame.
+
+    Open questions:
+      - What is the key id?  A truncated hash of the SPKI DER, the way node ids
+        are opaque names, or the component id itself (in which case "key id" is
+        just the src and the entry carries no key field at all)?
+      - Who stores the id-to-key mapping, and what makes a stored key
+        trustworthy?  The peer cache already holds `pubkey` per identity
+        (`PeerCache::set_identity_pubkey()`, TOFU), and the client cache holds a
+        client's key; neither holds a callsign key, which is what a QSO signs
+        with.  A callsign key has no connection and therefore no cache entry.
+      - Can a first-seen QSO submitter be resolved at all?  If not, the embedded
+        key must stay for the first sighting (or the message must be held until
+        resolution completes, which is the queue question above).  This may mean
+        key-by-reference is only a saving for already-known submitters, so
+        measure before committing.
+      - How does resolution fail, and what does the receiver do then: drop the
+        frame, hold it, or accept it with the signature unverified (which a node
+        does today for a relayed frame whose originator key it does not know)?
+      - Does a QSL entry need its signer's key at all, or can a signer be
+        identified by node id and resolved from the peer cache on demand?
+      - Interaction with TOFU and with algorithm agility: an id-to-key lookup
+        must not become a path that accepts a changed key silently
+        (buglist tasks 33, 34).
+
+    Not urgent while Ed25519 is the only identity algorithm; worth settling
+    before a post-quantum QSO or QSL format is frozen, because the format is
+    still `version` 0.
+
+    Idea: ID would be first 64 bits of key entropy (skip any headers) -- Key is
+          the QSO submission signing key (based on callsign).
+    Idea: client could publish it's ID to the network before transmitting QSOs
+          (relayed broadcast)
+    Idea: nodes would still have to be able to request keys, because when they
+          sync submissions from peers, they could receive submissions with IDs
+          but not have the keys.
+    Idea: clarify `version` of QSO submission is revision of the QSO award
+          data, not a version number of the message or submission format.
+    Idea: published QSLs won't have the key ID; will they have matchHash?  can
+          QSLs easily be tied back to submission callsign keys?
+
 [x] change HashProfile to have nested params everywhere, allows easier changes
     for a future hash algo that is not argon2id.
 [x] envelope metadata to prevent modification in flight
