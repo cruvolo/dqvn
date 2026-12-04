@@ -52,6 +52,20 @@ jobs:
 #            artifact-path: lib/src/out/debug-windows/libdqvn.dll
 #            shell: msys2 {0}
       steps:
+      - name: checkout
+        uses: actions/checkout@v6
+      - name: Check files for DOS linefeeds (CRLF) (Linux,MacOS)
+        if: runner.os == 'Linux' || runner.os == 'macOS'
+        # Exit value is inverted by the ! operator.
+        # i.e. finding a match causes exit value 1
+        run: |
+          ! git grep -I -q -e "$(printf '\r')$" -- .
+      - name: Check files for EOL whitespace (Linux,MacOS)
+        if: runner.os == 'Linux' || runner.os == 'macOS'
+        # Exit value is inverted by the ! operator.
+        # i.e. finding a match causes exit value 1
+        run: |
+          ! git grep -I -E '[[:blank:]]+$' -- . ':(exclude,glob)**/*.md'
       - name: Setup MSYS2 (Windows)
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
@@ -89,8 +103,6 @@ jobs:
           echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:${brew_prefix}/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "CPPFLAGS=-I${brew_prefix}/include" >> "$GITHUB_ENV"
           echo "LDFLAGS=-L${brew_prefix}/lib" >> "$GITHUB_ENV"
-      - name: checkout
-        uses: actions/checkout@v6
       - name: make
         run: make -j4
       # Full page heap puts every allocation on its own page and surrounds it
