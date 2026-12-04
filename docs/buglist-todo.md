@@ -57,9 +57,15 @@ patch.
 | 30 | Medium   | Bug            | A listener answers a forged-key nodeHello_v1 with 107 and goodbye  | Done       |
 | 31 | Low      | Design         | Decide whether a hashProfiles year-coverage difference is a mismatch| Done       |
 | 32 | Low      | Test           | MessageDestRouteSuite misses the "deliver to yourself" route shape |            |
+| 33 | Low      | Refactor       | Replace concrete Ed25519KeyPair call sites with KeyPair            |            |
+| 34 | Low      | Bug+Perf       | Peer public key PEM is re-parsed on every frame                    |            |
 
 Design questions requiring a decision (in addition to the fix): 5, 6, 7, 13, 15, 16, 17, 18, 20, 21, 22,
 26, 28, 31.  Recommended reading order for a designer: 17 and 18 together, then 5, then the rest.
+
+Items 33 and 34 were added on 2026-12-03 from `docs/post-quantum-crypto.md` sections 8.1.1 and 8.1.2.
+They are algorithm agility and performance work rather than defects found by the 2026-11-27 audit: neither
+changes behavior on the wire, and both are worth landing whether or not a post-quantum move ever happens.
 
 ---
 
@@ -1971,6 +1977,140 @@ too; the fuzzer only asserts that the link survives them.
 
 ***Status:*** Open.
 
+### 33. Concrete Ed25519KeyPair call sites block any algorithm change
+
+**Severity:** Low (design debt; a precondition for algorithm agility)
+**Type:** Refactor
+**Where:** seven files, fourteen sites that name the concrete class instead of the base
+`crypto::KeyPair`:
+
+- `lib/src/EstablishedMessageHandler.cpp:240,241` and `:251,252` (`const crypto::Ed25519KeyPair ...`)
+- `lib/src/OutboundConnectionManager.cpp:72,76` (`load_hello_public_key()` returns the concrete type),
+  `:1659,1668` (`std::optional<crypto::Ed25519KeyPair> loaded_originator_key`), `:1892`
+- `node/src/PeerConnection.cpp:674,675` and `:812,813` (inbound hello key), `:1608,1618`
+  (`std::optional<crypto::Ed25519KeyPair> originator_key`)
+- `lib/src/Message.cpp:476` (`invalid_hello_public_key_detail()` uses the concrete loader as the
+  identity check)
+- `lib/src/config/Config.cpp:1577,1591` (`generate_node_identity()`, `generate_client_identity()`)
+- `node/src/dqvn-node.cpp:476,477` and `client/src/dqvn-client.cpp:274,275` (startup key load)
+
+Also `client/src/dqvn-client.cpp:191`, which constructs an `Ed25519KeyPair` from a raw 32-byte key file
+for the `qso` command: that one is a genuine format decision, not a mechanical substitution (design note 2).
+
+**Problem:** `crypto::KeyPair` is already the right abstraction.  It is an abstract base with
+the `Ed25519KeyPair` and `RsaKeyPair` subclasses, and an algorithm-agnostic loader
+(`KeyPair::load_public_key_pem()`, `lib/src/crypto/KeyPair.cpp:110-152`), and `ComponentState` already
+stores a `std::shared_ptr<crypto::KeyPair>` (`lib/include/ComponentState.h:215`).  The logic is
+algorithm-neutral, so nothing above the concrete types needs to change when a third algorithm is added.
+The fourteen sites above re-introduce the concrete type at the edges, and one of them is load-bearing:
+`Message.cpp:476` is the single gate that decides whether a hello is valid, and it refuses anything that
+`Ed25519KeyPair::load_public_key_pem()` rejects, which is "anything that is not Ed25519" by construction.
+
+This is the agility gap `protocol.md:50-56` describes as a rule ("Ed25519 is the only identity
+algorithm") but that the code also hardcodes in places where the abstraction would have covered it.
+`docs/post-quantum-crypto.md` section 6.1 is the analysis; section 8.1.1 is the decision.
+
+**Expected:** Every site that holds, loads, or receives a key uses `crypto::KeyPair` (by value, by
+reference, or through `std::unique_ptr`/`std::shared_ptr`), and every load goes through
+`KeyPair::load_public_key_pem()` or `KeyPair::load_private_key_pem()`.  `Message.cpp`'s identity check
+uses the algorithm-agnostic loader and rejects the algorithms the handshake would reject, still with
+`ERR_PAYLOAD_INVALID` detail text.  Behavior on the wire does not change: Ed25519 remains the only
+identity algorithm until a separate decision changes that.  What changes is that a future decision costs
+one subclass and a dispatcher case, not a sweep of fourteen call sites.
+
+Do not change what is accepted.  `protocol.md` still says Ed25519 is the only identity algorithm, and this
+task must not quietly widen that: the dispatcher accepts Ed25519 and RSA, and RSA is LoTW-only.  The
+identity check in `Message.cpp` must still refuse RSA, so it needs a small policy predicate rather than
+"the dispatcher accepted it".  The natural shape is a `crypto::KeyPair::is_identity_algorithm()` or an
+explicit allowlist consulted by both `invalid_hello_public_key_detail()` and the handshake loaders, so
+the two cannot drift apart (task 1's design note asks for exactly this).
+
+**Design notes:**
+
+1. `key_resolver` (`lib/include/EstablishedMessageHandler.h:139`) returns the PEM string, and the handler
+   loads it on every frame.  Whether the resolver should return a parsed `std::shared_ptr<const
+   crypto::KeyPair>` instead is the same question as task 34; decide them together.
+2. The client's `--keyfile` path (`dqvn-client.cpp:191`) reads a raw 32-byte Ed25519 private key.  That is
+   a documented POC-compatible format.  Leave it as the Ed25519 path and add the new algorithm through the
+   config identity (`keyAlgorithm`, `docs/post-quantum-crypto.md` section 8.1.4) rather than by overloading
+   that file.  If the raw format is retired, say so in `protocol.md` and `README.md`, not silently here.
+3. The RsaKeyPair class is for LoTW certificates.  Do not let this refactor accidentally make RSA an
+   accepted identity by routing it through the dispatcher without the policy predicate.
+
+**Tests:** The existing crypto suite (`lib/tests/test_dqvn_crypto.cpp`, `test_crypto_keypair_loader.cpp`)
+pins the dispatcher and the subclasses.  Add a test that drives `invalid_hello_public_key_detail()` (or the
+new predicate) directly with an Ed25519 PEM, an RSA PEM, a malformed PEM, and an empty string, asserting
+the same accept/refuse outcome the handshake produces.  This is not a tautology: it pins the policy in one
+place and fails if the handshake and the validator ever disagree.  Every existing suite must pass with no
+behavioral change; the node, client, and lib integration tests are the real regression net here.
+
+**Related:** Task 34, task 1 (its design note asks for the same shared rule), task 26.
+
+***Status:*** Open.
+
+---
+
+### 34. The peer public key PEM is re-parsed on every frame
+
+**Severity:** Low (performance and robustness, not correctness)
+**Type:** Bug + performance
+**Where:** `lib/src/EstablishedMessageHandler.cpp:240-241` (peer key), `:251-252` (relayed originator
+key, also `lib/src/OutboundConnectionManager.cpp:1668` and `node/src/PeerConnection.cpp:1618`),
+`lib/include/EstablishedMessageHandler.h:239` (`peer_pubkey_pem_`).
+
+**Problem:** In `EstablishedMessageHandler::handle_frame()`, every inbound frame that needs a signature
+check runs `crypto::Ed25519KeyPair::load_public_key_pem(...)`, which parses the PEM, runs
+`PEM_read_bio_PUBKEY()`, and then extracts the raw key, before `validate_incoming()` uses it once and
+drops it.  For a node-to-node link the relayed-message path does the same for the originator's key on
+every relayed frame.  Measured on this host: 0.016 ms per Ed25519 parse, which at the default ping cadence
+and a busy relay link is pure waste on every frame the process handles.
+
+The waste is comparable to the signature check itself for Ed25519 (0.016 ms parse against 0.101 ms
+verify), so this is not a throughput emergency today but it is roughly 15% of the cost of verifying a
+frame, spent re-reading a key the connection already proved.  It becomes a larger one the moment a
+post-quantum identity is adopted: an ML-DSA-87 public-key PEM is 3,595 bytes and parses in 0.037 ms, and
+`docs/post-quantum-crypto.md` measures the per-frame header-signature work as the dominant cost of PQ
+identity anyway.  Fixing the parse now means the PQ discussion is about wire size and signing, not about a
+self-inflicted parse on every frame.  The same analysis is section 7 of that document; the decision is
+section 8.1.2.
+
+There is also a correctness edge: the PEM is parsed twice per connection (once by the caller that
+established the identity, once per frame here), so a transient or malformed key is reported differently in
+each place.  One parsed key per connection removes the duplicate error paths.
+
+**Expected:** The peer's key is parsed once, when the connection's hello is validated, and the parsed
+`crypto::KeyPair` is reused for every frame on that connection.  The relayed originator's key is parsed
+once per originator (or once per frame only if it genuinely changes, which it does not -- an identity's
+key is fixed by TOFU).  A cached key that cannot be parsed at all remains a connection-level or identity
+failure as it is today, but it is reported once, at the place the key is loaded.
+
+**Fix:** Change `EstablishedMessageHandler` to hold a parsed key rather than a PEM string.  The cleanest
+form is a `std::shared_ptr<const crypto::KeyPair>`: the handler is constructed with the already-parsed
+peer key, and the constructor no longer takes `peer_pubkey_pem`.  Both callers (`PeerConnection` and
+`OutboundConnectionManager`) already load the peer key during the hello, so they hold it at the moment
+they construct the handler; pass it through instead of discarding it.  For relayed messages, widen
+`KeyResolver` from `std::optional<std::string>` to a parsed key (for example
+`std::optional<std::shared_ptr<const crypto::KeyPair>>` or a small `ResolvedKey` struct carrying the id
+and the key), and let the resolver cache parsed keys by id for the connection's lifetime.  Do not cache
+across connections without respecting TOFU and task 33's policy predicate; a cache keyed by id with no
+revalidation is a place where a changed key could be accepted silently.  The per-connection cache is the
+safe unit because the hello already re-establishes the identity.
+
+This is the same refactor surface as task 33, so land them together and avoid two passes over the same
+lines.  Neither changes the wire.
+
+**Tests:** `lib/tests/test_established_handler.cpp` (the table-driven suite) is the primary cover: drive
+many frames through one handler and assert identical dispositions, and add a case where the peer key is
+provided once and reused, so a future regression that reintroduces the per-frame parse fails.  A
+`std::shared_ptr<const crypto::KeyPair>` that is null where a key is required must be the existing
+`ERR_INTERNAL` "no peer public key" path, not a crash: keep that case.  The node and manager integration
+suites (`node/tests/test_node_peer.cpp`, `lib/tests/test_connection_manager_session.cpp`) exercise the
+real construction path and are the regression net for the wiring.
+
+**Related:** Task 33.
+
+***Status:*** Open.
+
 ---
 
 ## File lanes for parallel triage
@@ -1993,6 +2133,10 @@ says the hunks are disjoint.
 - Lane F (fuzzer): 10, 29.  Single file `node/tests/dqvn-fuzzer.cpp`; task 10 was prepared in parallel and
   merged after tasks 1-4; task 29 can run any time after the referenced tasks are settled.
 - Lane G (refactor/design only): 27 (may fold into 5), 28.
+- Lane H (crypto agility): 33, 34.  Files: `lib/src/EstablishedMessageHandler.cpp`,
+  `lib/include/EstablishedMessageHandler.h`, `lib/src/OutboundConnectionManager.cpp`,
+  `node/src/PeerConnection.cpp`, `lib/src/Message.cpp`, the two config identity generators, and
+  `lib/src/crypto/`.  The two items touch the same lines and should run together.
 
 ## Notes for implementers
 
