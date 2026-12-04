@@ -1176,12 +1176,18 @@ See [protocol.md](protocol.md).
      hashes on node
    * Implement direct-to-node shard data synchronization
    * Test auto-scaling and auto-sharding
- * accept connections via packet radio:
+ * Specialized client that accepts connections via high speed packet radio for
+   qso submissions only (no session, no pings), but connects to a node like any
+   other client.
+   * User side must retain signing key and deliver properly formatted
+     submissions via packet.
+   * User-local client still does key management, adif import, hashing,
+     signing.  It just adds delivery out to a packet interface.
    * KISS port
    * AGWPE port
    * Data2G support
  * Browser-based client
    * Webassembly (wasm) for fast client-side hashing?
-   * Websocket for connection to nodes?
+   * Websocket for connection to nodes?  Or just a stub client like packet?
  * Cross-band or satellite modes
 
