@@ -12,7 +12,7 @@
 #include <PeerCache.h>
 #include <ProtocolErrors.h>
 #include <Util.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/KeyPair.h>
 
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/error.hpp>
@@ -28,6 +28,7 @@
 #include <istream>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -52,6 +53,22 @@ namespace
     safe_in_response_to(const std::string& msg_id)
     {
         return dqvn::is_valid_msg_id(msg_id) ? msg_id : std::string();
+    }
+
+    // Refuse a hello key that is not an identity algorithm.  The
+    // algorithm-agnostic loader accepts RSA, which is for LoTW certificates and
+    // is never an identity key, so a hello presenting one is refused as an
+    // invalid hello -- the behavior the Ed25519-only loader gave it before
+    // algorithm agility (task 33).  Throwing std::invalid_argument lands in the
+    // hello branch's non-ProtocolException catch, which closes the connection
+    // without a response and logs the reason.
+    void
+    require_identity_algorithm(const dqvn::crypto::KeyPair& key)
+    {
+        if (key.algorithm() != dqvn::crypto::kIdentityAlgorithm)
+            throw std::invalid_argument(
+                "hello public key is a " + key.algorithm()
+                + " key; Ed25519 is the only identity algorithm");
     }
 }
 
@@ -671,12 +688,17 @@ PeerConnection::handle_frame(const std::string& line)
                 // check against, and the TOFU check above has established that
                 // no other key is pinned for the id.
                 try {
-                    const crypto::Ed25519KeyPair hello_key =
-                        crypto::Ed25519KeyPair::load_public_key_pem(
+                    const std::unique_ptr<crypto::KeyPair> hello_key =
+                        crypto::KeyPair::load_public_key_pem(
                             cached && !cached->pubkey.empty()
                                 ? cached->pubkey
                                 : remote_pubkey_pem_);
-                    parsed->validate_incoming(hello_key, node_.id(), max_clock_skew_);
+                    // An identity key, so it must be an identity algorithm.
+                    // The loader accepts RSA (for LoTW certificates), which is
+                    // never an identity key; refuse it as an invalid hello, the
+                    // same disposition the Ed25519-only loader gave it (task 33).
+                    require_identity_algorithm(*hello_key);
+                    parsed->validate_incoming(*hello_key, node_.id(), max_clock_skew_);
                 } catch (const ProtocolException& e) {
                     Log::warn() << "connection " << origin_
                                 << ": nodeHello_v1 from " << remote_id_
@@ -809,12 +831,15 @@ PeerConnection::handle_frame(const std::string& line)
                 // a key it cannot sign with is dropped: the "client" has not
                 // proven that it holds the key it wants this node to trust.
                 try {
-                    const crypto::Ed25519KeyPair hello_key =
-                        crypto::Ed25519KeyPair::load_public_key_pem(
+                    const std::unique_ptr<crypto::KeyPair> hello_key =
+                        crypto::KeyPair::load_public_key_pem(
                             existing && !existing->pubkey.empty()
                                 ? existing->pubkey
                                 : remote_pubkey_pem_);
-                    parsed->validate_incoming(hello_key, node_.id(), max_clock_skew_);
+                    // An identity key, so it must be an identity algorithm, for
+                    // the same reason as the node hello above (task 33).
+                    require_identity_algorithm(*hello_key);
+                    parsed->validate_incoming(*hello_key, node_.id(), max_clock_skew_);
                 } catch (const ProtocolException& e) {
                     Log::warn() << "connection " << origin_
                                 << ": clientHello_v1 from " << remote_id_
@@ -1605,7 +1630,7 @@ PeerConnection::send_message(const Message& msg,
     // against: this node's own key for a locally originated message, or the
     // originator's key for a relay when the cache knows it.
     const crypto::KeyPair* signing_key = nullptr;
-    std::optional<crypto::Ed25519KeyPair> originator_key;
+    std::optional<std::unique_ptr<crypto::KeyPair>> originator_key;
 
     if (msg.header().src == node_.id()) {
         signing_key = node_.keypair().get();
@@ -1614,8 +1639,18 @@ PeerConnection::send_message(const Message& msg,
             originator_pubkey(msg.header().src);
         if (pem) {
             try {
-                originator_key =
-                    crypto::Ed25519KeyPair::load_public_key_pem(*pem);
+                originator_key.emplace(
+                    crypto::KeyPair::load_public_key_pem(*pem));
+                // A relay is signed by its originator's identity key, so the
+                // cached key must be an identity algorithm.  RSA is for LoTW
+                // certificates and is never one; refuse it exactly as the
+                // Ed25519-only loader did, which reaches the corrupt-state
+                // handling below (task 33).
+                if ((*originator_key)->algorithm() != crypto::kIdentityAlgorithm)
+                    throw std::invalid_argument(
+                        "cached public key is a "
+                        + (*originator_key)->algorithm()
+                        + " key; Ed25519 is the only identity algorithm");
             } catch (const std::exception& e) {
                 // A cached key that is present but cannot be parsed is corrupt
                 // state, not a transient fault.  Remove the identity so it can
@@ -1637,7 +1672,7 @@ PeerConnection::send_message(const Message& msg,
                                   msg.header().src +
                                   "\" cannot be parsed: " + e.what());
             }
-            signing_key = &*originator_key;
+            signing_key = originator_key->get();
         }
     }
 

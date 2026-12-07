@@ -42,7 +42,7 @@ patch.
 | 15 | Medium   | Bug+Design     | nonce is checked only for emptiness, not base64 or 16 bytes        | Fixed      |
 | 16 | Medium   | Bug+Design     | msgId is never validated; signature input separators unguarded     | Fixed      |
 | 17 | Medium   | Design         | dest is not enforced against message semantics or the receiver     | Fixed      |
-| 18 | Medium   | Design         | sourceRoute is unvalidated and source routing is unimplemented     | partial    |
+| 18 | Medium   | Design         | sourceRoute is unvalidated and source routing is unimplemented     | partial ** |
 | 19 | Medium   | Bug            | A relayed message may claim the local component id as its src      | Fixed      |
 | 20 | Medium   | Design         | No rate limiting; ERR_RATE_LIMITED is defined but unused           | Future     |
 | 21 | Medium   | Bug+Design     | Subscribe callsign globs and `after` are not validated             | Future     |
@@ -55,9 +55,9 @@ patch.
 | 28 | Low      | Design         | Bounded history cannot honor "msgId must never be reused"          | Not a bug  |
 | 29 | Medium   | Test           | dqvn-fuzzer reports false failures against the current policy      | Done       |
 | 30 | Medium   | Bug            | A listener answers a forged-key nodeHello_v1 with 107 and goodbye  | Done       |
-| 31 | Low      | Design         | Decide whether a hashProfiles year-coverage difference is a mismatch| Done       |
+| 31 | Low      | Design         | Decide whether a hashProfiles year-coverage difference is a mismatch| Done      |
 | 32 | Low      | Test           | MessageDestRouteSuite misses the "deliver to yourself" route shape |            |
-| 33 | Low      | Refactor       | Replace concrete Ed25519KeyPair call sites with KeyPair            |            |
+| 33 | Low      | Refactor       | Replace concrete Ed25519KeyPair call sites with KeyPair            | Done       |
 | 34 | Low      | Bug+Perf       | Peer public key PEM is re-parsed on every frame                    |            |
 
 Design questions requiring a decision (in addition to the fix): 5, 6, 7, 13, 15, 16, 17, 18, 20, 21, 22,
@@ -2046,7 +2046,38 @@ behavioral change; the node, client, and lib integration tests are the real regr
 
 **Related:** Task 34, task 1 (its design note asks for the same shared rule), task 26.
 
-***Status:*** Open.
+***Status:*** DONE -- every site that holds, loads, or receives a key now names `crypto::KeyPair`, and every
+load goes through the algorithm-agnostic `KeyPair::load_public_key_pem()` / `load_private_key_pem()`.  The
+identity rule is `key->algorithm() == crypto::kIdentityAlgorithm`, a single `constexpr const char*`
+("ed25519") on the crypto base, consulted by the hello validator (`Message.cpp`, by way of the parsed key's
+`algorithm()`), the dialer's hello loader (`OutboundConnectionManager.cpp:load_hello_public_key()`), the
+listener's hello branch (`PeerConnection.cpp:require_identity_algorithm()`), and the relay send paths in both.
+No `is_identity_algorithm()` function was added, per the decision below.  Behavior is unchanged: Ed25519
+remains the only identity algorithm and RSA is still refused everywhere an identity key is required, with the
+same `ERR_PAYLOAD_INVALID` (108) / close dispositions as before.  `Message.cpp`'s check now parses with the
+shared loader, so a well-formed RSA PEM is refused by the algorithm rule (detail names RSA) rather than by the
+loader failing on the PEM; malformed PEMs refuse through the loader's exception exactly as before.  Changes:
+`lib/include/crypto/KeyPair.h` (`kIdentityAlgorithm`), `lib/src/Message.cpp`, `lib/src/EstablishedMessageHandler.cpp`,
+`lib/src/OutboundConnectionManager.cpp`, `lib/src/config/Config.cpp` (one `generate_identity_keypair()` helper),
+`node/src/PeerConnection.cpp`, `node/src/dqvn-node.cpp`, `client/src/dqvn-client.cpp` (identity load only; the
+`qso` command's raw 32-byte `--keyfile` path stays concrete, as design note 2 directs).  Tests: new
+`MessageIdentitySuite::testHelloPublicKeyAlgorithmPolicyAgreesWithHandshake` drives the payload validator with an
+Ed25519, an RSA, and malformed keys and pins its verdict to `kIdentityAlgorithm`, failing if the handshake and
+validator ever disagree; new `OutboundHandshakeSuite::testHelloRsaPublicKeySendsErrorV1` drives an RSA hello
+through the dialer (108, detail names the RSA rule and that the PEM parsed as RSA); the node suites' RSA cases
+now assert the algorithm-rule detail.  Task 34 (per-frame key caching and the resolver/parsed-key change) is
+NOT done: it waits on the shared LRU cache and key-id decision recorded there.  All suites pass: lib 782, node
+181, client 45.
+
+User decisions:
+
+Design:
+1. yes, they should be done together
+2. don't do this now, it's yet to be decided whether a 3rd keypair type will be used
+3. correct
+
+Additionally, use the `KeyPair::algorithm()` value to determine if the key is suitable for identity (right now
+just "ed25519").  There is no reason to add an `is_identity_algorithm()` function.
 
 ---
 

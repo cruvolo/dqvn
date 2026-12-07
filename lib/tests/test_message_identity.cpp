@@ -17,6 +17,7 @@
 #include "Message.h"
 #include "ProtocolErrors.h"
 
+#include "crypto/KeyPair.h"
 #include "crypto/RsaKeyPair.h"
 
 #include "test_message_common.h"
@@ -52,6 +53,7 @@ class MessageIdentitySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testMalformedSeenByRefused);
     CPPUNIT_TEST(testNodeHelloRequiresNodeId);
     CPPUNIT_TEST(testNodeHelloPublicKeyMustBeEd25519);
+    CPPUNIT_TEST(testHelloPublicKeyAlgorithmPolicyAgreesWithHandshake);
     CPPUNIT_TEST(testClientHelloRequiresClientId);
     CPPUNIT_TEST(testClientHelloPublicKeyMustBeEd25519);
     CPPUNIT_TEST(testDiscoveryRespRequiresNodeIds);
@@ -68,6 +70,7 @@ public:
     void testMalformedSeenByRefused();
     void testNodeHelloRequiresNodeId();
     void testNodeHelloPublicKeyMustBeEd25519();
+    void testHelloPublicKeyAlgorithmPolicyAgreesWithHandshake();
     void testClientHelloRequiresClientId();
     void testClientHelloPublicKeyMustBeEd25519();
     void testDiscoveryRespRequiresNodeIds();
@@ -370,6 +373,76 @@ MessageIdentitySuite::testNodeHelloPublicKeyMustBeEd25519()
     } catch (const dqvn::ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(dqvn::ERR_PAYLOAD_INVALID, e.error());
     }
+}
+
+void
+MessageIdentitySuite::testHelloPublicKeyAlgorithmPolicyAgreesWithHandshake()
+{
+    // The hello payload validator and the handshake's key loaders must accept
+    // and refuse the same algorithms: a key the validator admits but the
+    // signature check then refuses is a hello that dies after it was accepted,
+    // and the reverse lets an identity in that the handshake cannot verify
+    // against (task 33).  Both now test the parsed key's algorithm() against
+    // crypto::kIdentityAlgorithm, so this pins the shared rule and fails if the
+    // two ever drift apart.
+    //
+    // The instruction to change the algorithm is a protocol decision
+    // (protocol.md "Identities"); this test does not imply one.
+    dqvn::NodeHelloPayload n;
+    n.id = "N_node1";
+    n.userAgent = "dqvn/0.3.0";
+    n.listeningOn = {"tcp://1.2.3.4:16230"};
+    n.networkParams = dqvn_test::test_network_params();
+
+    dqvn::ClientHelloPayload c;
+    c.id = "C_client1";
+    c.userAgent = "dqvn/0.3.0";
+
+    // A valid Ed25519 SPKI PEM is an identity key: both hello types accept it.
+    const std::string ed_pem = dqvn_test::test_public_key_pem();
+    n.publicKey = ed_pem;
+    c.publicKey = ed_pem;
+    CPPUNIT_ASSERT_MESSAGE("node hello refused a valid Ed25519 key", n.validate().empty());
+    CPPUNIT_ASSERT_MESSAGE("client hello refused a valid Ed25519 key", c.validate().empty());
+
+    // A genuine RSA SubjectPublicKeyInfo PEM is well formed and loads, but RSA
+    // is not an identity algorithm (it is for LoTW certificates).  Both hello
+    // validators must refuse it for its algorithm, not for an unparseable body.
+    const std::string rsa_pem =
+        dqvn::crypto::RsaKeyPair::generate(2048).public_key_pem();
+    n.publicKey = rsa_pem;
+    c.publicKey = rsa_pem;
+    const std::string n_error = n.validate();
+    const std::string c_error = c.validate();
+    CPPUNIT_ASSERT_MESSAGE("node hello accepted an RSA identity key", !n_error.empty());
+    CPPUNIT_ASSERT_MESSAGE("client hello accepted an RSA identity key", !c_error.empty());
+    CPPUNIT_ASSERT_MESSAGE("node hello did not refuse the RSA algorithm: " + n_error,
+                           n_error.find("RSA is for LoTW certificates only")
+                               != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("client hello did not refuse the RSA algorithm: " + c_error,
+                           c_error.find("RSA is for LoTW certificates only")
+                               != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("node hello did not say the key parsed: " + n_error,
+                           n_error.find("the key is a rsa key") != std::string::npos);
+
+    // The same two refusals reach the message path as ERR_PAYLOAD_INVALID, so
+    // every consumer of the validator sees one outcome.
+    auto payload = std::make_unique<dqvn::NodeHelloPayload>(n);
+    dqvn::Message msg(std::move(payload), make_test_state("N_node1"), "*");
+    try {
+        msg.validate_without_signature(test_receiver_id(), 3600);
+        CPPUNIT_FAIL("a nodeHello_v1 with an RSA publicKey was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_PAYLOAD_INVALID, e.error());
+    }
+
+    // And the dispatcher the handshake uses still loads RSA (for a LoTW
+    // certificate, elsewhere) so the refusal above is the shared algorithm
+    // value's doing, not the loader's inability to read the PEM.
+    const std::unique_ptr<dqvn::crypto::KeyPair> loaded =
+        dqvn::crypto::KeyPair::load_public_key_pem(rsa_pem);
+    CPPUNIT_ASSERT_EQUAL(std::string("rsa"), loaded->algorithm());
+    CPPUNIT_ASSERT(loaded->algorithm() != dqvn::crypto::kIdentityAlgorithm);
 }
 
 void

@@ -28,7 +28,7 @@
 #include <Platform.h>
 #include <PublicIpAddress.h>
 #include <Util.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/KeyPair.h>
 #include <libdqvn.h>
 
 #include "node_version.h"
@@ -473,10 +473,8 @@ main(int argc, char* argv[])
         const auto node_state =
             std::make_shared<dqvn::node::NodeState>(cfg.node_id());
         {
-            auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-                dqvn::crypto::Ed25519KeyPair::load_private_key_pem(
-                    cfg.node_key_pair()));
-            node_state->set_keypair(std::move(kp));
+            node_state->set_keypair(
+                dqvn::crypto::KeyPair::load_private_key_pem(cfg.node_key_pair()));
             node_state->set_network(active->name);
             node_state->set_comment(cfg.node_comment());
             // The node's replay history: remember recently accepted message ids

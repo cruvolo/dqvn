@@ -1152,10 +1152,16 @@ void
 NodeHelloPublicKeySuite::testRsaPublicKeyRejected()
 {
     // A genuine RSA SubjectPublicKeyInfo PEM: RSA is for LoTW certificates,
-    // never an identity key.
+    // never an identity key.  The algorithm-agnostic loader the validator and
+    // the handshake now share parses this PEM (task 33), so the refusal comes
+    // from the identity-algorithm rule, not from the body being unreadable; the
+    // detail names the RSA rule to show which check fired.
     static const std::string rsa_pem =
         dqvn::crypto::RsaKeyPair::generate().public_key_pem();
-    expect_public_key_rejected(rsa_pem, "is not a valid Ed25519 public key PEM");
+    expect_public_key_rejected(rsa_pem,
+                               "is not a valid Ed25519 public key PEM "
+                               "(Ed25519 is the only identity algorithm; "
+                               "RSA is for LoTW certificates only)");
 }
 
 // ---------------------------------------------------------------------------

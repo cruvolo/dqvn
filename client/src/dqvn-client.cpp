@@ -271,9 +271,8 @@ build_client_state(dqvn::ComponentState& state,
         return false;
     }
     try {
-        auto kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
-            dqvn::crypto::Ed25519KeyPair::load_private_key_pem(cfg.client_key_pair()));
-        state.set_keypair(std::move(kp));
+        state.set_keypair(
+            dqvn::crypto::KeyPair::load_private_key_pem(cfg.client_key_pair()));
     } catch (const std::exception& e) {
         Log::fatal() << command << ": failed to load client keypair: " << e.what();
         return false;

@@ -29,6 +29,8 @@
 #include <algorithm>
 #include <vector>
 
+#include <crypto/RsaKeyPair.h>
+
 using namespace dqvn_ocm_test;
 
 namespace
@@ -235,6 +237,7 @@ class OutboundHandshakeSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testHelloSignatureMismatchSendsErrorV1);
     CPPUNIT_TEST(testHelloEmptyPublicKeySendsErrorV1);
     CPPUNIT_TEST(testHelloMalformedPublicKeySendsErrorV1);
+    CPPUNIT_TEST(testHelloRsaPublicKeySendsErrorV1);
     CPPUNIT_TEST(testHelloNetworkMismatchSendsErrorV1);
     CPPUNIT_TEST(testHelloMissingNetworkParamsSendsErrorV1);
     CPPUNIT_TEST(testHelloMalformedNetworkParamsSendsErrorV1);
@@ -259,6 +262,7 @@ public:
     void testHelloSignatureMismatchSendsErrorV1();
     void testHelloEmptyPublicKeySendsErrorV1();
     void testHelloMalformedPublicKeySendsErrorV1();
+    void testHelloRsaPublicKeySendsErrorV1();
     void testHelloNetworkMismatchSendsErrorV1();
     void testHelloMissingNetworkParamsSendsErrorV1();
     void testHelloMalformedNetworkParamsSendsErrorV1();
@@ -1605,6 +1609,66 @@ OutboundHandshakeSuite::testHelloMalformedPublicKeySendsErrorV1()
     CPPUNIT_ASSERT_MESSAGE(
         "the refusal names the unparseable publicKey: " + log,
         log.find("not a valid Ed25519 public key PEM") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("the manager answered the refused hello",
+                           reply.received);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.msg_type);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(ERR_PAYLOAD_INVALID),
+                         reply.error_num);
+    CPPUNIT_ASSERT_EQUAL(server_state.id(), reply.dest);
+    CPPUNIT_ASSERT_MESSAGE("the connection closed after the error",
+                           reply.closed_after);
+
+    listener.acceptor().close();
+}
+
+void
+OutboundHandshakeSuite::testHelloRsaPublicKeySendsErrorV1()
+{
+    using namespace dqvn;
+
+    // A well-formed RSA SubjectPublicKeyInfo PEM is not an Ed25519 PEM, and RSA
+    // is for LoTW certificates only, never an identity key.  The dialer's
+    // algorithm-agnostic loader can read it (task 33 moved the hello load off
+    // the Ed25519-only loader), so the refusal must come from the shared
+    // identity-algorithm rule the payload validator also applies, not from the
+    // loader failing to parse the body.  The report is still 108 and the detail
+    // still names the rule, exactly as before the refactor.
+    LoopbackListener listener;
+    ComponentState server_state = make_state("N_peerrsakey1");
+    HelloReply reply;
+
+    static const std::string rsa_pem =
+        crypto::RsaKeyPair::generate(2048).public_key_pem();
+
+    JoiningThread server_thread([&listener, &server_state, &reply]() {
+        boost::asio::ip::tcp::socket sock(listener.io());
+        if (!accept_with_deadline(listener.acceptor(), sock, 10000))
+            return;
+        std::string msg_id;
+        if (!send_node_hello_with_key(sock, server_state, rsa_pem,
+                                      listener.address(), msg_id))
+            return;
+        reply = read_hello_reply(sock);
+    });
+
+    ScratchPeerCache scratch("dqvn-ocm-hello-rsa-key-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_testclient1");
+    bool handler_called = false;
+    const std::string log = run_refused_hello(scratch, state, handler_called);
+
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the refused hello is reported", handler_called);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal is the payload check: " + log,
+        log.find("[108]") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the refusal names the RSA rule: " + log,
+        log.find("RSA is for LoTW certificates only") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("the refusal says the key parsed as RSA: " + log,
+                           log.find("is a rsa key") != std::string::npos);
     CPPUNIT_ASSERT_MESSAGE("the manager answered the refused hello",
                            reply.received);
     CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.msg_type);

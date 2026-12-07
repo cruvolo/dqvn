@@ -17,6 +17,15 @@ typedef struct evp_pkey_st EVP_PKEY;
 
 namespace dqvn::crypto
 {
+    // The algorithm() string of the only identity algorithm.  Node keys,
+    // client keys, and callsign keys are all Ed25519; RSA is for LoTW
+    // certificates only and is never an identity key.  A caller that holds a
+    // key of an unspecified make (the hello validator, the handshake loaders)
+    // tests KeyPair::algorithm() against this value, so every check agrees on
+    // what may be an identity key.  A separate decision would widen the rule;
+    // until then there is one algorithm and one value.
+    constexpr const char* kIdentityAlgorithm = "ed25519";
+
     // A public/private keypair, the base of the library's signing identities.
     // The concrete subclasses are Ed25519KeyPair (raw 32-byte keys, as used
     // throughout the POC) and RsaKeyPair (DER-encoded keys).  A keypair may

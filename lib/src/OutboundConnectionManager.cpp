@@ -13,7 +13,7 @@
 
 #include <PublicIpAddress.h>
 
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/KeyPair.h>
 
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/connect.hpp>
@@ -64,21 +64,32 @@ join_patterns(const Container& patterns)
     return oss.str();
 }
 
-// Load the Ed25519 public key a hello presents.  A PEM that does not parse, or
-// that holds another algorithm, is the payload's fault and is reported as
+// Load the public key a hello presents.  A PEM that does not parse, or that
+// holds another algorithm, is the payload's fault and is reported as
 // ERR_PAYLOAD_INVALID -- the code the listening node uses for the same frame --
 // rather than escaped as the loader's unnumbered standard exception.  Ed25519
-// is the only identity algorithm; RSA is for LoTW certificates only.
-crypto::Ed25519KeyPair
+// is the only identity algorithm (crypto::kIdentityAlgorithm); RSA is for LoTW
+// certificates only.  The load is algorithm-agnostic so a well-formed RSA PEM
+// parses far enough to be refused for its algorithm rather than for its bytes,
+// and the check matches the payload validator's exactly (task 33).
+std::unique_ptr<crypto::KeyPair>
 load_hello_public_key(const std::string& pem, const std::string& from_id)
 {
+    std::unique_ptr<crypto::KeyPair> key;
     try {
-        return crypto::Ed25519KeyPair::load_public_key_pem(pem);
+        key = crypto::KeyPair::load_public_key_pem(pem);
     } catch (const std::exception& e) {
         throw ProtocolException(ERR_PAYLOAD_INVALID,
             "hello from " + from_id + " has a publicKey that is not a valid "
             "Ed25519 public key PEM: " + e.what());
     }
+    if (key->algorithm() != crypto::kIdentityAlgorithm) {
+        throw ProtocolException(ERR_PAYLOAD_INVALID,
+            "hello from " + from_id + " has a publicKey that is a "
+            + key->algorithm() + " key; Ed25519 is the only identity algorithm "
+            "(RSA is for LoTW certificates only)");
+    }
+    return key;
 }
 
 // The inResponseTo value to put in a reply: the offending frame's msgId when
@@ -1656,7 +1667,7 @@ OutboundConnectionManager::send_message(const Message& msg,
     // (signature presence only) when it does not.
     //
     // The loaded key lives in a local optional so its address stays valid for the validation call below.
-    std::optional<crypto::Ed25519KeyPair> loaded_originator_key;
+    std::optional<std::unique_ptr<crypto::KeyPair>> loaded_originator_key;
     const crypto::KeyPair* signing_key = nullptr;
     if (msg.header().src == state_->id()) {
         signing_key = state_->keypair().get();
@@ -1665,7 +1676,17 @@ OutboundConnectionManager::send_message(const Message& msg,
         const std::optional<std::string> pem = originator_pubkey(originator_id);
         if (pem) {
             try {
-                loaded_originator_key.emplace(crypto::Ed25519KeyPair::load_public_key_pem(*pem));
+                loaded_originator_key.emplace(crypto::KeyPair::load_public_key_pem(*pem));
+                // A relay is signed by its originator's identity key, so the
+                // cached key must be an identity algorithm.  RSA is for LoTW
+                // certificates and is never one; refuse it exactly as the
+                // Ed25519-only loader did, which reaches the corrupt-state
+                // handling below (task 33).
+                if ((*loaded_originator_key)->algorithm() != crypto::kIdentityAlgorithm)
+                    throw std::invalid_argument(
+                        "cached public key is a "
+                        + (*loaded_originator_key)->algorithm()
+                        + " key; Ed25519 is the only identity algorithm");
             } catch (const std::exception& e) {
                 // A cached key that cannot be parsed is corrupt state: drop the identity (keeping its address),
                 // then stop.  Sending with an unverifiable key would let a bad frame through.
@@ -1679,7 +1700,7 @@ OutboundConnectionManager::send_message(const Message& msg,
                 state_->fatal_error("cached public key for originator " + originator_id
                                         + " cannot be parsed: " + e.what());
             }
-            signing_key = &*loaded_originator_key;
+            signing_key = loaded_originator_key->get();
         }
     }
 
@@ -1889,9 +1910,9 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
     // networkParams as a payload error (108), so the comparison below reads a
     // well-formed object and reports only genuine differences (200), exactly as
     // the listening node does.
-    const crypto::Ed25519KeyPair peer_key = load_hello_public_key(pubkey_pem,
-                                                                 remote_id);
-    msg.validate_incoming(peer_key, state_->id(), maxClockSkew_);
+    const std::unique_ptr<crypto::KeyPair> peer_key = load_hello_public_key(pubkey_pem,
+                                                                            remote_id);
+    msg.validate_incoming(*peer_key, state_->id(), maxClockSkew_);
 
     // Network parameters validation (nodeHello_v1 only).  When the local
     // network_params_ is populated (non-empty JSON) it is compared with the

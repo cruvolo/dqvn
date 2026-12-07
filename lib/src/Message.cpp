@@ -22,7 +22,7 @@
 #include "Log.h"
 #include "ProtocolErrors.h"
 #include "Util.h"
-#include "crypto/Ed25519KeyPair.h"
+#include "crypto/KeyPair.h"
 #include "crypto/Sha256.h"
 
 namespace dqvn
@@ -461,23 +461,30 @@ invalid_msg_id_detail(const std::string& value)
 // Ed25519 is the only identity algorithm: node keys, client keys, and callsign
 // keys are all Ed25519 SPKI PEMs.  RSA keys exist for LoTW certificates only
 // and are never an identity key, so an RSA PEM in a hello is as invalid as an
-// empty one.  The check parses with the same loader the handshake uses
-// (Ed25519KeyPair::load_public_key_pem()), so validation cannot accept an
-// algorithm that the signature check would later refuse.  The loader throws
-// std::invalid_argument for a well-formed PEM of another algorithm and
-// std::runtime_error for a PEM libcrypto cannot parse at all.
+// empty one.  The check parses with the algorithm-agnostic loader the handshake
+// uses and tests the parsed key's algorithm() against crypto::kIdentityAlgorithm,
+// the shared value that says what may be an identity key, so validation cannot
+// accept an algorithm that the signature check would later refuse (task 33).
+// The loader throws std::invalid_argument for an algorithm it does not
+// implement and std::runtime_error for a PEM libcrypto cannot parse at all; a
+// well-formed PEM of another implemented algorithm (RSA) parses and is refused
+// by the algorithm test instead.
 std::string
 invalid_hello_public_key_detail(const char* msg_type, const std::string& pem)
 {
     const std::string field = std::string(msg_type) + ": publicKey";
     if (pem.empty())
         return field + " is empty";
+    const std::string rule = " (Ed25519 is the only identity algorithm; RSA is "
+                             "for LoTW certificates only): ";
     try {
-        crypto::Ed25519KeyPair::load_public_key_pem(pem);
+        const std::unique_ptr<crypto::KeyPair> key =
+            crypto::KeyPair::load_public_key_pem(pem);
+        if (key->algorithm() != crypto::kIdentityAlgorithm)
+            return field + " is not a valid Ed25519 public key PEM" + rule
+                   + "the key is a " + key->algorithm() + " key";
     } catch (const std::exception& e) {
-        return field + " is not a valid Ed25519 public key PEM "
-               "(Ed25519 is the only identity algorithm; RSA is for LoTW "
-               "certificates only): " + e.what();
+        return field + " is not a valid Ed25519 public key PEM" + rule + e.what();
     }
     return "";
 }

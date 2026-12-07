@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -23,6 +24,7 @@
 #include "Platform.h"
 
 #include "crypto/Ed25519KeyPair.h"
+#include "crypto/KeyPair.h"
 
 using dqvn::Log;
 
@@ -34,6 +36,19 @@ namespace
 
 // Filename of the configuration file, in the platform configuration directory.
 const char kConfigFilename[] = "config.jsonc";
+
+// A fresh signing keypair for a generated identity.  Ed25519 is the only
+// identity algorithm (crypto::kIdentityAlgorithm), and it is the one the node
+// and client loaders accept inside a private-key PEM, so generating anything
+// else here would write a config the startup load refuses.  Returning the base
+// class keeps the generation site free of the concrete type, so a future
+// identity algorithm moves here and nowhere else (task 33).
+std::unique_ptr<crypto::KeyPair>
+generate_identity_keypair()
+{
+    return std::make_unique<crypto::Ed25519KeyPair>(
+        crypto::Ed25519KeyPair::generate());
+}
 
 // The built-in default configuration, the base64-encoded config-default.jsonc
 // embedded by the build (see lib/src/config/Makefile, "make derived").  Returns
@@ -1574,8 +1589,8 @@ Config::generate_node_identity(const std::string& path)
     // caller must have initialized Log first.
     const std::string id = dqvn::generate_node_id();
     Log::info() << "generated new node identity: " << id;
-    const crypto::Ed25519KeyPair keypair = crypto::Ed25519KeyPair::generate();
-    const std::string pem = keypair.private_key_pem();
+    const std::unique_ptr<crypto::KeyPair> keypair = generate_identity_keypair();
+    const std::string pem = keypair->private_key_pem();
     set_node_id(id);
     set_node_key_pair(pem);
     save_identity(path);
@@ -1588,8 +1603,8 @@ Config::generate_client_identity(const std::string& path)
     // a node can never claim it (see Identity.h).
     const std::string id = dqvn::generate_client_id();
     Log::info() << "generated new client identity: " << id;
-    const crypto::Ed25519KeyPair keypair = crypto::Ed25519KeyPair::generate();
-    const std::string pem = keypair.private_key_pem();
+    const std::unique_ptr<crypto::KeyPair> keypair = generate_identity_keypair();
+    const std::string pem = keypair->private_key_pem();
     set_client_id(id);
     set_client_key_pair(pem);
     save_identity(path);

@@ -687,10 +687,14 @@ void
 ClientHelloValidationSuite::testRsaPublicKeyRejected()
 {
     // A genuine RSA SubjectPublicKeyInfo PEM: RSA is for LoTW certificates,
-    // never an identity key.
+    // never an identity key.  The shared loader parses it (task 33), so the
+    // refusal is the algorithm rule, named in the detail.
     static const std::string rsa_pem =
         dqvn::crypto::RsaKeyPair::generate().public_key_pem();
-    expect_public_key_rejected(rsa_pem, "is not a valid Ed25519 public key PEM");
+    expect_public_key_rejected(rsa_pem,
+                               "is not a valid Ed25519 public key PEM "
+                               "(Ed25519 is the only identity algorithm; "
+                               "RSA is for LoTW certificates only)");
 }
 
 // A client hello whose payload names one key but is signed by another is
