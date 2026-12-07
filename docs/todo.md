@@ -1,5 +1,9 @@
 # Design questions To Do
 
+[ ] SIGHUP reload signal handler and corresponding windows named event.
+[ ] command line tool to send events and signals, in node/src/dqvn-node-remote/
+    - need pid file somewhere
+
 [ ] Config class becomes singleton so that we don't have to pass around config values in function calls all over
     the codebase.  Instead anywhere in the code we can call Config::instance().getMaxNodes() or similar.
 
