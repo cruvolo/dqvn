@@ -141,8 +141,7 @@
     before a post-quantum QSO or QSL format is frozen, because the format is
     still `version` 0.
 
-    Idea: ID would be first 64 bits of key entropy (skip any headers) -- Key is
-          the QSO submission signing key (based on callsign).
+    Idea: ID can be a key fingerprint, SHA-256 over the unique Key entropy.
     Idea: client could publish it's ID to the network before transmitting QSOs
           (relayed broadcast)
     Idea: nodes would still have to be able to request keys, because when they
