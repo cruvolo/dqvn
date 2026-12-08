@@ -49,18 +49,56 @@ make_test_state(const std::string& id)
     return cs;
 }
 
-// A valid Ed25519 public-key PEM, for the payload fields that must carry one
-// (a hello's publicKey).  The hello payload validators parse the field with the
-// same loader the handshake uses, so a placeholder string such as "key" is
-// refused.  Generated once per test process; the key itself is never used to
-// sign anything here.
-inline const std::string&
-test_public_key_pem()
+// The test identity keypair, shared by the PEM and fingerprint helpers below so
+// that the two always describe the same key.  A payload that carries both
+// (a hello, a discovery entry, a callsign signing key) has its fingerprint
+// recomputed from the key by validate(), so the halves must agree; generating
+// the PEM and the fingerprint from separate keys would make every such payload
+// invalid.  Generated once per test process; the key is never used to sign
+// anything here.
+inline const dqvn::crypto::Ed25519KeyPair&
+test_identity_key()
 {
     static const dqvn::crypto::Ed25519KeyPair key =
         dqvn::crypto::Ed25519KeyPair::generate();
-    static const std::string pem = key.public_key_pem();
+    return key;
+}
+
+// A valid Ed25519 public-key PEM, for the payload fields that must carry one
+// (a hello's publicKey).  The hello payload validators parse the field with the
+// same loader the handshake uses, so a placeholder string such as "key" is
+// refused.
+inline const std::string&
+test_public_key_pem()
+{
+    static const std::string pem = test_identity_key().public_key_pem();
     return pem;
+}
+
+// The wire fingerprint (KeyPair::fingerprint_wire()) of the key
+// test_public_key_pem() returns, for the payload fields that must carry one:
+// a hello's or discovery entry's publicKeyFingerprint, a qso_v1 or qsl_v1
+// `publicKeyFingerprint`, and a callsignSigningKey_v1's own field.  The
+// validators parse the field, so a placeholder string such as "key" is refused,
+// and for the payloads that also carry the key they recompute it and require a
+// match.
+inline const std::string&
+test_public_key_fingerprint()
+{
+    static const std::string fingerprint = test_identity_key().fingerprint_wire();
+    return fingerprint;
+}
+
+// Set the publicKey/publicKeyFingerprint pair on a payload that carries both
+// (a hello, a discovery entry, a callsign signing key) from `key`.  validate()
+// recomputes the fingerprint from the key and refuses a payload whose halves
+// disagree, so a test that builds such a payload must set both from one key.
+template <typename PayloadT>
+inline void
+set_public_key(PayloadT& payload, const dqvn::crypto::KeyPair& key)
+{
+    payload.publicKey = key.public_key_pem();
+    payload.publicKeyFingerprint = key.fingerprint_wire();
 }
 
 // The id of the receiver the frame builders below address their messages to.

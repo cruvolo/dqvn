@@ -78,10 +78,18 @@ immediately.
 - `qso_v1` payload type: `QsoPayload` in `lib/include/Message.h`, with
   `to_json()`/`from_json()`/`validate()` in `lib/src/Message.cpp`, registered in
   the `deserialize()` message-type factory.
+- `callsignSigningKey_v1` payload type: `CallsignSigningKeyPayload` in
+  `lib/include/Message.h`, same plumbing, broadcast semantics, and relayed with
+  the other broadcasts.  It publishes a station's callsign signing key (public
+  key PEM plus its wire fingerprint); a `qso_v1` names that key by fingerprint.
 - Submission generation: `Qso::create_submissions()` in `lib/src/Qso.cpp` builds
-  one flat `qso_v1` payload per timestamp bucket (matchHash, version, payload,
-  keypart, signature, publicKey).  It is byte-compatible with the POC today;
-  DQ15/T39 change the match string and payload, so that compatibility ends.
+  one flat `qso_v1` payload per timestamp bucket (matchHash, revision, payload,
+  keypart, signature, publicKeyFingerprint).  The callsign key itself is
+  published separately, once per batch, in a `callsignSigningKey_v1` message
+  (`CallsignSigningKeyPayload::from_keypair()`); the submission carries only the
+  key's wire fingerprint (`KeyPair::fingerprint_wire()`).  It is byte-compatible
+  with the POC except for that key indirection; DQ15/T39 change the match string
+  and payload, so that compatibility ends.
 - Normalization, validation, match strings, timestamp bucketing: `Qso.cpp`,
   `Timestamp.cpp`.  The match string is currently the five-field
   `call1|call2|band|mode|bucket_timestamp`; it has no crossband or satellite
@@ -237,7 +245,7 @@ error that implementation will run into.
   hash bucket is a list.  `lookup()` returns all records for a hash, and M6
   decides which pair (or which versions) forms a match.
 - Dedup key: what makes two records "the same submission"?  Recommendation:
-  (matchHash, version, callsign public key), with the payload bytes compared as a
+  (matchHash, revision, callsign key fingerprint), with the payload bytes compared as a
   tie-break, because the two sides of the same QSO publish complementary
   keyparts and must both be stored.  Deduping on matchHash alone would destroy
   the match.  State this explicitly in the document; it is the single easiest
@@ -334,8 +342,11 @@ What a node *can* check at submission time: message-level checks it already does
 (signature against the client's TOFU key, `seenBy`, TTL, nonce, dupes); payload
 structure (matchHash decodes to exactly 32 bytes, keypart to 32 bytes, the
 ciphertext field has `iv:ct:tag` with a 12-byte IV and 16-byte tag on decode,
-publicKey parses as an Ed25519 SubjectPublicKeyInfo PEM, signature decodes to 64
-bytes); the `version` is one it knows; size and rate bounds (DQ9).
+publicKeyFingerprint decodes to a 32-byte digest, signature decodes to 64
+bytes); the `revision` is one it knows; for the separate `callsignSigningKey_v1`
+message, that its publicKey parses as an Ed25519 SubjectPublicKeyInfo PEM and
+that its fingerprint matches the one the submission names; size and rate bounds
+(DQ9).
 
 What it *cannot* check: whether the callsign signature is valid (its payload
 bytes are encrypted); whether the Argon2id parameters match the year's ratchet

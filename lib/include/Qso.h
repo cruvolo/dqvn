@@ -143,7 +143,9 @@ namespace dqvn
         //       HashProfile::get_for_timestamp() for that bucket's timestamp
         //       (not the QSO timestamp, so a bucket window straddling a year
         //       boundary uses each year's own salt);
-        //   version  -- the QSO record version (0 for the current format);
+        //   revision -- the revision of the QSO's award data (0 for the
+        //       current format), not a version of the message or submission
+        //       format;
         //   payload  -- the AES-256-GCM wire payload (AesGcm::encrypt_b64())
         //       encrypting the QSO's my_call, their_call, utc_date, band,
         //       mode, and awards under the key SHA256(matchHash + "|" +
@@ -156,10 +158,13 @@ namespace dqvn
         //
         // The same payload bytes are signed once with `keypair`; every
         // submission carries the same "signature" (the URL-safe base64 of that
-        // signature) and "publicKey" (a SubjectPublicKeyInfo PEM via
-        // KeyPair::public_key_pem()), which lets the other side verify it.  For
-        // the same QSO the output is byte-compatible with the POC's
-        // create_submission().
+        // signature) and "publicKeyFingerprint" (KeyPair::fingerprint_wire()),
+        // which names the callsign signing key that lets the other side verify
+        // it.  The key itself does not travel here: it is published separately
+        // in a callsignSigningKey_v1 message (see
+        // CallsignSigningKeyPayload::from_keypair() in Message.h and
+        // protocol.md "Callsign signing key distribution"), and a node must
+        // already hold it when a submission naming its fingerprint arrives.
         //
         // The hashing context comes from the caller, not from defaults: the
         // bucket size and count (`num_buckets` submissions, one per bucket of

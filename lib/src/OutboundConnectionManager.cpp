@@ -793,16 +793,20 @@ OutboundConnectionManager::send_hello()
             nh->networkParams = network_params_;
             // The addresses we listen on, so the peer can dial us back.
             nh->listeningOn = listening_on_;
-            if (state_->keypair())
+            if (state_->keypair()) {
                 nh->publicKey = state_->keypair()->public_key_pem();
+                nh->publicKeyFingerprint = state_->keypair()->fingerprint_wire();
+            }
             payload = std::move(nh);
         } else {
             auto ch = std::make_unique<ClientHelloPayload>();
             ch->id = state_->id();
             ch->userAgent = userAgent_;
             ch->comment = state_->comment();
-            if (state_->keypair())
+            if (state_->keypair()) {
                 ch->publicKey = state_->keypair()->public_key_pem();
+                ch->publicKeyFingerprint = state_->keypair()->fingerprint_wire();
+            }
             payload = std::move(ch);
         }
 

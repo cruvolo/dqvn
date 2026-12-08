@@ -437,7 +437,7 @@ TcpServer::do_accept()
                                                              write_queue_max_frames_);
 
                 // Pass the broadcast relay callback so the connection can forward
-                // broadcast messages (qso_v1, qsl_v1) to other peers.
+                // broadcast messages (qso_v1, qsl_v1, callsignSigningKey_v1) to other peers.
                 if (relay_callback_)
                     conn->set_relay_callback(relay_callback_);
 

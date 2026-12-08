@@ -23,6 +23,8 @@
 
 #include "crypto/Ed25519KeyPair.h"
 
+#include "test_message_common.h"
+
 #include <cppunit/extensions/HelperMacros.h>
 
 namespace
@@ -42,11 +44,11 @@ namespace
     {
         auto qso = std::make_unique<dqvn::QsoPayload>();
         qso->matchHash = "match-hash";
-        qso->version = 1;
+        qso->revision = 1;
         qso->payload = "payload";
         qso->keypart = "keypart";
         qso->signature = "callsign-signature";
-        qso->publicKey = "callsign-public-key";
+        qso->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
         return dqvn::Message(std::move(qso), state, "*");
     }
 

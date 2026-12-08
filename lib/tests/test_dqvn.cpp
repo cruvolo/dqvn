@@ -57,6 +57,15 @@ json_escaped_public_key_pem()
     return nlohmann::json(dqvn_test::test_public_key_pem()).dump();
 }
 
+// The wire fingerprint of json_escaped_public_key_pem()'s key, rendered as a
+// JSON string literal.  A hello frame carries both, and validate() recomputes
+// the fingerprint from the key, so the two must come from the same key.
+static std::string
+json_escaped_public_key_fingerprint()
+{
+    return nlohmann::json(dqvn_test::test_public_key_fingerprint()).dump();
+}
+
 // ---- ComponentState -------------------------------------------------------
 
 class ComponentStateSuite : public CppUnit::TestFixture
@@ -280,6 +289,7 @@ class MessageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testValidateIncomingExpiresAtBound);
     CPPUNIT_TEST(testValidateIncomingPayloadInvalid);
     CPPUNIT_TEST(testValidatePayloads);
+    CPPUNIT_TEST(testCallsignSigningKeyPayload);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -328,6 +338,7 @@ public:
     void testValidateIncomingExpiresAtBound();
     void testValidateIncomingPayloadInvalid();
     void testValidatePayloads();
+    void testCallsignSigningKeyPayload();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(MessageSuite);
@@ -398,6 +409,7 @@ MessageSuite::testNodeHelloRoundTrip()
     payload->comment = "Hello from test";
     payload->listeningOn = {"tcp://1.2.3.4:16230"};
     payload->publicKey = state.keypair()->public_key_pem();
+    payload->publicKeyFingerprint = state.keypair()->fingerprint_wire();
     payload->networkParams = {{"bucketSize_min", 5}, {"numBuckets", 3}};
 
     const dqvn::Message msg(std::move(payload), state, "*");
@@ -432,6 +444,7 @@ MessageSuite::testClientHelloRoundTrip()
     payload->userAgent = "dqvn/0.3.0";
     payload->comment = "Client test";
     payload->publicKey = state.keypair()->public_key_pem();
+    payload->publicKeyFingerprint = state.keypair()->fingerprint_wire();
 
     const dqvn::Message msg(std::move(payload), state, "*");
     const std::string wire = msg.serialize();
@@ -740,6 +753,7 @@ MessageSuite::testVerifyAcceptsOmittedOptionalField()
         R"({"id":"N_nodeomit","userAgent":"dqvn/0.3.0",)"
         R"("listeningOn":["tcp://1.2.3.4:16230"],"publicKey":)"
         + json_escaped_public_key_pem()
+        + R"(,"publicKeyFingerprint":)" + json_escaped_public_key_fingerprint()
         + R"(,"networkParams":)" + dqvn_test::test_network_params().dump()
         + R"(})";
 
@@ -776,6 +790,7 @@ MessageSuite::testVerifyAcceptsDifferentKeyOrder()
         R"({"userAgent":"dqvn/0.3.0","id":"N_nodeorder",)"
         R"("listeningOn":["tcp://1.2.3.4:16230"],"publicKey":)"
         + json_escaped_public_key_pem()
+        + R"(,"publicKeyFingerprint":)" + json_escaped_public_key_fingerprint()
         + R"(,"networkParams":)" + dqvn_test::test_network_params().dump()
         + R"(})";
 
@@ -1242,11 +1257,11 @@ MessageSuite::testAllPayloadTypes()
         // QsoPayload
         auto p = std::make_unique<QsoPayload>();
         p->matchHash = "abcdef123456";
-        p->version = 1;
+        p->revision = 1;
         p->payload = "base64payload";
         p->keypart = "keyfragment";
         p->signature = "callsign-sig";
-        p->publicKey = "callsign-pubkey";
+        p->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
 
         const Message msg(std::move(p), state, "*");
         const Message parsed = Message::deserialize(msg.serialize());
@@ -1254,11 +1269,11 @@ MessageSuite::testAllPayloadTypes()
         const auto& qp = dynamic_cast<const QsoPayload&>(parsed.payload());
 
         CPPUNIT_ASSERT_EQUAL(std::string("abcdef123456"), qp.matchHash);
-        CPPUNIT_ASSERT_EQUAL(1, qp.version);
+        CPPUNIT_ASSERT_EQUAL(1, qp.revision);
         CPPUNIT_ASSERT_EQUAL(std::string("base64payload"), qp.payload);
         CPPUNIT_ASSERT_EQUAL(std::string("keyfragment"), qp.keypart);
         CPPUNIT_ASSERT_EQUAL(std::string("callsign-sig"), qp.signature);
-        CPPUNIT_ASSERT_EQUAL(std::string("callsign-pubkey"), qp.publicKey);
+        CPPUNIT_ASSERT_EQUAL(dqvn_test::test_public_key_fingerprint(), qp.publicKeyFingerprint);
     }
 
     {
@@ -1268,7 +1283,7 @@ MessageSuite::testAllPayloadTypes()
         SignedByEntry e;
         e.id = "N_node1";
         e.signature = "node-sig";
-        e.publicKey = "node-pubkey";
+        e.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
         p->signedBy.push_back(e);
         const Message msg(std::move(p), state, "*");
         const Message parsed = Message::deserialize(msg.serialize());
@@ -1279,7 +1294,7 @@ MessageSuite::testAllPayloadTypes()
         CPPUNIT_ASSERT_EQUAL(std::size_t(1), qp.signedBy.size());
         CPPUNIT_ASSERT_EQUAL(std::string("N_node1"), qp.signedBy[0].id);
         CPPUNIT_ASSERT_EQUAL(std::string("node-sig"), qp.signedBy[0].signature);
-        CPPUNIT_ASSERT_EQUAL(std::string("node-pubkey"), qp.signedBy[0].publicKey);
+        CPPUNIT_ASSERT_EQUAL(dqvn_test::test_public_key_fingerprint(), qp.signedBy[0].publicKeyFingerprint);
     }
 }
 
@@ -1296,6 +1311,7 @@ MessageSuite::testValidateIncomingValid()
     payload->comment = "Hello from test";
     payload->listeningOn = {"tcp://1.2.3.4:16230"};
     payload->publicKey = state.keypair()->public_key_pem();
+    payload->publicKeyFingerprint = state.keypair()->fingerprint_wire();
     payload->networkParams = dqvn_test::test_network_params();
 
     const Message msg(std::move(payload), state, "*");
@@ -1660,6 +1676,7 @@ MessageSuite::testValidateIncomingPayloadInvalid()
     payload->id = "";
     payload->userAgent = "dqvn/0.3.0";
     payload->publicKey = state.keypair()->public_key_pem();
+    payload->publicKeyFingerprint = state.keypair()->fingerprint_wire();
     payload->listeningOn = {"tcp://1.2.3.4:16230"};
 
     const Message msg(std::move(payload), state, "*");
@@ -1683,6 +1700,7 @@ MessageSuite::testValidatePayloads()
         p.userAgent = "ua";
         p.listeningOn = {"tcp://1.2.3.4:16230"};
         p.publicKey = dqvn_test::test_public_key_pem();
+        p.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
         p.networkParams = dqvn_test::test_network_params();
         CPPUNIT_ASSERT(p.validate().empty());
         p.id.clear();
@@ -1694,6 +1712,7 @@ MessageSuite::testValidatePayloads()
         ClientHelloPayload p;
         p.id = "C_client1";
         p.publicKey = dqvn_test::test_public_key_pem();
+        p.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
         CPPUNIT_ASSERT(p.validate().empty());
         p.id.clear();
         CPPUNIT_ASSERT(!p.validate().empty());
@@ -1765,7 +1784,8 @@ MessageSuite::testValidatePayloads()
         n2.listeningOn.push_back("tcp://5.6.7.8:16231");
         p.nodes.push_back(n2);
         CPPUNIT_ASSERT(!p.validate().empty());   // missing publicKey
-        n2.publicKey = "key";
+        n2.publicKey = dqvn_test::test_public_key_pem();
+        n2.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
         p.nodes.back() = n2;
         CPPUNIT_ASSERT(p.validate().empty());
         // node with publicKey must also have id
@@ -1797,9 +1817,9 @@ MessageSuite::testValidatePayloads()
         p.payload = "payload";
         p.keypart = "keypart";
         p.signature = "sig";
-        p.publicKey = "pubkey";
+        p.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
         CPPUNIT_ASSERT(p.validate().empty());
-        p.publicKey.clear();
+        p.publicKeyFingerprint.clear();
         CPPUNIT_ASSERT(!p.validate().empty());
     }
 
@@ -1812,10 +1832,68 @@ MessageSuite::testValidatePayloads()
         SignedByEntry e;
         e.id = "N_node1";
         e.signature = "sig";
-        e.publicKey = "key";
+        e.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
         p.signedBy.push_back(e);
         CPPUNIT_ASSERT(p.validate().empty());
         p.signedBy[0].id.clear();
         CPPUNIT_ASSERT(!p.validate().empty());
     }
+}
+
+// The callsignSigningKey_v1 payload: a broadcast that publishes a station's
+// callsign signing key, which a later qso_v1 references by fingerprint.  It
+// round-trips through the wire, has broadcast semantics, validates both the
+// key PEM and the fingerprint, and from_keypair() fills both fields from a
+// keypair.
+void
+MessageSuite::testCallsignSigningKeyPayload()
+{
+    using namespace dqvn;
+    const ComponentState state = make_test_state("N_nodekey");
+
+    CallsignSigningKeyPayload p;
+    p.publicKey = dqvn_test::test_public_key_pem();
+    p.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
+    CPPUNIT_ASSERT(p.semantics() == MessageSemantics::broadcast);
+    CPPUNIT_ASSERT(p.validate().empty());
+
+    const Message msg(std::make_unique<CallsignSigningKeyPayload>(p), state, "*");
+    const Message parsed = Message::deserialize(msg.serialize());
+    CPPUNIT_ASSERT_EQUAL(std::string("callsignSigningKey_v1"), parsed.header().msgType);
+    const auto& kp = dynamic_cast<const CallsignSigningKeyPayload&>(parsed.payload());
+    CPPUNIT_ASSERT_EQUAL(p.publicKey, kp.publicKey);
+    CPPUNIT_ASSERT_EQUAL(p.publicKeyFingerprint, kp.publicKeyFingerprint);
+    CPPUNIT_ASSERT(kp.validate().empty());
+
+    // validate() refuses an empty or malformed field: the key must parse as an
+    // Ed25519 PEM, and the fingerprint must be the base64 of a 32-byte digest.
+    CallsignSigningKeyPayload bad = p;
+    bad.publicKey.clear();
+    CPPUNIT_ASSERT(!bad.validate().empty());
+    bad = p;
+    bad.publicKey = "not a pem";
+    CPPUNIT_ASSERT(!bad.validate().empty());
+    bad = p;
+    bad.publicKeyFingerprint.clear();
+    CPPUNIT_ASSERT(!bad.validate().empty());
+    bad = p;
+    bad.publicKeyFingerprint = "not base64!";
+    CPPUNIT_ASSERT(!bad.validate().empty());
+    bad = p;
+    bad.publicKeyFingerprint = Base64::encode_urlsafe(std::vector<uint8_t>(16, 0x01));
+    CPPUNIT_ASSERT(!bad.validate().empty());   // 16 bytes, not 32
+    // A well-formed fingerprint of a different key: the validator recomputes
+    // the fingerprint from the key and requires the two to agree.
+    bad = p;
+    bad.publicKeyFingerprint = crypto::Ed25519KeyPair::generate().fingerprint_wire();
+    const std::string mismatch = bad.validate();
+    CPPUNIT_ASSERT(!mismatch.empty());
+    CPPUNIT_ASSERT(mismatch.find("does not match the publicKey") != std::string::npos);
+
+    // from_keypair() fills both fields from the keypair itself.
+    const crypto::Ed25519KeyPair key = crypto::Ed25519KeyPair::generate();
+    const CallsignSigningKeyPayload built = CallsignSigningKeyPayload::from_keypair(key);
+    CPPUNIT_ASSERT_EQUAL(key.public_key_pem(), built.publicKey);
+    CPPUNIT_ASSERT_EQUAL(key.fingerprint_wire(), built.publicKeyFingerprint);
+    CPPUNIT_ASSERT(built.validate().empty());
 }

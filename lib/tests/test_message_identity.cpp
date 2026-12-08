@@ -53,6 +53,7 @@ class MessageIdentitySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testMalformedSeenByRefused);
     CPPUNIT_TEST(testNodeHelloRequiresNodeId);
     CPPUNIT_TEST(testNodeHelloPublicKeyMustBeEd25519);
+    CPPUNIT_TEST(testHelloFingerprintMustMatchPublicKey);
     CPPUNIT_TEST(testHelloPublicKeyAlgorithmPolicyAgreesWithHandshake);
     CPPUNIT_TEST(testClientHelloRequiresClientId);
     CPPUNIT_TEST(testClientHelloPublicKeyMustBeEd25519);
@@ -70,6 +71,7 @@ public:
     void testMalformedSeenByRefused();
     void testNodeHelloRequiresNodeId();
     void testNodeHelloPublicKeyMustBeEd25519();
+    void testHelloFingerprintMustMatchPublicKey();
     void testHelloPublicKeyAlgorithmPolicyAgreesWithHandshake();
     void testClientHelloRequiresClientId();
     void testClientHelloPublicKeyMustBeEd25519();
@@ -131,7 +133,7 @@ MessageIdentitySuite::testDestWildcardAccepted()
     qso->payload = "encrypted-payload";
     qso->keypart = "key-fragment";
     qso->signature = "callsign-signature";
-    qso->publicKey = "callsign-public-key";
+    qso->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
     dqvn::Message msg(std::move(qso), state, "*");
     CPPUNIT_ASSERT_EQUAL(std::string("*"), msg.header().dest);
     CPPUNIT_ASSERT_NO_THROW(msg.validate_without_signature(test_receiver_id(), 3600));
@@ -259,6 +261,7 @@ MessageIdentitySuite::testNodeHelloRequiresNodeId()
     p.userAgent = "dqvn/0.3.0";
     p.listeningOn = {"tcp://1.2.3.4:16230"};
     p.publicKey = dqvn_test::test_public_key_pem();
+    p.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
     p.networkParams = dqvn_test::test_network_params();
 
     p.id = "N_node1";
@@ -286,6 +289,7 @@ MessageIdentitySuite::testClientHelloRequiresClientId()
     dqvn::ClientHelloPayload p;
     p.userAgent = "dqvn/0.3.0";
     p.publicKey = dqvn_test::test_public_key_pem();
+    p.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
 
     p.id = "C_client1";
     CPPUNIT_ASSERT(p.validate().empty());
@@ -315,6 +319,7 @@ MessageIdentitySuite::testNodeHelloPublicKeyMustBeEd25519()
     p.userAgent = "dqvn/0.3.0";
     p.listeningOn = {"tcp://1.2.3.4:16230"};
     p.publicKey = valid_pem;
+    p.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
     p.networkParams = dqvn_test::test_network_params();
     CPPUNIT_ASSERT(p.validate().empty());
 
@@ -376,6 +381,49 @@ MessageIdentitySuite::testNodeHelloPublicKeyMustBeEd25519()
 }
 
 void
+MessageIdentitySuite::testHelloFingerprintMustMatchPublicKey()
+{
+    // The fingerprint is recomputed from the key and must agree with the value
+    // on the wire.  A receiver that trusted the wire fingerprint alone would
+    // file a peer's key under a name the key does not have, so a mismatch is a
+    // refused payload -- whatever the fingerprint looks like.
+    dqvn::NodeHelloPayload p;
+    p.id = "N_node1";
+    p.userAgent = "dqvn/0.3.0";
+    p.listeningOn = {"tcp://1.2.3.4:16230"};
+    p.publicKey = dqvn_test::test_public_key_pem();
+    p.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
+    p.networkParams = dqvn_test::test_network_params();
+    CPPUNIT_ASSERT(p.validate().empty());
+
+    // A well-formed fingerprint that belongs to a different key.
+    const dqvn::crypto::Ed25519KeyPair other =
+        dqvn::crypto::Ed25519KeyPair::generate();
+    p.publicKeyFingerprint = other.fingerprint_wire();
+    const std::string mismatch = p.validate();
+    CPPUNIT_ASSERT_MESSAGE("a hello naming another key's fingerprint was accepted",
+                           !mismatch.empty());
+    CPPUNIT_ASSERT_MESSAGE("the refusal does not say the two disagree: " + mismatch,
+                           mismatch.find("does not match the publicKey")
+                               != std::string::npos);
+
+    // A fingerprint that is not even base64 is a mismatch too.
+    p.publicKeyFingerprint = "not base64!";
+    CPPUNIT_ASSERT(!p.validate().empty());
+
+    // The same refusal reaches the message path as ERR_PAYLOAD_INVALID.
+    p.publicKeyFingerprint = other.fingerprint_wire();
+    auto payload = std::make_unique<dqvn::NodeHelloPayload>(p);
+    dqvn::Message msg(std::move(payload), make_test_state("N_node1"), "*");
+    try {
+        msg.validate_without_signature(test_receiver_id(), 3600);
+        CPPUNIT_FAIL("a nodeHello_v1 with a mismatched fingerprint was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_PAYLOAD_INVALID, e.error());
+    }
+}
+
+void
 MessageIdentitySuite::testHelloPublicKeyAlgorithmPolicyAgreesWithHandshake()
 {
     // The hello payload validator and the handshake's key loaders must accept
@@ -401,7 +449,9 @@ MessageIdentitySuite::testHelloPublicKeyAlgorithmPolicyAgreesWithHandshake()
     // A valid Ed25519 SPKI PEM is an identity key: both hello types accept it.
     const std::string ed_pem = dqvn_test::test_public_key_pem();
     n.publicKey = ed_pem;
+    n.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
     c.publicKey = ed_pem;
+    c.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
     CPPUNIT_ASSERT_MESSAGE("node hello refused a valid Ed25519 key", n.validate().empty());
     CPPUNIT_ASSERT_MESSAGE("client hello refused a valid Ed25519 key", c.validate().empty());
 
@@ -452,6 +502,7 @@ MessageIdentitySuite::testClientHelloPublicKeyMustBeEd25519()
     p.id = "C_client1";
     p.userAgent = "dqvn/0.3.0";
     p.publicKey = dqvn_test::test_public_key_pem();
+    p.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
     CPPUNIT_ASSERT(p.validate().empty());
 
     // The client hello carries an identity key too, so it obeys the same
@@ -481,7 +532,8 @@ MessageIdentitySuite::testDiscoveryRespRequiresNodeIds()
     dqvn::NodeDiscoveryRespPayload p;
     dqvn::NodeInfo n;
     n.listeningOn = {"tcp://1.2.3.4:16230"};
-    n.publicKey = "key";
+    n.publicKey = dqvn_test::test_public_key_pem();
+    n.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
     n.id = "N_node1";
     p.nodes.push_back(n);
     CPPUNIT_ASSERT(p.validate().empty());

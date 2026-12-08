@@ -111,7 +111,7 @@ public:
 
     // Type for relaying broadcast messages to other peers.  The callback is
     // invoked from PeerConnection's established dispatch for messages that
-    // the node should relay (qso_v1, qsl_v1); the message has already been
+    // the node should relay (qso_v1, qsl_v1, callsignSigningKey_v1); the message has already been
     // prepared for the next hop, so the callback is const and only fans out.
     using RelayCallback = std::function<void(const Message& msg)>;
 

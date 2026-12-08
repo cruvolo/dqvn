@@ -28,11 +28,11 @@ namespace
         origin.set_keypair(signing_kp);
         auto qso = std::make_unique<dqvn::QsoPayload>();
         qso->matchHash = "match-hash";
-        qso->version = 1;
+        qso->revision = 1;
         qso->payload = "payload";
         qso->keypart = "keypart";
         qso->signature = "callsign-signature";
-        qso->publicKey = "callsign-public-key";
+        qso->publicKeyFingerprint = dqvn_node_test::test_public_key_fingerprint();
         dqvn::Message msg(std::move(qso), origin);
         msg.prepare_for_relay(relay_id);
         return msg.serialize();

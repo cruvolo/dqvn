@@ -248,6 +248,7 @@ namespace dqvn_ocm_test
         nh->id = state.id();
         nh->userAgent = user_agent;
         nh->publicKey = state.keypair()->public_key_pem();
+        nh->publicKeyFingerprint = state.keypair()->fingerprint_wire();
         // nodeHello_v1 requires a non-empty listeningOn list and a well-formed
         // networkParams object.
         nh->listeningOn = listening_on;

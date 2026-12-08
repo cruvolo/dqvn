@@ -34,6 +34,7 @@
 #include "Bytes.h"
 #include "Config.h"
 #include "HashProfile.h"
+#include "Message.h"
 #include "Qso.h"
 #include "Timestamp.h"
 #include "crypto/AesGcm.h"
@@ -1780,29 +1781,35 @@ QsoSubmissionSuite::testSubmissionStructure()
         CPPUNIT_ASSERT(sub.is_object());
         CPPUNIT_ASSERT(!sub.contains("hashedQsoVariants"));
         CPPUNIT_ASSERT(sub.contains("matchHash"));
-        CPPUNIT_ASSERT(sub.contains("version"));
+        CPPUNIT_ASSERT(sub.contains("revision"));
         CPPUNIT_ASSERT(sub.contains("payload"));
         CPPUNIT_ASSERT(sub.contains("keypart"));
         CPPUNIT_ASSERT(sub.contains("signature"));
-        CPPUNIT_ASSERT(sub.contains("publicKey"));
-        CPPUNIT_ASSERT_EQUAL(0, sub.at("version").get<int>());
+        CPPUNIT_ASSERT(sub.contains("publicKeyFingerprint"));
+        CPPUNIT_ASSERT_EQUAL(0, sub.at("revision").get<int>());
     }
 
-    // publicKey and signature are identical in every submission: they cover
-    // the one payload all buckets encrypt.
-    const std::string pub_pem = subs1.at(0).at("publicKey").get<std::string>();
+    // The callsign key fingerprint and the signature are identical in every
+    // submission: they cover the one payload all buckets encrypt.
+    const std::string key_fp =
+        subs1.at(0).at("publicKeyFingerprint").get<std::string>();
     const std::string sig_b64 = subs1.at(0).at("signature").get<std::string>();
     for (const nlohmann::json& sub : subs1) {
-        CPPUNIT_ASSERT_EQUAL(pub_pem, sub.at("publicKey").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(key_fp,
+                             sub.at("publicKeyFingerprint").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(sig_b64, sub.at("signature").get<std::string>());
     }
 
-    // publicKey is the keypair's SPKI PEM, exactly the form the POC publishes.
-    CPPUNIT_ASSERT_EQUAL(kp.public_key_pem(), pub_pem);
-    CPPUNIT_ASSERT_EQUAL(ed25519_public_pem(kp.public_key()), pub_pem);
-    const std::string begin_marker = "-----BEGIN PUBLIC KEY-----";
-    CPPUNIT_ASSERT(pub_pem.compare(0, begin_marker.size(), begin_marker) == 0);
-    CPPUNIT_ASSERT(pub_pem.find("-----END PUBLIC KEY-----") != std::string::npos);
+    // The fingerprint is the keypair's wire fingerprint -- the URL-safe base64
+    // of the SHA-256 of its raw public key -- and it matches the key the
+    // callsignSigningKey_v1 message publishes for the same keypair.
+    CPPUNIT_ASSERT_EQUAL(kp.fingerprint_wire(), key_fp);
+    CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(43), key_fp.size());
+    check_urlsafe(key_fp);
+    const dqvn::CallsignSigningKeyPayload signing_key =
+        dqvn::CallsignSigningKeyPayload::from_keypair(kp);
+    CPPUNIT_ASSERT_EQUAL(signing_key.publicKeyFingerprint, key_fp);
+    CPPUNIT_ASSERT_EQUAL(kp.public_key_pem(), signing_key.publicKey);
 
     // The Ed25519 signature of the payload is 64 bytes: 86 URL-safe base64
     // chars without padding.
@@ -1883,15 +1890,19 @@ QsoSubmissionSuite::testNormalizesBeforeSubmit()
     CPPUNIT_ASSERT_EQUAL(std::string("40m"), q.band());
     CPPUNIT_ASSERT_EQUAL(std::string("SSB"), q.mode());
 
-    // The signature verifies against the published public key over the exact
-    // payload bytes the submissions encrypt.
+    // The submission names the callsign key by fingerprint; the key itself
+    // travels in a callsignSigningKey_v1 message.  Build that message from the
+    // signing keypair and verify the signature against the key it publishes.
+    const dqvn::CallsignSigningKeyPayload signing_key =
+        dqvn::CallsignSigningKeyPayload::from_keypair(kp);
+    CPPUNIT_ASSERT_EQUAL(signing_key.publicKeyFingerprint,
+                         sub.at("publicKeyFingerprint").get<std::string>());
     const std::vector<uint8_t> payload_bytes =
         dqvn::Bytes::from_string(expected_payload(q).dump());
     const std::vector<uint8_t> sig =
         dqvn::Base64::decode(sub.at("signature").get<std::string>());
     dqvn::crypto::Ed25519KeyPair pub =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(
-            sub.at("publicKey").get<std::string>());
+        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(signing_key.publicKey);
     CPPUNIT_ASSERT(pub.verify(sig, payload_bytes));
 
     // Every bucket's submission is signed by the same key over the same bytes,
@@ -1968,16 +1979,22 @@ QsoSubmissionSuite::testMatchingPairCollidesAndDecrypts()
     CPPUNIT_ASSERT_EQUAL(std::string("NY"),
                          j_b.at("awards").at("state").get<std::string>());
 
-    // Each side's signature verifies against its published public key over its
-    // own decrypted payload bytes.
+    // Each side's signature verifies against the callsign key it published (in
+    // a callsignSigningKey_v1 message) over its own decrypted payload bytes.
+    const dqvn::CallsignSigningKeyPayload signing_a =
+        dqvn::CallsignSigningKeyPayload::from_keypair(key_a);
+    const dqvn::CallsignSigningKeyPayload signing_b =
+        dqvn::CallsignSigningKeyPayload::from_keypair(key_b);
+    CPPUNIT_ASSERT_EQUAL(signing_a.publicKeyFingerprint,
+                         subs_a.at(0).at("publicKeyFingerprint").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(signing_b.publicKeyFingerprint,
+                         subs_b.at(0).at("publicKeyFingerprint").get<std::string>());
     dqvn::crypto::Ed25519KeyPair pub_a =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(
-            subs_a.at(0).at("publicKey").get<std::string>());
+        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(signing_a.publicKey);
     CPPUNIT_ASSERT(pub_a.verify(
         dqvn::Base64::decode(subs_a.at(0).at("signature").get<std::string>()), payload_a));
     dqvn::crypto::Ed25519KeyPair pub_b =
-        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(
-            subs_b.at(0).at("publicKey").get<std::string>());
+        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(signing_b.publicKey);
     CPPUNIT_ASSERT(pub_b.verify(
         dqvn::Base64::decode(subs_b.at(0).at("signature").get<std::string>()), payload_b));
 }
@@ -2001,16 +2018,19 @@ QsoSubmissionSuite::testRsaSubmission()
     }
     const nlohmann::json& sub = subs.at(0);
 
-    // The published key is the RSA SPKI PEM, and the signature verifies over
-    // the exact payload bytes.
-    const std::string pub_pem = sub.at("publicKey").get<std::string>();
-    CPPUNIT_ASSERT_EQUAL(rsa_public_pem(kp.public_key()), pub_pem);
+    // The callsign key published in a callsignSigningKey_v1 message is the RSA
+    // SPKI PEM, and the signature verifies over the exact payload bytes.
+    const dqvn::CallsignSigningKeyPayload signing_key =
+        dqvn::CallsignSigningKeyPayload::from_keypair(kp);
+    CPPUNIT_ASSERT_EQUAL(rsa_public_pem(kp.public_key()), signing_key.publicKey);
+    CPPUNIT_ASSERT_EQUAL(signing_key.publicKeyFingerprint,
+                         sub.at("publicKeyFingerprint").get<std::string>());
     const std::vector<uint8_t> payload_bytes =
         dqvn::Bytes::from_string(expected_payload(q).dump());
     const std::vector<uint8_t> sig =
         dqvn::Base64::decode(sub.at("signature").get<std::string>());
     dqvn::crypto::RsaKeyPair pub =
-        dqvn::crypto::RsaKeyPair::load_public_key_pem(pub_pem);
+        dqvn::crypto::RsaKeyPair::load_public_key_pem(signing_key.publicKey);
     CPPUNIT_ASSERT(pub.verify(sig, payload_bytes));
 }
 

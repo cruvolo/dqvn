@@ -575,13 +575,16 @@ namespace dqvn
         // Sign the exact payload bytes the network will see after decryption.
         const std::vector<uint8_t> signature = keypair.sign(payload_bytes);
 
-        // The QSO record version stamped into each qso_v1 payload.  The field
-        // exists so a newer format can supersede an older record for the same
-        // match hash; only version 0 is defined so far.
-        constexpr int kQsoVersion = 0;
+        // The QSO award-data revision stamped into each qso_v1 payload.  The
+        // field exists so a newer revision can supersede an older record for
+        // the same match hash; only revision 0 is defined so far.
+        constexpr int kQsoRevision = 0;
 
         const std::string signature_b64 = Base64::encode_urlsafe(signature);
-        const std::string public_key_pem = keypair.public_key_pem();
+        // The callsign signing key is published separately in a
+        // callsignSigningKey_v1 message; a submission names it only by the
+        // wire fingerprint of its public key.
+        const std::string public_key_fingerprint = keypair.fingerprint_wire();
 
         std::vector<nlohmann::json> submissions;
         const std::vector<MatchString> matches = match_strings(num_buckets, minutes_per_bucket);
@@ -615,14 +618,15 @@ namespace dqvn
                 (my_call_ < their_call_) ? keyfrag1 : keyfrag2;
 
             // A flat qso_v1 payload: the per-bucket fields alongside the QSO's
-            // signature and public key (identical in every submission).
+            // signature and callsign key fingerprint (identical in every
+            // submission).
             nlohmann::json submission;
             submission["matchHash"] = match_hash_b64;
-            submission["version"] = kQsoVersion;
+            submission["revision"] = kQsoRevision;
             submission["payload"] = encrypted_payload;
             submission["keypart"] = Base64::encode_urlsafe(keypart);
             submission["signature"] = signature_b64;
-            submission["publicKey"] = public_key_pem;
+            submission["publicKeyFingerprint"] = public_key_fingerprint;
             submissions.push_back(std::move(submission));
         }
 

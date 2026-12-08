@@ -454,37 +454,90 @@ invalid_msg_id_detail(const std::string& value)
            + " printable ASCII characters other than '|')";
 }
 
-// The detail for a hello publicKey that failed validation: names the message
-// type, reports why the PEM cannot be used, and states the algorithm rule, so
-// the log says both what was wrong and what a hello must carry.
+// The detail for a payload that carries a public key and its wire fingerprint
+// side by side (a hello, a discovery entry, a callsign signing key) and failed
+// validation: names the message type and the field at fault, and states the
+// algorithm rule, so a log says both what was wrong and what the message must
+// carry.
+//
+// The key and the fingerprint must agree, and the check is the receiver's, not
+// the sender's: the PEM is loaded, the key's algorithm is tested, and the
+// fingerprint is recomputed from the loaded key and compared with the value on
+// the wire.  A key that cannot be loaded, a fingerprint that cannot be computed
+// from it, and a mismatch are all refused -- a receiver that trusted the wire
+// fingerprint alone would file a peer's key under a name the key does not have,
+// and a peer that later presents the real key for that fingerprint would be
+// rejected, or worse, a forged fingerprint would shadow a real key.
 //
 // Ed25519 is the only identity algorithm: node keys, client keys, and callsign
 // keys are all Ed25519 SPKI PEMs.  RSA keys exist for LoTW certificates only
-// and are never an identity key, so an RSA PEM in a hello is as invalid as an
-// empty one.  The check parses with the algorithm-agnostic loader the handshake
-// uses and tests the parsed key's algorithm() against crypto::kIdentityAlgorithm,
+// and are never an identity key, so an RSA PEM here is as invalid as an empty
+// one.  The check parses with the algorithm-agnostic loader the handshake uses
+// and tests the parsed key's algorithm() against crypto::kIdentityAlgorithm,
 // the shared value that says what may be an identity key, so validation cannot
 // accept an algorithm that the signature check would later refuse (task 33).
 // The loader throws std::invalid_argument for an algorithm it does not
 // implement and std::runtime_error for a PEM libcrypto cannot parse at all; a
 // well-formed PEM of another implemented algorithm (RSA) parses and is refused
 // by the algorithm test instead.
+//
+// Returns an empty string when the pair is consistent.
 std::string
-invalid_hello_public_key_detail(const char* msg_type, const std::string& pem)
+invalid_public_key_pair_detail(const char* msg_type,
+                               const std::string& pem,
+                               const std::string& fingerprint)
 {
     const std::string field = std::string(msg_type) + ": publicKey";
     if (pem.empty())
         return field + " is empty";
     const std::string rule = " (Ed25519 is the only identity algorithm; RSA is "
                              "for LoTW certificates only): ";
+    std::unique_ptr<crypto::KeyPair> key;
     try {
-        const std::unique_ptr<crypto::KeyPair> key =
-            crypto::KeyPair::load_public_key_pem(pem);
-        if (key->algorithm() != crypto::kIdentityAlgorithm)
-            return field + " is not a valid Ed25519 public key PEM" + rule
-                   + "the key is a " + key->algorithm() + " key";
+        key = crypto::KeyPair::load_public_key_pem(pem);
     } catch (const std::exception& e) {
         return field + " is not a valid Ed25519 public key PEM" + rule + e.what();
+    }
+    if (key->algorithm() != crypto::kIdentityAlgorithm)
+        return field + " is not a valid Ed25519 public key PEM" + rule
+               + "the key is a " + key->algorithm() + " key";
+
+    const std::string fp_field = std::string(msg_type) + ": publicKeyFingerprint";
+    if (fingerprint.empty())
+        return fp_field + " is empty";
+    std::string computed;
+    try {
+        computed = key->fingerprint_wire();
+    } catch (const std::exception& e) {
+        return fp_field + " cannot be computed from the publicKey: " + e.what();
+    }
+    if (computed != fingerprint)
+        return fp_field + " \"" + render_untrusted(fingerprint)
+               + "\" does not match the publicKey (its fingerprint is \""
+               + render_untrusted(computed) + "\")";
+    return "";
+}
+
+// The detail for a wire `publicKeyFingerprint` field that is not a usable key
+// fingerprint: names the message type and field, and reports why the value
+// cannot be one.  A fingerprint is the URL-safe base64 of a 32-byte SHA-256
+// digest (KeyPair::fingerprint_wire()), the form the protocol's
+// `publicKeyFingerprint` fields carry, so the check is the same parse a
+// receiver performs when it resolves the fingerprint back to a key.  Empty is
+// reported as empty; the parse itself only establishes the shape, not that a
+// key with that fingerprint was ever published.
+std::string
+invalid_fingerprint_detail(const char* msg_type,
+                           const char* field,
+                           const std::string& fingerprint)
+{
+    const std::string label = std::string(msg_type) + ": " + field;
+    if (fingerprint.empty())
+        return label + " is empty";
+    try {
+        crypto::KeyPair::fingerprint_bytes_from_wire(fingerprint);
+    } catch (const std::exception& e) {
+        return label + " is not a valid key fingerprint: " + e.what();
     }
     return "";
 }
@@ -629,6 +682,7 @@ NodeHelloPayload::to_json() const
     j["comment"] = comment;
     j["listeningOn"] = listeningOn;
     j["publicKey"] = publicKey;
+    j["publicKeyFingerprint"] = publicKeyFingerprint;
     j["shardBitmask"] = shardBitmask;
     j["shardValue"] = shardValue;
     if (!networkParams.is_null())
@@ -645,6 +699,7 @@ NodeHelloPayload::from_json(const nlohmann::json& j)
         comment = opt_string(j, "comment");
         listeningOn = j.at("listeningOn").get<std::vector<std::string>>();
         publicKey = j.at("publicKey").get<std::string>();
+        publicKeyFingerprint = j.at("publicKeyFingerprint").get<std::string>();
         shardBitmask = opt_integer<uint16_t>(j,
                                              "shardBitmask",
                                              "nodeHello_v1 payload \"shardBitmask\"",
@@ -668,7 +723,8 @@ NodeHelloPayload::validate() const
 {
     if (id.empty())
         return "nodeHello_v1: id is empty";
-    const std::string key_error = invalid_hello_public_key_detail("nodeHello_v1", publicKey);
+    const std::string key_error =
+        invalid_public_key_pair_detail("nodeHello_v1", publicKey, publicKeyFingerprint);
     if (!key_error.empty())
         return key_error;
     if (listeningOn.empty())
@@ -702,6 +758,7 @@ ClientHelloPayload::to_json() const
     j["userAgent"] = userAgent;
     j["comment"] = comment;
     j["publicKey"] = publicKey;
+    j["publicKeyFingerprint"] = publicKeyFingerprint;
     return j;
 }
 
@@ -713,6 +770,7 @@ ClientHelloPayload::from_json(const nlohmann::json& j)
         userAgent = j.at("userAgent").get<std::string>();
         comment = opt_string(j, "comment");
         publicKey = j.at("publicKey").get<std::string>();
+        publicKeyFingerprint = j.at("publicKeyFingerprint").get<std::string>();
     } catch (const nlohmann::json::type_error& e) {
         throw ProtocolException(ERR_BAD_FIELD, std::string("clientHello_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
@@ -725,7 +783,8 @@ ClientHelloPayload::validate() const
 {
     if (id.empty())
         return "clientHello_v1: id is empty";
-    const std::string key_error = invalid_hello_public_key_detail("clientHello_v1", publicKey);
+    const std::string key_error =
+        invalid_public_key_pair_detail("clientHello_v1", publicKey, publicKeyFingerprint);
     if (!key_error.empty())
         return key_error;
     // A client hello may only claim a client id, for the same reason a node
@@ -963,6 +1022,8 @@ NodeInfo::to_json() const
         j["comment"] = comment;
     if (!publicKey.empty())
         j["publicKey"] = publicKey;
+    if (!publicKeyFingerprint.empty())
+        j["publicKeyFingerprint"] = publicKeyFingerprint;
     j["shardBitmask"] = shardBitmask;
     j["shardValue"] = shardValue;
     return j;
@@ -978,6 +1039,7 @@ NodeInfo::from_json(const nlohmann::json& j)
         n.comment = opt_string(j, "comment");
         n.listeningOn = j.at("listeningOn").get<std::vector<std::string>>();
         n.publicKey = opt_string(j, "publicKey");
+        n.publicKeyFingerprint = opt_string(j, "publicKeyFingerprint");
         n.shardBitmask = opt_integer<uint16_t>(j,
                                                "shardBitmask",
                                                "nodeDiscoveryResp_v1 node \"shardBitmask\"",
@@ -1035,6 +1097,17 @@ NodeDiscoveryRespPayload::validate() const
             return "nodeDiscoveryResp_v1: node has publicKey but no id";
         if (!n.id.empty() && n.publicKey.empty())
             return "nodeDiscoveryResp_v1: node has id but no publicKey";
+        // The key and its fingerprint travel together: an entry that names a
+        // key must name the fingerprint that key has, and one with no key must
+        // not name a fingerprint at all.
+        if (!n.publicKey.empty()) {
+            const std::string pair_error = invalid_public_key_pair_detail(
+                "nodeDiscoveryResp_v1", n.publicKey, n.publicKeyFingerprint);
+            if (!pair_error.empty())
+                return pair_error;
+        } else if (!n.publicKeyFingerprint.empty()) {
+            return "nodeDiscoveryResp_v1: node has publicKeyFingerprint but no publicKey";
+        }
         // A discovery response advertises nodes, so an id it carries must be
         // a node id; a client id here would seed a peer cache with a client.
         if (!n.id.empty() && !is_valid_node_id(n.id))
@@ -1121,6 +1194,53 @@ SubscribeRespPayload::validate() const
 }
 
 // ---------------------------------------------------------------------------
+// CallsignSigningKeyPayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+CallsignSigningKeyPayload::to_json() const
+{
+    nlohmann::json j;
+    j["publicKey"] = publicKey;
+    j["publicKeyFingerprint"] = publicKeyFingerprint;
+    return j;
+}
+
+void
+CallsignSigningKeyPayload::from_json(const nlohmann::json& j)
+{
+    try {
+        publicKey = j.at("publicKey").get<std::string>();
+        publicKeyFingerprint = j.at("publicKeyFingerprint").get<std::string>();
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(ERR_BAD_FIELD,
+                                std::string("callsignSigningKey_v1 payload bad field: ") + e.what());
+    } catch (const nlohmann::json::exception& e) {
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON,
+                                std::string("callsignSigningKey_v1 payload: ") + e.what());
+    }
+}
+
+std::string
+CallsignSigningKeyPayload::validate() const
+{
+    // The key and its fingerprint must agree, exactly as in a hello: the PEM is
+    // loaded, and the fingerprint is recomputed from the loaded key and
+    // compared with the value on the wire.
+    return invalid_public_key_pair_detail("callsignSigningKey_v1", publicKey,
+                                          publicKeyFingerprint);
+}
+
+CallsignSigningKeyPayload
+CallsignSigningKeyPayload::from_keypair(const crypto::KeyPair& keypair)
+{
+    CallsignSigningKeyPayload payload;
+    payload.publicKey = keypair.public_key_pem();
+    payload.publicKeyFingerprint = keypair.fingerprint_wire();
+    return payload;
+}
+
+// ---------------------------------------------------------------------------
 // QsoPayload
 // ---------------------------------------------------------------------------
 
@@ -1130,11 +1250,11 @@ QsoPayload::to_json() const
 {
     nlohmann::json j;
     j["matchHash"] = matchHash;
-    j["version"] = version;
+    j["revision"] = revision;
     j["payload"] = payload;
     j["keypart"] = keypart;
     j["signature"] = signature;
-    j["publicKey"] = publicKey;
+    j["publicKeyFingerprint"] = publicKeyFingerprint;
     return j;
 }
 
@@ -1143,11 +1263,11 @@ QsoPayload::from_json(const nlohmann::json& j)
 {
     try {
         matchHash = j.at("matchHash").get<std::string>();
-        version = opt_integer<int>(j, "version", "qso_v1 payload: \"version\"", 0);
+        revision = opt_integer<int>(j, "revision", "qso_v1 payload: \"revision\"", 0);
         payload = j.at("payload").get<std::string>();
         keypart = j.at("keypart").get<std::string>();
         signature = j.at("signature").get<std::string>();
-        publicKey = j.at("publicKey").get<std::string>();
+        publicKeyFingerprint = j.at("publicKeyFingerprint").get<std::string>();
     } catch (const nlohmann::json::type_error& e) {
         throw ProtocolException(ERR_BAD_FIELD, std::string("qso_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
@@ -1167,15 +1287,14 @@ QsoPayload::validate() const
         return "qso_v1: keypart is empty";
     if (signature.empty())
         return "qso_v1: signature is empty";
-    if (publicKey.empty())
-        return "qso_v1: publicKey is empty";
+    if (publicKeyFingerprint.empty())
+        return "qso_v1: publicKeyFingerprint is empty";
     // semantic validation:
     // TODO: verify base64 decodes properly
     // TODO: verify keyPart size, hash size
-    // TODO: verify publicKey is valid
     // TODO: verify structure of payload (GCM tags, etc.)
     // TODO: verify signature length??  is this constant?
-    return "";
+    return invalid_fingerprint_detail("qso_v1", "publicKeyFingerprint", publicKeyFingerprint);
 }
 
 // ---------------------------------------------------------------------------
@@ -1188,7 +1307,7 @@ SignedByEntry::to_json() const
     nlohmann::json j;
     j["id"] = id;
     j["signature"] = signature;
-    j["publicKey"] = publicKey;
+    j["publicKeyFingerprint"] = publicKeyFingerprint;
     return j;
 }
 
@@ -1199,7 +1318,7 @@ SignedByEntry::from_json(const nlohmann::json& j)
     try {
         e.id = j.at("id").get<std::string>();
         e.signature = j.at("signature").get<std::string>();
-        e.publicKey = j.at("publicKey").get<std::string>();
+        e.publicKeyFingerprint = j.at("publicKeyFingerprint").get<std::string>();
     } catch (const nlohmann::json::type_error& ex) {
         throw ProtocolException(ERR_BAD_FIELD, std::string("qsl_v1 signedBy entry bad field: ") + ex.what());
     } catch (const nlohmann::json::exception& ex) {
@@ -1254,8 +1373,11 @@ QslPayload::validate() const
             return "qsl_v1: signedBy entry has empty id";
         if (e.signature.empty())
             return "qsl_v1: signedBy entry has empty signature";
-        if (e.publicKey.empty())
-            return "qsl_v1: signedBy entry has empty publicKey";
+        const std::string fingerprint_error =
+            invalid_fingerprint_detail("qsl_v1", "signedBy entry publicKeyFingerprint",
+                                       e.publicKeyFingerprint);
+        if (!fingerprint_error.empty())
+            return fingerprint_error;
     }
     return "";
 }
@@ -1292,6 +1414,8 @@ payload_factory(const std::string& msg_type)
         return std::make_unique<SubscribeReqPayload>();
     if (msg_type == "subscribeResp_v1")
         return std::make_unique<SubscribeRespPayload>();
+    if (msg_type == "callsignSigningKey_v1")
+        return std::make_unique<CallsignSigningKeyPayload>();
     if (msg_type == "qso_v1")
         return std::make_unique<QsoPayload>();
     if (msg_type == "qsl_v1")

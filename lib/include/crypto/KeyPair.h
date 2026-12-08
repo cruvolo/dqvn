@@ -126,6 +126,16 @@ namespace dqvn::crypto
         std::string fingerprint_long() const;
         uint64_t fingerprint_int() const;
 
+        // The full fingerprint as it travels on the wire: the URL-safe base64
+        // (RFC 4648 section 5, no padding) of fingerprint_bytes(), 43
+        // characters.  This is the form the protocol's `publicKeyFingerprint`
+        // fields carry (protocol.md), and it is the same encoding matchHash
+        // uses for its 32-byte digest, so a fingerprint and a match hash read
+        // alike on the wire.  fingerprint() and fingerprint_long() remain the
+        // human-readable hex renderings for logs and cache keys; only this one
+        // is a wire format, so a change to it is a protocol change.
+        std::string fingerprint_wire() const;
+
         // The full SHA-256 fingerprint as a 32-byte buffer.  Each subclass
         // hashes its own raw public-key form and caches the result.
         virtual std::vector<uint8_t> fingerprint_bytes() const = 0;
@@ -150,6 +160,14 @@ namespace dqvn::crypto
         // Throws std::invalid_argument when the text is too long, too short, or
         // not hexadecimal; an empty string is too short.
         static std::vector<uint8_t> fingerprint_bytes_from_string(const std::string& fingerprint);
+
+        // Parse a fingerprint_wire() string (the URL-safe base64 of the full
+        // digest, 43 characters) back to the 32-byte value that
+        // fingerprint_bytes() returns.  The inverse of fingerprint_wire(), and
+        // the check a receiver applies to a wire `publicKeyFingerprint` field.
+        // Throws std::invalid_argument when the text is not base64 or does not
+        // decode to exactly 32 bytes.
+        static std::vector<uint8_t> fingerprint_bytes_from_wire(const std::string& fingerprint);
 
         // --- algorithm-agnostic PEM loaders ----------------------------------
 

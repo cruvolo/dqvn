@@ -221,7 +221,7 @@ is_base64url(const std::string& s)
 // A valid submission document parsed from the client's stdout: a JSON array of
 // three flat qso_v1 payloads (one per timestamp bucket), each with a URL-safe
 // base64 matchHash, an AES payload of the form iv:ciphertext:tag, a keypart,
-// and the Ed25519 signature and SPKI PEM public key.
+// the Ed25519 signature, and the callsign signing key's wire fingerprint.
 void
 check_submission_shape(const nlohmann::json& subs)
 {
@@ -234,8 +234,8 @@ check_submission_shape(const nlohmann::json& subs)
         CPPUNIT_ASSERT(!sub.contains("hashedQsoVariants"));
         CPPUNIT_ASSERT(sub.contains("matchHash"));
         CPPUNIT_ASSERT(is_base64url(sub["matchHash"].get<std::string>()));
-        CPPUNIT_ASSERT(sub.contains("version"));
-        CPPUNIT_ASSERT_EQUAL(0, sub["version"].get<int>());
+        CPPUNIT_ASSERT(sub.contains("revision"));
+        CPPUNIT_ASSERT_EQUAL(0, sub["revision"].get<int>());
         CPPUNIT_ASSERT(sub.contains("payload"));
         CPPUNIT_ASSERT(sub.contains("keypart"));
         CPPUNIT_ASSERT(is_base64url(sub["keypart"].get<std::string>()));
@@ -255,9 +255,13 @@ check_submission_shape(const nlohmann::json& subs)
                              sub["signature"].get<std::string>().size());
         CPPUNIT_ASSERT(is_base64url(sub["signature"].get<std::string>()));
 
-        CPPUNIT_ASSERT(sub.contains("publicKey"));
-        CPPUNIT_ASSERT(contains(sub["publicKey"].get<std::string>(),
-                                "-----BEGIN PUBLIC KEY-----"));
+        // The callsign key travels in a separate callsignSigningKey_v1
+        // message; the submission names it by the URL-safe base64 fingerprint
+        // of its public key (43 chars for a 32-byte SHA-256 digest).
+        CPPUNIT_ASSERT(sub.contains("publicKeyFingerprint"));
+        CPPUNIT_ASSERT(is_base64url(sub["publicKeyFingerprint"].get<std::string>()));
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(43),
+                             sub["publicKeyFingerprint"].get<std::string>().size());
     }
 }
 
@@ -557,10 +561,12 @@ public:
         CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), a.size());
         CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), b.size());
 
-        // matchHash, keypart, signature, and publicKey are deterministic.
+        // matchHash, keypart, signature, and the key fingerprint are
+        // deterministic.
         for (size_t i = 0; i < 3; ++i) {
             CPPUNIT_ASSERT_EQUAL(a[i]["signature"], b[i]["signature"]);
-            CPPUNIT_ASSERT_EQUAL(a[i]["publicKey"], b[i]["publicKey"]);
+            CPPUNIT_ASSERT_EQUAL(a[i]["publicKeyFingerprint"],
+                                 b[i]["publicKeyFingerprint"]);
             CPPUNIT_ASSERT_EQUAL(a[i]["matchHash"], b[i]["matchHash"]);
             CPPUNIT_ASSERT_EQUAL(a[i]["keypart"], b[i]["keypart"]);
         }
@@ -628,10 +634,11 @@ public:
         CPPUNIT_ASSERT_MESSAGE("no shared matchHash between the two sides",
                                !common.empty());
 
-        // The keys are different, so each side's keypart/signature/publicKey
-        // differ; only the hashes collide.
+        // The keys are different, so each side's keypart, signature, and key
+        // fingerprint differ; only the hashes collide.
         CPPUNIT_ASSERT(sub_a[0]["signature"] != sub_b[0]["signature"]);
-        CPPUNIT_ASSERT(sub_a[0]["publicKey"] != sub_b[0]["publicKey"]);
+        CPPUNIT_ASSERT(sub_a[0]["publicKeyFingerprint"]
+                       != sub_b[0]["publicKeyFingerprint"]);
     }
 
     void testGoldenValues()
@@ -1149,6 +1156,7 @@ serve_subscribe_request(dqvn_test::TcpListener& listener,
     nh->id = fake_node_id;
     nh->userAgent = "fake-node";
     nh->publicKey = kp.public_key_pem();
+    nh->publicKeyFingerprint = kp.fingerprint_wire();
     nh->listeningOn.push_back("127.0.0.1:" + std::to_string(fake_port));
     nh->networkParams = nlohmann::json::object();
     nh->networkParams["name"] = "test";
@@ -1529,6 +1537,7 @@ FakeNode::serve(std::vector<dqvn::NodeInfo> peers)
         hello->id = state_.id();
         hello->userAgent = "dqvn-client-test-fake-node";
         hello->publicKey = state_.keypair()->public_key_pem();
+        hello->publicKeyFingerprint = state_.keypair()->fingerprint_wire();
         hello->listeningOn.push_back("127.0.0.1:"
                                      + std::to_string(listener_.port()));
         hello->networkParams = network_params_;
@@ -1924,6 +1933,9 @@ ShowPeersSuite::testNodeReportedPeersLearnFromTheNode()
     advertised.userAgent = "advertised-agent";
     advertised.publicKey =
         dqvn::crypto::Ed25519KeyPair::generate().public_key_pem();
+    advertised.publicKeyFingerprint =
+        dqvn::crypto::KeyPair::load_public_key_pem(advertised.publicKey)
+            ->fingerprint_wire();
     advertised.listeningOn.push_back("127.0.0.1:"
                                      + std::to_string(advertised_port));
 

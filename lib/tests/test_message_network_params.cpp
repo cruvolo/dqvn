@@ -41,6 +41,7 @@
 using dqvn_test::make_signed_frame;
 using dqvn_test::make_test_state;
 using dqvn_test::test_network_params;
+using dqvn_test::test_public_key_fingerprint;
 using dqvn_test::test_public_key_pem;
 using dqvn_test::test_receiver_id;
 
@@ -57,6 +58,7 @@ valid_hello_for(const std::string& id)
     p.userAgent = "dqvn-test/1.0";
     p.listeningOn = {"tcp://1.2.3.4:16230"};
     p.publicKey = test_public_key_pem();
+    p.publicKeyFingerprint = test_public_key_fingerprint();
     p.networkParams = test_network_params();
     return p;
 }
@@ -77,7 +79,9 @@ hello_payload_json(const std::string& network_params_json)
     std::string j =
         R"({"id":"N_nodeparams1","userAgent":"dqvn-test/1.0",)"
         R"("listeningOn":["tcp://1.2.3.4:16230"],"publicKey":)"
-        + nlohmann::json(test_public_key_pem()).dump();
+        + nlohmann::json(test_public_key_pem()).dump()
+        + R"(,"publicKeyFingerprint":)"
+        + nlohmann::json(test_public_key_fingerprint()).dump();
     if (!network_params_json.empty())
         j += R"(,"networkParams":)" + network_params_json;
     return j + "}";

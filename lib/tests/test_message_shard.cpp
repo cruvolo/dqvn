@@ -101,6 +101,7 @@ make_shard_node_hello(uint16_t mask, uint16_t value)
     p.userAgent = "dqvn-node v0.0.1";
     p.listeningOn.push_back("tcp://5.6.7.8:16230");
     p.publicKey = dqvn_test::test_public_key_pem();
+    p.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
     p.networkParams = dqvn_test::test_network_params();
     p.shardBitmask = mask;
     p.shardValue = value;
@@ -143,14 +144,16 @@ MessageShardSuite::testShardRoundTrip()
         auto p = std::make_unique<NodeDiscoveryRespPayload>();
         NodeInfo n1;
         n1.id = "N_nodesharda";
-        n1.publicKey = "key-a";
+        n1.publicKey = dqvn_test::test_public_key_pem();
+        n1.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
         n1.listeningOn = {"tcp://5.6.7.8:16230"};
         n1.shardBitmask = 0xC000;
         n1.shardValue = 0x4000;
         p->nodes.push_back(n1);
         NodeInfo n2;
         n2.id = "N_nodeshardb";
-        n2.publicKey = "key-b";
+        n2.publicKey = dqvn_test::test_public_key_pem();
+        n2.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
         n2.listeningOn = {"tcp://5.6.7.9:16230"};
         n2.shardBitmask = 0xC000;
         n2.shardValue = 0xC000;
@@ -182,6 +185,7 @@ MessageShardSuite::testShardRoundTrip()
         p->comment = "administered by CALLSIGN";
         p->listeningOn = {"tcp://5.6.7.8:16230"};
         p->publicKey = dqvn_test::test_public_key_pem();
+        p->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
         p->shardBitmask = 0xF000;
         p->shardValue = 0x4000;
         p->networkParams = dqvn_test::test_network_params();
@@ -398,6 +402,8 @@ MessageShardSuite::testInvalidShardRefusedOnTheWire()
     // string literal, because the payload validator parses publicKey.
     const std::string pem_json =
         nlohmann::json(dqvn_test::test_public_key_pem()).dump();
+    const std::string fp_json =
+        nlohmann::json(dqvn_test::test_public_key_fingerprint()).dump();
 
     struct FrameCase
     {
@@ -428,6 +434,7 @@ MessageShardSuite::testInvalidShardRefusedOnTheWire()
         {"nodeHello_v1",
          R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
          R"("publicKey":)" + pem_json
+             + R"(,"publicKeyFingerprint":)" + fp_json
              + R"(,"networkParams":)" + dqvn_test::test_network_params().dump()
              + R"(,"shardBitmask":61440,"shardValue":3840})",
          "shardValue"},
@@ -459,12 +466,14 @@ MessageShardSuite::testInvalidShardRefusedOnTheWire()
         {"nodeHello_v1",
          R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
          R"("publicKey":)" + pem_json
+             + R"(,"publicKeyFingerprint":)" + fp_json
              + R"(,"networkParams":)" + dqvn_test::test_network_params().dump()
              + R"(,"shardBitmask":61440,"shardValue":16384})",
          "shardBitmask"},
         {"nodeHello_v1",
          R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
          R"("publicKey":)" + pem_json
+             + R"(,"publicKeyFingerprint":)" + fp_json
              + R"(,"networkParams":)" + dqvn_test::test_network_params().dump()
              + R"(})",
          "shardBitmask"},

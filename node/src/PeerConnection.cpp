@@ -70,6 +70,31 @@ namespace
                 "hello public key is a " + key.algorithm()
                 + " key; Ed25519 is the only identity algorithm");
     }
+
+    // Fill a discovery entry's key and its fingerprint from a cached public-key
+    // PEM.  The two travel together: the peer recomputes the fingerprint from
+    // the key and refuses an entry whose halves disagree, so an entry is given
+    // both or neither.  A PEM that cannot be loaded -- a cache written by an
+    // older release, or one edited by hand -- leaves both empty, which the
+    // caller treats as "no key", so the entry falls back to an address-only
+    // advertisement rather than one carrying half an identity.
+    void
+    set_node_info_public_key(dqvn::NodeInfo& info, const std::string& pem)
+    {
+        info.publicKey.clear();
+        info.publicKeyFingerprint.clear();
+        if (pem.empty())
+            return;
+        try {
+            const std::unique_ptr<dqvn::crypto::KeyPair> key =
+                dqvn::crypto::KeyPair::load_public_key_pem(pem);
+            info.publicKey = pem;
+            info.publicKeyFingerprint = key->fingerprint_wire();
+        } catch (const std::exception& e) {
+            Log::warn() << "cached peer public key cannot be advertised: "
+                        << dqvn::sanitize_utf8(e.what());
+        }
+    }
 }
 
 PeerConnection::PeerConnection(boost::asio::ip::tcp::socket socket,
@@ -196,9 +221,12 @@ PeerConnection::send_hello()
         payload->networkParams = node_.network_params();
 
         // The public key is the PEM of the node's signing keypair, so the
-        // peer can verify this node's messages.
-        if (node_.keypair())
+        // peer can verify this node's messages, and the fingerprint is the
+        // wire form of that same key, which the peer recomputes and checks.
+        if (node_.keypair()) {
             payload->publicKey = node_.keypair()->public_key_pem();
+            payload->publicKeyFingerprint = node_.keypair()->fingerprint_wire();
+        }
 
         // The listening addresses tell the peer how to connect back.
         payload->listeningOn = node_.listening_on();
@@ -1040,7 +1068,7 @@ PeerConnection::handle_discovery_req(const Message& msg)
             c.node_info.comment = info.comment;
             c.node_info.userAgent = info.userAgent;
             c.node_info.id.clear();
-            c.node_info.publicKey = info.pubkey;
+            set_node_info_public_key(c.node_info, info.pubkey);
             c.node_info.listeningOn.push_back(anon_key);
             if (info.lastConnect > c.lastConnect)
                 c.lastConnect = info.lastConnect;
@@ -1053,7 +1081,7 @@ PeerConnection::handle_discovery_req(const Message& msg)
             c.node_info.id = info.id;
             c.node_info.userAgent = info.userAgent;
             c.node_info.comment = info.comment;
-            c.node_info.publicKey = info.pubkey;
+            set_node_info_public_key(c.node_info, info.pubkey);
         }
         // Append the listening address (may be a duplicate if the same
         // address:port is cached; the protocol consumer handles dedup).
@@ -1102,12 +1130,13 @@ PeerConnection::handle_discovery_req(const Message& msg)
     // from an address the node has not handshaken with) or a key without an id
     // (an anonymous peer).  The response must never carry half an identity, so
     // normalize every entry here: an identity needs both parts.  Without an
-    // id, the key and the descriptive fields go; with an id but no key, the id
-    // goes and only the listening address remains.  A full identity is left
-    // unchanged.
+    // id, the key, its fingerprint, and the descriptive fields go; with an id
+    // but no key, the id goes and only the listening address remains.  A full
+    // identity is left unchanged.
     for (NodeInfo& node_info : resp->nodes) {
         if (node_info.id.empty()) {
             node_info.publicKey.clear();
+            node_info.publicKeyFingerprint.clear();
             node_info.userAgent.clear();
             node_info.comment.clear();
         } else if (node_info.publicKey.empty()) {

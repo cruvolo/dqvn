@@ -1629,6 +1629,7 @@ public:
                 dqvn::NodeInfo named;
                 named.id = "N_expectedpeerid";
                 named.publicKey = expected_key->public_key_pem();
+                named.publicKeyFingerprint = expected_key->fingerprint_wire();
                 named.listeningOn.push_back("127.0.0.1:"
                                             + std::to_string(second_port));
                 resp->nodes.push_back(named);
@@ -1798,11 +1799,11 @@ InboundDestPolicySuite::testBroadcastWithConcreteDestRefused()
     // for; the node refuses it rather than treat it as a broadcast.
     auto qso = std::make_unique<dqvn::QsoPayload>();
     qso->matchHash = "match-hash";
-    qso->version = 1;
+    qso->revision = 1;
     qso->payload = "encrypted-payload";
     qso->keypart = "key-fragment";
     qso->signature = "callsign-signature";
-    qso->publicKey = "callsign-public-key";
+    qso->publicKeyFingerprint = dqvn_node_test::test_public_key_fingerprint();
     dqvn::Message bad(std::move(qso), state, node_id);
     client.send_all(bad.serialize());
 
@@ -1916,11 +1917,11 @@ InboundRelayedSrcSpoofSuite::testRelayedFrameClaimingLocalIdRefused()
 
     auto qso = std::make_unique<dqvn::QsoPayload>();
     qso->matchHash = "match-hash";
-    qso->version = 1;
+    qso->revision = 1;
     qso->payload = "encrypted-payload";
     qso->keypart = "key-fragment";
     qso->signature = "callsign-signature";
-    qso->publicKey = "callsign-public-key";
+    qso->publicKeyFingerprint = dqvn_node_test::test_public_key_fingerprint();
     dqvn::Message qso_msg(std::move(qso), spoof);
     qso_msg.prepare_for_relay("N_relaynode");
     qso_msg.header_mutable().seenBy = {"N_relaynode"};

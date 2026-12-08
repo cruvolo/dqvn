@@ -218,6 +218,7 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
                 n1.comment = "peer one comment";
                 n1.publicKey =
                     crypto::Ed25519KeyPair::generate().public_key_pem();
+                n1.publicKeyFingerprint = fingerprint_of(n1.publicKey);
                 n1.listeningOn.push_back("127.0.0.1:9999");
 
                 // Peer 2: node with identity + address.
@@ -227,6 +228,7 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
                 n2.comment = "peer two comment";
                 n2.publicKey =
                     crypto::Ed25519KeyPair::generate().public_key_pem();
+                n2.publicKeyFingerprint = fingerprint_of(n2.publicKey);
                 n2.listeningOn.push_back("127.0.0.1:9998");
 
                 // Peer 3: duplicate of peer 1 (same address) -- should not
@@ -237,6 +239,7 @@ OutboundDiscoverySuite::testDiscoveryRespMergedIntoCache()
                 n3.comment = "peer one updated";
                 n3.publicKey =
                     crypto::Ed25519KeyPair::generate().public_key_pem();
+                n3.publicKeyFingerprint = fingerprint_of(n3.publicKey);
                 n3.listeningOn.push_back("127.0.0.1:9999");
 
                 resp->nodes.push_back(n1);
@@ -370,6 +373,7 @@ OutboundDiscoverySuite::testDiscoveryRespIdentifiesBareAddress()
             named.userAgent = "bare-peer-agent";
             named.comment = "bare peer comment";
             named.publicKey = bare_key.public_key_pem();
+            named.publicKeyFingerprint = bare_key.fingerprint_wire();
             named.listeningOn.push_back("127.0.0.1:9997");
             resp->nodes.push_back(named);
 
@@ -493,6 +497,7 @@ OutboundDiscoverySuite::testDiscoveryRespConflictingClaimNotApplied()
             NodeInfo known;
             known.id = "N_knownpeer1";
             known.publicKey = claim_key.public_key_pem();
+            known.publicKeyFingerprint = claim_key.fingerprint_wire();
             known.listeningOn.push_back("127.0.0.1:9996");
 
             // An address already identified as "N_firstpeer1", claimed as
@@ -500,6 +505,7 @@ OutboundDiscoverySuite::testDiscoveryRespConflictingClaimNotApplied()
             NodeInfo other;
             other.id = "N_secondpeer1";
             other.publicKey = second_key.public_key_pem();
+            other.publicKeyFingerprint = second_key.fingerprint_wire();
             other.listeningOn.push_back("127.0.0.1:9995");
 
             resp->nodes.push_back(known);
@@ -638,6 +644,7 @@ OutboundDiscoverySuite::testDiscoveryRespHandlerCalledAfterMerge()
             named.id = "N_resppeer1";
             named.userAgent = "resp-peer-agent";
             named.publicKey = peer_key.public_key_pem();
+            named.publicKeyFingerprint = peer_key.fingerprint_wire();
             named.listeningOn.push_back("127.0.0.1:9994");
 
             NodeInfo anonymous;
@@ -846,6 +853,7 @@ OutboundDiscoverySuite::testDiscoveryRespHandlerThrowContained()
             NodeInfo first;
             first.id = "N_throwfirst1";
             first.publicKey = first_key.public_key_pem();
+            first.publicKeyFingerprint = first_key.fingerprint_wire();
             first.listeningOn.push_back("127.0.0.1:9992");
             send_discovery_resp(sock, server_state, {first});
 
@@ -854,6 +862,7 @@ OutboundDiscoverySuite::testDiscoveryRespHandlerThrowContained()
             NodeInfo second;
             second.id = "N_throwsecond1";
             second.publicKey = second_key.public_key_pem();
+            second.publicKeyFingerprint = second_key.fingerprint_wire();
             second.listeningOn.push_back("127.0.0.1:9991");
             send_discovery_resp(sock, server_state, {second});
             // Returning closes the socket, ending the client's read loop after

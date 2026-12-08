@@ -389,11 +389,11 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
                 origin.set_keypair(kp);
                 auto qso = std::make_unique<QsoPayload>();
                 qso->matchHash = "match-hash";
-                qso->version = 1;
+                qso->revision = 1;
                 qso->payload = "payload";
                 qso->keypart = "keypart";
                 qso->signature = "callsign-signature";
-                qso->publicKey = "callsign-public-key";
+                qso->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
                 Message msg(std::move(qso), origin);
                 msg.prepare_for_relay(relay_state.id());
                 boost::asio::write(sock, boost::asio::buffer(msg.serialize()),
@@ -526,11 +526,11 @@ OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignat
                 origin.set_keypair(kp);
                 auto qso = std::make_unique<QsoPayload>();
                 qso->matchHash = "match-hash";
-                qso->version = 1;
+                qso->revision = 1;
                 qso->payload = "payload";
                 qso->keypart = "keypart";
                 qso->signature = "callsign-signature";
-                qso->publicKey = "callsign-public-key";
+                qso->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
                 Message msg(std::move(qso), origin);
                 msg.prepare_for_relay(relay_state.id());
                 boost::asio::write(sock, boost::asio::buffer(msg.serialize()),
@@ -657,11 +657,11 @@ OutboundValidationSuite::testRelayedFrameClaimingLocalIdRejected()
             spoof.set_keypair(relay_state.keypair());
             auto qso = std::make_unique<QsoPayload>();
             qso->matchHash = "match-hash";
-            qso->version = 1;
+            qso->revision = 1;
             qso->payload = "payload";
             qso->keypart = "keypart";
             qso->signature = "callsign-signature";
-            qso->publicKey = "callsign-public-key";
+            qso->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
             Message msg(std::move(qso), spoof);
             msg.prepare_for_relay(relay_state.id());
             msg.header_mutable().seenBy = {relay_state.id()};

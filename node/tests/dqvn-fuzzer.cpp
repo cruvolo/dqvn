@@ -400,6 +400,20 @@ fuzzer_network_params()
     return np;
 }
 
+// The wire fingerprint of a public-key PEM, or an empty string when the PEM
+// cannot be loaded.  A hello's validator recomputes the fingerprint from the
+// key it presents and refuses a payload whose two halves disagree, so a "fully
+// valid" hello here must publish the presented key's fingerprint.
+static std::string
+fingerprint_of_pem(const std::string& pem)
+{
+    try {
+        return dqvn::crypto::KeyPair::load_public_key_pem(pem)->fingerprint_wire();
+    } catch (const std::exception&) {
+        return std::string();
+    }
+}
+
 // The payload of a fully valid nodeHello_v1 for `id` presenting `public_key`.
 // A mutation case edits one value of this object before the frame is signed.
 static nlohmann::json
@@ -411,6 +425,7 @@ base_node_hello_payload(const std::string& id, const std::string& public_key)
     p["comment"] = "fuzz testing node";
     p["listeningOn"] = nlohmann::json::array({ "127.0.0.1:16230" });
     p["publicKey"] = public_key;
+    p["publicKeyFingerprint"] = fingerprint_of_pem(public_key);
     p["shardBitmask"] = 0;
     p["shardValue"] = 0;
     p["networkParams"] = fuzzer_network_params();
@@ -426,6 +441,7 @@ base_client_hello_payload(const std::string& id, const std::string& public_key)
     p["userAgent"] = std::string("dqvn-fuzzer ") + dqvn::library_version();
     p["comment"] = "fuzz testing client";
     p["publicKey"] = public_key;
+    p["publicKeyFingerprint"] = fingerprint_of_pem(public_key);
     return p;
 }
 
@@ -563,11 +579,11 @@ make_qso_frame(const Identity& who, const std::string& dest)
 {
     nlohmann::json p;
     p["matchHash"] = "fuzzhash";
-    p["version"] = 1;
+    p["revision"] = 1;
     p["payload"] = "fuzzpayload";
     p["keypart"] = "fuzzkeypart";
     p["signature"] = "fuzzsignature";
-    p["publicKey"] = who.keypair->public_key_pem();
+    p["publicKeyFingerprint"] = who.keypair->fingerprint_wire();
     return build_established_frame("qso_v1", who, dest, p);
 }
 
@@ -1092,7 +1108,7 @@ test_valid_json_not_dqvn(const ParsedTarget& target)
         case 7: { // Object with msgType but no other fields
             std::vector<std::string> types = {"nodeHello_v1", "clientHello_v1",
                 "ping_v1", "error_v1", "nodeDiscoveryReq_v1", "subscribeReq_v1",
-                "qso_v1", "completely_fake_type", ""};
+                "qso_v1", "callsignSigningKey_v1", "completely_fake_type", ""};
             json = "{\"msgType\":\"" + rand_pick(types) + "\"}";
             desc = "msgType only, no other fields";
             break;
@@ -2768,6 +2784,11 @@ test_node_hello_type_mutation(const ParsedTarget& target)
         "MCowBQYDK2VwAyEAgm7f1Xf3gZc9w1WpKQ2mV0k7dJq4cR8yLb5nHs6tUvA=\\n"
         "-----END PUBLIC KEY-----\\n";
 
+    // A well-formed wire fingerprint, so the type-mutation table below has a
+    // valid value for the field to compare against.
+    const std::string fp =
+        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0x11));
+
     // networkParams from protocol.md, all fields present.
     const std::string network_params =
         "{\"name\":\"test\","
@@ -2808,6 +2829,7 @@ test_node_hello_type_mutation(const ParsedTarget& target)
         { "comment",       "\"Welcome to DQVN node\"",        NH_PAYLOAD },
         { "listeningOn",   "[ \"127.0.0.1:16230\" ]",         NH_PAYLOAD },
         { "publicKey",     "\"" + pem + "\"",                 NH_PAYLOAD },
+        { "publicKeyFingerprint", "\"" + fp + "\"",           NH_PAYLOAD },
         { "networkParams", network_params,                    NH_PAYLOAD },
     };
 
@@ -4470,7 +4492,7 @@ mutate_frame_once(const std::string& base, int op)
                       "nodeHello_v1", "clientHello_v1",
                       "nodeDiscoveryReq_v1", "nodeDiscoveryResp_v1",
                       "subscribeReq_v1", "subscribeResp_v1", "qso_v1",
-                      "qsl_v1" });
+                      "qsl_v1", "callsignSigningKey_v1" });
                 m.data = hdr.dump();
                 m.description = "change msgType to " + hdr["msgType"].get<std::string>();
             } catch (const std::exception&) {
@@ -4596,16 +4618,16 @@ random_base_message(const Identity& who, const std::string& node_id)
                     { "signedBy", nlohmann::json::array({
                         { { "id", "N_fzqsl" + rand_alphanum(6) },
                           { "signature", "fuzzsignature" },
-                          { "publicKey", who.keypair->public_key_pem() } } }) }
+                          { "publicKeyFingerprint", who.keypair->fingerprint_wire() } } }) }
                 });
         default: {
             nlohmann::json p;
             p["matchHash"] = "fuzzhash";
-            p["version"] = 1;
+            p["revision"] = 1;
             p["payload"] = "fuzzpayload";
             p["keypart"] = "fuzzkeypart";
             p["signature"] = "fuzzsignature";
-            p["publicKey"] = who.keypair->public_key_pem();
+            p["publicKeyFingerprint"] = who.keypair->fingerprint_wire();
             return build_established_frame("qso_v1", who, "*", p);
         }
     }

@@ -219,8 +219,8 @@ Semantics:
 Every message type has one routing semantic, and `dest` -- and, for source routing, `sourceRoute` -- must be
 consistent with it.  The rules apply to a frame a component receives and to one it sends.
 
-* **Broadcast** (`qso_v1`, `qsl_v1`): `dest` must be `*`.  A concrete `dest` would silently narrow the message
-  to one recipient, so it is malformed and refused with `ERR_ID_INVALID`.
+* **Broadcast** (`qso_v1`, `qsl_v1`, `callsignSigningKey_v1`): `dest` must be `*`.  A concrete `dest` would silently
+  narrow the message to one recipient, so it is malformed and refused with `ERR_ID_INVALID`.
 * **One hop** (`nodeHello_v1`, `clientHello_v1`, `ping_v1`, `pong_v1`, `goodbye_v1`, `nodeDiscoveryReq_v1`,
   `nodeDiscoveryResp_v1`, `subscribeReq_v1`, `subscribeResp_v1`): `dest` must name the component the message
   is addressed to.  A one-hop message received by a component other than the one it names is refused with
@@ -347,6 +347,7 @@ without another wire format change.
   "comment": "Welcome to DQVN node, administered by CALLSIGN; see qrz.com for contact info",
   "listeningOn": [ "129.21.3.103:16230", "[2600:0420:f5:59::73]:16230" ],
   "publicKey": <PEM base64>,
+  "publicKeyFingerprint": <base64>,
   "shardBitmask": 61440,   /* 0xF000: the top four bits of the hash */
   "shardValue": 16384,     /* 0x4000: those bits read 0100 */
   "networkParams": {
@@ -376,9 +377,9 @@ without another wire format change.
         "algorithm": "argon2id",
         "params": { "version": "1.3", "iterations": 3, "memory_mib": 512, "parallelism": 4, "salt": "SALT_EQ_2027_oc1TA4DMVWazMjFV" }
       },
-      .. etc ..
+      // .. etc ..
     ]
-    .. etc ..
+    // .. etc ..
   }
 }
 ```
@@ -396,6 +397,7 @@ never relayed: only the component it names as `src` may send it.
   "userAgent": "dqvn-client v0.0.1",
   "comment": "operated by CALLSIGN"
   "publicKey": <PEM base64>,
+  "publicKeyFingerprint": <base64>,
 }
 ```
 
@@ -582,6 +584,7 @@ reply and must not be left waiting for one.
       "comment": "administered by CALLSIGN",
       "listeningOn": [ "129.21.3.103:16230", "[2600:0420:f5:59::73]:16230" ],
       "publicKey": <PEM base64>,
+      "publicKeyFingerprint": <base64>,
       "shardBitmask": 61440,   /* 0xF000: the top four bits of the hash */
       "shardValue": 16384      /* 0x4000: those bits read 0100 */
     },
@@ -591,6 +594,7 @@ reply and must not be left waiting for one.
       "comment": "administered by CALLSIGN",
       "listeningOn": [ "129.21.3.104:16230", "[2600:0420:f5:59::88]:16230" ],
       "publicKey": <PEM base64>,
+      "publicKeyFingerprint": <base64>,
       "shardBitmask": 61440,   /* 0xF000 */
       "shardValue": 32768      /* 0x8000: those bits read 1000 */
     },
@@ -635,20 +639,43 @@ callsigns that the node believes the client is currently subscribed to.
 }
 ```
 
+## Callsign signing key distribution payload `callsignSigningKey_v1`
+
+Semantics: sent by client, broadcast to all nodes.  Nodes will accumulate keys and store them for future use
+in conjunction with `qso_v1` messages.
+
+A client must send one of these before each batch of `qso_v1` messages it plans to send.  We use
+fingerprints to reference the keys to allow larger keys to be stored in the future with post-quantum
+algorithms.
+
+These represent callsign signing keys, not node or client identity keys.  The key will only be referred to by
+it's fingerprint.  The identity of the callsign holder, or the callsign itself, must not appear in these
+messages.
+
+```json
+{
+  "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPsXiVKmWtX/ovCIwymtFoEtzuDthWKq+CknOawA7wSI=\n-----END PUBLIC KEY-----\n",
+  "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
+}
+```
+
 ## QSO Submission `qso_v1` payload
 
-Semantics: sent by client, broadcast to all nodes.  Nodes will accumulate qsos
+Semantics: sent by client, broadcast to all nodes.  Nodes will accumulate QSOs
 and store them for possible future hash collisions.  One logged contact will
 generate one of these for each timestamp bucket.  So at least three per QSO.
+
+The `publicKeyFingerprint` field references keys that must already have been
+sent by `callsignSigningKey_v1` messages (above).
 
 ```json
 {
   "matchHash": "q9zCHTV9HegMCTI98NkjzJIpG3KQtSA5eq1x8PdrEkQ",
-  "version": 0,
+  "revision": 0,
   "payload": "fk7EE-IMIZCij0mEm_-t8A:m2oNs01....hx3IASBCAo:DJDPQqUndudZ4tvB1M37Bg",
   "keypart": "dn--DOZ55eIj1W7U-NnSi0nBYJZahoaYctDQJwVYzPs"
   "signature": "9TAJ4IoXiQtSO8FOuaXO0b9d8OrleAL0Ay7cCXGUVOKAomvzMcCBVsyhw1TW-XEPBmlPnZsUqIShlAzWQnkSCg",
-  "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPsXiVKmWtX/ovCIwymtFoEtzuDthWKq+CknOawA7wSI=\n-----END PUBLIC KEY-----\n"
+  "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
 }
 ```
 
@@ -662,6 +689,9 @@ signatures and store them.
 Signatures are generated against the most-compact form of the JSON object
 `qsl`.  That is, without whitespace of any kind. e.g.
 `"qsl":{"qsoDateUtc":"2026-04-10","band": ...`
+
+The `publicKeyFingerprint` field references a node public key as used in `nodeHello_v1` and
+`nodeDiscoveryResp_v1`.
 
 ```json
 {
@@ -699,14 +729,14 @@ Signatures are generated against the most-compact form of the JSON object
   },
   "signedBy": [
     {
-      "id": <id1>,
+      "id": <nodeId1>,
       "signature": <base64>
-      "publicKey": <pem>
+      "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
     },
     {
-      "id": <id2>,
+      "id": <nodeId2>,
       "signature": <base64>
-      "publicKey": <pem>
+      "publicKeyFingerprint": "GKRmo4npSz0ZnJu5BV6_E8UWWlC0iMP-K8wlPAAzObm"
     },
     ...
   ]

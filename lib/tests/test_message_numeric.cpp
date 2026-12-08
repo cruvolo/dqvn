@@ -246,9 +246,11 @@ MessageNumericSuite::testPayloadNumericFieldsRejectFloats()
          R"({"callsigns":["K1ABC"],"after":1})",
          "after"},
         {"qso_v1",
-            R"({"signature":"s","publicKey":"k","matchHash":"h","version":1.5,"payload":"p","keypart":"k"})",
-            R"({"signature":"s","publicKey":"k","matchHash":"h","version":1,"payload":"p","keypart":"k"})",
-            "version"},
+            R"({"signature":"s","publicKeyFingerprint":"k","matchHash":"h",)"
+            R"("revision":1.5,"payload":"p","keypart":"k"})",
+            R"({"signature":"s","publicKeyFingerprint":"k","matchHash":"h",)"
+            R"("revision":1,"payload":"p","keypart":"k"})",
+            "revision"},
     };
 
     for (const PayloadCase& c : cases) {
@@ -415,7 +417,7 @@ shard_payload(const char* msg_type, const char* bitmask_json, const char* value_
     if (std::string(msg_type) == "nodeHello_v1") {
         return std::string("{\"id\":\"N_n\",\"userAgent\":\"ua\",")
             + "\"listeningOn\":[\"tcp://1.2.3.4:16230\"],\"publicKey\":\"k\","
-            + pair + "}";
+            + "\"publicKeyFingerprint\":\"fp\"," + pair + "}";
     }
     return std::string("{\"nodes\":[{\"listeningOn\":[\"tcp://1.2.3.4:16230\"],")
         + pair + "}]}";
@@ -553,9 +555,10 @@ MessageNumericSuite::testShardFieldsDefaultWhenAbsent()
     // sends first: absence there must never cost a connection.
     const char* hello_payloads[] = {
         R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
-        R"("publicKey":"k"})",
+        R"("publicKey":"k","publicKeyFingerprint":"fp"})",
         R"({"id":"N_n","userAgent":"ua","listeningOn":["tcp://1.2.3.4:16230"],)"
-        R"("publicKey":"k","shardBitmask":null,"shardValue":null})",
+        R"("publicKey":"k","publicKeyFingerprint":"fp",)"
+        R"("shardBitmask":null,"shardValue":null})",
     };
     for (const char* json : hello_payloads) {
         const Message parsed = Message::deserialize(

@@ -52,6 +52,7 @@ namespace
         nh->id = payload_id;
         nh->userAgent = "ocm-test-server";
         nh->publicKey = state.keypair()->public_key_pem();
+        nh->publicKeyFingerprint = state.keypair()->fingerprint_wire();
         nh->listeningOn = listening_on;
         nh->networkParams = test_network_params();
 
@@ -71,6 +72,7 @@ namespace
         ch->id = state.id();
         ch->userAgent = "ocm-test-server";
         ch->publicKey = state.keypair()->public_key_pem();
+        ch->publicKeyFingerprint = state.keypair()->fingerprint_wire();
 
         boost::system::error_code ec;
         Message msg(std::move(ch), state, "*", dqvn::now() + 30);
@@ -181,6 +183,7 @@ namespace
         nh->id = signer.id();
         nh->userAgent = "ocm-test-server";
         nh->publicKey = public_key;
+        nh->publicKeyFingerprint = fingerprint_of(public_key);
         nh->listeningOn = {listening_on};
         nh->networkParams = test_network_params();
 
@@ -206,6 +209,7 @@ namespace
         nh->id = signer.id();
         nh->userAgent = "ocm-test-server";
         nh->publicKey = signer.keypair()->public_key_pem();
+        nh->publicKeyFingerprint = signer.keypair()->fingerprint_wire();
         nh->listeningOn = {"127.0.0.1:16230"};
         nh->networkParams = network_params;
 
@@ -1280,6 +1284,7 @@ OutboundHandshakeSuite::testReplayedHelloRefused()
         nh->id = server_state.id();
         nh->userAgent = "ocm-replay-server";
         nh->publicKey = server_state.keypair()->public_key_pem();
+        nh->publicKeyFingerprint = server_state.keypair()->fingerprint_wire();
         nh->listeningOn = {listener.address()};
         nh->networkParams = test_network_params();
         Message msg(std::move(nh), server_state, "*", dqvn::now() + 30);

@@ -294,9 +294,14 @@ HelloReplaySuite::testRejectedHelloDoesNotEnterHistory()
         dqvn::crypto::Ed25519KeyPair::generate());
     const std::string genuine_hello = make_node_hello_as("N_nonpollute1", kp);
 
-    // The presented key no longer matches the signature over the payload.
-    const std::string forged_hello = rewrite_payload_field(
+    // The presented key no longer matches the signature over the payload.  The
+    // fingerprint is rewritten with it, so the payload stays well formed and
+    // the stale signature is what refuses the frame (a fingerprint left behind
+    // would make the payload itself invalid and test the wrong rule).
+    const std::string key_swapped = rewrite_payload_field(
         genuine_hello, "publicKey", other_kp->public_key_pem());
+    const std::string forged_hello = rewrite_payload_field(
+        key_swapped, "publicKeyFingerprint", other_kp->fingerprint_wire());
 
     TcpClient forged(AF_INET, kTestPort);
     CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));

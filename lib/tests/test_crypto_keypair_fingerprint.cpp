@@ -34,6 +34,7 @@
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 
+#include "Base64.h"
 #include "Bytes.h"
 #include "crypto/Ed25519KeyPair.h"
 #include "crypto/KeyPair.h"
@@ -125,6 +126,14 @@ TsPGo90Uuw/TaoJq16Pv4faf3qEC6fOY6xtRh4NpprraUeqOzCcEMXm+9ejrLMTw
         "1837 43ef ca8b 1497 5351 36d9 6fa5 df92 fee2 4ae0 2d63 18f1 f8e7 08be a322 f844";
     const char* const kKnownRsaLongFingerprint =
         "680b 7df7 298b 7c5c 12b0 abf8 fa1c e344 7c91 2c81 d828 b50e 3c6d c005 3c10 adf4";
+
+    // The same digests in the wire form (fingerprint_wire()): URL-safe base64,
+    // no padding, 43 characters.  Encoded independently from the digest hex
+    // above, so a regression in the wire encoding fails a known-answer check.
+    const char* const kKnownEd25519WireFingerprint =
+        "GDdD78qLFJdTUTbZb6Xfkv7iSuAtYxjx-OcIvqMi-EQ";
+    const char* const kKnownRsaWireFingerprint =
+        "aAt99ymLfFwSsKv4-hzjRHyRLIHYKLUOPG3ABTwQrfQ";
 }
 
 // Tests for the fingerprint on both subclasses and the shared parser.
@@ -161,6 +170,9 @@ class KeyPairFingerprintSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testFingerprintDiffersByAlgorithm);
     CPPUNIT_TEST(testFingerprintDiffersByKey);
     CPPUNIT_TEST(testGeneratedKeysFingerprintConsistently);
+    CPPUNIT_TEST(testFingerprintWireKnownVectors);
+    CPPUNIT_TEST(testFingerprintWireRoundTrip);
+    CPPUNIT_TEST(testFingerprintWireRejectsMalformed);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -194,6 +206,9 @@ public:
     void testFingerprintDiffersByAlgorithm();
     void testFingerprintDiffersByKey();
     void testGeneratedKeysFingerprintConsistently();
+    void testFingerprintWireKnownVectors();
+    void testFingerprintWireRoundTrip();
+    void testFingerprintWireRejectsMalformed();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(KeyPairFingerprintSuite);
@@ -804,4 +819,92 @@ KeyPairFingerprintSuite::testGeneratedKeysFingerprintConsistently()
     // A generated key and the fixture key must not share a digest.
     CPPUNIT_ASSERT(ed.fingerprint_bytes()
                    != dqvn::Bytes::from_hex(kKnownEd25519FingerprintBytesHex));
+}
+void
+KeyPairFingerprintSuite::testFingerprintWireKnownVectors()
+{
+    // fingerprint_wire() is the URL-safe base64 (no padding) of the same
+    // 32-byte digest fingerprint_bytes() returns: 43 characters, the form the
+    // protocol's publicKeyFingerprint fields carry.  These are the known
+    // fixtures' digests, encoded independently with a base64url encoder.
+    const dqvn::crypto::Ed25519KeyPair ed =
+        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
+    CPPUNIT_ASSERT_EQUAL(std::string(kKnownEd25519WireFingerprint),
+                         ed.fingerprint_wire());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(43), ed.fingerprint_wire().size());
+    CPPUNIT_ASSERT(dqvn::Base64::decode(ed.fingerprint_wire()) == ed.fingerprint_bytes());
+
+    const dqvn::crypto::RsaKeyPair rsa =
+        dqvn::crypto::RsaKeyPair::load_public_key_pem(kKnownRsaPublicPem);
+    CPPUNIT_ASSERT_EQUAL(std::string(kKnownRsaWireFingerprint),
+                         rsa.fingerprint_wire());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(43), rsa.fingerprint_wire().size());
+    CPPUNIT_ASSERT(dqvn::Base64::decode(rsa.fingerprint_wire()) == rsa.fingerprint_bytes());
+}
+
+void
+KeyPairFingerprintSuite::testFingerprintWireRoundTrip()
+{
+    // fingerprint_bytes_from_wire() is the inverse of fingerprint_wire(), for
+    // both algorithms and for a freshly generated key.
+    const dqvn::crypto::Ed25519KeyPair ed =
+        dqvn::crypto::Ed25519KeyPair::load_public_key_pem(kKnownEd25519PublicPem);
+    CPPUNIT_ASSERT(dqvn::crypto::KeyPair::fingerprint_bytes_from_wire(
+                       ed.fingerprint_wire()) == ed.fingerprint_bytes());
+
+    const dqvn::crypto::RsaKeyPair rsa = dqvn::crypto::RsaKeyPair::generate(2048);
+    CPPUNIT_ASSERT(dqvn::crypto::KeyPair::fingerprint_bytes_from_wire(
+                       rsa.fingerprint_wire()) == rsa.fingerprint_bytes());
+
+    const dqvn::crypto::Ed25519KeyPair fresh =
+        dqvn::crypto::Ed25519KeyPair::generate();
+    CPPUNIT_ASSERT(dqvn::crypto::KeyPair::fingerprint_bytes_from_wire(
+                       fresh.fingerprint_wire()) == fresh.fingerprint_bytes());
+}
+
+void
+KeyPairFingerprintSuite::testFingerprintWireRejectsMalformed()
+{
+    // A wire fingerprint must be base64 that decodes to exactly 32 bytes: the
+    // parser is the check a receiver applies to an attacker-controlled
+    // publicKeyFingerprint field, so anything else is refused.
+    const char* const not_base64[] = {"not base64!", "????", "****"};
+    for (const char* const text : not_base64) {
+        bool threw = false;
+        try {
+            dqvn::crypto::KeyPair::fingerprint_bytes_from_wire(text);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        CPPUNIT_ASSERT_MESSAGE(std::string("accepted non-base64 \"") + text + "\"", threw);
+    }
+
+    // Well-formed base64 of the wrong length: 16 bytes and 64 bytes.
+    const std::vector<uint8_t> short_digest(16, 0x5a);
+    const std::vector<uint8_t> long_digest(64, 0x5a);
+    bool short_threw = false;
+    try {
+        dqvn::crypto::KeyPair::fingerprint_bytes_from_wire(
+            dqvn::Base64::encode_urlsafe(short_digest));
+    } catch (const std::invalid_argument&) {
+        short_threw = true;
+    }
+    CPPUNIT_ASSERT(short_threw);
+    bool long_threw = false;
+    try {
+        dqvn::crypto::KeyPair::fingerprint_bytes_from_wire(
+            dqvn::Base64::encode_urlsafe(long_digest));
+    } catch (const std::invalid_argument&) {
+        long_threw = true;
+    }
+    CPPUNIT_ASSERT(long_threw);
+
+    // The empty string is too short.
+    bool empty_threw = false;
+    try {
+        dqvn::crypto::KeyPair::fingerprint_bytes_from_wire("");
+    } catch (const std::invalid_argument&) {
+        empty_threw = true;
+    }
+    CPPUNIT_ASSERT(empty_threw);
 }

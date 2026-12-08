@@ -56,11 +56,11 @@ make_valid_qso_payload()
 {
     auto qso = std::make_unique<dqvn::QsoPayload>();
     qso->matchHash = "match-hash";
-    qso->version = 1;
+    qso->revision = 1;
     qso->payload = "encrypted-payload";
     qso->keypart = "key-fragment";
     qso->signature = "callsign-signature";
-    qso->publicKey = "callsign-public-key";
+    qso->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
     return qso;
 }
 
@@ -81,6 +81,7 @@ make_greeting_hello(const dqvn::ComponentState& state)
     hello->userAgent = "dqvn-test/1.0";
     hello->listeningOn = {"tcp://1.2.3.4:16230"};
     hello->publicKey = state.keypair()->public_key_pem();
+    hello->publicKeyFingerprint = state.keypair()->fingerprint_wire();
     hello->networkParams = dqvn_test::test_network_params();
     return dqvn::Message(std::move(hello), state, "*");
 }
@@ -142,6 +143,7 @@ valid_cases()
              p->userAgent = "dqvn-test/1.0";
              p->listeningOn = {"tcp://1.2.3.4:16230"};
              p->publicKey = dqvn_test::test_public_key_pem();
+             p->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
              p->networkParams = dqvn_test::test_network_params();
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
@@ -150,6 +152,7 @@ valid_cases()
              p->id = id;
              p->userAgent = "dqvn-test/1.0";
              p->publicKey = dqvn_test::test_public_key_pem();
+             p->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
         {"ping", "N_node1", "N_node2", [](const std::string&) {
@@ -189,7 +192,8 @@ valid_cases()
              dqvn::NodeInfo n;
              n.id = "N_node2";
              n.listeningOn = {"tcp://5.6.7.8:16230"};
-             n.publicKey = "node2-public-key";
+             n.publicKey = dqvn_test::test_public_key_pem();
+             n.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
              p->nodes.push_back(n);
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
@@ -209,7 +213,7 @@ valid_cases()
         {"qsl", "C_client1", "*", [](const std::string&) {
              auto p = std::make_unique<dqvn::QslPayload>();
              p->qsl = nlohmann::json{{"qsoDateUtc", "2026-01-01"}};
-             p->signedBy.push_back({"N_node1", "qsl-signature", "qsl-public-key"});
+             p->signedBy.push_back({"N_node1", "qsl-signature", dqvn_test::test_public_key_fingerprint()});
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
     };
@@ -270,7 +274,7 @@ invalid_payload_cases()
              p->payload = "encrypted-payload";
              p->keypart = "key-fragment";
              p->signature = "callsign-signature";
-             p->publicKey = "callsign-public-key";
+             p->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
         {"qsl-no-qsoDateUtc", "C_client1", "*", [](const std::string&) {

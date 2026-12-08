@@ -58,6 +58,22 @@ frame_for_send_line(std::string frame)
     return frame;
 }
 
+// The wire fingerprint of the public-key PEM `pem`, or an empty string when
+// the PEM cannot be loaded.  A hello's validator recomputes the fingerprint
+// from the key it presents and refuses a payload whose two halves disagree, so
+// every hello builder here must publish the presented key's fingerprint.  A PEM
+// that cannot be loaded is refused for the key before the fingerprint is
+// examined, so the empty placeholder is enough for those cases.
+std::string
+fingerprint_of(const std::string& pem)
+{
+    try {
+        return dqvn::crypto::KeyPair::load_public_key_pem(pem)->fingerprint_wire();
+    } catch (const std::exception&) {
+        return std::string();
+    }
+}
+
 // Rewrite one field of a serialized frame's payload, keeping the header --
 // and therefore the signature, which is now stale -- as it was.  A null
 // `value` erases the field.  The returned frame has no trailing newline;
@@ -536,6 +552,7 @@ make_hello_frame(const std::string& msg_type,
         nh->id = id;
         nh->userAgent = std::string("dqvn-test ") + dqvn::library_version();
         nh->publicKey = kp->public_key_pem();
+        nh->publicKeyFingerprint = kp->fingerprint_wire();
         nh->listeningOn.push_back("127.0.0.1:16230");
         // networkParams matching the default "test" network, so the node's
         // compatibility check passes.
@@ -546,6 +563,7 @@ make_hello_frame(const std::string& msg_type,
         ch->id = id;
         ch->userAgent = std::string("dqvn-test ") + dqvn::library_version();
         ch->publicKey = kp->public_key_pem();
+        ch->publicKeyFingerprint = kp->fingerprint_wire();
         payload = std::move(ch);
     }
 
@@ -570,6 +588,7 @@ make_node_hello_with_network(const nlohmann::json& network_params,
     nh->id = kTestNodeId;
     nh->userAgent = std::string("dqvn-test ") + dqvn::library_version();
     nh->publicKey = kp->public_key_pem();
+    nh->publicKeyFingerprint = kp->fingerprint_wire();
     nh->listeningOn.push_back("127.0.0.1:16230");
     nh->networkParams = network_params;
 
@@ -595,6 +614,7 @@ make_node_hello_as(const std::string& node_id,
     nh->id = node_id;
     nh->userAgent = std::string("dqvn-test ") + dqvn::library_version();
     nh->publicKey = key->public_key_pem();
+    nh->publicKeyFingerprint = key->fingerprint_wire();
     nh->listeningOn.push_back("127.0.0.1:16230");
     nh->networkParams = test_network_params();
 
@@ -618,6 +638,7 @@ make_client_hello_as(const std::string& client_id,
     ch->id = client_id;
     ch->userAgent = std::string("dqvn-test ") + dqvn::library_version();
     ch->publicKey = key->public_key_pem();
+    ch->publicKeyFingerprint = key->fingerprint_wire();
 
     dqvn::Message msg(std::move(ch), state);
     return frame_for_send_line(msg.serialize());
@@ -640,6 +661,7 @@ make_node_hello_with_public_key(
     nh->id = node_id;
     nh->userAgent = std::string("dqvn-test ") + dqvn::library_version();
     nh->publicKey = public_key;
+    nh->publicKeyFingerprint = fingerprint_of(public_key);
     nh->listeningOn.push_back("127.0.0.1:16230");
     nh->networkParams = test_network_params();
 
@@ -662,9 +684,16 @@ make_node_hello_signed_by_other(
     // Sign the frame with signing_key, then replace the payload's publicKey
     // with presented_key's and keep the header (including the now-invalid
     // signature) as-is.
-    return rewrite_payload_field(make_node_hello_as(node_id, signing_key),
-                                 "publicKey",
-                                 presented_key->public_key_pem());
+    const std::string frame =
+        rewrite_payload_field(make_node_hello_as(node_id, signing_key),
+                              "publicKey",
+                              presented_key->public_key_pem());
+    // The fingerprint must follow the key it names, or the payload is refused
+    // for the mismatch before the stale signature is ever checked, and the
+    // frame would test the wrong rule.
+    return rewrite_payload_field(frame,
+                                 "publicKeyFingerprint",
+                                 presented_key->fingerprint_wire());
 }
 
 // Build a clientHello_v1 frame presenting `client_id` and signed by
@@ -682,6 +711,7 @@ make_client_hello_with_public_key(
     ch->id = client_id;
     ch->userAgent = std::string("dqvn-test ") + dqvn::library_version();
     ch->publicKey = public_key;
+    ch->publicKeyFingerprint = fingerprint_of(public_key);
 
     dqvn::Message msg(std::move(ch), state);
     return frame_for_send_line(msg.serialize());
@@ -694,9 +724,13 @@ make_client_hello_signed_by_other(
     const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& presented_key,
     const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_key)
 {
-    return rewrite_payload_field(make_client_hello_as(client_id, signing_key),
-                                 "publicKey",
-                                 presented_key->public_key_pem());
+    const std::string frame =
+        rewrite_payload_field(make_client_hello_as(client_id, signing_key),
+                              "publicKey",
+                              presented_key->public_key_pem());
+    return rewrite_payload_field(frame,
+                                 "publicKeyFingerprint",
+                                 presented_key->fingerprint_wire());
 }
 
 // Build a clientHello_v1 frame from make_client_hello_as() with the payload's

@@ -467,6 +467,7 @@ public:
         ch->id = claimed_id;
         ch->userAgent = std::string("dqvn-test ") + ::dqvn::library_version();
         ch->publicKey = kp->public_key_pem();
+        ch->publicKeyFingerprint = kp->fingerprint_wire();
         ::dqvn::Message msg(::std::move(ch), state);
         client.send_all(msg.serialize());
 

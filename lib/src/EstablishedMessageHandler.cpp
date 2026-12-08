@@ -351,7 +351,7 @@ EstablishedMessageHandler::dispatch(const Message& msg, const std::string& /*fra
         return handle_goodbye(msg);
     if (msg_type == "error_v1")
         return handle_error(msg);
-    if (msg_type == "qso_v1" || msg_type == "qsl_v1")
+    if (msg_type == "qso_v1" || msg_type == "qsl_v1" || msg_type == "callsignSigningKey_v1")
         return handle_relayable(msg);
     if (msg_type == "nodeDiscoveryReq_v1")
         return run_typed(node_discovery_req_handler_, msg, msg_type);
@@ -461,11 +461,12 @@ EstablishedMessageHandler::handle_error(const Message& msg)
 FrameDisposition
 EstablishedMessageHandler::handle_relayable(const Message& msg)
 {
-    // A broadcast (qso_v1/qsl_v1) is flooded to the component's other
-    // connections.  The message was already checked for a routing loop (its
-    // seenBy does not name this component) and for a duplicate, so it is safe
-    // to prepare a copy for the next hop.  Local handling of these types is not
-    // implemented yet: match-hash storage for qso_v1, and signature
+    // A broadcast (qso_v1/qsl_v1/callsignSigningKey_v1) is flooded to the
+    // component's other connections.  The message was already checked for a
+    // routing loop (its seenBy does not name this component) and for a
+    // duplicate, so it is safe to prepare a copy for the next hop.  Local
+    // handling of these types is not implemented yet: callsign-key storage for
+    // callsignSigningKey_v1, match-hash storage for qso_v1, and signature
     // accumulation plus delivery to subscribed clients for qsl_v1, arrive with
     // those milestones.
     if (!callbacks_.relay)

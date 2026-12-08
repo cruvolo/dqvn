@@ -27,6 +27,8 @@
 
 #include <crypto/Ed25519KeyPair.h>
 
+#include "test_message_common.h"
+
 #include <cppunit/extensions/HelperMacros.h>
 
 #include <memory>
@@ -161,6 +163,7 @@ namespace
         }
 
         std::string pem() const { return state.keypair()->public_key_pem(); }
+        std::string fingerprint() const { return state.keypair()->fingerprint_wire(); }
 
         dqvn::ComponentState state;
     };
@@ -212,11 +215,11 @@ namespace
     {
         auto qso = std::make_unique<dqvn::QsoPayload>();
         qso->matchHash = "match-hash";
-        qso->version = 1;
+        qso->revision = 1;
         qso->payload = "payload";
         qso->keypart = "keypart";
         qso->signature = "callsign-signature";
-        qso->publicKey = "callsign-public-key";
+        qso->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
         Message m(std::move(qso), originator.state);
         m.prepare_for_relay(relay_id);
         return wire(m);
@@ -483,11 +486,11 @@ IdentityPolicySuite::testRelayedFrameClaimingLocalIdIsRefused()
     // src is the local id and the seenBy ends with the peer.
     auto qso = std::make_unique<dqvn::QsoPayload>();
     qso->matchHash = "match-hash";
-    qso->version = 1;
+    qso->revision = 1;
     qso->payload = "payload";
     qso->keypart = "keypart";
     qso->signature = "callsign-signature";
-    qso->publicKey = "callsign-public-key";
+    qso->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
     Message m(std::move(qso), attacker.state);
     // Claim the local id, and make the local id's key resolvable so the
     // failure cannot be "no key" instead.
@@ -590,11 +593,11 @@ ValidationPolicySuite::testRelayedValidationFailureIsDroppedQuietly()
 
     auto qso = std::make_unique<dqvn::QsoPayload>();
     qso->matchHash = "match-hash";
-    qso->version = 1;
+    qso->revision = 1;
     qso->payload = "payload";
     qso->keypart = "keypart";
     qso->signature = "callsign-signature";
-    qso->publicKey = "callsign-public-key";
+    qso->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
     Message m(std::move(qso), originator.state);
     m.prepare_for_relay(kPeerNodeId);
 
@@ -815,6 +818,7 @@ DispatchPolicySuite::testSecondHelloIsUnexpected()
     auto hello = std::make_unique<dqvn::ClientHelloPayload>();
     hello->id = kPeerClientId;
     hello->publicKey = peer.pem();
+    hello->publicKeyFingerprint = peer.fingerprint();
     const std::string frame = wire(Message(std::move(hello), peer.state,
                                            kLocalNodeId));
 

@@ -148,6 +148,11 @@ namespace dqvn
         std::string comment;
         std::vector<std::string> listeningOn;
         std::string publicKey;
+        // The node key's wire fingerprint (KeyPair::fingerprint_wire()).  The
+        // validator recomputes it from publicKey and refuses a hello whose two
+        // halves disagree, so a peer cannot name a fingerprint that is not its
+        // key's.
+        std::string publicKeyFingerprint;
         // The shard this node serves, in the same bitmask/value form as the
         // discovery messages.  0x0000/0x0000 covers the whole hash space, which
         // is what a node that does not shard (any release before 2.0)
@@ -176,6 +181,9 @@ namespace dqvn
         std::string userAgent;
         std::string comment;
         std::string publicKey;
+        // The client key's wire fingerprint (KeyPair::fingerprint_wire()),
+        // checked against publicKey exactly as a node hello's is.
+        std::string publicKeyFingerprint;
     };
 
     // ping_v1: keepalive probe.  Semantics: one hop.
@@ -274,6 +282,10 @@ namespace dqvn
         std::string comment;
         std::vector<std::string> listeningOn;
         std::string publicKey;
+        // The advertised node key's wire fingerprint
+        // (KeyPair::fingerprint_wire()).  Present exactly when publicKey is,
+        // and checked against it.
+        std::string publicKeyFingerprint;
         // The shard this node serves, in the same bitmask/value form as the
         // request.  0x0000/0x0000 covers the whole hash space, which is what a
         // node that does not shard (any release before 2.0) advertises.
@@ -333,6 +345,41 @@ namespace dqvn
         std::vector<std::string> callsigns;
     };
 
+    // callsignSigningKey_v1: a client's callsign signing key, published before
+    // the qso_v1 batch that references it.  Semantics: broadcast.
+    //
+    // The callsign signing key is not a node or client identity key: it is the
+    // key a station uses to sign its QSO submissions, and a node stores it so
+    // that a later qso_v1 carrying only `publicKeyFingerprint` can be resolved
+    // back to the key.  A client sends one of these before each batch of
+    // qso_v1 messages it plans to send.  The key is referred to elsewhere only
+    // by its fingerprint, so a future, larger (for example post-quantum) key
+    // type can travel here without changing the qso_v1 or qsl_v1 payloads.
+    class CallsignSigningKeyPayload : public MsgPayload
+    {
+    public:
+        std::string msg_type() const override { return "callsignSigningKey_v1"; }
+        MessageSemantics semantics() const override { return MessageSemantics::broadcast; }
+        std::unique_ptr<MsgPayload> clone() const override
+        { return std::make_unique<CallsignSigningKeyPayload>(*this); }
+
+        nlohmann::json to_json() const override;
+        void from_json(const nlohmann::json& j) override;
+        std::string validate() const override;
+
+        // Build the payload for `keypair`'s callsign signing key: the public
+        // key as a SubjectPublicKeyInfo PEM and its wire fingerprint
+        // (KeyPair::fingerprint_wire()).  Throws std::runtime_error if the key
+        // cannot be rendered as a PEM.
+        static CallsignSigningKeyPayload from_keypair(const crypto::KeyPair& keypair);
+
+        std::string publicKey;              // callsign signing key, SPKI PEM
+        // The key's wire fingerprint: the URL-safe base64 of the SHA-256 of its
+        // raw public-key bytes (KeyPair::fingerprint_wire()).  This is the
+        // value a qso_v1 `publicKeyFingerprint` names.
+        std::string publicKeyFingerprint;
+    };
+
     // qso_v1: QSO submission from a client.  Semantics: broadcast.
     class QsoPayload : public MsgPayload
     {
@@ -346,11 +393,17 @@ namespace dqvn
         std::string validate() const override;
 
         std::string matchHash;
-        int version = 0;
+        // The revision of the QSO's award data, not a version of the message or
+        // submission format: a newer revision supersedes an older record for
+        // the same match hash.  Only revision 0 is defined so far.
+        int revision = 0;
         std::string payload;
         std::string keypart;
-        std::string signature;   // callsign-level signature (not the message signature)
-        std::string publicKey;   // callsign public key
+        std::string signature;            // callsign-level signature (not the message signature)
+        // The callsign signing key's wire fingerprint: the key itself travelled
+        // earlier in a callsignSigningKey_v1 message, so only the fingerprint
+        // is carried here.
+        std::string publicKeyFingerprint;
     };
 
     // One entry in the qsl_v1 payload's "signedBy" array.
@@ -358,7 +411,9 @@ namespace dqvn
     {
         std::string id;
         std::string signature;
-        std::string publicKey;
+        // The signing node's public key fingerprint, naming the node key it
+        // published in nodeHello_v1 / nodeDiscoveryResp_v1.
+        std::string publicKeyFingerprint;
 
         nlohmann::json to_json() const;
         static SignedByEntry from_json(const nlohmann::json& j);

@@ -835,7 +835,7 @@ main(int argc, char* argv[])
         outbound_mgr_ptr = &outbound_mgr;
 
         // Set up the broadcast relay handler so a connection can forward a
-        // broadcast message (qso_v1, qsl_v1) to the node's other node
+        // broadcast message (qso_v1, qsl_v1, callsignSigningKey_v1) to the node's other node
         // connections that have not seen it yet, whether the message arrived
         // on a connection this node accepted or one it dialed.  Client
         // connections are not relay targets, and neither is the connection the

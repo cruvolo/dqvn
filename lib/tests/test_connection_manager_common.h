@@ -77,6 +77,21 @@ namespace dqvn_ocm_test
         return dqvn_test::test_network_params();
     }
 
+    // The wire fingerprint of the public-key PEM `pem`, or an empty string when
+    // the PEM cannot be loaded.  A hello's validator recomputes the fingerprint
+    // from the key and refuses a payload whose two halves disagree, so a test
+    // that publishes a real key must publish that key's fingerprint too.  A PEM
+    // that cannot be loaded is refused for the key before the fingerprint is
+    // examined, so the empty placeholder is enough for those cases.
+    inline std::string fingerprint_of(const std::string& pem)
+    {
+        try {
+            return dqvn::crypto::KeyPair::load_public_key_pem(pem)->fingerprint_wire();
+        } catch (const std::exception&) {
+            return std::string();
+        }
+    }
+
     // A thread that joins on destruction.
     //
     // Several tests drive a fake peer on a second thread and join it at the

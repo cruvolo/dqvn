@@ -4,6 +4,7 @@
 
 #include "crypto/KeyPair.h"
 
+#include "Base64.h"
 #include "Bytes.h"
 #include "crypto/Ed25519KeyPair.h"
 #include "crypto/RsaKeyPair.h"
@@ -146,6 +147,28 @@ namespace dqvn::crypto
         return Bytes::from_hex(canonical);
     }
 
+    std::vector<uint8_t>
+    KeyPair::fingerprint_bytes_from_wire(const std::string& fingerprint)
+    {
+        // decode() accepts the URL-safe alphabet and tolerates missing
+        // padding, so the 43-character form fingerprint_wire() emits parses.
+        // A malformed value is the caller's input error (invalid_argument); a
+        // libcrypto failure is not and is left to propagate as itself.
+        std::vector<uint8_t> bytes;
+        try {
+            bytes = Base64::decode(fingerprint);
+        } catch (const std::invalid_argument& e) {
+            throw std::invalid_argument(
+                std::string("crypto::KeyPair::fingerprint_bytes_from_wire: ") + e.what());
+        }
+        if (bytes.size() != kFingerprintBytes)
+            throw std::invalid_argument(
+                "crypto::KeyPair::fingerprint_bytes_from_wire: fingerprint must "
+                "decode to " + std::to_string(kFingerprintBytes)
+                + " bytes, not " + std::to_string(bytes.size()));
+        return bytes;
+    }
+
     uint64_t
     KeyPair::fingerprint_int() const
     {
@@ -186,6 +209,15 @@ namespace dqvn::crypto
         // The full 256-bit digest, rendered like fingerprint() but with all
         // sixteen groups.
         return spaced_hex(Bytes::to_hex(fingerprint_bytes()));
+    }
+
+    std::string
+    KeyPair::fingerprint_wire() const
+    {
+        // The full 256-bit digest in the wire form the protocol's
+        // `publicKeyFingerprint` fields carry: URL-safe base64 without
+        // padding, the same encoding matchHash uses for its 32-byte digest.
+        return Base64::encode_urlsafe(fingerprint_bytes());
     }
 
     uint64_t
