@@ -63,7 +63,8 @@ namespace dqvn
     // should supply a Hash seeded per process: an unseeded hash lets a peer
     // that chooses keys grind collisions (hash flooding) and degrade every
     // operation on the map.
-    template <typename Key, typename T,
+    template <typename Key,
+              typename T,
               typename Hash = std::hash<Key>,
               typename KeyEqual = std::equal_to<Key>>
     class LruMap
