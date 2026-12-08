@@ -606,7 +606,16 @@ LruMapSuite::testCopyIsIndependent()
     CPPUNIT_ASSERT_EQUAL(std::string("d c b"), keys(copy));
 
     // Self-assignment is a no-op, not a wipe.
+
+#ifdef __clang__
+# pragma clang diagnostic push
+# pragma clang diagnostic ignored "-Wself-assign-overloaded"
+#endif
     copy = copy;
+#ifdef __clang__
+# pragma clang diagnostic pop
+#endif
+
     CPPUNIT_ASSERT_EQUAL(std::size_t(3), copy.size());
 }
 
