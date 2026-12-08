@@ -2110,10 +2110,10 @@ established the identity, once per frame here), so a transient or malformed key 
 each place.  One parsed key per connection removes the duplicate error paths.
 
 **Expected:** The peer's key is parsed once, when the connection's hello is validated, and the parsed
-`crypto::KeyPair` is reused for every frame on that connection.  The relayed originator's key is parsed
-once per originator (or once per frame only if it genuinely changes, which it does not -- an identity's
-key is fixed by TOFU).  A cached key that cannot be parsed at all remains a connection-level or identity
-failure as it is today, but it is reported once, at the place the key is loaded.
+`crypto::KeyPair` can be reused for every frame on that connection (this does not apply to relayed frames).
+The relayed originator's key is parsed once per originator (or once per frame only if it genuinely changes,
+which it does not -- an identity's key is fixed by TOFU).  A cached key that cannot be parsed at all remains a
+connection-level or identity failure as it is today, but it is reported once, at the place the key is loaded.
 
 **Fix:** Change `EstablishedMessageHandler` to hold a parsed key rather than a PEM string.  The cleanest
 form is a `std::shared_ptr<const crypto::KeyPair>`: the handler is constructed with the already-parsed
@@ -2141,6 +2141,20 @@ real construction path and are the regression net for the wiring.
 **Related:** Task 33.
 
 ***Status:*** Open.
+
+User decision:
+
+There should be a shared LRU in-memory key cache that applies to all connections, inbound, outbound, relays,
+etc.  The max number of keys should be a configuration option.
+
+We need to switch to key id before this makes sense.  Key id strings would map to KeyPair objects.
+
+***Note:*** the bounded LRU map this cache is built on is `dqvn::LruMap` (`lib/include/LruMap.h`, header-only,
+tests in `lib/tests/test_lru_map.cpp`).  It holds a fixed number of entries with LRU eviction, takes the bound
+in its constructor and changes it with `set_capacity()`, and a successful `find()` promotes an entry.  Every
+`KeyPair` also has a `fingerprint_int()`/`fingerprint()` (`lib/include/crypto/KeyPair.h`) suitable as that
+map's key.  Remaining for this item: key the map by the key pair's fingerprint or key id, value it with a
+`std::shared_ptr<const crypto::KeyPair>`, and add the capacity as a configuration option.
 
 ---
 
