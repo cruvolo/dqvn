@@ -43,6 +43,7 @@ dqvn-lib-test$E_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_p
 	test_message_network_params.cpp test_network_params_compare.cpp \
 	test_dqvn_crypto.cpp test_irc_client.cpp \
 	test_crypto_keypair_loader.cpp \
+	test_crypto_keypair_fingerprint.cpp \
 	test_config.cpp test_peer_cache.cpp test_peer_cache_identity.cpp \
 	test_write_queue.cpp test_message_history.cpp \
 	test_util_utf8.cpp test_util_files.cpp test_client_cache.cpp test_identity.cpp \

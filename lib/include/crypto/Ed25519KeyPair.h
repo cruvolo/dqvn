@@ -69,6 +69,11 @@ namespace dqvn::crypto
         bool verify(const std::vector<uint8_t>& signature,
                     const std::vector<uint8_t>& data) const override;
 
+        // The full SHA-256 fingerprint of the raw public key (see
+        // KeyPair::fingerprint_bytes()).  The raw 32-byte form is hashed
+        // directly; the rendering and the integer prefix are the base class'.
+        std::vector<uint8_t> fingerprint_bytes() const override;
+
     private:
         // Full constructor used by generate(), the raw-key constructor, and
         // the loaders.  `private_bytes` is empty for a verify-only keypair.

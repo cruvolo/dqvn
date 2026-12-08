@@ -71,6 +71,11 @@ namespace dqvn::crypto
         bool verify(const std::vector<uint8_t>& signature,
                     const std::vector<uint8_t>& data) const override;
 
+        // The full SHA-256 fingerprint of the raw public key modulus (see
+        // KeyPair::fingerprint_bytes()).  The rendering and the integer prefix
+        // are the base class'.
+        std::vector<uint8_t> fingerprint_bytes() const override;
+
     private:
         // Full constructor used by generate(), the DER constructor, and the
         // loaders.  `private_der` is empty for a verify-only keypair; `bits`

@@ -252,6 +252,17 @@ namespace dqvn::crypto
         }
     }
 
+    std::vector<uint8_t>
+    Ed25519KeyPair::fingerprint_bytes() const
+    {
+        // The fingerprint hashes the raw 32-byte public key directly.  The PEM
+        // is a base64 wrapper around these bytes, so hashing it would change the
+        // fingerprint on any encoding detail; the raw bytes are the key.  The
+        // shared helper computes the SHA-256 and caches it (a keypair is
+        // immutable), so a second call does not hash again.
+        return fingerprint_sha256_cached(public_bytes_);
+    }
+
     Ed25519KeyPair
     Ed25519KeyPair::load_private_key_pem(const std::string& pem)
     {

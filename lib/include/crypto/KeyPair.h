@@ -43,6 +43,9 @@ namespace dqvn::crypto
     {
     public:
         virtual ~KeyPair() = default;
+        KeyPair() = default;
+        KeyPair(const KeyPair&) = default;
+        KeyPair& operator=(const KeyPair&) = default;
 
         // Algorithm identifier: "ed25519" or "rsa".
         virtual std::string algorithm() const = 0;
@@ -88,6 +91,65 @@ namespace dqvn::crypto
         virtual std::vector<uint8_t> sign(const std::vector<uint8_t>& data) const = 0;
         virtual bool verify(const std::vector<uint8_t>& signature,
                             const std::vector<uint8_t>& data) const = 0;
+
+        // --- fingerprint -----------------------------------------------------
+
+        // SHA-256 of the key's raw public-key byte form: the raw 32-byte key for
+        // Ed25519, the raw modulus for RSA.  The byte form that is hashed differs
+        // per subclass, so the digest differs per subclass by construction, but
+        // both are taken from public key material only and neither needs the
+        // private key.
+        //
+        // fingerprint_bytes() is the full 256-bit digest.  fingerprint_int() is
+        // its first 64 bits, and fingerprint() renders those 64 bits.  The
+        // integer is a convenience key for an in-memory cache (the key id to
+        // KeyPair map), not a security identifier: a peer that can choose keys
+        // can find two keys sharing a 64-bit fingerprint in about 2^32
+        // evaluations (a birthday collision over the truncated output), or grind
+        // one that matches a particular fingerprint in about 2^64.  That is a
+        // limit of the truncation, not of SHA-256, which keeps its full strength
+        // in fingerprint_bytes(); a caller that keys a cache on the integer must
+        // still verify the full public key before trusting an entry.
+        //
+        // Both the full digest and the integer are computed once and cached: a
+        // keypair is immutable.
+        //
+        // fingerprint() renders the integer as lowercase hexadecimal in four
+        // groups of four digits, e.g. "1a2b 3c4d 5e6f 7081"; fingerprint_long()
+        // renders the full digest in the same style, sixteen groups.  The
+        // integer is a view of the first four groups, so a caller can parse a
+        // fingerprint string back to the value that hashes to itself:
+        //
+        //     key >> 32  is the first four bytes of the digest
+        //     key & 0xffffffff  is the next four
+        std::string fingerprint() const;
+        std::string fingerprint_long() const;
+        uint64_t fingerprint_int() const;
+
+        // The full SHA-256 fingerprint as a 32-byte buffer.  Each subclass
+        // hashes its own raw public-key form and caches the result.
+        virtual std::vector<uint8_t> fingerprint_bytes() const = 0;
+
+        // Parse `fingerprint` ("1a2b 3c4d 5e6f 7081" in the fingerprint() form;
+        // whitespace anywhere is optional and hex digits are case-insensitive)
+        // into the uint64_t fingerprint_int() returns.  Used by callers that
+        // carry a fingerprint string where a KeyPair is not at hand, so a
+        // fingerprint can be reconstructed for a lookup in a cache keyed by
+        // KeyPair.  Throws std::invalid_argument when the text is too long, too
+        // short, or not hexadecimal; an empty string is too short.
+        //
+        // Exposed here for the same reason the fingerprint itself is: it is
+        // crypto-agnostic, and a caller sorting or comparing key ids should not
+        // have to pick a subclass to do it.
+        static uint64_t fingerprint_from_string(const std::string& fingerprint);
+
+        // Parse `fingerprint` ("1a2b 3c4d 5e6f 7081 2345 6789 abcd ef01 ..."
+        // in the fingerprint_long() form; whitespace anywhere is optional and
+        // hex digits are case-insensitive) into the full 32-byte value that
+        // fingerprint_bytes() returns.  The inverse of fingerprint_long().
+        // Throws std::invalid_argument when the text is too long, too short, or
+        // not hexadecimal; an empty string is too short.
+        static std::vector<uint8_t> fingerprint_bytes_from_string(const std::string& fingerprint);
 
         // --- algorithm-agnostic PEM loaders ----------------------------------
 
@@ -151,6 +213,25 @@ namespace dqvn::crypto
         // private_key_pem() overrides.  Throws std::runtime_error (with the
         // OpenSSL error string) on any libcrypto failure.
         static std::string pem_private_key(EVP_PKEY* pkey);
+
+        // SHA-256 of `raw_public_key`, cached on the keypair.  The subclasses'
+        // fingerprint_bytes() call this with their algorithm's raw public-key
+        // form, so the hashing and caching are shared while the input that
+        // differs per algorithm stays in the subclass.  Throws
+        // std::runtime_error when libcrypto fails or when the digest is shorter
+        // than the full fingerprint.
+        std::vector<uint8_t> fingerprint_sha256_cached(
+            const std::vector<uint8_t>& raw_public_key) const;
+
+        // The fingerprint cache.  Both the full digest and the integer derived
+        // from it are mutable because a keypair is immutable: they are pure
+        // functions of the public key, so computing them from a const method
+        // changes nothing a caller can observe.  A caller that copies or moves a
+        // keypair carries the cache with it.
+        mutable bool fingerprint_bytes_cached_ = false;
+        mutable std::vector<uint8_t> fingerprint_bytes_;
+        mutable bool fingerprint_int_cached_ = false;
+        mutable uint64_t fingerprint_int_ = 0;
     };
 }
 

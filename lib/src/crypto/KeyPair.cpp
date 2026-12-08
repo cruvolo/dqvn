@@ -4,8 +4,10 @@
 
 #include "crypto/KeyPair.h"
 
+#include "Bytes.h"
 #include "crypto/Ed25519KeyPair.h"
 #include "crypto/RsaKeyPair.h"
+#include "crypto/Sha256.h"
 
 #include <openssl/bio.h>
 #include <openssl/err.h>
@@ -14,6 +16,9 @@
 #include <openssl/pem.h>
 
 #include <climits>
+#include <cctype>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -68,6 +73,143 @@ namespace dqvn::crypto
             const char* const sn = OBJ_nid2sn(id);
             return sn != nullptr ? std::string(sn) : "type id " + std::to_string(id);
         }
+
+        // The SHA-256 digest size in bytes (the full fingerprint), and the number of
+        // its leading bytes the integer fingerprint keeps.
+        constexpr size_t kFingerprintBytes = 32;
+        constexpr size_t kFingerprintIntBytes = 8;
+
+        // Strip ASCII whitespace and fold hex digits to lowercase, or throw
+        // std::invalid_argument (naming `what`) when a character is not a hex
+        // digit.  Shared by the two fingerprint parsers so they accept the same
+        // spellings.
+        std::string
+        canonical_fingerprint(const std::string& text, const char* what)
+        {
+            std::string canonical;
+            canonical.reserve(text.size());
+            for (const char c : text) {
+                if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v'
+                        || c == '\f')
+                    continue;
+                const char lower = static_cast<char>(
+                    std::tolower(static_cast<unsigned char>(c)));
+                if (!((lower >= '0' && lower <= '9') || (lower >= 'a' && lower <= 'f')))
+                    throw std::invalid_argument(
+                        std::string(what) + ": fingerprint is not hexadecimal");
+                canonical += lower;
+            }
+            return canonical;
+        }
+
+        // Render `hex` in groups of four digits separated by spaces, the form
+        // fingerprint() and fingerprint_long() emit.
+        std::string
+        spaced_hex(const std::string& hex)
+        {
+            std::string out;
+            out.reserve(hex.size() + hex.size() / 4);
+            for (size_t i = 0; i < hex.size(); i += 4) {
+                if (i != 0)
+                    out += ' ';
+                out.append(hex, i, 4);
+            }
+            return out;
+        }
+    }
+
+    // -- fingerprint ----------------------------------------------------------
+
+    std::vector<uint8_t>
+    KeyPair::fingerprint_sha256_cached(const std::vector<uint8_t>& raw_public_key) const
+    {
+        if (!fingerprint_bytes_cached_) {
+            fingerprint_bytes_ = Sha256::hash(raw_public_key);
+            if (fingerprint_bytes_.size() < kFingerprintBytes)
+                throw std::runtime_error(
+                    "crypto::KeyPair: SHA-256 digest is shorter than the fingerprint");
+            fingerprint_bytes_cached_ = true;
+        }
+        return fingerprint_bytes_;
+    }
+
+    std::vector<uint8_t>
+    KeyPair::fingerprint_bytes_from_string(const std::string& fingerprint)
+    {
+        const std::string canonical = canonical_fingerprint(
+            fingerprint, "crypto::KeyPair::fingerprint_bytes_from_string");
+        if (canonical.size() != kFingerprintBytes * 2)
+            throw std::invalid_argument(
+                "crypto::KeyPair::fingerprint_bytes_from_string: "
+                "fingerprint must hold 64 hexadecimal digits, not "
+                + std::to_string(canonical.size()));
+        return Bytes::from_hex(canonical);
+    }
+
+    uint64_t
+    KeyPair::fingerprint_int() const
+    {
+        if (!fingerprint_int_cached_) {
+            // The integer fingerprint is the first 64 bits of the full digest,
+            // read big-endian.  fingerprint_bytes() is virtual: each subclass
+            // hashes its own raw public-key form and caches it.
+            const std::vector<uint8_t> bytes = fingerprint_bytes();
+            if (bytes.size() < kFingerprintIntBytes)
+                throw std::runtime_error(
+                    "crypto::KeyPair: fingerprint is shorter than the integer fingerprint");
+
+            uint64_t value = 0;
+            for (size_t i = 0; i < kFingerprintIntBytes; ++i)
+                value = (value << 8) | bytes[i];
+            fingerprint_int_ = value;
+            fingerprint_int_cached_ = true;
+        }
+        return fingerprint_int_;
+    }
+
+    std::string
+    KeyPair::fingerprint() const
+    {
+        // Render the integer fingerprint, the first four groups of the full
+        // digest's rendering, in the same style fingerprint_long() uses.
+        const uint64_t value = fingerprint_int();
+        std::vector<uint8_t> bytes(kFingerprintIntBytes);
+        for (size_t i = 0; i < kFingerprintIntBytes; ++i)
+            bytes[i] = static_cast<uint8_t>(
+                value >> (8 * (kFingerprintIntBytes - 1 - i)));
+        return spaced_hex(Bytes::to_hex(bytes));
+    }
+
+    std::string
+    KeyPair::fingerprint_long() const
+    {
+        // The full 256-bit digest, rendered like fingerprint() but with all
+        // sixteen groups.
+        return spaced_hex(Bytes::to_hex(fingerprint_bytes()));
+    }
+
+    uint64_t
+    KeyPair::fingerprint_from_string(const std::string& fingerprint)
+    {
+        // Accept the form fingerprint() renders ("1a2b 3c4d 5e6f 7081") with the
+        // whitespace anywhere and lowercase or uppercase digits.  Build the
+        // canonical 16-digit lowercase string first, then parse it with
+        // Bytes::from_hex() rather than reinventing hexadecimal here.  Leading
+        // zeros are lost by the integer round-trip but not by this parser, so a
+        // fingerprint whose first byte is 00 still parses.
+        const std::string canonical = canonical_fingerprint(
+            fingerprint, "crypto::KeyPair::fingerprint_from_string");
+        if (canonical.size() != kFingerprintIntBytes * 2)
+            throw std::invalid_argument(
+                "crypto::KeyPair::fingerprint_from_string: "
+                "fingerprint must hold 16 hexadecimal digits, not "
+                + std::to_string(canonical.size()));
+
+        const std::vector<uint8_t> raw = Bytes::from_hex(canonical);
+        uint64_t value = 0;
+        for (const uint8_t b : raw)
+            value = (value << 8) | b;
+        return value;
     }
 
     // -- shared helpers -------------------------------------------------------

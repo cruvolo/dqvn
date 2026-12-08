@@ -6,6 +6,8 @@
 
 #include "Util.h"
 
+#include <openssl/bn.h>
+#include <openssl/core_names.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/rsa.h>
@@ -97,6 +99,38 @@ namespace dqvn::crypto
                 throw std::runtime_error(KeyPair::KeyPair::openssl_error(
                     "crypto::RsaKeyPair: d2i_PUBKEY failed"));
             return pkey;
+        }
+
+        // The raw modulus of `pkey`, as a big-endian buffer of at least
+        // `bits`/8 bytes.  The fingerprint hashes this rather than DER or PEM:
+        // the DER carries algorithm metadata and the PEM is a base64 wrapper
+        // around it, so both would change a fingerprint whenever an encoding
+        // detail changed, while two keys with the same modulus are the same
+        // key.  BN_bn2binpad() left-pads to the requested length, so the
+        // fingerprint does not depend on whether the modulus happens to have a
+        // leading zero byte.  Throws std::runtime_error (with the OpenSSL error
+        // string) when libcrypto reports a failure.
+        std::vector<uint8_t>
+        rsa_n_raw(EVP_PKEY* pkey, unsigned int bits)
+        {
+            BIGNUM* n = nullptr;
+            if (EVP_PKEY_get_bn_param(pkey, OSSL_PKEY_PARAM_RSA_N, &n) != 1) {
+                // On failure the output is not set, but free defensively so a
+                // partially filled BIGNUM cannot leak.
+                if (n != nullptr)
+                    BN_free(n);
+                throw std::runtime_error(KeyPair::KeyPair::openssl_error(
+                    "crypto::RsaKeyPair: EVP_PKEY_get_bn_param(RSA_N) failed"));
+            }
+
+            const int len = static_cast<int>((bits + 7) / 8);
+            std::vector<uint8_t> raw(len);
+            const int written = BN_bn2binpad(n, raw.data(), len);
+            BN_free(n);
+            if (written != len)
+                throw std::runtime_error(KeyPair::KeyPair::openssl_error(
+                    "crypto::RsaKeyPair: BN_bn2binpad failed"));
+            return raw;
         }
     }
 
@@ -302,6 +336,32 @@ namespace dqvn::crypto
             EVP_PKEY_free(pkey);
             pkey = nullptr;
             return ok;
+        } catch (...) {
+            if (pkey)
+                EVP_PKEY_free(pkey);
+            throw;
+        }
+    }
+
+    std::vector<uint8_t>
+    RsaKeyPair::fingerprint_bytes() const
+    {
+        // The fingerprint hashes the raw modulus, not the DER: the DER carries
+        // algorithm metadata, so it would change a fingerprint whenever an
+        // encoding detail changed, while two keys with the same modulus are the
+        // same key.  Extracting the modulus means decoding the public DER, so
+        // the cache is checked first: a keypair is immutable, and the second and
+        // later calls must not repeat that work.
+        if (fingerprint_bytes_cached_)
+            return fingerprint_bytes_;
+
+        EVP_PKEY* pkey = decode_public_der(public_der_);
+        try {
+            const std::vector<uint8_t> raw = rsa_n_raw(pkey, bits_);
+            const std::vector<uint8_t> bytes = fingerprint_sha256_cached(raw);
+            EVP_PKEY_free(pkey);
+            pkey = nullptr;
+            return bytes;
         } catch (...) {
             if (pkey)
                 EVP_PKEY_free(pkey);
