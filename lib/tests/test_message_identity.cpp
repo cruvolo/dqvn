@@ -36,6 +36,25 @@ make_ping_message(const dqvn::ComponentState& state)
     return dqvn::Message(std::move(payload), state, test_receiver_id());
 }
 
+// Deserialize a signed frame built from `payload_json` and require it to be
+// refused with ERR_BAD_PAYLOAD_JSON because the payload omits a required field.
+// Used to show that a field is required on the wire in its own right, not only
+// by validate().
+static void
+expect_missing_field_refused(const dqvn::ComponentState& state,
+                             const std::string& msg_type,
+                             const nlohmann::json& payload_json)
+{
+    const std::string wire = dqvn_test::make_signed_frame(state, "missing-field",
+                                                          msg_type, payload_json.dump());
+    try {
+        dqvn::Message::deserialize(wire);
+        CPPUNIT_FAIL(msg_type + " payload missing a required field was accepted");
+    } catch (const dqvn::ProtocolException& e) {
+        CPPUNIT_ASSERT_EQUAL(dqvn::ERR_BAD_PAYLOAD_JSON, e.error());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // MessageIdentitySuite: id validation in the header and the hello payloads
 // ---------------------------------------------------------------------------
@@ -54,6 +73,7 @@ class MessageIdentitySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNodeHelloRequiresNodeId);
     CPPUNIT_TEST(testNodeHelloPublicKeyMustBeEd25519);
     CPPUNIT_TEST(testHelloFingerprintMustMatchPublicKey);
+    CPPUNIT_TEST(testFingerprintRequiredWhereverTheKeyIs);
     CPPUNIT_TEST(testHelloPublicKeyAlgorithmPolicyAgreesWithHandshake);
     CPPUNIT_TEST(testClientHelloRequiresClientId);
     CPPUNIT_TEST(testClientHelloPublicKeyMustBeEd25519);
@@ -72,6 +92,7 @@ public:
     void testNodeHelloRequiresNodeId();
     void testNodeHelloPublicKeyMustBeEd25519();
     void testHelloFingerprintMustMatchPublicKey();
+    void testFingerprintRequiredWhereverTheKeyIs();
     void testHelloPublicKeyAlgorithmPolicyAgreesWithHandshake();
     void testClientHelloRequiresClientId();
     void testClientHelloPublicKeyMustBeEd25519();
@@ -420,6 +441,181 @@ MessageIdentitySuite::testHelloFingerprintMustMatchPublicKey()
         CPPUNIT_FAIL("a nodeHello_v1 with a mismatched fingerprint was accepted");
     } catch (const dqvn::ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(dqvn::ERR_PAYLOAD_INVALID, e.error());
+    }
+}
+
+// Every payload that carries a public key also carries that key's wire
+// fingerprint, and the fingerprint is required wherever the key is: a payload
+// naming a key without its fingerprint is invalid, and one naming a fingerprint
+// with no key behind it is invalid too.  The fingerprint-only payloads (qso_v1
+// and a qsl_v1 signedBy entry) require the fingerprint the same way.  The
+// scheme addresses a key by its fingerprint, so a message that names a key
+// without one, or a fingerprint with nothing behind it, cannot be resolved.
+void
+MessageIdentitySuite::testFingerprintRequiredWhereverTheKeyIs()
+{
+    using namespace dqvn;
+    const std::string pem = dqvn_test::test_public_key_pem();
+    const std::string fp = dqvn_test::test_public_key_fingerprint();
+
+    // --- payloads carrying a key and its fingerprint side by side -----------
+
+    {
+        NodeHelloPayload p;
+        p.id = "N_node1";
+        p.userAgent = "dqvn/0.3.0";
+        p.listeningOn = {"tcp://1.2.3.4:16230"};
+        p.publicKey = pem;
+        p.publicKeyFingerprint = fp;
+        p.networkParams = dqvn_test::test_network_params();
+        CPPUNIT_ASSERT(p.validate().empty());
+        p.publicKeyFingerprint.clear();
+        const std::string error = p.validate();
+        CPPUNIT_ASSERT_MESSAGE("a nodeHello_v1 with a key but no fingerprint was accepted",
+                               !error.empty());
+        CPPUNIT_ASSERT(error.find("publicKeyFingerprint") != std::string::npos);
+    }
+    {
+        ClientHelloPayload p;
+        p.id = "C_client1";
+        p.userAgent = "dqvn/0.3.0";
+        p.publicKey = pem;
+        p.publicKeyFingerprint = fp;
+        CPPUNIT_ASSERT(p.validate().empty());
+        p.publicKeyFingerprint.clear();
+        const std::string error = p.validate();
+        CPPUNIT_ASSERT_MESSAGE("a clientHello_v1 with a key but no fingerprint was accepted",
+                               !error.empty());
+        CPPUNIT_ASSERT(error.find("publicKeyFingerprint") != std::string::npos);
+    }
+    {
+        // A discovery entry's key is required exactly when the entry names an
+        // id, so its fingerprint is required exactly then too.
+        NodeDiscoveryRespPayload p;
+        NodeInfo n;
+        n.id = "N_node1";
+        n.listeningOn = {"tcp://1.2.3.4:16230"};
+        n.publicKey = pem;
+        n.publicKeyFingerprint = fp;
+        p.nodes.push_back(n);
+        CPPUNIT_ASSERT(p.validate().empty());
+
+        p.nodes[0].publicKeyFingerprint.clear();
+        const std::string error = p.validate();
+        CPPUNIT_ASSERT_MESSAGE("a discovery entry with a key but no fingerprint was accepted",
+                               !error.empty());
+        CPPUNIT_ASSERT(error.find("publicKeyFingerprint") != std::string::npos);
+
+        // The other half: a fingerprint with no key behind it.
+        p.nodes[0].publicKey.clear();
+        p.nodes[0].publicKeyFingerprint = fp;
+        CPPUNIT_ASSERT_MESSAGE("a discovery entry with a fingerprint but no key was accepted",
+                               !p.validate().empty());
+    }
+    {
+        CallsignSigningKeyPayload p;
+        p.publicKey = pem;
+        p.publicKeyFingerprint = fp;
+        CPPUNIT_ASSERT(p.validate().empty());
+        p.publicKeyFingerprint.clear();
+        const std::string error = p.validate();
+        CPPUNIT_ASSERT_MESSAGE("a callsignSigningKey_v1 with a key but no fingerprint was accepted",
+                               !error.empty());
+        CPPUNIT_ASSERT(error.find("publicKeyFingerprint") != std::string::npos);
+    }
+
+    // --- payloads carrying only a fingerprint -------------------------------
+
+    {
+        QsoPayload p;
+        p.matchHash = "match-hash";
+        p.payload = "encrypted-payload";
+        p.keypart = "key-fragment";
+        p.signature = "callsign-signature";
+        p.publicKeyFingerprint = fp;
+        CPPUNIT_ASSERT(p.validate().empty());
+        p.publicKeyFingerprint.clear();
+        const std::string error = p.validate();
+        CPPUNIT_ASSERT_MESSAGE("a qso_v1 with no fingerprint was accepted", !error.empty());
+        CPPUNIT_ASSERT(error.find("publicKeyFingerprint") != std::string::npos);
+    }
+    {
+        QslPayload p;
+        p.qsl = {{"qsoDateUtc", "2026-08-10"}};
+        SignedByEntry e;
+        e.id = "N_node1";
+        e.signature = "node-signature";
+        e.publicKeyFingerprint = fp;
+        p.signedBy.push_back(e);
+        CPPUNIT_ASSERT(p.validate().empty());
+        p.signedBy[0].publicKeyFingerprint.clear();
+        const std::string error = p.validate();
+        CPPUNIT_ASSERT_MESSAGE("a qsl_v1 entry with no fingerprint was accepted",
+                               !error.empty());
+        CPPUNIT_ASSERT(error.find("publicKeyFingerprint") != std::string::npos);
+    }
+
+    // --- the wire form requires the field as well ---------------------------
+
+    // A payload document that omits the field is refused while the frame is
+    // decoded, so an implementation that checked the fingerprint only in
+    // validate() would still be covered, and one that dropped the field
+    // entirely is caught here.  A discovery entry is the exception: its key is
+    // optional on the wire because an address-only entry carries no identity
+    // at all, so for that type the requirement is validate()'s alone (above).
+    const ComponentState state = make_test_state("N_node1");
+    {
+        NodeHelloPayload p;
+        p.id = "N_node1";
+        p.userAgent = "dqvn/0.3.0";
+        p.listeningOn = {"tcp://1.2.3.4:16230"};
+        p.publicKey = pem;
+        p.publicKeyFingerprint = fp;
+        p.networkParams = dqvn_test::test_network_params();
+        nlohmann::json j = p.to_json();
+        j.erase("publicKeyFingerprint");
+        expect_missing_field_refused(state, "nodeHello_v1", j);
+    }
+    {
+        ClientHelloPayload p;
+        p.id = "C_client1";
+        p.userAgent = "dqvn/0.3.0";
+        p.publicKey = pem;
+        p.publicKeyFingerprint = fp;
+        nlohmann::json j = p.to_json();
+        j.erase("publicKeyFingerprint");
+        expect_missing_field_refused(state, "clientHello_v1", j);
+    }
+    {
+        CallsignSigningKeyPayload p;
+        p.publicKey = pem;
+        p.publicKeyFingerprint = fp;
+        nlohmann::json j = p.to_json();
+        j.erase("publicKeyFingerprint");
+        expect_missing_field_refused(state, "callsignSigningKey_v1", j);
+    }
+    {
+        QsoPayload p;
+        p.matchHash = "match-hash";
+        p.payload = "encrypted-payload";
+        p.keypart = "key-fragment";
+        p.signature = "callsign-signature";
+        p.publicKeyFingerprint = fp;
+        nlohmann::json j = p.to_json();
+        j.erase("publicKeyFingerprint");
+        expect_missing_field_refused(state, "qso_v1", j);
+    }
+    {
+        QslPayload p;
+        p.qsl = {{"qsoDateUtc", "2026-08-10"}};
+        SignedByEntry e;
+        e.id = "N_node1";
+        e.signature = "node-signature";
+        e.publicKeyFingerprint = fp;
+        p.signedBy.push_back(e);
+        nlohmann::json j = p.to_json();
+        j["signedBy"][0].erase("publicKeyFingerprint");
+        expect_missing_field_refused(state, "qsl_v1", j);
     }
 }
 
