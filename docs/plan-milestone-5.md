@@ -59,9 +59,9 @@ immediately.
 - Award data handling beyond carrying the opaque `awards` object through
   (Milestone 9).
 - Versioned QSO updates and superseding an existing record (Milestone 10).  M5
-  stores the `version` field and dedups on it, and the client keeps the local
-  submission record that M10 will build the new-version flow on, but M5 has no
-  way to produce a new version.
+  stores the `revision` field and dedups on it, and the client keeps the local
+  submission record that M10 will build the new-revision flow on, but M5 has no
+  way to produce a new revision.
 - Sharding, rebalancing, and shard-aware sync (Release 2.0).  All nodes serve
   all hash prefixes in M5.
 - Full crossband and satellite support: operator workflow, ADIF `BAND_RX` /
@@ -241,7 +241,7 @@ error that implementation will run into.
   expiry policy yet enacted, the pass is inert until DQ9 sets an age.
 - Lookup must return *several* records, not one.  This is the important
   correction.  A match needs two records with the same hash from two different
-  callsign keys, and the same submitter may re-send or re-version a record, so a
+  callsign keys, and the same submitter may re-send or revise a record, so a
   hash bucket is a list.  `lookup()` returns all records for a hash, and M6
   decides which pair (or which versions) forms a match.
 - Dedup key: what makes two records "the same submission"?  Recommendation:
@@ -416,25 +416,25 @@ Options: (a) no spool: the client reports what was acknowledged and exits, and
 the operator re-runs the whole batch (safe because of dedup, wasteful); (b) a
 spool file of unacknowledged frames, written before sending and removed on ack,
 resumed with `--resume`; (c) keep a client record of the QSO details and the
-submissions, which is required to know that a new version is needed.
+submissions, which is required to know that a new revision is needed.
 
 Recommendation: (c) in its minimal M5 form, using (b) as the mechanism.  The
 client keeps a local record of the QSOs it has submitted, indexable by QSO
 identity -- the callsigns, band, mode and contact timestamp, which is the match
 string without its bucket -- so a resumed run can skip a QSO it has already
 submitted *before* paying for the Argon2id hash.  Each entry records that
-identity, the version, the callsign key it was signed with, the match hashes
+identity, the revision, the callsign key it was signed with, the match hashes
 generated for it, and the acknowledgement state of each frame; the queue of
 unacknowledged frames is part of that record rather than a separate spool file.
 
 This is more code than a bare spool, but it is the thing M10 needs anyway: a
 submission for a match hash that is already submitted, with changed award data,
-is a new *version*, and the only way to know that is to have kept the record.
+is a new *revision*, and the only way to know that is to have kept the record.
 The local record must not be treated as authoritative for correctness: the
 node's `duplicate` acknowledgement (DQ2) is what makes a re-send safe, so a lost
 or stale local record costs wasted frames, never a bad match.  M5 records
-version 0 only and has no way to produce a new version; M10 builds the
-new-version flow on top of this record.  `--dry-run` (print the frames without
+revision 0 only and has no way to produce a new revision; M10 builds the
+new-revision flow on top of this record.  `--dry-run` (print the frames without
 sending) should exist regardless, since it is the easiest way to test submission
 without a node.
 
@@ -507,9 +507,8 @@ satellite field analogous to ADIF `SAT_NAME` that is empty for terrestrial,
 ionospheric and EME contacts.  The match string is the Argon2id input and both
 stations must produce byte-identical strings or their hashes never collide, so
 the syntax must be fully deterministic.  This is also the cheapest moment to
-change it: no network is deployed, `version` 0 has not shipped, and the
-Release 2.0 entry for crossband and satellite modes expects the format to be
-ready.
+change it: no network is deployed.  The release 2.0 entry for crossband and
+satellite modes expects the format to be ready.
 
 Sub-questions and recommendations:
 
@@ -574,14 +573,18 @@ Sub-questions and recommendations:
   separate `their_band` field would be redundant; the satellite name is not
   derivable from the other payload's fields, so it must be carried, and M6
   cross-checks that both payloads name the same satellite.  This changes the
-  payload as well as the match string, made once now while `version` 0 is still
-  unshipped.  The ADIF mapping in M7 is `BAND` -> `band`, `BAND_RX` ->
+  payload as well as the match string, made once now while there is no alpha
+  release.  The ADIF mapping in M7 is `BAND` -> `band`, `BAND_RX` ->
   `their_band`, `SAT_NAME` -> `sat`.
-- Version.  Do not bump `version`.  A changed match string produces different
-  hashes, so old and new records could never match anyway, and no data is
-  deployed; `version` 0 means the format as of M5.  A future match-string change
-  after deployment would need its own mechanism (dual generation or a new
-  message version), decided then.
+- Revision.  This is the revision of the QSO award data.  This is not the
+  version of the format.  A changed match string produces different hashes, so
+  old and new records could never match anyway, and no data is deployed;
+  `revision` 0 means the first time that QSO was submitted.  If the user
+  corrects or adds an award field e.g. `{"state":"NJ"}` becomes
+  `{"state":"NJ","pota":"US-1619"}` the match hash will still be the same and
+  a new revision will have to be submitted.  Keys and match hash must not be
+  changed.  A future match-string change after deployment would need its own
+  mechanism (dual generation or a new message version, `qso_v2`), decided then.
 - No new wire errors.  An invalid second band or satellite name is rejected by
   the client before submission (`Qso` throws `std::invalid_argument`, as it
   already does for an empty band), so `ProtocolErrors.h` is unchanged.  The
@@ -673,7 +676,7 @@ shutdown does not lose queued records.
 T18 -- a function that takes a decoded `qso_v1` payload and returns a
 human-readable rejection reason or empty, covering exactly the DQ8 list: hash
 length, keypart length, ciphertext structure and IV/tag lengths, PEM parse,
-signature length, known version.  Put it beside `QsoPayload::validate()`, or
+signature length, known revision.  Put it beside `QsoPayload::validate()`, or
 extend that method's body; either way the node and the client both call it, so it
 belongs in the library.  Tests are table-driven and must include the
 accept-the-good case, never only rejections.
@@ -850,7 +853,7 @@ summarized per QSO; an ack that never arrives times out and is reported; a
 re-run after a simulated crash re-sends only the unacknowledged frames; a QSO
 already in the local record is skipped before it is hashed (the test must prove
 the skip, not merely that the frames are not re-sent); a match hash already
-recorded with a changed award object is recorded as a candidate new version
+recorded with a changed award object is recorded as a candidate new revision
 rather than silently duplicated; a key generated by `callsign-key` is reused and
 is private; the same key produces byte-identical frames across runs
 (determinism of the match string and hash); and the optional `their_band` and
