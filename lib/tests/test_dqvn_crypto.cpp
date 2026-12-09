@@ -1735,7 +1735,7 @@ default_profiles()
 // validator does: find a shared match hash, XOR the two published key
 // fragments to recover the AES key, decrypt the payload, and verify the
 // signature against the published public key.  Each submission is a flat
-// qso_v1 payload (QsoPayload), one per bucket.
+// qsoSubmission_v1 payload (QsoSubmissionPayload), one per bucket.
 class QsoSubmissionSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(QsoSubmissionSuite);
@@ -1774,7 +1774,7 @@ QsoSubmissionSuite::testSubmissionStructure()
     q1.set_awards({{"state", "CT"}});
     const std::vector<nlohmann::json> subs1 = q1.create_submissions(kp, 3, 5, default_profiles());
 
-    // One flat qso_v1 payload per bucket, each carrying the per-bucket fields
+    // One flat qsoSubmission_v1 payload per bucket, each carrying the per-bucket fields
     // alongside the submission's signature and public key.
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), subs1.size());
     for (const nlohmann::json& sub : subs1) {

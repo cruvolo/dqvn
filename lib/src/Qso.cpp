@@ -575,7 +575,7 @@ namespace dqvn
         // Sign the exact payload bytes the network will see after decryption.
         const std::vector<uint8_t> signature = keypair.sign(payload_bytes);
 
-        // The QSO award-data revision stamped into each qso_v1 payload.  The
+        // The QSO award-data revision stamped into each qsoSubmission_v1 payload.  The
         // field exists so a newer revision can supersede an older record for
         // the same match hash; only revision 0 is defined so far.
         constexpr int kQsoRevision = 0;
@@ -617,7 +617,7 @@ namespace dqvn
             const std::vector<uint8_t>& keypart =
                 (my_call_ < their_call_) ? keyfrag1 : keyfrag2;
 
-            // A flat qso_v1 payload: the per-bucket fields alongside the QSO's
+            // A flat qsoSubmission_v1 payload: the per-bucket fields alongside the QSO's
             // signature and callsign key fingerprint (identical in every
             // submission).
             nlohmann::json submission;

@@ -6,8 +6,8 @@ finding against the current tree before patching.  No runtime reproduction was d
 item starts with a new failing test.
 
 Scope: framing, header/payload validation, hello handling, and established-state dispatch in
-`node/src/PeerConnection.cpp` and `lib/src/OutboundConnectionManager.cpp`.  `qso_v1`/`qsl_v1` payload
-semantic validation (the TODOs in `QsoPayload::validate()`) is explicitly out of scope.
+`node/src/PeerConnection.cpp` and `lib/src/OutboundConnectionManager.cpp`.  `qsoSubmission_v1`/`qsl_v1` payload
+semantic validation (the TODOs in `QsoSubmissionPayload::validate()`) is explicitly out of scope.
 
 Severity:
 
@@ -2218,7 +2218,7 @@ says the hunks are disjoint.
 - Any new error code needs a client-side path that displays or logs an unknown code sensibly; check
   `client/src/dqvn-client.cpp` before adding one.
 - Avoid introducing em/en dashes, trailing whitespace, or CRLF.  The CI checks reject them.
-- `qso_v1`/`qsl_v1` payload semantic checks remain future work and are not part of this list; do not
+- `qsoSubmission_v1`/`qsl_v1` payload semantic checks remain future work and are not part of this list; do not
   expand them while touching `Message.cpp` unless the item explicitly says so.
 - macOS/Windows behavior for any change that touches platform or event-loop code (task 14, task 20) is
   verified only through GitHub Actions; say so in the plan rather than claiming local verification.

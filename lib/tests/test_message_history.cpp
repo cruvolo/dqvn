@@ -42,7 +42,7 @@ namespace
     // with hops to spare.
     dqvn::Message make_broadcast_message(const dqvn::ComponentState& state)
     {
-        auto qso = std::make_unique<dqvn::QsoPayload>();
+        auto qso = std::make_unique<dqvn::QsoSubmissionPayload>();
         qso->matchHash = "match-hash";
         qso->revision = 1;
         qso->payload = "payload";

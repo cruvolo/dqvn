@@ -557,8 +557,8 @@ MessageSuite::testTtlBroadcast()
 {
     const dqvn::ComponentState state = make_test_state("N_node1");
 
-    // QsoPayload has broadcast semantics.
-    auto payload = std::make_unique<dqvn::QsoPayload>();
+    // QsoSubmissionPayload has broadcast semantics.
+    auto payload = std::make_unique<dqvn::QsoSubmissionPayload>();
     const dqvn::Message msg(std::move(payload), state, "*");
     CPPUNIT_ASSERT_EQUAL(30, msg.header().ttl);
 }
@@ -1254,8 +1254,8 @@ MessageSuite::testAllPayloadTypes()
     }
 
     {
-        // QsoPayload
-        auto p = std::make_unique<QsoPayload>();
+        // QsoSubmissionPayload
+        auto p = std::make_unique<QsoSubmissionPayload>();
         p->matchHash = "abcdef123456";
         p->revision = 1;
         p->payload = "base64payload";
@@ -1265,8 +1265,8 @@ MessageSuite::testAllPayloadTypes()
 
         const Message msg(std::move(p), state, "*");
         const Message parsed = Message::deserialize(msg.serialize());
-        CPPUNIT_ASSERT_EQUAL(std::string("qso_v1"), parsed.header().msgType);
-        const auto& qp = dynamic_cast<const QsoPayload&>(parsed.payload());
+        CPPUNIT_ASSERT_EQUAL(std::string("qsoSubmission_v1"), parsed.header().msgType);
+        const auto& qp = dynamic_cast<const QsoSubmissionPayload&>(parsed.payload());
 
         CPPUNIT_ASSERT_EQUAL(std::string("abcdef123456"), qp.matchHash);
         CPPUNIT_ASSERT_EQUAL(1, qp.revision);
@@ -1809,9 +1809,9 @@ MessageSuite::testValidatePayloads()
         CPPUNIT_ASSERT(p.validate().empty());
     }
 
-    // QsoPayload
+    // QsoSubmissionPayload
     {
-        QsoPayload p;
+        QsoSubmissionPayload p;
         CPPUNIT_ASSERT(!p.validate().empty());   // empty
         p.matchHash = "hash";
         p.payload = "payload";
@@ -1841,7 +1841,7 @@ MessageSuite::testValidatePayloads()
 }
 
 // The callsignSigningKey_v1 payload: a broadcast that publishes a station's
-// callsign signing key, which a later qso_v1 references by fingerprint.  It
+// callsign signing key, which a later qsoSubmission_v1 references by fingerprint.  It
 // round-trips through the wire, has broadcast semantics, validates both the
 // key PEM and the fingerprint, and from_keypair() fills both fields from a
 // keypair.

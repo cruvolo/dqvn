@@ -84,7 +84,7 @@ There are four distinct signing operations, and they do not have the same
 lifetime or the same threat profile.  Conflating them is what makes "switch to
 ML-DSA" sound simpler than it is.
 
-1. **Frame header signature.**  Every message (`ping_v1`, `qso_v1`,
+1. **Frame header signature.**  Every message (`ping_v1`, `qsoSubmission_v1`,
    `nodeHello_v1`, ...) carries a `signature` in its header over
    `msgId|msgType|src|dest|issuedAt|expiresAt|nonce|hash(payload)`
    (`protocol.md`, "Header").  The signing key is the *identity* key: the node
@@ -92,7 +92,7 @@ ML-DSA" sound simpler than it is.
    with the peer's key, loaded fresh from a PEM on *every message*
    (`lib/src/EstablishedMessageHandler.cpp:240-252`).
 
-2. **QSO submission signature.**  Each `qso_v1` payload carries a `signature`
+2. **QSO submission signature.**  Each `qsoSubmission_v1` payload carries a `signature`
    and `publicKey`: the callsign key's signature over the encrypted payload
    bytes (`lib/src/Qso.cpp`, `create_submissions`).  This is the signature that
    proves authorship of a QSO and is preserved for the life of the record.
@@ -225,7 +225,7 @@ FN-DSA-1024 is **2.3x smaller than ML-DSA-87 in total key material**, and its
 keys LoTW certificates carry today, so it is small by the standards the project
 already accepts for trust material.  Measured through the
 DQVN envelope model (section 4), a `ping_v1` frame is 1,960 bytes against
-6,460 for ML-DSA-87, a `qso_v1` frame with an Ed25519 header is 6,304 bytes
+6,460 for ML-DSA-87, a `qsoSubmission_v1` frame with an Ed25519 header is 6,304 bytes
 against 13,364, and a 3-signer `qsl_v1` is 17,032 bytes against 38,424.  If wire
 size were the only criterion, FN-DSA-1024 would win outright.
 
@@ -379,7 +379,7 @@ either PQ signature dwarfs the extra 64-byte Ed25519 signature.
 
 ### 4.2 Per-QSO submission
 
-Each QSO produces three `qso_v1` frames, one per timestamp bucket, each carrying
+Each QSO produces three `qsoSubmission_v1` frames, one per timestamp bucket, each carrying
 the full `publicKey` and `signature`.  Full frames, deflated and base64-encoded:
 
 ```
@@ -526,10 +526,10 @@ signatures go PQ:
                          PQ-only     hybrid   hybrid / PQ-only
 ML-DSA-87:
   ping_v1                  6,460      6,548         1.4%
-  qso_v1, 3 frames        59,436     60,192         1.3%
+  qsoSubmission_v1, 3 frames        59,436     60,192         1.3%
 FN-DSA-1024:
   ping_v1                  1,960      2,048         4.5%
-  qso_v1, 3 frames        24,072     24,876         3.3%
+  qsoSubmission_v1, 3 frames        24,072     24,876         3.3%
 ```
 
 The hybrid frame is 1.3% to 4.5% larger than PQ-only because either PQ signature
@@ -623,7 +623,7 @@ and does not force `qso_v2`/`qsl_v2`.
 
 ### 6.3 The QSO record has no algorithm tag and is versioned only by integer
 
-`qso_v1` has a `version` field (`lib/src/Qso.cpp`, `kQsoVersion = 0`) but no
+`qsoSubmission_v1` has a `version` field (`lib/src/Qso.cpp`, `kQsoVersion = 0`) but no
 algorithm tag.  A verifier sees `signature` and `publicKey` and must infer the
 algorithm from the key.  That is workable, but it means the *publicKey field
 itself* is the algorithm declaration, and the frame must therefore always carry
@@ -721,7 +721,7 @@ reason to hesitate; wire size is.**
    needed for any algorithm change.  It has no wire effect.
 2. **Cache the parsed peer key per connection** instead of re-parsing the PEM
    on every frame (section 7).  No wire effect, immediate speedup.
-3. **Add `sigAlg` (and optionally `keyId`) to `qso_v1` and to `qsl_v1`'s
+3. **Add `sigAlg` (and optionally `keyId`) to `qsoSubmission_v1` and to `qsl_v1`'s
    `signedBy` entries** as additive fields (section 6.3), defaulting to
    `"ed25519"` when absent.  This costs ~20 bytes per signature today and makes
    a PQ record possible without a message version bump later.

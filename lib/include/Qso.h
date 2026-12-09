@@ -131,8 +131,8 @@ namespace dqvn
         // Build the wire-format QSO submissions for this QSO, ported from the
         // POC's create_submission() (dqvn-poc/dqvn_generator.cpp).  Returns one
         // flat JSON object per quantized timestamp bucket from
-        // Timestamp::get_timestamp_buckets(); each is a complete qso_v1 payload
-        // (see QsoPayload in Message.h and protocol.md "QSO Submission"), the
+        // Timestamp::get_timestamp_buckets(); each is a complete qsoSubmission_v1 payload
+        // (see QsoSubmissionPayload in Message.h and protocol.md "QSO Submission"), the
         // same shape the network transmits, with no nested variants array.
         //
         // The QSO is normalized first (as match_strings() does) if it is not

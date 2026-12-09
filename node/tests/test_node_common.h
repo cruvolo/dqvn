@@ -64,7 +64,7 @@ inline constexpr const char* kTestNodeId = "N_testnode1";
 inline constexpr const char* kTestClientId = "C_testclient1";
 
 // A valid wire key fingerprint (crypto::KeyPair::fingerprint_wire()), for the
-// callsign signing key a qso_v1 or qsl_v1 payload names in its
+// callsign signing key a qsoSubmission_v1 or qsl_v1 payload names in its
 // publicKeyFingerprint field.  The payload validators parse the field, so a
 // placeholder string is refused.  Generated once per test process from a
 // throwaway key; nothing here resolves the fingerprint back to a key.

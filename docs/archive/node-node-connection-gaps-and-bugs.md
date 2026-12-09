@@ -144,7 +144,7 @@ Still open: the in-flight-dial accounting note under BUG 3 above is unaffected b
 
 ### GAP 5: Relay is wired only for `subscribeReq_v1`, on inbound sockets only *DONE*
 
-- `qso_v1` / `qsl_v1` -- the actual "broadcast to all nodes" messages per `protocol.md` (`:396`, `:428`) --
+- `qsoSubmission_v1` / `qsl_v1` -- the actual "broadcast to all nodes" messages per `protocol.md` (`:396`, `:428`) --
   are not relayed at all, and fall into the `ERR_UNKNOWN_MSG_TYPE` branch (`PeerConnection.cpp:526-533`).
 - Messages arriving on an **outbound** OCM socket are not relayed:
   `OutboundConnectionManager::dispatch_established` (`:576-714`) has no relay hook.  A flood started on

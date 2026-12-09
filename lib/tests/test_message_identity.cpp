@@ -149,7 +149,7 @@ MessageIdentitySuite::testDestWildcardAccepted()
     // The broadcast wildcard is not an id and stays accepted where the
     // protocol defines it: on a broadcast message.
     const dqvn::ComponentState state = make_test_state("N_node1");
-    auto qso = std::make_unique<dqvn::QsoPayload>();
+    auto qso = std::make_unique<dqvn::QsoSubmissionPayload>();
     qso->matchHash = "match-hash";
     qso->payload = "encrypted-payload";
     qso->keypart = "key-fragment";
@@ -447,7 +447,7 @@ MessageIdentitySuite::testHelloFingerprintMustMatchPublicKey()
 // Every payload that carries a public key also carries that key's wire
 // fingerprint, and the fingerprint is required wherever the key is: a payload
 // naming a key without its fingerprint is invalid, and one naming a fingerprint
-// with no key behind it is invalid too.  The fingerprint-only payloads (qso_v1
+// with no key behind it is invalid too.  The fingerprint-only payloads (qsoSubmission_v1
 // and a qsl_v1 signedBy entry) require the fingerprint the same way.  The
 // scheme addresses a key by its fingerprint, so a message that names a key
 // without one, or a fingerprint with nothing behind it, cannot be resolved.
@@ -527,7 +527,7 @@ MessageIdentitySuite::testFingerprintRequiredWhereverTheKeyIs()
     // --- payloads carrying only a fingerprint -------------------------------
 
     {
-        QsoPayload p;
+        QsoSubmissionPayload p;
         p.matchHash = "match-hash";
         p.payload = "encrypted-payload";
         p.keypart = "key-fragment";
@@ -536,7 +536,7 @@ MessageIdentitySuite::testFingerprintRequiredWhereverTheKeyIs()
         CPPUNIT_ASSERT(p.validate().empty());
         p.publicKeyFingerprint.clear();
         const std::string error = p.validate();
-        CPPUNIT_ASSERT_MESSAGE("a qso_v1 with no fingerprint was accepted", !error.empty());
+        CPPUNIT_ASSERT_MESSAGE("a qsoSubmission_v1 with no fingerprint was accepted", !error.empty());
         CPPUNIT_ASSERT(error.find("publicKeyFingerprint") != std::string::npos);
     }
     {
@@ -595,7 +595,7 @@ MessageIdentitySuite::testFingerprintRequiredWhereverTheKeyIs()
         expect_missing_field_refused(state, "callsignSigningKey_v1", j);
     }
     {
-        QsoPayload p;
+        QsoSubmissionPayload p;
         p.matchHash = "match-hash";
         p.payload = "encrypted-payload";
         p.keypart = "key-fragment";
@@ -603,7 +603,7 @@ MessageIdentitySuite::testFingerprintRequiredWhereverTheKeyIs()
         p.publicKeyFingerprint = fp;
         nlohmann::json j = p.to_json();
         j.erase("publicKeyFingerprint");
-        expect_missing_field_refused(state, "qso_v1", j);
+        expect_missing_field_refused(state, "qsoSubmission_v1", j);
     }
     {
         QslPayload p;

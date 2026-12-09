@@ -245,7 +245,7 @@ MessageNumericSuite::testPayloadNumericFieldsRejectFloats()
          R"({"callsigns":["K1ABC"],"after":1.5})",
          R"({"callsigns":["K1ABC"],"after":1})",
          "after"},
-        {"qso_v1",
+        {"qsoSubmission_v1",
             R"({"signature":"s","publicKeyFingerprint":"k","matchHash":"h",)"
             R"("revision":1.5,"payload":"p","keypart":"k"})",
             R"({"signature":"s","publicKeyFingerprint":"k","matchHash":"h",)"

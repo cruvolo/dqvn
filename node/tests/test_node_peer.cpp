@@ -1794,10 +1794,10 @@ InboundDestPolicySuite::testBroadcastWithConcreteDestRefused()
     dqvn::ComponentState state(kTestClientId);
     state.set_keypair(test_keypair());
 
-    // A qso_v1 is a broadcast, so its dest must be the wildcard.  A concrete
+    // A qsoSubmission_v1 is a broadcast, so its dest must be the wildcard.  A concrete
     // dest would narrow it to one recipient, which the submitter cannot ask
     // for; the node refuses it rather than treat it as a broadcast.
-    auto qso = std::make_unique<dqvn::QsoPayload>();
+    auto qso = std::make_unique<dqvn::QsoSubmissionPayload>();
     qso->matchHash = "match-hash";
     qso->revision = 1;
     qso->payload = "encrypted-payload";
@@ -1907,7 +1907,7 @@ InboundRelayedSrcSpoofSuite::testRelayedFrameClaimingLocalIdRefused()
     peer.close();
 
     // The dangerous case on its own connection (a src mismatch ends the link):
-    // a broadcast qso_v1, which the node would relay.  Its seenBy holds only the
+    // a broadcast qsoSubmission_v1, which the node would relay.  Its seenBy holds only the
     // relaying hop -- a forger does not have to stamp the originator it claims
     // -- so the routing-loop check would not catch it.
     TcpClient peer2(AF_INET, kTestPort);
@@ -1915,7 +1915,7 @@ InboundRelayedSrcSpoofSuite::testRelayedFrameClaimingLocalIdRefused()
     peer2.send_line(make_node_hello_as("N_relaynode", kp));
     CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
 
-    auto qso = std::make_unique<dqvn::QsoPayload>();
+    auto qso = std::make_unique<dqvn::QsoSubmissionPayload>();
     qso->matchHash = "match-hash";
     qso->revision = 1;
     qso->payload = "encrypted-payload";
@@ -1930,7 +1930,7 @@ InboundRelayedSrcSpoofSuite::testRelayedFrameClaimingLocalIdRefused()
 
     const nlohmann::json qso_reply = recv_and_decode_payload(peer2);
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
-        "a relayed qso_v1 claiming this node's id must be refused with ERR_SRC_MISMATCH",
+        "a relayed qsoSubmission_v1 claiming this node's id must be refused with ERR_SRC_MISMATCH",
         static_cast<int>(dqvn::ERR_SRC_MISMATCH),
         qso_reply.at("errorNum").get<int>());
     CPPUNIT_ASSERT_EQUAL(qso_msg_id, qso_reply.at("inResponseTo").get<std::string>());
@@ -1944,8 +1944,8 @@ InboundRelayedSrcSpoofSuite::testRelayedFrameClaimingLocalIdRefused()
                                "is this component's own identity", 3000));
     CPPUNIT_ASSERT_MESSAGE("the spoofed error_v1 reached the error_v1 handler",
                            !contains(proc.err(), "received error_v1 from " + node_id));
-    CPPUNIT_ASSERT_MESSAGE("the spoofed qso_v1 was relayed",
-                           !contains(proc.err(), "relaying qso_v1 from " + node_id));
+    CPPUNIT_ASSERT_MESSAGE("the spoofed qsoSubmission_v1 was relayed",
+                           !contains(proc.err(), "relaying qsoSubmission_v1 from " + node_id));
     CPPUNIT_ASSERT_MESSAGE("the spoofed frame took the unverified path",
                            !contains(proc.err(),
                                      "no public key for originator \"" + node_id + "\""));

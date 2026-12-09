@@ -500,7 +500,7 @@ namespace
     dqvn::Message
     make_broadcast(const dqvn::ComponentState& state, const std::string& dest)
     {
-        auto qso = std::make_unique<dqvn::QsoPayload>();
+        auto qso = std::make_unique<dqvn::QsoSubmissionPayload>();
         qso->matchHash = "match-hash";
         qso->revision = 1;
         qso->payload = "encrypted-payload";
@@ -774,7 +774,7 @@ MessageDestRouteSuite::testRouteOnOtherSemanticsRejected()
                          receive_error(hop, "N_hop"));
     CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_INVALID), send_error(hop, state));
 
-    auto qso = std::make_unique<dqvn::QsoPayload>();
+    auto qso = std::make_unique<dqvn::QsoSubmissionPayload>();
     qso->matchHash = "match-hash";
     qso->payload = "encrypted-payload";
     qso->keypart = "key-fragment";

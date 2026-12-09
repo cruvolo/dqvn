@@ -571,7 +571,7 @@ strip_lf(std::string s)
     return s;
 }
 
-// A valid signed qso_v1 frame (broadcast semantics) from `who` addressed to
+// A valid signed qsoSubmission_v1 frame (broadcast semantics) from `who` addressed to
 // `dest`.  The payload is structurally valid; the enclosed crypto is dummy
 // material, which qso validation does not check yet.
 static std::string
@@ -584,7 +584,7 @@ make_qso_frame(const Identity& who, const std::string& dest)
     p["keypart"] = "fuzzkeypart";
     p["signature"] = "fuzzsignature";
     p["publicKeyFingerprint"] = who.keypair->fingerprint_wire();
-    return build_established_frame("qso_v1", who, dest, p);
+    return build_established_frame("qsoSubmission_v1", who, dest, p);
 }
 
 // ---------------------------------------------------------------------------
@@ -1108,7 +1108,7 @@ test_valid_json_not_dqvn(const ParsedTarget& target)
         case 7: { // Object with msgType but no other fields
             std::vector<std::string> types = {"nodeHello_v1", "clientHello_v1",
                 "ping_v1", "error_v1", "nodeDiscoveryReq_v1", "subscribeReq_v1",
-                "qso_v1", "callsignSigningKey_v1", "completely_fake_type", ""};
+                "qsoSubmission_v1", "callsignSigningKey_v1", "completely_fake_type", ""};
             json = "{\"msgType\":\"" + rand_pick(types) + "\"}";
             desc = "msgType only, no other fields";
             break;
@@ -4024,7 +4024,7 @@ test_established_policy(const ParsedTarget& target)
                     "N_othernode" + rand_alphanum(6);
                 sent = make_qso_frame(who, other_id);
                 stream->send_line(sent);
-                r.description = "broadcast qso_v1 with dest " + other_id;
+                r.description = "broadcast qsoSubmission_v1 with dest " + other_id;
                 ok = expect_error_keep_link(*stream, who, { 5, 109, 113 }, why);
                 break;
             }
@@ -4491,7 +4491,7 @@ mutate_frame_once(const std::string& base, int op)
                     { "ping_v1", "pong_v1", "error_v1", "goodbye_v1",
                       "nodeHello_v1", "clientHello_v1",
                       "nodeDiscoveryReq_v1", "nodeDiscoveryResp_v1",
-                      "subscribeReq_v1", "subscribeResp_v1", "qso_v1",
+                      "subscribeReq_v1", "subscribeResp_v1", "qsoSubmission_v1",
                       "qsl_v1", "callsignSigningKey_v1" });
                 m.data = hdr.dump();
                 m.description = "change msgType to " + hdr["msgType"].get<std::string>();
@@ -4628,7 +4628,7 @@ random_base_message(const Identity& who, const std::string& node_id)
             p["keypart"] = "fuzzkeypart";
             p["signature"] = "fuzzsignature";
             p["publicKeyFingerprint"] = who.keypair->fingerprint_wire();
-            return build_established_frame("qso_v1", who, "*", p);
+            return build_established_frame("qsoSubmission_v1", who, "*", p);
         }
     }
 }

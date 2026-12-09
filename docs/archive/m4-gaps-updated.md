@@ -20,7 +20,7 @@ otherwise changed.
   `NodeHelloPayload`, `ClientHelloPayload`, `PingPayload`, `PongPayload`,
   `ErrorPayload`, `GoodbyePayload`, `NodeDiscoveryReqPayload`,
   `NodeDiscoveryRespPayload`, `SubscribeReqPayload`, `SubscribeRespPayload`,
-  `QsoPayload`, `QslPayload`.
+  `QsoSubmissionPayload`, `QslPayload`.
 - `Message` class with `serialize()` (compact JSON + LF framing), `deserialize()`
   (frame parsing with error handling), `verify()` (signature verification),
   `validate_incoming()` (full header/payload validation pipeline).

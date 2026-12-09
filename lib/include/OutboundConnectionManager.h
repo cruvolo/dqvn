@@ -248,7 +248,7 @@ public:
     void set_listening_on(const std::vector<std::string>& addrs);
 
     // Set the relay callback.  Invoked from the established dispatch for the
-    // broadcast messages the node forwards (qso_v1, qsl_v1,
+    // broadcast messages the node forwards (qsoSubmission_v1, qsl_v1,
     // callsignSigningKey_v1), exactly as the
     // inbound PeerConnection does.  Must be set before start(); with no
     // callback (a client, which does not relay) such a message is logged and

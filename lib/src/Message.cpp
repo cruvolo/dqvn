@@ -1241,12 +1241,12 @@ CallsignSigningKeyPayload::from_keypair(const crypto::KeyPair& keypair)
 }
 
 // ---------------------------------------------------------------------------
-// QsoPayload
+// QsoSubmissionPayload
 // ---------------------------------------------------------------------------
 
 
 nlohmann::json
-QsoPayload::to_json() const
+QsoSubmissionPayload::to_json() const
 {
     nlohmann::json j;
     j["matchHash"] = matchHash;
@@ -1259,42 +1259,42 @@ QsoPayload::to_json() const
 }
 
 void
-QsoPayload::from_json(const nlohmann::json& j)
+QsoSubmissionPayload::from_json(const nlohmann::json& j)
 {
     try {
         matchHash = j.at("matchHash").get<std::string>();
-        revision = opt_integer<int>(j, "revision", "qso_v1 payload: \"revision\"", 0);
+        revision = opt_integer<int>(j, "revision", "qsoSubmission_v1 payload: \"revision\"", 0);
         payload = j.at("payload").get<std::string>();
         keypart = j.at("keypart").get<std::string>();
         signature = j.at("signature").get<std::string>();
         publicKeyFingerprint = j.at("publicKeyFingerprint").get<std::string>();
     } catch (const nlohmann::json::type_error& e) {
-        throw ProtocolException(ERR_BAD_FIELD, std::string("qso_v1 payload bad field: ") + e.what());
+        throw ProtocolException(ERR_BAD_FIELD, std::string("qsoSubmission_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
-        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("qso_v1 payload: ") + e.what());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("qsoSubmission_v1 payload: ") + e.what());
     }
 }
 
 std::string
-QsoPayload::validate() const
+QsoSubmissionPayload::validate() const
 {
     // structure validation:
     if (matchHash.empty())
-        return "qso_v1: matchHash is empty";
+        return "qsoSubmission_v1: matchHash is empty";
     if (payload.empty())
-        return "qso_v1: payload is empty";
+        return "qsoSubmission_v1: payload is empty";
     if (keypart.empty())
-        return "qso_v1: keypart is empty";
+        return "qsoSubmission_v1: keypart is empty";
     if (signature.empty())
-        return "qso_v1: signature is empty";
+        return "qsoSubmission_v1: signature is empty";
     if (publicKeyFingerprint.empty())
-        return "qso_v1: publicKeyFingerprint is empty";
+        return "qsoSubmission_v1: publicKeyFingerprint is empty";
     // semantic validation:
     // TODO: verify base64 decodes properly
     // TODO: verify keyPart size, hash size
     // TODO: verify structure of payload (GCM tags, etc.)
     // TODO: verify signature length??  is this constant?
-    return invalid_fingerprint_detail("qso_v1", "publicKeyFingerprint", publicKeyFingerprint);
+    return invalid_fingerprint_detail("qsoSubmission_v1", "publicKeyFingerprint", publicKeyFingerprint);
 }
 
 // ---------------------------------------------------------------------------
@@ -1416,8 +1416,8 @@ payload_factory(const std::string& msg_type)
         return std::make_unique<SubscribeRespPayload>();
     if (msg_type == "callsignSigningKey_v1")
         return std::make_unique<CallsignSigningKeyPayload>();
-    if (msg_type == "qso_v1")
-        return std::make_unique<QsoPayload>();
+    if (msg_type == "qsoSubmission_v1")
+        return std::make_unique<QsoSubmissionPayload>();
     if (msg_type == "qsl_v1")
         return std::make_unique<QslPayload>();
     throw ProtocolException(ERR_UNKNOWN_MSG_TYPE, std::string("unknown msgType \"") + msg_type + "\"");

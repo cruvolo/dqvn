@@ -44,7 +44,7 @@ Two metrics are reported:
 | subscribeResp_v1     | Subscription | 55B raw / 76B b64                | Once per subscription |
 | clientHello_v1       | Handshake    | 229B raw / 308B b64              | Once per connection |
 | nodeHello_v1         | Handshake    | 1097B raw / 1464B b64            | Once per connection |
-| qso_v1               | Submission   | 663-1942B raw / 884-2592B b64    | Frequent (submissions) |
+| qsoSubmission_v1               | Submission   | 663-1942B raw / 884-2592B b64    | Frequent (submissions) |
 | nodeDiscoveryResp_v1 | Discovery    | 3.2-32KB raw / 4.3-43KB b64      | Once per connection (large with many nodes) |
 | qsl_v1               | Notification | 259B-8.2KB raw / 348B-10.9KB b64 | Moderate (grows with signatures) |
 
@@ -65,10 +65,10 @@ subscribeReq_v1 (40 pat)     434    580     162     216   +364B ( 63%)  +324B ( 
 subscribeResp_v1              55     76      39      52    +24B ( 32%)   -16B ( -21%)
 clientHello_v1               229    308     188     252    +56B ( 18%)   +16B (  +5%)
 nodeHello_v1                1097   1464     666     888   +576B ( 39%)  +536B ( +37%)
-qso_v1 (min 1 var)           379    508     281     376   +132B ( 26%)   +92B ( +18%)
-qso_v1 (small 3 vars)        663    884     305     408   +476B ( 54%)  +436B ( +49%)
-qso_v1 (standard ~2KB)       910   1216     404     540   +676B ( 56%)  +636B ( +52%)
-qso_v1 (full awards)        1942   2592     644     860  +1732B ( 67%) +1692B ( +65%)
+qsoSubmission_v1 (min 1 var)           379    508     281     376   +132B ( 26%)   +92B ( +18%)
+qsoSubmission_v1 (small 3 vars)        663    884     305     408   +476B ( 54%)  +436B ( +49%)
+qsoSubmission_v1 (standard ~2KB)       910   1216     404     540   +676B ( 56%)  +636B ( +52%)
+qsoSubmission_v1 (full awards)        1942   2592     644     860  +1732B ( 67%) +1692B ( +65%)
 ndResp_v1 (10 nodes)        3242   4324     363     484  +3840B ( 89%) +3800B ( +88%)
 ndResp_v1 (32 nodes)       10370  13828     568     760 +13068B ( 95%)+13028B ( +94%)
 ndResp_v1 (100 nodes)      32403  43204    1178    1572 +41632B ( 96%)+41592B ( +96%)
@@ -90,7 +90,7 @@ JSON field names repeat in every message: `"id":`, `"userAgent":`,
 quickly and references them after their first appearance.  This alone saves
 30-40% on most messages.
 
-### 2. Repeated sub-objects (nodeDiscoveryResp_v1, qsl_v1, qso_v1)
+### 2. Repeated sub-objects (nodeDiscoveryResp_v1, qsl_v1, qsoSubmission_v1)
 The node discovery response contains an array of nearly-identical node records.
 The first record's structure becomes the dictionary, and each of the remaining
 31 records costs only a few bytes--the differences in ids, IPs, and
@@ -98,7 +98,7 @@ public keys.  Compression ratios of 89-96% result.  Similarly, qsl_v1's
 `signedBy` array compresses from a linear O(n) structure to near-O(1) for
 many signatures.
 
-### 3. High-entropy payloads (qso_v1 variant hashes, keyparts, ciphertexts)
+### 3. High-entropy payloads (qsoSubmission_v1 variant hashes, keyparts, ciphertexts)
 Base64-encoded hashes and encrypted payloads look close to random.  Deflate
 cannot compress these, but they comprise a minority of the message bytes.
 The overall message still benefits from structure compression.
@@ -115,8 +115,8 @@ Mirroring the table above by category:
 |--------------|--------------------------|---------------|
 | negative     | LOSS (never use deflate) | ping_v1, pong_v1, nodeDiscoveryReq_v1, subscribeReq_v1 (1-4 pat), subscribeResp_v1, error_v1 (short), goodbye_v1 |
 | +1 to +59B   | MARGINAL                 | error_v1 (full), clientHello_v1 |
-| +60 to +399B | GOOD                     | qso_v1 (min 1 var), qsl_v1 (0 sigs), subscribeReq_v1 (40 pat) |
-| +400B+       | STRONG                   | qso_v1 (all realistic), nodeHello_v1, nodeDiscoveryResp_v1 (any n>3), qsl_v1 (any sigs) |
+| +60 to +399B | GOOD                     | qsoSubmission_v1 (min 1 var), qsl_v1 (0 sigs), subscribeReq_v1 (40 pat) |
+| +400B+       | STRONG                   | qsoSubmission_v1 (all realistic), nodeHello_v1, nodeDiscoveryResp_v1 (any n>3), qsl_v1 (any sigs) |
 
 The crossover point where deflate becomes beneficial is approximately **200 bytes
 raw payload** (~270 bytes base64).  Below this, the 40-byte header field overhead
@@ -149,7 +149,7 @@ nodeHello_v1      once / conn            1.1KB raw         536B saved
 clientHello_v1    once / conn            229B raw           16B saved
 subscribeReq_v1   per subscription       74-434B raw        -20B to +324B
 subscribeResp_v1  per subscription       55B raw            n/a (loss)
-qso_v1            per QSO submission     0.9-1.9KB raw     436-1692B saved
+qsoSubmission_v1            per QSO submission     0.9-1.9KB raw     436-1692B saved
 qsl_v1            per QSL notification   259B-8KB raw      104-10216B saved
 error_v1          rare                   99-182B raw       n/a (loss/skip)
 goodbye_v1        per disconnect         147B raw           n/a (loss)
@@ -164,7 +164,7 @@ goodbye_v1        per disconnect         147B raw           n/a (loss)
 4. clientHello_v1                   16B (marginal, skip)
 5. subscribeReq_v1                  -20B to +324B
 6. subscribeResp_v1                 none (loss, skip)
-7. qso_v1 (per submission)          +636B to +1692B each
+7. qsoSubmission_v1 (per submission)          +636B to +1692B each
 8. qsl_v1 (per QSL, 5 sigs avg)     +1636B each
 --------------------------------------------
 One-time handshake savings:         ~13,580B (nodeHello + ndResp)
@@ -188,16 +188,16 @@ tuned empirically after deployment.
 
 ### Message types that would use deflate
 
-| Always benefit | `nodeHello_v1`, `nodeDiscoveryResp_v1`, `qso_v1`, `qsl_v1` |
+| Always benefit | `nodeHello_v1`, `nodeDiscoveryResp_v1`, `qsoSubmission_v1`, `qsl_v1` |
 |---|---|
 | Sometimes benefit | `subscribeReq_v1` (>~10 patterns), `error_v1` (full form) |
 | Never benefit | `ping_v1`, `pong_v1`, `nodeDiscoveryReq_v1`, `subscribeResp_v1`, `goodbye_v1`, short error_v1, short subscribeReq_v1 |
 
 ### Edge cases to consider
 
-1. **Encrypted/random payloads inside qso_v1.**  The variant `payload` fields
+1. **Encrypted/random payloads inside qsoSubmission_v1.**  The variant `payload` fields
    are encrypted opaque strings (high entropy).  Deflate cannot compress them.
-   But they are short (50-80 bytes each) relative to the total qso_v1 message
+   But they are short (50-80 bytes each) relative to the total qsoSubmission_v1 message
    (~1KB), which is dominated by structured JSON, the PEM key, and repeated
    key parts.  The overall compression of 49-65% shows that the structure
    savings outweigh the incompressible ciphertext.
@@ -246,7 +246,7 @@ design.
 | Net wire savings on large messages | 37-96% reduction (substantial) |
 | Overhead on tiny messages | 10-167% increase (significant, but these are tiny messages) |
 | Threshold for benefit | ~200 bytes raw JSON payload |
-| Best candidates | nodeDiscoveryResp_v1 (96% at 32 nodes), qsl_v1 (94% at 32 sigs), qso_v1 (52-65%), nodeHello_v1 (37%) |
+| Best candidates | nodeDiscoveryResp_v1 (96% at 32 nodes), qsl_v1 (94% at 32 sigs), qsoSubmission_v1 (52-65%), nodeHello_v1 (37%) |
 | Worst candidates | ping_v1, pong_v1, nodeDiscoveryReq_v1, subscribeResp_v1 |
 | Implementation cost | One header field + one compress/decompress call per message |
 | Backward compatibility | Add `payload-encoding` field only when using deflate; absent = legacy base64 |
@@ -256,5 +256,5 @@ design.
 apply deflate when the raw payload exceeds ~200 bytes.  Receivers check for the
 field; if absent, assume `"base64"`; if present, decompress after signature
 verification.  This gives the largest savings on the messages that carry data
-(nodeDiscoveryResp_v1, qso_v1, qsl_v1) while adding zero overhead to the
+(nodeDiscoveryResp_v1, qsoSubmission_v1, qsl_v1) while adding zero overhead to the
 frequent heartbeat and control messages that would not benefit.**

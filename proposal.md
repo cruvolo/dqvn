@@ -1021,8 +1021,7 @@ See [protocol.md](protocol.md).
      * Empty string for terrestrial/ionospheric/EME QSO
    * Truncate extra |||| at the end of match string?  TBD
    * This is not yet in the M5 plan document
- * Formalize messages for QSO submission: `qso_v1` -- DONE
-   * maybe rename to `qsoSubmission_v1` ? TBD
+ * Formalize messages for QSO submission: `qsoSubmission_v1` (renamed from `qso_v1`) -- DONE
  * Client sends QSO submissions to node
    * Client generates and keeps a per-callsign keypair
    * Uses initialTtlMultihop from config to set TTL

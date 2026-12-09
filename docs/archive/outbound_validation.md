@@ -178,7 +178,7 @@ in stage 1.
 
 1. `lib/tests/test_message_history.cpp` (extend): `prepare_for_relay()` appends the local id
    unconditionally; `has_seen()` reports a loop; a looped message is not relayed.
-2. `node/tests/test_node_peer.cpp` (extend): a relayed `qso_v1` with `ttl == 1` is not forwarded; a
+2. `node/tests/test_node_peer.cpp` (extend): a relayed `qsoSubmission_v1` with `ttl == 1` is not forwarded; a
    message whose `seenBy` already names the node is dropped.
 3. `node/tests/test_node_tcp.cpp` (extend): an empty-cache discovery request gets a valid empty
    response (or no response, per the decision) and the node stays up.
@@ -363,7 +363,7 @@ dashes, trailing whitespace, or CRLF.
 
     Suppress and disconnect, similar to malformed frames.  Log the detail of the error.
 
-3. Whether `qso_v1` / `qsl_v1` should additionally be required to carry `dest == "*"`. This is a
+3. Whether `qsoSubmission_v1` / `qsl_v1` should additionally be required to carry `dest == "*"`. This is a
    plausible rule but is not currently enforced inbound either, so it is left out of the initial
    change to avoid a new behavioral requirement.
 

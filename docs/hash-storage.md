@@ -95,7 +95,7 @@ appended to the end of the file. No record is ever modified in place.
   "submitted": 1745942400,     // seconds since epoch
   "msg": {
     "msgId": "msg_01a2b3c4d5e6",
-    "msgType": "qso_v1",
+    "msgType": "qsoSubmission_v1",
     "src": "...",
     "issuedAt": "...",         // make this seconds.microseconds?  used for ordering?
     "expiresAt": "...",

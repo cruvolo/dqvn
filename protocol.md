@@ -68,7 +68,7 @@ content can collide with the frame terminator.
 
 A frame is one complete line: an LF-terminated run of bytes, at most 1,048,576
 bytes (1 MiB) long including the terminator.  This is generous headroom: a
-qso_v1 is about 2 KB and a nodeDiscoveryResp_v1 with reqCount 32 is tens of KB.
+qsoSubmission_v1 is about 2 KB and a nodeDiscoveryResp_v1 with reqCount 32 is tens of KB.
 If a future message type needs more, the constant is raised deliberately or the
 data is chunked into a stream of frames rather than one oversized frame.
 
@@ -219,7 +219,7 @@ Semantics:
 Every message type has one routing semantic, and `dest` -- and, for source routing, `sourceRoute` -- must be
 consistent with it.  The rules apply to a frame a component receives and to one it sends.
 
-* **Broadcast** (`qso_v1`, `qsl_v1`, `callsignSigningKey_v1`): `dest` must be `*`.  A concrete `dest` would silently
+* **Broadcast** (`qsoSubmission_v1`, `qsl_v1`, `callsignSigningKey_v1`): `dest` must be `*`.  A concrete `dest` would silently
   narrow the message to one recipient, so it is malformed and refused with `ERR_ID_INVALID`.
 * **One hop** (`nodeHello_v1`, `clientHello_v1`, `ping_v1`, `pong_v1`, `goodbye_v1`, `nodeDiscoveryReq_v1`,
   `nodeDiscoveryResp_v1`, `subscribeReq_v1`, `subscribeResp_v1`): `dest` must name the component the message
@@ -642,9 +642,9 @@ callsigns that the node believes the client is currently subscribed to.
 ## Callsign signing key distribution payload `callsignSigningKey_v1`
 
 Semantics: sent by client, broadcast to all nodes.  Nodes will accumulate keys and store them for future use
-in conjunction with `qso_v1` messages.
+in conjunction with `qsoSubmission_v1` messages.
 
-A client must send one of these before each batch of `qso_v1` messages it plans to send.  We use
+A client must send one of these before each batch of `qsoSubmission_v1` messages it plans to send.  We use
 fingerprints to reference the keys to allow larger keys to be stored in the future with post-quantum
 algorithms.
 
@@ -659,7 +659,7 @@ messages.
 }
 ```
 
-## QSO Submission `qso_v1` payload
+## QSO Submission `qsoSubmission_v1` payload
 
 Semantics: sent by client, broadcast to all nodes.  Nodes will accumulate QSOs
 and store them for possible future hash collisions.  One logged contact will

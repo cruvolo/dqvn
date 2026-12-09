@@ -111,7 +111,7 @@ namespace dqvn::node
 
         // Callback type for relaying a broadcast message to other peers.
         // Invoked by the connection when it receives a message the node
-        // should forward (qso_v1, qsl_v1, callsignSigningKey_v1).  The callback is
+        // should forward (qsoSubmission_v1, qsl_v1, callsignSigningKey_v1).  The callback is
         // set by TcpServer when the connection is created and is the relay
         // handler in dqvn-node.cpp, which fans the message out to the node's
         // other connections.  The message has already been prepared for the
@@ -123,7 +123,7 @@ namespace dqvn::node
 
         // Set the relay callback for this connection.  The callback is
         // invoked from the established dispatch for messages that the node
-        // should relay (qso_v1, qsl_v1, callsignSigningKey_v1).
+        // should relay (qsoSubmission_v1, qsl_v1, callsignSigningKey_v1).
         void set_relay_callback(RelayCallback cb);
 
     private:

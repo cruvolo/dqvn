@@ -54,7 +54,7 @@ make_ping_message(const dqvn::ComponentState& state)
 std::unique_ptr<dqvn::MsgPayload>
 make_valid_qso_payload()
 {
-    auto qso = std::make_unique<dqvn::QsoPayload>();
+    auto qso = std::make_unique<dqvn::QsoSubmissionPayload>();
     qso->matchHash = "match-hash";
     qso->revision = 1;
     qso->payload = "encrypted-payload";
@@ -270,7 +270,7 @@ invalid_payload_cases()
                  std::make_unique<dqvn::SubscribeRespPayload>());
          }},
         {"qso-no-matchHash", "C_client1", "*", [](const std::string&) {
-             auto p = std::make_unique<dqvn::QsoPayload>();
+             auto p = std::make_unique<dqvn::QsoSubmissionPayload>();
              p->payload = "encrypted-payload";
              p->keypart = "key-fragment";
              p->signature = "callsign-signature";

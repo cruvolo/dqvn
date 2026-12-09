@@ -30,7 +30,7 @@ Milestone 4 (from `proposal.md`) requires:
 - `goodbye_v1`
 - `nodeDiscoveryReq_v1` / `nodeDiscoveryResp_v1`
 - `subscribeReq_v1` / `subscribeResp_v1`
-- `qso_v1` / `qsl_v1` (M5/M6)
+- `qsoSubmission_v1` / `qsl_v1` (M5/M6)
 
 ## Identified Gaps
 

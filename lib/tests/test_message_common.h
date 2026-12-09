@@ -77,7 +77,7 @@ test_public_key_pem()
 
 // The wire fingerprint (KeyPair::fingerprint_wire()) of the key
 // test_public_key_pem() returns, for the payload fields that must carry one:
-// a hello's or discovery entry's publicKeyFingerprint, a qso_v1 or qsl_v1
+// a hello's or discovery entry's publicKeyFingerprint, a qsoSubmission_v1 or qsl_v1
 // `publicKeyFingerprint`, and a callsignSigningKey_v1's own field.  The
 // validators parse the field, so a placeholder string such as "key" is refused,
 // and for the payloads that also carry the key they recompute it and require a

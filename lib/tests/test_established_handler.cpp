@@ -224,11 +224,11 @@ namespace
         return wire(Message(std::move(err), peer.state, dest));
     }
 
-    // A qso_v1 relayed through `relay_id`, claiming `originator_id`.
+    // A qsoSubmission_v1 relayed through `relay_id`, claiming `originator_id`.
     std::string relayed_qso_frame(const Peer& originator,
                                   const std::string& relay_id)
     {
-        auto qso = std::make_unique<dqvn::QsoPayload>();
+        auto qso = std::make_unique<dqvn::QsoSubmissionPayload>();
         qso->matchHash = "match-hash";
         qso->revision = 1;
         qso->payload = "payload";
@@ -499,7 +499,7 @@ IdentityPolicySuite::testRelayedFrameClaimingLocalIdIsRefused()
 
     // Build the frame from the local id, then relay it through the peer so its
     // src is the local id and the seenBy ends with the peer.
-    auto qso = std::make_unique<dqvn::QsoPayload>();
+    auto qso = std::make_unique<dqvn::QsoSubmissionPayload>();
     qso->matchHash = "match-hash";
     qso->revision = 1;
     qso->payload = "payload";
@@ -606,7 +606,7 @@ ValidationPolicySuite::testRelayedValidationFailureIsDroppedQuietly()
     host.start(peer.pem());
     host.originator_key = impostor.pem();
 
-    auto qso = std::make_unique<dqvn::QsoPayload>();
+    auto qso = std::make_unique<dqvn::QsoSubmissionPayload>();
     qso->matchHash = "match-hash";
     qso->revision = 1;
     qso->payload = "payload";

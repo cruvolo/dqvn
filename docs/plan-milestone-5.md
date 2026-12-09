@@ -75,15 +75,15 @@ immediately.
 
 ### 4.1 Already implemented (verified in the working tree)
 
-- `qso_v1` payload type: `QsoPayload` in `lib/include/Message.h`, with
+- `qsoSubmission_v1` payload type: `QsoSubmissionPayload` in `lib/include/Message.h`, with
   `to_json()`/`from_json()`/`validate()` in `lib/src/Message.cpp`, registered in
   the `deserialize()` message-type factory.
 - `callsignSigningKey_v1` payload type: `CallsignSigningKeyPayload` in
   `lib/include/Message.h`, same plumbing, broadcast semantics, and relayed with
   the other broadcasts.  It publishes a station's callsign signing key (public
-  key PEM plus its wire fingerprint); a `qso_v1` names that key by fingerprint.
+  key PEM plus its wire fingerprint); a `qsoSubmission_v1` names that key by fingerprint.
 - Submission generation: `Qso::create_submissions()` in `lib/src/Qso.cpp` builds
-  one flat `qso_v1` payload per timestamp bucket (matchHash, revision, payload,
+  one flat `qsoSubmission_v1` payload per timestamp bucket (matchHash, revision, payload,
   keypart, signature, publicKeyFingerprint).  The callsign key itself is
   published separately, once per batch, in a `callsignSigningKey_v1` message
   (`CallsignSigningKeyPayload::from_keypair()`); the submission carries only the
@@ -96,7 +96,7 @@ immediately.
   slots yet.
 - Hashing and crypto primitives: `crypto::Hash` (Argon2id), `crypto::AesGcm`,
   `crypto::Sha256::hmac`, `crypto::Ed25519KeyPair`, `Base64`, `Bytes`.
-- Broadcast flooding of `qso_v1` and `qsl_v1` across the node mesh, with TTL
+- Broadcast flooding of `qsoSubmission_v1` and `qsl_v1` across the node mesh, with TTL
   handling, `seenBy` loop rejection and per-peer exclusion:
   `node/src/dqvn-node.cpp` (relay handler), `PeerConnection`, `TcpServer`,
   `OutboundConnectionManager`.  Client connections are deliberately not relay
@@ -115,9 +115,9 @@ immediately.
   C++ standard library. We only need Platform implementations to handle
   differing behavior among the supported platforms (Linux, MacOS, Win64).
 - Any acknowledgement of a submission; no `qsoSubmissionAck_v1` type.
-- Node-side handling of a `qso_v1` it receives: today it is relayed and not
+- Node-side handling of a `qsoSubmission_v1` it receives: today it is relayed and not
   stored, not validated beyond the generic message checks, and not acknowledged
-  (`PeerConnection::handle_frame`, the `qso_v1` branch is explicit about this).
+  (`PeerConnection::handle_frame`, the `qsoSubmission_v1` branch is explicit about this).
 - Node-to-node submission sync: no `qsoSubmissionsReq_v1` /
   `qsoSubmissionsResp_v1`, no cursor, no gap detection.
 - Client submission path: no per-callsign key storage, no way to read a batch of
@@ -143,7 +143,7 @@ rejected.  The recommendation given here is a starting point, not a decision.
 ### DQ1: Keep `qso_v1`, or rename to `qsoSubmission_v1`?
 
 Context: `proposal.md` M5 asks "maybe rename to `qsoSubmission_v1`? TBD".  The
-type is already implemented (`QsoPayload`), documented in `protocol.md`, and
+type is already implemented (`QsoSubmissionPayload`), documented in `protocol.md`, and
 used in tests.  Renaming now costs a protocol edit, a class rename, test churn,
 and nothing else: there is no deployed network yet, so it is cheap today and
 more expensive after M7.
@@ -151,10 +151,11 @@ more expensive after M7.
 Options: (a) keep `qso_v1`; (b) rename to `qsoSubmission_v1` for symmetry with
 `qsoSubmissionAck_v1`.
 
-Recommendation: (a) keep `qso_v1`.  The ack is named for what it acknowledges
-rather than by adding a suffix to the name of the thing it answers; there is no
-convention in `protocol.md` that requires the pairing to be visible in the
-names, and `qso_v1` is short enough to matter at three frames per contact.
+Decision: (b) rename to `qsoSubmission_v1`.  This overrules the recommendation
+originally recorded here, which was (a) on the grounds that `qso_v1` is shorter
+at three frames per contact.  The symmetry with `qsoSubmissionAck_v1` and the
+fuller name won.  The wire type, the payload class (`QsoSubmissionPayload`) and
+`protocol.md` are renamed accordingly.
 
 Blocks: `T19`, `T23`.
 
@@ -167,7 +168,7 @@ produces three thousand acks.
 Sub-questions and options:
 
 - Granularity: one ack per frame (per bucket), or one ack per QSO?  Per frame is
-  the natural primitive, since each frame is an independent `qso_v1` message
+  the natural primitive, since each frame is an independent `qsoSubmission_v1` message
   with its own `msgId`; the client aggregates three acks into one QSO result.
 - Rejection: a `success`/`errorNum` field inside the ack, or a separate
   `error_v1` for rejections?  `protocol.md` already defines `error_v1` for
@@ -182,13 +183,14 @@ Sub-questions and options:
   acknowledgement?  Recommendation: acknowledgement, carrying a `duplicate`
   status, so a retrying client terminates rather than retries forever.
 
-Proposed payload (per DQ1/DQ2):
+Proposed `qsoSubmissionAck_v1` payload (per DQ1/DQ2):
 
 ```jsonc
 {
-  "inResponseTo": "<msgId of the qso_v1 frame>",
+  "inResponseTo": "<msgId of the qsoSubmission_v1 frame>",
   "matchHash": "<echo of the submission's matchHash>",
-  "status": "stored" | "duplicate",   /* extensible string, not a bool */
+  "state": "ACK" | "NACK",            /* extensible string, not a bool */
+  "status": "Success" | "Duplicate",  /* extensible string, not a bool */
   "storedAt": 1745942400              /* unix time the node committed it */
 }
 ```
@@ -312,7 +314,7 @@ Blocks: `T32`, `T33`.
 
 ### DQ7: How is a sync response paginated?
 
-Context: one frame is at most 1 MiB (`protocol.md` "Framing"), a `qso_v1` is
+Context: one frame is at most 1 MiB (`protocol.md` "Framing"), a `qsoSubmission_v1` is
 about 2 KB, so a response can carry a few hundred records at most, and a store
 holds millions.  The responder also must not build a whole response in memory.
 
@@ -673,10 +675,10 @@ T17 -- the worker.  Bounded queue, group commit per DQ3, completion posted to an
 completion is delivered, that inserts in one window share a commit, and that
 shutdown does not lose queued records.
 
-T18 -- a function that takes a decoded `qso_v1` payload and returns a
+T18 -- a function that takes a decoded `qsoSubmission_v1` payload and returns a
 human-readable rejection reason or empty, covering exactly the DQ8 list: hash
 length, keypart length, ciphertext structure and IV/tag lengths, PEM parse,
-signature length, known revision.  Put it beside `QsoPayload::validate()`, or
+signature length, known revision.  Put it beside `QsoSubmissionPayload::validate()`, or
 extend that method's body; either way the node and the client both call it, so it
 belongs in the library.  Tests are table-driven and must include the
 accept-the-good case, never only rejections.
@@ -746,7 +748,7 @@ T23 -- new sections for `qsoSubmissionAck_v1`, `qsoSubmissionsReq_v1` and
 `qsoSubmissionsResp_v1` in the same style as the existing ones (semantics line,
 JSON schema with comments, field-by-field notes), the new error numbers in the
 table, and the rules from DQ12 written where a reader will find them.  Also
-record the decided `qso_v1` name (DQ1) and the note from DQ8 that the node cannot
+record the decided `qsoSubmission_v1` name (DQ1) and the note from DQ8 that the node cannot
 verify the callsign signature at submission time.
 
 T24 -- the storage document becomes the thing an implementer works from: no
@@ -759,7 +761,7 @@ T41 -- bring the crypto reference in line with the code as T39 lands it.
 `proposal.md` "Part 4" defines `match_string` in "Hash generation" and repeats
 it in the enumeration-entropy discussion; both must show the seven-field
 format, and "Normalization" must explain the call1-perspective band order and
-the satellite-name normalization.  `protocol.md` "QSO Submission `qso_v1`
+the satellite-name normalization.  `protocol.md` "QSO Submission `qsoSubmission_v1`
 payload" must describe the payload's `sat` field and the meaning of `band` for
 a crossband contact, and point at `proposal.md` for the match-string format,
 which is opaque on the wire.  T23 owns the ack/sync sections and the error
@@ -770,12 +772,12 @@ so either order works.
 
 | Id | Task | Depends | Size |
 |----|------|---------|------|
-| T25 | Accept, validate, store and flood an inbound `qso_v1` | DQ8, DQ9, DQ12, T17, T18 | L |
+| T25 | Accept, validate, store and flood an inbound `qsoSubmission_v1` | DQ8, DQ9, DQ12, T17, T18 | L |
 | T26 | Ack the submitting client; reject with `error_v1` | DQ2, T19, T20, T25 | M |
 | T27 | Wire the store into the node: startup, config, permissions, diagnostics | T17, T21 | M |
 | T28 | Node tests: accept, ack, store, restart, duplicate, reject, rate limit | T25, T26, T27 | L |
 
-T25 -- in `node/src/PeerConnection.cpp` the `qso_v1` branch grows a local handler
+T25 -- in `node/src/PeerConnection.cpp` the `qsoSubmission_v1` branch grows a local handler
 alongside the existing relay.  Order: structural validation (T18), rate-limit
 check (DQ9), dedup-and-store via the worker, then flood to node peers, and never
 flood a record the store rejected.  The handler needs a callback supplied by the
@@ -805,7 +807,7 @@ Cases: a client submits one QSO (three frames) and gets three acks; the record
 is on disk with the expected `hash` field and bucket path; the same batch re-sent
 is acked as duplicate and adds no lines; a malformed submission (bad hash length,
 bad ciphertext) gets the right `error_v1` and is not stored; a node that receives
-a relayed `qso_v1` stores it and does not ack; a submission that trips the rate
+a relayed `qsoSubmission_v1` stores it and does not ack; a submission that trips the rate
 limit gets `ERR_RATE_LIMITED`; a node killed and restarted still has the record.
 
 ### Phase 4: Client submission path
@@ -1086,7 +1088,7 @@ contact, a full sync, and a restart of every process with the state intact.
 
 - `protocol.md`: `qsoSubmissionAck_v1`, `qsoSubmissionsReq_v1`,
   `qsoSubmissionsResp_v1`, error-number table, ack and re-flood semantics (T23);
-  the `qso_v1` payload's `sat` field and the crossband meaning of `band` (T41).
+  the `qsoSubmission_v1` payload's `sat` field and the crossband meaning of `band` (T41).
 - `docs/hash-storage.md`: implementation spec, no FIXMEs, corrected record
   format and dedup key (T24), operator notes (T35).
 - `docs/m5-decisions.md`: new, one section per DQ.

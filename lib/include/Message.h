@@ -346,15 +346,15 @@ namespace dqvn
     };
 
     // callsignSigningKey_v1: a client's callsign signing key, published before
-    // the qso_v1 batch that references it.  Semantics: broadcast.
+    // the qsoSubmission_v1 batch that references it.  Semantics: broadcast.
     //
     // The callsign signing key is not a node or client identity key: it is the
     // key a station uses to sign its QSO submissions, and a node stores it so
-    // that a later qso_v1 carrying only `publicKeyFingerprint` can be resolved
+    // that a later qsoSubmission_v1 carrying only `publicKeyFingerprint` can be resolved
     // back to the key.  A client sends one of these before each batch of
-    // qso_v1 messages it plans to send.  The key is referred to elsewhere only
+    // qsoSubmission_v1 messages it plans to send.  The key is referred to elsewhere only
     // by its fingerprint, so a future, larger (for example post-quantum) key
-    // type can travel here without changing the qso_v1 or qsl_v1 payloads.
+    // type can travel here without changing the qsoSubmission_v1 or qsl_v1 payloads.
     class CallsignSigningKeyPayload : public MsgPayload
     {
     public:
@@ -376,17 +376,18 @@ namespace dqvn
         std::string publicKey;              // callsign signing key, SPKI PEM
         // The key's wire fingerprint: the URL-safe base64 of the SHA-256 of its
         // raw public-key bytes (KeyPair::fingerprint_wire()).  This is the
-        // value a qso_v1 `publicKeyFingerprint` names.
+        // value a qsoSubmission_v1 `publicKeyFingerprint` names.
         std::string publicKeyFingerprint;
     };
 
-    // qso_v1: QSO submission from a client.  Semantics: broadcast.
-    class QsoPayload : public MsgPayload
+    // qsoSubmission_v1: QSO submission from a client.  Semantics: broadcast.
+    class QsoSubmissionPayload : public MsgPayload
     {
     public:
-        std::string msg_type() const override { return "qso_v1"; }
+        std::string msg_type() const override { return "qsoSubmission_v1"; }
         MessageSemantics semantics() const override { return MessageSemantics::broadcast; }
-        std::unique_ptr<MsgPayload> clone() const override { return std::make_unique<QsoPayload>(*this); }
+        std::unique_ptr<MsgPayload> clone() const override
+        { return std::make_unique<QsoSubmissionPayload>(*this); }
 
         nlohmann::json to_json() const override;
         void from_json(const nlohmann::json& j) override;

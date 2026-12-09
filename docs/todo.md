@@ -105,7 +105,7 @@
     peers for the credential behind an id, with the per-hop delay that lets an
     earlier hop answer before a later one asks.
 
-    Today every `qso_v1` carries the full `publicKey` inline, three times, once
+    Today every `qsoSubmission_v1` carries the full `publicKey` inline, three times, once
     per timestamp bucket.  With Ed25519 that is 113 bytes and lost in the noise.
     With a post-quantum identity (ML-DSA-87: 3595-byte SPKI PEM, 4627-byte
     signature) the key alone is ~3.6 KB per frame, so a QSO carries ~10 KB of

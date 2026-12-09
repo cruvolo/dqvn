@@ -142,9 +142,9 @@ point for Ed25519, the modulus for RSA (`lib/include/crypto/KeyPair.h:97-101`). 
 canonical raw form.**  The candidates are the uncompressed SEC1 point (97 bytes), the compressed
 point (49 bytes), or the SPKI DER.
 
-This digest is what ties a `qso_v1` to its `callsignSigningKey_v1` across the network.  If two
+This digest is what ties a `qsoSubmission_v1` to its `callsignSigningKey_v1` across the network.  If two
 implementations pick different encodings, they compute different fingerprints for the same key and
-**`qso_v1` never resolves to a key** - a silent, network-wide failure that is very hard to diagnose
+**`qsoSubmission_v1` never resolves to a key** - a silent, network-wide failure that is very hard to diagnose
 after the fact.  `protocol.md` must pin exactly one encoding before any P-384 key is published.
 This is the single most consequential item in the change.
 
@@ -362,7 +362,7 @@ and reject any key whose raw form is not 97 bytes.**  The trap is the opposite o
 document started with.  It is **not** possible to widen the acceptance to "49 or 97" on the theory
 that both are the same point: that makes the fingerprint encoding-dependent (section 9.3), so a
 compressed PEM from a third-party tool would generate a different fingerprint for the same key and
-the `qso_v1` would not resolve.  Rejecting 49 is fine and costs interoperability nothing, since a
+the `qsoSubmission_v1` would not resolve.  Rejecting 49 is fine and costs interoperability nothing, since a
 compressed PEM parses and normalizes to 97 for every other purpose.
 
 Compressed has the mirror-image requirement: if a verifier ever holds an uncompressed key it must

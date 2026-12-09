@@ -375,7 +375,7 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
             if (!serve_hello(sock, relay_state))
                 return;
 
-            // Relay one qso_v1 claiming `src` and signed by `kp`.  A broadcast
+            // Relay one qsoSubmission_v1 claiming `src` and signed by `kp`.  A broadcast
             // message is what a node relays onward, and being broadcast it is
             // relayable rather than one-hop, so it is not held to the identity
             // of the peer it arrived from.  A real relay stamps its own id into
@@ -387,7 +387,7 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
             {
                 ComponentState origin(src);
                 origin.set_keypair(kp);
-                auto qso = std::make_unique<QsoPayload>();
+                auto qso = std::make_unique<QsoSubmissionPayload>();
                 qso->matchHash = "match-hash";
                 qso->revision = 1;
                 qso->payload = "payload";
@@ -517,14 +517,14 @@ OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignat
             if (!serve_hello(sock, relay_state))
                 return;
 
-            // Relay one qso_v1 claiming `src` and signed by `kp`, with the
+            // Relay one qsoSubmission_v1 claiming `src` and signed by `kp`, with the
             // relaying node's id appended as the last hop.
             auto relay_one = [&](const std::string& src,
                                  const std::shared_ptr<crypto::KeyPair>& kp)
             {
                 ComponentState origin(src);
                 origin.set_keypair(kp);
-                auto qso = std::make_unique<QsoPayload>();
+                auto qso = std::make_unique<QsoSubmissionPayload>();
                 qso->matchHash = "match-hash";
                 qso->revision = 1;
                 qso->payload = "payload";
@@ -649,13 +649,13 @@ OutboundValidationSuite::testRelayedFrameClaimingLocalIdRejected()
             if (local_id.empty())
                 return;
 
-            // A broadcast qso_v1 is relayable by type.  Its src is the
+            // A broadcast qsoSubmission_v1 is relayable by type.  Its src is the
             // connecting component's own id -- learned from its hello -- and
             // it is signed by the relaying node's key, as an attacker's would
             // be.
             ComponentState spoof(local_id);
             spoof.set_keypair(relay_state.keypair());
-            auto qso = std::make_unique<QsoPayload>();
+            auto qso = std::make_unique<QsoSubmissionPayload>();
             qso->matchHash = "match-hash";
             qso->revision = 1;
             qso->payload = "payload";

@@ -14,7 +14,7 @@ using namespace dqvn_node_test;
 
 namespace
 {
-    // A well-formed qso_v1 frame as a node-to-node hop carries it: a
+    // A well-formed qsoSubmission_v1 frame as a node-to-node hop carries it: a
     // broadcast message, so relayable rather than one-hop and not held to the
     // identity of the peer it arrives from, signed by its originator, and
     // stamped by the relaying node `relay_id` the way a node stamps a message
@@ -26,7 +26,7 @@ namespace
     {
         dqvn::ComponentState origin(originator_id);
         origin.set_keypair(signing_kp);
-        auto qso = std::make_unique<dqvn::QsoPayload>();
+        auto qso = std::make_unique<dqvn::QsoSubmissionPayload>();
         qso->matchHash = "match-hash";
         qso->revision = 1;
         qso->payload = "payload";
@@ -703,7 +703,7 @@ public:
         CPPUNIT_ASSERT_MESSAGE(
             "a relayed message should not be refused for its src on a "
             "node-to-node link",
-            proc.wait_for_output("relaying qso_v1 from N_originatornodeid",
+            proc.wait_for_output("relaying qsoSubmission_v1 from N_originatornodeid",
                                  2000));
 
         node2.close();
@@ -857,7 +857,7 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established (nodeHello_v1", 3000));
 
-        // Relay a qso_v1 claiming `originator_id` and signed with
+        // Relay a qsoSubmission_v1 claiming `originator_id` and signed with
         // `signing_kp`.  A broadcast message is relayable rather than one-hop,
         // so the node takes it from the relaying peer on that peer's word; an
         // accepted one is relayed on, which the node logs.
@@ -879,7 +879,7 @@ public:
         CPPUNIT_ASSERT_MESSAGE(
             "a relayed message signed by its known originator should verify",
             proc.wait_for_output(
-                std::string("relaying qso_v1 from ") + kTestClientId, 2000));
+                std::string("relaying qsoSubmission_v1 from ") + kTestClientId, 2000));
 
         // Originator never seen: nothing to verify against, so it is accepted
         // and the condition is logged.
@@ -888,7 +888,7 @@ public:
             "no public key for originator \"C_neverseenclientid\"", 2000));
         CPPUNIT_ASSERT_MESSAGE(
             "a relayed message from an unknown originator should be accepted",
-            proc.wait_for_output("relaying qso_v1 from C_neverseenclientid",
+            proc.wait_for_output("relaying qsoSubmission_v1 from C_neverseenclientid",
                                  2000));
 
         // Claiming a known originator but signed by another key: dropped.  The
@@ -898,7 +898,7 @@ public:
         relay_qso(kTestClientId, other_kp);
         CPPUNIT_ASSERT_MESSAGE(
             "a relayed message signed by anyone but its originator is dropped",
-            proc.wait_for_output("dropping relayed qso_v1", 2000));
+            proc.wait_for_output("dropping relayed qsoSubmission_v1", 2000));
         CPPUNIT_ASSERT_MESSAGE(
             "a dropped relayed message must not be answered",
             !relay.try_recv_line(500).has_value());
@@ -907,7 +907,7 @@ public:
         relay_qso("C_afterreject", other_kp);
         CPPUNIT_ASSERT_MESSAGE(
             "the link must stay usable after a dropped relayed message",
-            proc.wait_for_output("relaying qso_v1 from C_afterreject", 2000));
+            proc.wait_for_output("relaying qsoSubmission_v1 from C_afterreject", 2000));
 
         relay.close();
         proc.stop(2000);
@@ -969,7 +969,7 @@ public:
                                               peer_kp));
         CPPUNIT_ASSERT_MESSAGE(
             "the genuine node's own message should verify and be relayed",
-            proc.wait_for_output("relaying qso_v1 from N_peernodea", 2000));
+            proc.wait_for_output("relaying qsoSubmission_v1 from N_peernodea", 2000));
 
         // A message claiming that node's id but signed by the claimant's key is
         // dropped: the peer cache's key for the node is still the genuine one,
@@ -979,7 +979,7 @@ public:
                                               attacker_kp));
         CPPUNIT_ASSERT_MESSAGE(
             "a message forged in the node's name must be dropped",
-            proc.wait_for_output("dropping relayed qso_v1", 2000));
+            proc.wait_for_output("dropping relayed qsoSubmission_v1", 2000));
         CPPUNIT_ASSERT_MESSAGE(
             "a dropped relayed message must not be answered",
             !relay.try_recv_line(500).has_value());
@@ -988,7 +988,7 @@ public:
         relay.send_all(make_relayed_qso_frame("N_relaynode", "N_peernodea",
                                               peer_kp));
         CPPUNIT_ASSERT(proc.wait_for_output(
-            "relaying qso_v1 from N_peernodea", 2000));
+            "relaying qsoSubmission_v1 from N_peernodea", 2000));
 
         relay.close();
         proc.stop(2000);
