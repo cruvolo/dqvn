@@ -219,7 +219,7 @@ is_base64url(const std::string& s)
 }
 
 // A valid submission document parsed from the client's stdout: a JSON array of
-// three flat qso_v1 payloads (one per timestamp bucket), each with a URL-safe
+// three flat qsoSubmission_v1 payloads (one per timestamp bucket), each with a URL-safe
 // base64 matchHash, an AES payload of the form iv:ciphertext:tag, a keypart,
 // the Ed25519 signature, and the callsign signing key's wire fingerprint.
 void
