@@ -22,7 +22,7 @@ namespace dqvn
 EstablishedMessageHandler::EstablishedMessageHandler(ComponentState& state,
                                                      std::string context,
                                                      std::string peer_id,
-                                                     std::string peer_pubkey_pem,
+                                                     std::shared_ptr<const crypto::KeyPair> peer_key,
                                                      bool peer_is_node,
                                                      int max_clock_skew,
                                                      int max_ttl,
@@ -31,7 +31,7 @@ EstablishedMessageHandler::EstablishedMessageHandler(ComponentState& state,
     : state_(state),
       context_(std::move(context)),
       peer_id_(std::move(peer_id)),
-      peer_pubkey_pem_(std::move(peer_pubkey_pem)),
+      peer_key_(std::move(peer_key)),
       peer_is_node_(peer_is_node),
       max_clock_skew_(max_clock_skew),
       max_ttl_(max_ttl),
@@ -199,7 +199,7 @@ EstablishedMessageHandler::handle_frame(const std::string& frame)
     // In established state the peer's public key must be known.  If it is
     // missing the connection state is wrong, which is an internal fault: report
     // it and keep the link.
-    if (peer_pubkey_pem_.empty()) {
+    if (!peer_key_) {
         Log::error() << context_ << ": no peer public key in established state";
         return validation_failure(msg_type, msg_id, ERR_INTERNAL,
                                   "no peer public key available");
@@ -238,33 +238,31 @@ EstablishedMessageHandler::handle_frame(const std::string& frame)
     // semantics, seenBy, dest/route) against the key that must have signed it.
     try {
         if (from_peer) {
-            const std::unique_ptr<crypto::KeyPair> peer_key =
-                crypto::KeyPair::load_public_key_pem(peer_pubkey_pem_);
-            // The key is the identity the hello established, so it must be an
-            // identity algorithm.  The algorithm-agnostic loader accepts RSA
-            // for LoTW certificates, which is never an identity key; refusing
-            // it here keeps the same behavior the Ed25519-only loader had
-            // (task 33).
-            if (peer_key->algorithm() != crypto::kIdentityAlgorithm)
+            // The key is the identity the hello established, already parsed by
+            // the caller, so it must be an identity algorithm.  The loader that
+            // produced it accepts RSA for LoTW certificates, which is never an
+            // identity key; refusing it here keeps the same behavior the
+            // Ed25519-only loader had (tasks 33, 34).
+            if (peer_key_->algorithm() != crypto::kIdentityAlgorithm)
                 throw std::invalid_argument(
-                    "peer public key is a " + peer_key->algorithm()
+                    "peer public key is a " + peer_key_->algorithm()
                     + " key; Ed25519 is the only identity algorithm");
-            msg->validate_incoming(*peer_key, state_.id(), max_clock_skew_, peer_id_);
+            msg->validate_incoming(*peer_key_, state_.id(), max_clock_skew_, peer_id_);
         } else {
             // Relayed through a node-to-node link: the signature is the
-            // originator's, so verify it with the originator's own key.
-            const std::optional<std::string> originator_key =
+            // originator's, so verify it with the originator's own key.  The
+            // resolver returns a parsed key (normally through dqvn::KeyCache),
+            // so no PEM is parsed on this per-frame path.
+            const std::shared_ptr<const crypto::KeyPair> originator_key =
                 callbacks_.key_resolver
                     ? callbacks_.key_resolver(msg->header().src)
-                    : std::nullopt;
+                    : nullptr;
             if (originator_key) {
-                const std::unique_ptr<crypto::KeyPair> key =
-                    crypto::KeyPair::load_public_key_pem(*originator_key);
-                if (key->algorithm() != crypto::kIdentityAlgorithm)
+                if (originator_key->algorithm() != crypto::kIdentityAlgorithm)
                     throw std::invalid_argument(
-                        "originator public key is a " + key->algorithm()
+                        "originator public key is a " + originator_key->algorithm()
                         + " key; Ed25519 is the only identity algorithm");
-                msg->validate_incoming(*key, state_.id(), max_clock_skew_, peer_id_);
+                msg->validate_incoming(*originator_key, state_.id(), max_clock_skew_, peer_id_);
             } else {
                 // No key for this originator, so the signature cannot be
                 // checked at all.  Accept the message on the strength of the

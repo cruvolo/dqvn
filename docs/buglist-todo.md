@@ -42,7 +42,7 @@ patch.
 | 15 | Medium   | Bug+Design     | nonce is checked only for emptiness, not base64 or 16 bytes        | Fixed      |
 | 16 | Medium   | Bug+Design     | msgId is never validated; signature input separators unguarded     | Fixed      |
 | 17 | Medium   | Design         | dest is not enforced against message semantics or the receiver     | Fixed      |
-| 18 | Medium   | Design         | sourceRoute is unvalidated and source routing is unimplemented     | partial ** |
+| 18 | Medium   | Design         | sourceRoute is unvalidated and source routing is unimplemented     | **partial**|
 | 19 | Medium   | Bug            | A relayed message may claim the local component id as its src      | Fixed      |
 | 20 | Medium   | Design         | No rate limiting; ERR_RATE_LIMITED is defined but unused           | Future     |
 | 21 | Medium   | Bug+Design     | Subscribe callsign globs and `after` are not validated             | Future     |
@@ -58,7 +58,7 @@ patch.
 | 31 | Low      | Design         | Decide whether a hashProfiles year-coverage difference is a mismatch| Done      |
 | 32 | Low      | Test           | MessageDestRouteSuite misses the "deliver to yourself" route shape |            |
 | 33 | Low      | Refactor       | Replace concrete Ed25519KeyPair call sites with KeyPair            | Done       |
-| 34 | Low      | Bug+Perf       | Peer public key PEM is re-parsed on every frame                    |            |
+| 34 | Low      | Bug+Perf       | Peer public key PEM is re-parsed on every frame                    | Fixed      |
 
 Design questions requiring a decision (in addition to the fix): 5, 6, 7, 13, 15, 16, 17, 18, 20, 21, 22,
 26, 28, 31.  Recommended reading order for a designer: 17 and 18 together, then 5, then the rest.
@@ -2140,14 +2140,19 @@ real construction path and are the regression net for the wiring.
 
 **Related:** Task 33.
 
-***Status:*** Open.
+***Status:*** Fixed.
 
 User decision:
 
-There should be a shared LRU in-memory key cache that applies to all connections, inbound, outbound, relays,
-etc.  The max number of keys should be a configuration option.
+There should be a shared LRU in-memory key cache that maps IDs to Keys from all connections: inbound,
+outbound, relays, node, client, etc.  The max number of keys in the LruMap should be taken from the
+`lruIdCacheSize` configuration option.  Use
 
-We need to switch to key id before this makes sense.  Key id strings would map to KeyPair objects.
+We should make sure to use the node/client ID string to map to the KeyPair in the LRU key cache.
+
+Upon load, the most recently used keys will populate the LruMap.  This data should come from PeerCache, with
+ordering by `lastConnect` field.  Similar for ClientCache.  Load ClientCache first so that if either stale nodes or
+stale clients are to be pushed out of the LRU, then clients should go first.
 
 ***Note:*** the bounded LRU map this cache is built on is `dqvn::LruMap` (`lib/include/LruMap.h`, header-only,
 tests in `lib/tests/test_lru_map.cpp`).  It holds a fixed number of entries with LRU eviction, takes the bound
@@ -2155,6 +2160,21 @@ in its constructor and changes it with `set_capacity()`, and a successful `find(
 `KeyPair` also has a `fingerprint_int()`/`fingerprint()` (`lib/include/crypto/KeyPair.h`) suitable as that
 map's key.  Remaining for this item: key the map by the key pair's fingerprint or key id, value it with a
 `std::shared_ptr<const crypto::KeyPair>`, and add the capacity as a configuration option.
+
+Implementation: `dqvn::KeyCache` (`lib/include/KeyCache.h`, `lib/src/KeyCache.cpp`) is the singleton, a
+mutex-guarded `LruMap<std::string, Entry>` with `Entry` holding the retained PEM and a
+`std::shared_ptr<const crypto::KeyPair>`.  It is keyed by the node/client id string, per the user decision
+above, because that is the key the relay path resolves by; the fingerprint remains the wire identity but is
+not the map key.  Capacity comes from the component's own option -- `node.lruIdCacheSize`
+(`Config::node_lru_id_cache_size()`) for the node, `client.lruIdCacheSize`
+(`Config::client_lru_id_cache_size()`) for the client -- and
+`prime()` loads `ClientCache` first then `PeerCache`, each oldest recency first, so stale clients are evicted
+before stale nodes and the most recently used keys survive.  `KeyResolver` and both relay-verification paths
+now take an already-parsed key, so the per-frame `load_public_key_pem()` is gone.  A key presented in an
+unaccepted hello is parsed directly (not through the cache, whose entries are trusted keys only) and is filed
+only after the hello is accepted, so a rejected hello cannot poison the id's cached key.  `PeerCache` and
+`ClientCache` populate the cache as they pin keys and erase it as they forget or demote identities.  Tests:
+`lib/tests/test_key_cache.cpp` and the existing handler/connection-manager suites.
 
 ---
 

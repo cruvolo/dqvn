@@ -84,9 +84,15 @@ namespace dqvn::node
 
         // The public key (PEM) we hold for the identity `id`, taken from the
         // TOFU client cache for a client or the peer cache for a node, or
-        // nullopt when we have never learned it.  Used to verify a message
-        // relayed from that originator.
+        // nullopt when we have never learned it.
         std::optional<std::string> originator_pubkey(const std::string& id) const;
+
+        // The parsed key for the identity `id`, the form the established
+        // handler's KeyResolver takes.  Goes through dqvn::KeyCache so the key
+        // is parsed once and reused across every frame and connection;
+        // nullptr when the key is not known, and throws when a cached key is
+        // present but cannot be parsed (corrupt identity state).
+        std::shared_ptr<const crypto::KeyPair> originator_key(const std::string& id) const;
 
         // Gracefully tear this connection down: send goodbye_v1 with
         // shouldReconnect=false, then close the socket.  Safe from any state
@@ -316,6 +322,9 @@ namespace dqvn::node
         std::string remote_host_;
         std::string remote_id_;   // peer's node id, captured from hello
         std::string remote_pubkey_pem_;  // peer's public key PEM, from hello
+        // The parsed form of remote_pubkey_pem_, handed to the established
+        // handler so no frame re-parses it (task 34).
+        std::shared_ptr<const dqvn::crypto::KeyPair> remote_key_;
         int max_clock_skew_ = 60;        // from config (default 60s)
         ConnectionState state_ = ConnectionState::disconnected;
         NodeState& node_;

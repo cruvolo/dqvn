@@ -12,8 +12,10 @@
 
 #include <cstdint>
 #include <functional>
-#include <optional>
+#include <memory>
 #include <string>
+
+#include <crypto/KeyPair.h>
 
 namespace dqvn
 {
@@ -96,10 +98,12 @@ enum class FrameDisposition
 class EstablishedMessageHandler
 {
 public:
-    // The public key (PEM) known for the identity `id`, or nullopt when it is
+    // The parsed public key known for the identity `id`, or nullptr when it is
     // not known.  Consulted to verify a message relayed from a third party.
+    // The caller owns the parse (normally through dqvn::KeyCache), so the
+    // handler never parses a PEM on the per-frame path (task 34).
     using KeyResolver =
-        std::function<std::optional<std::string>(const std::string& id)>;
+        std::function<std::shared_ptr<const crypto::KeyPair>(const std::string& id)>;
 
     // Relay a prepared broadcast/source-routed message to the component's
     // other connections.  The message has already been copied and had its
@@ -146,15 +150,17 @@ public:
     // `state` supplies the local identity (id, keypair) and the component-wide
     // message history.  `context` is a log prefix such as
     // "connection 192.0.2.1:5000" or "outbound connection manager".  `peer_id`
-    // and `peer_pubkey_pem` are the identity the connection's hello
-    // established; `peer_is_node` is true for a node at the other end, which
-    // (with this component being a node) is what allows relayed third-party
-    // messages.  `keepalive` is notified of every valid received message.  A
-    // callback left unset is a no-op.
+    // and `peer_key` are the identity the connection's hello established: the
+    // key is already parsed by the caller (normally from dqvn::KeyCache), so
+    // the handler does no PEM parse per frame.  A null key is the existing
+    // ERR_INTERNAL "no peer public key" path.  `peer_is_node` is true for a
+    // node at the other end, which (with this component being a node) is what
+    // allows relayed third-party messages.  `keepalive` is notified of every
+    // valid received message.  A callback left unset is a no-op.
     EstablishedMessageHandler(ComponentState& state,
                               std::string context,
                               std::string peer_id,
-                              std::string peer_pubkey_pem,
+                              std::shared_ptr<const crypto::KeyPair> peer_key,
                               bool peer_is_node,
                               int max_clock_skew,
                               int max_ttl,
@@ -236,7 +242,7 @@ private:
     ComponentState& state_;
     std::string context_;
     std::string peer_id_;
-    std::string peer_pubkey_pem_;
+    std::shared_ptr<const crypto::KeyPair> peer_key_;
     bool peer_is_node_;
     int max_clock_skew_;
     int max_ttl_;

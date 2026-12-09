@@ -4,6 +4,7 @@
 
 #include "PeerCache.h"
 
+#include "KeyCache.h"
 #include "Log.h"
 #include "Platform.h"
 #include "PublicIpAddress.h"
@@ -831,7 +832,11 @@ PeerCache::set_peer_pubkey(const std::string& network, const Peer& peer,
     if (const PeerInfo* info = cached_peer_info(network, peer);
         info != nullptr && info->pubkey == pubkey)
         return;
-    peer_info_ref(network, peer).pubkey = pubkey;
+    PeerInfo& info = peer_info_ref(network, peer);
+    info.pubkey = pubkey;
+    // The cache has pinned this key under TOFU, so its parse may be filed for
+    // reuse under the id the address is bound to (none for an anonymous peer).
+    KeyCache::instance().add_if_valid(info.id, pubkey);
     request_save();
 }
 
@@ -914,6 +919,7 @@ PeerCache::add_identity(const std::string& network, const std::string& id,
     result.first->second.pubkey = pubkey;
     result.first->second.userAgent = userAgent;
     result.first->second.comment = comment;
+    KeyCache::instance().add_if_valid(id, pubkey);
     request_save();
     return true;
 }
@@ -1009,8 +1015,10 @@ PeerCache::remove_identity(const std::string& network,
     if (demote_indexed_peers(network, id) != 0)
         removed = true;
 
-    if (removed)
+    if (removed) {
+        KeyCache::instance().erase(id);
         request_save();
+    }
     return removed;
 }
 
@@ -1025,6 +1033,7 @@ PeerCache::demote_identity(const std::string& network, const std::string& id)
     if (it != identities_.end() && it->second.erase(id) != 0) {
         if (it->second.empty())
             identities_.erase(it);
+        KeyCache::instance().erase(id);
         request_save();
         return true;
     }
@@ -1034,6 +1043,7 @@ PeerCache::demote_identity(const std::string& network, const std::string& id)
     if (demote_indexed_peers(network, id) == 0)
         return false;
 
+    KeyCache::instance().erase(id);
     request_save();
     return true;
 }
@@ -1108,6 +1118,7 @@ PeerCache::set_identity_pubkey(const std::string& network,
     if (!info->pubkey.empty())
         return false;
     info->pubkey = pubkey;
+    KeyCache::instance().add_if_valid(id, pubkey);
     request_save();
     return true;
 }

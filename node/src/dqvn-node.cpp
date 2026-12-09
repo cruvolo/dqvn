@@ -23,6 +23,7 @@
 #include <ClientCache.h>
 #include <Config.h>
 #include <IrcClient.h>
+#include <KeyCache.h>
 #include <Log.h>
 #include <PeerCache.h>
 #include <Platform.h>
@@ -383,6 +384,13 @@ main(int argc, char* argv[])
             : dqvn::config::Config::config_path();
         dqvn::config::Config cfg(config_path);
 
+        // The process-wide key cache retains parsed node/client identity keys
+        // so no connection, frame, or relay re-parses a PEM.  Its bound comes
+        // from node.lruIdCacheSize.  Set it before the caches below load and
+        // before any connection exists (task 34).
+        dqvn::KeyCache::instance().set_capacity(
+            static_cast<std::size_t>(cfg.node_lru_id_cache_size()));
+
         // The active network profile drives the listen port, the hashing
         // parameters, and the IRC peer-discovery settings.  A configured
         // network name that matches no profile is a configuration error:
@@ -633,6 +641,23 @@ main(int argc, char* argv[])
                                        kCacheSaveIntervalSeconds);
         Log::info() << "Loaded " << client_cache.size()
                     << " cached clients for network \"" << active->name << "\"";
+
+        // Populate the shared key cache from the persisted caches: clients
+        // first, then nodes, each oldest recency first, so the most recently
+        // used keys survive the bound and stale clients are evicted before
+        // stale nodes.  Then file this node's own key last, so it is the most
+        // recently used entry and cannot be pushed out (task 34).
+        dqvn::KeyCache::instance().prime(client_cache, peer_cache, active->name);
+        if (node_state->keypair()) {
+            try {
+                dqvn::KeyCache::instance().put(
+                    node_state->id(), node_state->keypair()->public_key_pem(),
+                    node_state->keypair());
+            } catch (const std::exception& e) {
+                Log::warn() << "cannot cache the node's own public key: "
+                            << e.what();
+            }
+        }
 
         // The IRC peer clients are owned here so they live for the life of
         // io_context and are destroyed (closing their sockets) after io.run()

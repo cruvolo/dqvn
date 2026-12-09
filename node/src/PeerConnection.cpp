@@ -6,6 +6,7 @@
 
 #include <ClientCache.h>
 #include <Identity.h>
+#include <KeyCache.h>
 #include <Log.h>
 #include <Message.h>
 #include <NetworkParams.h>
@@ -77,17 +78,26 @@ namespace
     // both or neither.  A PEM that cannot be loaded -- a cache written by an
     // older release, or one edited by hand -- leaves both empty, which the
     // caller treats as "no key", so the entry falls back to an address-only
-    // advertisement rather than one carrying half an identity.
+    // advertisement rather than one carrying half an identity.  A non-empty id
+    // lets the shared KeyCache file the parse for reuse (task 34).
     void
-    set_node_info_public_key(dqvn::NodeInfo& info, const std::string& pem)
+    set_node_info_public_key(dqvn::NodeInfo& info,
+                             const std::string& id,
+                             const std::string& pem)
     {
         info.publicKey.clear();
         info.publicKeyFingerprint.clear();
         if (pem.empty())
             return;
         try {
-            const std::unique_ptr<dqvn::crypto::KeyPair> key =
-                dqvn::crypto::KeyPair::load_public_key_pem(pem);
+            // A non-empty id may already have a trusted parse in the shared
+            // cache; an anonymous peer has no id to file under, so its key is
+            // parsed directly and dropped with the advertisement.
+            std::shared_ptr<const dqvn::crypto::KeyPair> key;
+            if (id.empty())
+                key = dqvn::crypto::KeyPair::load_public_key_pem(pem);
+            else
+                key = dqvn::KeyCache::instance().load(id, pem);
             info.publicKey = pem;
             info.publicKeyFingerprint = key->fingerprint_wire();
         } catch (const std::exception& e) {
@@ -715,12 +725,21 @@ PeerConnection::handle_frame(const std::string& line)
                 // copy; otherwise the peer-supplied key is all there is to
                 // check against, and the TOFU check above has established that
                 // no other key is pinned for the id.
+                // The presented key is parsed once here.  When the id already
+                // has a trusted pinned key, that key is loaded from the shared
+                // cache; otherwise the presented PEM is parsed directly and
+                // filed only once this hello has been accepted (a refused
+                // hello must not poison the id's cached key, task 34).
+                std::shared_ptr<const crypto::KeyPair> hello_key;
                 try {
-                    const std::unique_ptr<crypto::KeyPair> hello_key =
-                        crypto::KeyPair::load_public_key_pem(
-                            cached && !cached->pubkey.empty()
-                                ? cached->pubkey
-                                : remote_pubkey_pem_);
+                    const bool have_pinned_key =
+                        cached && !cached->pubkey.empty();
+                    if (have_pinned_key)
+                        hello_key = dqvn::KeyCache::instance().load(
+                            remote_id_, cached->pubkey);
+                    else
+                        hello_key = crypto::KeyPair::load_public_key_pem(
+                            remote_pubkey_pem_);
                     // An identity key, so it must be an identity algorithm.
                     // The loader accepts RSA (for LoTW certificates), which is
                     // never an identity key; refuse it as an invalid hello, the
@@ -762,6 +781,14 @@ PeerConnection::handle_frame(const std::string& line)
                 // and the history is left unchanged.
                 if (!remember_hello(*parsed))
                     return;
+
+                // The hello is accepted, so the parsed key may now be held for
+                // this connection and filed in the shared cache for reuse.  This
+                // runs only after the replay check above, so a refused hello
+                // leaves no key behind (task 34).
+                remote_key_ = hello_key;
+                dqvn::KeyCache::instance().put(remote_id_, remote_pubkey_pem_,
+                                               hello_key);
 
                 // TOFU: pin the id, key, and descriptive fields on first
                 // contact.  The id-only form is used because the peer's
@@ -858,12 +885,20 @@ PeerConnection::handle_frame(const std::string& line)
                 // check above has just required it to match.  A hello carrying
                 // a key it cannot sign with is dropped: the "client" has not
                 // proven that it holds the key it wants this node to trust.
+                // The presented key is parsed once here.  When the id already
+                // has a trusted pinned key, that key is loaded from the shared
+                // cache; otherwise the presented PEM is parsed directly and
+                // filed only once this hello has been accepted (task 34).
+                std::shared_ptr<const crypto::KeyPair> hello_key;
                 try {
-                    const std::unique_ptr<crypto::KeyPair> hello_key =
-                        crypto::KeyPair::load_public_key_pem(
-                            existing && !existing->pubkey.empty()
-                                ? existing->pubkey
-                                : remote_pubkey_pem_);
+                    const bool have_pinned_key =
+                        existing && !existing->pubkey.empty();
+                    if (have_pinned_key)
+                        hello_key = dqvn::KeyCache::instance().load(
+                            remote_id_, existing->pubkey);
+                    else
+                        hello_key = crypto::KeyPair::load_public_key_pem(
+                            remote_pubkey_pem_);
                     // An identity key, so it must be an identity algorithm, for
                     // the same reason as the node hello above (task 33).
                     require_identity_algorithm(*hello_key);
@@ -902,6 +937,13 @@ PeerConnection::handle_frame(const std::string& line)
                 // history is left unchanged.
                 if (!remember_hello(*parsed))
                     return;
+
+                // The hello is accepted, so the parsed key may now be held for
+                // this connection and filed in the shared cache for reuse.  This
+                // runs only after the replay check above (task 34).
+                remote_key_ = hello_key;
+                dqvn::KeyCache::instance().put(remote_id_, remote_pubkey_pem_,
+                                               hello_key);
 
                 // Only a validated hello is recorded, pinned, and given
                 // runtime state: an unauthenticated peer must never reach
@@ -989,7 +1031,7 @@ PeerConnection::create_established_handler()
     // call sites stay debuggable (no lambdas).
     dqvn::EstablishedMessageHandler::Callbacks callbacks;
     callbacks.key_resolver =
-        std::bind(&PeerConnection::originator_pubkey, this,
+        std::bind(&PeerConnection::originator_key, this,
                   std::placeholders::_1);
     callbacks.relay =
         std::bind(&PeerConnection::relay_prepared, this, std::placeholders::_1);
@@ -1009,7 +1051,7 @@ PeerConnection::create_established_handler()
         node_,
         "connection " + origin_,
         remote_id_,
-        remote_pubkey_pem_,
+        remote_key_,
         peer_type() == ConnectionType::node,
         max_clock_skew_,
         max_ttl_,
@@ -1068,7 +1110,7 @@ PeerConnection::handle_discovery_req(const Message& msg)
             c.node_info.comment = info.comment;
             c.node_info.userAgent = info.userAgent;
             c.node_info.id.clear();
-            set_node_info_public_key(c.node_info, info.pubkey);
+            set_node_info_public_key(c.node_info, info.id, info.pubkey);
             c.node_info.listeningOn.push_back(anon_key);
             if (info.lastConnect > c.lastConnect)
                 c.lastConnect = info.lastConnect;
@@ -1081,7 +1123,7 @@ PeerConnection::handle_discovery_req(const Message& msg)
             c.node_info.id = info.id;
             c.node_info.userAgent = info.userAgent;
             c.node_info.comment = info.comment;
-            set_node_info_public_key(c.node_info, info.pubkey);
+            set_node_info_public_key(c.node_info, info.id, info.pubkey);
         }
         // Append the listening address (may be a duplicate if the same
         // address:port is cached; the protocol consumer handles dedup).
@@ -1231,6 +1273,33 @@ PeerConnection::originator_pubkey(const std::string& id) const
             return peer->pubkey;
     }
     return std::nullopt;
+}
+
+std::shared_ptr<const crypto::KeyPair>
+PeerConnection::originator_key(const std::string& id) const
+{
+    if (id.empty())
+        return nullptr;
+
+    // Defense in depth, as originator_pubkey(): the local identity's key is
+    // always at hand, and using it keeps a frame claiming our id on the
+    // verified path (whose signature then fails).
+    if (id == node_.id())
+        return node_.keypair();
+
+    // The shared cache is the first choice: primed from the persisted caches
+    // and kept current as keys are pinned, so the common case is a hit with no
+    // PEM parse.
+    if (std::shared_ptr<const crypto::KeyPair> cached = dqvn::KeyCache::instance().get(id))
+        return cached;
+
+    // Not cached yet: take the trusted PEM from the id's own cache and let the
+    // shared cache parse and file it.  A parse failure propagates, which the
+    // caller treats as corrupt identity state.
+    const std::optional<std::string> pem = originator_pubkey(id);
+    if (!pem || pem->empty())
+        return nullptr;
+    return dqvn::KeyCache::instance().load(id, *pem);
 }
 
 void
@@ -1659,49 +1728,46 @@ PeerConnection::send_message(const Message& msg,
     // against: this node's own key for a locally originated message, or the
     // originator's key for a relay when the cache knows it.
     const crypto::KeyPair* signing_key = nullptr;
-    std::optional<std::unique_ptr<crypto::KeyPair>> originator_key;
+    std::shared_ptr<const crypto::KeyPair> loaded_originator_key;
 
     if (msg.header().src == node_.id()) {
         signing_key = node_.keypair().get();
     } else {
-        const std::optional<std::string> pem =
-            originator_pubkey(msg.header().src);
-        if (pem) {
-            try {
-                originator_key.emplace(
-                    crypto::KeyPair::load_public_key_pem(*pem));
+        try {
+            loaded_originator_key = originator_key(msg.header().src);
+            if (loaded_originator_key) {
                 // A relay is signed by its originator's identity key, so the
                 // cached key must be an identity algorithm.  RSA is for LoTW
                 // certificates and is never one; refuse it exactly as the
                 // Ed25519-only loader did, which reaches the corrupt-state
                 // handling below (task 33).
-                if ((*originator_key)->algorithm() != crypto::kIdentityAlgorithm)
+                if (loaded_originator_key->algorithm() != crypto::kIdentityAlgorithm)
                     throw std::invalid_argument(
                         "cached public key is a "
-                        + (*originator_key)->algorithm()
+                        + loaded_originator_key->algorithm()
                         + " key; Ed25519 is the only identity algorithm");
-            } catch (const std::exception& e) {
-                // A cached key that is present but cannot be parsed is corrupt
-                // state, not a transient fault.  Remove the identity so it can
-                // be re-learned, keeping its address and port, and stop: an
-                // outgoing message cannot be checked against a key we cannot
-                // read.
-                Log::error() << "connection " << origin_
-                             << ": cached public key for \"" << msg.header().src
-                             << "\" cannot be parsed: " << e.what()
-                             << "; removing the corrupt identity (address kept)";
-                if (dqvn::identity_type(msg.header().src) ==
-                    dqvn::ConnectionType::client) {
-                    client_cache_.remove(node_.network(), msg.header().src);
-                } else {
-                    peer_cache_.demote_identity(node_.network(),
-                                                msg.header().src);
-                }
-                node_.fatal_error("cached public key for \"" +
-                                  msg.header().src +
-                                  "\" cannot be parsed: " + e.what());
+                signing_key = loaded_originator_key.get();
             }
-            signing_key = originator_key->get();
+        } catch (const std::exception& e) {
+            // A cached key that is present but cannot be parsed is corrupt
+            // state, not a transient fault.  Remove the identity so it can
+            // be re-learned, keeping its address and port, and stop: an
+            // outgoing message cannot be checked against a key we cannot
+            // read.
+            Log::error() << "connection " << origin_
+                         << ": cached public key for \"" << msg.header().src
+                         << "\" cannot be parsed: " << e.what()
+                         << "; removing the corrupt identity (address kept)";
+            if (dqvn::identity_type(msg.header().src) ==
+                dqvn::ConnectionType::client) {
+                client_cache_.remove(node_.network(), msg.header().src);
+            } else {
+                peer_cache_.demote_identity(node_.network(),
+                                            msg.header().src);
+            }
+            node_.fatal_error("cached public key for \"" +
+                              msg.header().src +
+                              "\" cannot be parsed: " + e.what());
         }
     }
 

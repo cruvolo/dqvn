@@ -93,6 +93,7 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testRelayLimitDefaults);
     CPPUNIT_TEST(testRelayLimitRoundTrip);
     CPPUNIT_TEST(testRelayLimitsInvalid);
+    CPPUNIT_TEST(testKeyCacheSizeDefaultsAndRoundTrip);
     CPPUNIT_TEST(testConfigFileIsOwnerOnly);
     CPPUNIT_TEST(testConfigWriteIsAtomic);
     CPPUNIT_TEST(testSaveSubscribeRepeatedRunsPatchRealKey);
@@ -167,6 +168,7 @@ public:
     void testRelayLimitDefaults();
     void testRelayLimitRoundTrip();
     void testRelayLimitsInvalid();
+    void testKeyCacheSizeDefaultsAndRoundTrip();
     void testConfigFileIsOwnerOnly();
     void testConfigWriteIsAtomic();
     void testSaveSubscribeRepeatedRunsPatchRealKey();
@@ -1172,6 +1174,48 @@ ConfigSuite::testRelayLimitsInvalid()
     CPPUNIT_ASSERT_EQUAL(0, zero.client_initial_ttl_multihop());
     CPPUNIT_ASSERT_EQUAL(0, zero.client_num_message_ids_tracked());
     CPPUNIT_ASSERT_EQUAL(0, zero.client_num_nonces_tracked());
+}
+
+// The KeyCache bound is per component: node.lruIdCacheSize for the node and
+// client.lruIdCacheSize for the client.  Each defaults from
+// config-default.jsonc, overrides independently, and round-trips through the
+// setters and save()/load().
+void
+ConfigSuite::testKeyCacheSizeDefaultsAndRoundTrip()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    dqvn::config::Config cfg(path.string());
+    CPPUNIT_ASSERT_EQUAL(128, cfg.node_lru_id_cache_size());
+    CPPUNIT_ASSERT_EQUAL(128, cfg.client_lru_id_cache_size());
+
+    // An explicit override in the file wins over the default, and the two
+    // bounds are independent.
+    write_text(path,
+        "{ \"network\": \"test\","
+        "  \"node\": { \"lruIdCacheSize\": 4 },"
+        "  \"client\": { \"lruIdCacheSize\": 8 } }");
+    dqvn::config::Config overridden(path.string());
+    CPPUNIT_ASSERT_EQUAL(4, overridden.node_lru_id_cache_size());
+    CPPUNIT_ASSERT_EQUAL(8, overridden.client_lru_id_cache_size());
+
+    // The setters persist and reload.
+    dqvn::config::Config set(path.string());
+    set.set_node_lru_id_cache_size(16);
+    set.set_client_lru_id_cache_size(32);
+    CPPUNIT_ASSERT_EQUAL(16, set.node_lru_id_cache_size());
+    CPPUNIT_ASSERT_EQUAL(32, set.client_lru_id_cache_size());
+    set.save(path.string());
+    dqvn::config::Config loaded(path.string());
+    CPPUNIT_ASSERT_EQUAL(16, loaded.node_lru_id_cache_size());
+    CPPUNIT_ASSERT_EQUAL(32, loaded.client_lru_id_cache_size());
+
+    // A negative bound is refused for either component.
+    write_text(path, "{ \"network\": \"test\", \"node\": { \"lruIdCacheSize\": -1 } }");
+    CPPUNIT_ASSERT_THROW(
+        dqvn::config::Config(path.string()), std::runtime_error);
+    write_text(path, "{ \"network\": \"test\", \"client\": { \"lruIdCacheSize\": -1 } }");
+    CPPUNIT_ASSERT_THROW(
+        dqvn::config::Config(path.string()), std::runtime_error);
 }
 
 // The configuration file carries the node's and client's Ed25519 private keys,

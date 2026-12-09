@@ -4,6 +4,7 @@
 
 #include "ClientCache.h"
 
+#include "KeyCache.h"
 #include "Log.h"
 #include "Platform.h"
 #include "Util.h"
@@ -197,6 +198,15 @@ ClientCache::has(const std::string& network, const std::string& id) const
     return net_it->second.count(id) != 0;
 }
 
+std::map<std::string, ClientInfo>
+ClientCache::clients(const std::string& network) const
+{
+    const auto net_it = clients_.find(network);
+    if (net_it == clients_.end())
+        return {};
+    return net_it->second;
+}
+
 bool
 ClientCache::add(const std::string& network, const ClientInfo& info)
 {
@@ -206,6 +216,10 @@ ClientCache::add(const std::string& network, const ClientInfo& info)
     if (info.id.empty())
         return false;
     clients_[network][info.id] = info;
+    // The cache has just pinned this key under TOFU, so the parsed copy may be
+    // filed for reuse.  A malformed PEM is ignored; it is the caller's to
+    // report, and the persisted cache keeps the text as opaque.
+    KeyCache::instance().add_if_valid(info.id, info.pubkey);
     request_save();
     return true;
 }
@@ -227,6 +241,7 @@ ClientCache::set_pubkey(const std::string& network,
     if (!id_it->second.pubkey.empty())
         return false;
     id_it->second.pubkey = pubkey;
+    KeyCache::instance().add_if_valid(id, pubkey);
     request_save();
     return true;
 }
@@ -285,6 +300,8 @@ ClientCache::remove(const std::string& network, const std::string& id)
         return false;
     if (net_it->second.empty())
         clients_.erase(net_it);
+    // The identity is forgotten, so its parsed key must not remain reachable.
+    KeyCache::instance().erase(id);
     request_save();
     return true;
 }

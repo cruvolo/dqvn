@@ -24,6 +24,7 @@
 #include <Config.h>
 #include <ComponentState.h>
 #include <IrcClient.h>
+#include <KeyCache.h>
 #include <Message.h>
 #include <OutboundConnectionManager.h>
 #include <PeerCache.h>
@@ -276,6 +277,18 @@ build_client_state(dqvn::ComponentState& state,
     } catch (const std::exception& e) {
         Log::fatal() << command << ": failed to load client keypair: " << e.what();
         return false;
+    }
+    // File this client's own key in the shared cache so the outbound manager's
+    // originator-key lookup finds it without a parse (task 34).
+    if (state.keypair() && !cfg.client_id().empty()) {
+        try {
+            dqvn::KeyCache::instance().put(
+                cfg.client_id(), state.keypair()->public_key_pem(),
+                state.keypair());
+        } catch (const std::exception& e) {
+            Log::warn() << command << ": cannot cache the client's own public key: "
+                        << e.what();
+        }
     }
     return true;
 }
@@ -1333,6 +1346,14 @@ main(int argc, char* argv[])
         return EXIT_FAILURE;
     }
 
+    // The process-wide key cache retains parsed identity keys so no connection,
+    // frame, or relay re-parses a PEM.  The client's bound comes from
+    // client.lruIdCacheSize, which may differ from the node's bound in the same
+    // configuration document.  Set it before the peer cache is primed below
+    // (task 34).
+    dqvn::KeyCache::instance().set_capacity(
+        static_cast<std::size_t>(cfg->client_lru_id_cache_size()));
+
     // Resolve the active network profile up front: it drives peer discovery
     // and the peer cache's per-network set.  A configured network name that
     // matches no profile leaves it empty, and discovery (best-effort) warns
@@ -1352,6 +1373,10 @@ main(int argc, char* argv[])
         const std::set<dqvn::Peer> cached = peer_cache.peers(active->name);
         Log::info() << "Loaded " << peer_cache.size() << " cached peers, "
                     << cached.size() << " for network \"" << active->name << "\"";
+        // Populate the shared key cache with the peer identities already known,
+        // so the outbound manager can verify a relay without parsing a PEM.
+        // The client has no client cache of its own to load first.
+        dqvn::KeyCache::instance().prime(peer_cache, active->name);
     }
 
     // Restore the default logging setup: records at info level and above go to

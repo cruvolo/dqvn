@@ -205,6 +205,13 @@ namespace dqvn::config
         int node_max_clients() const;
         void set_node_max_clients(int count);
 
+        // Maximum number of parsed node/client identity keys retained in the
+        // process-wide KeyCache (see KeyCache.h).  Shared by the node and the
+        // client because both use the same configuration document.  Defaults
+        // from config-default.jsonc.
+        int node_lru_id_cache_size() const;
+        void set_node_lru_id_cache_size(int count);
+
         // Maximum TTL accepted on incoming relayed frames.  Defaults from
         // config-default.jsonc.
         int node_max_ttl() const;
@@ -298,6 +305,13 @@ namespace dqvn::config
         // detection.  Defaults from config-default.jsonc.
         int client_num_nonces_tracked() const;
         void set_client_num_nonces_tracked(int count);
+
+        // Maximum number of parsed identity keys retained in the client's
+        // process-wide KeyCache (see KeyCache.h).  The node uses its own
+        // node.lruIdCacheSize for the same cache.  Defaults from
+        // config-default.jsonc.
+        int client_lru_id_cache_size() const;
+        void set_client_lru_id_cache_size(int count);
 
         // Bound on the frames queued for the node while a write is in flight,
         // as for node.writeQueueMaxBytes / node.writeQueueMaxFrames.

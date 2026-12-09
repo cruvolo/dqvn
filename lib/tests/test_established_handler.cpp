@@ -79,9 +79,12 @@ namespace
         const dqvn::ComponentState& state() const { return state_; }
         const std::string& peer_id() const { return peer_id_; }
 
-        // The handler for this connection, wired to the recorders below.
+        // The handler for this connection, wired to the recorders below.  The peer
+        // key is passed already parsed, as the production callers do (task 34),
+        // so a test cannot reintroduce a per-frame PEM parse without changing
+        // this boundary.
         std::unique_ptr<EstablishedMessageHandler> make_handler(
-            const std::string& peer_pubkey_pem)
+            std::shared_ptr<const dqvn::crypto::KeyPair> peer_key)
         {
             EstablishedMessageHandler::Callbacks callbacks;
             callbacks.key_resolver =
@@ -107,15 +110,23 @@ namespace
                 };
 
             auto handler = std::make_unique<EstablishedMessageHandler>(
-                state_, "test connection", peer_id_, peer_pubkey_pem,
+                state_, "test connection", peer_id_, std::move(peer_key),
                 peer_is_node_, 60, 30, keepalive_, std::move(callbacks));
             return handler;
         }
 
         // The handler under test, built once against this host's peer key.
+        // The PEM form is accepted here so the existing tests read naturally;
+        // an empty PEM is the "no peer public key" case, which stays a null
+        // parsed key.
         void start(const std::string& peer_pubkey_pem)
         {
-            handler_ = make_handler(peer_pubkey_pem);
+            std::shared_ptr<const dqvn::crypto::KeyPair> peer_key;
+            if (!peer_pubkey_pem.empty()) {
+                peer_key = std::shared_ptr<const dqvn::crypto::KeyPair>(
+                    dqvn::crypto::KeyPair::load_public_key_pem(peer_pubkey_pem));
+            }
+            handler_ = make_handler(std::move(peer_key));
         }
 
         FrameDisposition feed(const std::string& frame)
@@ -137,11 +148,15 @@ namespace
         dqvn::KeepaliveController& keepalive() { return keepalive_; }
 
     private:
-        std::optional<std::string> resolve_key(const std::string& id)
+        std::shared_ptr<const dqvn::crypto::KeyPair>
+        resolve_key(const std::string& id)
         {
             if (id == state_.id())
-                return state_.keypair()->public_key_pem();
-            return originator_key;
+                return state_.keypair();
+            if (!originator_key)
+                return nullptr;
+            return std::shared_ptr<const dqvn::crypto::KeyPair>(
+                dqvn::crypto::KeyPair::load_public_key_pem(*originator_key));
         }
 
         dqvn::ComponentState state_;
@@ -614,7 +629,9 @@ ValidationPolicySuite::testHandlerExceptionIsReportedAsInternal()
     // internal fault, reported as ERR_INTERNAL and keeping the link.
     Peer peer(kPeerClientId);
     FakeHost host(kLocalNodeId, kPeerClientId, false);
-    auto handler = host.make_handler(peer.pem());
+    auto handler = host.make_handler(
+        std::shared_ptr<const dqvn::crypto::KeyPair>(
+            dqvn::crypto::KeyPair::load_public_key_pem(peer.pem())));
     handler->set_node_discovery_req_handler(
         [](const Message&) { throw std::runtime_error("boom"); });
 
@@ -635,7 +652,9 @@ ValidationPolicySuite::testHandlerProtocolExceptionKeepsItsCode()
     // preserved (task 23).
     Peer peer(kPeerClientId);
     FakeHost host(kLocalNodeId, kPeerClientId, false);
-    auto handler = host.make_handler(peer.pem());
+    auto handler = host.make_handler(
+        std::shared_ptr<const dqvn::crypto::KeyPair>(
+            dqvn::crypto::KeyPair::load_public_key_pem(peer.pem())));
     handler->set_subscribe_req_handler(
         [](const Message&) {
             throw dqvn::ProtocolException(dqvn::ERR_PAYLOAD_INVALID, "bad list");

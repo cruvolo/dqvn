@@ -72,6 +72,11 @@ namespace dqvn
         // True when the client `id` is cached for `network`.
         bool has(const std::string& network, const std::string& id) const;
 
+        // Every client cached for `network`, keyed by id, or an empty map when
+        // the network has none.  This is the enumeration the startup key cache
+        // priming walks; client_info() remains the single-id lookup.
+        std::map<std::string, ClientInfo> clients(const std::string& network) const;
+
         // Insert a new client entry for `network`.  Returns true and writes
         // the cache to disk when the id is new; returns false and writes
         // nothing when the id already exists (never overwrites pubkey -- this

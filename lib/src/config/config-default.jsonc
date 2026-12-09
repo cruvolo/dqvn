@@ -39,6 +39,7 @@
 
     "maxNodes": 30,         // maximum number of nodes to allow to be connected; TODO: tune this to a resonable default
     "maxClients": 30,       // maximum number of clients to allow to be connected; TODO: tune this to a resonable default
+    "lruIdCacheSize": 128,  // cache this many node/client id keys: map is ID->KeyPair
 
     "maxTtl": 30,           // maximum TTL of frames to accept
     "numMessageIdsTracked": 8192, // the number of message Ids to keep in memory to avoid duplicates
@@ -84,6 +85,7 @@
     "initialTtlMultihop": 30,     // number of hops for outgoing multihop messages
     "numMessageIdsTracked": 8192, // the number of message Ids to keep in memory to avoid duplicates
     "numNoncesTracked": 8192,     // the number of nonces to keep in memory to avoid duplicates
+    "lruIdCacheSize": 128,  // cache this many node/client id keys: map is ID->KeyPair
 
     // Client subscription patterns, set via --subscribe or --subscribe-strict on the
     // command line.  Array of callsign glob patterns to subscribe to for QSL notices.

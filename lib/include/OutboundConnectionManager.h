@@ -313,6 +313,14 @@ public:
     // client id is never looked up there.
     std::optional<std::string> originator_pubkey(const std::string& id) const;
 
+    // The parsed public key for the identity `id`, used by the established
+    // handler to verify a relayed message.  This is the form the KeyResolver
+    // takes, and it goes through dqvn::KeyCache so a key is parsed once and
+    // reused across every frame and connection.  nullptr when the key is not
+    // known.  Throws when a cached key is present but cannot be parsed, which
+    // the caller treats as corrupt identity state.
+    std::shared_ptr<const crypto::KeyPair> originator_key(const std::string& id) const;
+
     // True when between start() and a successful or exhausted callback.
     bool running() const { return running_; }
 
@@ -668,8 +676,13 @@ private:
     ConnectionType remote_type_ = ConnectionType::unknown;
 
     // Remote peer's public key PEM captured during hello validation, used
-    // to validate incoming messages in dispatch_established.
+    // for the TOFU comparisons and for re-advertising the identity.
     std::string remote_pubkey_pem_;
+
+    // The parsed form of remote_pubkey_pem_, handed to the established handler
+    // so no frame re-parses the PEM (task 34).  Held for the life of the
+    // connection so it stays valid even if KeyCache evicts the entry.
+    std::shared_ptr<const crypto::KeyPair> remote_key_;
 
     // Ceiling on a relayed message's ttl (see set_max_ttl); 0 disables it.
     int max_ttl_ = 0;

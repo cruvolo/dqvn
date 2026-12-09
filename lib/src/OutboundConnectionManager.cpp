@@ -5,6 +5,7 @@
 #include "OutboundConnectionManager.h"
 
 #include <Identity.h>
+#include <KeyCache.h>
 #include <Log.h>
 #include <Message.h>
 #include <NetworkParams.h>
@@ -71,7 +72,9 @@ join_patterns(const Container& patterns)
 // is the only identity algorithm (crypto::kIdentityAlgorithm); RSA is for LoTW
 // certificates only.  The load is algorithm-agnostic so a well-formed RSA PEM
 // parses far enough to be refused for its algorithm rather than for its bytes,
-// and the check matches the payload validator's exactly (task 33).
+// and the check matches the payload validator's exactly (task 33).  The parse
+// is not filed in dqvn::KeyCache under the id: the id is not trusted until this
+// hello is accepted (task 34).
 std::unique_ptr<crypto::KeyPair>
 load_hello_public_key(const std::string& pem, const std::string& from_id)
 {
@@ -260,6 +263,7 @@ OutboundConnectionManager::start(ComponentState& state,
     remote_id_.clear();
     hello_msg_id_.clear();
     remote_pubkey_pem_.clear();
+    remote_key_.reset();
     remote_type_ = ConnectionType::unknown;
     requested_subscribe_patterns_.clear();
 
@@ -492,6 +496,31 @@ OutboundConnectionManager::originator_pubkey(const std::string& id) const
             return peer->pubkey;
     }
     return std::nullopt;
+}
+
+std::shared_ptr<const crypto::KeyPair>
+OutboundConnectionManager::originator_key(const std::string& id) const
+{
+    if (id.empty())
+        return nullptr;
+
+    // The local component's own key is always at hand.
+    if (state_ != nullptr && id == state_->id())
+        return state_->keypair();
+
+    // The shared cache is the first choice: it was primed from the persisted
+    // caches and is kept current as keys are pinned, so the common case is a
+    // hit with no PEM parse and no cache walk.
+    if (std::shared_ptr<const crypto::KeyPair> cached = KeyCache::instance().get(id))
+        return cached;
+
+    // Not cached yet: take the trusted PEM from the owner's lookup (or this
+    // manager's own peer cache) and let the cache parse and file it.  A parse
+    // failure propagates, which the caller treats as corrupt identity state.
+    const std::optional<std::string> pem = originator_pubkey(id);
+    if (!pem || pem->empty())
+        return nullptr;
+    return KeyCache::instance().load(id, *pem);
 }
 
 void
@@ -1252,7 +1281,7 @@ OutboundConnectionManager::create_established_handler()
     // call sites stay debuggable (no lambdas).
     EstablishedMessageHandler::Callbacks callbacks;
     callbacks.key_resolver =
-        std::bind(&OutboundConnectionManager::originator_pubkey, this,
+        std::bind(&OutboundConnectionManager::originator_key, this,
                   std::placeholders::_1);
     callbacks.relay =
         std::bind(&OutboundConnectionManager::relay_prepared, this,
@@ -1276,7 +1305,7 @@ OutboundConnectionManager::create_established_handler()
         *state_,
         "outbound connection manager",
         remote_id_,
-        remote_pubkey_pem_,
+        remote_key_,
         node_to_node,
         maxClockSkew_,
         max_ttl_,
@@ -1670,41 +1699,40 @@ OutboundConnectionManager::send_message(const Message& msg,
     // component's own key; for a relayed one it is the originator's key when this component knows it, and nullptr
     // (signature presence only) when it does not.
     //
-    // The loaded key lives in a local optional so its address stays valid for the validation call below.
-    std::optional<std::unique_ptr<crypto::KeyPair>> loaded_originator_key;
+    // The shared_ptr keeps the parsed key alive for the validation call below and across any KeyCache eviction.
+    std::shared_ptr<const crypto::KeyPair> loaded_originator_key;
     const crypto::KeyPair* signing_key = nullptr;
     if (msg.header().src == state_->id()) {
         signing_key = state_->keypair().get();
     } else {
         const std::string& originator_id = msg.header().src;
-        const std::optional<std::string> pem = originator_pubkey(originator_id);
-        if (pem) {
-            try {
-                loaded_originator_key.emplace(crypto::KeyPair::load_public_key_pem(*pem));
+        try {
+            loaded_originator_key = originator_key(originator_id);
+            if (loaded_originator_key) {
                 // A relay is signed by its originator's identity key, so the
                 // cached key must be an identity algorithm.  RSA is for LoTW
                 // certificates and is never one; refuse it exactly as the
                 // Ed25519-only loader did, which reaches the corrupt-state
                 // handling below (task 33).
-                if ((*loaded_originator_key)->algorithm() != crypto::kIdentityAlgorithm)
+                if (loaded_originator_key->algorithm() != crypto::kIdentityAlgorithm)
                     throw std::invalid_argument(
                         "cached public key is a "
-                        + (*loaded_originator_key)->algorithm()
+                        + loaded_originator_key->algorithm()
                         + " key; Ed25519 is the only identity algorithm");
-            } catch (const std::exception& e) {
-                // A cached key that cannot be parsed is corrupt state: drop the identity (keeping its address),
-                // then stop.  Sending with an unverifiable key would let a bad frame through.
-                Log::error() << "outbound connection manager: cached public key for "
-                             << originator_id << " cannot be parsed: " << e.what();
-                if (originator_key_invalid_handler_) {
-                    originator_key_invalid_handler_(originator_id);
-                } else if (dqvn::identity_type(originator_id) == ConnectionType::node) {
-                    cache_.demote_identity(network_, originator_id);
-                }
-                state_->fatal_error("cached public key for originator " + originator_id
-                                        + " cannot be parsed: " + e.what());
+                signing_key = loaded_originator_key.get();
             }
-            signing_key = loaded_originator_key->get();
+        } catch (const std::exception& e) {
+            // A cached key that cannot be parsed is corrupt state: drop the identity (keeping its address),
+            // then stop.  Sending with an unverifiable key would let a bad frame through.
+            Log::error() << "outbound connection manager: cached public key for "
+                         << originator_id << " cannot be parsed: " << e.what();
+            if (originator_key_invalid_handler_) {
+                originator_key_invalid_handler_(originator_id);
+            } else if (dqvn::identity_type(originator_id) == ConnectionType::node) {
+                cache_.demote_identity(network_, originator_id);
+            }
+            state_->fatal_error("cached public key for originator " + originator_id
+                                    + " cannot be parsed: " + e.what());
         }
     }
 
@@ -1914,8 +1942,8 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
     // networkParams as a payload error (108), so the comparison below reads a
     // well-formed object and reports only genuine differences (200), exactly as
     // the listening node does.
-    const std::unique_ptr<crypto::KeyPair> peer_key = load_hello_public_key(pubkey_pem,
-                                                                            remote_id);
+    std::unique_ptr<crypto::KeyPair> peer_key =
+        load_hello_public_key(pubkey_pem, remote_id);
     msg.validate_incoming(*peer_key, state_->id(), maxClockSkew_);
 
     // Network parameters validation (nodeHello_v1 only).  When the local
@@ -1973,8 +2001,11 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
     }
 
     // Store the peer's public key for use by dispatch_established when
-    // validating incoming messages after the handshake is complete.
+    // validating incoming messages after the handshake is complete.  The
+    // parsed form is held for the connection and the cache's entry is filed
+    // only below, after every identity check has passed (task 34).
     remote_pubkey_pem_ = pubkey_pem;
+    remote_key_ = std::shared_ptr<const crypto::KeyPair>(std::move(peer_key));
 
     // The id this hello presents may already be known to us even when the
     // address we dialed is not: the cache binds an id to a public key on first
@@ -2103,6 +2134,11 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
                      << "for known id " << remote_id;
         cache_.set_identity_pubkey(network_, remote_id, pubkey_pem);
     }
+
+    // Every identity check has passed, so the presented key may be filed in
+    // the shared cache for reuse.  Filing it earlier would let a hello that is
+    // refused later poison the originator-key lookup for the id it claimed.
+    KeyCache::instance().put(remote_id, pubkey_pem, remote_key_);
 
     return remote_id;
 }
@@ -2324,6 +2360,7 @@ OutboundConnectionManager::fail_attempt(const std::string& reason)
     remote_id_.clear();
     hello_msg_id_.clear();
     remote_pubkey_pem_.clear();
+    remote_key_.reset();
     remote_type_ = ConnectionType::unknown;
 
     if (stopped_)

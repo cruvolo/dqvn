@@ -1115,6 +1115,19 @@ Config::set_node_max_clients(int count)
 }
 
 int
+Config::node_lru_id_cache_size() const
+{
+    return document_["node"].value(
+        "lruIdCacheSize", default_document()["node"].value("lruIdCacheSize", 128));
+}
+
+void
+Config::set_node_lru_id_cache_size(int count)
+{
+    document_["node"]["lruIdCacheSize"] = count;
+}
+
+int
 Config::node_max_ttl() const
 {
     return document_["node"].value(
@@ -1407,6 +1420,20 @@ void
 Config::set_client_num_nonces_tracked(int count)
 {
     document_["client"]["numNoncesTracked"] = count;
+}
+
+int
+Config::client_lru_id_cache_size() const
+{
+    return document_["client"].value(
+        "lruIdCacheSize",
+        default_document()["client"].value("lruIdCacheSize", 128));
+}
+
+void
+Config::set_client_lru_id_cache_size(int count)
+{
+    document_["client"]["lruIdCacheSize"] = count;
 }
 
 int
@@ -1918,6 +1945,10 @@ Config::validate() const
     if (node.contains("maxClients") &&
             (!node["maxClients"].is_number_integer() || node["maxClients"].get<int>() <= 0))
         throw std::runtime_error("\"node.maxClients\" must be positive");
+    if (node.contains("lruIdCacheSize") &&
+            (!node["lruIdCacheSize"].is_number_integer()
+                || node["lruIdCacheSize"].get<int>() < 0))
+        throw std::runtime_error("\"node.lruIdCacheSize\" must be a non-negative integer");
     if (node.contains("maxTtl") &&
             (!node["maxTtl"].is_number_integer() || node["maxTtl"].get<int>() < 0))
         throw std::runtime_error("\"node.maxTtl\" must be a non-negative integer");
@@ -1999,6 +2030,10 @@ Config::validate() const
             && (!client["numNoncesTracked"].is_number_integer()
                 || client["numNoncesTracked"].get<int>() < 0))
         throw std::runtime_error("\"client.numNoncesTracked\" must be a non-negative integer");
+    if (client.contains("lruIdCacheSize")
+            && (!client["lruIdCacheSize"].is_number_integer()
+                || client["lruIdCacheSize"].get<int>() < 0))
+        throw std::runtime_error("\"client.lruIdCacheSize\" must be a non-negative integer");
     if (client.contains("writeQueueMaxBytes")
             && (!client["writeQueueMaxBytes"].is_number_integer()
                 || client["writeQueueMaxBytes"].get<int>() <= 0))
