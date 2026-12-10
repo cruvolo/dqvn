@@ -1031,8 +1031,7 @@ See [protocol.md](protocol.md).
    * Stores submission records on disk (see [docs/hash-storage.md](hash-storage.md) for plan)
    * Passes submission messages to other peers
  * New nodes synchronize submissions from existing nodes
-   * Somehow need to order submissions? So that a connecting node can ask for all after X?
-   * Or identify gaps and ask for individual fills?
+   * Merkle Tree for synchronization
    * Must be consistent across the network -- synchronization and split brain problems
    * Must allow for network self-correction if a node loses a submission
    * new messages to support this: `qsoSubmissionsReq_v1`, `qsoSubmissionsResp_v1`
@@ -1060,7 +1059,7 @@ See [protocol.md](protocol.md).
 
 ### Milestone 8: Peer network resilience, trust model
 
- * Nodes cross-check QSL results from peers
+ * Nodes cross-check QSL results from peers, demote trust when invalid
  * Trust rating for QSO signing keys (Web-of-Trust)
    * Signed LoTW keys trusted initially
    * Increase trust upon match with trusted key
@@ -1069,6 +1068,8 @@ See [protocol.md](protocol.md).
  * Detect and ban malicious nodes
  * Detect and ban malicious clients
  * Rate limiting
+ * Method to clean out old untrusted cruft from the tree, but set the thresholds high so that
+   it gives the platform a chance to take off.
 
 ### Milestone 9: Award submissions
 
@@ -1136,10 +1137,7 @@ See [protocol.md](protocol.md).
  * Address spam/DoS threat scenarios: traffic analysis, rate-limiting, etc.
  * Integration stress tests (submit large number of QSOs) for scale
  * Validate behavior under attack conditions
- * Hash table to be stored on disk instead of memory, to survive reloads and
-   to allow scaling
- * Assess whether memory cache is worthwhile when the working set exceeds
-   available memory
+ * Expunge old untrusted records
  * Security audit
 
 ### Milestone 15: Public Beta #1 on the `test` network
