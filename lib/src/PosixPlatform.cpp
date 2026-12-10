@@ -7,8 +7,16 @@
 #include "PublicIpAddress.h"
 
 #include <boost/asio/signal_set.hpp>
+#include <boost/asio/buffer.hpp>
+#include <boost/asio/error.hpp>
+#include <boost/asio/local/stream_protocol.hpp>
+#include <boost/asio/read_until.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/write.hpp>
+#include <boost/system/error_code.hpp>
 
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
@@ -26,6 +34,7 @@
 #include <ifaddrs.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -117,27 +126,29 @@ namespace dqvn
             bool committed_ = false;
         };
 
-        // Write all of `text` to `fd`, retrying when a signal interrupts the
+        // Write all of `data` to `fd`, retrying when a signal interrupts the
         // call.  A write() of zero bytes with a nonzero count means the file
         // system made no progress and would loop forever, so it is an error.
-        // Throws std::runtime_error on failure.
+        // `caller` and `path` name the operation for the error message.  Throws
+        // std::runtime_error on failure.
         void
-        write_all(int fd, const std::string& text, const std::string& path)
+        write_all(int fd, const std::string& data, const std::string& path,
+                  const char* caller)
         {
             std::size_t offset = 0;
-            while (offset < text.size()) {
+            while (offset < data.size()) {
                 const ssize_t n =
-                    ::write(fd, text.data() + offset, text.size() - offset);
+                    ::write(fd, data.data() + offset, data.size() - offset);
                 if (n < 0) {
                     if (errno == EINTR)
                         continue;
                     throw std::runtime_error(
-                        "PosixPlatform::write_file_atomic: write " + path + ": "
+                        std::string(caller) + ": write " + path + ": "
                         + std::strerror(errno));
                 }
                 if (n == 0) {
                     throw std::runtime_error(
-                        "PosixPlatform::write_file_atomic: short write to " + path);
+                        std::string(caller) + ": short write to " + path);
                 }
                 offset += static_cast<std::size_t>(n);
             }
@@ -217,7 +228,7 @@ namespace dqvn
             throw std::runtime_error("PosixPlatform::write_file_atomic: fchmod "
                                      + temporary + ": " + std::strerror(errno));
         }
-        write_all(temp.fd(), text, path);
+        write_all(temp.fd(), text, path, "PosixPlatform::write_file_atomic");
         if (::fsync(temp.fd()) != 0) {
             throw std::runtime_error("PosixPlatform::write_file_atomic: fsync "
                                      + temporary + ": " + std::strerror(errno));
@@ -230,6 +241,230 @@ namespace dqvn
                                      + std::strerror(errno));
         }
         temp.commit();
+    }
+
+    namespace
+    {
+        // The POSIX PlatformFile: one descriptor used for appends, positional
+        // reads, truncation, syncing, and the advisory lock.  Using one
+        // descriptor for all of them is what lets the lock protect the same
+        // open file description the store writes through, which flock() is
+        // defined to associate the lock with.  The descriptor is closed when
+        // the handle is destroyed, which releases any lock still held.
+        class PosixFile : public PlatformFile
+        {
+        public:
+            PosixFile(int fd, std::string path)
+                : fd_(fd)
+                , path_(std::move(path))
+            {
+            }
+
+            ~PosixFile() override
+            {
+                (void)::close(fd_);
+            }
+
+            PosixFile(const PosixFile&) = delete;
+            PosixFile& operator=(const PosixFile&) = delete;
+
+            void append(const std::string& data) override
+            {
+                write_all(fd_, data, path_, "PosixPlatform::append");
+            }
+
+            // pread() reads at an explicit offset without moving the
+            // descriptor's position, so it neither disturbs an append nor
+            // depends on where the last append left the position.
+            size_t read_at(uint64_t offset, void* buffer, size_t length) override
+            {
+                if (length == 0)
+                    return 0;
+                if (offset > static_cast<uint64_t>(std::numeric_limits<off_t>::max())) {
+                    throw std::runtime_error(
+                        "PosixPlatform::read_at: offset " + std::to_string(offset)
+                        + " is out of range");
+                }
+                for (;;) {
+                    const ssize_t n = ::pread(fd_, buffer, length,
+                                              static_cast<off_t>(offset));
+                    if (n >= 0)
+                        return static_cast<size_t>(n);
+                    if (errno != EINTR) {
+                        throw std::runtime_error("PosixPlatform::read_at: pread " + path_ + ": "
+                                                 + std::string(std::strerror(errno)));
+                    }
+                }
+            }
+
+            uint64_t size() const override
+            {
+                struct stat st {};
+                if (::fstat(fd_, &st) != 0) {
+                    throw std::runtime_error(
+                        "PosixPlatform::size: fstat " + path_ + ": "
+                        + std::string(std::strerror(errno)));
+                }
+                return static_cast<uint64_t>(st.st_size);
+            }
+
+            void truncate(uint64_t length) override
+            {
+                if (length > static_cast<uint64_t>(std::numeric_limits<off_t>::max())) {
+                    throw std::runtime_error(
+                        "PosixPlatform::truncate: length " + std::to_string(length)
+                        + " is out of range");
+                }
+                if (::ftruncate(fd_, static_cast<off_t>(length)) != 0) {
+                    throw std::runtime_error(
+                        "PosixPlatform::truncate: ftruncate " + path_ + ": "
+                        + std::string(std::strerror(errno)));
+                }
+            }
+
+            // fdatasync() flushes the data and the metadata needed to retrieve
+            // it, without the timestamps an fsync() would also write.  That is
+            // all the store needs from a checkpoint sync.  EINTR is retried:
+            // the caller cannot tell how much of the sync completed.
+            void sync() override
+            {
+                for (;;) {
+                    if (::fdatasync(fd_) == 0)
+                        return;
+                    if (errno != EINTR) {
+                        throw std::runtime_error(
+                            "PosixPlatform::sync: fdatasync " + path_ + ": "
+                            + std::string(std::strerror(errno)));
+                    }
+                }
+            }
+
+            // flock() blocks without LOCK_NB until the lock is available.  The
+            // lock belongs to the open file description, so this very
+            // descriptor is the lock holder.
+            void lock() override
+            {
+                for (;;) {
+                    if (::flock(fd_, LOCK_EX) == 0)
+                        return;
+                    if (errno != EINTR) {
+                        throw std::runtime_error(
+                            "PosixPlatform::lock: flock " + path_ + ": "
+                            + std::string(std::strerror(errno)));
+                    }
+                }
+            }
+
+            bool try_lock() override
+            {
+                for (;;) {
+                    if (::flock(fd_, LOCK_EX | LOCK_NB) == 0)
+                        return true;
+                    if (errno == EWOULDBLOCK)
+                        return false;
+                    if (errno != EINTR) {
+                        throw std::runtime_error(
+                            "PosixPlatform::try_lock: flock " + path_ + ": "
+                            + std::string(std::strerror(errno)));
+                    }
+                }
+            }
+
+            void unlock() override
+            {
+                if (::flock(fd_, LOCK_UN) != 0) {
+                    throw std::runtime_error(
+                        "PosixPlatform::unlock: flock " + path_ + ": "
+                        + std::string(std::strerror(errno)));
+                }
+            }
+
+        private:
+            int fd_;
+            std::string path_;
+        };
+    }
+
+    // Open `path` for append and positional read.  The O_EXCL attempt detects
+    // whether this call created the file, which is the only case in which the
+    // mode is set explicitly: mkdir() for create_directories() and open() both
+    // apply the process umask, and the daemon's is 0077, so a created file
+    // would otherwise be 0600 instead of the store's 0644.  An existing file
+    // keeps the mode it has, in case an operator narrowed it deliberately.
+    std::unique_ptr<PlatformFile>
+    PosixPlatform::open_for_append(const std::string& path) const
+    {
+        if (path.empty()) {
+            throw std::runtime_error(
+                "PosixPlatform::open_for_append: empty path");
+        }
+
+        const std::filesystem::path target(path);
+        const std::filesystem::path parent = target.parent_path();
+        if (!parent.empty())
+            create_directories(parent.string());
+
+        int fd = ::open(path.c_str(), O_RDWR | O_APPEND | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        const bool created = fd >= 0;
+        if (fd < 0 && errno == EEXIST) {
+            fd = ::open(path.c_str(), O_RDWR | O_APPEND | O_CLOEXEC);
+        }
+        if (fd < 0) {
+            throw std::runtime_error(
+                "PosixPlatform::open_for_append: cannot open " + path + ": "
+                + std::strerror(errno));
+        }
+
+        if (created && ::fchmod(fd, 0644) != 0) {
+            const int err = errno;
+            (void)::close(fd);
+            throw std::runtime_error(
+                "PosixPlatform::open_for_append: fchmod " + path + ": "
+                + std::strerror(err));
+        }
+
+        return std::unique_ptr<PlatformFile>(new PosixFile(fd, path));
+    }
+
+    // rename() within one filesystem is atomic: a reader sees either the
+    // complete old destination or the complete new one.  The durability of the
+    // directory entry change is a separate step, sync_directory().
+    void
+    PosixPlatform::rename_file(const std::string& source,
+                               const std::string& destination) const
+    {
+        if (::rename(source.c_str(), destination.c_str()) != 0) {
+            throw std::runtime_error(
+                "PosixPlatform::rename_file: rename " + source + " to "
+                + destination + ": " + std::strerror(errno));
+        }
+    }
+
+    // A directory is an inode like any other, so fsync() on a descriptor
+    // opened on it flushes the entries created, removed, or renamed in it.
+    // O_DIRECTORY makes an open of a non-directory fail rather than sync an
+    // unrelated file.
+    void
+    PosixPlatform::sync_directory(const std::string& path) const
+    {
+        const int fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd < 0) {
+            throw std::runtime_error(
+                "PosixPlatform::sync_directory: cannot open " + path + ": "
+                + std::strerror(errno));
+        }
+
+        int status = 0;
+        do {
+            status = ::fsync(fd);
+        } while (status != 0 && errno == EINTR);
+        const int err = status == 0 ? 0 : errno;
+        (void)::close(fd);
+        if (status != 0) {
+            throw std::runtime_error(
+                "PosixPlatform::sync_directory: fsync " + path + ": "
+                + std::strerror(err));
+        }
     }
 
     // The non-throwing form, for callers that cannot handle an exception (the
@@ -725,5 +960,371 @@ namespace dqvn
         const char* const caller = "PosixPlatform::force_terminate";
         check_pid_argument(target_pid, caller);
         return send_to_process(target_pid, SIGKILL, "SIGKILL", caller);
+    }
+
+    namespace
+    {
+        // The largest request line the control channel accepts.  The commands
+        // and their arguments are far smaller; the bound exists so a peer that
+        // never sends a newline cannot grow the server's buffer without limit.
+        constexpr std::size_t kMaxControlRequest = 1024 * 1024;
+
+        using LocalSocket = boost::asio::local::stream_protocol::socket;
+        using LocalAcceptor = boost::asio::local::stream_protocol::acceptor;
+
+        void
+        close_quietly(LocalSocket& socket)
+        {
+            boost::system::error_code ignored;
+            socket.close(ignored);
+        }
+
+        // One installed POSIX control channel.  The platform handle holds a
+        // shared_ptr to it and every asynchronous completion holds another, so
+        // a completion that arrives after the handle is destroyed still finds
+        // a live object and sees stopped().  Calls the handler on a thread
+        // running the io_context.
+        class PosixControlListener
+            : public std::enable_shared_from_this<PosixControlListener>
+        {
+        public:
+            PosixControlListener(
+                boost::asio::io_context& io,
+                std::string path,
+                std::function<std::string(const std::string& request)> handler)
+                : io_(io)
+                , acceptor_(io)
+                , path_(std::move(path))
+                , handler_(std::move(handler))
+            {
+            }
+
+            ~PosixControlListener()
+            {
+                stop();
+            }
+
+            PosixControlListener(const PosixControlListener&) = delete;
+            PosixControlListener& operator=(const PosixControlListener&) = delete;
+
+            // Bind, restrict, and listen, in that order: the endpoint exists
+            // only between bind() and listen(), which is why the chmod() has
+            // to fall in that window rather than after listen().  A failure
+            // leaves bound() set only when the path exists, so the destructor
+            // removes it.
+            void start()
+            {
+                boost::system::error_code ec;
+
+                acceptor_.open(boost::asio::local::stream_protocol(), ec);
+                if (ec)
+                    throw failure("open", ec);
+
+                try {
+                    acceptor_.bind(
+                        boost::asio::local::stream_protocol::endpoint(path_), ec);
+                } catch (const boost::system::system_error& e) {
+                    throw std::runtime_error(
+                        "PosixPlatform::install_control_channel: bind " + path_
+                        + ": " + e.what());
+                }
+                if (ec)
+                    throw failure("bind", ec);
+                bound_ = true;
+
+                if (::chmod(path_.c_str(), 0600) != 0) {
+                    throw std::runtime_error(
+                        "PosixPlatform::install_control_channel: chmod " + path_
+                        + ": " + std::strerror(errno));
+                }
+
+                acceptor_.listen(boost::asio::socket_base::max_listen_connections, ec);
+                if (ec)
+                    throw failure("listen", ec);
+
+                accept();
+            }
+
+            // Stop accepting, close the endpoint, and remove its socket file.
+            // Idempotent, and safe to call from the handle's destructor while
+            // completions are still queued.
+            void stop()
+            {
+                if (stopped_)
+                    return;
+                stopped_ = true;
+                boost::system::error_code ignored;
+                acceptor_.close(ignored);
+                if (bound_) {
+                    (void)::unlink(path_.c_str());
+                    bound_ = false;
+                }
+            }
+
+        private:
+            std::runtime_error failure(const char* what,
+                                       const boost::system::error_code& ec) const
+            {
+                return std::runtime_error(
+                    "PosixPlatform::install_control_channel: " + std::string(what)
+                    + " " + path_ + ": " + ec.message());
+            }
+
+            void accept()
+            {
+                if (stopped_)
+                    return;
+                auto socket = std::make_shared<LocalSocket>(io_);
+                auto self = shared_from_this();
+                acceptor_.async_accept(*socket,
+                                       [self, socket](const boost::system::error_code& ec) {
+                    if (self->stopped_)
+                        return;
+                    if (!ec)
+                        self->serve(socket);
+                    // Re-arm for the next connection.  A failure here is not
+                    // reported (the platform layer has no log); the endpoint
+                    // stays open and the next accept can succeed.
+                    self->accept();
+                });
+            }
+
+            void serve(const std::shared_ptr<LocalSocket>& socket)
+            {
+                auto self = shared_from_this();
+                auto request = std::make_shared<std::string>();
+                boost::asio::async_read_until(
+                    *socket, boost::asio::dynamic_buffer(*request, kMaxControlRequest),
+                    '\n',
+                    [self, socket, request](const boost::system::error_code& ec,
+                                            std::size_t) {
+                        if (ec) {
+                            // A closed peer, a read error, or a request past
+                            // the size bound: no response.
+                            close_quietly(*socket);
+                            return;
+                        }
+
+                        std::string line = *request;
+                        const std::size_t newline = line.find('\n');
+                        if (newline != std::string::npos)
+                            line.erase(newline);
+
+                        // An exception escaping a completion handler would
+                        // propagate out of io_context::run() and end the node;
+                        // a failed command closes its connection instead.
+                        std::string response;
+                        try {
+                            response = self->handler_(line);
+                        } catch (const std::exception&) {
+                            close_quietly(*socket);
+                            return;
+                        } catch (...) {
+                            close_quietly(*socket);
+                            return;
+                        }
+
+                        response.push_back('\n');
+                        auto out = std::make_shared<std::string>(std::move(response));
+                        boost::asio::async_write(
+                            *socket, boost::asio::buffer(*out),
+                            [socket, out](const boost::system::error_code&,
+                                          std::size_t) {
+                                close_quietly(*socket);
+                            });
+                    });
+            }
+
+            boost::asio::io_context& io_;
+            LocalAcceptor acceptor_;
+            std::string path_;
+            std::function<std::string(const std::string& request)> handler_;
+            bool bound_ = false;
+            bool stopped_ = false;
+        };
+
+        // The public handle for an installed listener.  Destroying it stops
+        // the listener and removes the socket file; queued completions keep
+        // the listener object alive until they have run and seen stopped_.
+        class PosixControlHandle : public ControlChannelHandle
+        {
+        public:
+            explicit PosixControlHandle(
+                std::shared_ptr<PosixControlListener> listener)
+                : listener_(std::move(listener))
+            {
+            }
+
+            ~PosixControlHandle() override
+            {
+                listener_->stop();
+            }
+
+            PosixControlHandle(const PosixControlHandle&) = delete;
+            PosixControlHandle& operator=(const PosixControlHandle&) = delete;
+
+        private:
+            std::shared_ptr<PosixControlListener> listener_;
+        };
+
+        // The state of one client-side exchange.  The handlers below run on a
+        // fresh io_context belonging to the call, so a local object would also
+        // do; a shared_ptr keeps the buffer and the outcome together and lets
+        // each completion outlive the others.
+        struct ControlExchange
+        {
+            std::string request;
+            std::string response;
+            boost::system::error_code error;
+            bool timed_out = false;
+        };
+    }
+
+    std::string
+    PosixPlatform::control_channel_name(const std::string& root) const
+    {
+        return (std::filesystem::path(root) / "control.sock").string();
+    }
+
+    std::unique_ptr<ControlChannelHandle>
+    PosixPlatform::install_control_channel(
+        boost::asio::io_context& io,
+        const std::string& root,
+        std::function<std::string(const std::string& request)> handler) const
+    {
+        if (!handler) {
+            throw std::invalid_argument(
+                "PosixPlatform::install_control_channel: empty handler");
+        }
+        if (root.empty()) {
+            throw std::runtime_error(
+                "PosixPlatform::install_control_channel: empty root");
+        }
+
+        create_directories(root);
+        const std::string path = control_channel_name(root);
+
+        // A socket left behind by a crash is stale and is replaced.  Anything
+        // else at the path is somebody's file and is never removed here.
+        struct stat st {};
+        if (::lstat(path.c_str(), &st) == 0) {
+            if (!S_ISSOCK(st.st_mode)) {
+                throw std::runtime_error(
+                    "PosixPlatform::install_control_channel: " + path
+                    + " exists and is not a socket");
+            }
+            if (::unlink(path.c_str()) != 0) {
+                throw std::runtime_error(
+                    "PosixPlatform::install_control_channel: cannot remove stale "
+                    "socket " + path + ": " + std::strerror(errno));
+            }
+        } else if (errno != ENOENT) {
+            throw std::runtime_error(
+                "PosixPlatform::install_control_channel: cannot examine " + path
+                + ": " + std::strerror(errno));
+        }
+
+        auto listener =
+            std::make_shared<PosixControlListener>(io, path, std::move(handler));
+        listener->start();  // on failure its destructor removes the socket
+        return std::unique_ptr<ControlChannelHandle>(
+            new PosixControlHandle(std::move(listener)));
+    }
+
+    std::string
+    PosixPlatform::request_control(const std::string& root,
+                                   const std::string& request,
+                                   int timeout_ms) const
+    {
+        if (timeout_ms <= 0) {
+            throw std::invalid_argument(
+                "PosixPlatform::request_control: timeout must be positive");
+        }
+
+        const std::string path = control_channel_name(root);
+        boost::asio::io_context io;
+        LocalSocket socket(io);
+
+        boost::system::error_code error;
+        try {
+            socket.connect(
+                boost::asio::local::stream_protocol::endpoint(path), error);
+        } catch (const boost::system::system_error& e) {
+            error = e.code();
+        }
+        if (error) {
+            throw std::runtime_error(
+                "PosixPlatform::request_control: cannot connect to " + path
+                + ": " + error.message());
+        }
+
+        // The exchange is asynchronous only so that a timer can bound it:
+        // Asio's synchronous operations have no timeout.  The timer closes
+        // the socket, which completes whichever read or write was pending.
+        auto exchange = std::make_shared<ControlExchange>();
+        exchange->request = request + "\n";
+        boost::asio::steady_timer deadline(io);
+        deadline.expires_after(std::chrono::milliseconds(timeout_ms));
+        deadline.async_wait([exchange, &socket](const boost::system::error_code& ec) {
+            if (!ec) {
+                exchange->timed_out = true;
+                close_quietly(socket);
+            }
+        });
+
+        boost::asio::async_write(
+            socket, boost::asio::buffer(exchange->request),
+            [exchange, &socket, &deadline](const boost::system::error_code& ec,
+                                           std::size_t) {
+                if (ec) {
+                    exchange->error = ec;
+                    deadline.cancel();
+                    close_quietly(socket);
+                    return;
+                }
+                boost::asio::async_read_until(
+                    socket,
+                    boost::asio::dynamic_buffer(exchange->response,
+                                                kMaxControlRequest),
+                    '\n',
+                    [exchange, &socket, &deadline](const boost::system::error_code& ec,
+                                                   std::size_t) {
+                        if (ec)
+                            exchange->error = ec;
+                        deadline.cancel();
+                        close_quietly(socket);
+                    });
+            });
+
+        io.run();
+
+        if (exchange->timed_out) {
+            throw std::runtime_error(
+                "PosixPlatform::request_control: no response from " + path
+                + " within " + std::to_string(timeout_ms) + " ms");
+        }
+        if (exchange->error) {
+            if (exchange->error == boost::asio::error::eof) {
+                throw std::runtime_error(
+                    "PosixPlatform::request_control: " + path
+                    + " closed without a complete response");
+            }
+            if (exchange->error == boost::asio::error::not_found) {
+                throw std::runtime_error(
+                    "PosixPlatform::request_control: response from " + path
+                    + " exceeds the size limit");
+            }
+            throw std::runtime_error(
+                "PosixPlatform::request_control: request to " + path
+                + " failed: " + exchange->error.message());
+        }
+
+        const std::size_t newline = exchange->response.find('\n');
+        if (newline == std::string::npos) {
+            throw std::runtime_error(
+                "PosixPlatform::request_control: " + path
+                + " closed without a complete response");
+        }
+        return exchange->response.substr(0, newline);
     }
 }

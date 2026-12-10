@@ -27,10 +27,16 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
+#include <boost/asio/buffer.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/read_until.hpp>
+#include <boost/asio/windows/overlapped_ptr.hpp>
+#include <boost/asio/windows/stream_handle.hpp>
+#include <boost/asio/write.hpp>
 // winsock2.h must precede windows.h, which otherwise pulls in the older
 // winsock.h and conflicts on the shared type names.
 #include <winsock2.h>
@@ -141,6 +147,176 @@ namespace dqvn
             return reinterpret_cast<PSID>(
                 const_cast<DWORD*>(&ace->SidStart));
         }
+
+        // A Win32 failure as an exception message: the call, the path, and
+        // both the numeric code and its system text.
+        std::runtime_error
+        win32_error(const char* caller, const std::string& path, DWORD error)
+        {
+            return std::runtime_error(
+                std::string(caller) + ": " + path + " failed: error "
+                + std::to_string(static_cast<unsigned long>(error)) + ": "
+                + std::system_category().message(static_cast<int>(error)));
+        }
+
+        // The Windows PlatformFile: one handle used for appends, positional
+        // reads, truncation, syncing, and the advisory lock.  One handle is
+        // what lets LockFileEx() protect the same file the store writes
+        // through; a second handle would be denied I/O in the locked range.
+        // Every read and write carries its own OVERLAPPED offset, so the
+        // handle's file pointer is never used and concurrent appends that hold
+        // the lock cannot disturb a read.
+        class Win32File : public PlatformFile
+        {
+        public:
+            Win32File(HANDLE handle, std::string path)
+                : handle_(handle)
+                , path_(std::move(path))
+            {
+            }
+
+            ~Win32File() override
+            {
+                (void)::CloseHandle(handle_);
+            }
+
+            Win32File(const Win32File&) = delete;
+            Win32File& operator=(const Win32File&) = delete;
+
+            void append(const std::string& data) override
+            {
+                LARGE_INTEGER end {};
+                if (!::GetFileSizeEx(handle_, &end)) {
+                    throw win32_error("WindowsPlatform::append: GetFileSizeEx",
+                                      path_, ::GetLastError());
+                }
+
+                const uint64_t start = static_cast<uint64_t>(end.QuadPart);
+                std::size_t done = 0;
+                while (done < data.size()) {
+                    const std::size_t chunk =
+                        std::min<std::size_t>(data.size() - done, 1u << 20);
+                    const uint64_t at = start + done;
+
+                    OVERLAPPED offset {};
+                    offset.Offset = static_cast<DWORD>(at & 0xffffffffu);
+                    offset.OffsetHigh = static_cast<DWORD>(at >> 32);
+
+                    DWORD written = 0;
+                    if (!::WriteFile(handle_, data.data() + done,
+                                     static_cast<DWORD>(chunk), &written, &offset)) {
+                        throw win32_error("WindowsPlatform::append: WriteFile",
+                                          path_, ::GetLastError());
+                    }
+                    if (written == 0) {
+                        throw std::runtime_error(
+                            "WindowsPlatform::append: no progress writing " + path_);
+                    }
+                    done += written;
+                }
+            }
+
+            size_t read_at(uint64_t offset, void* buffer, size_t length) override
+            {
+                auto* bytes = static_cast<unsigned char*>(buffer);
+                std::size_t total = 0;
+                while (total < length) {
+                    const std::size_t chunk =
+                        std::min<std::size_t>(length - total, 1u << 20);
+                    const uint64_t at = offset + total;
+
+                    OVERLAPPED position {};
+                    position.Offset = static_cast<DWORD>(at & 0xffffffffu);
+                    position.OffsetHigh = static_cast<DWORD>(at >> 32);
+
+                    DWORD read = 0;
+                    if (!::ReadFile(handle_, bytes + total,
+                                    static_cast<DWORD>(chunk), &read, &position)) {
+                        const DWORD error = ::GetLastError();
+                        if (error == ERROR_HANDLE_EOF)
+                            break;
+                        throw win32_error("WindowsPlatform::read_at: ReadFile",
+                                          path_, error);
+                    }
+                    if (read == 0)
+                        break;
+                    total += read;
+                }
+                return total;
+            }
+
+            uint64_t size() const override
+            {
+                LARGE_INTEGER length {};
+                if (!::GetFileSizeEx(handle_, &length)) {
+                    throw win32_error("WindowsPlatform::size: GetFileSizeEx",
+                                      path_, ::GetLastError());
+                }
+                return static_cast<uint64_t>(length.QuadPart);
+            }
+
+            void truncate(uint64_t length) override
+            {
+                LARGE_INTEGER position {};
+                position.QuadPart = static_cast<LONGLONG>(length);
+                if (!::SetFilePointerEx(handle_, position, nullptr, FILE_BEGIN)) {
+                    throw win32_error(
+                        "WindowsPlatform::truncate: SetFilePointerEx",
+                        path_, ::GetLastError());
+                }
+                if (!::SetEndOfFile(handle_)) {
+                    throw win32_error("WindowsPlatform::truncate: SetEndOfFile",
+                                      path_, ::GetLastError());
+                }
+            }
+
+            void sync() override
+            {
+                if (!::FlushFileBuffers(handle_)) {
+                    throw win32_error(
+                        "WindowsPlatform::sync: FlushFileBuffers",
+                        path_, ::GetLastError());
+                }
+            }
+
+            void lock() override
+            {
+                OVERLAPPED overlapped {};
+                if (!::LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK, 0,
+                                  MAXDWORD, MAXDWORD, &overlapped)) {
+                    throw win32_error("WindowsPlatform::lock: LockFileEx",
+                                      path_, ::GetLastError());
+                }
+            }
+
+            bool try_lock() override
+            {
+                OVERLAPPED overlapped {};
+                if (::LockFileEx(handle_,
+                                 LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                                 0, MAXDWORD, MAXDWORD, &overlapped)) {
+                    return true;
+                }
+                const DWORD error = ::GetLastError();
+                if (error == ERROR_LOCK_VIOLATION)
+                    return false;
+                throw win32_error("WindowsPlatform::try_lock: LockFileEx",
+                                  path_, error);
+            }
+
+            void unlock() override
+            {
+                OVERLAPPED overlapped {};
+                if (!::UnlockFileEx(handle_, 0, MAXDWORD, MAXDWORD, &overlapped)) {
+                    throw win32_error("WindowsPlatform::unlock: UnlockFileEx",
+                                      path_, ::GetLastError());
+                }
+            }
+
+        private:
+            HANDLE handle_;
+            std::string path_;
+        };
     } // namespace
 } // namespace dqvn
 
@@ -209,6 +385,65 @@ namespace dqvn
             throw std::runtime_error("WindowsPlatform::create_directories: cannot create "
                                      + dir + ": " + ec.message());
         }
+    }
+
+    // OPEN_ALWAYS creates the file when it does not exist and opens it when it
+    // does.  FILE_SHARE_READ and FILE_SHARE_WRITE let a reader open the file
+    // while the store appends (the advisory lock is what serializes writers),
+    // and FILE_SHARE_DELETE lets a compaction or checkpoint rename a file over
+    // it while it is open.  The handle is synchronous (no FILE_FLAG_OVERLAPPED)
+    // because Win32File issues every read and write with its own OVERLAPPED
+    // offset and needs neither completion ports nor a file pointer; appends
+    // are positioned explicitly at the current end under the caller's lock.
+    std::unique_ptr<PlatformFile>
+    WindowsPlatform::open_for_append(const std::string& path) const
+    {
+        if (path.empty()) {
+            throw std::runtime_error(
+                "WindowsPlatform::open_for_append: empty path");
+        }
+
+        const std::filesystem::path target(path);
+        const std::filesystem::path parent = target.parent_path();
+        if (!parent.empty())
+            create_directories(parent.string());
+
+        const HANDLE handle =
+            ::CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                          nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
+            throw win32_error("WindowsPlatform::open_for_append: CreateFileA",
+                              path, ::GetLastError());
+        }
+        return std::unique_ptr<PlatformFile>(new Win32File(handle, path));
+    }
+
+    // MoveFileEx with REPLACE_EXISTING is the atomic replace on one volume;
+    // WRITE_THROUGH makes the directory entry change durable before it
+    // returns, which is what sync_directory() cannot provide on Windows.
+    void
+    WindowsPlatform::rename_file(const std::string& source,
+                                 const std::string& destination) const
+    {
+        if (::MoveFileExA(source.c_str(), destination.c_str(),
+                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
+            const DWORD error = ::GetLastError();
+            throw std::runtime_error(
+                "WindowsPlatform::rename_file: MoveFileExA " + source + " to "
+                + destination + " failed: error "
+                + std::to_string(static_cast<unsigned long>(error)) + ": "
+                + std::system_category().message(static_cast<int>(error)));
+        }
+    }
+
+    // Windows has no directory fsync.  The equivalent guarantee comes from
+    // rename_file(), whose MOVEFILE_WRITE_THROUGH flushes the directory entry
+    // change; a file creation without it is not made durable here, which the
+    // store's checkpoint ordering accounts for.
+    void
+    WindowsPlatform::sync_directory(const std::string&) const
+    {
     }
 
     // Write to a temporary in the destination directory, flush it, and replace
@@ -1081,5 +1316,643 @@ namespace dqvn
                 std::to_string(static_cast<unsigned long>(error)));
         }
         return true;
+    }
+
+    namespace
+    {
+        // The largest request line the control channel accepts.  The commands
+        // and their arguments are far smaller; the bound exists so a peer that
+        // never sends a newline cannot grow the server's buffer without limit.
+        constexpr std::size_t kMaxControlRequest = 1024 * 1024;
+
+        // The pipe instance's buffers.  A command and its reply are small.
+        constexpr DWORD kControlPipeBufferBytes = 64 * 1024;
+
+        using ControlStream = boost::asio::windows::stream_handle;
+
+        void
+        close_quietly(ControlStream& stream)
+        {
+            boost::system::error_code ignored;
+            stream.close(ignored);
+        }
+
+        // The security descriptor for a control pipe: one access-allowed entry
+        // for the current user, with the DACL marked protected so no inherited
+        // entry widens it.  This is the Windows equivalent of a 0600 socket.
+        class PipeSecurity
+        {
+        public:
+            PipeSecurity()
+                : sid_(current_user_sid())
+            {
+                EXPLICIT_ACCESS_A access {};
+                allow_sid(access, sid_.data(), GENERIC_ALL);
+                if (::SetEntriesInAclA(1, &access, nullptr, &acl_) != ERROR_SUCCESS) {
+                    throw std::runtime_error(
+                        "WindowsPlatform::install_control_channel: SetEntriesInAclA "
+                        "failed: error "
+                        + std::to_string(static_cast<unsigned long>(::GetLastError())));
+                }
+                if (!::InitializeSecurityDescriptor(
+                        &descriptor_, SECURITY_DESCRIPTOR_REVISION)
+                    || !::SetSecurityDescriptorDacl(&descriptor_, TRUE, acl_, FALSE)
+                    || !::SetSecurityDescriptorControl(&descriptor_, SE_DACL_PROTECTED,
+                                                       SE_DACL_PROTECTED)) {
+                    const DWORD error = ::GetLastError();
+                    ::LocalFree(acl_);
+                    acl_ = nullptr;
+                    throw std::runtime_error(
+                        "WindowsPlatform::install_control_channel: cannot build a "
+                        "security descriptor: error "
+                        + std::to_string(static_cast<unsigned long>(error)));
+                }
+
+                attributes_.nLength = sizeof(attributes_);
+                attributes_.lpSecurityDescriptor = &descriptor_;
+                attributes_.bInheritHandle = FALSE;
+            }
+
+            ~PipeSecurity()
+            {
+                if (acl_ != nullptr)
+                    ::LocalFree(acl_);
+            }
+
+            PipeSecurity(const PipeSecurity&) = delete;
+            PipeSecurity& operator=(const PipeSecurity&) = delete;
+
+            SECURITY_ATTRIBUTES* attributes()
+            {
+                return &attributes_;
+            }
+
+        private:
+            std::vector<BYTE> sid_;
+            PACL acl_ = nullptr;
+            SECURITY_DESCRIPTOR descriptor_ {};
+            SECURITY_ATTRIBUTES attributes_ {};
+        };
+
+        // One installed Windows control channel.  The platform handle and every
+        // asynchronous completion hold a shared_ptr to it, so a completion that
+        // arrives after the handle is destroyed finds a live object and sees
+        // stopped().  The handler runs on a thread running the io_context,
+        // which is why the pipe handle is assigned to an Asio stream_handle:
+        // that registers it with the io_context's completion port, which
+        // ConnectNamedPipe's overlapped completion needs.
+        //
+        // One pipe instance exists at a time.  A second client's CreateFile
+        // waits in the OS for an instance, so control commands are queued
+        // rather than served concurrently, and each connection is one request.
+        class WindowsControlChannel
+            : public std::enable_shared_from_this<WindowsControlChannel>
+        {
+        public:
+            WindowsControlChannel(
+                boost::asio::io_context& io,
+                std::string name,
+                std::function<std::string(const std::string& request)> handler)
+                : io_(io)
+                , name_(std::move(name))
+                , handler_(std::move(handler))
+            {
+            }
+
+            ~WindowsControlChannel()
+            {
+                stop();
+            }
+
+            WindowsControlChannel(const WindowsControlChannel&) = delete;
+            WindowsControlChannel& operator=(const WindowsControlChannel&) = delete;
+
+            void start()
+            {
+                create_pipe();
+                accept();
+            }
+
+            // Close the waiting instance.  A connected pipe is owned by the
+            // completion that is serving it and is closed when that completes;
+            // a stopped channel makes every completion close its connection.
+            void stop()
+            {
+                if (stopped_)
+                    return;
+                stopped_ = true;
+                if (pending_) {
+                    close_quietly(*pending_);
+                    pending_.reset();
+                }
+            }
+
+        private:
+            // Create the pipe instance and register it with the io_context.
+            // PIPE_TYPE_BYTE is the byte stream the line protocol needs;
+            // PIPE_WAIT makes a second client wait for the instance rather
+            // than fail.  FILE_FLAG_FIRST_PIPE_INSTANCE on the first creation
+            // makes a name already owned by another process fail loudly
+            // instead of being joined.
+            void create_pipe()
+            {
+                PipeSecurity security;
+
+                DWORD open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+                if (first_instance_)
+                    open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+
+                const HANDLE pipe = ::CreateNamedPipeA(
+                    name_.c_str(), open_mode,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT
+                        | PIPE_REJECT_REMOTE_CLIENTS,
+                    PIPE_UNLIMITED_INSTANCES,
+                    kControlPipeBufferBytes, kControlPipeBufferBytes, 0,
+                    security.attributes());
+                if (pipe == INVALID_HANDLE_VALUE) {
+                    throw win32_error(
+                        "WindowsPlatform::install_control_channel: CreateNamedPipeA",
+                        name_, ::GetLastError());
+                }
+
+                boost::system::error_code ec;
+                auto stream = std::make_shared<ControlStream>(io_);
+                stream->assign(pipe, ec);
+                if (ec) {
+                    (void)::CloseHandle(pipe);
+                    throw std::runtime_error(
+                        "WindowsPlatform::install_control_channel: cannot assign "
+                        + name_ + ": " + ec.message());
+                }
+
+                first_instance_ = false;
+                pending_ = std::move(stream);
+            }
+
+            // Start waiting for a client.  ConnectNamedPipe reports a client
+            // that connected between CreateNamedPipe and this call as
+            // ERROR_PIPE_CONNECTED, and one that connected and left as
+            // ERROR_NO_DATA; both mean "go ahead and read".  Any other
+            // result is passed to on_connected as an error, and the channel
+            // re-arms there.
+            void accept()
+            {
+                if (stopped_)
+                    return;
+
+                auto self = shared_from_this();
+                auto stream = pending_;
+                if (!stream)
+                    return;
+                boost::asio::windows::overlapped_ptr overlapped(
+                    io_, [self, stream](const boost::system::error_code& ec,
+                                        std::size_t) {
+                        self->on_connected(stream, ec);
+                    });
+
+                const BOOL connected =
+                    ::ConnectNamedPipe(stream->native_handle(), overlapped.get());
+                const DWORD error = connected ? ERROR_SUCCESS : ::GetLastError();
+                if (!connected && error == ERROR_IO_PENDING) {
+                    overlapped.release();   // the completion port delivers it
+                    return;
+                }
+                if (!connected && error != ERROR_PIPE_CONNECTED
+                    && error != ERROR_NO_DATA) {
+                    overlapped.complete(
+                        boost::system::error_code(
+                            static_cast<int>(error),
+                            boost::system::system_category()),
+                        0);
+                    return;
+                }
+                overlapped.complete(boost::system::error_code(), 0);
+            }
+
+            void on_connected(const std::shared_ptr<ControlStream>& stream,
+                              const boost::system::error_code& ec)
+            {
+                if (pending_ == stream)
+                    pending_.reset();
+                if (stopped_ || ec) {
+                    close_quietly(*stream);
+                    restart();
+                    return;
+                }
+                serve(stream);
+            }
+
+            // Read one request line, run the handler, write the response, and
+            // start waiting for the next client.
+            void serve(const std::shared_ptr<ControlStream>& stream)
+            {
+                auto self = shared_from_this();
+                auto request = std::make_shared<std::string>();
+                boost::asio::async_read_until(
+                    *stream,
+                    boost::asio::dynamic_buffer(*request, kMaxControlRequest),
+                    '\n',
+                    [self, stream, request](const boost::system::error_code& ec,
+                                            std::size_t) {
+                        if (self->stopped_ || ec) {
+                            self->finished(stream);
+                            return;
+                        }
+
+                        std::string line = *request;
+                        const std::size_t newline = line.find('\n');
+                        if (newline != std::string::npos)
+                            line.erase(newline);
+
+                        // An exception escaping a completion handler would
+                        // propagate out of io_context::run() and end the node;
+                        // a failed command closes its connection instead.
+                        std::string response;
+                        try {
+                            response = self->handler_(line);
+                        } catch (const std::exception&) {
+                            self->finished(stream);
+                            return;
+                        } catch (...) {
+                            self->finished(stream);
+                            return;
+                        }
+
+                        response.push_back('\n');
+                        auto out =
+                            std::make_shared<std::string>(std::move(response));
+                        boost::asio::async_write(
+                            *stream, boost::asio::buffer(*out),
+                            [self, stream, out](const boost::system::error_code&,
+                                                std::size_t) {
+                                self->finished(stream);
+                            });
+                    });
+            }
+
+            // Start the next instance before closing this connection, so a
+            // client waiting in WaitNamedPipe never sees the endpoint vanish
+            // between two commands.
+            void finished(const std::shared_ptr<ControlStream>& stream)
+            {
+                restart();
+                close_quietly(*stream);
+            }
+
+            // A failure here leaves the channel unable to accept, and a
+            // completion has no way to report it; the channel stops instead of
+            // leaving a half-installed endpoint.  The operator sees the failure
+            // as connection refused on the next request.
+            void restart()
+            {
+                if (stopped_)
+                    return;
+                try {
+                    create_pipe();
+                    accept();
+                } catch (const std::exception&) {
+                    stop();
+                }
+            }
+
+            boost::asio::io_context& io_;
+            std::string name_;
+            std::function<std::string(const std::string& request)> handler_;
+            std::shared_ptr<ControlStream> pending_;
+            bool first_instance_ = true;
+            bool stopped_ = false;
+        };
+
+        class WindowsControlHandle : public ControlChannelHandle
+        {
+        public:
+            explicit WindowsControlHandle(
+                std::shared_ptr<WindowsControlChannel> channel)
+                : channel_(std::move(channel))
+            {
+            }
+
+            ~WindowsControlHandle() override
+            {
+                channel_->stop();
+            }
+
+            WindowsControlHandle(const WindowsControlHandle&) = delete;
+            WindowsControlHandle& operator=(const WindowsControlHandle&) = delete;
+
+        private:
+            std::shared_ptr<WindowsControlChannel> channel_;
+        };
+
+        // Close a Win32 handle when it goes out of scope.  INVALID_HANDLE_VALUE
+        // and NULL are both "not a handle".
+        class ScopedHandle
+        {
+        public:
+            explicit ScopedHandle(HANDLE handle) : handle_(handle) {}
+
+            ~ScopedHandle()
+            {
+                if (handle_ != nullptr && handle_ != INVALID_HANDLE_VALUE)
+                    (void)::CloseHandle(handle_);
+            }
+
+            ScopedHandle(const ScopedHandle&) = delete;
+            ScopedHandle& operator=(const ScopedHandle&) = delete;
+
+            HANDLE get() const
+            {
+                return handle_;
+            }
+
+            HANDLE release()
+            {
+                const HANDLE handle = handle_;
+                handle_ = nullptr;
+                return handle;
+            }
+
+        private:
+            HANDLE handle_;
+        };
+
+        // Milliseconds left until `deadline`, clamped to the DWORD a Win32
+        // wait takes.  Zero means the deadline has passed.
+        DWORD
+        remaining_ms(std::chrono::steady_clock::time_point deadline)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline)
+                return 0;
+            const auto remaining =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+            if (remaining.count() > std::numeric_limits<DWORD>::max())
+                return std::numeric_limits<DWORD>::max();
+            return static_cast<DWORD>(remaining.count());
+        }
+
+        // Issue one overlapped read or write on a control pipe and wait for it
+        // until `deadline`.  Returns the transferred byte count, 0 at end of
+        // file on a read, and throws std::runtime_error on a failure or a
+        // timeout.  The pipe handle must have been opened FILE_FLAG_OVERLAPPED.
+        DWORD
+        pipe_io(HANDLE pipe, void* buffer, DWORD length, bool writing,
+                HANDLE event,
+                std::chrono::steady_clock::time_point deadline,
+                const std::string& name)
+        {
+            OVERLAPPED overlapped {};
+            overlapped.hEvent = event;
+
+            DWORD transferred = 0;
+            const BOOL started =
+                writing ? ::WriteFile(pipe, buffer, length, &transferred, &overlapped)
+                        : ::ReadFile(pipe, buffer, length, &transferred, &overlapped);
+            if (started)
+                return transferred;
+
+            DWORD error = ::GetLastError();
+            if (error != ERROR_IO_PENDING) {
+                if (!writing
+                    && (error == ERROR_HANDLE_EOF || error == ERROR_BROKEN_PIPE
+                        || error == ERROR_PIPE_NOT_CONNECTED)) {
+                    return 0;
+                }
+                throw win32_error(
+                    writing ? "WindowsPlatform::request_control: WriteFile"
+                            : "WindowsPlatform::request_control: ReadFile",
+                    name, error);
+            }
+
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                ::CancelIoEx(pipe, &overlapped);
+                (void)::GetOverlappedResult(pipe, &overlapped, &transferred, TRUE);
+                throw std::runtime_error(
+                    "WindowsPlatform::request_control: no response from " + name
+                    + " before the timeout");
+            }
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - now);
+            const DWORD wait = ::WaitForSingleObject(
+                event, static_cast<DWORD>(remaining.count()));
+            if (wait != WAIT_OBJECT_0) {
+                ::CancelIoEx(pipe, &overlapped);
+                (void)::GetOverlappedResult(pipe, &overlapped, &transferred, TRUE);
+                if (wait == WAIT_TIMEOUT) {
+                    throw std::runtime_error(
+                        "WindowsPlatform::request_control: no response from " + name
+                        + " before the timeout");
+                }
+                throw win32_error(
+                    "WindowsPlatform::request_control: WaitForSingleObject",
+                    name, ::GetLastError());
+            }
+
+            if (!::GetOverlappedResult(pipe, &overlapped, &transferred, FALSE)) {
+                error = ::GetLastError();
+                if (!writing
+                    && (error == ERROR_HANDLE_EOF || error == ERROR_BROKEN_PIPE
+                        || error == ERROR_PIPE_NOT_CONNECTED)) {
+                    return 0;
+                }
+                throw win32_error(
+                    writing ? "WindowsPlatform::request_control: WriteFile"
+                            : "WindowsPlatform::request_control: ReadFile",
+                    name, error);
+            }
+            return transferred;
+        }
+    }
+
+    std::string
+    WindowsPlatform::control_channel_name(const std::string& root) const
+    {
+        // The endpoint is a named pipe, so unlike the POSIX socket file it is
+        // not named by the root path.  Deriving the name from the canonical
+        // root is what lets request_control(root, ...) find it: the node's pid
+        // is not known to the client.  A relative root canonicalizes against
+        // the current directory, which is why callers pass an absolute store
+        // root.
+        std::error_code ec;
+        std::filesystem::path canonical =
+            std::filesystem::weakly_canonical(root, ec);
+        if (ec) {
+            ec.clear();
+            canonical = std::filesystem::absolute(root, ec);
+        }
+        const std::string key = ec ? root : canonical.string();
+
+        // Windows path comparison is case-insensitive, so fold ASCII case
+        // before hashing and the node and client agree whatever case either
+        // was given.
+        std::string folded(key);
+        for (char& c : folded) {
+            if (c >= 'A' && c <= 'Z')
+                c = static_cast<char>(c - 'A' + 'a');
+        }
+
+        // Two FNV-1a 64-bit passes with different offset bases form a 128-bit
+        // identifier.  This is a name only, not a security boundary: the
+        // pipe's access control list is what limits access, and a collision
+        // between two roots makes the second node fail to create its endpoint
+        // rather than share one.
+        uint64_t first = 0xcbf29ce484222325ULL;
+        uint64_t second = 0x84222325cbf29ce4ULL ^ 0x9e3779b97f4a7c15ULL;
+        for (const char c : folded) {
+            const uint64_t byte = static_cast<unsigned char>(c);
+            first = (first ^ byte) * 0x100000001b3ULL;
+            second = (second ^ byte) * 0x100000001b3ULL;
+        }
+
+        char hex[33];
+        std::snprintf(hex, sizeof(hex), "%016llx%016llx",
+                      static_cast<unsigned long long>(first),
+                      static_cast<unsigned long long>(second));
+        return std::string("\\\\.\\pipe\\dqvn-node-") + hex;
+    }
+
+    std::unique_ptr<ControlChannelHandle>
+    WindowsPlatform::install_control_channel(
+        boost::asio::io_context& io,
+        const std::string& root,
+        std::function<std::string(const std::string& request)> handler) const
+    {
+        if (!handler) {
+            throw std::invalid_argument(
+                "WindowsPlatform::install_control_channel: empty handler");
+        }
+        if (root.empty()) {
+            throw std::runtime_error(
+                "WindowsPlatform::install_control_channel: empty root");
+        }
+
+        // The endpoint is a pipe, so nothing is stored in the root here, but
+        // creating it first keeps the canonical path the name derives from
+        // stable between the node and a later client.
+        create_directories(root);
+
+        auto channel = std::make_shared<WindowsControlChannel>(
+            io, control_channel_name(root), std::move(handler));
+        channel->start();
+        return std::unique_ptr<ControlChannelHandle>(
+            new WindowsControlHandle(std::move(channel)));
+    }
+
+    std::string
+    WindowsPlatform::request_control(const std::string& root,
+                                     const std::string& request,
+                                     int timeout_ms) const
+    {
+        if (timeout_ms <= 0) {
+            throw std::invalid_argument(
+                "WindowsPlatform::request_control: timeout must be positive");
+        }
+
+        const std::string name = control_channel_name(root);
+        const auto deadline = std::chrono::steady_clock::now()
+                              + std::chrono::milliseconds(timeout_ms);
+
+        // WaitNamedPipe waits while the node is serving an earlier command, and
+        // CreateFile then takes the free instance.  A second client can win
+        // the instance between the two calls, which reports ERROR_PIPE_BUSY;
+        // the loop retries that until the deadline.  No instance at all means
+        // no node is listening, which is reported like a connection refusal on
+        // POSIX.
+        HANDLE pipe = INVALID_HANDLE_VALUE;
+        for (;;) {
+            const DWORD wait_ms = remaining_ms(deadline);
+            if (!::WaitNamedPipeA(name.c_str(), wait_ms)) {
+                const DWORD error = ::GetLastError();
+                if (error == ERROR_FILE_NOT_FOUND) {
+                    throw std::runtime_error(
+                        "WindowsPlatform::request_control: no control channel "
+                        "for " + root + " (" + name + ")");
+                }
+                if (error == ERROR_SEM_TIMEOUT || error == ERROR_PIPE_BUSY) {
+                    if (remaining_ms(deadline) == 0) {
+                        throw std::runtime_error(
+                            "WindowsPlatform::request_control: " + name
+                            + " did not accept a request within "
+                            + std::to_string(timeout_ms) + " ms");
+                    }
+                    continue;
+                }
+                throw win32_error(
+                    "WindowsPlatform::request_control: WaitNamedPipeA",
+                    name, error);
+            }
+
+            pipe = ::CreateFileA(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
+                                 nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED,
+                                 nullptr);
+            if (pipe != INVALID_HANDLE_VALUE)
+                break;
+
+            const DWORD error = ::GetLastError();
+            if (error == ERROR_PIPE_BUSY) {
+                if (remaining_ms(deadline) == 0) {
+                    throw std::runtime_error(
+                        "WindowsPlatform::request_control: " + name
+                        + " did not accept a request within "
+                        + std::to_string(timeout_ms) + " ms");
+                }
+                continue;
+            }
+            throw win32_error(
+                "WindowsPlatform::request_control: CreateFileA", name, error);
+        }
+        const ScopedHandle pipe_guard(pipe);
+
+        const ScopedHandle event(::CreateEventA(nullptr, FALSE, FALSE, nullptr));
+        if (event.get() == nullptr) {
+            throw win32_error(
+                "WindowsPlatform::request_control: CreateEventA", name,
+                ::GetLastError());
+        }
+
+        // Send the request line.
+        const std::string line = request + "\n";
+        std::size_t sent = 0;
+        while (sent < line.size()) {
+            const std::size_t chunk =
+                std::min<std::size_t>(line.size() - sent, 1u << 20);
+            const DWORD written = pipe_io(pipe_guard.get(), const_cast<char*>(line.data() + sent),
+                                          static_cast<DWORD>(chunk), true,
+                                          event.get(), deadline, name);
+            if (written == 0) {
+                throw std::runtime_error(
+                    "WindowsPlatform::request_control: " + name
+                    + " stopped accepting the request");
+            }
+            sent += written;
+        }
+
+        // Read one response line, up to the same size bound the server uses.
+        std::string response;
+        char buffer[4096];
+        for (;;) {
+            const DWORD read = pipe_io(pipe_guard.get(), buffer,
+                                       static_cast<DWORD>(sizeof(buffer)), false,
+                                       event.get(), deadline, name);
+            if (read == 0)
+                break;
+            response.append(buffer, read);
+            if (response.find('\n') != std::string::npos)
+                break;
+            if (response.size() > kMaxControlRequest) {
+                throw std::runtime_error(
+                    "WindowsPlatform::request_control: response from " + name
+                    + " exceeds the size limit");
+            }
+        }
+
+        const std::size_t newline = response.find('\n');
+        if (newline == std::string::npos) {
+            throw std::runtime_error(
+                "WindowsPlatform::request_control: " + name
+                + " closed without a complete response");
+        }
+        return response.substr(0, newline);
     }
 }

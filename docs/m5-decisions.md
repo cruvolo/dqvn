@@ -199,7 +199,8 @@ same-band and same-mode.
 Answer: a local control channel, not another signal.  `Platform` gains
 `install_control_channel()` / `request_control()`: an `AF_UNIX` socket at
 `<root>/control.sock` (bind, chmod 0600, then listen) on POSIX, and a current-user named
-pipe `\\.\pipe\dqvn-node-<pid>` on Windows.  Requests and responses are line-delimited
+pipe `\\.\pipe\dqvn-node-<id>` on Windows, where `<id>` is a hash of the canonical store
+root so a client that knows only the root can find the endpoint.  Requests and responses are line-delimited
 JSON, one request per connection, with commands `info`, `verify`, `compact`, `evict`
 (M8/M14), `export`, `resume`.  The endpoint's permissions are the authentication; the
 connection stays open until the work completes, so a reply is a completion.

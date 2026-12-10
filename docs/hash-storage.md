@@ -2083,9 +2083,11 @@ mechanism, and this design does not allocate another one. Instead the node expos
 - `Platform::install_control_channel(io, root, handler)` in the node; on POSIX it binds an
   `AF_UNIX` socket at `<root>/control.sock`, chmods it to 0600, and only then listens, so there
   is no window in which another user can connect (bind, chmod, listen, in that order). On
-  Windows it creates a named pipe `\\.\pipe\dqvn-node-<pid>` with an ACL that admits the
-  current user alone. `Platform::request_control(root, request)` is the client half, so the CLI does not
-  encode either.
+  Windows it creates a named pipe `\\.\pipe\dqvn-node-<id>` with an ACL that admits the
+  current user alone, `<id>` being a 128-bit hash of the canonical store root rather than the
+  pid: the name is derived by `Platform::control_channel_name(root)` on both platforms, which
+  is what lets a client that knows only the root find the endpoint. `Platform::request_control(root, request)`
+  is the client half, so the CLI does not encode either.
 - The wire is one JSON object per line in each direction, one request per connection:
   `{"protocol":1,"cmd":"compact","buckets":[4096,4607]}`. The response is
   `{"ok":true,"result":{...}}` or `{"ok":false,"errorNum":...,"errorMsg":...}`. A stale socket

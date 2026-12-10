@@ -27,6 +27,11 @@ namespace dqvn
         std::string hostname() const override;
         int64_t pid() const override;
         void create_directories(const std::string& dir) const override;
+        std::unique_ptr<PlatformFile>
+        open_for_append(const std::string& path) const override;
+        void rename_file(const std::string& source,
+                         const std::string& destination) const override;
+        void sync_directory(const std::string& path) const override;
         void write_file_atomic(const std::string& path,
                                const std::string& text) const override;
         bool make_file_private(const std::string& path) const override;
@@ -49,6 +54,15 @@ namespace dqvn
             std::function<void(const std::string& reason)> handler) const override;
         bool request_shutdown(int64_t target_pid) const override;
         bool force_terminate(int64_t target_pid) const override;
+        std::string control_channel_name(const std::string& root) const override;
+        std::unique_ptr<ControlChannelHandle>
+        install_control_channel(
+            boost::asio::io_context& io,
+            const std::string& root,
+            std::function<std::string(const std::string& request)> handler) const override;
+        std::string request_control(const std::string& root,
+                                    const std::string& request,
+                                    int timeout_ms) const override;
     };
 }
 

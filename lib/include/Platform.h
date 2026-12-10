@@ -39,6 +39,87 @@ namespace dqvn
         virtual ~TriggerHandle() = default;
     };
 
+    // An open file on the local filesystem: the handle the QSO store works
+    // through.  A bucket file is opened for append, locked, appended to, and
+    // read back for a lookup or a torn-tail check; the journal is opened the
+    // same way, synced at a checkpoint, and truncated once the checkpoint is
+    // committed; writer.lock is opened only to hold an advisory lock.
+    //
+    // This exists rather than std::fstream or a Boost.Iostreams device because
+    // three of the operations have no standard or Boost equivalent: a flush to
+    // stable storage, a truncation, and an advisory whole-file lock held on the
+    // very handle the file is written through.  Boost.Interprocess's
+    // file_lock() comes closest to the last one, but it opens a second handle
+    // of its own; on Windows a byte-range lock is enforced against I/O through
+    // a second handle, including one the store would write through, so it
+    // cannot lock the file it is writing.  The read, size, and truncate
+    // accessors are here for the same reason: the store inspects a bucket's
+    // tail and repairs it while holding the append lock (docs/hash-storage.md
+    // 9.4), and a second handle opened by std::ifstream or by
+    // std::filesystem::file_size()/resize_file() would be denied access to the
+    // locked range on Windows.
+    //
+    // A handle is created by Platform::open_for_append().  Its methods throw
+    // std::runtime_error on failure.
+    class PlatformFile
+    {
+    public:
+        virtual ~PlatformFile() = default;
+
+        // Append `data` at the end of the file as one logical write.  On
+        // success every byte is stored.  On failure an exception is thrown,
+        // and a partial line may remain in the file, which the store's
+        // torn-tail repair removes at the next append.  A caller that is not
+        // the only process appending to the file must lock() it first.
+        virtual void append(const std::string& data) = 0;
+
+        // Read up to `length` bytes starting at `offset` into `buffer`, and
+        // return the number read.  A short read means end of file, so zero
+        // means `offset` is at or past the end.  The read neither moves an
+        // append's position nor affects a concurrent append.
+        virtual size_t read_at(uint64_t offset, void* buffer, size_t length) = 0;
+
+        // The file's current length in bytes.
+        virtual uint64_t size() const = 0;
+
+        // Set the file's length to `length` bytes: shrink it, discarding the
+        // bytes past `length`, or extend it with zero bytes.
+        virtual void truncate(uint64_t length) = 0;
+
+        // Flush the file's data to stable storage, so it survives a power
+        // loss.  POSIX uses fdatasync(); Windows uses FlushFileBuffers().
+        // Callers sync at a checkpoint rather than per append (DQ3).
+        virtual void sync() = 0;
+
+        // Take the advisory exclusive lock on the whole file, blocking until
+        // it is available.  The lock is held on this handle, so another handle
+        // for the same path -- in this process or another -- sees contention.
+        // POSIX uses flock(LOCK_EX); Windows uses LockFileEx().  The lock is
+        // released by unlock() or when the handle is closed.
+        virtual void lock() = 0;
+
+        // As lock(), but do not block: true when the lock was taken, false
+        // when another holder has it.  A node claims writer.lock with this and
+        // refuses to start when another node holds it.  Throws only for a
+        // failure other than contention.
+        virtual bool try_lock() = 0;
+
+        // Release the exclusive lock this handle holds.
+        virtual void unlock() = 0;
+    };
+
+    // A handle to an installed control channel, returned by
+    // Platform::install_control_channel().  The channel stays installed for as
+    // long as the handle is alive, and is closed and its endpoint removed when
+    // the handle is destroyed.  Destroy it from a handler running on the
+    // io_context, or after the context has stopped, so that no channel
+    // completion is running concurrently with the destruction.
+    class ControlChannelHandle
+    {
+    public:
+        virtual ~ControlChannelHandle() = default;
+    };
+
     // Abstract base for the OS-specific platform layer.  The dqvn library is
     // portable across Linux, macOS, and Windows; operations whose details
     // differ per OS (hostnames, process IDs, configuration directories, ...)
@@ -112,6 +193,44 @@ namespace dqvn
         // untouched and the temporary file is removed.
         virtual void write_file_atomic(const std::string& path,
                                        const std::string& text) const = 0;
+
+        // The store's other filesystem operations are standard and are not
+        // repeated here: removal is std::filesystem::remove(), and a directory
+        // listing with each entry's type is a std::filesystem::directory_iterator
+        // read through is_directory()/is_regular_file().  Only the operations
+        // the standard library and Boost do not provide appear below.
+        //
+        // Open `path` for append and random read, creating it and any missing
+        // parent directories as needed, and return the handle.  The file is
+        // created with mode 0644 on POSIX, applied explicitly so the daemon's
+        // restrictive umask does not narrow it; an existing file keeps its
+        // mode, and an existing parent directory keeps its mode.  On Windows
+        // the file inherits its directory's access control list.  The handle
+        // is read/write, so it can be locked and read as well as appended to.
+        // Throws std::runtime_error on failure.
+        virtual std::unique_ptr<PlatformFile>
+        open_for_append(const std::string& path) const = 0;
+
+        // Atomically replace `destination` with `source`, which must be on the
+        // same filesystem.  A reader sees either the complete old destination
+        // or the complete new one; a crash leaves one of the two.  POSIX uses
+        // ::rename().  Windows uses MoveFileEx(MOVEFILE_REPLACE_EXISTING |
+        // MOVEFILE_WRITE_THROUGH), the write-through flag making the directory
+        // entry change durable before the call returns.  std::filesystem's
+        // rename() is not used because it can offer neither the Windows
+        // write-through nor the pairing with sync_directory() below.  Throws
+        // std::runtime_error on failure, leaving both files as they were.
+        virtual void rename_file(const std::string& source,
+                                 const std::string& destination) const = 0;
+
+        // Flush the directory `path`'s entries to stable storage, so that a
+        // rename or a file creation in it survives a power loss.  This pairs
+        // with rename_file(): the checkpoint renames nodes.tmp over
+        // nodes.dqvn and then syncs the directory.  POSIX opens the directory
+        // and fsync()s it.  Windows has no directory flush and returns
+        // immediately, because rename_file() is already write-through there.
+        // Throws std::runtime_error on failure.
+        virtual void sync_directory(const std::string& path) const = 0;
 
         // Restrict `path` to owner read/write access (mode 0600 on POSIX).
         // Returns true on success and false on failure, leaving errno set on
@@ -433,6 +552,73 @@ namespace dqvn
         // exists but refused the stop (it belongs to another user, or -- on
         // Windows -- the process could not be opened or terminated).
         virtual bool force_terminate(int64_t target_pid = self_pid()) const = 0;
+
+        // The endpoint name of the local control channel for the store root
+        // `root`, which both install_control_channel() and request_control()
+        // derive their endpoint from.  POSIX returns "<root>/control.sock".
+        // Windows returns a named pipe "\\.\pipe\dqvn-node-<id>", where <id> is
+        // a 128-bit hash of the canonical root path.
+        //
+        // The name must be derivable from `root` alone, because that is all a
+        // client such as dqvn-node-remote knows: the node's pid is not part of
+        // it.  The hash is only a naming device, not a security boundary --
+        // the endpoint itself admits the current user alone -- and a collision
+        // between two roots would make the second node fail to create its
+        // endpoint loudly rather than share one.  A name that cannot be
+        // resolved to a canonical path falls back to the root string as given,
+        // so the derivation itself does not fail.
+        virtual std::string control_channel_name(const std::string& root) const = 0;
+
+        // Install the local control channel for the store root `root`, and
+        // return a handle that keeps it installed.  This is the node's half of
+        // the operator channel (DQ16, docs/hash-storage.md 22.1).
+        //
+        // POSIX binds an AF_UNIX stream socket at control_channel_name(root),
+        // restricting it to mode 0600 between bind() and listen(), so there is
+        // no window in which another user can connect.  A stale socket left by
+        // a crash is removed first; a non-socket entry at the path is an
+        // error, never removed.  Windows creates a named pipe whose access
+        // control list admits the current user alone.  Either way the endpoint
+        // is the authentication: no message content is trusted beyond what the
+        // permissions already allow.
+        //
+        // The wire is one request line in each direction, one request per
+        // connection, and it is the caller's to parse (normally one JSON
+        // object per line).  `handler` receives the request with its trailing
+        // newline removed and returns the response line, which the platform
+        // sends followed by one LF and then closes the connection.  The
+        // connection stays open until the handler returns, so a response is a
+        // completion rather than an enqueue.  The handler may block: on POSIX
+        // it runs on a thread running `io`, and on Windows it also runs on a
+        // thread running `io`, so it has the caller's usual access to whatever
+        // that thread services.  An exception escaping it closes the
+        // connection without a response.  A request line longer than 1 MiB
+        // (the JSON commands are far smaller) is refused the same way.
+        //
+        // `io` must outlive the returned handle.  Throws std::invalid_argument
+        // if `handler` is empty, and std::runtime_error if the endpoint cannot
+        // be created (another process holds it, the path is too long, ...).
+        virtual std::unique_ptr<ControlChannelHandle>
+        install_control_channel(
+            boost::asio::io_context& io,
+            const std::string& root,
+            std::function<std::string(const std::string& request)> handler) const = 0;
+
+        // Send `request`, one line without the LF, to the control channel of
+        // the store root `root`, wait for its response, and return that
+        // response line with the LF removed.  This is the client half of
+        // install_control_channel(), so a tool such as dqvn-node-remote does
+        // not encode the platform's endpoint.
+        //
+        // The whole exchange is given `timeout_ms`, including waiting for a
+        // busy node to finish an earlier request; a timeout throws
+        // std::runtime_error.  A request that cannot be delivered because no
+        // node is listening also throws std::runtime_error, with the system
+        // message and the endpoint in the text, so the operator sees "no node"
+        // rather than a hang.
+        virtual std::string request_control(const std::string& root,
+                                            const std::string& request,
+                                            int timeout_ms = 30000) const = 0;
 
         // The platform's own pid, for use as a default argument: the context a
         // default argument is evaluated in has no object, so it cannot call the
