@@ -46,11 +46,11 @@ jobs:
             artifact-name: libdqvn-macos-arm64-debug.dylib
             artifact-path: lib/src/out/debug-macos/libdqvn.dylib
             shell: bash
-          - name: windows-win64
-            runner: windows-2022
-            artifact-name: libdqvn-win64-amd64-debug.dll
-            artifact-path: lib/src/out/debug-windows/libdqvn.dll
-            shell: msys2 {0}
+#          - name: windows-win64
+#            runner: windows-2022
+#            artifact-name: libdqvn-win64-amd64-debug.dll
+#            artifact-path: lib/src/out/debug-windows/libdqvn.dll
+#            shell: msys2 {0}
       steps:
       - name: checkout
         uses: actions/checkout@v6
