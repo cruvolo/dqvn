@@ -322,18 +322,19 @@ namespace dqvn
                 }
             }
 
-            // fdatasync() flushes the data and the metadata needed to retrieve
-            // it, without the timestamps an fsync() would also write.  That is
-            // all the store needs from a checkpoint sync.  EINTR is retried:
-            // the caller cannot tell how much of the sync completed.
+            // fsync() is the flush both Linux and macOS provide: fdatasync() is a
+            // Linux extension that macOS lacks, and the difference (fsync also
+            // writes the timestamps) is not worth a per-system split, since
+            // this runs at a checkpoint and not on the append path.  EINTR is
+            // retried: the caller cannot tell how much of the sync completed.
             void sync() override
             {
                 for (;;) {
-                    if (::fdatasync(fd_) == 0)
+                    if (::fsync(fd_) == 0)
                         return;
                     if (errno != EINTR) {
                         throw std::runtime_error(
-                            "PosixPlatform::sync: fdatasync " + path_ + ": "
+                            "PosixPlatform::sync: fsync " + path_ + ": "
                             + std::string(std::strerror(errno)));
                     }
                 }

@@ -607,7 +607,7 @@ journal.dqvn:
   and the ordering it needs is order of writes, not fsync per commit: the journal batch is
   written after the bucket appends, so a crash that loses the journal is a crash that also lost
   (some of) the appends it described, and the baseline check repairs either direction.
-  `fdatasync()` is called only at a checkpoint, and only after syncing every bucket file the
+  `fsync()` is called only at a checkpoint, and only after syncing every bucket file the
   checkpoint describes, so a checkpoint never commits a table entry whose bucket line is not
   yet on disk.
 - In the record format above, `delCount` is non-zero only for a commit that removed entries
@@ -625,8 +625,8 @@ journal.dqvn:
   silent choice between memory and disk. The id lists are used only to answer a disqualification
   or a `verify --deep`, not to rebuild the digest, so a compaction record replays correctly
   without replay having to know which entries survived.
-- Checkpointing, in order: `fdatasync()` every dirty bucket file; write a new `nodes.tmp` from
-  memory; `fdatasync()` it; `rename()` over `nodes.dqvn`; `fdatasync()` the directory; then
+- Checkpointing, in order: `fsync()` every dirty bucket file; write a new `nodes.tmp` from
+  memory; `fsync()` it; `rename()` over `nodes.dqvn`; `fsync()` the directory; then
   truncate `journal.dqvn` to zero. The first step is what makes the checkpoint a statement about
   data that is actually durable; without it the table could name an entry whose line a power
   loss took, and a symmetric baseline check would only catch that after a rescan the
@@ -791,7 +791,7 @@ Status append(const Entry& entry, InsertOutcome& outcome);
    with the return value required to equal the line length, and a short write is a fatal store
    error rather than a retry that could interleave with another writer. For an **update** the
    file cannot simply be appended to, because that would leave two lines for one id; rewrite
-   it to a temp file without the old line and with the new one, `fdatasync()` if the operation
+   it to a temp file without the old line and with the new one, `fsync()` if the operation
    is a maintenance pass, then `rename()` over the original, exactly as `erase` does (9.6).
    Updates are rare (a retry after a lost ack) and a bucket is at most a few MB, so the cost
    is acceptable and the invariant "one line per id" stays exact.
@@ -878,7 +878,7 @@ Status erase(const Hash256& matchHash, const std::vector<Hash256>* entryIds, Evi
 The deletion primitive that sections 15 and 16 build on, listed here beside the insert
 operations because it is the other half of "mutable". It removes the named entries (or every
 entry for a match hash when `entryIds` is null) by compacting the one bucket they are in:
-rewrite the survivors to a temp file, `fdatasync()` it (a maintenance operation may sync; only
+rewrite the survivors to a temp file, `fsync()` it (a maintenance operation may sync; only
 the submit path may not), `rename()` over the bucket, rewrite the per-bucket header line with
 the new count, digest and seal (section 7.1), recompute the in-memory leaf if any removed entry
 was effective (otherwise the leaf is unchanged), and journal the removal. A bucket whose

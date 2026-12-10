@@ -37,6 +37,7 @@
 #include <cppunit/extensions/HelperMacros.h>
 
 #include "test_message_common.h"
+#include "test_support.h"
 
 using dqvn_test::make_signed_frame;
 using dqvn_test::make_test_state;
@@ -224,6 +225,18 @@ MessageShardSuite::testShardMaskValidation()
 {
     using namespace dqvn;
 
+#if defined(_WIN32)
+    // The node hello check in the sweep parses an Ed25519 public key on every
+    // one of the 65536 iterations.  Windows CI runs the tests with full page
+    // heap, where that parse costs milliseconds and the sweep takes minutes
+    // (measured at 275 s, against 5 s on Linux), so it is skipped there.  The
+    // rule is still covered on Windows by testInvalidShardRefusedOnTheWire;
+    // the exhaustive sweep runs on Linux and macOS.
+    // TODO FIXME -- may want to run this test if 'full page heap' is skipped in the windows build
+    dqvn_test::skip("the per-mask public-key parse takes minutes under Windows CI");
+    return;
+#endif
+
     // Every possible mask value in all three messages.  The valid list is the
     // proposal's table written out, so it states the rule independently of the
     // implementation rather than restating it.
@@ -305,6 +318,15 @@ void
 MessageShardSuite::testShardValueWithinMask()
 {
     using namespace dqvn;
+
+#if defined(_WIN32)
+    // As in testShardMaskValidation: the node hello check parses a public key
+    // once per iteration (twice for a refused value), which is minutes under
+    // the Windows CI page heap (measured at 514 s) and seconds elsewhere.
+    // TODO FIXME -- may want to run this test if 'full page heap' is skipped in the windows build
+    dqvn_test::skip("the per-value public-key parse takes minutes under Windows CI");
+    return;
+#endif
 
     for (int v = 0; v <= 0xFFFF; ++v) {
         const uint16_t value = static_cast<uint16_t>(v);

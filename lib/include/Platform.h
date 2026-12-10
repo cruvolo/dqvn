@@ -87,8 +87,10 @@ namespace dqvn
         virtual void truncate(uint64_t length) = 0;
 
         // Flush the file's data to stable storage, so it survives a power
-        // loss.  POSIX uses fdatasync(); Windows uses FlushFileBuffers().
-        // Callers sync at a checkpoint rather than per append (DQ3).
+        // loss.  POSIX uses fsync() (fdatasync() is a Linux extension macOS
+        // lacks, and this runs at a checkpoint, not on the append path);
+        // Windows uses FlushFileBuffers().  Callers sync at a checkpoint
+        // rather than per append (DQ3).
         virtual void sync() = 0;
 
         // Take the advisory exclusive lock on the whole file, blocking until

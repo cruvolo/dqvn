@@ -1165,9 +1165,9 @@ intact.
    `node.storeMaxBytes` and the free-space guard are live in M5, the size table is
    in `docs/hash-storage.md` section 18.
 4. **Windows portability of the store and the channel.**  `flock`,
-   `LockFileEx`, `fdatasync`, `O_APPEND`, atomic rename, `AF_UNIX` and the
-   nibble paths all differ.  Mitigation: T15 is one contained task with tests and
-   T36 a CI run; expect a fix round.
+   `LockFileEx`, `FlushFileBuffers`, `O_APPEND`, atomic rename, `AF_UNIX` and
+   the nibble paths all differ.  Mitigation: T15 is one contained task with
+   tests and T36 a CI run; expect a fix round.
 5. **Client throughput.**  Hashing dominates a large batch (about 250 ms per hash,
    750 ms per QSO, so 12.5 minutes for a thousand QSOs).  M5 submits one QSO from
    `test-submission` (DQ14), so this does not bite yet, but it is the reason the

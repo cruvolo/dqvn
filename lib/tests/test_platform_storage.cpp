@@ -153,8 +153,10 @@ PlatformStorageSuite::testOpenExistingAppends()
 void
 PlatformStorageSuite::testOpenCreates0644()
 {
-    if (!dqvn_test::has_posix_file_modes())
+    if (!dqvn_test::has_posix_file_modes()) {
         dqvn_test::skip("no POSIX file modes on this platform");
+        return;
+    }
 
     dqvn_test::TempDir scratch("dqvn-storage-");
     const fs::path path = scratch.path() / "bucket.dqvn";
@@ -183,8 +185,10 @@ PlatformStorageSuite::testOpenCreates0644()
 void
 PlatformStorageSuite::testOpenKeepsExistingMode()
 {
-    if (!dqvn_test::has_posix_file_modes())
+    if (!dqvn_test::has_posix_file_modes()) {
         dqvn_test::skip("no POSIX file modes on this platform");
+        return;
+    }
 
     dqvn_test::TempDir scratch("dqvn-storage-");
     const fs::path path = scratch.path() / "narrowed.dqvn";
@@ -462,6 +466,7 @@ PlatformStorageSuite::testSyncDirectoryMissingThrows()
 {
 #ifdef _WIN32
     dqvn_test::skip("Windows has no directory flush; sync_directory is a no-op");
+    return;
 #else
     dqvn_test::TempDir scratch("dqvn-storage-");
     const fs::path missing = scratch.path() / "not-a-directory";

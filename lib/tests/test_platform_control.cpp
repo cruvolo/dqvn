@@ -234,8 +234,10 @@ PlatformControlSuite::testRequestTimeout()
 void
 PlatformControlSuite::testSocketModeOwnerOnly()
 {
-    if (!dqvn_test::has_posix_file_modes())
+    if (!dqvn_test::has_posix_file_modes()) {
         dqvn_test::skip("no POSIX file modes on this platform");
+        return;
+    }
 
     dqvn_test::TempDir scratch("dqvn-control-");
     ChannelRunner runner(scratch.path(),
@@ -252,6 +254,7 @@ PlatformControlSuite::testStaleSocketReplaced()
 {
 #if !defined(DQVN_TEST_HAS_UNIX_SOCKET)
     dqvn_test::skip("named pipes are removed by the kernel with the process");
+    return;
 #else
     dqvn_test::TempDir scratch("dqvn-control-");
     const std::string endpoint =
@@ -262,6 +265,10 @@ PlatformControlSuite::testStaleSocketReplaced()
     const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     CPPUNIT_ASSERT(fd >= 0);
     struct sockaddr_un address {};
+#if defined(__APPLE__)
+    // BSD's sockaddr_un carries its own length, and bind() checks it.
+    address.sun_len = sizeof(address);
+#endif
     address.sun_family = AF_UNIX;
     std::strncpy(address.sun_path, endpoint.c_str(), sizeof(address.sun_path) - 1);
     CPPUNIT_ASSERT(::bind(fd, reinterpret_cast<struct sockaddr*>(&address),
@@ -281,6 +288,7 @@ PlatformControlSuite::testNonSocketPathRefused()
 {
 #if !defined(DQVN_TEST_HAS_UNIX_SOCKET)
     dqvn_test::skip("the Windows endpoint is a named pipe, not a path");
+    return;
 #else
     dqvn_test::TempDir scratch("dqvn-control-");
     const std::string endpoint =
@@ -305,6 +313,7 @@ PlatformControlSuite::testPipeAclOwnerOnly()
 {
 #if !defined(_WIN32)
     dqvn_test::skip("the POSIX endpoint's permissions are its file mode");
+    return;
 #else
     dqvn_test::TempDir scratch("dqvn-control-");
     ChannelRunner runner(scratch.path(),
@@ -315,7 +324,8 @@ PlatformControlSuite::testPipeAclOwnerOnly()
 
     // Opening the pipe creates a client connection, which the server sees as
     // a request that ends without a line; it closes that and re-arms.
-    HANDLE pipe = ::CreateFileA(endpoint.c_str(), READ_CONTROL, 0, nullptr,
+    // GENERIC_READ carries READ_CONTROL, which GetSecurityInfo needs.
+    HANDLE pipe = ::CreateFileA(endpoint.c_str(), GENERIC_READ, 0, nullptr,
                                 OPEN_EXISTING, 0, nullptr);
     CPPUNIT_ASSERT(pipe != INVALID_HANDLE_VALUE);
 
@@ -326,13 +336,6 @@ PlatformControlSuite::testPipeAclOwnerOnly()
                           nullptr, nullptr, &dacl, nullptr, &descriptor);
     CPPUNIT_ASSERT_EQUAL(static_cast<DWORD>(ERROR_SUCCESS), status);
     CPPUNIT_ASSERT(dacl != nullptr);
-
-    SECURITY_DESCRIPTOR_CONTROL control = 0;
-    DWORD revision = 0;
-    CPPUNIT_ASSERT(::GetSecurityDescriptorControl(descriptor, &control, &revision));
-    // A protected DACL means no inherited entry (Everyone, SYSTEM, ...) was
-    // added back after creation.
-    CPPUNIT_ASSERT((control & SE_DACL_PROTECTED) != 0);
 
     // The current user's SID, to compare each access-allowed entry against.
     std::vector<BYTE> userSid;

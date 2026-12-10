@@ -704,6 +704,15 @@ limitation for archives). Build the support code as its own static archive inste
   installs a named event, prints `ready`, and blocks; the test raises the event once, force-
   terminates the harness, and checks the event is gone. The test binary gets the harness path from
   `DQVN_NAMED_EVENT_HARNESS`, defined in `lib/tests/Makefile` the same way `DQVN_NODE_BIN` is.
+- `test_platform_storage.cpp` and `test_platform_control.cpp` (T15): the mode assertions skip when
+  `has_posix_file_modes()` is false, the socket-path cases are POSIX-only, and the pipe ACL case is
+  Windows-only. Note that `dqvn_test::skip()` only records the skip; a test that calls it must
+  return immediately, or it runs on and fails on the assertion the skip was meant to avoid.
+- `test_message_shard.cpp`: `testShardMaskValidation` and `testShardValueWithinMask` skip on
+  Windows. They sweep all 65536 mask values and all 65536 shard values through a node hello, whose
+  validation parses an Ed25519 public key per call; under the Windows CI's full page heap that costs
+  minutes (275 s and 514 s measured, against 5 s and 10 s on Linux). The rule is still covered on
+  Windows by `testInvalidShardRefusedOnTheWire`, and the sweeps run on Linux and macOS.
 
 ### `client/tests`
 
