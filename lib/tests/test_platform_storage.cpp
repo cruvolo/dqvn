@@ -248,7 +248,10 @@ PlatformStorageSuite::testSizeTracksAppends()
     CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(3), file->size());
     file->append("de");
     CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(5), file->size());
-    CPPUNIT_ASSERT_EQUAL(fs::file_size(path), file->size());
+    // file_size() returns uintmax_t and size() returns uint64_t, which are
+    // different types on some targets (macOS arm64), so the comparison is made
+    // in one of them.
+    CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(fs::file_size(path)), file->size());
 }
 
 void

@@ -267,7 +267,7 @@ PlatformControlSuite::testStaleSocketReplaced()
     struct sockaddr_un address {};
 #if defined(__APPLE__)
     // BSD's sockaddr_un carries its own length, and bind() checks it.
-    address.sun_len = sizeof(address);
+    address.sun_len = static_cast<unsigned char>(sizeof(address));
 #endif
     address.sun_family = AF_UNIX;
     std::strncpy(address.sun_path, endpoint.c_str(), sizeof(address.sun_path) - 1);
