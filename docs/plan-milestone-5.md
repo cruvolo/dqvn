@@ -162,8 +162,8 @@ Blocks: `T19`, `T23`.
 ### DQ2: What does `qsoSubmissionAck_v1` confirm, and when is it sent?
 
 Context: the client's only signal that a submission is safely in the network is
-this ack.  A QSO produces three frames; a client submitting a thousand QSOs
-produces three thousand acks.
+this ACK.  A QSO produces three frames; a client submitting a thousand QSOs
+produces three thousand ACKs.
 
 Sub-questions and options:
 
