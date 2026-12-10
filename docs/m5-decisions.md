@@ -162,10 +162,16 @@ When there's a terrestrial cross-band QSO where AB1C is transmitting on 160m and
 When there's a satellite QSO via AO-91 (both stations transmit on the 70cm uplink; satellite transmits on 2m
 downlink, but that is not recorded here, to match practice with other QSL services). If `RX_BAND` or `RX_FREQ`
 are populated in the ADIF with `PROP_MODE`==`SAT` and a non-empty `SAT_NAME`, we ignore `RX_BAND` and
-`RX_FREQ`.  The satellite name should appear as in the LoTW accepted list (see `zgrep '<satellite'
-$HOME/.tqsl/config.tq6`); if it is not in the list, the user should be prompted/warned.
+`RX_FREQ`.  The satellite name should appear as only alphanumeric characters from the canonical satellite name
+as in the LoTW accepted list (see `zgrep '<satellite' $HOME/.tqsl/config.tq6`).  This means satellites known
+by multiple names must be mapped to the canonical name.  The mapping should be a separate config file that can
+get updated from github independently.  Examples requiring mapping: `CAS-3A` to `XW-2A` => `XW2A`, `TQ-1` to
+`TO-108` => `TO108`.  This config list and mapping should happen in M7 as part of ADIF import.  For M5, allow
+any string, with the non-alphanumeric stripping.
 
-  `AB1C|W1AW|70cm||FM||AO-91|1796918600`
+If a specified satellite is not in the list, the user should be prompted/warned.
+
+  `AB1C|W1AW|70cm||FM||AO91|1796918600`
 
 When there is a cross-mode QSO the `rxMode` field can be used.  For example:
 
@@ -175,13 +181,18 @@ This represents a 2m VHF terrestrial contact where I was transmitting SSB and th
 with CW.
 
 To allow compatibility with future extensions, we will also make a rule that match strings with any trailing
-pipe characters (`|`) at the end of the string will be trimmed.  So:
+pipe characters (`|`) at the end of the string will be trimmed.  Consider this canonicalization before the
+hash.  So timestamp stays field #8 today, and unused future extensions get trimmed to the current
+representation in M5.  So:
 
   `K2CR|NE1C|2m||SSB|CW||1796918900|||||`
 
 becomes:
 
   `K2CR|NE1C|2m||SSB|CW||1796918900`
+
+When using the client command line, if the other station's band/mode is not specified, assume that the QSO is
+same-band and same-mode.
 
 ## DQ16: Operator control channel and quiescing
 

@@ -44,10 +44,11 @@ immediately.
    without human intervention.
 6. All of the above is covered by tests that run from `make test` on Linux, and
    that build and run on macOS and Windows through the existing CI workflows.
-7. Every submission carries the crossband and satellite placeholders in its
-   match string from the start: the fixed-arity format with empty values for an
-   ordinary QSO.  Ordinary, crossband and satellite contacts are all
-   representable, so adding the modes later is not a match-string change.
+7. Every submission carries the crossband, cross-mode and satellite slots in
+   its match string from the start: the fixed eight-field format with empty
+   values for an ordinary QSO.  Ordinary, crossband, cross-mode and satellite
+   contacts are all representable, so adding those features later is not a
+   match-string change.
 
 ---
 
@@ -66,10 +67,11 @@ immediately.
   build the new-revision flow on; M5 has no way to produce a new revision.
 - Sharding, rebalancing, and shard-aware sync (Release 2.0).  All nodes serve
   all hash prefixes in M5.
-- Full crossband and satellite support: operator workflow, ADIF `BAND_RX` /
-  `SAT_NAME` import, QSL and award handling.  M5 reserves the match-string and
-  payload slots (DQ15) and lets the library and tests populate them; the feature
-  itself is Release 2.0 and M7.
+- Full crossband, cross-mode and satellite support: operator workflow, ADIF
+  `BAND_RX`/`rxMode`/`SAT_NAME` import, the LoTW accepted-name list and alias
+  mapping, QSL and award handling.  M5 reserves the match-string and payload
+  slots (DQ15) and lets the library and tests populate them; the features are
+  Release 2.0 and M7.
 
 ---
 
@@ -94,8 +96,8 @@ immediately.
   and payload, so that compatibility ends.
 - Normalization, validation, match strings, timestamp bucketing: `Qso.cpp`,
   `Timestamp.cpp`.  The match string is currently the five-field
-  `call1|call2|band|mode|bucket_timestamp`; it has no crossband or satellite
-  slots yet.
+  `call1|call2|band|mode|bucket_timestamp`; it has one band and one mode, and no
+  crossband, cross-mode or satellite slots yet.
 - Hashing and crypto primitives: `crypto::Hash` (Argon2id), `crypto::AesGcm`,
   `crypto::Sha256::hmac`, `crypto::Ed25519KeyPair`, `Base64`, `Bytes`.
 - Broadcast flooding of `qsoSubmission_v1` and `qsl_v1` across the node mesh, with TTL
@@ -136,9 +138,9 @@ immediately.
   connection manager consumes internally: `OutboundConnectionManager` has
   connect/disconnect/relay/originator-key callbacks only, so an ack has nowhere
   to land.
-- Crossband and satellite placeholders in the match string, and the QSO model
-  and payload fields they need: `Qso` has one band, and the payload has no
-  satellite name (DQ15, T39).
+- Crossband, cross-mode and satellite placeholders in the match string, and the
+  QSO model and payload fields they need: `Qso` has one band and one mode and no
+  other-station fields, and the payload has no satellite name (DQ15, T39).
 
 ---
 
@@ -479,116 +481,74 @@ in M5; the format below is recorded for the batch form that follows, because
 `create_submissions()` already takes the same fields.
 
 The callsign key is chosen automatically from `--mycall`; if no key exists for
-that callsign, one is generated and stored (DQ10).  `--their-band` and `--sat`
-are added so the library and tests can populate the crossband and satellite
-slots.
+that callsign, one is generated and stored (DQ10).  `--their-band`, `--their-mode`
+and `--sat` are added so the library and tests can populate the crossband,
+cross-mode and satellite slots.
 
 If a batch input is built, it is a JSON array (or JSON Lines file) of objects
 with `my_call`/`their_call`/`band`/`mode`/`utc_time`/`awards`, plus the optional
-`their_band` and `sat`.  The ADIF parser in M7 feeds the same in-memory form.
+`their_band`, `their_mode` and `sat`.  The ADIF parser in M7 feeds the same
+in-memory form.
 
 Blocks: `T30`, `T40`.
 
-### DQ15: How do crossband and satellite placeholders enter the match string?
+### DQ15: How do crossband, cross-mode and satellite placeholders enter the match string?
 
-Context: `proposal.md` M5 now requires "placeholder values for cross-band and
-satellite support in the match string", with the examples `|80m|40m|` for a
-crossband contact from call1's perspective, `|80m||` when not crossband, and a
-satellite field analogous to ADIF `SAT_NAME` that is empty for terrestrial,
-ionospheric and EME contacts.  The match string is the Argon2id input and both
-stations must produce byte-identical strings or their hashes never collide, so
-the syntax must be fully deterministic.  This is also the cheapest moment to
-change it: no network is deployed.  The release 2.0 entry for crossband and
-satellite modes expects the format to be ready.
+Decision: the match string becomes eight fixed fields:
 
-Sub-questions and recommendations:
+```
+match_string = "call1|call2|band1|band2|mode1|mode2|sat|bucket_timestamp"
+```
 
-- Field order and arity.  Recommendation:
+- `call1`/`call2` are the lexicographically sorted callsigns, as today.  `band1`/`mode1`
+  are `call1`'s transmit band and mode; `band2`/`mode2` are `call2`'s.  Each station maps
+  its own values to the slot its callsign occupies, not always to the `1` slot.
+- `band2` is empty when both stations are on the same band.  `mode2` is empty when both
+  use the same mode after normalization.  A crossband QSO sets `band2`, a cross-mode QSO
+  sets `mode2`, and a QSO that is both sets both.  `mode2` is `call2`'s transmit mode,
+  which is `call1`'s receive mode.
+- `sat` is the normalized satellite name, empty for a non-satellite contact.  Both
+  stations must log the same name.
+- The timestamp is field 8, the Unix bucket timestamp.
+- `band1`/`band2` and `mode1`/`mode2` use the existing normalization (band aliases,
+  `LSB`/`USB` -> `SSB`).
 
-  ```
-  match_string = "call1|call2|band1|band2|mode|sat|bucket_timestamp"
-  ```
+Examples:
 
-  `band1` is the band of `call1` (the lexicographically smaller callsign) and is
-  always non-empty.  `band2` is the band of `call2`, empty when both stations
-  logged the same band.  `sat` is the normalized satellite name, empty for a
-  non-satellite contact.  The bucket timestamp stays last.  The format is fixed
-  arity: always seven fields and six separators.  That answers the "truncate
-  extra `||||` at the end?" TBD with "no truncation": with the timestamp last
-  there are no trailing empty fields, and a trim rule would be a second
-  canonicalization that both sides have to implement identically for no gain.
-- Rejected alternative: variable arity, appending `band2` and `sat` only when
-  non-empty (or placing them after the timestamp and trimming trailing empty
-  fields).  It would preserve the pre-change hashes for ordinary QSOs, but
-  nothing is deployed to preserve, and a five-field string is then ambiguous
-  with the old format.  Fixed arity also lets a reader split on `|` and index
-  the fields by position; see the rejected-truncation note above.
-- Which side's band is first.  Both stations know both bands, so both sort the
-  callsigns and emit call1's band then call2's band; the string is from call1's
-  perspective regardless of who builds it.  A station maps its own band to the
-  slot its callsign occupies, not always to `band1`.  This is the same ordering
-  rule the callsigns already use, and it is the single easiest mistake to make
-  here.
-- Crossband detection.  `Qso` gains a second band for the other station.  After
-  normalization, if the second band is absent or equal to the first, the QSO is
-  single-band and `band2` is empty; if it differs, the QSO is crossband and both
-  bands are emitted.  Comparing after normalization means `40M`/`40m` and
-  `75m`/`80m` do not create a spurious crossband.  A one-sided crossband record
-  (one station logs the other's band, the other leaves it out) cannot match;
-  that is inherent to the data and belongs in operator guidance, not in a
-  validator.
-- Satellite name normalization.  Recommendation: uppercase, then remove every
-  character that is not `A-Z` or `0-9`; empty means non-satellite.  ADIF
-  `SAT_NAME` designators are letters, digits, spaces and hyphens (`AO-91`,
-  `SO-50`, `CAS-4A`, `ISS`), so the reduction loses no real distinction and
-  makes the common spelling variants (`AO-91`, `AO 91`, `AO91`) collide.  Cap
-  the normalized value at 32 characters and reject longer input, to bound the
-  payload.  A richer alias table, including zero-padding variants such as
-  `AO-7`/`AO-07`, is M7 work; note it there rather than building it now.  Both
-  stations must log the satellite name or the strings differ and no match
-  occurs; a satellite contact with `SAT_NAME` on one side only is the second
-  easiest mistake, and also belongs in operator guidance.
-- Satellite is not a propagation-mode field.  EME, meteor scatter, aurora and
-  terrestrial contacts all use the empty `sat`, per the proposal.  Cross-mode
-  satellite contacts (for example CW up and SSB down) are not representable
-  because the format still has one `mode`; they remain unsupported after this
-  change and are not part of M5.
-- Scope.  M5 implements the slots and the library's ability to populate them;
-  the full crossband and satellite feature (ADIF import, operator workflow in
-  the `submit` command, QSL and award semantics) remains Release 2.0 and M7.
-  Ordinary M5 submissions carry `band2` and `sat` empty, which is what makes
-  this a placeholder rather than a feature.
-- Payload.  Recommendation: add `sat` to the encrypted payload, empty for a
-  non-satellite QSO, and leave `band` meaning the submitter's own transmit band.
-  At match time (M6) the two decrypted payloads supply each side's band, so a
-  separate `their_band` field would be redundant; the satellite name is not
-  derivable from the other payload's fields, so it must be carried, and M6
-  cross-checks that both payloads name the same satellite.  This changes the
-  payload as well as the match string, made once now while there is no alpha
-  release.  The ADIF mapping in M7 is `BAND` -> `band`, `BAND_RX` ->
-  `their_band`, `SAT_NAME` -> `sat`.
-- Revision.  This is the revision of the QSO award data.  This is not the
-  version of the format.  A changed match string produces different hashes, so
-  old and new records could never match anyway, and no data is deployed;
-  `revision` 0 means the first time that QSO was submitted.  If the user
-  corrects or adds an award field e.g. `{"state":"NJ"}` becomes
-  `{"state":"NJ","pota":"US-1619"}` the match hash will still be the same and
-  a new revision will have to be submitted.  Keys and match hash must not be
-  changed.  A future match-string change after deployment would need its own
-  mechanism (dual generation or a new message version, `qso_v2`), decided then.
-- No new wire errors.  An invalid second band or satellite name is rejected by
-  the client before submission (`Qso` throws `std::invalid_argument`, as it
-  already does for an empty band), so `ProtocolErrors.h` is unchanged.  The
-  node still cannot see any of these values.
-- Test and comment fallout.  `create_submissions()` stops being byte-compatible
-  with the POC because the match string and payload both change.  Update the
-  assertions and the byte-compatibility comments in
-  `lib/tests/test_timestamp_qso.cpp` and `lib/tests/test_dqvn_crypto.cpp`.  The
-  raw Argon2id known-answer vector may keep its literal input; it tests the
-  primitive, not `Qso`'s format, but its comment must not claim the string is
-  the current QSO format.
+```
+W1AW|ZL1ABC|15m||SSB|||1796918000          ordinary, single-band single-mode
+AB1C|W1AW|160m|80m|SSB|||1796918300        crossband
+AB1C|W1AW|70cm||FM||AO91|1796918600        satellite, same band/mode
+K2CR|NE1C|2m||SSB|CW||1796918900           cross-mode (K2CR SSB, NE1C CW)
+```
 
-Blocks: `T39`, `T40`, `T41`, and the new cases in `T31`.
+**Satellite canonicalization.**  M5 uppercases and removes every character that is not
+`A-Z` or `0-9`, so `AO-91`, `AO 91` and `AO91` all become `AO91`.  M5 accepts any input
+and applies that stripping; it does not require the LoTW list.  M7's ADIF import owns the
+canonical LoTW accepted-name list, the alias mapping for satellites with multiple names
+(`CAS-3A`/`XW-2A` -> `XW2A`, `TQ-1`/`TO-108` -> `TO108`), the warning/prompt for a name
+not on the list, and the rule that `RX_BAND`/`RX_FREQ` are ignored when `PROP_MODE==SAT`
+with a non-empty `SAT_NAME`.  The mapping is a separate config file that can be updated
+from GitHub independently (M7).
+
+**Trailing-pipe canonicalization.**  All trailing `|` characters are stripped before
+hashing.  The timestamp is field 8 and is never empty, so this is a no-op today; it lets
+a future optional field appended after the timestamp be absent or empty and still hash
+identically.
+
+**Missing other-station values.**  On the client command line, if the other band or mode
+is not supplied, the QSO is assumed same-band and same-mode and the field is empty.  For
+ADIF, a missing `BAND_RX` means the same band; `rxMode` is the other station's mode (M7).
+
+**Payload.**  `sat` is added to the encrypted payload.  Each side keeps its own `band`
+and `mode`; `their_band`/`their_mode` are inputs used to build the match string and are
+not payload fields, because the two payloads supply both sides at match time.  M6
+cross-checks that the two payloads agree on the satellite name and that the band/mode
+pair is consistent with the match string.
+
+The old seven-field recommendation (one `mode`, `no truncation`) is withdrawn.
+
+Blocks: `T39`, `T40`, `T41`, new cases in `T31`.
 
 ### DQ16: Operator control channel and quiescing
 
@@ -647,15 +607,15 @@ pieces.
 | DQ12 | Decide re-flood and ack scope for synced/relayed submissions | - | S -- DONE |
 | DQ13 | Decide how inbound application messages reach the client | - | S -- DONE |
 | DQ14 | Decide the client's local QSO input format | - | S -- DONE |
-| DQ15 | Decide the crossband and satellite match-string slots, normalization and payload | - | M |
+| DQ15 | Decide crossband, cross-mode and satellite match-string slots | - | M -- DONE |
 | DQ16 | Decide the operator control channel and quiescing | - | S -- DONE |
 | DQ17 | Decide submission routing in a sharded network | - | S -- DONE |
 | DQ18 | Decide the checkpoint cadence | - | S -- DONE |
 
-Deliverable for all of Phase 0: `docs/m5-decisions.md` (new sections appended),
-plus edits to `protocol.md` and `docs/hash-storage.md` where the decision changes
-them.  DQ4-DQ7 and DQ16-DQ18 are recorded there; DQ15 remains open.  Each
-decision is small enough to be reviewed on its own.
+Deliverable for all of Phase 0: `docs/m5-decisions.md` (sections appended, DQ15
+updated in place), plus edits to `protocol.md` and `docs/hash-storage.md` where a
+decision changes them.  Every DQ needed by M5 is recorded there.  Each decision is small enough to
+be reviewed on its own.
 
 ### Phase 1: Library foundations
 
@@ -669,7 +629,7 @@ decision is small enough to be reviewed on its own.
 | T20 | Protocol error numbers and messages for submission, sync and quiesce | DQ8, DQ9, DQ16 | S |
 | T21 | Config keys for the store, sync, rate limits and callsign keys | DQ9, DQ10, DQ18 | M |
 | T22 | `OutboundConnectionManager` inbound application message handler | DQ13 | M |
-| T39 | `Qso` crossband/satellite fields, match string and payload | DQ15 | M |
+| T39 | `Qso` crossband/cross-mode/satellite fields and match string | DQ15 | M |
 
 T15 -- `lib/include/Platform.h` plus the four platform implementations and their
 tests.  Needed by the store and the control channel, and only by them, so it is a
@@ -776,28 +736,43 @@ established pattern for this kind of hook (`set_relay_callback`,
 `set_disconnect_handler`), and the callback must be set before `start()`.
 
 T39 -- extend `Qso` in `lib/include/Qso.h` and `lib/src/Qso.cpp` for DQ15.  Add
-the other station's band (`their_band`) and the satellite name (`sat`), each
-optional and empty by default, with getters, setters that clear
-`is_normalized()` (like every existing setter), and constructor arguments where
-that is natural.  `normalize()` normalizes the second band with the existing
-`normalize_band()` and the satellite name per DQ15 (uppercase, `A-Z`/`0-9`
-only); after normalization, a second band that is absent or equal to the first
-collapses the QSO to single-band.  `validate()` accepts an empty second band or
-a valid ADIF band, and an empty or canonical satellite name of at most 32
-characters, and rejects anything else.  `match_strings()` emits the fixed
-seven-field format, mapping the two bands onto `call1`/`call2` by the sorted
-callsign order (DQ15).  `create_submissions()` adds `sat` to the encrypted
-payload and leaves `band` as the submitter's own transmit band.  Tests in
-`lib/tests/test_timestamp_qso.cpp`: the four shapes (single-band, crossband,
-single-band satellite, crossband satellite), the both-perspectives property
-(the same contact built from either station yields byte-identical strings),
-normalization of band aliases and satellite spellings, the empty-value
-defaults, and rejection of an invalid second band or satellite name.  Update
-the existing separator-count assertion.  In `lib/tests/test_dqvn_crypto.cpp`,
-update `expected_payload()` for the new payload field, add a crossband plus
-satellite matching pair that collides, decrypts and cross-checks, and revise the
-POC byte-compatibility comments.  This task is independent of the storage
-chain, so it can run alongside T16/T17.
+the other station's band (`their_band`), the other station's transmit mode
+(`their_mode`), and the satellite name (`sat`), each optional and empty by
+default, with getters, setters that clear `is_normalized()` (like every existing
+setter), and constructor arguments where natural.  `normalize()` normalizes the
+second band with the existing `normalize_band()`, the second mode with the
+existing mode normalization, and the satellite name per DQ15 (uppercase, then
+`A-Z`/`0-9` only, so `AO-91` -> `AO91`).  After normalization, a second band or
+mode that is absent or equal to the local one collapses to the empty field.
+
+`validate()` accepts an empty second band or a valid ADIF band, an empty second
+mode or a known mode, and an empty or canonical satellite name; it rejects a
+non-ADIF band or an unknown mode.  It does not require the satellite name to be
+in the LoTW list; M5 accepts any input and strips it, and M7 owns the list and
+alias mapping (DQ15).
+
+`match_strings()` emits the fixed eight-field format
+`call1|call2|band1|band2|mode1|mode2|sat|bucket_timestamp`, mapping the local and
+other values onto the `call1`/`call2` slots by sorted callsign order, and strips
+all trailing `|` before hashing (a no-op today because the timestamp is last).
+
+`create_submissions()` adds `sat` to the encrypted payload and leaves `band` and
+`mode` as the submitter's own transmit values; `their_band`/`their_mode` are not
+payload fields (the two payloads supply both sides at match time, and M6
+cross-checks them).
+
+Tests in `lib/tests/test_timestamp_qso.cpp`: the shapes (ordinary, crossband,
+cross-mode, satellite, crossband plus cross-mode, satellite plus cross-mode),
+the both-perspectives property (the same contact built from either station yields
+byte-identical strings), normalization of band aliases, modes and satellite
+spellings (`AO-91`, `AO 91`, `AO91` -> `AO91`), the empty-value defaults for a
+missing other band/mode, trailing-pipe canonicalization, and rejection of an
+invalid band or mode.  Update the existing separator-count assertion to eight
+fields.  In `lib/tests/test_dqvn_crypto.cpp`, update `expected_payload()` for the
+new `sat` field, add a crossband plus cross-mode plus satellite matching pair
+that collides, decrypts and cross-checks, and revise the POC byte-compatibility
+comments.  This task is independent of the storage chain, so it can run
+alongside T16/T17.
 
 ### Phase 2: Protocol and storage documents
 
@@ -826,11 +801,14 @@ plan.  No FIXME remains.
 
 T41 -- bring the crypto reference in line with the code as T39 lands it.
 `proposal.md` "Part 4" defines `match_string` in "Hash generation" and repeats
-it in the enumeration-entropy discussion; both must show the seven-field
-format, and "Normalization" must explain the call1-perspective band order and
-the satellite-name normalization.  `protocol.md` "QSO Submission `qsoSubmission_v1`
-payload" must describe the payload's `sat` field and the meaning of `band` for
-a crossband contact, and point at `proposal.md` for the match-string format,
+it in the enumeration-entropy discussion; both must show the eight-field
+format, the call1-perspective band/mode order, the empty-field rules, the
+satellite normalization (`AO91`), and the trailing-pipe canonicalization.
+"Normalization" must explain the call1-perspective band/mode order and the
+satellite rule, and note that the LoTW list and alias mapping are M7.
+`protocol.md` "QSO Submission `qsoSubmission_v1` payload" must describe the
+payload's `sat` field and the meaning of `band`/`mode` for a crossband or
+cross-mode contact, and point at `proposal.md` for the match-string format,
 which is opaque on the wire.  T23 owns the ack/sync sections and the error
 table and T41 owns this section; they touch different parts of `protocol.md`,
 so either order works.
@@ -897,7 +875,7 @@ has the record.
 | Id | Task | Depends | Size |
 |----|------|---------|------|
 | T29 | Per-callsign key management command | DQ10, T21 | M |
-| T40 | Client input for the crossband and satellite fields | DQ14, DQ15, T39 | S |
+| T40 | Client input for crossband, cross-mode and satellite fields | DQ14, DQ15, T39 | S |
 | T30 | `test-submission` send path: auto key, send, acks, local record | DQ11, DQ14, T19, T22, T29, T40 | L |
 | T31 | Client tests for keys, submission, ack wait, resume, local record | T29, T30 | L |
 
@@ -909,11 +887,13 @@ selected automatically from `--mycall` and generated on first use.  Reuse
 files (`Config` already uses those for the config file), and map `/` in a
 callsign to a path-safe character.
 
-T40 -- the client input surface for DQ15's fields.  Add optional `--their-band`
-and `--sat` options to `test-submission` in `client/src/dqvn-client.cpp` and
-pass them to `Qso`, defaulting to "the other station is on the same band" and
-"not a satellite contact".  If a batch QSO file is added later, it carries the
-same optional `their_band` and `sat` members.  Do not build the full
+T40 -- the client input surface for DQ15's fields.  Add optional `--their-band`,
+`--their-mode` and `--sat` options to `test-submission` in
+`client/src/dqvn-client.cpp` and pass them to `Qso`.  A missing other band or
+mode means the QSO is same-band/same-mode (DQ15).  `--sat` accepts any spelling
+and the library strips it to the M5 canonical form; the LoTW list and warning
+are M7.  If a batch QSO file is added later, it carries the same optional
+`their_band`, `their_mode` and `sat` members.  Do not build the full
 crossband/satellite operator workflow (ADIF `BAND_RX`/`SAT_NAME`, awards, QSL
 display); that is Release 2.0 and M7.  This is enough to create, print and test
 submissions that use the slots.
@@ -936,9 +916,12 @@ frames with distinct match hashes and the right TTL and dest; acks are
 correlated to frames and summarized; an ack that never arrives times out and is
 reported; a key generated by `callsign-key` is reused and is private; the same
 key produces byte-identical frames across runs (determinism of the match string
-and hash); the optional `their_band` and `sat` fields reach the generated
-submissions, and the crossband contact logged from the opposite perspective
-produces identical hashes.
+and hash); the optional `their_band`, `their_mode` and `sat` fields reach the generated
+submissions; an ordinary, a crossband, a cross-mode and a satellite QSO each
+produce the expected match hashes; a crossband, cross-mode or satellite contact
+logged from the opposite perspective produces identical hashes; `AO-91` and
+`AO 91` both hash as `AO91`; and trailing `|` on the constructed string do not
+change the hash.
 
 Cases for the deferred batch form, written when it lands: N QSOs produce 3N
 frames; a re-run after a crash re-sends only the unacknowledged frames; a QSO
@@ -1049,7 +1032,7 @@ task in this milestone; M5 ships only `erase()`, compaction, and the inert
 
 ```
 Phase 0 (decisions)
-  DQ1..DQ18   independent; DQ15 remains open, the rest gate the code below
+  DQ1..DQ18   independent; all decided, and they gate the code below
 
 Phase 1 (lib)
   T15 Platform --> T16 HashTree
@@ -1093,8 +1076,8 @@ The decisions gate the code, so they come first, but they are small writing
 tasks and can all be produced in one pass for a single review.
 
 1. **Batch A -- decisions.** DQ1 to DQ18, producing `docs/m5-decisions.md`.
-   DQ4, DQ6 and DQ15 need real thought; the rest are an hour's reading.  DQ4,
-   DQ6, DQ7, DQ16, DQ17 and DQ18 are now recorded; DQ15 remains open.
+   DQ4, DQ6 and DQ15 needed real thought; the rest are an hour's reading.  All
+   are now recorded.
 2. **Batch B -- independent library work, in parallel.** T15 (Platform) is on the
    critical path for the store and should start first.  T18, T19, T20, T21, T22
    and T39 touch different files and can proceed alongside it.  T15 then T16
@@ -1158,9 +1141,10 @@ easy to miss:
   `make test`), not only at the end.
 
 The end-to-end case that must exist somewhere before the milestone closes: two
-nodes, one client submitting an ordinary, a crossband and a satellite QSO (one at
-a time via `test-submission`, per DQ14), a full sync with equal roots, an export
-and import, and a restart of every process with the state intact.
+nodes, one client submitting an ordinary, a crossband, a cross-mode and a
+satellite QSO (one at a time via `test-submission`, per DQ14), a full sync with
+equal roots, an export and import, and a restart of every process with the state
+intact.
 
 ---
 
@@ -1199,12 +1183,13 @@ and import, and a restart of every process with the state intact.
    tempting.  Mitigation: `HashTree::lookup()` returning a list is the only
    thing M5 owes M6; the match itself, decryption and QSL generation stay out.
 7. **Match-string asymmetry.**  The new slots are the one change in M5 that can
-   silently prevent every match: if one station maps its band to the wrong slot,
-   normalizes a satellite name differently, or logs a crossband contact
-   one-sided, the hashes never collide and nothing reports an error.  Mitigation:
-   T39's both-perspectives property test, fixed arity with no trim rule to
-   disagree on, explicit operator guidance from T41, and the crossband and
-   satellite pair in the T38 end-to-end run.
+   silently prevent every match: if one station maps its band or mode to the
+   wrong slot, normalizes a satellite name differently, or logs a crossband or
+   cross-mode contact one-sided, the hashes never collide and nothing reports an
+   error.  Mitigation: T39's both-perspectives property test, the empty-field
+   rule, the trailing-pipe canonicalization, explicit operator guidance from
+   T41, and the crossband, cross-mode and satellite QSOs in the T38 end-to-end
+   run.
 
 ---
 
@@ -1213,13 +1198,14 @@ and import, and a restart of every process with the state intact.
 - `protocol.md`: `qsoSubmissionAck_v1`, `submissionsSyncReq_v1`,
   `submissionsSyncResp_v1`, their one-hop routing entries, the error-number
   table, ack and re-flood semantics, and the shard-relay rule (T23); the
-  `qsoSubmission_v1` payload's `sat` field and the crossband meaning of `band`
-  (T41).
+  `qsoSubmission_v1` payload's `sat` field and the crossband/cross-mode meaning
+  of `band`/`mode` (T41).
 - `docs/hash-storage.md`: implementation spec, no FIXMEs, corrected record
   format, entry identity and sync (T24, done), operator notes and control
   channel (T35).
-- `docs/m5-decisions.md`: the new final sections for DQ4, DQ6, DQ7, DQ16, DQ17
-  and DQ18, appended; DQ15 remains open.
+- `docs/m5-decisions.md`: the final sections for DQ4, DQ6, DQ7, DQ16, DQ17 and
+  DQ18, appended, and DQ15's eight-field match-string decision and
+  clarifications.
 - `docs/todo.md`: close the questions DQ8, DQ9 and DQ12 answer; add the ones they
   raise, including the satellite-name alias table left to M7 (DQ15).
 - `lib/src/config/config-default.jsonc`: commented defaults for every new key
@@ -1227,8 +1213,8 @@ and import, and a restart of every process with the state intact.
   `node.submissionsDir`, `node.checkpointJournalMiB` and
   `node.quiesceTimeoutSec`.
 - `proposal.md`: Part 4 "Hash generation" and "Normalization" show the
-  seven-field match string and the satellite/crossband rules (T41); M5 status at
-  close (T37).
+  eight-field match string, the trim rule and the satellite/crossband/cross-mode
+  rules (T41); M5 status at close (T37).
 - `README.md`: only if it describes the client's commands; a new `submit`
   command belongs there (T37).
 
@@ -1236,8 +1222,7 @@ and import, and a restart of every process with the state intact.
 
 ## 12. Milestone Exit Checklist
 
-- [ ] Every DQ needed by M5 has a written decision, and the code matches it
-      (DQ15 is tracked as open).
+- [ ] Every DQ needed by M5 has a written decision, and the code matches it.
 - [ ] `protocol.md`, `ProtocolErrors.cpp` and the error table agree, with no
       `ERR_SHARD_MISMATCH` and the sync types in the one-hop list.
 - [ ] `docs/hash-storage.md` has no FIXME left.
@@ -1253,9 +1238,11 @@ and import, and a restart of every process with the state intact.
 - [ ] Malformed submissions are rejected with the documented error numbers.
 - [ ] The control channel answers `info`/`verify`, and a quiesced
       `store-export` followed by `store-import` verifies clean.
-- [ ] An ordinary, a crossband and a satellite QSO each produce the fixed
-      seven-field match string; the same contact logged by either station
-      produces byte-identical strings, and each matches end to end.
+- [ ] An ordinary, a crossband, a cross-mode and a satellite QSO each produce
+      the fixed eight-field match string; the same contact logged by either
+      station produces byte-identical strings, `AO-91` and `AO 91` both hash as
+      `AO91`, trailing `|` does not change the hash, and each matches end to
+      end.
 - [ ] Rate limits are enforced and tested.
 - [ ] `make clean && make -j8` and `make test` are clean on Linux.
 - [ ] CI is green on macOS and Windows.
