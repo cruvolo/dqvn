@@ -178,8 +178,8 @@ LoTW system:
 1.  Maintaining the blind matching of LoTW, preventing information leakage
     (even internally)
 2.  QSO matching criteria should be similar to LoTW: callsigns, band, mode,
-    timestamp; support for cross-band QSOs and for amateur satellite QSOs can
-    be made as well
+    timestamp; support for cross-band QSOs, cross-mode QSOs and for amateur
+    satellite QSOs can be made as well
 3.  Non-exact timestamp matching, allowing minutes of clock skew between QSO
     participants
 4.  Use LoTW certificates to bootstrap the trust model, where public keys
@@ -1014,10 +1014,12 @@ See [protocol.md](protocol.md).
 
 ### Milestone 5: QSO submissions
 
- * Add placeholder values for cross-band and satellite support in the match string
+ * Add placeholder values for cross-band, cross-mode and satellite support in the match string
    * Call1 < Call2, so Call1 is first, so do Call1's perspective: `|80m|40m|`
-   * Without crossband, just one: `|80m||`
-   * Satellites are also usually crossband.  Add a `via sat` field: analog to `SAT_NAME` in adif
+   * Without cross-band, just one: `|80m||`
+   * Without cross-mode, just one: `|SSB||`
+   * Satellites are also usually cross-band, but only include the uplink frequency (each station's TX freq).
+       Add a `via sat` field: analog to `SAT_NAME` in adif
      * Empty string for terrestrial/ionospheric/EME QSO
    * Truncate extra |||| at the end of match string?  TBD
    * This is not yet in the M5 plan document
@@ -1186,5 +1188,5 @@ See [protocol.md](protocol.md).
  * Browser-based client
    * Webassembly (wasm) for fast client-side hashing?
    * Websocket for connection to nodes?  Or just a stub client like packet?
- * Cross-band or satellite modes
+ * Cross-band, cross-mode or via satellite
 

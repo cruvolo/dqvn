@@ -132,7 +132,56 @@ Add `their_band` and `sat` fields.
 
 ## DQ15: How do crossband and satellite placeholders enter the match string?
 
-TBD
+Currently the match string is:
+
+  `call1|call2|band|mode|timestamp`
+
+Proposed match string::
+
+  `call1|call2|band1|band2|mode1|mode2|sat|timestamp`
+
+When on a single band, `band2` is empty string.  When there is a single mode, `mode2` is empty string.  When
+there is no satellite, `sat` is empty string.  The `band1`/`band2` and `mode1`/`mode2` order is dictated by
+the `call1`/`call2` order.  So `call1` is transmitting on `band1` with `mode1` and `call2` is transmitting on
+`band2` with `mode2`.  And `call1`/`call2` is ordered lexicographically, as current code supports.
+
+That makes the match string deterministic from data that both sides have.
+
+For example, the current match string:
+
+  `W1AW|ZL1ABC|15m|SSB|1796918000'
+
+becomes:
+
+  `W1AW|ZL1ABC|15m||SSB|||1796918000'
+
+When there's a terrestrial cross-band QSO where AB1C is transmitting on 160m and W1AW is transmitting on 80m:
+
+  `AB1C|W1AW|160m|80m|SSB|||1796918300`
+
+When there's a satellite QSO via AO-91 (both stations transmit on the 70cm uplink; satellite transmits on 2m
+downlink, but that is not recorded here, to match practice with other QSL services). If `RX_BAND` or `RX_FREQ`
+are populated in the ADIF with `PROP_MODE`==`SAT` and a non-empty `SAT_NAME`, we ignore `RX_BAND` and
+`RX_FREQ`.  The satellite name should appear as in the LoTW accepted list (see `zgrep '<satellite'
+$HOME/.tqsl/config.tq6`); if it is not in the list, the user should be prompted/warned.
+
+  `AB1C|W1AW|70cm||FM||AO-91|1796918600`
+
+When there is a cross-mode QSO the `rxMode` field can be used.  For example:
+
+  `K2CR|NE1C|2m||SSB|CW||1796918900`
+
+This represents a 2m VHF terrestrial contact where I was transmitting SSB and the other station was responding
+with CW.
+
+To allow compatibility with future extensions, we will also make a rule that match strings with any trailing
+pipe characters (`|`) at the end of the string will be trimmed.  So:
+
+  `K2CR|NE1C|2m||SSB|CW||1796918900|||||`
+
+becomes:
+
+  `K2CR|NE1C|2m||SSB|CW||1796918900`
 
 ## DQ16: Operator control channel and quiescing
 
