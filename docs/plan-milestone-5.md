@@ -267,7 +267,7 @@ in `docs/m5-decisions.md` as "DQ4".  The points the implementer needs:
   separately NACKs a repeated `(matchHash, revision, fingerprint)` per DQ2.  Sync
   merges by id/time and does not apply the NACK rule.
 - **Deletion:** M5 ships `erase()` and compaction; the policy (certificates,
-  disqualifications, retention) is M8/M14, with `storeRetentionDays` 0 in M5.
+  disqualifications, retention) is M8/M14.
 - **Crash and layout rules:** no fsync in the submit path (DQ3), the baseline
   check of section 8.3, the bucket header's count/digest/seal, and the journal's
   removal and update lists.
@@ -632,7 +632,8 @@ be reviewed on its own.
 | T39 | `Qso` crossband/cross-mode/satellite fields and match string | DQ15 | M |
 
 T15 -- `lib/include/Platform.h` plus the four platform implementations and their
-tests.  Needed by the store and the control channel, and only by them, so it is a
+tests.  Don't add to Platform when work-alikes exist in the standard library or in
+Boost.  Needed by the store and the control channel, and only by them, so it is a
 cleanly separable change: open-for-append (creating parent directories), advisory
 lock and unlock, flush to stable storage (checkpoint only), file size, truncate to
 offset, atomic rename, remove, directory listing (name plus type), and the control
@@ -685,7 +686,8 @@ reacquires.  `node.quiesceTimeoutSec` is the safety net, `ERR_STORE_PAUSED` the
 submission answer while paused.  Tests: a request/response round trip, a
 permission check, export/resume with a concurrent submission, and timeout
 resume.  The store does not run on a worker thread (DQ5); this task replaces the
-old "worker with group commit" task.
+old "worker with group commit" task.  Add a `dqvn-node-remote` command-line tool
+that uses the control channel.
 
 T18 -- a function that takes a decoded `qsoSubmission_v1` payload and returns a
 human-readable rejection reason or empty, covering exactly the DQ8 list: hash
@@ -704,30 +706,26 @@ and the `records` array of full entry lines.  Reuse the existing
 `opt_integer`/required-field helpers so error numbering stays consistent.
 
 T20 -- additions to `ProtocolErrors.h`, `ProtocolErrors.cpp` and the table in
-`protocol.md`, all three in lockstep as `CLAUDE.md` requires.  Allocations:
-117-121 for submission validation (`ERR_QSO_BAD_HASH`, `ERR_QSO_BAD_KEYPART`,
-`ERR_QSO_BAD_PAYLOAD`, `ERR_QSO_VERSION_UNSUPPORTED`, `ERR_QSO_UNKNOWN_KEY`), and
-220-225 for sync and quiesce (`ERR_SYNC_RANGE_INVALID`, `ERR_SYNC_BUSY`,
+`protocol.md`, all three in lockstep as `CLAUDE.md` requires.  Blocks: for
+submission validation (`ERR_SUBMISSION_BAD_FORMAT`, `ERR_SUBMISSION_UNKNOWN_KEY`),
+and for sync and quiesce (`ERR_SYNC_RANGE_INVALID`, `ERR_SYNC_BUSY`,
 `ERR_SYNC_UNAVAILABLE`, `ERR_SYNC_DIVERGED`, `ERR_BUCKET_FULL`,
 `ERR_STORE_PAUSED`).  The 100-116 block is full and `ProtocolErrors.h` is full
 through 206.  There is no `ERR_SHARD_MISMATCH`; a submission for another shard is
-valid and is relayed (DQ17).  A duplicate submission is an ack status, not an
-error (DQ2).
+valid and is relayed (DQ17).  A duplicate submission is an ack status, not an error
+(DQ2).
 
 T21 -- `lib/src/config/config-default.jsonc` is the single source of truth for
 defaults (`Config.h` says so explicitly), so every new key is added there first
 and the getters/setters follow the existing patterns: `node.submissionsDir`
 (`%%CONFIGDIR%%/submissions`), `node.treeCacheMiB` (8),
 `node.bucketIndexCacheMiB` (64), `node.maxEntriesPerBucket` (1000000),
-`node.maxBucketBytes`, `node.checkpointJournalMiB` (16),
+`node.maxBucketBytes`, `node.checkpointJournalMiB` (4),
 `node.checkpointIntervalSec` (300), `node.storeMinFreeMiB`,
-`node.storeMaxBytes`, `node.storeRetentionDays` (0 = no automatic eviction),
-`node.submissionRateLimit`, `node.syncInterval`, `node.syncMaxRecords`,
+`node.storeMaxBytes`, `node.syncInterval`, `node.syncMaxRecords`,
 `node.syncMaxBytes`, `node.syncMaxBuckets` (512), `node.quiesceTimeoutSec` (600),
 `client.callsignKeyDir`, `client.submitAckTimeout`, `client.submitWindow`.
-`storeRetentionDays` is also published in `networkParams` and compared in
-`NetworkParams::compare()` (M8/M14; the field is present but inert in M5).  Tests
-in `lib/tests/test_config.cpp` cover defaults, override, and bad values.
+Tests in `lib/tests/test_config.cpp` cover defaults, override, and bad values.
 
 T22 -- the DQ13 callback in `OutboundConnectionManager`, plus whatever TOFU
 lookup and validation the decision calls for, plus tests in
@@ -1023,8 +1021,7 @@ tests.
 Deferred, not M5: the deletion policy (eviction certificates, disqualifications,
 their signed messages and the `dqnv/` files) is stated in `docs/hash-storage.md`
 sections 16 and 22 and recorded as M8/M14 in `docs/m5-decisions.md`.  It is not a
-task in this milestone; M5 ships only `erase()`, compaction, and the inert
-`storeRetentionDays` key.
+task in this milestone; M5 ships only `erase()`, and compaction.
 
 ---
 
@@ -1163,11 +1160,10 @@ intact.
    Mitigation: the section 21 crash matrix, the restart case in T28, and a review
    of the baseline and seal rules in DQ4.
 3. **Disk growth.**  One submitting side of a QSO is three records at roughly
-   1 KB each; a completed QSO is six.  With no automatic eviction in M5 (DQ9,
-   `storeRetentionDays` 0) the store only grows, and a re-asserted record can
-   extend its life.  Mitigation: `node.storeMaxBytes` and the free-space guard
-   are live in M5, the size table is in `docs/hash-storage.md` section 18, and
-   M14 turns on the retention the storage already supports.
+   1 KB each; a completed QSO is six.  With no automatic eviction in M5, the store
+   only grows, and a re-asserted record can extend its life.  Mitigation:
+   `node.storeMaxBytes` and the free-space guard are live in M5, the size table is
+   in `docs/hash-storage.md` section 18.
 4. **Windows portability of the store and the channel.**  `flock`,
    `LockFileEx`, `fdatasync`, `O_APPEND`, atomic rename, `AF_UNIX` and the
    nibble paths all differ.  Mitigation: T15 is one contained task with tests and
