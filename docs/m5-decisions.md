@@ -7,11 +7,12 @@ Answer: (b) rename to `qsoSubmission_v1` -- DONE
 ## DQ2: What does `qsoSubmissionAck_v1` confirm, and when is it sent?
 
 Confirms the submission was received, that it was not duplicative, and that it passed validation.  Sent upon
-valid `qsoSubmission_v1` enqueued for storage or upon rejection as duplicate.
+valid `qsoSubmission_v1` enqueued for storage or upon rejection as duplicate.  Sent by *each* node
+that accepts the submission.  Is source-routed back to the client.
 
 Sub-questions:
 
-- one ACK per frame (== per bucket)
+- one ACK per frame (== per bucket) per accepting node
 - `error_v1` for rejections where the submission is invalid.  ACK with flags for valid message rejected due to
   duplication.
 - ACK when the record is queued.  If the node goes down and the submission is missing as a result, the node
@@ -28,8 +29,8 @@ Sub-questions:
 
 ## DQ4: Finalize the storage record format, and fix `hash-storage.md`
 
-A sparse Merkle tree with disk-backed storage leaf nodes. Memory cache all 16
-rows. See `docs/hash-storage.md`.
+A sparse Merkle tree with disk-backed storage leaf nodes. Memory cache top 16
+rows. See `docs/hash-storage.md`.  DONE
 
 ## DQ5: Where does storage run?
 
@@ -39,9 +40,32 @@ rows. See `docs/hash-storage.md`.
 
 Will not be based on order, will be based on Merkle tree proof of inclusion.
 
+A sync session is:
+
+1. **Probe:** the two nodes exchange their shard root hash, root depth, record count, and,
+   when M8/M14 lands, the applied eviction cutoff and a policy digest.  Equal roots and
+   equal policy ends the session.
+2. **Compare:** if the roots differ, compare a bounded span of child node values at a time
+   (`span` <= 6, at most 64 child references per message), descending only into subtrees
+   that differ.  Both sides may fill gaps, so a session is symmetric.
+3. **Fetch:** stream the differing buckets with a budget and a cursor.
+4. **Terminate:** each batch strictly grows the receiver's effective set; no progress on
+   three rounds is `ERR_SYNC_DIVERGED`.
+
+Messages are `submissionsSyncReq_v1` and `submissionsSyncResp_v1`, one hop, node-to-node,
+same-shard only, and are never relayed.  The response's `records` carry full entry lines
+(the signed core), not bare frames.  The full field table is in `docs/hash-storage.md`
+section 13; the plan's previous names `qsoSubmissionsReq_v1`/`qsoSubmissionsResp_v1` are
+replaced.
+
 ## DQ7: How is a sync response paginated?
 
-See `docs/hash-storage.md`
+Answer: as `docs/hash-storage.md` section 13.2.  The request carries `maxRecords` and
+`maxBytes`; the response carries an array of entries plus `nextCursor`.  An empty page with
+a cursor means "continue"; an empty page with no cursor means the range was genuinely
+empty.  The responder emits at least one entry when one exists even if it alone exceeds
+`maxBytes`, so a large record cannot wedge the walk, and clamps `maxBytes` to fit one frame.
+
 
 ## DQ8: What can a node actually validate about a submission?
 
@@ -109,3 +133,38 @@ Add `their_band` and `sat` fields.
 ## DQ15: How do crossband and satellite placeholders enter the match string?
 
 TBD
+
+## DQ16: Operator control channel and quiescing
+
+Answer: a local control channel, not another signal.  `Platform` gains
+`install_control_channel()` / `request_control()`: an `AF_UNIX` socket at
+`<root>/control.sock` (bind, chmod 0600, then listen) on POSIX, and a current-user named
+pipe `\\.\pipe\dqvn-node-<pid>` on Windows.  Requests and responses are line-delimited
+JSON, one request per connection, with commands `info`, `verify`, `compact`, `evict`
+(M8/M14), `export`, `resume`.  The endpoint's permissions are the authentication; the
+connection stays open until the work completes, so a reply is a completion.
+
+`SIGUSR1` remains the diagnostic dump and `SIGINT`/`SIGTERM` the shutdown; `SIGUSR2` is not
+allocated, because a signal cannot carry a parameter or a result.  `store-export` asks the
+channel to quiesce (drain, checkpoint, release `writer.lock`, reply `quiesced`), copies the
+snapshot, and asks it to resume; if the client dies the node resumes after
+`node.quiesceTimeoutSec` (default 600).  Details in `docs/hash-storage.md` section 22.1.
+
+`store-import` is distinct from `store-restore`: import builds and verifies a store root
+from an export without touching a served root; restore swaps an export into the configured
+root with the node stopped.
+
+## DQ17: Submission routing in a sharded network
+
+Answer: a `qsoSubmission_v1` whose `matchHash` falls outside the receiving node's shard is
+valid, and the node relays it without storing or acknowledging it.  The nodes of that shard
+store it and the all nodes that accept and store the submission acknowledges it
+(`qsoSubmissionAck_v1`, DQ2).  Sync only occurs between nodes of the same shard; a sync request
+naming another shard is `ERR_SYNC_UNAVAILABLE`, and there is no `ERR_SHARD_MISMATCH`.
+
+## DQ18: Checkpoint cadence
+
+Answer: by journal bytes, not record count.  A checkpoint is taken when `journal.dqvn` has
+grown by `node.checkpointJournalMiB` (default 16) or every `node.checkpointIntervalSec`
+(default 300).  Replay cost is proportional to journal bytes, so bytes are the quantity to
+bound; the checkpoint itself is about 5 MiB.

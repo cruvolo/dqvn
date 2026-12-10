@@ -15,9 +15,9 @@ dependency order, and the criteria for calling the milestone done.
 
 Numbering used throughout:
 
-- `DQn` -- a design question, DQ1 to DQ15.  Each is itself a task with a written
+- `DQn` -- a design question, DQ1 to DQ18.  Each is itself a task with a written
   decision as its deliverable.
-- `Tn` -- an implementation, test or documentation task, T15 to T41.  The two
+- `Tn` -- an implementation, test or documentation task, T15 to T42.  The two
   series do not overlap, and the task numbers begin at 15 to keep them from
   colliding with a design-question number when either is extended.
 
@@ -28,12 +28,14 @@ immediately.
 
 ## 2. What M5 Delivers (definition of done)
 
-1. A client can take a batch of QSOs from a local file, build the wire-format
-   submissions (three per QSO, one per timestamp bucket), and send them to a
-   node.
+1. A client can take a QSO from its command line (`test-submission`, DQ14),
+   build the wire-format submissions (three per QSO, one per timestamp bucket),
+   and send them to a node.  A batch input file and a full `submit` command are
+   deferred.
 2. The node accepts each submission, validates everything it is able to
-   validate, stores it durably on disk, acknowledges it to the submitting
-   client, and floods it to its node peers.
+   validate, stores it on disk (no fsync in the submit path, DQ3),
+   acknowledges it to the submitting client, and floods it to its node peers.
+   A node that loses a record on a crash repairs it by syncing with a peer.
 3. A node restarted after a submission still has the record.
 4. A node that connects to a peer for the first time, and a node that has been
    offline for a while, both reach the same set of stored submissions as that
@@ -53,15 +55,15 @@ immediately.
 
 - Match-hash collision detection, decryption, QSL generation and QSL notices
   (Milestone 6).  M5 stores and moves submissions; it never matches them.
-- ADIF and LoTW import (Milestone 7).  The client's local QSO input in M5 is a
-  JSON file, not ADIF.
+- ADIF and LoTW import (Milestone 7).  M5 submits one QSO at a time from
+  `test-submission`; a batch QSO file is deferred, and ADIF is not M5.
 - Trust scoring, web of trust, banning (Milestone 8).
 - Award data handling beyond carrying the opaque `awards` object through
   (Milestone 9).
 - Versioned QSO updates and superseding an existing record (Milestone 10).  M5
-  stores the `revision` field and dedups on it, and the client keeps the local
-  submission record that M10 will build the new-revision flow on, but M5 has no
-  way to produce a new revision.
+  carries `revision` as part of the entry identity and NACKs a repeat of the
+  same revision, and the client keeps the local submission record that M10 will
+  build the new-revision flow on; M5 has no way to produce a new revision.
 - Sharding, rebalancing, and shard-aware sync (Release 2.0).  All nodes serve
   all hash prefixes in M5.
 - Full crossband and satellite support: operator workflow, ADIF `BAND_RX` /
@@ -101,8 +103,10 @@ immediately.
   `node/src/dqvn-node.cpp` (relay handler), `PeerConnection`, `TcpServer`,
   `OutboundConnectionManager`.  Client connections are deliberately not relay
   targets.
-- Per-hash storage *design*: `docs/hash-storage.md` (an append-only JSON Lines
-  store bucketed by the first 16 bits of the match hash).  No code exists.
+- Per-hash storage *design*: `docs/hash-storage.md` (a fixed-depth sparse Merkle
+  tree over the top 16 bits of the match hash: bucket leaf files under
+  `<configdir>/submissions/buckets/`, a 5 MiB in-memory node table, a checkpoint
+  plus journal, and Merkle-based sync).  No storage code exists.
 - Client scaffolding: `test-submission` builds and prints submissions locally;
   `test-connection` runs peer discovery, dials a node, sends `subscribeReq_v1`.
 - Config: `client.initialTtlMultihop`, network `bucketSize_min`, `numBuckets`,
@@ -110,16 +114,22 @@ immediately.
 
 ### 4.2 Missing
 
-- Any on-disk storage code, and the Platform file primitives it needs
-  (append, lock, sync, truncate, rename, delete, list). -- These should use the
-  C++ standard library. We only need Platform implementations to handle
-  differing behavior among the supported platforms (Linux, MacOS, Win64).
+- Any on-disk storage code, and the Platform file primitives it needs beyond
+  the standard library or boost (append, lock, sync, truncate, rename, delete,
+  list), plus the local control channel (`install_control_channel` /
+  `request_control`) for operator commands.  These should use the C++ standard
+  library where it suffices instead of the Platform class; Platform
+  implementations handle the differing behavior among Linux, macOS and Windows.
 - Any acknowledgement of a submission; no `qsoSubmissionAck_v1` type.
 - Node-side handling of a `qsoSubmission_v1` it receives: today it is relayed and not
   stored, not validated beyond the generic message checks, and not acknowledged
   (`PeerConnection::handle_frame`, the `qsoSubmission_v1` branch is explicit about this).
-- Node-to-node submission sync: no `qsoSubmissionsReq_v1` /
-  `qsoSubmissionsResp_v1`, no cursor, no gap detection.
+- Node-to-node submission sync: no `submissionsSyncReq_v1` /
+  `submissionsSyncResp_v1`, no Merkle comparison, no cursor, no gap detection.
+- Any operator tooling: `store-info`, `store-verify`, `store-compact`,
+  `store-export`, `store-import` or `store-restore`.
+- Any of the M8/M14 deletion policy: the `dqnv/` files, eviction certificates,
+  disqualifications, or the retention cutoff.
 - Client submission path: no per-callsign key storage, no way to read a batch of
   QSOs, no send-and-confirm flow.
 - Any way for a client to see an inbound message other than the ones the
@@ -163,7 +173,7 @@ Blocks: `T19`, `T23`.
 
 Context: the client's only signal that a submission is safely in the network is
 this ACK.  A QSO produces three frames; a client submitting a thousand QSOs
-produces three thousand ACKs.
+produces three thousand ACKs (from each node that accepts them).
 
 Sub-questions and options:
 
@@ -175,9 +185,11 @@ Sub-questions and options:
   invalid requests, so rejection is `error_v1` with `inResponseTo` set to the
   submission's `msgId`, and the ack means "accepted".
 - Durability: is the ack sent when the record is queued, when it is written, or
-  when it is on stable storage (fsync'd)?  This is a promise to the user, so it
-  should mean "safe": sent after the record is durably committed.  See DQ3 for
-  the cost.
+  when it is on stable storage (fsync'd)?  Decision: sent when the record is
+  enqueued into the store -- accepted, not fsync'd.  DQ3 chose no fsync in the
+  submit path, and a record lost to a power failure is repaired by peer sync.
+  The ack is an acceptance signal, not a durability promise; a client that needs
+  the record preserved re-sends it and gets `duplicate`.
 - Duplicate submissions: the same QSO re-sent (a lost ack, a resumed batch)
   produces a record that is already present.  Is that an error or an
   acknowledgement?  Recommendation: acknowledgement, carrying a `duplicate`
@@ -191,6 +203,7 @@ Proposed `qsoSubmissionAck_v1` payload (per DQ1/DQ2):
   "matchHash": "<echo of the submission's matchHash>",
   "state": "ACK" | "NACK",            /* extensible string, not a bool */
   "status": "Success" | "Duplicate",  /* extensible string, not a bool */
+  "highestRevision": 1,               /* when NACK Duplicate, tell client: need a revision greater than this */
   "storedAt": 1745942400              /* unix time the node committed it */
 }
 ```
@@ -199,136 +212,123 @@ Semantics: source routed, multi-hop, `src` the node, `dest` the submitting
 client's id, sent from node to node and ultimately to the client.  Each node
 processing a submission will generate an ack.
 
-
 Blocks: `T19`, `T20`, `T26`, `T30`.
 
 ### DQ3: Storage durability and the cost of fsync
 
-Context: `docs/hash-storage.md` writes one JSON line per record and calls
-`fdatasync()` per insert.  A QSO is three records, so a thousand-QSO batch is
-three thousand fsyncs; on spinning media that is tens of seconds of pure commit
-latency, and the acks cannot be sent before it.
+Decision: (c) -- **no fsync in the submit path**.  A submission is appended to its
+bucket file, one journal batch is written after it, and the ack follows the
+enqueue.  A node that loses a record to a power failure re-syncs it from a peer,
+which is the durability model `proposal.md` already assumes for a node that comes
+back online.
 
-Options: (a) fsync per insert, ack when it returns; (b) group commit -- inserts
-are queued, the file is fsync'd once per short window (or when the queue drains),
-and every insert in the batch is acknowledged when that fsync returns;
-(c) no fsync in the submit path, periodic flush on a timer, ack on enqueue
-(acknowledges acceptance, not durability).
+Why not (b) group commit: it was the recommendation when the store was an
+append-only file whose only recovery path was the fsync itself.  The redesign
+(`docs/hash-storage.md` section 8) has a checkpoint plus journal whose purpose is
+*crash recovery*, not a durability promise to the client, and its baseline check
+repairs a bucket file in either direction (a longer file is an append whose
+journal record was lost; a shorter one is a compaction whose journal record was
+lost).  An fsync per commit would buy the client nothing it cannot get by
+re-sending and receiving a `duplicate` ack (DQ2).
 
-Recommendation: (b) group commit, with ack after commit, in a worker thread so
-the io_context never blocks (DQ5).  It keeps the durability promise DQ2 wants
-and collapses three thousand commits into a few dozen.  The window should be
-configurable (`node.storeFlushWindowMs`, default in the tens of ms) and the
-queue must be bounded, with a full queue applying backpressure to the
-submission handler rather than growing without limit (see DQ9).
+The checkpoint is the only place that syncs: it fsyncs every dirty bucket file,
+then writes and fsyncs `nodes.dqvn`, then renames, so a checkpoint never names a
+line a power loss took.  A checkpoint happens when the journal reaches
+`node.checkpointJournalMiB` (default 16) or every `node.checkpointIntervalSec`
+(default 300) (DQ18).
 
-Blocks: `T17`, `T26`.
+Consequence for the ack: it is an acknowledgement of acceptance (`ERR_STORE_PAUSED`
+while quiesced aside), not of stable storage, and `docs/m5-decisions.md` DQ2 says
+so.
+
+Blocks: `T16`, `T26`.
 
 ### DQ4: Finalize the storage record format, and fix `hash-storage.md`
 
-Context: `docs/hash-storage.md` carries two FIXMEs and at least one outright
-error that implementation will run into.
+Decision: finalized in `docs/hash-storage.md`; the detailed answer is also
+in `docs/m5-decisions.md` as "DQ4".  The points the implementer needs:
 
-- Truncated tail: the document claims a partial last line "is ignored on read",
-  then notes correctly that a partial line followed by a later append merges
-  into one unparseable line and can hide the next record.  A crash between write
-  and fsync is exactly the case the format exists to survive, so it needs a real
-  rule.  Recommendation: on opening a file for append, if the last byte is not
-  LF, truncate back to the last LF (repair, log a warning, count it in the
-  diagnostics).  Reads then never see a partial line.
-- Deletion: the tombstone sketch is rejected in its own comment ("this sucks,
-  means the data grows without end").  Recommendation: no tombstones in M5.
-  Expiry is a compaction pass that rewrites a file without the expired records
-  (atomic temp file + rename, as the document already describes).  With no
-  expiry policy yet enacted, the pass is inert until DQ9 sets an age.
-- Lookup must return *several* records, not one.  This is the important
-  correction.  A match needs two records with the same hash from two different
-  callsign keys, and the same submitter may re-send or revise a record, so a
-  hash bucket is a list.  `lookup()` returns all records for a hash, and M6
-  decides which pair (or which versions) forms a match.
-- Dedup key: what makes two records "the same submission"?  Recommendation:
-  (matchHash, revision, callsign key fingerprint), with the payload bytes compared as a
-  tie-break, because the two sides of the same QSO publish complementary
-  keyparts and must both be stored.  Deduping on matchHash alone would destroy
-  the match.  State this explicitly in the document; it is the single easiest
-  mistake to make here.
-- Also fix: the record sketch in the document has a duplicate `signature` key in
-  the example and an unclosed `msg` object, and its `src` field description is
-  inconsistent with the table above it.
+- **Tree:** fixed depth 16, one leaf per 16-bit bucket, sparse, with a
+  precomputed empty-subtree table.  Root at `<configdir>/submissions/`; bucket
+  `0xa12f` at `buckets/a/1/2/f.dqvn`; directories 0755, files 0644.
+- **Entry line:** `{"hash","submitted","msg"}`.  `hash` first, `submitted` is the
+  storing node's receipt time, and `msg` is the *signed core* of the frame
+  (`msgId`, `msgType`, `src`, `dest`, `issuedAt`, `expiresAt`, `nonce`,
+  `payload`, `signature`) with the mutable relay fields stripped.
+- **Entry id:** SHA-256 over `match_hash || revision || fingerprint || keypart ||
+  payload_signature`.  The signature signs the plaintext award payload, so it is
+  stable across re-encryption; the frame header and ciphertext are excluded.
+- **Time register:** the stored copy of an id is the frame with the greatest
+  signed `issuedAt`; the leaf digest commits to `(entry id, stored time)`.  This
+  is what makes eviction convergent.
+- **Dedup:** the store dedupes on the entry id and merges by time; the handler
+  separately NACKs a repeated `(matchHash, revision, fingerprint)` per DQ2.  Sync
+  merges by id/time and does not apply the NACK rule.
+- **Deletion:** M5 ships `erase()` and compaction; the policy (certificates,
+  disqualifications, retention) is M8/M14, with `storeRetentionDays` 0 in M5.
+- **Crash and layout rules:** no fsync in the submit path (DQ3), the baseline
+  check of section 8.3, the bucket header's count/digest/seal, and the journal's
+  removal and update lists.
 
-Blocks: `T16`, `T24`.
+The previous DQ4 text (truncated tail, tombstones, dedup triple) is superseded;
+the document it asked to fix now states all of it.
+
+Blocks: `T16`, `T24` (done), `T27`.
 
 ### DQ5: Where does storage run?
 
-Context: `NodeState` documents a strict single-thread contract (asserted in
-debug builds), and it must stay that way.  fsync on the io_context thread stalls
-every connection the node has.
+Decision: (c) -- **inline on the io_context, with no fsync**, as recorded in
+`docs/m5-decisions.md`.  This is compatible with the tree design: the format
+needs exactly one mutator (section 19.1 of `docs/hash-storage.md`), and the io
+thread is it.  There is no store worker and no completion plumbing in M5.
 
-Options: (a) a dedicated worker thread with its own queue, completions posted
-back to the io_context; (b) a `boost::asio::thread_pool(1)`; (c) inline on the
-io_context thread with no fsync (rejected with DQ3c).
+The cost is that a bucket open, a bucket scan on sync, or a compaction blocks
+every connection while it runs.  Section 10 of `docs/hash-storage.md` sizes
+those operations: a warm lookup is an indexed read, a cold one scans at most a
+few MB, a compaction rewrites one bucket, and a sync fetch is bounded by
+`node.syncMaxRecords`/`node.syncMaxBytes`.  If profiling on the test network
+shows a stall that matters, a single worker with a queue can be introduced
+without changing the on-disk format or any recovery rule (section 19.1 says so
+explicitly), but that is not M5 work.
 
-Recommendation: (a) a single store worker thread owned by the node, holding the
-`HashStore`, with a queue carrying insert/iterate requests and a completion
-posted to the io_context.  The worker never touches `NodeState`; the node's io
-thread marshals into it.  This also gives sync responses (T32) a place to run
-their disk scans without blocking the loop.
-
-Blocks: `T17`, `T32`.
+Blocks: `T16`, `T25`, `T27`.
 
 ### DQ6: What ordering does submission sync use?
 
-Context: `proposal.md` asks how a connecting node asks for "all after X", and
-how gaps and split-brain are handled.  There is no global order: submissions
-arrive at different nodes in different orders, and each node's local append
-order is its own.  What every node does share is the key space of the store.
+Decision: no global order and no `since` cursor for correctness.  Sync compares
+Merkle subtree hashes and fetches the differing buckets; the ordering question
+does not arise.  The session has four phases (`docs/hash-storage.md` section 12):
 
-Options:
+1. **Probe** the shard root, root depth and epoch, record count, and (M8/M14)
+   the applied cutoff and policy digest.  Equal roots and policy end the session.
+2. **Compare** a bounded span of children at a time (`span` <= 6, at most 64
+   child references), descending only into subtrees that differ; both sides may
+   fill gaps, so the exchange is symmetric.
+3. **Fetch** the differing buckets with a budget (`maxRecords`, `maxBytes`) and a
+   cursor, as entries (full stored lines), not bare frames.
+4. **Terminate** when the roots agree; no progress on three rounds is
+   `ERR_SYNC_DIVERGED`.  A record below the receiver's cutoff or covered by a
+   known disqualification is not inserted, and a same-id copy with a greater
+   `issuedAt` replaces the stored one.
 
-- (a) A global sequence number assigned by the originator, or the message's
-  `issuedAt`, as a "since" cursor.  Cheap, but a node that lost an old record
-  still believes it is current, so it never repairs the gap.  Also relies on
-  originator clocks.
-- (b) Cursor by the node's own acceptance time (the `submitted` field).
-  Same gap problem, without the clock assumption.
-- (c) Hash-space anti-entropy: the requester and responder compare per-bucket
-  summaries over a range of the store's 16-bit prefix space, and the requester
-  fetches the buckets that differ.
-- (d) Full Merkle tree over the store, per prefix.  Correct and compact;
-  more machinery than the milestone needs.
-
-Recommendation: (c), in two parts, both riding on the same pair of message
-types.  First, a range fetch with a `since` cursor (a) or (b) for bring-up and
-recent-delta: a node that just connected asks with `since = 0`; an established
-node asks with `since = now - k * syncInterval` to pick up what it missed while
-disconnected.  Second, a cheap summary mode: the same request with
-`summary: true` returns the per-second-level-bucket record count for the range,
-the requester diffs it against its own counts, and asks for the buckets that
-differ with an explicit bucket list.  That satisfies "identify gaps and ask for
-individual fills" and gives self-correction, without a global order and without
-a Merkle tree.  A digest (hash of the sorted record ids) rather than a count can
-be substituted later if counts prove to collide in practice; counts are enough
-for M5 and much easier to debug.
+The messages are `submissionsSyncReq_v1` and `submissionsSyncResp_v1` (one hop,
+node-to-node, same-shard only, never relayed).  The plan's previous names
+`qsoSubmissionsReq_v1`/`qsoSubmissionsResp_v1` and the count-summary recommendation
+are withdrawn.  A summary mode remains for the deletion case: per-bucket counts
+and leaf digests, to distinguish a peer with a newer cutoff from a peer missing a
+live record.
 
 Blocks: `T32`, `T33`.
 
 ### DQ7: How is a sync response paginated?
 
-Context: one frame is at most 1 MiB (`protocol.md` "Framing"), a `qsoSubmission_v1` is
-about 2 KB, so a response can carry a few hundred records at most, and a store
-holds millions.  The responder also must not build a whole response in memory.
-
-Options: (a) one message per record, streamed, with the requester counting and
-re-requesting; (b) an array of records per response with an explicit continuation
-cursor; (c) an array with an implicit "ask again with the same cursor" retry.
-
-Recommendation: (b).  The request carries a budget (`maxRecords`, `maxBytes`);
-the response carries an array plus a cursor (`nextFirstByte`, `nextIndex`, or a
-`done` flag), so the requester can resume exactly where it stopped, and a
-response that happens to be empty mid-range is not ambiguous.  The responder
-stops at both bounds, and must emit at least one record per response when one is
-available even if it alone exceeds `maxBytes`, so a large record cannot wedge the
-walk.
+Decision: the request carries `maxRecords` and `maxBytes`; a response carries an
+array of entries plus `nextCursor`.  An empty page with a cursor means "continue";
+an empty page without one means the range was genuinely empty, which the
+requester can act on because the tree commits to emptiness.  The responder emits
+at least one entry when one exists even if it alone exceeds `maxBytes`, so a
+large record cannot wedge the walk, and clamps `maxBytes` to leave room for the
+frame header.  The field table is `docs/hash-storage.md` section 13.2.
 
 Blocks: `T19`, `T32`.
 
@@ -363,47 +363,42 @@ against abuse is rate limiting, since content is opaque by design (`todo.md`
 already asks whether anti-spam is impossible in principle -- this is where that
 is decided for this milestone).
 
+One more, from the storage design: the entry id (`docs/hash-storage.md` 6.1)
+includes the callsign signature, but the node only *hashes* it, it cannot
+*verify* it before a match.  That is safe: the id is computed from bytes the
+sender published and every receiver can recompute identically, and authenticity
+is still established at match time (M6).  A node that stored an unverifiable
+signature has stored opacity, not trust; trust is DQ8's list and M8.
+
 Blocks: `T18`, `T25`, `T20`.
 
 ### DQ9: Which anti-spam bounds land in M5?
 
-Context: `proposal.md` puts spam and DoS work in M14, but the moment the node
-accepts writes it needs *some* bound, or one client can fill the disk.
+Decision: implement (iii) a free-space guard that stops accepting writes below
+`node.storeMinFreeMiB` and a configured total on-disk cap, fatal and legible when
+violated, and (iv) a bound on outstanding sync bytes per peer
+(`node.syncMaxBytes`, `node.syncMaxRecords`).  No automatic eviction runs in
+M5; the policy work is M8/M14 (section 16 of `docs/hash-storage.md`).
 
-Options: implement now (i) a per-connection submission rate limit with
-`ERR_RATE_LIMITED`, (ii) a maximum record age after which a record is eligible
-for compaction (constraint 13 of `proposal.md`: untrusted QSOs expire), (iii) a
-per-client and total store size cap, (iv) a bound on outstanding sync bytes per
-peer; or defer all to M14.
+A rate limit and a disk guard protect the node that is running M5 today without
+requiring the deletion machinery, which is not ready.  The age and size keys
+exist from the start so M14 can turn them on without a config change, and so a
+node operator can cap growth now if they choose to.
 
-Recommendation: implement (i) and (iv) in M5, as small, testable bounds, and
-default (ii) and (iii) to "disabled" with the config keys present, so M14 can
-turn them on without a config change.  Rationale: (i) and (iv) protect the node
-that is running M5 today, and (ii) and (iii) risk discarding real data before the
-network has critical mass (constraint 13 says the period may be reduced once it
-is reached).
-
-Blocks: `T25` (its validation and rate-limit path), `T32`, `T33`.
+Blocks: `T25`, `T32`, `T33`.
 
 ### DQ10: Where does a client keep a per-callsign key?
 
-Context: `protocol.md` states a client's identity key is not its callsign key,
-and M5 requires "client generates and keeps a per-callsign keypair".
-`test-submission` today takes `--keyfile`, a file of the raw 32-byte Ed25519
-private key, which is the POC's on-disk format.  `todo.md` separately notes that
-private keys should move *out* of the config file.
+Decision: `~/.config/dqvn/callsignKeys/`, one private key PEM file per callsign,
+serialized and deserialized through `KeyPair`; directory mode 700, files mode 700
+through `Platform::make_file_private()`.  `--keyfile` is changed to parse PEM
+instead of the raw 32 bytes.  The key is selected automatically from `--mycall`,
+and generated on first use if it does not exist.  A callsign must be transformed
+to a path-safe name because many contain `/` as a prefix or suffix separator.
 
-Options: (a) one file per callsign, raw 32 bytes, under a configured callsign-key
-directory; (b) one file per callsign in PKCS#8 PEM, matching the identity keys'
-spelling; (c) a `callsigns` object in the config file (rejected: contradicts
-`todo.md`).
-
-Recommendation: (a), `%%CONFIGDIR%%/callsigns/<CALLSIGN>.bin` with the same raw
-format `--keyfile` already reads, directory `0700` and files private through
-`Platform::make_file_private()`, path overridable by `client.callsignKeyDir`.
-It keeps the existing `--keyfile` path, the POC's format, and M7's LoTW-imported
-keys on one footing.  Note the related cleanup (moving node/client identity keys
-out of the config file) as a separate follow-on task, not part of M5.
+The directory name `callsignKeys` (not `callsigns`) matches the decision; the
+path is overridable by `client.callsignKeyDir`.  M7's LoTW-imported keys use the
+same PEM form.
 
 Blocks: `T21`, `T29`, `T30`.
 
@@ -444,59 +439,53 @@ Blocks: `T30`, `T31`.
 
 ### DQ12: Should synced records be re-flooded or acknowledged?
 
-Context: anti-entropy hands a node records it never saw on the wire.  Flooding
-them would restore the "everyone hears everything" property but re-injects old
-messages into the mesh on every sync, and the network then has two mechanisms
-doing the same job.  Likewise, a submission relayed through a node reaches other
-nodes without any of them being able to ack the originator, and the originator's
-own node already acked it directly.
+Decision: no, and sync is same-shard only.
 
-Options: (a) synced records are inserted locally only, never re-flooded; (b)
-synced records are inserted and relayed as fresh broadcasts.
+- Synced records are inserted locally and are never re-flooded.  A record that
+  only arrived by sync is old by definition; re-flooding it would inject it into
+  the mesh on every anti-entropy pass.  After a sync with one peer completes,
+  node A begins a sync with its other same-shard peers immediately; that is how
+  the result reaches them, not a broadcast.
+- All nodes accepting a submission send a `qsoSubmissionAck_v1`.  A node
+  outside the submission's shard relays it and does not store it or ack it.
+  The nodes of the correct shard store it, and the client must only wait for
+  the first successful ack.  Further acks may be received and the client should
+  make a record of all acks received.
+- Sync sessions exist only between nodes advertising the same shard
+  (`shardBitmask`, `shardValue`, `rootDepth`).  A request for another shard is
+  `ERR_SYNC_UNAVAILABLE`; there is no shard-mismatch error.
 
-Recommendation: (a).  The node that acked the client has already flooded the
-record; a record that only arrived by sync is by definition old, and re-flooding
-it costs bandwidth on every anti-entropy pass.  Similarly, only the node the
-client is connected to sends a `qsoSubmissionAck_v1`; a relayed submission
-produces no ack, and the client must not wait for one from anywhere else.  State
-both rules in `protocol.md`.
+State all three rules in `protocol.md` (T23).
 
 Blocks: `T25`, `T32`, `T33`.
 
 ### DQ13: How does an inbound application message reach the client?
 
-Context: `OutboundConnectionManager` consumes the message types it owns
-(hellos, ping/pong, discovery, subscribe response) and offers no way to hand
-anything else to its owner.  An ack has nowhere to land, and M6's `qsl_v1`
-delivery needs the same door.
-
-Options: (a) a generic message handler callback
-(`set_message_handler(std::function<void(Message&)>)`) invoked for message types
-the manager does not consume; (b) a specific ack callback plus more specific ones
-later; (c) move dispatch into the caller.
-
-Recommendation: (a), one callback for unconsumed inbound types, called on the
-io_context thread, with the message validated as far as the connection can
-validate it.  It is the same shape as the existing relay callback, it serves M5
-and M6, and it keeps type-specific logic in the component that cares.  Decide
-explicitly whether a message handled by (a) with an unknown key is surfaced or
-dropped, since TOFU lookup already exists for relayed messages.
+Decision: (a), a generic message handler callback
+(`set_message_handler(std::function<void(Message&)>)`) invoked on the io_context
+thread for message types the connection manager does not consume.  The message is
+validated as far as the connection can validate it.  A message handled this way
+whose callsign key is unknown is queued while a `callsignSigningKey_v1` request
+goes out to the node; it is not dropped.  The callback must be set before
+`start()`.
 
 Blocks: `T22`, `T30`.
 
 ### DQ14: What does the client's local QSO input look like?
 
-Context: ADIF is M7.  M5 needs something to submit.
+Decision: for M5, the client uses the `test-submission` command line to submit a
+single QSO (three records).  There is no batch QSO file and no `submit` command
+in M5; the format below is recorded for the batch form that follows, because
+`create_submissions()` already takes the same fields.
 
-Options: (a) a JSON array (or JSON Lines file) of QSO objects with the same field
-names `test-submission` already takes; (b) a CSV with a fixed column order
-(`proposal.md` M1 mentions "PEM file, JSON or CSV"); (c) ADIF early.
+The callsign key is chosen automatically from `--mycall`; if no key exists for
+that callsign, one is generated and stored (DQ10).  `--their-band` and `--sat`
+are added so the library and tests can populate the crossband and satellite
+slots.
 
-Recommendation: (a) JSON, an array of objects with `my_call`/`their_call`/`band`/
-`mode`/`utc_time`/`awards`, plus the optional `their_band` and `sat` fields DQ15
-adds, since `create_submissions()` takes those fields and the POC's payload
-shape uses those names.  Note the ADIF parser arriving in M7 feeds the same
-in-memory form, so this file format is not a throwaway.
+If a batch input is built, it is a JSON array (or JSON Lines file) of objects
+with `my_call`/`their_call`/`band`/`mode`/`utc_time`/`awards`, plus the optional
+`their_band` and `sat`.  The ADIF parser in M7 feeds the same in-memory form.
 
 Blocks: `T30`, `T40`.
 
@@ -601,6 +590,37 @@ Sub-questions and recommendations:
 
 Blocks: `T39`, `T40`, `T41`, and the new cases in `T31`.
 
+### DQ16: Operator control channel and quiescing
+
+Decision: a local control channel rather than another signal.  `Platform` gains
+`install_control_channel()`/`request_control()`: an `AF_UNIX` socket with 0600 on
+POSIX, a current-user named pipe on Windows, line-delimited JSON commands
+(`info`, `verify`, `compact`, `evict`, `export`, `resume`).  `SIGUSR1` stays the
+dump and `SIGINT`/`SIGTERM` the shutdown; `SIGUSR2` is not used.  `store-export`
+quiesces through the channel, copies, and resumes; the timeout is the safety net.
+`store-import` and `store-restore` are standalone.  Details in
+`docs/hash-storage.md` 22.1.
+
+Blocks: `T15`, `T17`, `T42`.
+
+### DQ17: Submission routing in a sharded network
+
+Decision: a submission whose `matchHash` is outside a node's shard is relayed,
+not stored and not acked; the shard's nodes store it and the client's node acks
+it.  Sync is same-shard only, and a request for another shard is
+`ERR_SYNC_UNAVAILABLE`.  There is no `ERR_SHARD_MISMATCH`.  The match hash is in
+the clear, so the check is a 16-bit comparison, not a hidden-field problem.
+
+Blocks: `T20`, `T23`, `T25`.
+
+### DQ18: Checkpoint cadence
+
+Decision: by journal bytes and time: `node.checkpointJournalMiB` (16) or
+`node.checkpointIntervalSec` (300), whichever comes first.  Replay cost is
+proportional to journal bytes; the checkpoint is about 5 MiB.
+
+Blocks: `T16`, `T21`.
+
 ---
 
 ## 6. Task Breakdown
@@ -613,67 +633,99 @@ pieces.
 
 | Id | Task | Depends | Size |
 |----|------|---------|------|
-| DQ1 | Decide the submission message name; record it | - | S |
-| DQ2 | Decide ack granularity, fields, and durability promise | - | S |
-| DQ3 | Decide durability/commit policy for storage | - | S |
-| DQ4 | Finalize the storage record format; fix `hash-storage.md` | - | S |
-| DQ5 | Decide the storage threading model | - | S |
-| DQ6 | Decide the sync ordering and gap-detection scheme | - | M |
-| DQ7 | Decide sync response pagination and budgets | - | S |
-| DQ8 | Write down what a node can and cannot validate | - | S |
-| DQ9 | Decide which anti-spam bounds M5 implements | - | S |
-| DQ10 | Decide per-callsign key location and format | - | S |
-| DQ11 | Decide the client's local submission record (dedup, resume, versioning) | - | M |
-| DQ12 | Decide re-flood and ack scope for synced/relayed submissions | - | S |
-| DQ13 | Decide how inbound application messages reach the client | - | S |
-| DQ14 | Decide the client's local QSO input format | - | S |
+| DQ1 | Decide the submission message name; record it | - | S -- DONE |
+| DQ2 | Decide ack granularity, fields, and durability promise | - | S -- DONE |
+| DQ3 | Decide durability/commit policy for storage | - | S -- DONE |
+| DQ4 | Finalize the storage record format; fix `hash-storage.md` | - | S -- DONE |
+| DQ5 | Decide the storage threading model | - | S -- DONE |
+| DQ6 | Decide the sync ordering and gap-detection scheme | - | M -- DONE |
+| DQ7 | Decide sync response pagination and budgets | - | S -- DONE |
+| DQ8 | Write down what a node can and cannot validate | - | S -- DONE |
+| DQ9 | Decide which anti-spam bounds M5 implements | - | S -- DONE |
+| DQ10 | Decide per-callsign key location and format | - | S -- DONE |
+| DQ11 | Decide the client's local submission record (dedup, resume, versioning) | - | M -- DONE |
+| DQ12 | Decide re-flood and ack scope for synced/relayed submissions | - | S -- DONE |
+| DQ13 | Decide how inbound application messages reach the client | - | S -- DONE |
+| DQ14 | Decide the client's local QSO input format | - | S -- DONE |
 | DQ15 | Decide the crossband and satellite match-string slots, normalization and payload | - | M |
+| DQ16 | Decide the operator control channel and quiescing | - | S -- DONE |
+| DQ17 | Decide submission routing in a sharded network | - | S -- DONE |
+| DQ18 | Decide the checkpoint cadence | - | S -- DONE |
 
-Deliverable for all of Phase 0: `docs/m5-decisions.md` (new), plus edits to
-`protocol.md` and `docs/hash-storage.md` where the decision changes them.  Each
-decision is small enough to be reviewed on its own; a single agent can write all
-of them in one pass and the user can accept or overturn each in the review.
+Deliverable for all of Phase 0: `docs/m5-decisions.md` (new sections appended),
+plus edits to `protocol.md` and `docs/hash-storage.md` where the decision changes
+them.  DQ4-DQ7 and DQ16-DQ18 are recorded there; DQ15 remains open.  Each
+decision is small enough to be reviewed on its own.
 
 ### Phase 1: Library foundations
 
 | Id | Task | Depends | Size |
 |----|------|---------|------|
-| T15 | Platform storage primitives | - | M |
-| T16 | `HashStore`: bucket paths, insert, lookup-list, range iteration, stats | DQ4, T15 | L |
-| T17 | Store worker thread with group commit and async completions | DQ3, DQ5, T16 | M |
+| T15 | Platform storage primitives and control channel | - | L |
+| T16 | `HashTree`: geometry, bucket files, merge, checkpoint/journal, compaction | DQ4, T15 | L |
+| T17 | Control channel and quiesce plumbing in the node | DQ16, T15 | M |
 | T18 | Submission payload structural validation helper | DQ8 | S |
-| T19 | Payload classes: `QsoSubmissionAck`, `QsoSubmissionsReq`, `QsoSubmissionsResp` | DQ1, DQ2, DQ7 | M |
-| T20 | Protocol error numbers and messages for submission and sync | DQ8, DQ9 | S |
-| T21 | Config keys for store, sync, rate limits and callsign keys | DQ9, DQ10 | M |
+| T19 | Payloads: submission ack, sync request and response | DQ1, DQ2, DQ7, DQ17 | M |
+| T20 | Protocol error numbers and messages for submission, sync and quiesce | DQ8, DQ9, DQ16 | S |
+| T21 | Config keys for the store, sync, rate limits and callsign keys | DQ9, DQ10, DQ18 | M |
 | T22 | `OutboundConnectionManager` inbound application message handler | DQ13 | M |
 | T39 | `Qso` crossband/satellite fields, match string and payload | DQ15 | M |
 
 T15 -- `lib/include/Platform.h` plus the four platform implementations and their
-tests.  Needed by the store, and only by the store, so it is a cleanly separable
-change: open-for-append (create parent context if needed), advisory lock and
-unlock, flush to stable storage, file size, truncate to offset, atomic rename,
-remove, and directory listing (name plus type).  Every one of these is
-OS-specific, so per `CLAUDE.md` none of them may appear in `HashStore.cpp` as a
-direct system call.  POSIX implementations are the reference; Windows uses
-`_open`/`_O_APPEND`, `LockFileEx`, `FlushFileBuffers`, `_chsize_s`, `MoveFileEx`
-and `FindFirstFile`.  Tests must be able to run two users concurrently, so use
-`mkstemps()`-style random paths through `libdqvn_testsupport.a`.
+tests.  Needed by the store and the control channel, and only by them, so it is a
+cleanly separable change: open-for-append (creating parent directories), advisory
+lock and unlock, flush to stable storage (checkpoint only), file size, truncate to
+offset, atomic rename, remove, directory listing (name plus type), and the control
+endpoint (`install_control_channel`, `request_control`, and the name derivation:
+`AF_UNIX` socket with 0600 on POSIX, current-user named pipe on Windows).  Every
+one of these is OS-specific, so per `CLAUDE.md` none may appear in `HashTree.cpp`
+as a direct system call.  POSIX implementations are the reference; Windows uses
+`_open`/`_O_APPEND`, `LockFileEx`, `FlushFileBuffers`, `_chsize_s`, `MoveFileEx`,
+`FindFirstFile`, and `CreateNamedPipe`/`ConnectNamedPipe` with a security
+descriptor for the current user.  Tests must run two users concurrently, so use
+`mkstemps()`-style random paths through `libdqvn_testsupport.a`; the socket test
+checks that a second user is refused, and the pipe test checks the ACL.
 
-T16 -- `lib/include/HashStore.h`, `lib/src/HashStore.cpp`, license LGPLv3 only as
-`docs/hash-storage.md` states.  Derive bucket paths from the 32-byte match hash,
-append one JSON line per record with `hash` first, return all records for a hash
-on lookup (DQ4), iterate a byte-prefix range for sync (streaming, callback per
-record, not a vector of everything), repair a partial tail on open, expose counts
-and byte totals for diagnostics, and dedup on the DQ4 key.  Tests:
-`lib/tests/test_hash_store.cpp` -- path derivation including the two bucket bytes,
-insert/lookup round trip, two records under one hash (the match case), duplicate
-rejection, prefix-range iteration and its boundaries, tail repair after a
-simulated crash, permissions of the created directories and files.
+T16 -- `lib/include/HashTree.h`, `lib/src/HashTree.cpp`, license LGPLv3 only as
+`docs/hash-storage.md` states.  The implementation splits into six reviewable
+pieces, T16a-T16f; M5 delivers a-e and 2.0 delivers f:
 
-T17 -- the worker.  Bounded queue, group commit per DQ3, completion posted to an
-`io_context`, orderly shutdown that flushes what is queued.  Test that a
-completion is delivered, that inserts in one window share a commit, and that
-shutdown does not lose queued records.
+- **T16a** geometry and hashing: the 16-bit bucket path (one hex nibble per
+  component, `buckets/a/1/2/f.dqvn`), the leaf digest over `(entry id, stored
+  issuedAt)`, the interior `level`-bound node hash, the empty-subtree table, and
+  the in-memory node table with its 1 MiB bucket-metadata array.
+- **T16b** bucket files: the header (`bk`, `v`, `n`, `d`, `s`), append one JSON
+  line per entry with `hash` first and `msg` stripped to the signed core, lookup
+  returning all entries for a full hash, the same-id merge by greatest
+  `issuedAt` (a rewrite), the DQ2 NACK being the handler's job rather than the
+  store's, torn-tail repair, and the 0755/0644 permissions.
+- **T16c** checkpoint and journal: the `nodes.dqvn` format, the journal record
+  with add/delete/update lists and `committedBytes`, replay, checkpoint ordering
+  (fsync dirty buckets, then checkpoint, rename, truncate), torn-journal rules,
+  the baseline check in both directions, and the policy files' inert M5 state.
+- **T16d** compaction: trigger, temp file + rename, leaf invariance check, and
+  the crash rows of section 19.2.  Eviction proper is M8/M14, not M5.
+- **T16e** sync reads: range iteration (streaming callback, not a vector),
+  per-bucket summaries, level hashes for the compare phase, and the entry merge
+  rule on the receive side.
+- **T16f** shard move and export (Release 2.0): `move_to_root_depth`,
+  `export_shard`, `import_store`, the donation pass, and the protocol tests of
+  section 21.6.
+
+Tests are the files of `docs/hash-storage.md` section 21: `test_hash_tree_hash`,
+`_ops`, `_crash`, `_evict` (M8/M14), `_sync`, `_shard` (2.0), `_platform`, plus
+the model/fuzz tests.  Keep each under 2000 lines; the split above is the
+boundary.
+
+T17 -- the control channel and quiesce plumbing.  The node installs the Platform
+control endpoint and dispatches `info`, `verify`, `compact`, `export` and
+`resume` to the store; `export` quiesces (drain, checkpoint, release
+`writer.lock`, reply `quiesced`), the operator tool copies, and `resume`
+reacquires.  `node.quiesceTimeoutSec` is the safety net, `ERR_STORE_PAUSED` the
+submission answer while paused.  Tests: a request/response round trip, a
+permission check, export/resume with a concurrent submission, and timeout
+resume.  The store does not run on a worker thread (DQ5); this task replaces the
+old "worker with group commit" task.
 
 T18 -- a function that takes a decoded `qsoSubmission_v1` payload and returns a
 human-readable rejection reason or empty, covering exactly the DQ8 list: hash
@@ -685,26 +737,37 @@ accept-the-good case, never only rejections.
 
 T19 -- three new payload subclasses in `Message.h`/`Message.cpp`, registered in
 the `deserialize()` factory, each with `to_json`/`from_json`/`validate` and
-round-trip tests in `lib/tests/test_message_*.cpp`.  Reuse the existing
+round-trip tests in `lib/tests/test_message_*.cpp`: `QsoSubmissionAck`,
+`SubmissionsSyncReq`, `SubmissionsSyncResp`.  The sync pair follows the field
+table of `docs/hash-storage.md` section 13, including the required/optional split
+and the `records` array of full entry lines.  Reuse the existing
 `opt_integer`/required-field helpers so error numbering stays consistent.
 
 T20 -- additions to `ProtocolErrors.h`, `ProtocolErrors.cpp` and the table in
-`protocol.md`, all three in lockstep as `CLAUDE.md` requires.  Suggested
-allocations: 117-121 for submission validation (`ERR_QSO_BAD_HASH`,
-`ERR_QSO_BAD_KEYPART`, `ERR_QSO_BAD_PAYLOAD`, `ERR_QSO_VERSION_UNSUPPORTED`) and
-207-209 for sync (`ERR_SYNC_RANGE_INVALID`, `ERR_SYNC_BUSY`, `ERR_SYNC_UNAVAILABLE`).
-The 100-116 block is full.  A duplicate submission is an ack status, not an error
-(DQ2).
+`protocol.md`, all three in lockstep as `CLAUDE.md` requires.  Allocations:
+117-121 for submission validation (`ERR_QSO_BAD_HASH`, `ERR_QSO_BAD_KEYPART`,
+`ERR_QSO_BAD_PAYLOAD`, `ERR_QSO_VERSION_UNSUPPORTED`, `ERR_QSO_UNKNOWN_KEY`), and
+220-225 for sync and quiesce (`ERR_SYNC_RANGE_INVALID`, `ERR_SYNC_BUSY`,
+`ERR_SYNC_UNAVAILABLE`, `ERR_SYNC_DIVERGED`, `ERR_BUCKET_FULL`,
+`ERR_STORE_PAUSED`).  The 100-116 block is full and `ProtocolErrors.h` is full
+through 206.  There is no `ERR_SHARD_MISMATCH`; a submission for another shard is
+valid and is relayed (DQ17).  A duplicate submission is an ack status, not an
+error (DQ2).
 
 T21 -- `lib/src/config/config-default.jsonc` is the single source of truth for
 defaults (`Config.h` says so explicitly), so every new key is added there first
-and the getters/setters follow the existing patterns: `node.storeDir`
-(default `%%CONFIGDIR%%/store`), `node.storeFlushWindowMs`,
-`node.storeMaxRecordAgeDays` (0 = keep), `node.storeCompactionThreshold`,
+and the getters/setters follow the existing patterns: `node.submissionsDir`
+(`%%CONFIGDIR%%/submissions`), `node.treeCacheMiB` (8),
+`node.bucketIndexCacheMiB` (64), `node.maxEntriesPerBucket` (1000000),
+`node.maxBucketBytes`, `node.checkpointJournalMiB` (16),
+`node.checkpointIntervalSec` (300), `node.storeMinFreeMiB`,
+`node.storeMaxBytes`, `node.storeRetentionDays` (0 = no automatic eviction),
 `node.submissionRateLimit`, `node.syncInterval`, `node.syncMaxRecords`,
-`node.syncMaxBytes`, `client.callsignKeyDir`, `client.submitAckTimeout`,
-`client.submitWindow`.  Tests in `lib/tests/test_config.cpp` cover defaults,
-override, and validation of bad values.
+`node.syncMaxBytes`, `node.syncMaxBuckets` (512), `node.quiesceTimeoutSec` (600),
+`client.callsignKeyDir`, `client.submitAckTimeout`, `client.submitWindow`.
+`storeRetentionDays` is also published in `networkParams` and compared in
+`NetworkParams::compare()` (M8/M14; the field is present but inert in M5).  Tests
+in `lib/tests/test_config.cpp` cover defaults, override, and bad values.
 
 T22 -- the DQ13 callback in `OutboundConnectionManager`, plus whatever TOFU
 lookup and validation the decision calls for, plus tests in
@@ -740,22 +803,26 @@ chain, so it can run alongside T16/T17.
 
 | Id | Task | Depends | Size |
 |----|------|---------|------|
-| T23 | `protocol.md`: ack and sync sections, error table, ack/re-flood rules | DQ1, DQ2, DQ6, DQ7, DQ12, T20 | M |
-| T24 | `docs/hash-storage.md`: rewrite as an implementation spec | DQ3, DQ4, DQ5, DQ9 | M |
+| T23 | `protocol.md`: ack and sync sections, routing, error table | DQ1, DQ2, DQ6, DQ7, DQ12, DQ17, T20 | M |
+| T24 | `docs/hash-storage.md`: rewrite as an implementation spec | DQ3, DQ4, DQ5, DQ9 | M -- DONE |
 | T41 | `proposal.md` Part 4 and `protocol.md`: match-string and payload format | DQ15, T39 | S |
 
-T23 -- new sections for `qsoSubmissionAck_v1`, `qsoSubmissionsReq_v1` and
-`qsoSubmissionsResp_v1` in the same style as the existing ones (semantics line,
-JSON schema with comments, field-by-field notes), the new error numbers in the
-table, and the rules from DQ12 written where a reader will find them.  Also
-record the decided `qsoSubmission_v1` name (DQ1) and the note from DQ8 that the node cannot
-verify the callsign signature at submission time.
+T23 -- new sections for `qsoSubmissionAck_v1`, `submissionsSyncReq_v1` and
+`submissionsSyncResp_v1` in the same style as the existing ones (semantics line,
+JSON schema with comments, required/optional field table), the new error numbers,
+and the rules from DQ12.  Add both sync types to the **one hop** list under
+"Routing semantics and `dest`" and to the node-to-node-only list.  Also record
+the `qsoSubmission_v1` name (DQ1), the DQ8 note that the node cannot verify the
+callsign signature at submission time, and the DQ17 rule that a submission for
+another shard is relayed and not stored or acked.  The field tables are drafted
+in `docs/hash-storage.md` section 13 and can be merged as written.
 
-T24 -- the storage document becomes the thing an implementer works from: no
-remaining FIXMEs, the record format corrected, the dedup key stated, group
-commit described, the worker model noted, compaction and expiry policy written
-down with the config keys that control them, and the sync interaction (which
-fields sync reads) described.
+T24 -- DONE.  `docs/hash-storage.md` is now the implementation spec: tree
+geometry, hashing, bucket and entry format, entry identity and the time
+register, the node table, checkpoint/journal and recovery, compaction, sync and
+its messages, sharding (2.0), deletion policy (M8/M14), the API, operator
+commands, the control channel, sizes, alternatives, prior art and the test
+plan.  No FIXME remains.
 
 T41 -- bring the crypto reference in line with the code as T39 lands it.
 `proposal.md` "Part 4" defines `match_string` in "Hash generation" and repeats
@@ -772,43 +839,58 @@ so either order works.
 
 | Id | Task | Depends | Size |
 |----|------|---------|------|
-| T25 | Accept, validate, store and flood an inbound `qsoSubmission_v1` | DQ8, DQ9, DQ12, T17, T18 | L |
+| T25 | Accept, validate, store and flood an inbound `qsoSubmission_v1` | DQ8, DQ9, DQ12, DQ17, T16, T18 | L |
 | T26 | Ack the submitting client; reject with `error_v1` | DQ2, T19, T20, T25 | M |
-| T27 | Wire the store into the node: startup, config, permissions, diagnostics | T17, T21 | M |
+| T27 | Wire the store into the node: startup, config, permissions, diagnostics | T16, T17, T21 | M |
 | T28 | Node tests: accept, ack, store, restart, duplicate, reject, rate limit | T25, T26, T27 | L |
 
-T25 -- in `node/src/PeerConnection.cpp` the `qsoSubmission_v1` branch grows a local handler
-alongside the existing relay.  Order: structural validation (T18), rate-limit
-check (DQ9), dedup-and-store via the worker, then flood to node peers, and never
-flood a record the store rejected.  The handler needs a callback supplied by the
-node, in the same shape as `relay_callback_`: a `std::function` that takes the
-message and a completion (`std::function<void(SubmissionResult)>`) so the store's
-asynchronous commit can come back and produce the ack.  Client connections are
-never relay targets (already true); node connections get the flood and no ack.
+T25 -- in `node/src/PeerConnection.cpp` the `qsoSubmission_v1` branch grows a
+local handler alongside the existing relay.  Order: structural validation (T18),
+rate-limit check (DQ9), the DQ2 duplicate NACK against the local record,
+`insert_batch()` on the store (`docs/hash-storage.md` 9.5), then flood to node
+peers, and never flood a record the store rejected.  The handler needs a
+callback supplied by the node, in the same shape as `relay_callback_`: a
+`std::function` that takes the message and returns the insertion outcomes; the
+store is synchronous on the io thread (DQ5), so there is no completion future to
+wait for.
 
-T26 -- the ack frame built from the completion, addressed to the client id, sent
-on the connection the submission arrived on.  Guard the case where the
+Two routing rules: a submission whose `matchHash` is outside this node's shard
+(the first 16 bits, in the clear) is relayed and neither stored nor acked
+(DQ17); a submission that arrived over a node connection is stored but never
+acked, whereas one over a client connection is acked by T26.  Client connections
+are never relay targets (already true).
+
+T26 -- the ack frame built from the insertion outcomes and sent on the connection
+the submission arrived on, one ack per frame, `NACK`/`duplicate` for a repeat of
+`(matchHash, revision, fingerprint)` per DQ2.  Guard the case where the
 submission arrived over a node connection (`src` is a node, no ack) and the case
-where the client disconnects before the commit completes (drop the ack, log it).
-Rejections use `send_error_v1` with `inResponseTo` set to the submission's
-`msgId`, which the file already does for other handlers.
+where the client disconnects before the ack is sent (drop it, log it).  A
+rejection uses `send_error_v1` with `inResponseTo` set to the submission's
+`msgId`, as other handlers already do.  While the store is quiesced
+(`ERR_STORE_PAUSED`), the ack is the error, not a success.
 
-T27 -- `node/src/dqvn-node.cpp` builds the store worker, sets `node.storeDir`
-from config, creates the directory tree private to the user, passes the
-submission handler into `TcpServer`/`NodeNodeConnectionManager` (both already
-forward callbacks to their connections), flushes and joins the worker on shutdown
-(including the signal path), and extends `dump_diagnostics()` with store counts,
-file count, bytes, and the largest bucket.  Also handles the "store directory
-unusable" startup failure, which must be fatal and legible.
+T27 -- `node/src/dqvn-node.cpp` constructs the `HashTree`, sets
+`node.submissionsDir` from config, creates the directory tree with the
+documented permissions, installs the control channel and its quiesce handler
+(T17), passes the submission handler into
+`TcpServer`/`NodeNodeConnectionManager` (both already forward callbacks to their
+connections), checkpoints on shutdown (including the signal path), and extends
+`dump_diagnostics()` with record count, bucket count/bytes, largest bucket,
+journal size, repaired tails and epoch.  A store directory that cannot be opened
+is a fatal, legible startup failure.
 
 T28 -- `node/tests/test_node_submission.cpp`, following the existing node test
 harness (`test_node_common.h`), with randomized ports and temp directories.
-Cases: a client submits one QSO (three frames) and gets three acks; the record
-is on disk with the expected `hash` field and bucket path; the same batch re-sent
-is acked as duplicate and adds no lines; a malformed submission (bad hash length,
-bad ciphertext) gets the right `error_v1` and is not stored; a node that receives
-a relayed `qsoSubmission_v1` stores it and does not ack; a submission that trips the rate
-limit gets `ERR_RATE_LIMITED`; a node killed and restarted still has the record.
+Cases: a client submits one QSO (three frames) and gets three acks; the record is
+on disk at the nibble path with the documented `hash`/`submitted`/`msg` line and
+the `msg` has no mutable relay fields; the same batch re-sent is acked as
+duplicate and adds no lines; a malformed submission (bad hash length, bad
+ciphertext) gets the right `error_v1` and is not stored; a relayed
+`qsoSubmission_v1` for this shard is stored and not acked; one for another shard
+is relayed, not stored, not acked; a submission that trips the rate limit gets
+`ERR_RATE_LIMITED`; a second framing of the same award with a later `issuedAt`
+replaces the stored copy (one line remains); a node killed and restarted still
+has the record.
 
 ### Phase 4: Client submission path
 
@@ -816,88 +898,94 @@ limit gets `ERR_RATE_LIMITED`; a node killed and restarted still has the record.
 |----|------|---------|------|
 | T29 | Per-callsign key management command | DQ10, T21 | M |
 | T40 | Client input for the crossband and satellite fields | DQ14, DQ15, T39 | S |
-| T30 | `submit` command: local QSO file, send, await acks, local record | DQ11, DQ14, T19, T22, T29, T40 | L |
+| T30 | `test-submission` send path: auto key, send, acks, local record | DQ11, DQ14, T19, T22, T29, T40 | L |
 | T31 | Client tests for keys, submission, ack wait, resume, local record | T29, T30 | L |
 
 T29 -- `dqvn-client callsign-key --generate --callsign K2CR`, `--list`,
-`--show`, and directory handling, writing the raw 32-byte key file per DQ10 and
-reporting the path.  Also accept `--keyfile` where it exists today so the
-`test-submission` command keeps working, and reuse
-`Platform::make_file_private()`/`file_is_private()` for the permissions check
-(`Config` already uses those for the config file).
+`--show`, and directory handling, writing a PEM private key per DQ10 (not raw
+bytes) and reporting the path.  `--keyfile` changes to parse PEM.  The key is
+selected automatically from `--mycall` and generated on first use.  Reuse
+`Platform::make_file_private()`/`file_is_private()` for the 700 directory and
+files (`Config` already uses those for the config file), and map `/` in a
+callsign to a path-safe character.
 
 T40 -- the client input surface for DQ15's fields.  Add optional `--their-band`
 and `--sat` options to `test-submission` in `client/src/dqvn-client.cpp` and
 pass them to `Qso`, defaulting to "the other station is on the same band" and
-"not a satellite contact".  Define the matching optional `their_band` and `sat`
-members in the DQ14 JSON QSO file and parse them in the `submit` command (T30).
-Do not build the full crossband/satellite operator workflow (ADIF `BAND_RX`/
-`SAT_NAME`, awards, QSL display); that is Release 2.0 and M7.  This is enough to
-create, print and test submissions that use the slots.
+"not a satellite contact".  If a batch QSO file is added later, it carries the
+same optional `their_band` and `sat` members.  Do not build the full
+crossband/satellite operator workflow (ADIF `BAND_RX`/`SAT_NAME`, awards, QSL
+display); that is Release 2.0 and M7.  This is enough to create, print and test
+submissions that use the slots.
 
-T30 -- the `submit` command.  Read the local QSO file (DQ14), build each QSO with
-`Qso::create_submissions()` using the active network's `numBuckets`,
-`bucketSize_min` and `hashProfiles` (the code path `test-submission` already
-uses), wrap each payload in a `Message` with `dest = "*"` and TTL from
-`client.initialTtlMultihop`, send it, wait for the matching ack with
-`client.submitAckTimeout`, and report per-QSO results plus a summary and a
-non-zero exit code when anything went unacknowledged.  Reuse the existing client
-connection path (`test-connection` already discovers a peer, dials, and handles
-disconnects) rather than writing a second one.  The local submission record and
-the resume flow are per DQ11.  `--dry-run` prints the frames.  Progress output
-must be legible for a thousand-QSO batch (a line per N QSOs, not per frame).
+T30 -- M5 uses `test-submission` for a single QSO, per
+`docs/m5-decisions.md` DQ14: the command selects or generates the callsign key
+from `--mycall`, builds the three submissions, sends them, waits for the three
+acks with `client.submitAckTimeout`, and reports the result.  Reuse the existing
+client connection path (`test-connection` already discovers a peer, dials, and
+handles disconnects).  `--dry-run` prints the frames.  The local submission
+record and resume flow are per DQ11 and are the groundwork for the batch `submit`
+command, which is deferred: M5 does not add a QSO batch file or a new `submit`
+command.  If a batch input is added later, progress output must be legible for a
+thousand-QSO batch (a line per N QSOs, not per frame).
 
 T31 -- `client/tests/test_client_submit.cpp` with a fake node socket, in the
 style the existing client tests use (`test_client.cpp` already stands up a fake
-node and reads frames).  Cases: N QSOs produce 3N frames with distinct
-matchHashes and the right TTL and dest; acks are correlated to frames and
-summarized per QSO; an ack that never arrives times out and is reported; a
-re-run after a simulated crash re-sends only the unacknowledged frames; a QSO
-already in the local record is skipped before it is hashed (the test must prove
-the skip, not merely that the frames are not re-sent); a match hash already
-recorded with a changed award object is recorded as a candidate new revision
-rather than silently duplicated; a key generated by `callsign-key` is reused and
-is private; the same key produces byte-identical frames across runs
-(determinism of the match string and hash); and the optional `their_band` and
-`sat` input fields reach the generated submissions -- an ordinary, a crossband
-and a satellite QSO each produce the expected set of match hashes, and the
-crossband contact logged from the opposite perspective produces identical
-hashes.
+node and reads frames).  M5 cases (single QSO per DQ14): one QSO produces three
+frames with distinct match hashes and the right TTL and dest; acks are
+correlated to frames and summarized; an ack that never arrives times out and is
+reported; a key generated by `callsign-key` is reused and is private; the same
+key produces byte-identical frames across runs (determinism of the match string
+and hash); the optional `their_band` and `sat` fields reach the generated
+submissions, and the crossband contact logged from the opposite perspective
+produces identical hashes.
+
+Cases for the deferred batch form, written when it lands: N QSOs produce 3N
+frames; a re-run after a crash re-sends only the unacknowledged frames; a QSO
+already in the local record is skipped before it is hashed (prove the skip, not
+merely that frames are not re-sent); a match hash already recorded with a
+changed award object is a candidate new revision rather than a silent duplicate.
 
 ### Phase 5: Node-to-node synchronization
 
 | Id | Task | Depends | Size |
 |----|------|---------|------|
-| T32 | Sync request handler: range fetch, summary mode, pagination | DQ6, DQ7, DQ9, T16, T17, T19 | L |
-| T33 | Sync driver: on-connect, periodic, gap fill, rate limits | DQ6, DQ12, T32 | L |
-| T34 | Node tests: two-node sync, gap repair, restart, partition convergence, pagination | T32, T33 | L |
+| T32 | Sync handler: probe, level compare, fetch, summary, pagination | DQ6, DQ7, DQ9, T16, T19 | L |
+| T33 | Sync driver: on-connect, periodic, gap fill, merge, rate limits | DQ6, DQ12, T32 | L |
+| T34 | Node tests: two-node sync, gap repair, restart, partition, pagination | T32, T33 | L |
 
-T32 -- a handler in the node for `qsoSubmissionsReq_v1`.  Reads the store through
-the worker (a range scan must not block the io thread), enforces the budget and
-the per-peer sync rate limit, and answers with `qsoSubmissionsResp_v1` carrying
-records and a cursor.  Summary mode answers with per-bucket counts for the range.
-Two records for the same bucket are both sent; the responder does not dedup
-against what the requester may already have.
+T32 -- a handler in the node for `submissionsSyncReq_v1`.  It runs on the io
+thread (DQ5) and answers `probe`, `compare`, `fetch` and `summary` per
+`docs/hash-storage.md` sections 12-13: probe compares roots and, when M8/M14 is
+present, cutoff and policy digest; compare returns the child values the peer
+lacks at a bounded span; fetch streams entries with the request's budgets and a
+cursor; summary returns per-bucket counts and leaf digests.  Enforce the
+per-peer sync rate limit and the same-shard rule (a request for another shard is
+`ERR_SYNC_UNAVAILABLE`).  A response must fit one frame; clamp `maxBytes`
+accordingly.  Two entries for one id are not both sent: the responder sends its
+stored copy and the requester merges by `issuedAt` (section 9.4).
 
 T33 -- the driver.  After a node-to-node connection completes its discovery
-exchange, the connecting node requests a full sync from that peer (`since = 0`
-and a summary pass to catch gaps it was never told about); afterwards each
-connection runs a periodic pass on `node.syncInterval`.  The received records are
-inserted into the store through the dedup path and are *not* re-flooded (DQ12).
-The walk must be restartable: if a connection drops mid-sync, the next pass
-resumes, so the per-peer sync state has to be durable enough to survive a
-reconnect, or cheap enough to start over.  Note that this runs on the io_context
-with the store worker doing the disk work; the driver itself only iterates the
-prefix space `0x00` to `0xFF` and tracks a cursor.
+exchange, the connecting node probes that peer; if the roots differ it descends
+the levels that differ and fetches the buckets, inserting through
+`insert_or_append` with the sync merge rule (a same-id copy with a greater
+`issuedAt` replaces the stored one) and never applying the local DQ2 NACK rule.
+Received records are not re-flooded; the driver starts a pass with the next
+same-shard peer instead (DQ12).  Each connection runs a periodic pass on
+`node.syncInterval`.  Restartable state is `(level, bucketStart, cursor)`, which
+is cheap to recompute from a fresh probe after a reconnect; no durable cursor is
+required because root compare is cheap.  Same-shard only; a peer that does not
+serve the shard is skipped.
 
 T34 -- `node/tests/test_node_sync.cpp`.  Cases: node B starts empty, connects,
-and ends with exactly node A's records; B restarts and does not duplicate
-anything; a record deleted from B's store (simulating loss) is restored by the
-next summary pass; records larger than `maxBytes` still make progress one at a
-time; a response budget stops the walk mid-range and the cursor resumes it
-without skipping or repeating; the summary mode detects a per-bucket count
-difference and the fill request closes it; a partition test where both nodes
-accept different submissions and then reconnect, with both converging; rate
+and ends with exactly node A's records and root; B restarts and does not
+duplicate anything; a record deleted from B's store (simulating loss) is restored
+by the next pass; a difference confined to one subtree is localized without
+walking the rest; a record larger than `maxBytes` still makes progress one at a
+time; a budget stops the walk mid-range and the cursor resumes without skipping
+or repeating; same-id copies merge to the greater `issuedAt`; a partition test
+where both nodes accept different submissions and then reconnect, with both
+converging on the same root; a request for another shard is unavailable; rate
 limiting a peer that asks too often.
 
 ### Phase 6: Hardening, documentation, milestone close
@@ -905,7 +993,8 @@ limiting a peer that asks too often.
 | Id | Task | Depends | Size |
 |----|------|---------|------|
 | T35 | Store operator documentation: layout, backup, restore, compaction | T24, T27 | S |
-| T36 | Cross-platform CI: build and run the new tests on macOS and Windows | T15, T16, T28, T34 | M |
+| T36 | Cross-platform CI: build and run the new tests on macOS and Windows | T15, T16, T17, T28, T34 | M |
+| T42 | `dqvn-node store-*` CLI: info, verify, compact, export, import, restore | T16, T17 | M |
 | T37 | Update `proposal.md` M5 status, `README.md`, `docs/todo.md` | all | S |
 | T38 | Milestone verification: clean build, full test run, end-to-end manual run | all | M |
 
@@ -913,13 +1002,18 @@ T35 -- a short document (extend `docs/hash-storage.md` or add
 `docs/store-operations.md`) covering what an operator needs: where the store
 lives, how to inspect it with standard tools, how to back it up consistently
 while the node runs, how to restore, and what compaction does to a file.
+`docs/hash-storage.md` section 22 already covers the commands, their online
+versus quiesced modes, and the control channel; T35 can focus on worked
+examples and the backup/restore runbook.
 
 T36 -- the local environment is Linux only, so the Windows and macOS work is
 verified by the maintainer running the CI workflow.  Preparation on our side:
 every new Platform primitive has all four implementations, no `#ifdef` outside
 `Platform.cpp` and the test support library, the tests use the test-support
 abstractions (temp dirs, random ports, process control) rather than POSIX calls,
-and the new test files are registered in the per-component Makefiles.  Expect a
+and the new test files are registered in the per-component Makefiles.  The
+control channel needs its own per-OS test (Unix socket permissions versus named
+pipe ACL) and the nibble bucket paths need a Windows long-path case.  Expect a
 round of fixes after the first CI run.
 
 T37 -- mark the completed M5 items in `proposal.md` "Part 10" the way M1-M4 are
@@ -929,10 +1023,25 @@ config keys to any operator-facing documentation.
 
 T38 -- `make clean && make -j8` then `make test`, as `CLAUDE.md` requires on
 every task; in addition, a manual end-to-end run against the `test` network
-configuration: two nodes on one host with different ports and store
-directories, one client submitting a small batch that includes an ordinary, a
-crossband and a satellite QSO, the second node syncing, and a restart of each
-node to confirm persistence.  ASan/UBSan only if asked.
+configuration: two nodes on one host with different ports and submission
+directories, one client submitting an ordinary, a crossband and a satellite QSO,
+the second node syncing (and converging on the same root hash), `store-info`,
+`store-verify` and a quiesced `store-export`/`store-import`, and a restart of
+each node to confirm persistence.  ASan/UBSan only if asked.
+
+T42 -- the `dqvn-node store-*` commands of `docs/hash-storage.md` section 22,
+using the control channel for the online ones and standalone invocations for
+import/restore.  Each command is small; the value is that an operator can
+diagnose a node without a debugger and can back up or restore a store
+consistently.  Tests are `node/tests/test_node_store_cli.cpp` for the channel
+round trips and refusal cases, with the heavy operations covered by T16's
+tests.
+
+Deferred, not M5: the deletion policy (eviction certificates, disqualifications,
+their signed messages and the `dqnv/` files) is stated in `docs/hash-storage.md`
+sections 16 and 22 and recorded as M8/M14 in `docs/m5-decisions.md`.  It is not a
+task in this milestone; M5 ships only `erase()`, compaction, and the inert
+`storeRetentionDays` key.
 
 ---
 
@@ -940,25 +1049,25 @@ node to confirm persistence.  ASan/UBSan only if asked.
 
 ```
 Phase 0 (decisions)
-  DQ1..DQ15   all independent; they gate the code below
+  DQ1..DQ18   independent; DQ15 remains open, the rest gate the code below
 
 Phase 1 (lib)
-  T15 Platform --> T16 HashStore --> T17 worker
+  T15 Platform --> T16 HashTree
+  T15 Platform --> T17 control channel      (needs DQ16)
   T18 validate        (needs DQ8)
-  T19 payloads        (needs DQ1, DQ2, DQ7)
-  T20 errors          (needs DQ8, DQ9)
-  T21 config          (needs DQ9, DQ10)
+  T19 payloads        (needs DQ1, DQ2, DQ7, DQ17)
+  T20 errors          (needs DQ8, DQ9, DQ16)
+  T21 config          (needs DQ9, DQ10, DQ18)
   T22 app-msg hook    (needs DQ13)
   T39 Qso crossband/sat  (needs DQ15; independent of the storage chain)
 
 Phase 2 (docs)
-  T20 --> T23 protocol.md     (also needs DQ1, DQ2, DQ6, DQ7, DQ12)
-  DQ3, DQ4, DQ5, DQ9 --> T24 hash-storage.md
-  DQ15, T39 --> T41 proposal.md/protocol.md match string
+  T20 --> T23 protocol.md     (also needs DQ1, DQ2, DQ6, DQ7, DQ12, DQ17)
+  T24 hash-storage.md         DONE
 
 Phase 3 (node submission)
-  T17, T18 --> T25 --> T26    (T26 also needs T19, T20)
-  T17, T21 --> T27
+  T16, T18 --> T25 --> T26    (T26 also needs T19, T20)
+  T16, T17, T21 --> T27
   T25, T26, T27 --> T28
 
 Phase 4 (client submission)
@@ -967,11 +1076,12 @@ Phase 4 (client submission)
   T29, T30 --> T31
 
 Phase 5 (sync)
-  T16, T17, T19 --> T32 --> T33 --> T34
+  T16, T19 --> T32 --> T33 --> T34
 
 Phase 6 (close)
   T24, T27 --> T35
-  T15, T16, T28, T34 --> T36
+  T16, T17 --> T42
+  T15, T16, T17, T28, T34 --> T36
   everything --> T37, T38
 ```
 
@@ -982,15 +1092,16 @@ Phase 6 (close)
 The decisions gate the code, so they come first, but they are small writing
 tasks and can all be produced in one pass for a single review.
 
-1. **Batch A -- decisions.** DQ1 to DQ15, producing `docs/m5-decisions.md`.  DQ6
-   (sync ordering) and DQ15 (match-string slots) need real thought; the rest
-   are an hour's reading.
+1. **Batch A -- decisions.** DQ1 to DQ18, producing `docs/m5-decisions.md`.
+   DQ4, DQ6 and DQ15 need real thought; the rest are an hour's reading.  DQ4,
+   DQ6, DQ7, DQ16, DQ17 and DQ18 are now recorded; DQ15 remains open.
 2. **Batch B -- independent library work, in parallel.** T15 (Platform) is on the
    critical path for the store and should start first.  T18, T19, T20, T21, T22
    and T39 touch different files and can proceed alongside it.  T15 then T16
-   then T17 is a serial chain that only one worker should hold.
-3. **Batch C -- documents.** T23, T24 and T41 follow the decisions and the error
-   numbers; they can be written while T16/T17 are in progress.
+   (the six pieces described under T16) is the serial chain; T17 (control channel)
+   branches from T15 and can run beside T16.
+3. **Batch C -- documents.** T23 and T41 follow the decisions and the error
+   numbers; T24 is done.  T23 can be written while T16 is in progress.
 4. **Batch D -- node submission path.** T25, T26, T27 then T28.  This is the
    first user-visible slice: a client-less test can already submit by hand.
 5. **Batch E -- client path.** T29, then T40, then T30, then T31, after T22
@@ -1012,11 +1123,18 @@ New test files:
 
 | File | Covers |
 |------|--------|
-| `lib/tests/test_hash_store.cpp` | T16, T17 |
+| `lib/tests/test_hash_tree_hash.cpp` | T16a: geometry, digests, empty table |
+| `lib/tests/test_hash_tree_ops.cpp` | T16b: insert, merge, lookup, line shape |
+| `lib/tests/test_hash_tree_crash.cpp` | T16c: replay, baselines, torn tails |
+| `lib/tests/test_hash_tree_sync.cpp` | T16e, T32: probes, compare, fetch, merge |
+| `lib/tests/test_hash_tree_platform.cpp` | T15, T16: paths, modes, locking, channel |
+| `lib/tests/test_hash_tree_shard.cpp` | T16f, Release 2.0 |
+| `lib/tests/test_hash_tree_evict.cpp` | T16d eviction, M8/M14 |
 | `lib/tests/test_message_ack_sync.cpp` | T19 |
 | `lib/tests/test_qso_submission_validation.cpp` | T18 |
 | `node/tests/test_node_submission.cpp` | T25, T26, T27, T28 |
 | `node/tests/test_node_sync.cpp` | T32, T33, T34 |
+| `node/tests/test_node_store_cli.cpp` | T17, T42 |
 | `client/tests/test_client_submit.cpp` | T29, T30, T31, T40 |
 
 Additions to existing files: `lib/tests/test_config.cpp` (T21),
@@ -1040,39 +1158,45 @@ easy to miss:
   `make test`), not only at the end.
 
 The end-to-end case that must exist somewhere before the milestone closes: two
-nodes, one client, a batch of QSOs that includes a crossband and a satellite
-contact, a full sync, and a restart of every process with the state intact.
+nodes, one client submitting an ordinary, a crossband and a satellite QSO (one at
+a time via `test-submission`, per DQ14), a full sync with equal roots, an export
+and import, and a restart of every process with the state intact.
 
 ---
 
 ## 10. Risks
 
-1. **Sync design is the open-ended part.**  DQ6 has the most uncertainty and the
-   most ways to be subtly wrong (a lost record that no summary notices, a walk
-   that skips a bucket at a boundary).  Mitigation: decide DQ6 before T32, keep
-   the summary cheap and the cursor explicit, and make T34 include a partition
-   case rather than only the happy path.
-2. **The store is the first stateful component.**  Every other part of the system
-   so far is in-memory and restartable.  Crash safety, permissions, concurrency
-   and compaction are new ground; T16 and T17 carry that risk.  Mitigation: the
-   tail-repair test, the restart test in T28, and a review of the file-locking
-   and directory-permission decisions in DQ4.
-3. **Write amplification and disk growth.**  Three records per QSO, each a full
-   signed message at roughly 2 KB, means roughly 6 KB per contact before
-   overhead.  With no expiry enacted (DQ9) the store only grows.  Mitigation:
-   record the growth rate in T24, ship the size cap and age keys in T21 even if
-   disabled, and revisit in M14 as `proposal.md` already plans.
-4. **Windows portability of the store.**  `flock`, `fdatasync`, `O_APPEND` and
-   atomic rename all differ.  Mitigation: T15 exists precisely so this is one
-   contained task with tests, and T36 gives it a CI run; but expect a fix round.
+1. **Sync convergence is the open-ended part.**  The Merkle design removes the
+   cursor problems, but it has its own subtle failures: a comparison that mixes
+   epochs, a fetch that re-sends a rejected entry, a same-id merge that picks the
+   wrong time, or a partition where one side evicted what the other kept.
+   Mitigation: T34's partition and time-register cases, the model/fuzz tests of
+   `docs/hash-storage.md` 21.8, and keeping the merge rule (greatest signed
+   `issuedAt`) in one function used by both the store and sync.
+2. **The store is the first stateful component.**  Every other part of the
+   system so far is in-memory and restartable.  Crash safety, permissions,
+   concurrency and compaction are new ground; T16a-T16e carry that risk.
+   Mitigation: the section 21 crash matrix, the restart case in T28, and a review
+   of the baseline and seal rules in DQ4.
+3. **Disk growth.**  One submitting side of a QSO is three records at roughly
+   1 KB each; a completed QSO is six.  With no automatic eviction in M5 (DQ9,
+   `storeRetentionDays` 0) the store only grows, and a re-asserted record can
+   extend its life.  Mitigation: `node.storeMaxBytes` and the free-space guard
+   are live in M5, the size table is in `docs/hash-storage.md` section 18, and
+   M14 turns on the retention the storage already supports.
+4. **Windows portability of the store and the channel.**  `flock`,
+   `LockFileEx`, `fdatasync`, `O_APPEND`, atomic rename, `AF_UNIX` and the
+   nibble paths all differ.  Mitigation: T15 is one contained task with tests and
+   T36 a CI run; expect a fix round.
 5. **Client throughput.**  Hashing dominates a large batch (about 250 ms per hash,
-   750 ms per QSO, so 12.5 minutes for a thousand QSOs).  That is a design
-   property, not a bug, but it makes ack waiting, spooling and progress output
-   (T30) matter much more than they would otherwise.  Mitigation: hash and send
-   in a pipeline so hashing and network round trips overlap, and make the spool
-   the default rather than an option.
+   750 ms per QSO, so 12.5 minutes for a thousand QSOs).  M5 submits one QSO from
+   `test-submission` (DQ14), so this does not bite yet, but it is the reason the
+   local submission record and the ack-wait path land in M5: a future batch
+   `submit` command needs them, and retrofitting them later is worse.  Mitigation:
+   keep hashing and the wire path separable, and record the throughput figure in
+   the T35 operator notes.
 6. **Scope creep into M6.**  Once records are stored, collision detection is
-   tempting.  Mitigation: `HashStore::lookup()` returning a list is the only
+   tempting.  Mitigation: `HashTree::lookup()` returning a list is the only
    thing M5 owes M6; the match itself, decryption and QSL generation stay out.
 7. **Match-string asymmetry.**  The new slots are the one change in M5 that can
    silently prevent every match: if one station maps its band to the wrong slot,
@@ -1086,16 +1210,22 @@ contact, a full sync, and a restart of every process with the state intact.
 
 ## 11. Documentation To Update
 
-- `protocol.md`: `qsoSubmissionAck_v1`, `qsoSubmissionsReq_v1`,
-  `qsoSubmissionsResp_v1`, error-number table, ack and re-flood semantics (T23);
-  the `qsoSubmission_v1` payload's `sat` field and the crossband meaning of `band` (T41).
+- `protocol.md`: `qsoSubmissionAck_v1`, `submissionsSyncReq_v1`,
+  `submissionsSyncResp_v1`, their one-hop routing entries, the error-number
+  table, ack and re-flood semantics, and the shard-relay rule (T23); the
+  `qsoSubmission_v1` payload's `sat` field and the crossband meaning of `band`
+  (T41).
 - `docs/hash-storage.md`: implementation spec, no FIXMEs, corrected record
-  format and dedup key (T24), operator notes (T35).
-- `docs/m5-decisions.md`: new, one section per DQ.
+  format, entry identity and sync (T24, done), operator notes and control
+  channel (T35).
+- `docs/m5-decisions.md`: the new final sections for DQ4, DQ6, DQ7, DQ16, DQ17
+  and DQ18, appended; DQ15 remains open.
 - `docs/todo.md`: close the questions DQ8, DQ9 and DQ12 answer; add the ones they
   raise, including the satellite-name alias table left to M7 (DQ15).
 - `lib/src/config/config-default.jsonc`: commented defaults for every new key
-  (T21), which is also where an operator reads them.
+  (T21), which is also where an operator reads them, including
+  `node.submissionsDir`, `node.checkpointJournalMiB` and
+  `node.quiesceTimeoutSec`.
 - `proposal.md`: Part 4 "Hash generation" and "Normalization" show the
   seven-field match string and the satellite/crossband rules (T41); M5 status at
   close (T37).
@@ -1106,17 +1236,23 @@ contact, a full sync, and a restart of every process with the state intact.
 
 ## 12. Milestone Exit Checklist
 
-- [ ] Every DQ has a written decision, and the code matches it.
-- [ ] `protocol.md`, `ProtocolErrors.cpp` and the error table agree.
+- [ ] Every DQ needed by M5 has a written decision, and the code matches it
+      (DQ15 is tracked as open).
+- [ ] `protocol.md`, `ProtocolErrors.cpp` and the error table agree, with no
+      `ERR_SHARD_MISMATCH` and the sync types in the one-hop list.
 - [ ] `docs/hash-storage.md` has no FIXME left.
-- [ ] A client submits a batch from a local file; every frame is acknowledged.
-- [ ] The records are on disk in the documented layout, with the documented
-      permissions.
+- [ ] A client submits a QSO with `test-submission`; every frame is acknowledged.
+- [ ] The records are on disk under `submissions/buckets/` at the nibble path,
+      in the documented line format, with 0755/0644 permissions.
 - [ ] A restarted node still has them.
-- [ ] A second node syncs to the same set, and repairs a deliberately deleted
-      record on the next pass.
-- [ ] A duplicate submission is acknowledged as duplicate and adds no records.
+- [ ] A second node syncs to the same set, reports the same root hash, and
+      repairs a deliberately deleted record on the next pass.
+- [ ] A submission for another shard is relayed but not stored or acked.
+- [ ] A duplicate submission is acknowledged as duplicate and adds no records;
+      a later reframing of the same award replaces the stored copy (one line).
 - [ ] Malformed submissions are rejected with the documented error numbers.
+- [ ] The control channel answers `info`/`verify`, and a quiesced
+      `store-export` followed by `store-import` verifies clean.
 - [ ] An ordinary, a crossband and a satellite QSO each produce the fixed
       seven-field match string; the same contact logged by either station
       produces byte-identical strings, and each matches end to end.
@@ -1145,7 +1281,7 @@ working through this plan:
 - Exceptions for error cases only, never for expected runtime conditions, and
   never on a hot path.
 - Lambdas only where a named helper or a member function of similar size would
-  be worse; the store worker and the sync walk should prefer named functions.
+  be worse; the store mutator and the sync walk should prefer named functions.
 - Protocol errors are added to `ProtocolErrors.h` and kept in sync with
   `protocol.md` and its table.
 - No `<details>`/`<summary>` in prose intended for the user.
