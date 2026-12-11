@@ -406,6 +406,12 @@ OutboundConnectionManager::set_disconnect_handler(DisconnectHandler handler)
 }
 
 void
+OutboundConnectionManager::set_message_handler(MessageHandler handler)
+{
+    message_handler_ = std::move(handler);
+}
+
+void
 OutboundConnectionManager::set_write_limits(std::size_t max_bytes,
                                             std::size_t max_frames)
 {
@@ -1322,6 +1328,15 @@ OutboundConnectionManager::create_established_handler()
     established_handler_->set_subscribe_resp_handler(
         std::bind(&OutboundConnectionManager::handle_subscribe_resp, this,
                   std::placeholders::_1));
+    // With no owner callback there is nothing to deliver the application
+    // messages to, and the shared handler must keep reporting the types it has
+    // no handler for as ERR_UNEXPECTED_MSG_TYPE.  The owner sets the callback
+    // before start(), so this decision is final for the connection.
+    if (message_handler_) {
+        established_handler_->set_application_message_handler(
+            std::bind(&OutboundConnectionManager::deliver_application_message, this,
+                      std::placeholders::_1));
+    }
 }
 
 void
@@ -1341,6 +1356,29 @@ OutboundConnectionManager::relay_prepared(const Message& msg)
     // contains whatever it throws.
     if (relay_callback_)
         relay_callback_(msg);
+}
+
+void
+OutboundConnectionManager::deliver_application_message(const Message& msg)
+{
+    // The shared handler has validated and recorded the message, and done the
+    // connection's own handling for it, so this is the owner's turn.  It runs
+    // inside the read handler: an owner callback that throws must not reach the
+    // event loop, and the connection is kept either way (the frame is not the
+    // peer's fault, and it has already been acted on).
+    if (!message_handler_)
+        return;
+    try {
+        message_handler_(msg);
+    } catch (const std::exception& e) {
+        Log::error() << "outbound connection manager: the owner's message "
+                        "handler threw handling " << msg.header().msgType << " "
+                     << msg.header().msgId << ": " << sanitize_utf8(e.what());
+    } catch (...) {
+        Log::error() << "outbound connection manager: the owner's message "
+                        "handler threw an unknown exception handling "
+                     << msg.header().msgType << " " << msg.header().msgId;
+    }
 }
 
 void

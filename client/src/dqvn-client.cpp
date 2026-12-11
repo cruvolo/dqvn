@@ -458,6 +458,101 @@ test_connection_option_names()
     return names;
 }
 
+// ---------------------------------------------------------------------------
+// Inbound application messages
+// ---------------------------------------------------------------------------
+// The connection manager hands the client every validated application message
+// the connection itself has no use for (see
+// OutboundConnectionManager::set_message_handler).  One handler per message
+// type the client expects to receive lives here, and handle_inbound_message()
+// is the dispatcher installed on the manager.
+//
+// The bodies are stubs for M5: qsoSubmissionAck_v1 is filled in by T30 (the
+// send-and-wait path, DQ2/DQ11), and the rest wait for the milestone that
+// consumes them.  Each already logs what arrived, so a run shows the message
+// reached its handler.
+
+// TODO(T30): correlate a qsoSubmissionAck_v1 with the qsoSubmission_v1 frame it
+// answers (inResponseTo), collect one result per QSO, and record it locally per
+// DQ11.
+void
+handle_qso_submission_ack(const dqvn::Message& msg)
+{
+    const auto& ack = static_cast<const dqvn::QsoSubmissionAckPayload&>(msg.payload());
+    Log::info() << "inbound qsoSubmissionAck_v1 " << msg.header().msgId
+                << ": state=" << ack.state << " status=" << ack.status
+                << " inResponseTo=" << ack.inResponseTo
+                << " matchHash=" << ack.matchHash;
+}
+
+// TODO: an error_v1 is the node's refusal of a request -- a submission per
+// DQ2, and whatever T23 defines after it.  Report it to the operator and, when
+// it answers a submission, fail that submission's wait.
+void
+handle_error(const dqvn::Message& msg)
+{
+    const auto& err = static_cast<const dqvn::ErrorPayload&>(msg.payload());
+    Log::warn() << "inbound error_v1 " << msg.header().msgId
+                << ": errorNum=" << err.errorNum
+                << " inResponseTo=" << err.inResponseTo
+                << " errorMsg=\"" << dqvn::sanitize_utf8(err.errorMsg) << "\"";
+}
+
+// TODO: compare the callsigns the node confirms with what the client asked for
+// (the connection manager logs its own comparison) and report the subscription
+// outcome for the subscribe command.
+void
+handle_subscribe_resp(const dqvn::Message& msg)
+{
+    const auto& resp = static_cast<const dqvn::SubscribeRespPayload&>(msg.payload());
+    Log::info() << "inbound subscribeResp_v1 " << msg.header().msgId << ": "
+                << resp.callsigns.size() << " pattern(s) confirmed";
+}
+
+// TODO: a qsl_v1 is the match notice the subscription exists for.  Decode it,
+// verify it against the callsign signing key it names, and record or display
+// the QSL.
+void
+handle_qsl(const dqvn::Message& msg)
+{
+    Log::info() << "inbound qsl_v1 " << msg.header().msgId << " from "
+                << msg.header().src;
+}
+
+// TODO: cache a callsign signing key the client learns (a peer's, or its own
+// echoed back) so a later qsoSubmission_v1 or qsl_v1 can be resolved to the key
+// it names.
+void
+handle_callsign_signing_key(const dqvn::Message& msg)
+{
+    Log::info() << "inbound callsignSigningKey_v1 " << msg.header().msgId
+                << " from " << msg.header().src;
+}
+
+// Dispatch one inbound application message by type.  A type the client does not
+// expect is logged and dropped: the connection manager refuses at the wire
+// level the types that are wrong for this kind of connection, so this can only
+// be a type this client version does not handle.
+void
+handle_inbound_message(const dqvn::Message& msg)
+{
+    const std::string& type = msg.header().msgType;
+    if (type == "qsoSubmissionAck_v1") {
+        handle_qso_submission_ack(msg);
+    } else if (type == "error_v1") {
+        handle_error(msg);
+    } else if (type == "subscribeResp_v1") {
+        handle_subscribe_resp(msg);
+    } else if (type == "qsl_v1") {
+        handle_qsl(msg);
+    } else if (type == "callsignSigningKey_v1") {
+        handle_callsign_signing_key(msg);
+    } else {
+        Log::debug() << "client: unhandled inbound message type " << type
+                     << " " << msg.header().msgId;
+    }
+}
+
 // The "test-connection" command: check the peer cache for a successful
 // connection; if none exists (or --discovery is given), run all three peer
 // discovery sources (DNS, fallback seeds, IRC) to prime the cache, then use
@@ -535,6 +630,10 @@ test_connection_command(const po::variables_map& vm,
     mgr->set_write_limits(
         static_cast<std::size_t>(cfg.client_write_queue_max_bytes()),
         static_cast<std::size_t>(cfg.client_write_queue_max_frames()));
+
+    // Inbound application messages (acks, errors, subscription responses) are
+    // the client's to act on; the manager delivers them on the io thread.
+    mgr->set_message_handler(handle_inbound_message);
 
     const uint32_t max_retries = static_cast<uint32_t>(cfg.client_max_retries());
     const int tcp_timeout = cfg.client_tcp_timeout();

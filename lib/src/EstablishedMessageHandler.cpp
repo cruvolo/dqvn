@@ -65,6 +65,12 @@ EstablishedMessageHandler::set_subscribe_resp_handler(TypedHandler handler)
 }
 
 void
+EstablishedMessageHandler::set_application_message_handler(TypedHandler handler)
+{
+    application_message_handler_ = std::move(handler);
+}
+
+void
 EstablishedMessageHandler::reply_error(const std::string& offending_type,
                                        const std::string& in_response_to,
                                        int error_num,
@@ -348,17 +354,30 @@ EstablishedMessageHandler::dispatch(const Message& msg, const std::string& /*fra
     if (msg_type == "goodbye_v1")
         return handle_goodbye(msg);
     if (msg_type == "error_v1")
-        return handle_error(msg);
-    if (msg_type == "qsoSubmission_v1" || msg_type == "qsl_v1" || msg_type == "callsignSigningKey_v1")
+        return deliver_application(msg, handle_error(msg));
+    if (msg_type == "qsoSubmission_v1")
         return handle_relayable(msg);
+    if (msg_type == "qsl_v1" || msg_type == "callsignSigningKey_v1")
+        return deliver_application(msg, handle_relayable(msg));
     if (msg_type == "nodeDiscoveryReq_v1")
         return run_typed(node_discovery_req_handler_, msg, msg_type);
     if (msg_type == "nodeDiscoveryResp_v1")
         return run_typed(node_discovery_resp_handler_, msg, msg_type);
     if (msg_type == "subscribeReq_v1")
         return run_typed(subscribe_req_handler_, msg, msg_type);
-    if (msg_type == "subscribeResp_v1")
-        return run_typed(subscribe_resp_handler_, msg, msg_type);
+    if (msg_type == "subscribeResp_v1") {
+        // With no role handler installed the response has no connection-level
+        // meaning, so it is an application message outright; otherwise the
+        // connection's comparison runs first and the owner sees it after.
+        if (!subscribe_resp_handler_)
+            return run_typed(application_message_handler_, msg, msg_type);
+        return deliver_application(
+            msg, run_typed(subscribe_resp_handler_, msg, msg_type));
+    }
+    if (msg_type == "qsoSubmissionAck_v1"
+        || msg_type == "submissionsSyncReq_v1"
+        || msg_type == "submissionsSyncResp_v1")
+        return run_typed(application_message_handler_, msg, msg_type);
 
     // A known type used in the wrong context (a hello on an established link, a
     // discovery response arriving at a listener, and so on).  A genuinely
@@ -389,6 +408,33 @@ EstablishedMessageHandler::run_typed(const TypedHandler& handler,
             "error handling " + msg_type + ": " + failure.message);
     }
     return FrameDisposition::keep_open;
+}
+
+FrameDisposition
+EstablishedMessageHandler::deliver_application(const Message& msg,
+                                               FrameDisposition disposition)
+{
+    // The connection's own handling runs first.  If it sent an error_v1 or
+    // decided that the connection must go, the owner is not given the message:
+    // there is nothing for it to act on that the peer has not already been
+    // told.  A type with no connection-level handling of its own is dispatched
+    // straight to the application handler instead (see dispatch()).
+    if (disposition != FrameDisposition::keep_open)
+        return disposition;
+    if (!application_message_handler_)
+        return disposition;
+
+    HandlerFailure failure;
+    if (run_message_handler(context_ + ": error handling " + msg.header().msgType,
+                            application_message_handler_, msg, failure)) {
+        // The owner's callback is not the protocol peer, so a failure in it
+        // says nothing about the frame.  run_message_handler() has logged it;
+        // the message is dropped and the connection is kept, rather than
+        // answering the peer for the owner's fault.
+        Log::debug() << context_ << ": application handler failed for "
+                     << msg.header().msgType << "; message not delivered";
+    }
+    return disposition;
 }
 
 FrameDisposition

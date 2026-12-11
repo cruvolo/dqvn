@@ -77,6 +77,17 @@ namespace dqvn
 // responses are consumed by the dialing side -- are installed as callbacks;
 // a type with no handler installed is reported as ERR_UNEXPECTED_MSG_TYPE
 // (206), which is what "valid type, wrong kind of connection" means (task 12).
+//
+// Application messages -- the ones the owner above the connection must act on
+// rather than the connection itself -- are delivered to an application message
+// handler when one is installed: qsoSubmissionAck_v1, error_v1,
+// subscribeResp_v1, qsl_v1, callsignSigningKey_v1, submissionsSyncReq_v1 and
+// submissionsSyncResp_v1.  The handler runs after the connection has done
+// whatever it owes the message (an error_v1 and a subscribeResp_v1 are logged
+// or compared, a broadcast is relayed), so it sees the validated original, not
+// the relayed copy.  With none installed, qsoSubmissionAck_v1 and the sync
+// messages are reported as ERR_UNEXPECTED_MSG_TYPE and the others keep their
+// existing behavior.
 
 // What the caller's read loop should do after handle_frame() has processed one
 // frame.
@@ -177,6 +188,15 @@ public:
     void set_subscribe_req_handler(TypedHandler handler);
     void set_subscribe_resp_handler(TypedHandler handler);
 
+    // Install the handler for the application messages the owner consumes (see
+    // the class comment).  It runs once the frame has been validated, recorded
+    // and the connection's own handling for it has finished.  For
+    // qsoSubmissionAck_v1 and the submissionsSync messages it is the only
+    // handler: with none installed those types are reported as
+    // ERR_UNEXPECTED_MSG_TYPE.  An exception it throws is classified by
+    // run_message_handler, like every other TypedHandler.
+    void set_application_message_handler(TypedHandler handler);
+
     // Process one complete frame (one line, LF already stripped).  Returns what
     // the caller's read loop should do.  Never throws: every failure is turned
     // into the reply/close policy above.
@@ -217,6 +237,13 @@ private:
     FrameDisposition handle_error(const Message& msg);
     FrameDisposition handle_relayable(const Message& msg);
 
+    // Hand `msg` to the application message handler, if one is installed and
+    // `disposition` left the connection usable.  Used where the connection has
+    // its own handling to do first; the types with no connection-level handling
+    // are dispatched to the application handler directly.
+    FrameDisposition deliver_application(const Message& msg,
+                                         FrameDisposition disposition);
+
     // Run one role-specific handler, classifying whatever it throws, or report
     // ERR_UNEXPECTED_MSG_TYPE when none is installed.
     FrameDisposition run_typed(const TypedHandler& handler,
@@ -253,6 +280,7 @@ private:
     TypedHandler node_discovery_resp_handler_;
     TypedHandler subscribe_req_handler_;
     TypedHandler subscribe_resp_handler_;
+    TypedHandler application_message_handler_;
 };
 
 } // namespace dqvn

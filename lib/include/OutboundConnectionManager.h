@@ -134,6 +134,23 @@ public:
     // ConnectHandler reports that outcome instead.
     using DisconnectHandler = std::function<void(const std::string& reason)>;
 
+    // Callback invoked for an application message received on the established
+    // connection that the connection has no further use for, after the manager
+    // has validated it as far as the connection can (signature, timestamps,
+    // ttl, nonce, payload, routing) and recorded it.  The types delivered are
+    // qsoSubmissionAck_v1, error_v1, subscribeResp_v1, qsl_v1,
+    // callsignSigningKey_v1, submissionsSyncReq_v1 and
+    // submissionsSyncResp_v1 (see EstablishedMessageHandler); a message that
+    // failed validation never reaches it.  The message is borrowed for the
+    // duration of the call.
+    //
+    // It runs on the io_context thread inside the read handler, so it must not
+    // block; an exception it throws is caught and logged, and the connection is
+    // kept.  Must be set before start(); the default is no callback, in which
+    // case qsoSubmissionAck_v1 and the sync messages are reported to the peer
+    // as ERR_UNEXPECTED_MSG_TYPE.
+    using MessageHandler = std::function<void(const Message& msg)>;
+
     // Construct a manager that will operate on `io` and read peers from
     // `cache` under `network`.  No connection attempts are made until
     // start() is called.
@@ -211,6 +228,11 @@ public:
     // DisconnectHandler).  Must be set before start(); the default is no
     // callback.
     void set_disconnect_handler(DisconnectHandler handler);
+
+    // Set the callback invoked for the application messages the connection has
+    // no further use for (see MessageHandler).  Must be set before start(); the
+    // default is no callback.
+    void set_message_handler(MessageHandler handler);
 
     // Callback type for relaying a broadcast message received on this
     // connection to the node's other connections.  Mirrors the inbound
@@ -419,6 +441,12 @@ private:
     // relay callback.
     void relay_prepared(const Message& msg);
 
+    // Hand an application message the shared handler accepted to the owner's
+    // message handler (see MessageHandler).  Used as the
+    // EstablishedMessageHandler application message callback; contains whatever
+    // the callback throws so it cannot reach the event loop.
+    void deliver_application_message(const Message& msg);
+
     // Handle a nodeDiscoveryResp_v1 message: decode the payload and merge peer
     // information into the PeerCache (addressable peers and identity-only
     // records).  An address already cached keeps what it has and gains the
@@ -560,6 +588,7 @@ private:
     ConnectHandler handler_;
     DisconnectHandler disconnect_handler_;
     RelayCallback relay_callback_;
+    MessageHandler message_handler_;
     NodeDiscoveryRespHandler node_discovery_resp_handler_;
     OriginatorKeyLookup originator_key_lookup_;
     OriginatorKeyInvalidHandler originator_key_invalid_handler_;

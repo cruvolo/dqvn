@@ -231,6 +231,7 @@ class OutboundValidationSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNonObjectFrameAbortsConnection);
     CPPUNIT_TEST(testOriginatorPubkeyDispatchesOnNamespace);
     CPPUNIT_TEST(testDestPolicyRejectedOnReceive);
+    CPPUNIT_TEST(testApplicationMessageReachesHandler);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -244,6 +245,7 @@ public:
     void testNonObjectFrameAbortsConnection();
     void testOriginatorPubkeyDispatchesOnNamespace();
     void testDestPolicyRejectedOnReceive();
+    void testApplicationMessageReachesHandler();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundValidationSuite);
@@ -1092,6 +1094,179 @@ OutboundValidationSuite::testDestPolicyRejectedOnReceive()
     CPPUNIT_ASSERT_EQUAL_MESSAGE(
         "a one-hop message addressed elsewhere must be refused with ERR_ID_INVALID",
         static_cast<int>(ERR_ID_INVALID), error_num.load());
+
+    mgr->stop();
+    listener.acceptor().close();
+}
+
+// A validated application message the connection has no further use for is
+// handed to the owner's message handler, and only then: the manager's own
+// handling for a type (an error_v1 is logged, a subscribeResp_v1 is compared)
+// runs first, but the owner still receives the message.  Nothing is answered on
+// the wire.  Without a handler the application-only types would be refused as
+// ERR_UNEXPECTED_MSG_TYPE, which is what this callback exists to avoid.
+void
+OutboundValidationSuite::testApplicationMessageReachesHandler()
+{
+    using namespace dqvn;
+
+    LoopbackListener listener;
+
+    // The fake peer is a node; its identity signs every message it sends.
+    ComponentState server_state = make_state("N_applicationmsgserver");
+
+    // What the owner's handler saw, written on the io thread and read after
+    // io.run() returns.
+    std::mutex delivered_mutex;
+    std::vector<std::string> delivered_types;
+    std::string ack_in_response_to;
+    std::string ack_state;
+    std::string ack_status;
+    std::string error_in_response_to;
+    int error_num = -1;
+    std::size_t subscribe_patterns = 0;
+
+    // Whether the peer's socket got any reply at all.  None of the three
+    // messages is answered, so a reply would be the manager talking back.
+    std::atomic<bool> got_reply(false);
+
+    JoiningThread server_thread(
+        [&listener, &server_state, &got_reply]() {
+            using namespace dqvn;
+
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(listener.io());
+            listener.acceptor().accept(sock, ec);
+            if (ec)
+                return;
+
+            // Complete the handshake and learn the connecting client's id,
+            // which every reply below must name in dest.
+            std::string client_id;
+            if (!serve_hello(sock, server_state, &client_id))
+                return;
+
+            // A match hash is the URL-safe base64 of a 32-byte hash.
+            std::vector<uint8_t> hash_bytes(32);
+            for (std::size_t i = 0; i < hash_bytes.size(); ++i)
+                hash_bytes[i] = static_cast<uint8_t>(i);
+
+            auto ack = std::make_unique<QsoSubmissionAckPayload>();
+            ack->inResponseTo = "submission-frame-1";
+            ack->matchHash = Base64::encode_urlsafe(hash_bytes);
+            ack->state = "ACK";
+            ack->status = "Success";
+            ack->storedAt = now();
+            boost::asio::write(
+                sock,
+                boost::asio::buffer(
+                    Message(std::move(ack), server_state, client_id).serialize()),
+                ec);
+            if (ec)
+                return;
+
+            auto err = std::make_unique<ErrorPayload>();
+            err->origin = server_state.id();
+            err->inResponseTo = "request-frame-1";
+            err->errorNum = ERR_RATE_LIMITED;
+            err->errorMsg = "rate limited";
+            boost::asio::write(
+                sock,
+                boost::asio::buffer(
+                    Message(std::move(err), server_state, client_id).serialize()),
+                ec);
+            if (ec)
+                return;
+
+            auto sub = std::make_unique<SubscribeRespPayload>();
+            sub->callsigns.push_back("K2CR/*");
+            boost::asio::write(
+                sock,
+                boost::asio::buffer(
+                    Message(std::move(sub), server_state, client_id).serialize()),
+                ec);
+            if (ec)
+                return;
+
+            // None of the three is answered.  Waiting for a frame that must
+            // not come also ends the connection: the deadline closes the
+            // socket, which lets the manager's read loop and io.run() return.
+            got_reply.store(read_frame_with_deadline(
+                                sock, listener.io(),
+                                std::chrono::milliseconds(2000))
+                                .has_value());
+        });
+
+    ScratchPeerCache scratch("dqvn-ocm-application-message-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_testclient1");
+
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    auto mgr = std::make_shared<OutboundConnectionManager>(io, scratch.cache(), "test");
+
+    mgr->set_message_handler(
+        [&delivered_mutex, &delivered_types, &ack_in_response_to, &ack_state,
+         &ack_status, &error_in_response_to, &error_num, &subscribe_patterns](
+            const Message& msg) {
+            std::lock_guard<std::mutex> lock(delivered_mutex);
+            delivered_types.push_back(msg.header().msgType);
+            if (msg.header().msgType == "qsoSubmissionAck_v1") {
+                const auto& ack =
+                    static_cast<const QsoSubmissionAckPayload&>(msg.payload());
+                ack_in_response_to = ack.inResponseTo;
+                ack_state = ack.state;
+                ack_status = ack.status;
+            } else if (msg.header().msgType == "error_v1") {
+                const auto& e = static_cast<const ErrorPayload&>(msg.payload());
+                error_in_response_to = e.inResponseTo;
+                error_num = e.errorNum;
+            } else if (msg.header().msgType == "subscribeResp_v1") {
+                const auto& resp =
+                    static_cast<const SubscribeRespPayload&>(msg.payload());
+                subscribe_patterns = resp.callsigns.size();
+            }
+        });
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-application-message-test",
+               nlohmann::json::object(),
+               0, 1, 60, 10, 0, 0, 0,
+               [](std::shared_ptr<boost::asio::ip::tcp::socket>,
+                  std::string,
+                  std::string) {});
+
+    io.run();
+    server_thread.join();
+
+    {
+        std::lock_guard<std::mutex> lock(delivered_mutex);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            "all three application messages must reach the owner's handler",
+            static_cast<std::size_t>(3), delivered_types.size());
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("first delivered message", std::string("qsoSubmissionAck_v1"),
+                                     delivered_types[0]);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("second delivered message", std::string("error_v1"),
+                                     delivered_types[1]);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("third delivered message", std::string("subscribeResp_v1"),
+                                     delivered_types[2]);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("the ack payload must arrive intact",
+                                     std::string("submission-frame-1"), ack_in_response_to);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("the ack state must arrive intact", std::string("ACK"),
+                                     ack_state);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("the ack status must arrive intact",
+                                     std::string("Success"), ack_status);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("the error payload must arrive intact",
+                                     std::string("request-frame-1"), error_in_response_to);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("the error number must arrive intact",
+                                     static_cast<int>(ERR_RATE_LIMITED), error_num);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("the subscription response must arrive intact",
+                                     static_cast<std::size_t>(1), subscribe_patterns);
+    }
+    CPPUNIT_ASSERT_MESSAGE("delivering application messages must not answer them",
+                           !got_reply.load());
 
     mgr->stop();
     listener.acceptor().close();
