@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -434,6 +435,228 @@ namespace dqvn
     std::string validate_qso_submission_payload(
         const QsoSubmissionPayload& payload,
         const std::function<bool(const std::string&)>& key_known);
+
+    // qsoSubmissionAck_v1: a node's acknowledgement of one qsoSubmission_v1
+    // frame.  Semantics: source route.
+    //
+    // Each node that accepts a submission sends one ack per frame (one per
+    // timestamp bucket), addressed back to the submitting client.  Rejections
+    // other than a duplicate are error_v1 responses; an ack means the frame
+    // was accepted (state "ACK") or was recognized as a record already stored
+    // (state "NACK", status "Duplicate").  The ack confirms that the record
+    // was enqueued for storage, not that it reached stable storage: there is no
+    // fsync in the submit path, and a node that loses a record repairs it by
+    // syncing with a peer.
+    class QsoSubmissionAckPayload : public MsgPayload
+    {
+    public:
+        std::string msg_type() const override { return "qsoSubmissionAck_v1"; }
+        MessageSemantics semantics() const override { return MessageSemantics::source_route; }
+        std::unique_ptr<MsgPayload> clone() const override
+        { return std::make_unique<QsoSubmissionAckPayload>(*this); }
+
+        nlohmann::json to_json() const override;
+        void from_json(const nlohmann::json& j) override;
+        std::string validate() const override;
+
+        // The msgId of the qsoSubmission_v1 frame this answers.
+        std::string inResponseTo;
+        // Echo of the submission's matchHash (the URL-safe base64 of 32
+        // bytes), so a client awaiting three acks can attribute each one to
+        // its frame.
+        std::string matchHash;
+        // "ACK" for an accepted frame, "NACK" for a refused one.  An
+        // extensible token rather than a boolean: new states can be added
+        // without changing the wire type, and a receiver that does not know
+        // one must treat the ack as not understood rather than as success.
+        std::string state;
+        // "Success" for a newly stored frame, "Duplicate" for a repeat of a
+        // record already stored.  Extensible exactly as `state` is.
+        std::string status;
+        // When status is "Duplicate", the highest revision already stored for
+        // the submission's (matchHash, publicKeyFingerprint) pair; a new
+        // submission must carry a greater revision.  Absent otherwise.
+        std::optional<int> highestRevision;
+        // Unix time at which the node stored the record: the receipt time of
+        // the new record for an ACK, the stored record's time for a duplicate
+        // NACK.  This is the node's own `submitted` value, not the sender's
+        // issuedAt.
+        int64_t storedAt = 0;
+    };
+
+    // One entry in a submissionsSyncReq_v1 "compare" body: the level whose
+    // children are compared, how many levels below it to report, and the
+    // ascending indexes of the requester's non-empty children at that level.
+    struct SyncCompareRequest
+    {
+        uint16_t level = 0;   // rootDepth..16: the node whose children are compared
+        uint16_t span = 0;    // 0..min(6, 16-level)
+        std::vector<uint16_t> children;
+
+        nlohmann::json to_json() const;
+        static SyncCompareRequest from_json(const nlohmann::json& j);
+    };
+
+    // The "fetch" body of a submissionsSyncReq_v1: a range of bucket ids and
+    // an opaque continuation token.
+    struct SyncFetchRequest
+    {
+        uint16_t bucketStart = 0;   // first bucket id in the range
+        uint16_t bucketEnd = 0;     // last bucket id, inclusive
+        std::string cursor;         // empty on the first request of a range
+
+        nlohmann::json to_json() const;
+        static SyncFetchRequest from_json(const nlohmann::json& j);
+    };
+
+    // The "summary" body of a submissionsSyncReq_v1: the bucket range whose
+    // per-bucket counts and leaf digests are wanted.
+    struct SyncSummaryRequest
+    {
+        uint16_t bucketStart = 0;   // first bucket id in the range
+        uint16_t bucketEnd = 0;     // last bucket id, inclusive
+
+        nlohmann::json to_json() const;
+        static SyncSummaryRequest from_json(const nlohmann::json& j);
+    };
+
+    // submissionsSyncReq_v1: one request in the node-to-node submission sync
+    // session (probe, compare, fetch or summary).  Semantics: one hop.
+    //
+    // Sync messages travel only between nodes that serve the same shard, are
+    // never relayed, and are valid only on a node-to-node connection.  The
+    // bodies below are required exactly for the syncType that names them and
+    // absent for the others.  `cutoff` and `policyDigest` are the eviction and
+    // disqualification fields of the deletion policy: M5 omits them, and a
+    // responder applies its M5 rules when they are absent.
+    class SubmissionsSyncReqPayload : public MsgPayload
+    {
+    public:
+        std::string msg_type() const override { return "submissionsSyncReq_v1"; }
+        MessageSemantics semantics() const override { return MessageSemantics::one_hop; }
+        std::unique_ptr<MsgPayload> clone() const override
+        { return std::make_unique<SubmissionsSyncReqPayload>(*this); }
+
+        nlohmann::json to_json() const override;
+        void from_json(const nlohmann::json& j) override;
+        std::string validate() const override;
+
+        // Depth of the requester's shard root; popcount(shardBitmask).
+        uint16_t rootDepth = 0;
+        // The shard the requester serves, in the discovery encoding.
+        uint16_t shardBitmask = 0;
+        uint16_t shardValue = 0;
+        // "probe", "compare", "fetch" or "summary".
+        std::string syncType;
+        // The requester's checkpoint epoch, for logs and loop detection.
+        uint64_t rootEpoch = 0;
+        // The requester's root over its shard: required for probe and compare,
+        // absent otherwise.
+        std::string rootHash;
+        // Records in the requester's shard, used to size the exchange.
+        uint64_t treeSizeRecords = 0;
+        // The requester's fully applied eviction cutoff (deletion policy).
+        std::optional<int64_t> cutoff;
+        // Digest of the requester's effective policy set (deletion policy).
+        std::string policyDigest;
+        // Required iff syncType == "compare".
+        std::optional<SyncCompareRequest> compare;
+        // Required iff syncType == "fetch".
+        std::optional<SyncFetchRequest> fetch;
+        // Required iff syncType == "summary".
+        std::optional<SyncSummaryRequest> summary;
+        // Response budgets; the responder clamps both to its own configured
+        // maximum.  Absent means "use the responder's default".
+        std::optional<uint32_t> maxRecords;
+        std::optional<uint32_t> maxBytes;
+    };
+
+    // One full entry line in a submissionsSyncResp_v1 "records" array, exactly
+    // as the store writes it (docs/hash-storage.md 7.2).
+    struct SyncRecord
+    {
+        std::string hash;        // full match hash, 64 hex digits
+        uint64_t submitted = 0;  // the sending node's receipt time (advisory)
+        // The signed core of the stored frame: msgId, msgType, src, dest,
+        // issuedAt, expiresAt (when present), nonce, payload and signature.
+        // The mutable relay fields are stripped before storing.
+        nlohmann::json msg;
+
+        nlohmann::json to_json() const;
+        static SyncRecord from_json(const nlohmann::json& j);
+    };
+
+    // One entry in a submissionsSyncResp_v1 "childHashes" array: a child the
+    // requester lacks, in ascending index order.
+    struct SyncChildHash
+    {
+        uint16_t index = 0;
+        std::string hash;   // URL-safe base64 of the 32-byte child node value
+
+        nlohmann::json to_json() const;
+        static SyncChildHash from_json(const nlohmann::json& j);
+    };
+
+    // One entry in a submissionsSyncResp_v1 "summaries" array: a bucket's
+    // entry count and leaf digest, in ascending bucket order.
+    struct SyncBucketSummary
+    {
+        uint16_t bucket = 0;
+        uint64_t count = 0;
+        std::string leafDigest;   // URL-safe base64 of the 32-byte leaf digest
+
+        nlohmann::json to_json() const;
+        static SyncBucketSummary from_json(const nlohmann::json& j);
+    };
+
+    // submissionsSyncResp_v1: one response in the node-to-node submission sync
+    // session.  Semantics: one hop.
+    //
+    // A response carries at most one of `records` (a fetch page),
+    // `childHashes` (a compare answer) and `summaries` (a summary answer), and
+    // which one is present is decided by the echoed `syncType`.  Every response
+    // carries the responder's shard identity and root, so the requester can
+    // check each round against one consistent responder state.
+    class SubmissionsSyncRespPayload : public MsgPayload
+    {
+    public:
+        std::string msg_type() const override { return "submissionsSyncResp_v1"; }
+        MessageSemantics semantics() const override { return MessageSemantics::one_hop; }
+        std::unique_ptr<MsgPayload> clone() const override
+        { return std::make_unique<SubmissionsSyncRespPayload>(*this); }
+
+        nlohmann::json to_json() const override;
+        void from_json(const nlohmann::json& j) override;
+        std::string validate() const override;
+
+        // Echo of the request's syncType, so the requester knows which body is
+        // present.
+        std::string syncType;
+        // Required for a probe response, absent otherwise.  True only if the
+        // roots, cutoffs and policy digests all match.
+        std::optional<bool> inSync;
+        // The responder's shard identity and root.
+        uint16_t rootDepth = 0;
+        uint16_t shardBitmask = 0;
+        uint16_t shardValue = 0;
+        std::string rootHash;
+        uint64_t rootEpoch = 0;
+        // The responder's applied eviction cutoff and policy digest (deletion
+        // policy).
+        std::optional<int64_t> cutoff;
+        std::string policyDigest;
+        // The bodies, of which at most one is present.
+        std::optional<std::vector<SyncRecord>> records;              // fetch
+        std::optional<std::vector<SyncChildHash>> childHashes;       // compare
+        std::optional<std::vector<SyncBucketSummary>> summaries;     // summary
+        // Continuation token for the next fetch; empty means the requested
+        // range is exhausted.
+        std::string nextCursor;
+        // What the responder actually applied, so a requester can adapt its
+        // next request.  Absent means the responder's default.
+        std::optional<uint32_t> maxRecords;
+        std::optional<uint32_t> maxBytes;
+    };
 
     // One entry in the qsl_v1 payload's "signedBy" array.
     struct SignedByEntry

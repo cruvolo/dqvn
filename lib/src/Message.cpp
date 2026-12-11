@@ -322,6 +322,173 @@ check_shard_state(const char* what, uint16_t bitmask, uint16_t value)
     return "";
 }
 
+// The counterpart of require_integer() for a required JSON array of integers:
+// every element is range-checked rather than converted, for the same reasons
+// (a float, a negative value in an unsigned field, or an out-of-range value is
+// refused instead of silently truncated or wrapped).
+template <typename T>
+std::vector<T>
+require_integer_array(const nlohmann::json& j, const char* key, const char* what)
+{
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null()) {
+        throw ProtocolException(
+            ERR_BAD_PAYLOAD_JSON,
+            std::string("required array field \"") + key + "\" is absent");
+    }
+    if (!it->is_array())
+        throw ProtocolException(ERR_BAD_FIELD, std::string(what) + " must be an array");
+    std::vector<T> result;
+    result.reserve(it->size());
+    for (const nlohmann::json& e : *it) {
+        if (!e.is_number_integer()) {
+            throw ProtocolException(
+                ERR_BAD_FIELD,
+                std::string(what) + " entries must be integers, not "
+                + (e.is_number() ? "floating-point numbers" : "non-numbers"));
+        }
+        if (e.is_number_unsigned()) {
+            const uint64_t v = e.get<uint64_t>();
+            if (v > static_cast<uint64_t>(std::numeric_limits<T>::max()))
+                throw ProtocolException(
+                    ERR_BAD_FIELD, std::string(what) + " entry is out of range: " + std::to_string(v));
+            result.push_back(static_cast<T>(v));
+            continue;
+        }
+        const int64_t v = e.get<int64_t>();
+        if (v < 0) {
+            if constexpr (!std::is_signed<T>::value)
+                throw ProtocolException(
+                    ERR_BAD_FIELD, std::string(what) + " entry is out of range: " + std::to_string(v));
+            else if (v < static_cast<int64_t>(std::numeric_limits<T>::min()))
+                throw ProtocolException(
+                    ERR_BAD_FIELD, std::string(what) + " entry is out of range: " + std::to_string(v));
+        } else if (static_cast<uint64_t>(v) > static_cast<uint64_t>(std::numeric_limits<T>::max())) {
+            throw ProtocolException(
+                ERR_BAD_FIELD, std::string(what) + " entry is out of range: " + std::to_string(v));
+        }
+        result.push_back(static_cast<T>(v));
+    }
+    return result;
+}
+
+// The number of set bits in a shard bitmask, which is the depth of the shard
+// its node serves (proposal.md "Sharding").
+unsigned
+popcount16(uint16_t value)
+{
+    unsigned count = 0;
+    for (; value != 0; value = static_cast<uint16_t>(value >> 1))
+        count += value & 1u;
+    return count;
+}
+
+// True for the four submissionsSyncReq_v1 syncType values of
+// docs/hash-storage.md section 13.1.
+bool
+is_sync_type(const std::string& type)
+{
+    return type == "probe" || type == "compare" || type == "fetch" || type == "summary";
+}
+
+// The detail for a field that carries the URL-safe base64 of a 32-byte value:
+// a match hash, a shard root hash, a policy digest, a leaf digest or a child
+// node value.  Empty is reported as empty; otherwise the value must decode and
+// the decode must be exactly 32 bytes.  The checks are the shape check, not a
+// proof that the value is a correct hash of anything.
+std::string
+invalid_hash_value_detail(const char* msg_type, const char* field, const std::string& value)
+{
+    const std::string label = std::string(msg_type) + ": " + field;
+    if (value.empty())
+        return label + " is empty";
+    try {
+        const std::vector<uint8_t> bytes = Base64::decode(value);
+        if (bytes.size() != 32)
+            return label + " must decode to 32 bytes, got " + std::to_string(bytes.size());
+    } catch (const std::exception& e) {
+        return label + " is not valid base64: " + e.what();
+    }
+    return "";
+}
+
+// True for a 64-digit hexadecimal string, the form of the full match hash in a
+// stored entry line (docs/hash-storage.md 7.2).  Either case is accepted so a
+// peer whose hex encoder uppercases still interoperates; the store writes
+// lowercase, which is what Bytes::to_hex() produces.
+bool
+is_hex_sha256(const std::string& value)
+{
+    if (value.size() != 64)
+        return false;
+    for (const char c : value) {
+        const bool digit = c >= '0' && c <= '9';
+        const bool lower = c >= 'a' && c <= 'f';
+        const bool upper = c >= 'A' && c <= 'F';
+        if (!digit && !lower && !upper)
+            return false;
+    }
+    return true;
+}
+
+// True for the token form qsoSubmissionAck_v1 uses for its extensible `state`
+// and `status` strings: 1 to 64 letters, digits, '_' or '-'.  The values M5
+// defines are "ACK"/"NACK" and "Success"/"Duplicate"; the shape check admits
+// those and any later value without admitting control bytes or whitespace into
+// a logged field.
+bool
+is_ack_token(const std::string& value)
+{
+    if (value.empty() || value.size() > 64)
+        return false;
+    for (const char c : value) {
+        const bool letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        const bool digit = c >= '0' && c <= '9';
+        if (!letter && !digit && c != '_' && c != '-')
+            return false;
+    }
+    return true;
+}
+
+// The detail for one submissionsSyncResp_v1 record that is not a well-formed
+// entry line.  `msg` must be the signed core of the stored frame: the fields
+// the wire signature covers, and none of the mutable relay fields that every
+// hop rewrites (docs/hash-storage.md 7.2).
+std::string
+invalid_sync_record_detail(const char* msg_type, std::size_t index, const SyncRecord& record)
+{
+    const std::string where =
+        std::string(msg_type) + ": records[" + std::to_string(index) + "]";
+    if (!is_hex_sha256(record.hash))
+        return where + " hash must be 64 hexadecimal digits";
+    if (!record.msg.is_object())
+        return where + " msg must be a JSON object";
+    static const char* const core_strings[] = {
+        "msgId", "msgType", "src", "dest", "nonce", "payload", "signature",
+    };
+    for (const char* field : core_strings) {
+        const auto it = record.msg.find(field);
+        if (it == record.msg.end())
+            return where + " msg is missing \"" + field + "\"";
+        if (!it->is_string())
+            return where + " msg \"" + field + "\" must be a string";
+        if (it->get_ref<const std::string&>().empty())
+            return where + " msg \"" + field + "\" is empty";
+    }
+    const auto issued = record.msg.find("issuedAt");
+    if (issued == record.msg.end() || !issued->is_number_integer())
+        return where + " msg \"issuedAt\" must be an integer";
+    const auto expires = record.msg.find("expiresAt");
+    if (expires != record.msg.end() && !expires->is_number_integer())
+        return where + " msg \"expiresAt\" must be an integer";
+    static const char* const mutable_fields[] = {"ttl", "seenBy", "sourceRoute"};
+    for (const char* field : mutable_fields) {
+        if (record.msg.contains(field))
+            return where + " msg must not carry the mutable relay field \"" + field + "\"";
+    }
+    return "";
+}
+
 // Parser callback that refuses an object which repeats a key.
 //
 // JSON permits a repeated key and implementations resolve it differently:
@@ -1409,6 +1576,768 @@ validate_qso_submission_payload(const QsoSubmissionPayload& payload,
 }
 
 // ---------------------------------------------------------------------------
+// QsoSubmissionAckPayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+QsoSubmissionAckPayload::to_json() const
+{
+    nlohmann::json j;
+    j["inResponseTo"] = inResponseTo;
+    j["matchHash"] = matchHash;
+    j["state"] = state;
+    j["status"] = status;
+    if (highestRevision)
+        j["highestRevision"] = *highestRevision;
+    j["storedAt"] = storedAt;
+    return j;
+}
+
+void
+QsoSubmissionAckPayload::from_json(const nlohmann::json& j)
+{
+    try {
+        inResponseTo = j.at("inResponseTo").get<std::string>();
+        matchHash = j.at("matchHash").get<std::string>();
+        state = j.at("state").get<std::string>();
+        status = j.at("status").get<std::string>();
+        // Optional fields are reset first so a reused object does not carry a
+        // value the new payload does not have.
+        highestRevision.reset();
+        const auto revision = j.find("highestRevision");
+        if (revision != j.end() && !revision->is_null()) {
+            highestRevision = require_integer<int>(
+                j,
+                "highestRevision",
+                "qsoSubmissionAck_v1 payload \"highestRevision\"",
+                ERR_BAD_FIELD);
+        }
+        storedAt = require_integer<int64_t>(
+            j, "storedAt", "qsoSubmissionAck_v1 payload \"storedAt\"", ERR_BAD_PAYLOAD_JSON);
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(
+            ERR_BAD_FIELD, std::string("qsoSubmissionAck_v1 payload bad field: ") + e.what());
+    } catch (const nlohmann::json::exception& e) {
+        throw ProtocolException(
+            ERR_BAD_PAYLOAD_JSON, std::string("qsoSubmissionAck_v1 payload: ") + e.what());
+    }
+}
+
+std::string
+QsoSubmissionAckPayload::validate() const
+{
+    const char* const type = "qsoSubmissionAck_v1";
+    if (inResponseTo.empty())
+        return std::string(type) + ": inResponseTo is empty";
+    if (!is_valid_msg_id(inResponseTo)) {
+        return std::string(type) + ": inResponseTo \"" + render_untrusted(inResponseTo)
+               + "\" is not a valid message id";
+    }
+    const std::string match_hash_error =
+        invalid_hash_value_detail(type, "matchHash", matchHash);
+    if (!match_hash_error.empty())
+        return match_hash_error;
+    if (!is_ack_token(state)) {
+        return std::string(type) + ": state \"" + render_untrusted(state)
+               + "\" is not a token of 1-64 letters, digits, '_' or '-'";
+    }
+    if (!is_ack_token(status)) {
+        return std::string(type) + ": status \"" + render_untrusted(status)
+               + "\" is not a token of 1-64 letters, digits, '_' or '-'";
+    }
+
+    // The two pairs M5 defines are ACK/Success and NACK/Duplicate.  A NACK that
+    // reports Success, or an ACK that reports Duplicate, cannot be classified,
+    // so it is refused.  A state or status this release does not know is left
+    // to the receiver, which must not read an unknown value as acceptance.
+    if (state == "ACK" && status == "Duplicate")
+        return std::string(type) + ": an ACK cannot carry status \"Duplicate\"";
+    if (state == "NACK" && status == "Success")
+        return std::string(type) + ": a NACK cannot carry status \"Success\"";
+    if (status == "Duplicate") {
+        if (state != "NACK")
+            return std::string(type) + ": status \"Duplicate\" requires state \"NACK\"";
+        if (!highestRevision) {
+            return std::string(type)
+                + ": a duplicate NACK must carry highestRevision so the client can resubmit";
+        }
+    }
+    if (highestRevision && *highestRevision < 0) {
+        return std::string(type) + ": highestRevision " + std::to_string(*highestRevision)
+               + " is negative";
+    }
+    if (storedAt <= 0)
+        return std::string(type) + ": storedAt must be a positive unix time";
+    return "";
+}
+
+// ---------------------------------------------------------------------------
+// SubmissionsSyncReqPayload bodies
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+SyncCompareRequest::to_json() const
+{
+    nlohmann::json j;
+    j["level"] = level;
+    j["span"] = span;
+    j["children"] = children;
+    return j;
+}
+
+SyncCompareRequest
+SyncCompareRequest::from_json(const nlohmann::json& j)
+{
+    SyncCompareRequest c;
+    try {
+        c.level = require_integer<uint16_t>(
+            j,
+            "level",
+            "submissionsSyncReq_v1 compare \"level\"",
+            ERR_BAD_PAYLOAD_JSON);
+        c.span = require_integer<uint16_t>(
+            j,
+            "span",
+            "submissionsSyncReq_v1 compare \"span\"",
+            ERR_BAD_PAYLOAD_JSON);
+        c.children = require_integer_array<uint16_t>(
+            j, "children", "submissionsSyncReq_v1 compare \"children\"");
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(
+            ERR_BAD_FIELD, std::string("submissionsSyncReq_v1 compare bad field: ") + e.what());
+    } catch (const nlohmann::json::exception& e) {
+        throw ProtocolException(
+            ERR_BAD_PAYLOAD_JSON, std::string("submissionsSyncReq_v1 compare: ") + e.what());
+    }
+    return c;
+}
+
+nlohmann::json
+SyncFetchRequest::to_json() const
+{
+    nlohmann::json j;
+    j["bucketStart"] = bucketStart;
+    j["bucketEnd"] = bucketEnd;
+    if (!cursor.empty())
+        j["cursor"] = cursor;
+    return j;
+}
+
+SyncFetchRequest
+SyncFetchRequest::from_json(const nlohmann::json& j)
+{
+    SyncFetchRequest f;
+    try {
+        f.bucketStart = require_integer<uint16_t>(
+            j,
+            "bucketStart",
+            "submissionsSyncReq_v1 fetch \"bucketStart\"",
+            ERR_BAD_PAYLOAD_JSON);
+        f.bucketEnd = require_integer<uint16_t>(
+            j,
+            "bucketEnd",
+            "submissionsSyncReq_v1 fetch \"bucketEnd\"",
+            ERR_BAD_PAYLOAD_JSON);
+        f.cursor = opt_string(j, "cursor");
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(
+            ERR_BAD_FIELD, std::string("submissionsSyncReq_v1 fetch bad field: ") + e.what());
+    } catch (const nlohmann::json::exception& e) {
+        throw ProtocolException(
+            ERR_BAD_PAYLOAD_JSON, std::string("submissionsSyncReq_v1 fetch: ") + e.what());
+    }
+    return f;
+}
+
+nlohmann::json
+SyncSummaryRequest::to_json() const
+{
+    nlohmann::json j;
+    j["bucketStart"] = bucketStart;
+    j["bucketEnd"] = bucketEnd;
+    return j;
+}
+
+SyncSummaryRequest
+SyncSummaryRequest::from_json(const nlohmann::json& j)
+{
+    SyncSummaryRequest s;
+    try {
+        s.bucketStart = require_integer<uint16_t>(
+            j,
+            "bucketStart",
+            "submissionsSyncReq_v1 summary \"bucketStart\"",
+            ERR_BAD_PAYLOAD_JSON);
+        s.bucketEnd = require_integer<uint16_t>(
+            j,
+            "bucketEnd",
+            "submissionsSyncReq_v1 summary \"bucketEnd\"",
+            ERR_BAD_PAYLOAD_JSON);
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(
+            ERR_BAD_FIELD, std::string("submissionsSyncReq_v1 summary bad field: ") + e.what());
+    } catch (const nlohmann::json::exception& e) {
+        throw ProtocolException(
+            ERR_BAD_PAYLOAD_JSON, std::string("submissionsSyncReq_v1 summary: ") + e.what());
+    }
+    return s;
+}
+
+// ---------------------------------------------------------------------------
+// SubmissionsSyncReqPayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+SubmissionsSyncReqPayload::to_json() const
+{
+    nlohmann::json j;
+    j["rootDepth"] = rootDepth;
+    j["shardBitmask"] = shardBitmask;
+    j["shardValue"] = shardValue;
+    j["syncType"] = syncType;
+    j["rootEpoch"] = rootEpoch;
+    if (!rootHash.empty())
+        j["rootHash"] = rootHash;
+    j["treeSizeRecords"] = treeSizeRecords;
+    if (cutoff)
+        j["cutoff"] = *cutoff;
+    if (!policyDigest.empty())
+        j["policyDigest"] = policyDigest;
+    if (compare)
+        j["compare"] = compare->to_json();
+    if (fetch)
+        j["fetch"] = fetch->to_json();
+    if (summary)
+        j["summary"] = summary->to_json();
+    if (maxRecords)
+        j["maxRecords"] = *maxRecords;
+    if (maxBytes)
+        j["maxBytes"] = *maxBytes;
+    return j;
+}
+
+void
+SubmissionsSyncReqPayload::from_json(const nlohmann::json& j)
+{
+    try {
+        rootDepth = require_integer<uint16_t>(
+            j, "rootDepth", "submissionsSyncReq_v1 payload \"rootDepth\"", ERR_BAD_PAYLOAD_JSON);
+        shardBitmask = require_integer<uint16_t>(
+            j,
+            "shardBitmask",
+            "submissionsSyncReq_v1 payload \"shardBitmask\"",
+            ERR_BAD_PAYLOAD_JSON);
+        shardValue = require_integer<uint16_t>(
+            j,
+            "shardValue",
+            "submissionsSyncReq_v1 payload \"shardValue\"",
+            ERR_BAD_PAYLOAD_JSON);
+        syncType = j.at("syncType").get<std::string>();
+        rootEpoch = require_integer<uint64_t>(
+            j, "rootEpoch", "submissionsSyncReq_v1 payload \"rootEpoch\"", ERR_BAD_PAYLOAD_JSON);
+        rootHash = opt_string(j, "rootHash");
+        treeSizeRecords = require_integer<uint64_t>(
+            j,
+            "treeSizeRecords",
+            "submissionsSyncReq_v1 payload \"treeSizeRecords\"",
+            ERR_BAD_PAYLOAD_JSON);
+        // Optional fields are reset first so a reused object does not carry a
+        // body or budget the new payload does not have.
+        cutoff.reset();
+        compare.reset();
+        fetch.reset();
+        summary.reset();
+        maxRecords.reset();
+        maxBytes.reset();
+        if (j.contains("cutoff") && !j["cutoff"].is_null()) {
+            cutoff = require_integer<int64_t>(
+                j, "cutoff", "submissionsSyncReq_v1 payload \"cutoff\"", ERR_BAD_FIELD);
+        }
+        policyDigest = opt_string(j, "policyDigest");
+
+        if (j.contains("compare") && !j["compare"].is_null()) {
+            if (!j["compare"].is_object()) {
+                throw ProtocolException(
+                    ERR_BAD_FIELD, "submissionsSyncReq_v1 payload: \"compare\" must be an object");
+            }
+            compare = SyncCompareRequest::from_json(j["compare"]);
+        }
+        if (j.contains("fetch") && !j["fetch"].is_null()) {
+            if (!j["fetch"].is_object()) {
+                throw ProtocolException(
+                    ERR_BAD_FIELD, "submissionsSyncReq_v1 payload: \"fetch\" must be an object");
+            }
+            fetch = SyncFetchRequest::from_json(j["fetch"]);
+        }
+        if (j.contains("summary") && !j["summary"].is_null()) {
+            if (!j["summary"].is_object()) {
+                throw ProtocolException(
+                    ERR_BAD_FIELD, "submissionsSyncReq_v1 payload: \"summary\" must be an object");
+            }
+            summary = SyncSummaryRequest::from_json(j["summary"]);
+        }
+
+        if (j.contains("maxRecords") && !j["maxRecords"].is_null()) {
+            maxRecords = require_integer<uint32_t>(
+                j, "maxRecords", "submissionsSyncReq_v1 payload \"maxRecords\"", ERR_BAD_FIELD);
+        }
+        if (j.contains("maxBytes") && !j["maxBytes"].is_null()) {
+            maxBytes = require_integer<uint32_t>(
+                j, "maxBytes", "submissionsSyncReq_v1 payload \"maxBytes\"", ERR_BAD_FIELD);
+        }
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(
+            ERR_BAD_FIELD, std::string("submissionsSyncReq_v1 payload bad field: ") + e.what());
+    } catch (const nlohmann::json::exception& e) {
+        throw ProtocolException(
+            ERR_BAD_PAYLOAD_JSON, std::string("submissionsSyncReq_v1 payload: ") + e.what());
+    }
+}
+
+std::string
+SubmissionsSyncReqPayload::validate() const
+{
+    const char* const type = "submissionsSyncReq_v1";
+    if (!is_sync_type(syncType)) {
+        return std::string(type) + ": syncType \"" + render_untrusted(syncType)
+               + "\" is not one of probe, compare, fetch, summary";
+    }
+    const std::string shard_error = check_shard_state(type, shardBitmask, shardValue);
+    if (!shard_error.empty())
+        return shard_error;
+    const unsigned depth = popcount16(shardBitmask);
+    if (rootDepth != depth) {
+        return std::string(type) + ": rootDepth " + std::to_string(rootDepth)
+               + " must equal popcount(shardBitmask) " + std::to_string(depth);
+    }
+
+    const bool root_required = syncType == "probe" || syncType == "compare";
+    if (root_required) {
+        const std::string root_error = invalid_hash_value_detail(type, "rootHash", rootHash);
+        if (!root_error.empty())
+            return root_error;
+    } else if (!rootHash.empty()) {
+        return std::string(type) + ": rootHash must be absent for syncType \"" + syncType + "\"";
+    }
+
+    if (syncType == "compare") {
+        if (!compare)
+            return std::string(type) + ": a compare request requires a \"compare\" body";
+        if (compare->level < rootDepth || compare->level > 16) {
+            return std::string(type) + ": compare level " + std::to_string(compare->level)
+                   + " must be in " + std::to_string(rootDepth) + "..16";
+        }
+        const unsigned max_span = std::min<unsigned>(6, 16u - compare->level);
+        if (compare->span > max_span) {
+            return std::string(type) + ": compare span " + std::to_string(compare->span)
+                   + " must be at most " + std::to_string(max_span) + " at level "
+                   + std::to_string(compare->level);
+        }
+        const unsigned child_limit = 1u << compare->span;
+        unsigned previous = 0;
+        for (std::size_t i = 0; i < compare->children.size(); ++i) {
+            const unsigned child = compare->children[i];
+            if (child >= child_limit) {
+                return std::string(type) + ": compare child " + std::to_string(child)
+                       + " is outside 0.." + std::to_string(child_limit - 1)
+                       + " for span " + std::to_string(compare->span);
+            }
+            if (i != 0 && child <= previous) {
+                return std::string(type) + ": compare children must be strictly ascending, but "
+                       + std::to_string(previous) + " is followed by " + std::to_string(child);
+            }
+            previous = child;
+        }
+    } else if (compare) {
+        return std::string(type) + ": a \"compare\" body is only valid for syncType \"compare\"";
+    }
+
+    if (syncType == "fetch") {
+        if (!fetch)
+            return std::string(type) + ": a fetch request requires a \"fetch\" body";
+        if (fetch->bucketStart > fetch->bucketEnd) {
+            return std::string(type) + ": fetch bucketStart " + std::to_string(fetch->bucketStart)
+                   + " is after bucketEnd " + std::to_string(fetch->bucketEnd);
+        }
+    } else if (fetch) {
+        return std::string(type) + ": a \"fetch\" body is only valid for syncType \"fetch\"";
+    }
+
+    if (syncType == "summary") {
+        if (!summary)
+            return std::string(type) + ": a summary request requires a \"summary\" body";
+        if (summary->bucketStart > summary->bucketEnd) {
+            return std::string(type) + ": summary bucketStart "
+                   + std::to_string(summary->bucketStart) + " is after bucketEnd "
+                   + std::to_string(summary->bucketEnd);
+        }
+    } else if (summary) {
+        return std::string(type) + ": a \"summary\" body is only valid for syncType \"summary\"";
+    }
+
+    if (cutoff && *cutoff < 0)
+        return std::string(type) + ": cutoff " + std::to_string(*cutoff) + " is negative";
+    if (!policyDigest.empty()) {
+        const std::string digest_error =
+            invalid_hash_value_detail(type, "policyDigest", policyDigest);
+        if (!digest_error.empty())
+            return digest_error;
+    }
+    if (maxRecords && *maxRecords == 0)
+        return std::string(type) + ": maxRecords must be at least 1";
+    if (maxBytes && *maxBytes == 0)
+        return std::string(type) + ": maxBytes must be at least 1";
+    return "";
+}
+
+// ---------------------------------------------------------------------------
+// SubmissionsSyncRespPayload bodies
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+SyncRecord::to_json() const
+{
+    nlohmann::json j;
+    j["hash"] = hash;
+    j["submitted"] = submitted;
+    j["msg"] = msg;
+    return j;
+}
+
+SyncRecord
+SyncRecord::from_json(const nlohmann::json& j)
+{
+    SyncRecord r;
+    try {
+        r.hash = j.at("hash").get<std::string>();
+        r.submitted = require_integer<uint64_t>(
+            j, "submitted", "submissionsSyncResp_v1 record \"submitted\"", ERR_BAD_PAYLOAD_JSON);
+        r.msg = j.at("msg");
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(
+            ERR_BAD_FIELD, std::string("submissionsSyncResp_v1 record bad field: ") + e.what());
+    } catch (const nlohmann::json::exception& e) {
+        throw ProtocolException(
+            ERR_BAD_PAYLOAD_JSON, std::string("submissionsSyncResp_v1 record: ") + e.what());
+    }
+    return r;
+}
+
+nlohmann::json
+SyncChildHash::to_json() const
+{
+    nlohmann::json j;
+    j["index"] = index;
+    j["hash"] = hash;
+    return j;
+}
+
+SyncChildHash
+SyncChildHash::from_json(const nlohmann::json& j)
+{
+    SyncChildHash c;
+    try {
+        c.index = require_integer<uint16_t>(
+            j, "index", "submissionsSyncResp_v1 childHashes \"index\"", ERR_BAD_PAYLOAD_JSON);
+        c.hash = j.at("hash").get<std::string>();
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(
+            ERR_BAD_FIELD, std::string("submissionsSyncResp_v1 childHashes bad field: ") + e.what());
+    } catch (const nlohmann::json::exception& e) {
+        throw ProtocolException(
+            ERR_BAD_PAYLOAD_JSON, std::string("submissionsSyncResp_v1 childHashes: ") + e.what());
+    }
+    return c;
+}
+
+nlohmann::json
+SyncBucketSummary::to_json() const
+{
+    nlohmann::json j;
+    j["bucket"] = bucket;
+    j["count"] = count;
+    j["leafDigest"] = leafDigest;
+    return j;
+}
+
+SyncBucketSummary
+SyncBucketSummary::from_json(const nlohmann::json& j)
+{
+    SyncBucketSummary s;
+    try {
+        s.bucket = require_integer<uint16_t>(
+            j, "bucket", "submissionsSyncResp_v1 summaries \"bucket\"", ERR_BAD_PAYLOAD_JSON);
+        s.count = require_integer<uint64_t>(
+            j, "count", "submissionsSyncResp_v1 summaries \"count\"", ERR_BAD_PAYLOAD_JSON);
+        s.leafDigest = j.at("leafDigest").get<std::string>();
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(
+            ERR_BAD_FIELD, std::string("submissionsSyncResp_v1 summaries bad field: ") + e.what());
+    } catch (const nlohmann::json::exception& e) {
+        throw ProtocolException(
+            ERR_BAD_PAYLOAD_JSON, std::string("submissionsSyncResp_v1 summaries: ") + e.what());
+    }
+    return s;
+}
+
+// ---------------------------------------------------------------------------
+// SubmissionsSyncRespPayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+SubmissionsSyncRespPayload::to_json() const
+{
+    nlohmann::json j;
+    j["syncType"] = syncType;
+    if (inSync)
+        j["inSync"] = *inSync;
+    j["rootDepth"] = rootDepth;
+    j["shardBitmask"] = shardBitmask;
+    j["shardValue"] = shardValue;
+    j["rootHash"] = rootHash;
+    j["rootEpoch"] = rootEpoch;
+    if (cutoff)
+        j["cutoff"] = *cutoff;
+    if (!policyDigest.empty())
+        j["policyDigest"] = policyDigest;
+    if (records) {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const SyncRecord& r : *records)
+            arr.push_back(r.to_json());
+        j["records"] = arr;
+    }
+    if (childHashes) {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const SyncChildHash& c : *childHashes)
+            arr.push_back(c.to_json());
+        j["childHashes"] = arr;
+    }
+    if (summaries) {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const SyncBucketSummary& s : *summaries)
+            arr.push_back(s.to_json());
+        j["summaries"] = arr;
+    }
+    if (!nextCursor.empty())
+        j["nextCursor"] = nextCursor;
+    if (maxRecords)
+        j["maxRecords"] = *maxRecords;
+    if (maxBytes)
+        j["maxBytes"] = *maxBytes;
+    return j;
+}
+
+void
+SubmissionsSyncRespPayload::from_json(const nlohmann::json& j)
+{
+    try {
+        syncType = j.at("syncType").get<std::string>();
+        // Optional fields are reset first so a reused object does not carry a
+        // body, budget or probe answer the new payload does not have.
+        inSync.reset();
+        cutoff.reset();
+        records.reset();
+        childHashes.reset();
+        summaries.reset();
+        maxRecords.reset();
+        maxBytes.reset();
+        if (j.contains("inSync") && !j["inSync"].is_null()) {
+            if (!j["inSync"].is_boolean())
+                throw ProtocolException(
+                    ERR_BAD_FIELD, "submissionsSyncResp_v1 payload: \"inSync\" must be a boolean");
+            inSync = j["inSync"].get<bool>();
+        }
+        rootDepth = require_integer<uint16_t>(
+            j, "rootDepth", "submissionsSyncResp_v1 payload \"rootDepth\"", ERR_BAD_PAYLOAD_JSON);
+        shardBitmask = require_integer<uint16_t>(
+            j,
+            "shardBitmask",
+            "submissionsSyncResp_v1 payload \"shardBitmask\"",
+            ERR_BAD_PAYLOAD_JSON);
+        shardValue = require_integer<uint16_t>(
+            j,
+            "shardValue",
+            "submissionsSyncResp_v1 payload \"shardValue\"",
+            ERR_BAD_PAYLOAD_JSON);
+        rootHash = j.at("rootHash").get<std::string>();
+        rootEpoch = require_integer<uint64_t>(
+            j, "rootEpoch", "submissionsSyncResp_v1 payload \"rootEpoch\"", ERR_BAD_PAYLOAD_JSON);
+        if (j.contains("cutoff") && !j["cutoff"].is_null()) {
+            cutoff = require_integer<int64_t>(
+                j, "cutoff", "submissionsSyncResp_v1 payload \"cutoff\"", ERR_BAD_FIELD);
+        }
+        policyDigest = opt_string(j, "policyDigest");
+
+        if (j.contains("records") && !j["records"].is_null()) {
+            const nlohmann::json& arr = j["records"];
+            if (!arr.is_array())
+                throw ProtocolException(
+                    ERR_BAD_FIELD, "submissionsSyncResp_v1 payload: \"records\" must be an array");
+            std::vector<SyncRecord> values;
+            values.reserve(arr.size());
+            for (const nlohmann::json& entry : arr) {
+                if (!entry.is_object()) {
+                    throw ProtocolException(
+                        ERR_BAD_FIELD,
+                        "submissionsSyncResp_v1 payload: \"records\" entries must be objects");
+                }
+                values.push_back(SyncRecord::from_json(entry));
+            }
+            records = std::move(values);
+        }
+        if (j.contains("childHashes") && !j["childHashes"].is_null()) {
+            const nlohmann::json& arr = j["childHashes"];
+            if (!arr.is_array()) {
+                throw ProtocolException(
+                    ERR_BAD_FIELD,
+                    "submissionsSyncResp_v1 payload: \"childHashes\" must be an array");
+            }
+            std::vector<SyncChildHash> values;
+            values.reserve(arr.size());
+            for (const nlohmann::json& entry : arr) {
+                if (!entry.is_object()) {
+                    throw ProtocolException(
+                        ERR_BAD_FIELD,
+                        "submissionsSyncResp_v1 payload: \"childHashes\" entries must be objects");
+                }
+                values.push_back(SyncChildHash::from_json(entry));
+            }
+            childHashes = std::move(values);
+        }
+        if (j.contains("summaries") && !j["summaries"].is_null()) {
+            const nlohmann::json& arr = j["summaries"];
+            if (!arr.is_array()) {
+                throw ProtocolException(
+                    ERR_BAD_FIELD,
+                    "submissionsSyncResp_v1 payload: \"summaries\" must be an array");
+            }
+            std::vector<SyncBucketSummary> values;
+            values.reserve(arr.size());
+            for (const nlohmann::json& entry : arr) {
+                if (!entry.is_object()) {
+                    throw ProtocolException(
+                        ERR_BAD_FIELD,
+                        "submissionsSyncResp_v1 payload: \"summaries\" entries must be objects");
+                }
+                values.push_back(SyncBucketSummary::from_json(entry));
+            }
+            summaries = std::move(values);
+        }
+        nextCursor = opt_string(j, "nextCursor");
+        if (j.contains("maxRecords") && !j["maxRecords"].is_null()) {
+            maxRecords = require_integer<uint32_t>(
+                j, "maxRecords", "submissionsSyncResp_v1 payload \"maxRecords\"", ERR_BAD_FIELD);
+        }
+        if (j.contains("maxBytes") && !j["maxBytes"].is_null()) {
+            maxBytes = require_integer<uint32_t>(
+                j, "maxBytes", "submissionsSyncResp_v1 payload \"maxBytes\"", ERR_BAD_FIELD);
+        }
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(
+            ERR_BAD_FIELD, std::string("submissionsSyncResp_v1 payload bad field: ") + e.what());
+    } catch (const nlohmann::json::exception& e) {
+        throw ProtocolException(
+            ERR_BAD_PAYLOAD_JSON, std::string("submissionsSyncResp_v1 payload: ") + e.what());
+    }
+}
+
+std::string
+SubmissionsSyncRespPayload::validate() const
+{
+    const char* const type = "submissionsSyncResp_v1";
+    if (!is_sync_type(syncType)) {
+        return std::string(type) + ": syncType \"" + render_untrusted(syncType)
+               + "\" is not one of probe, compare, fetch, summary";
+    }
+    const std::string shard_error = check_shard_state(type, shardBitmask, shardValue);
+    if (!shard_error.empty())
+        return shard_error;
+    const unsigned depth = popcount16(shardBitmask);
+    if (rootDepth != depth) {
+        return std::string(type) + ": rootDepth " + std::to_string(rootDepth)
+               + " must equal popcount(shardBitmask) " + std::to_string(depth);
+    }
+    const std::string root_error = invalid_hash_value_detail(type, "rootHash", rootHash);
+    if (!root_error.empty())
+        return root_error;
+
+    const bool is_probe = syncType == "probe";
+    if (is_probe && !inSync)
+        return std::string(type) + ": a probe response requires \"inSync\"";
+    if (!is_probe && inSync)
+        return std::string(type) + ": \"inSync\" is only valid in a probe response";
+
+    if (syncType == "fetch") {
+        if (!records)
+            return std::string(type) + ": a fetch response requires a \"records\" array";
+        for (std::size_t i = 0; i < records->size(); ++i) {
+            const std::string record_error =
+                invalid_sync_record_detail(type, i, (*records)[i]);
+            if (!record_error.empty())
+                return record_error;
+        }
+    } else if (records) {
+        return std::string(type) + ": a \"records\" array is only valid for syncType \"fetch\"";
+    }
+
+    if (syncType == "compare") {
+        if (!childHashes)
+            return std::string(type) + ": a compare response requires a \"childHashes\" array";
+        for (std::size_t i = 0; i < childHashes->size(); ++i) {
+            const SyncChildHash& child = (*childHashes)[i];
+            if (i != 0 && child.index <= (*childHashes)[i - 1].index) {
+                return std::string(type) + ": childHashes must be in strictly ascending index "
+                       "order, but " + std::to_string((*childHashes)[i - 1].index)
+                       + " is followed by " + std::to_string(child.index);
+            }
+            const std::string hash_error =
+                invalid_hash_value_detail(type, "childHashes hash", child.hash);
+            if (!hash_error.empty())
+                return hash_error;
+        }
+    } else if (childHashes) {
+        return std::string(type)
+               + ": a \"childHashes\" array is only valid for syncType \"compare\"";
+    }
+
+    if (syncType == "summary") {
+        if (!summaries)
+            return std::string(type) + ": a summary response requires a \"summaries\" array";
+        for (std::size_t i = 0; i < summaries->size(); ++i) {
+            const SyncBucketSummary& s = (*summaries)[i];
+            if (i != 0 && s.bucket <= (*summaries)[i - 1].bucket) {
+                return std::string(type) + ": summaries must be in strictly ascending bucket "
+                       "order, but " + std::to_string((*summaries)[i - 1].bucket)
+                       + " is followed by " + std::to_string(s.bucket);
+            }
+            const std::string digest_error =
+                invalid_hash_value_detail(type, "summaries leafDigest", s.leafDigest);
+            if (!digest_error.empty())
+                return digest_error;
+        }
+    } else if (summaries) {
+        return std::string(type) + ": a \"summaries\" array is only valid for syncType \"summary\"";
+    }
+
+    if (syncType != "fetch" && !nextCursor.empty()) {
+        return std::string(type) + ": nextCursor is only valid in a fetch response";
+    }
+    if (cutoff && *cutoff < 0)
+        return std::string(type) + ": cutoff " + std::to_string(*cutoff) + " is negative";
+    if (!policyDigest.empty()) {
+        const std::string digest_error =
+            invalid_hash_value_detail(type, "policyDigest", policyDigest);
+        if (!digest_error.empty())
+            return digest_error;
+    }
+    if (maxRecords && *maxRecords == 0)
+        return std::string(type) + ": maxRecords must be at least 1";
+    if (maxBytes && *maxBytes == 0)
+        return std::string(type) + ": maxBytes must be at least 1";
+    return "";
+}
+
+// ---------------------------------------------------------------------------
 // SignedByEntry / QslPayload
 // ---------------------------------------------------------------------------
 
@@ -1529,6 +2458,12 @@ payload_factory(const std::string& msg_type)
         return std::make_unique<CallsignSigningKeyPayload>();
     if (msg_type == "qsoSubmission_v1")
         return std::make_unique<QsoSubmissionPayload>();
+    if (msg_type == "qsoSubmissionAck_v1")
+        return std::make_unique<QsoSubmissionAckPayload>();
+    if (msg_type == "submissionsSyncReq_v1")
+        return std::make_unique<SubmissionsSyncReqPayload>();
+    if (msg_type == "submissionsSyncResp_v1")
+        return std::make_unique<SubmissionsSyncRespPayload>();
     if (msg_type == "qsl_v1")
         return std::make_unique<QslPayload>();
     throw ProtocolException(ERR_UNKNOWN_MSG_TYPE, std::string("unknown msgType \"") + msg_type + "\"");
