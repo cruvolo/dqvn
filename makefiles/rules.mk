@@ -195,7 +195,7 @@ objs: $(OBJFILES)
 
 .PHONY: tags
 tags:
-	cd $(TOPDIR) ; $(CTAGS) --C++-kinds=+plxe --extra=+q -R -f $@
+	cd $(TOPDIR) ; $(CTAGS) --C++-kinds=+cdefglmnpstuvx --extra=+fq -R -f $@
 
 #
 # build stamp, used for version stamps
