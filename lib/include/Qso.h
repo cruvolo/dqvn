@@ -20,14 +20,21 @@ namespace dqvn
     // band, mode, and UTC timestamp, plus an arbitrary JSON "awards" object
     // carrying awards data (state, county, DXCC, grid, etc.).
     //
+    // The local band and mode are this station's transmit values.  A crossband
+    // or cross-mode contact also carries the other station's transmit band
+    // (their_band()) and mode (their_mode()), and a satellite contact carries
+    // the satellite name (sat()).  All three are optional and empty by
+    // default: empty means same band, same mode, or not a satellite contact.
+    //
     // The timestamp is stored as int64_t unix epoch seconds (negative before
     // 1970).  It can be set directly, or from an ISO 8601 or ADIF string via
     // set_timestamp_iso()/set_timestamp_adif(), which parse through dqvn::
     // Timestamp.
     //
-    // is_normalized() tracks whether the callsign/band/mode fields have been
-    // run through normalize().  Every setter clears the flag; normalize() sets
-    // it again.  QSOs must be normalized before their match string is hashed
+    // is_normalized() tracks whether the callsign/band/mode fields (including
+    // the other station's band/mode and the satellite name) have been run
+    // through normalize().  Every setter clears the flag; normalize() sets it
+    // again.  QSOs must be normalized before their match string is hashed
     // (proposal.md "Normalization"), so the flag is how a caller knows a QSO is
     // ready to submit.  A freshly constructed QSO is never normalized, even if
     // its inputs already are.
@@ -62,6 +69,14 @@ namespace dqvn
         const std::string& their_call() const;
         const std::string& band() const;
         const std::string& mode() const;
+        // The other station's transmit band and mode, empty when the QSO is
+        // same-band/same-mode; and the satellite name, empty for a
+        // non-satellite contact.  After normalize() all three are in canonical
+        // form, and a second band or mode equal to the local one collapses to
+        // empty.
+        const std::string& their_band() const;
+        const std::string& their_mode() const;
+        const std::string& sat() const;
         int64_t timestamp() const;
         // Const accessor, and a mutable accessor for building the awards object
         // up in place.  In-place mutation through the mutable accessor is NOT
@@ -76,6 +91,11 @@ namespace dqvn
         void set_their_call(const std::string& their_call);
         void set_band(const std::string& band);
         void set_mode(const std::string& mode);
+        // Set the other station's transmit band/mode and the satellite name.
+        // Empty means same band/same mode/no satellite.
+        void set_their_band(const std::string& their_band);
+        void set_their_mode(const std::string& their_mode);
+        void set_sat(const std::string& sat);
         void set_timestamp(int64_t timestamp);
         // Parse the timestamp from an ISO 8601 or ADIF string; both throw
         // std::invalid_argument on a malformed string.  Each clears
@@ -96,27 +116,42 @@ namespace dqvn
         // kept.  The timestamp and awards are left untouched.  Sets
         // is_normalized() to true; normalizing twice is a no-op on the
         // already-normalized values.
+        //
+        // The other station's band and mode are normalized the same way, then
+        // collapse to empty if they equal the local band/mode.  The satellite
+        // name is uppercased and reduced to A-Z/0-9, so AO-91, AO 91 and AO91
+        // all become AO91 (docs/plan-milestone-5.md DQ15).
         void normalize();
 
         // Validate the QSO's band and mode.  If the QSO is not yet normalized,
         // it is normalized first (in place, as normalize() would).  Returns
         // whether the band is one of the ADIF band values and the mode one of
-        // the valid ADIF modes (including the import-only modes): a band or
-        // mode that normalize() could not map onto the ADIF enumerations
-        // validates false.
+        // the valid ADIF modes (including the import-only modes), and likewise
+        // for the other station's band and mode when they are not empty: a band
+        // or mode that normalize() could not map onto the ADIF enumerations
+        // validates false.  The satellite name validates when it is empty or
+        // already canonical; any input is accepted and stripped, as the LoTW
+        // accepted-name list is an M7 concern (DQ15).
         bool validate();
 
         // Build the QSO's match strings for hashing, one per quantized
-        // timestamp bucket in ascending bucket order.  The format follows the
-        // POC's generate_match_string() (dqvn-poc/dqvn_generator.cpp) and
-        // proposal.md "Hash generation":
+        // timestamp bucket in ascending bucket order.  The format is the fixed
+        // eight-field string from docs/plan-milestone-5.md DQ15:
         //
-        //     "call1|call2|band|mode|<bucket_timestamp>"
+        //     "call1|call2|band1|band2|mode1|mode2|sat|bucket_timestamp"
         //
         // where call1 and call2 are this QSO's callsigns sorted
-        // lexicographically (so both sides of the QSO produce the same
-        // string), and band/mode are this QSO's normalized values.  If the QSO
-        // is not yet normalized it is normalized first, as validate() does.
+        // lexicographically, so both sides of the QSO produce the same string.
+        // band1/mode1 are call1's transmit band and mode and band2/mode2 are
+        // call2's: each station maps its own values (and the other station's
+        // their_band()/their_mode()) onto the slot its callsign occupies.
+        // band2 is empty for a same-band contact, mode2 for a same-mode
+        // contact, and sat for a non-satellite contact.  All trailing '|'
+        // characters are stripped before hashing (a no-op today, since the
+        // timestamp is never empty), so a future optional field after the
+        // timestamp can be absent or empty and still hash identically.  If the
+        // QSO is not yet normalized it is normalized first, as validate()
+        // does.
         //
         // The buckets come from Timestamp::get_timestamp_buckets() over the
         // QSO timestamp: `num_buckets` (default 3, matching the POC's three
@@ -127,6 +162,12 @@ namespace dqvn
         std::vector<MatchString> match_strings(
             unsigned int num_buckets = 3,
             unsigned int minutes_per_bucket = 5);
+
+        // Strip every trailing '|' from a match string: the canonicalization
+        // match_strings() applies before hashing (DQ15, "Trailing-pipe
+        // canonicalization").  It is a no-op for today's format, where the
+        // last field is the never-empty bucket timestamp.
+        static std::string strip_trailing_pipes(std::string match_string);
 
         // Build the wire-format QSO submissions for this QSO, ported from the
         // POC's create_submission() (dqvn-poc/dqvn_generator.cpp).  Returns one
@@ -148,8 +189,11 @@ namespace dqvn
         //       format;
         //   payload  -- the AES-256-GCM wire payload (AesGcm::encrypt_b64())
         //       encrypting the QSO's my_call, their_call, utc_date, band,
-        //       mode, and awards under the key SHA256(matchHash + "|" +
-        //       match_string), exactly as in the POC;
+        //       mode, sat, and awards under the key SHA256(matchHash + "|" +
+        //       match_string), exactly as in the POC plus the satellite
+        //       name.  band and mode are the submitter's own transmit values;
+        //       their_band and their_mode are not payload fields, because the
+        //       two payloads supply both sides at match time;
         //   keypart  -- the URL-safe base64 of one of the two fragments the
         //       AES key is split into (keyfrag1 = HMAC-SHA256 of the key,
         //       keyfrag2 = key XOR keyfrag1), the one chosen by callsign
@@ -193,6 +237,9 @@ namespace dqvn
         std::string their_call_;
         std::string band_;
         std::string mode_;
+        std::string their_band_;
+        std::string their_mode_;
+        std::string sat_;
         int64_t timestamp_ = 0;
         nlohmann::json awards_ = nlohmann::json::object();
         bool is_normalized_ = false;

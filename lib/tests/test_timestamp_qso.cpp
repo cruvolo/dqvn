@@ -7,6 +7,7 @@
 // strings).  Timestamps and QSOs are tightly coupled: every QSO has a
 // timestamp, and match strings depend on timestamp buckets.
 
+#include <algorithm>
 #include <cstdint>
 #include <ctime>
 #include <string>
@@ -469,10 +470,16 @@ class QsoSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNormalizeModeMapping);
     CPPUNIT_TEST(testNormalizeModeAdif);
     CPPUNIT_TEST(testNormalizeIdempotent);
+    CPPUNIT_TEST(testNormalizeTheirBandAndMode);
+    CPPUNIT_TEST(testNormalizeSatellite);
     CPPUNIT_TEST(testValidate);
+    CPPUNIT_TEST(testValidateTheirFields);
     CPPUNIT_TEST(testMatchStrings);
     CPPUNIT_TEST(testMatchStringsSortedCallsigns);
+    CPPUNIT_TEST(testMatchStringsBothPerspectives);
     CPPUNIT_TEST(testMatchStringsNormalizes);
+    CPPUNIT_TEST(testMatchStringsShapes);
+    CPPUNIT_TEST(testMatchStringsTrailingPipes);
     CPPUNIT_TEST(testMatchStringsCustomBuckets);
     CPPUNIT_TEST(testMatchStringsInvalidBucketsThrow);
     CPPUNIT_TEST_SUITE_END();
@@ -492,10 +499,16 @@ public:
     void testNormalizeModeMapping();
     void testNormalizeModeAdif();
     void testNormalizeIdempotent();
+    void testNormalizeTheirBandAndMode();
+    void testNormalizeSatellite();
     void testValidate();
+    void testValidateTheirFields();
     void testMatchStrings();
     void testMatchStringsSortedCallsigns();
+    void testMatchStringsBothPerspectives();
     void testMatchStringsNormalizes();
+    void testMatchStringsShapes();
+    void testMatchStringsTrailingPipes();
     void testMatchStringsCustomBuckets();
     void testMatchStringsInvalidBucketsThrow();
 };
@@ -510,6 +523,11 @@ QsoSuite::testDefaultConstructor()
     CPPUNIT_ASSERT(q.their_call().empty());
     CPPUNIT_ASSERT(q.band().empty());
     CPPUNIT_ASSERT(q.mode().empty());
+    // The other station's band/mode and the satellite name default to empty:
+    // same-band, same-mode, no satellite.
+    CPPUNIT_ASSERT(q.their_band().empty());
+    CPPUNIT_ASSERT(q.their_mode().empty());
+    CPPUNIT_ASSERT(q.sat().empty());
     CPPUNIT_ASSERT(q.timestamp() == 0);
     // The awards object starts as an empty JSON object, not null.
     CPPUNIT_ASSERT(q.awards().is_object());
@@ -548,11 +566,17 @@ QsoSuite::testAccessorsAndSetters()
     q.set_their_call("W2DEF");
     q.set_band("40m");
     q.set_mode("CW");
+    q.set_their_band("20m");
+    q.set_their_mode("SSB");
+    q.set_sat("AO-91");
     q.set_timestamp(1786372259);
     CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), q.my_call());
     CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), q.their_call());
     CPPUNIT_ASSERT_EQUAL(std::string("40m"), q.band());
     CPPUNIT_ASSERT_EQUAL(std::string("CW"), q.mode());
+    CPPUNIT_ASSERT_EQUAL(std::string("20m"), q.their_band());
+    CPPUNIT_ASSERT_EQUAL(std::string("SSB"), q.their_mode());
+    CPPUNIT_ASSERT_EQUAL(std::string("AO-91"), q.sat());
     CPPUNIT_ASSERT(q.timestamp() == 1786372259);
 }
 
@@ -628,6 +652,15 @@ QsoSuite::testSettersResetNormalized()
     CPPUNIT_ASSERT(!q.is_normalized());
     q.normalize();
     q.set_mode("CW");
+    CPPUNIT_ASSERT(!q.is_normalized());
+    q.normalize();
+    q.set_their_band("20m");
+    CPPUNIT_ASSERT(!q.is_normalized());
+    q.normalize();
+    q.set_their_mode("SSB");
+    CPPUNIT_ASSERT(!q.is_normalized());
+    q.normalize();
+    q.set_sat("AO91");
     CPPUNIT_ASSERT(!q.is_normalized());
     q.normalize();
     q.set_timestamp(1);
@@ -786,6 +819,72 @@ QsoSuite::testNormalizeIdempotent()
 }
 
 void
+QsoSuite::testNormalizeTheirBandAndMode()
+{
+    // The other station's band and mode normalize exactly like the local ones:
+    // the band alias table and the mode/submode mapping both apply.
+    dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    q.set_their_band("75m");
+    q.set_their_mode("fskhell");
+    q.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("80m"), q.their_band());
+    CPPUNIT_ASSERT_EQUAL(std::string("HELL"), q.their_mode());
+
+    // A different value is kept: this is a crossband, cross-mode contact.
+    dqvn::Qso diff("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    diff.set_their_band("20M");
+    diff.set_their_mode("cw");
+    diff.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("20m"), diff.their_band());
+    CPPUNIT_ASSERT_EQUAL(std::string("CW"), diff.their_mode());
+
+    // Absent values stay empty, meaning same band and same mode.
+    dqvn::Qso absent("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    absent.normalize();
+    CPPUNIT_ASSERT(absent.their_band().empty());
+    CPPUNIT_ASSERT(absent.their_mode().empty());
+
+    // After normalization an equal value collapses to the empty field: both
+    // 75m and 80m are the 80m band, and LSB and USB are both SSB.
+    dqvn::Qso same("K1ABC", "W2DEF", "80m", "usb", 1786372259);
+    same.set_their_band("75m");
+    same.set_their_mode("LSB");
+    same.normalize();
+    CPPUNIT_ASSERT(same.their_band().empty());
+    CPPUNIT_ASSERT(same.their_mode().empty());
+
+    // The collapse is idempotent: normalizing again leaves the fields empty.
+    same.normalize();
+    CPPUNIT_ASSERT(same.their_band().empty());
+    CPPUNIT_ASSERT(same.their_mode().empty());
+}
+
+void
+QsoSuite::testNormalizeSatellite()
+{
+    // DQ15 satellite canonicalization: uppercase, then keep only A-Z and 0-9,
+    // so every common spelling of AO-91 reduces to the same name.
+    const char* const spellings[] = {"AO-91", "AO 91", "ao91", "AO91"};
+    for (const char* spelling : spellings) {
+        dqvn::Qso q("K1ABC", "W2DEF", "70cm", "FM", 1786372259);
+        q.set_sat(spelling);
+        q.normalize();
+        CPPUNIT_ASSERT_EQUAL(std::string("AO91"), q.sat());
+    }
+
+    // Punctuation and case are both stripped: TQ-1 and TQ 1 become TQ1.
+    dqvn::Qso q("K1ABC", "W2DEF", "70cm", "FM", 1786372259);
+    q.set_sat(" tq-1 ");
+    q.normalize();
+    CPPUNIT_ASSERT_EQUAL(std::string("TQ1"), q.sat());
+
+    // A non-satellite contact leaves the name empty.
+    dqvn::Qso none("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    none.normalize();
+    CPPUNIT_ASSERT(none.sat().empty());
+}
+
+void
 QsoSuite::testValidate()
 {
     // A QSO on a valid band and mode validates.
@@ -819,11 +918,49 @@ QsoSuite::testValidate()
 }
 
 void
+QsoSuite::testValidateTheirFields()
+{
+    // The other station's band and mode are validated the same way as the
+    // local ones: empty (same band/mode) or a valid ADIF value.
+    dqvn::Qso good("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    good.set_their_band("20m");
+    good.set_their_mode("CW");
+    CPPUNIT_ASSERT(good.validate());
+
+    // Aliases and submodes validate after the implicit normalize().
+    dqvn::Qso normalized("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    normalized.set_their_band("75m");
+    normalized.set_their_mode("fskhell");
+    CPPUNIT_ASSERT(normalized.validate());
+    CPPUNIT_ASSERT_EQUAL(std::string("80m"), normalized.their_band());
+    CPPUNIT_ASSERT_EQUAL(std::string("HELL"), normalized.their_mode());
+
+    // A non-ADIF second band is rejected.
+    dqvn::Qso bad_band("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    bad_band.set_their_band("5MHz");
+    CPPUNIT_ASSERT(!bad_band.validate());
+
+    // An unknown second mode is rejected.
+    dqvn::Qso bad_mode("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    bad_mode.set_their_mode("FOOBAR");
+    CPPUNIT_ASSERT(!bad_mode.validate());
+
+    // Any satellite spelling is accepted, because normalization strips it and
+    // the accepted-name list belongs to M7 (DQ15).
+    dqvn::Qso sat("K1ABC", "W2DEF", "70cm", "FM", 1786372259);
+    sat.set_sat("AO-91");
+    CPPUNIT_ASSERT(sat.validate());
+    CPPUNIT_ASSERT_EQUAL(std::string("AO91"), sat.sat());
+}
+
+void
 QsoSuite::testMatchStrings()
 {
     // 2026-08-10T14:30:59Z quantizes to the 14:30 5-minute bucket, so the
-    // three buckets are 14:25/14:30/14:35.  Each match string is
-    // "call1|call2|band|mode|<bucket_timestamp>", in ascending bucket order.
+    // three buckets are 14:25/14:30/14:35.  Each match string is the fixed
+    // eight-field "call1|call2|band1|band2|mode1|mode2|sat|<bucket_timestamp>"
+    // (DQ15); this same-band same-mode non-satellite QSO leaves band2, mode2
+    // and sat empty.
     dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
     const std::vector<dqvn::Qso::MatchString> matches = q.match_strings();
     const std::vector<int64_t> buckets = dqvn::Timestamp::get_timestamp_buckets(1786372259, 3, 5);
@@ -832,7 +969,7 @@ QsoSuite::testMatchStrings()
     for (size_t i = 0; i < matches.size(); ++i) {
         CPPUNIT_ASSERT(matches[i].timestamp == buckets[i]);
         CPPUNIT_ASSERT(matches[i].match_string ==
-                       "K1ABC|W2DEF|40m|SSB|" + std::to_string(buckets[i]));
+                       "K1ABC|W2DEF|40m||SSB|||" + std::to_string(buckets[i]));
     }
 }
 
@@ -863,9 +1000,125 @@ QsoSuite::testMatchStringsNormalizes()
     CPPUNIT_ASSERT(q.is_normalized());
     CPPUNIT_ASSERT(matches.size() == 3);
     for (const dqvn::Qso::MatchString& m : matches) {
-        CPPUNIT_ASSERT(m.match_string.rfind("K1ABC|W2DEF|40m|SSB|", 0) == 0);
-        // Exactly four '|' separators: call1, call2, band, mode, timestamp.
-        CPPUNIT_ASSERT(std::count(m.match_string.begin(), m.match_string.end(), '|') == 4);
+        CPPUNIT_ASSERT(m.match_string.rfind("K1ABC|W2DEF|40m||SSB|||", 0) == 0);
+        // Exactly seven '|' separators: the eight fields of the DQ15 format.
+        CPPUNIT_ASSERT(std::count(m.match_string.begin(), m.match_string.end(), '|') == 7);
+    }
+}
+
+void
+QsoSuite::testMatchStringsBothPerspectives()
+{
+    // A crossband, cross-mode, satellite QSO logged by both stations must
+    // yield byte-identical match strings: each side maps its own transmit
+    // values onto the slot its own callsign occupies in the sorted pair.
+    // AB1C < W1AW, so AB1C's values are always band1/mode1.
+    dqvn::Qso ab1c("AB1C", "W1AW", "2m", "SSB", 1786372259);
+    ab1c.set_their_band("70cm");
+    ab1c.set_their_mode("FM");
+    ab1c.set_sat("AO-91");
+
+    dqvn::Qso w1aw("W1AW", "AB1C", "70cm", "FM", 1786372259);
+    w1aw.set_their_band("2m");
+    w1aw.set_their_mode("SSB");
+    w1aw.set_sat("ao91");
+
+    const std::vector<dqvn::Qso::MatchString> ma = ab1c.match_strings();
+    const std::vector<dqvn::Qso::MatchString> mb = w1aw.match_strings();
+    CPPUNIT_ASSERT_EQUAL(ma.size(), mb.size());
+    for (size_t i = 0; i < ma.size(); ++i) {
+        CPPUNIT_ASSERT_EQUAL(ma[i].match_string, mb[i].match_string);
+        CPPUNIT_ASSERT_EQUAL(ma[i].timestamp, mb[i].timestamp);
+        CPPUNIT_ASSERT_EQUAL(std::string("AB1C|W1AW|2m|70cm|SSB|FM|AO91|") +
+                                 std::to_string(ma[i].timestamp),
+                             ma[i].match_string);
+    }
+
+    // The sorted order is by callsign, not by role: with the local call on the
+    // other side of the pair, the local values move to the second slot.
+    dqvn::Qso zl1("ZL1ABC", "W1AW", "15m", "SSB", 1786372259);
+    zl1.set_their_band("10m");
+    const std::vector<dqvn::Qso::MatchString> mz = zl1.match_strings();
+    CPPUNIT_ASSERT_EQUAL(std::string("W1AW|ZL1ABC|10m|15m|SSB|||") +
+                             std::to_string(mz.at(1).timestamp),
+                         mz.at(1).match_string);
+}
+
+void
+QsoSuite::testMatchStringsShapes()
+{
+    // The DQ15 example shapes, each with an ordinary same-band same-mode
+    // satellite-free QSO as the baseline.  The middle bucket is the bucket
+    // containing the QSO timestamp, 1786372259 -> 1786372200.
+    const int64_t bucket = 1786372200;
+
+    // Ordinary: single band, single mode, no satellite.
+    dqvn::Qso ordinary("W1AW", "ZL1ABC", "15m", "SSB", 1786372259);
+    CPPUNIT_ASSERT_EQUAL(std::string("W1AW|ZL1ABC|15m||SSB|||") + std::to_string(bucket),
+                         ordinary.match_strings().at(1).match_string);
+
+    // Crossband: the two stations are on different bands.
+    dqvn::Qso crossband("AB1C", "W1AW", "160m", "SSB", 1786372259);
+    crossband.set_their_band("80m");
+    CPPUNIT_ASSERT_EQUAL(std::string("AB1C|W1AW|160m|80m|SSB|||") + std::to_string(bucket),
+                         crossband.match_strings().at(1).match_string);
+
+    // Cross-mode: same band, different modes (K2CR SSB, NE1C CW).
+    dqvn::Qso crossmode("K2CR", "NE1C", "2m", "SSB", 1786372259);
+    crossmode.set_their_mode("CW");
+    CPPUNIT_ASSERT_EQUAL(std::string("K2CR|NE1C|2m||SSB|CW||") + std::to_string(bucket),
+                         crossmode.match_strings().at(1).match_string);
+
+    // Satellite: same band and mode, with the normalized satellite name.
+    dqvn::Qso satellite("AB1C", "W1AW", "70cm", "FM", 1786372259);
+    satellite.set_sat("AO-91");
+    CPPUNIT_ASSERT_EQUAL(std::string("AB1C|W1AW|70cm||FM||AO91|") + std::to_string(bucket),
+                         satellite.match_strings().at(1).match_string);
+
+    // Crossband plus cross-mode plus satellite: every optional slot filled.
+    dqvn::Qso all("AB1C", "W1AW", "2m", "SSB", 1786372259);
+    all.set_their_band("70cm");
+    all.set_their_mode("FM");
+    all.set_sat("AO 91");
+    CPPUNIT_ASSERT_EQUAL(std::string("AB1C|W1AW|2m|70cm|SSB|FM|AO91|") + std::to_string(bucket),
+                         all.match_strings().at(1).match_string);
+
+    // A satellite cross-mode QSO with the same band: the mode slot is set,
+    // the band slot is not.
+    dqvn::Qso sat_cross("AB1C", "W1AW", "2m", "SSB", 1786372259);
+    sat_cross.set_their_mode("CW");
+    sat_cross.set_sat("AO-91");
+    CPPUNIT_ASSERT_EQUAL(std::string("AB1C|W1AW|2m||SSB|CW|AO91|") + std::to_string(bucket),
+                         sat_cross.match_strings().at(1).match_string);
+}
+
+void
+QsoSuite::testMatchStringsTrailingPipes()
+{
+    // DQ15 trailing-pipe canonicalization: every trailing '|' is stripped
+    // before hashing, so a future optional field appended after the timestamp
+    // can be absent or empty and still hash identically.  A match string that
+    // ends in its timestamp is unchanged.
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC|W2DEF|40m||SSB|||1786372200"),
+                         dqvn::Qso::strip_trailing_pipes("K1ABC|W2DEF|40m||SSB|||1786372200"));
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC|W2DEF|40m||SSB"),
+                         dqvn::Qso::strip_trailing_pipes("K1ABC|W2DEF|40m||SSB|||"));
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC|W2DEF|40m||SSB|||1786372200"),
+                         dqvn::Qso::strip_trailing_pipes("K1ABC|W2DEF|40m||SSB|||1786372200|"));
+    // A string of only empty optional fields leaves no separators at all.
+    CPPUNIT_ASSERT_EQUAL(std::string(""), dqvn::Qso::strip_trailing_pipes("|||"));
+    CPPUNIT_ASSERT_EQUAL(std::string(""), dqvn::Qso::strip_trailing_pipes(""));
+    // Internal empty fields are preserved: only trailing pipes are stripped.
+    CPPUNIT_ASSERT_EQUAL(std::string("a||b"), dqvn::Qso::strip_trailing_pipes("a||b||"));
+
+    // Every emitted match string is already canonical: the timestamp is the
+    // last field, so it never ends with a separator.
+    dqvn::Qso q("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    for (const dqvn::Qso::MatchString& m : q.match_strings()) {
+        CPPUNIT_ASSERT(!m.match_string.empty());
+        CPPUNIT_ASSERT(m.match_string.back() != '|');
+        CPPUNIT_ASSERT_EQUAL(m.match_string,
+                             dqvn::Qso::strip_trailing_pipes(m.match_string));
     }
 }
 
@@ -881,7 +1134,7 @@ QsoSuite::testMatchStringsCustomBuckets()
     for (size_t i = 0; i < matches.size(); ++i) {
         CPPUNIT_ASSERT(matches[i].timestamp == buckets[i]);
         CPPUNIT_ASSERT(matches[i].match_string ==
-                       "K1ABC|W2DEF|40m|SSB|" + std::to_string(buckets[i]));
+                       "K1ABC|W2DEF|40m||SSB|||" + std::to_string(buckets[i]));
     }
 }
 

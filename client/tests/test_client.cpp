@@ -657,18 +657,20 @@ public:
         CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), subs.size());
         const nlohmann::json& sub = subs[0];
 
-        // Golden values captured from a clean build.  matchHash is the POC-
-        // verified Argon2id of "k1abc|w2def|20m|ssb|<bucket>"; keypart and
-        // signature derive from that and the fixed key.  Any change to
-        // normalization, hashing, or signing flips these and fails the test.
+        // Golden values captured from a clean build.  matchHash is the Argon2id of
+        // the DQ15 eight-field match string
+        // "K1ABC|W2DEF|20m||SSB|||<bucket>" (call1|call2|band1|band2|mode1|mode2|sat|
+        // bucket_timestamp); keypart and signature derive from that and the
+        // fixed key.  Any change to normalization, the match-string format,
+        // hashing, or signing flips these and fails the test.
         CPPUNIT_ASSERT_EQUAL(
-            std::string("0FlGGvbK_Q6hfedX9o4j2LGBiZvzCsRwRGV_fFUbjZk"),
+            std::string("pEox-1IYHKgio1rEYUOWxosEyvxh3EWvHxC8gMpy7AU"),
             sub["matchHash"].get<std::string>());
         CPPUNIT_ASSERT_EQUAL(
-            std::string("8cZrIJIf6-a6ELTwqFESo3t7RmaVJ1FMLpbAPo_kvRg"),
+            std::string("s6-TwIRHiJRYJrsLNtZxOG_HDcbdNhp1PCkLhVolQZ4"),
             sub["keypart"].get<std::string>());
         CPPUNIT_ASSERT_EQUAL(
-            std::string("cvoBe06T36aGpl-kD0Rw4x_prawiML5eGJRV48gdVA8rzYOe8kgDVCG6jx0fGDbCB2lqc3WzarwJSJ8VttNjAA"),
+            std::string("_vFKQrHOS7c3HErfKDUzojqwqGZstOJfLd4dDbjjjaQ3G_XX17TrIsZ2EakFSbdZ7PAFwUL0R6G7S9YB77GhBA"),
             sub["signature"].get<std::string>());
     }
 };

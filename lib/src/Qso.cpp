@@ -317,6 +317,28 @@ namespace dqvn
             return clean;
         }
 
+        // Normalize a satellite name per DQ15: uppercase, keep only A-Z and
+        // 0-9.  So AO-91, AO 91 and AO91 all become AO91.  Any input is
+        // accepted; the canonical LoTW accepted-name list and alias mapping
+        // belong to the M7 ADIF import, not to M5.
+        std::string
+        normalize_satellite(const std::string& sat)
+        {
+            std::string result;
+            result.reserve(sat.size());
+            for (char c : sat) {
+                if (c >= 'A' && c <= 'Z') {
+                    result.push_back(c);
+                } else if (c >= 'a' && c <= 'z') {
+                    result.push_back(static_cast<char>(c - ('a' - 'A')));
+                } else if (c >= '0' && c <= '9') {
+                    result.push_back(c);
+                }
+            }
+            Log::debug() << "Normalized satellite " << sat << " to " << result;
+            return result;
+        }
+
         // Whether `band` is one of the canonical ADIF band values.  After
         // normalize(), a recognized band is in canonical form, so an
         // unrecognized one shows up here as the lowercased fallthrough.
@@ -342,6 +364,19 @@ namespace dqvn
                     return true;
             }
             return false;
+        }
+
+        // Whether `sat` is already in canonical satellite form: only A-Z and
+        // 0-9.  An empty string means "no satellite" and is checked by the
+        // caller, which accepts it separately.
+        bool
+        is_canonical_satellite(const std::string& sat)
+        {
+            for (char c : sat) {
+                if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
+                    return false;
+            }
+            return true;
         }
     }
 
@@ -391,6 +426,24 @@ namespace dqvn
     Qso::mode() const
     {
         return mode_;
+    }
+
+    const std::string&
+    Qso::their_band() const
+    {
+        return their_band_;
+    }
+
+    const std::string&
+    Qso::their_mode() const
+    {
+        return their_mode_;
+    }
+
+    const std::string&
+    Qso::sat() const
+    {
+        return sat_;
     }
 
     int64_t
@@ -446,6 +499,27 @@ namespace dqvn
     }
 
     void
+    Qso::set_their_band(const std::string& their_band)
+    {
+        their_band_ = their_band;
+        is_normalized_ = false;
+    }
+
+    void
+    Qso::set_their_mode(const std::string& their_mode)
+    {
+        their_mode_ = their_mode;
+        is_normalized_ = false;
+    }
+
+    void
+    Qso::set_sat(const std::string& sat)
+    {
+        sat_ = sat;
+        is_normalized_ = false;
+    }
+
+    void
     Qso::set_timestamp(int64_t timestamp)
     {
         timestamp_ = timestamp;
@@ -478,6 +552,21 @@ namespace dqvn
         their_call_ = normalize_callsign(their_call_);
         band_ = normalize_band(band_);
         mode_ = normalize_mode(mode_);
+        // The other station's band and mode are absent for a same-band or
+        // same-mode contact, so after normalization an equal value collapses to
+        // the empty field of the match string (DQ15).
+        if (!their_band_.empty()) {
+            their_band_ = normalize_band(their_band_);
+            if (their_band_ == band_)
+                their_band_.clear();
+        }
+        if (!their_mode_.empty()) {
+            their_mode_ = normalize_mode(their_mode_);
+            if (their_mode_ == mode_)
+                their_mode_.clear();
+        }
+        if (!sat_.empty())
+            sat_ = normalize_satellite(sat_);
         is_normalized_ = true;
     }
 
@@ -490,10 +579,32 @@ namespace dqvn
         // * validate callsigns
         // * validate awards
         // * validate award fields, and that award fields match each other
-        bool result = is_valid_band(band_) && is_valid_mode(mode_);
-        if (!result)
-            Log::warn() << "Invalid QSO. band: " << band_ << " mode: " << mode_;
+        const bool band_ok = is_valid_band(band_);
+        const bool mode_ok = is_valid_mode(mode_);
+        const bool their_band_ok = their_band_.empty() || is_valid_band(their_band_);
+        const bool their_mode_ok = their_mode_.empty() || is_valid_mode(their_mode_);
+        // normalize() already reduced the satellite name, so this only rejects a
+        // value that normalization left non-canonical, which cannot happen
+        // today; the accepted-name list is an M7 concern (DQ15).
+        const bool sat_ok = sat_.empty() || is_canonical_satellite(sat_);
+        const bool result = band_ok && mode_ok && their_band_ok && their_mode_ok && sat_ok;
+        if (!result) {
+            Log::warn() << "Invalid QSO. band: " << band_ << " mode: " << mode_
+                        << " their_band: " << their_band_ << " their_mode: " << their_mode_
+                        << " sat: " << sat_;
+        }
         return result;
+    }
+
+    std::string
+    Qso::strip_trailing_pipes(std::string match_string)
+    {
+        const size_t end = match_string.find_last_not_of('|');
+        if (end == std::string::npos)
+            match_string.clear();
+        else if (end + 1 < match_string.size())
+            match_string.erase(end + 1);
+        return match_string;
     }
 
     std::vector<Qso::MatchString>
@@ -505,17 +616,50 @@ namespace dqvn
             Timestamp::get_timestamp_buckets(timestamp_, num_buckets, minutes_per_bucket);
 
         // Both sides of the QSO must sort the callsigns identically for their
-        // match strings to collide (proposal.md "Normalization").
+        // match strings to collide (proposal.md "Normalization").  Each
+        // station's transmit band and mode go in the slot of its own callsign
+        // (DQ15): band1/mode1 are call1's, band2/mode2 are call2's.  An empty
+        // their_band/their_mode means the other station used the same value,
+        // so both slots would hold that same value; the format instead puts it
+        // once in the first slot and leaves the second empty.
         std::string call1 = my_call_;
         std::string call2 = their_call_;
-        if (call1 > call2)
+        bool my_call_is_first = true;
+        if (call1 > call2) {
             std::swap(call1, call2);
+            my_call_is_first = false;
+        }
+        std::string band1;
+        std::string band2;
+        std::string mode1;
+        std::string mode2;
+        if (their_band_.empty()) {
+            band1 = band_;
+        } else if (my_call_is_first) {
+            band1 = band_;
+            band2 = their_band_;
+        } else {
+            band1 = their_band_;
+            band2 = band_;
+        }
+        if (their_mode_.empty()) {
+            mode1 = mode_;
+        } else if (my_call_is_first) {
+            mode1 = mode_;
+            mode2 = their_mode_;
+        } else {
+            mode1 = their_mode_;
+            mode2 = mode_;
+        }
 
         std::vector<MatchString> result;
         result.reserve(buckets.size());
         for (int64_t b : buckets) {
-            result.push_back({call1 + "|" + call2 + "|" + band_ + "|" + mode_ + "|" + std::to_string(b),
-                              b});
+            // call1|call2|band1|band2|mode1|mode2|sat|bucket_timestamp
+            std::string match_string = call1 + "|" + call2 + "|" + band1 + "|" + band2 +
+                "|" + mode1 + "|" + mode2 + "|" + sat_ + "|" + std::to_string(b);
+            match_string = strip_trailing_pipes(std::move(match_string));
+            result.push_back({std::move(match_string), b});
             Log::debug() << "matchString: " << result.back().match_string;
         }
         return result;
@@ -560,15 +704,19 @@ namespace dqvn
 
         // The payload each submission encrypts: the two callsigns, the UTC date
         // (never the time -- proposal.md "Blind matching"), the band and mode,
-        // and the awards.  The field order matches the POC; nlohmann's default
-        // std::map object type sorts keys on dump() regardless, so the serialized
-        // bytes are byte-identical to the POC's payload.dump().
+        // the satellite name, and the awards.  The field order matches the POC
+        // with sat added for DQ15; nlohmann's default std::map object type
+        // sorts keys on dump() regardless, so the serialized bytes are
+        // byte-identical to the POC's payload.dump() plus the sat field.
+        // their_band/their_mode are not payload fields: the two payloads supply
+        // both sides at match time, and M6 cross-checks them.
         nlohmann::json payload;
         payload["my_call"] = my_call_;
         payload["their_call"] = their_call_;
         payload["utc_date"] = Timestamp::get_date_for_timestamp(timestamp_);
         payload["band"] = band_;
         payload["mode"] = mode_;
+        payload["sat"] = sat_;
         payload["awards"] = awards_;
         const std::vector<uint8_t> payload_bytes = Bytes::from_string(payload.dump());
 
@@ -631,7 +779,9 @@ namespace dqvn
         }
 
         Log::info() << "QSO: " << my_call_ << " -> " << their_call_ << " -- " << band_
-            << " " << mode_ << " " << Timestamp::get_date_for_timestamp(timestamp_);
+            << " " << mode_ << " " << Timestamp::get_date_for_timestamp(timestamp_)
+            << " (their_band: " << their_band_ << " their_mode: " << their_mode_
+            << " sat: " << sat_ << ")";
 
         return submissions;
     }

@@ -766,10 +766,12 @@ byte-identical strings), normalization of band aliases, modes and satellite
 spellings (`AO-91`, `AO 91`, `AO91` -> `AO91`), the empty-value defaults for a
 missing other band/mode, trailing-pipe canonicalization, and rejection of an
 invalid band or mode.  Update the existing separator-count assertion to eight
-fields.  In `lib/tests/test_dqvn_crypto.cpp`, update `expected_payload()` for the
-new `sat` field, add a crossband plus cross-mode plus satellite matching pair
-that collides, decrypts and cross-checks, and revise the POC byte-compatibility
-comments.  This task is independent of the storage chain, so it can run
+fields.  In the submission suite (`lib/tests/test_qso_submission.cpp`, split
+out of `test_dqvn_crypto.cpp` to stay under the 2000-line test-file limit),
+update `expected_payload()` for the new `sat` field, add a crossband plus
+cross-mode plus satellite matching pair that collides, decrypts and
+cross-checks, and revise the POC byte-compatibility comments.  This task is
+independent of the storage chain, so it can run
 alongside T16/T17.
 
 ### Phase 2: Protocol and storage documents
@@ -1121,7 +1123,7 @@ Additions to existing files: `lib/tests/test_config.cpp` (T21),
 `lib/tests/test_connection_manager_*.cpp` (T22),
 `lib/tests/test_message_*.cpp` (T19, T20),
 `lib/tests/test_platform_*.cpp` (T15),
-`lib/tests/test_timestamp_qso.cpp` and `lib/tests/test_dqvn_crypto.cpp` (T39),
+`lib/tests/test_timestamp_qso.cpp` and `lib/tests/test_qso_submission.cpp` (T39),
 and registration in the per-component Makefiles.
 
 Requirements taken from `CLAUDE.md` and worth repeating here because they are
