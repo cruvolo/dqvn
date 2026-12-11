@@ -464,6 +464,16 @@ CommandResult run_command(const std::vector<std::string>& argv);
 // run_node_with_config_home for those.
 CommandResult run_node(const std::vector<std::string>& args);
 
+// Run the operator tool dqvn-node-remote (DQVN_NODE_REMOTE_BIN) the same way,
+// capturing its stdout, stderr and exit code.  `env` is added to the child's
+// environment, which is how a test points it at a private configuration
+// directory (DQVN_CONFIG_HOME) instead of the operator's; an empty map
+// inherits the caller's environment, which is only safe for invocations that
+// fail before the configuration is loaded (--help, --version, a rejected
+// option, an unknown command).
+CommandResult run_remote(const std::vector<std::string>& args,
+                         const std::map<std::string, std::string>& env = {});
+
 // True if `haystack` contains `needle`.
 bool contains(const std::string& haystack, const std::string& needle);
 
@@ -513,6 +523,19 @@ void write_file(const std::string& path, const std::string& contents);
 
 // Write the quiet-logging configuration into `home`, whose path is returned.
 std::string write_quiet_logging_config(const TempConfigHome& home);
+
+// The text of a configuration for the control-channel tests: the built-in
+// "test" network profile, an advertised address (so the node starts without
+// probing the host for a public IP), the store root at `submissions_dir` --
+// where the control channel's endpoint is derived from and appears -- and the
+// quiesce timeout the export handshake's safety net uses.
+//
+// The text is returned rather than written, because the tests write it both
+// where a path can be handed to the node and the tool (--config <path>) and as
+// the default <config dir>/config.jsonc, which is what the tool reads when it
+// is given no root at all.
+std::string store_control_config_text(const std::string& submissions_dir,
+                                      int quiesce_timeout_sec);
 
 // Write the node.maxNodes / node.maxClients capacity configuration into `home`,
 // whose path is returned.

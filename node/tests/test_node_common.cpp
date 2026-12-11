@@ -183,6 +183,18 @@ run_node(const std::vector<std::string>& args)
     return run_command(node_argv(args));
 }
 
+// Run the operator tool dqvn-node-remote (DQVN_NODE_REMOTE_BIN).
+CommandResult
+run_remote(const std::vector<std::string>& args,
+           const std::map<std::string, std::string>& env)
+{
+    std::vector<std::string> argv;
+    argv.push_back(DQVN_NODE_REMOTE_BIN);
+    argv.insert(argv.end(), args.begin(), args.end());
+    NodeProcess proc(argv, env);
+    return finish_command(proc);
+}
+
 bool
 contains(const std::string& haystack, const std::string& needle)
 {
@@ -297,12 +309,30 @@ write_quiet_logging_config(const TempConfigHome& home)
     return config_path;
 }
 
+// The text of a configuration for the control-channel tests.  Like
+// write_quiet_logging_config(), it carries the test network profile and an
+// advertised address, so the node starts without probing the host and without
+// talking to the operator's peer cache, and adds the store root the control
+// channel's endpoint is derived from and the quiesce timeout its safety net
+// uses.
+std::string
+store_control_config_text(const std::string& submissions_dir,
+                          int quiesce_timeout_sec)
+{
+    nlohmann::json config;
+    config["network"] = "test";
+    config["node"] = {{"advertiseAddr", nlohmann::json::array({"203.0.113.9:16230"})},
+                      {"submissionsDir", submissions_dir},
+                      {"quiesceTimeoutSec", quiesce_timeout_sec}};
+    config["networks"] = nlohmann::json::array({test_network_params()});
+    return config.dump(2) + "\n";
+}
+
 // Write a config into `home` that inherits the built-in test network but caps
 // simultaneous node and client connections at `max_nodes` / `max_clients`, and
 // return its path.  Only the "node" object is patched, so the default "test"
 // network profile (and its hash params, which the hello frames must match) is
 // untouched.  The capacity tests use this with spawn_node_with_config_home.
-//
 // `peer_discovery_interval` (seconds), when positive, also sets
 // node.peerDiscoveryInterval, which is what the outbound selection timer
 // re-arms with.  Tests that need more than the startup selection pass -- both

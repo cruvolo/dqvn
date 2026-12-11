@@ -1,0 +1,512 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: GPLv3 only
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// The node's operator control channel and its quiesce plumbing (T17, DQ16,
+// docs/hash-storage.md 22.1), plus the dqvn-node-remote tool that drives it.
+//
+// The tests are black-box: each spawns the built node with a private
+// configuration home and a store root of its own, waits for the control
+// channel to be installed, and then either sends a request through
+// Platform::request_control() (the same interface the tool uses) or runs the
+// tool itself.  What they check is the channel's end-to-end behavior: the
+// request and response shapes, the refusals for a malformed request, the
+// export/resume handshake and the timeout that is its safety net, the endpoint
+// the node installs (its permission and its removal at shutdown), and the
+// tool's exit codes and output.
+//
+// The submission store itself is T27's work; until it is attached, the
+// store-backed commands are refused with ERR_INTERNAL, so the tests assert
+// that refusal as the "no store yet" case and use the quiesce commands, which
+// belong to the node, to check the state that a later submission path reads.
+
+#include "test_node_common.h"
+
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <cppunit/extensions/HelperMacros.h>
+
+using namespace dqvn_node_test;
+
+namespace
+{
+    // The exit codes dqvn-node-remote uses: 0 when the node carried the
+    // command out, 1 when it refused or the channel could not be reached.
+    constexpr int kToolOk = 0;
+    constexpr int kToolRefused = 1;
+
+    // Send one request line to the control channel of the node running on
+    // `root` and return its parsed reply.  Throws (from request_control) when
+    // no node is listening, and on a reply that is not a JSON object.
+    nlohmann::json
+    control_request(const std::string& root, const std::string& request)
+    {
+        const std::string reply =
+            dqvn::Platform::instance().request_control(root, request, 5000);
+        return nlohmann::json::parse(reply);
+    }
+
+    // A request line for `cmd`, with `params` beside it, exactly as the tool
+    // builds one.  Returned without a trailing newline: the platform's
+    // exchange adds it.
+    std::string
+    request_line(const std::string& cmd,
+                 const nlohmann::json& params = nlohmann::json::object())
+    {
+        nlohmann::json request = params;
+        request["protocol"] = 1;
+        request["cmd"] = cmd;
+        return request.dump();
+    }
+
+    // Write the control-channel configuration into `home` and return its path.
+    // The store root is `home` itself: it is a private temporary directory that
+    // nothing else in the test uses, so the endpoint the node installs there
+    // (<root>/control.sock) is the only thing a run leaves in it, and the tests
+    // need no other path.
+    std::string
+    write_control_config(const TempConfigHome& home, int quiesce_timeout_sec)
+    {
+        const std::string config_path = home.path() + "/control-config.jsonc";
+        write_file(config_path,
+                   store_control_config_text(home.path(), quiesce_timeout_sec));
+        return config_path;
+    }
+
+    // The node's arguments for a control-channel test: a private config home
+    // (passed by the caller), an explicit configuration file, foreground
+    // console logging so the test can wait for startup lines, no discovery so
+    // nothing reaches the network, and the shared test port.
+    std::vector<std::string>
+    node_args(const std::string& config_path)
+    {
+        return {"--config", config_path, "--foreground", "--logstderr",
+                "--no-discovery", "--listenPort", std::to_string(kTestPort)};
+    }
+
+    // Start a node for a control-channel test and wait until its control
+    // channel is installed.  `home` must outlive the returned process.
+    NodeProcess
+    start_node(const TempConfigHome& home, const std::string& config_path)
+    {
+        NodeProcess proc =
+            spawn_node_with_config_home(node_args(config_path), home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output("control channel listening at", 3000));
+        return proc;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// StoreControlSuite: the channel's protocol and the quiesce handshake
+// ---------------------------------------------------------------------------
+class StoreControlSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(StoreControlSuite);
+    CPPUNIT_TEST(testExportResumeRoundTrip);
+    CPPUNIT_TEST(testStoreCommandsWithoutStoreAttached);
+    CPPUNIT_TEST(testQuiesceRefusesMutatingCommands);
+    CPPUNIT_TEST(testQuiesceTimeoutResumes);
+    CPPUNIT_TEST(testMalformedRequestsRefused);
+    CPPUNIT_TEST(testEndpointOwnerOnlyAndRemovedOnStop);
+    CPPUNIT_TEST(testNonSocketEndpointRefusedAtStartup);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testExportResumeRoundTrip()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        NodeProcess proc = start_node(home, config_path);
+
+        // An export stops the store and answers with the state, which is the
+        // readiness signal the operator's copy waits for.
+        const nlohmann::json exported =
+            control_request(home.path(), request_line("export"));
+        CPPUNIT_ASSERT_EQUAL(true, exported.at("ok").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(std::string("quiesced"),
+                             exported.at("state").get<std::string>());
+
+        // A second export while the first is still in effect asks for a state
+        // the store is already in, so it succeeds and does not extend the
+        // deadline.
+        const nlohmann::json again =
+            control_request(home.path(), request_line("export"));
+        CPPUNIT_ASSERT_EQUAL(true, again.at("ok").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(std::string("quiesced"),
+                             again.at("state").get<std::string>());
+
+        // Resume starts it again, and a resume with nothing to resume is still
+        // a success: the state the caller asked for is the state it is in.
+        const nlohmann::json resumed =
+            control_request(home.path(), request_line("resume"));
+        CPPUNIT_ASSERT_EQUAL(true, resumed.at("ok").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(std::string("active"),
+                             resumed.at("state").get<std::string>());
+        const nlohmann::json resumed_again =
+            control_request(home.path(), request_line("resume"));
+        CPPUNIT_ASSERT_EQUAL(true, resumed_again.at("ok").get<bool>());
+
+        proc.stop();
+    }
+
+    void testStoreCommandsWithoutStoreAttached()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        NodeProcess proc = start_node(home, config_path);
+
+        // The commands that need the store reach the dispatcher and are
+        // refused with ERR_INTERNAL, because no store is attached to the node
+        // yet (T27).  This is the seam: the command is recognized and
+        // answered, not treated as unknown and not left unanswered.
+        const std::vector<std::pair<std::string, nlohmann::json>> commands{
+            {"info", nlohmann::json::object()},
+            {"verify", {{"deep", true}}},
+            {"compact", {{"buckets", {0, 65535}}}},
+            {"evict", {{"olderThanDays", 30}}},
+        };
+        for (const auto& entry : commands) {
+            const std::string request = request_line(entry.first, entry.second);
+            const nlohmann::json reply = control_request(home.path(), request);
+            CPPUNIT_ASSERT_MESSAGE("expected a refusal for " + request,
+                                   !reply.at("ok").get<bool>());
+            CPPUNIT_ASSERT_EQUAL_MESSAGE("expected ERR_INTERNAL for " + request,
+                                         static_cast<int>(dqvn::ERR_INTERNAL),
+                                         reply.at("errorNum").get<int>());
+            CPPUNIT_ASSERT(!reply.at("errorMsg").get<std::string>().empty());
+        }
+
+        proc.stop();
+    }
+
+    void testQuiesceRefusesMutatingCommands()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        NodeProcess proc = start_node(home, config_path);
+
+        (void)control_request(home.path(), request_line("export"));
+
+        // While the store is stopped for an export, a command that would touch
+        // it is answered ERR_STORE_PAUSED -- the same answer a submission gets
+        // -- so the operator's copy is not raced by another command.
+        const std::vector<std::pair<std::string, nlohmann::json>> paused_commands{
+            {"compact", {{"buckets", {1}}}},
+            {"evict", {{"olderThanDays", 30}}},
+        };
+        for (const auto& entry : paused_commands) {
+            const nlohmann::json reply =
+                control_request(home.path(), request_line(entry.first, entry.second));
+            CPPUNIT_ASSERT_MESSAGE("expected a refusal for " + entry.first,
+                                   !reply.at("ok").get<bool>());
+            CPPUNIT_ASSERT_EQUAL_MESSAGE("expected ERR_STORE_PAUSED for " + entry.first,
+                                         static_cast<int>(dqvn::ERR_STORE_PAUSED),
+                                         reply.at("errorNum").get<int>());
+        }
+
+        // The read-only commands are still served: they do not touch the
+        // mutator or writer.lock, and an operator checking the store during an
+        // export gets an answer rather than ERR_STORE_PAUSED.
+        const nlohmann::json verified =
+            control_request(home.path(), request_line("verify"));
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_INTERNAL),
+                             verified.at("errorNum").get<int>());
+
+        (void)control_request(home.path(), request_line("resume"));
+
+        // With the store running again the mutating commands reach the store
+        // and fail there, for want of one, rather than being paused out.
+        const nlohmann::json compacted =
+            control_request(home.path(), request_line("compact", {{"buckets", {1}}}));
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_INTERNAL),
+                             compacted.at("errorNum").get<int>());
+
+        proc.stop();
+    }
+
+    void testQuiesceTimeoutResumes()
+    {
+        TempConfigHome home;
+        // A one-second safety net, so the test does not wait out the real
+        // default.  The timeout is armed when the export stops the store.
+        const std::string config_path = write_control_config(home, 1);
+        NodeProcess proc = start_node(home, config_path);
+
+        const nlohmann::json exported =
+            control_request(home.path(), request_line("export"));
+        CPPUNIT_ASSERT_EQUAL(std::string("quiesced"),
+                             exported.at("state").get<std::string>());
+
+        // The operator's tool is gone and no resume is coming: the deadline
+        // starts the store again, and logs that it did.
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "the export did not complete", 5000));
+
+        // The store is running again, so the mutating command is no longer
+        // answered ERR_STORE_PAUSED.
+        const nlohmann::json compacted =
+            control_request(home.path(), request_line("compact"));
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_INTERNAL),
+                             compacted.at("errorNum").get<int>());
+
+        proc.stop();
+    }
+
+    void testMalformedRequestsRefused()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        NodeProcess proc = start_node(home, config_path);
+
+        struct Case
+        {
+            std::string request;
+            int expected_error;
+            const char* why;
+        };
+        const std::vector<Case> cases{
+            {"not json at all", dqvn::ERR_BAD_FRAME, "not JSON"},
+            {"[1,2,3]", dqvn::ERR_BAD_FRAME, "not a JSON object"},
+            {"{\"cmd\":\"info\"}", dqvn::ERR_MISSING_HEADER_FIELD,
+             "protocol absent"},
+            {"{\"protocol\":1}", dqvn::ERR_MISSING_HEADER_FIELD, "cmd absent"},
+            {"{\"protocol\":1,\"cmd\":\"bogus\"}", dqvn::ERR_UNKNOWN_MSG_TYPE,
+             "unknown command"},
+            {"{\"protocol\":2,\"cmd\":\"info\"}", dqvn::ERR_BAD_FIELD,
+             "unsupported protocol version"},
+            {"{\"protocol\":\"1\",\"cmd\":\"info\"}", dqvn::ERR_BAD_FIELD,
+             "protocol of the wrong type"},
+            {"{\"protocol\":1,\"cmd\":\"info\",\"deep\":true}", dqvn::ERR_BAD_FIELD,
+             "parameter the command does not take"},
+            {"{\"protocol\":1,\"cmd\":\"verify\",\"deep\":\"yes\"}", dqvn::ERR_BAD_FIELD,
+             "parameter of the wrong type"},
+            {"{\"protocol\":1,\"cmd\":\"compact\",\"buckets\":70000}", dqvn::ERR_BAD_FIELD,
+             "buckets that is not an array"},
+            {"{\"protocol\":1,\"cmd\":\"compact\",\"buckets\":[70000]}", dqvn::ERR_BAD_FIELD,
+             "bucket id out of range"},
+            {"{\"protocol\":1,\"cmd\":\"evict\"}", dqvn::ERR_MISSING_HEADER_FIELD,
+             "missing olderThanDays"},
+            {"{\"protocol\":1,\"cmd\":\"evict\",\"olderThanDays\":0}", dqvn::ERR_BAD_FIELD,
+             "non-positive olderThanDays"},
+        };
+
+        for (const Case& c : cases) {
+            const nlohmann::json reply = control_request(home.path(), c.request);
+            CPPUNIT_ASSERT_MESSAGE(std::string("expected a refusal for ") + c.why,
+                                   !reply.at("ok").get<bool>());
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(std::string("error number for ") + c.why,
+                                         c.expected_error,
+                                         reply.at("errorNum").get<int>());
+            CPPUNIT_ASSERT_MESSAGE(std::string("expected a message for ") + c.why,
+                                   !reply.at("errorMsg").get<std::string>().empty());
+            // A refused request does not take the channel down with it: the
+            // next command is answered normally.
+            const nlohmann::json after =
+                control_request(home.path(), request_line("resume"));
+            CPPUNIT_ASSERT_EQUAL(true, after.at("ok").get<bool>());
+        }
+
+        proc.stop();
+    }
+
+    void testEndpointOwnerOnlyAndRemovedOnStop()
+    {
+        if (!dqvn_test::has_posix_file_modes()) {
+            dqvn_test::skip("the control endpoint is not a file on this platform");
+            return;
+        }
+
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        NodeProcess proc = start_node(home, config_path);
+
+        // The endpoint is a file in the store root, and 0600 is what refuses a
+        // second user: the permission is the authentication, so nothing in a
+        // request is trusted beyond what it already allows.
+        const std::string endpoint =
+            dqvn::Platform::instance().control_channel_name(home.path());
+        CPPUNIT_ASSERT_EQUAL(std::string(home.path() + "/control.sock"), endpoint);
+        CPPUNIT_ASSERT_EQUAL(0600UL, dqvn_test::file_mode_bits(endpoint));
+
+        proc.stop();
+
+        // The endpoint goes away with the node rather than being left for the
+        // next start to trip over, and a client that finds nothing there says
+        // so instead of waiting.
+        CPPUNIT_ASSERT(!std::filesystem::exists(endpoint));
+        CPPUNIT_ASSERT_THROW(
+            dqvn::Platform::instance().request_control(home.path(),
+                                                       request_line("info"),
+                                                       2000),
+            std::runtime_error);
+    }
+
+    void testNonSocketEndpointRefusedAtStartup()
+    {
+        if (!dqvn_test::has_posix_file_modes()) {
+            dqvn_test::skip("the control endpoint is not a file on this platform");
+            return;
+        }
+
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        // Somebody's file where the endpoint belongs.  The node must refuse to
+        // start -- it may not serve without its operator surface, and it may
+        // not delete a file it did not create to make room -- and must say
+        // which path and why.
+        write_file(home.path() + "/control.sock", "not a socket\n");
+
+        const CommandResult r =
+            run_node_with_config_home(node_args(config_path), home.path());
+        CPPUNIT_ASSERT_EQUAL(EXIT_FAILURE, r.exit_code);
+        CPPUNIT_ASSERT_MESSAGE("the failure must name the control channel",
+                               contains(r.err, "control channel"));
+        CPPUNIT_ASSERT_MESSAGE("the failure must name the path it refused",
+                               contains(r.err, "control.sock"));
+        // The file it refused to remove is still there.
+        CPPUNIT_ASSERT_EQUAL(std::string("not a socket\n"),
+                             read_file(home.path() + "/control.sock"));
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(StoreControlSuite);
+
+// ---------------------------------------------------------------------------
+// RemoteToolSuite: dqvn-node-remote
+// ---------------------------------------------------------------------------
+// The tool is the operator's half of the channel: it builds the request from
+// its arguments, sends it through Platform::request_control(), prints the
+// reply, and reports the node's answer in its exit code.
+class RemoteToolSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(RemoteToolSuite);
+    CPPUNIT_TEST(testHelpListsCommands);
+    CPPUNIT_TEST(testVersionOption);
+    CPPUNIT_TEST(testExportAndResumeAgainstLiveNode);
+    CPPUNIT_TEST(testRefusalReportedAndFails);
+    CPPUNIT_TEST(testRootFromDefaultConfiguration);
+    CPPUNIT_TEST(testUnknownCommandAndForeignOptionRefused);
+    CPPUNIT_TEST(testNoNodeReportsFailure);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testHelpListsCommands()
+    {
+        const CommandResult r = run_remote({"--help"});
+        CPPUNIT_ASSERT_EQUAL(kToolOk, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "Usage: dqvn-node-remote"));
+        for (const char* cmd : {"info", "verify", "compact", "evict", "export", "resume"})
+            CPPUNIT_ASSERT_MESSAGE(std::string("help omits ") + cmd, contains(r.out, cmd));
+        CPPUNIT_ASSERT(r.err.empty());
+    }
+
+    void testVersionOption()
+    {
+        const CommandResult r = run_remote({"--version"});
+        CPPUNIT_ASSERT_EQUAL(kToolOk, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "dqvn-node-remote"));
+        CPPUNIT_ASSERT(r.err.empty());
+    }
+
+    void testExportAndResumeAgainstLiveNode()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        NodeProcess proc = start_node(home, config_path);
+
+        // The tool finds the endpoint from the same configuration file the
+        // node loaded, so an operator names no root at all.
+        const CommandResult exported =
+            run_remote({"--config", config_path, "export"});
+        CPPUNIT_ASSERT_EQUAL(kToolOk, exported.exit_code);
+        CPPUNIT_ASSERT(contains(exported.out, "\"ok\":true"));
+        CPPUNIT_ASSERT(contains(exported.out, "\"state\":\"quiesced\""));
+
+        const CommandResult resumed =
+            run_remote({"--config", config_path, "resume"});
+        CPPUNIT_ASSERT_EQUAL(kToolOk, resumed.exit_code);
+        CPPUNIT_ASSERT(contains(resumed.out, "\"state\":\"active\""));
+
+        proc.stop();
+    }
+
+    void testRefusalReportedAndFails()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        NodeProcess proc = start_node(home, config_path);
+
+        // No store is attached yet, so a store command is refused: the reply
+        // is printed for a script, the reason is printed for a person, and the
+        // exit code says the command did not happen.
+        const CommandResult refused =
+            run_remote({"--config", config_path, "compact", "--bucket", "1"});
+        CPPUNIT_ASSERT_EQUAL(kToolRefused, refused.exit_code);
+        CPPUNIT_ASSERT_MESSAGE("the reply must be printed",
+                               contains(refused.out, "\"ok\":false"));
+        CPPUNIT_ASSERT_MESSAGE("the refusal must name the error number",
+                               contains(refused.out,
+                                        "\"errorNum\":" + std::to_string(dqvn::ERR_INTERNAL)));
+        CPPUNIT_ASSERT(contains(refused.err, "error:"));
+
+        proc.stop();
+    }
+
+    void testRootFromDefaultConfiguration()
+    {
+        TempConfigHome home;
+        // The operator's plain invocation names no root and no config file, so
+        // the tool reads the default one: <config dir>/config.jsonc, which is
+        // where the node it is talking to read its own settings from.
+        const std::string config_dir = home.path() + "/dqvn";
+        const std::string config_path = config_dir + "/config.jsonc";
+        std::filesystem::create_directories(config_dir);
+        write_file(config_path, store_control_config_text(home.path(), 600));
+        NodeProcess proc = start_node(home, config_path);
+
+        const CommandResult routed =
+            run_remote({"export"}, {{"DQVN_CONFIG_HOME", home.path()}});
+        CPPUNIT_ASSERT_EQUAL(kToolOk, routed.exit_code);
+        CPPUNIT_ASSERT(contains(routed.out, "\"state\":\"quiesced\""));
+
+        proc.stop();
+    }
+
+    void testUnknownCommandAndForeignOptionRefused()
+    {
+        // Both are refused before the configuration is loaded, so these runs
+        // never touch the operator's config directory.
+        const CommandResult unknown = run_remote({"bogus"});
+        CPPUNIT_ASSERT_EQUAL(kToolRefused, unknown.exit_code);
+        CPPUNIT_ASSERT(contains(unknown.err, "unknown command"));
+
+        const CommandResult foreign = run_remote({"info", "--deep"});
+        CPPUNIT_ASSERT_EQUAL(kToolRefused, foreign.exit_code);
+        CPPUNIT_ASSERT(contains(foreign.err, "not valid for"));
+
+        const CommandResult no_command = run_remote({});
+        CPPUNIT_ASSERT_EQUAL(kToolRefused, no_command.exit_code);
+        CPPUNIT_ASSERT(contains(no_command.err, "no command specified"));
+    }
+
+    void testNoNodeReportsFailure()
+    {
+        // A root with no node on it: the tool says so, naming the endpoint it
+        // tried, rather than waiting out its timeout.
+        dqvn_test::TempDir scratch("dqvn-remote-none-");
+        const std::string root = scratch.path().string();
+
+        const CommandResult r = run_remote({"--root", root, "info", "--timeout", "2"});
+        CPPUNIT_ASSERT_EQUAL(kToolRefused, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, root));
+        CPPUNIT_ASSERT(r.out.empty());
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(RemoteToolSuite);

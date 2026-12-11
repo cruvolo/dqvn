@@ -22,12 +22,13 @@ INCFLAGS += $(INC_CPPUNIT)
 # libdqvn.so at run time; dqvn-node-test_LDPATH below supplies it to the
 # test process, and the spawned child inherits it via exec.
 CPPFLAGS += -DDQVN_NODE_BIN='"$(TOPDIR)/node/src/$(OUTDIR)/dqvn-node$E"'
+CPPFLAGS += -DDQVN_NODE_REMOTE_BIN='"$(TOPDIR)/node/src/$(OUTDIR)/dqvn-node-remote$E"'
 
 dqvn-node-test$E_CXXFILES = test_node_main.cpp test_node_common.cpp test_node_cli.cpp \
 	test_node_config.cpp test_node_discovery.cpp test_node_tcp.cpp test_node_peer.cpp \
 	test_node_hello_replay.cpp test_node_framing.cpp test_node_capacity.cpp \
 	test_node_msg_id.cpp test_node_client_cache.cpp test_node_process.cpp \
-	test_node_header_type.cpp test_node_hello_network_params.cpp
+	test_node_header_type.cpp test_node_hello_network_params.cpp test_node_store_cli.cpp
 dqvn-node-test$E_OBJS = $(dqvn-node-test$E_CXXFILES:.cpp=$O)
 # $(LIB_DQVN_TESTSUPPORT) comes before $(LIB_DQVN): the support archive depends
 # on libdqvn, and GNU ld scans an archive only once (see the note in

@@ -1,0 +1,128 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: GPLv3 only
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// The node's half of the local control channel (T17, DQ16,
+// docs/hash-storage.md 22.1): the endpoint Platform installs carries one-line
+// JSON commands, and this class turns each one into either a store operation
+// or a change to the node's quiesce state and formats the reply.
+//
+// The store itself is a separate object: StoreService below is the seam the
+// submission store plugs into, and until the store lands (T16, wired in by
+// T27) the node attaches no service, so every store-backed command is refused
+// with ERR_INTERNAL and only the quiesce handshake, which belongs to the node
+// rather than to the store, does anything.  What is complete here is the
+// channel, the command vocabulary and its validation, the two-step export
+// handshake, the timeout that is its safety net, and the ERR_STORE_PAUSED
+// answer a submission gets while the store is stopped.
+//
+// Threading: every method runs on the node's io_context thread (the handler
+// Platform calls runs there, and so does the quiesce timer), so the state
+// below needs no lock.  A quiesce deadline is pending only while the store is
+// quiesced; the destructor cancels it, so the object must be destroyed after
+// the io_context has stopped, as ControlChannelHandle's contract requires of
+// the handle that owns the endpoint.
+
+#ifndef DQVN_NODE_STORECONTROL_H
+#define DQVN_NODE_STORECONTROL_H
+
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/steady_timer.hpp>
+
+#include <chrono>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "ControlProtocol.h"
+
+namespace dqvn::node
+{
+    // What the control channel can ask of the submission store.  The node
+    // holds a pointer to one of these; the store (T16) implements it and T27
+    // attaches it.  Every method runs on the io_context thread, and each is
+    // expected to keep its own work bounded, because the channel holds the
+    // connection until the command returns.
+    class StoreService
+    {
+    public:
+        virtual ~StoreService() = default;
+
+        // Read-only commands, allowed while the store is quiesced: they read
+        // the files and do not touch the mutator or writer.lock.  `deep`
+        // verifies every bucket rather than only the checkpoint and the
+        // buckets the journal marks dirty.
+        virtual nlohmann::json info() = 0;
+        virtual nlohmann::json verify(bool deep) = 0;
+
+        // Mutating commands, refused while the store is quiesced.  `buckets`
+        // is the subset to compact, empty for all of them; `older_than_days`
+        // is the eviction cutoff (M8/M14), already checked to be positive.
+        virtual nlohmann::json compact(const std::vector<std::uint16_t>& buckets) = 0;
+        virtual nlohmann::json evict(int older_than_days) = 0;
+
+        // Stop writing for an export: let the in-flight batch finish, take a
+        // checkpoint, and release writer.lock; and its counterpart, which
+        // reacquires the lock and reopens the journal.  A failure throws, and
+        // the operator sees it as a refused command.
+        virtual void quiesce() = 0;
+        virtual void resume() = 0;
+    };
+
+    // The control channel's dispatcher and the node's quiesce state.
+    class StoreControl
+    {
+    public:
+        // `quiesce_timeout` is node.quiesceTimeoutSec: how long the store
+        // stays stopped for an export that is never resumed.
+        StoreControl(boost::asio::io_context& io, std::chrono::seconds quiesce_timeout);
+        ~StoreControl();
+
+        StoreControl(const StoreControl&) = delete;
+        StoreControl& operator=(const StoreControl&) = delete;
+
+        // Attach the store the store-backed commands act on, or detach it
+        // with nullptr (the initial state, until T27).
+        void set_store_service(StoreService* service);
+
+        // Answer one request line, without its LF, with one response line,
+        // also without its LF.  This is what the node hands to
+        // Platform::install_control_channel().  It never throws: an exception
+        // escaping the platform's handler closes the connection without an
+        // answer, and one escaping into io_context::run() would end the node.
+        std::string handle_request(const std::string& request_line);
+
+        // Whether the store is stopped for an export.  A submission that
+        // arrives while this is true is answered with ERR_STORE_PAUSED (305)
+        // and the peer retries; that check is the submission handler's, and
+        // this accessor is what it reads.
+        bool quiesced() const { return quiesced_; }
+
+    private:
+        // Run the command, or throw ProtocolException with the refusal's error
+        // number and message.
+        ControlResponse dispatch(const ControlRequest& request);
+
+        // The attached store, or a refusal when there is none.
+        StoreService& require_service();
+
+        // Refuse a command that writes, with ERR_STORE_PAUSED, while the store
+        // is stopped for an export.
+        void refuse_if_quiesced(ControlCommand command);
+
+        // The export handshake: stop the store and arm the safety net, or
+        // start it again (from the resume command or from the timeout).
+        void quiesce_store();
+        void resume_store(const char* reason);
+        void on_quiesce_timeout(const boost::system::error_code& error);
+
+        StoreService* service_ = nullptr;
+        bool quiesced_ = false;
+        std::chrono::seconds quiesce_timeout_;
+        boost::asio::steady_timer quiesce_deadline_;
+    };
+}
+
+#endif

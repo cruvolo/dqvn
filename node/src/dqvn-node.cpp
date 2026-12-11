@@ -35,6 +35,7 @@
 #include "node_version.h"
 #include "NodeNodeConnectionManager.h"
 #include "NodeState.h"
+#include "StoreControl.h"
 #include "TcpServer.h"
 
 namespace po = boost::program_options;
@@ -699,6 +700,53 @@ main(int argc, char* argv[])
         } catch (const std::exception& e) {
             Log::info() << "diagnostic dump trigger unavailable: " << e.what();
         }
+
+        // The operator control channel (T17, DQ16, docs/hash-storage.md
+        // 22.1): a local endpoint -- <submissionsDir>/control.sock on POSIX, a
+        // current-user named pipe on Windows -- that carries one-line JSON
+        // commands and their replies, and is what dqvn-node-remote and the
+        // store CLI drive.  It is installed here, before the listener starts
+        // and before io.run(), so the node is never serving without its
+        // operator surface.
+        //
+        // The endpoint's permission is the authentication (0600, or an ACL
+        // admitting the current user alone), so nothing in a request is
+        // trusted beyond what the socket already admits.  Installation fails
+        // loudly -- the node refuses to start rather than serve without its
+        // operator surface -- when the endpoint cannot be created at all: a
+        // path that is not a socket is never removed to make room, a name too
+        // long, a directory that cannot be made.  Two nodes on one store root
+        // are kept apart by the store's writer.lock (T16), not by this
+        // endpoint: a live node's socket cannot be told from a stale one, so
+        // the second start replaces it.
+        //
+        // The submission store itself arrives with T27, which attaches a
+        // StoreService here; until then the store-backed commands (info,
+        // verify, compact, evict) are refused with ERR_INTERNAL and only the
+        // quiesce handshake, which is the node's own, acts.
+        dqvn::node::StoreControl store_control(
+            io, std::chrono::seconds(cfg.node_quiesce_timeout_sec()));
+        const std::string submissions_dir = cfg.node_submissions_dir();
+        // Declared after store_control on purpose: the platform's channel
+        // holds the handler that references it, and locals are destroyed in
+        // reverse order, so the channel goes first.  Both are destroyed after
+        // io.run() returns, which is the point the platform's
+        // ControlChannelHandle contract asks for.
+        std::unique_ptr<dqvn::ControlChannelHandle> control_channel;
+        try {
+            control_channel = dqvn::Platform::instance().install_control_channel(
+                io, submissions_dir,
+                [&store_control](const std::string& request) {
+                    return store_control.handle_request(request);
+                });
+        } catch (const std::exception& e) {
+            throw std::runtime_error("cannot install the control channel on \""
+                                     + submissions_dir + "\": " + e.what());
+        }
+        Log::info() << "control channel listening at "
+                    << dqvn::Platform::instance().control_channel_name(submissions_dir);
+        Log::debug() << "no submission store attached yet; the store control "
+                        "commands report ERR_INTERNAL";
 
         // The listen port comes from the active network profile's default node
         // port, unless node.listenPort in the configuration overrides it, and
