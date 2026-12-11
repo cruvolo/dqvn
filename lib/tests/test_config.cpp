@@ -53,7 +53,7 @@ assert_store_defaults(const dqvn::config::Config& cfg)
     CPPUNIT_ASSERT_EQUAL(8, cfg.node_tree_cache_mib());
     CPPUNIT_ASSERT_EQUAL(64, cfg.node_bucket_index_cache_mib());
     CPPUNIT_ASSERT_EQUAL(1000000, cfg.node_max_entries_per_bucket());
-    CPPUNIT_ASSERT_EQUAL(4, cfg.node_checkpoint_journal_mib());
+    CPPUNIT_ASSERT_EQUAL(16, cfg.node_checkpoint_journal_mib());
     CPPUNIT_ASSERT_EQUAL(300, cfg.node_checkpoint_interval_sec());
     CPPUNIT_ASSERT_EQUAL(128, cfg.node_store_min_free_mib());
     // 10 GiB: the value that does not fit in an int.
