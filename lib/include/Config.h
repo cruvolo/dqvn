@@ -240,6 +240,78 @@ namespace dqvn::config
         int node_peer_discovery_interval() const;
         void set_node_peer_discovery_interval(int seconds);
 
+        // --- node: QSO submissions and the hash store (M5) ---
+
+        // Root of the local hash store, with any %%CONFIGDIR%% placeholder
+        // expanded to the platform configuration directory, as for
+        // node_log_dir().  Holds one file per bucket, the write-ahead journal
+        // and the checkpoint.
+        std::string node_submissions_dir() const;
+        void set_node_submissions_dir(const std::string& dir);
+
+        // Memory budget in MiB for the in-memory part of the hash tree.  The
+        // whole table is 4 MiB, so 4 or more caches all of it; less leaves the
+        // deepest levels on disk.  Must be at least 1.
+        int node_tree_cache_mib() const;
+        void set_node_tree_cache_mib(int mib);
+
+        // Memory budget in MiB for the LRU of per-bucket entry indexes, a pure
+        // cache rebuilt from the bucket file on a miss.  Must be at least 1.
+        int node_bucket_index_cache_mib() const;
+        void set_node_bucket_index_cache_mib(int mib);
+
+        // Refuse further entries to one bucket past this count, with
+        // ERR_BUCKET_FULL.  Must be at least 1.
+        int node_max_entries_per_bucket() const;
+        void set_node_max_entries_per_bucket(int entries);
+
+        // Take a checkpoint once the journal has grown by this many MiB, which
+        // bounds crash replay.  Must be at least 1.
+        int node_checkpoint_journal_mib() const;
+        void set_node_checkpoint_journal_mib(int mib);
+
+        // Take a checkpoint this many seconds after the last one even when the
+        // journal is still small.  Must be at least 1.
+        int node_checkpoint_interval_sec() const;
+        void set_node_checkpoint_interval_sec(int seconds);
+
+        // Stop accepting new entries when the filesystem holding the store has
+        // less free space than this, in MiB.  0 disables the guard.
+        int node_store_min_free_mib() const;
+        void set_node_store_min_free_mib(int mib);
+
+        // Total on-disk cap for the store, in bytes.  A node over the cap stops
+        // accepting new entries and reports itself degraded.  An int64_t
+        // because the default (10 GiB) exceeds the range of an int.  Must be at
+        // least 1.
+        int64_t node_store_max_bytes() const;
+        void set_node_store_max_bytes(int64_t bytes);
+
+        // Seconds between periodic sync passes with a same-shard peer.  Must be
+        // at least 1.
+        int node_sync_interval() const;
+        void set_node_sync_interval(int seconds);
+
+        // Sync response page budgets: at most this many records, and at most
+        // this many bytes, per response.  One record over either budget is
+        // still sent, so an oversized record cannot wedge the walk.  Each must
+        // be at least 1.  int64_t for the byte budget because the protocol
+        // field is a 32-bit unsigned count, which an int cannot hold.
+        int node_sync_max_records() const;
+        void set_node_sync_max_records(int records);
+        int64_t node_sync_max_bytes() const;
+        void set_node_sync_max_bytes(int64_t bytes);
+
+        // Most bucket ranges one sync request may ask for at a time.  Must be at
+        // least 1.
+        int node_sync_max_buckets() const;
+        void set_node_sync_max_buckets(int buckets);
+
+        // How long a node that paused its store for an export waits for the
+        // resume before it writes again.  Must be at least 1.
+        int node_quiesce_timeout_sec() const;
+        void set_node_quiesce_timeout_sec(int seconds);
+
         // Node comment, with %%CALLSIGN%% not yet expanded.
         std::string node_comment_raw() const;
         // Node comment with %%CALLSIGN%% replaced by the configured callsign,
@@ -324,6 +396,19 @@ namespace dqvn::config
         // A message with |now - issuedAt| exceeding this value is rejected.
         int client_max_clock_skew() const;
         void set_client_max_clock_skew(int seconds);
+
+        // --- client: QSO submissions (M5) ---
+
+        // Where the client keeps its per-callsign private keys, one PEM file
+        // per callsign, with any %%CONFIGDIR%% placeholder expanded to the
+        // platform configuration directory, as for node_log_dir().
+        std::string client_callsign_key_dir() const;
+        void set_client_callsign_key_dir(const std::string& dir);
+
+        // Seconds to wait for the acks to a submitted QSO before the client
+        // reports the submission failed.  Must be at least 1.
+        int client_submit_ack_timeout() const;
+        void set_client_submit_ack_timeout(int seconds);
 
         // Client comment, with %%CALLSIGN%% not yet expanded.
         std::string client_comment_raw() const;

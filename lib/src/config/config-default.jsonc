@@ -61,7 +61,64 @@
     // counted.  The byte budget must be larger than the largest frame the node
     // sends (a nodeDiscoveryResp with many peers is the biggest).
     "writeQueueMaxBytes": 262144,   // bytes - per-connection queued frame budget (256 KiB)
-    "writeQueueMaxFrames": 512      // frames - per-connection queued frame cap
+    "writeQueueMaxFrames": 512,     // frames - per-connection queued frame cap
+
+    // --- QSO submissions and the hash store (M5) ---
+
+    // Root of the local hash store: one file per bucket, the write-ahead
+    // journal and the checkpoint live under it.  %%CONFIGDIR%% is replaced as
+    // described for logDir above.  The node creates the directory tree on its
+    // first startup.
+    "submissionsDir": "%%CONFIGDIR%%/submissions",
+
+    // MiB of RAM for the in-memory part of the 16-level hash tree.  The whole
+    // table is 4 MiB, so 4 or more caches all of it; a smaller value leaves the
+    // deepest levels on disk (slower, still correct).  Values under 1 are
+    // refused: below that even the levels every path walk touches are missing.
+    "treeCacheMiB": 8,
+
+    // MiB of RAM for the LRU of per-bucket entry indexes (match hash to line
+    // offsets), rebuilt from the bucket file after a miss.  A pure cache:
+    // nothing is lost when it is small, only speed.
+    "bucketIndexCacheMiB": 64,
+
+    // Refuse further entries to a single bucket past this count, with
+    // ERR_BUCKET_FULL.  Bounds the damage one chosen-prefix bucket can do.
+    "maxEntriesPerBucket": 1000000,
+
+    // Take a checkpoint once journal.dqvn has grown by this many MiB.  Replay
+    // after a crash is proportional to journal bytes, so this bounds it.
+    "checkpointJournalMiB": 16,
+
+    // Take a checkpoint this many seconds after the last one even when the
+    // journal is still small, so a quiet node does not accumulate replay.
+    "checkpointIntervalSec": 300,
+
+    // Stop accepting new entries when the filesystem holding the store has less
+    // free space than this.  Fatal and legible: the node never degrades
+    // silently to memory-only operation.  0 disables the guard.
+    "storeMinFreeMiB": 128,
+
+    // Total on-disk cap for the store, in bytes (10 GiB).  A node over the cap
+    // stops accepting new entries and reports itself degraded in discovery.
+    "storeMaxBytes": 10737418240,
+
+    // Seconds between periodic sync passes with a same-shard peer.
+    "syncInterval": 300,
+
+    // Sync response page budgets: at most this many records, and at most this
+    // many bytes (950 KiB), per response.  One record over either budget is
+    // still sent, so an oversized record cannot wedge the walk.
+    "syncMaxRecords": 250,
+    "syncMaxBytes": 972800,
+
+    // Most bucket ranges one sync request may ask for at a time.
+    "syncMaxBuckets": 512,
+
+    // How long a node that paused its store for an export waits for the resume
+    // before it writes again.  The reply is the handshake; this is the safety
+    // net for a command that never comes back.
+    "quiesceTimeoutSec": 600
   },
 
   "client": {
@@ -96,7 +153,19 @@
     // for node.writeQueueMaxBytes / node.writeQueueMaxFrames.  A frame that
     // would take the queue past either limit is discarded and counted.
     "writeQueueMaxBytes": 262144,   // bytes - per-connection queued frame budget (256 KiB)
-    "writeQueueMaxFrames": 512      // frames - per-connection queued frame cap
+    "writeQueueMaxFrames": 512,     // frames - per-connection queued frame cap
+
+    // --- QSO submissions ---
+
+    // Where the client keeps its per-callsign private keys, one PEM file per
+    // callsign, named after the callsign.  The directory and the files are
+    // created owner-only (0700).  %%CONFIGDIR%% is replaced as described for
+    // node.logDir above.
+    "callsignKeyDir": "%%CONFIGDIR%%/callsignKeys",
+
+    // Seconds to wait for the acks to a submitted QSO before the client reports
+    // the submission failed.
+    "submitAckTimeout": 30
   },
 
   "networks": [

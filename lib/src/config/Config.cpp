@@ -237,6 +237,23 @@ hash_profile_to_json(const dqvn::HashProfile& profile)
     return j;
 }
 
+// Resolve a configured path setting that may carry the %%CONFIGDIR%%
+// placeholder: replace the placeholder with the platform configuration
+// directory and convert the result to the platform's preferred separator.  The
+// shipped templates write the separator after the placeholder as '/', so the
+// resolved path would be "C:\...\dqvn/logs" on Windows; on POSIX the conversion
+// is a no-op.  A value with no placeholder is a literal path, returned
+// unchanged.  Throws std::runtime_error if the platform cannot determine a
+// configuration directory (see Config::resolve_placeholders()).
+std::string
+resolve_path_setting(const std::string& configured)
+{
+    if (configured.find("%%CONFIGDIR%%") == std::string::npos)
+        return configured;
+    return std::filesystem::path(Config::resolve_placeholders(configured))
+        .make_preferred().string();
+}
+
 // ---------------------------------------------------------------------------
 // Comment-aware JSONC text patching
 //
@@ -586,6 +603,26 @@ line_indent(const std::string& text, std::size_t key_begin)
     if (indent != key_begin)
         return std::string();
     return text.substr(line_start, key_begin - line_start);
+}
+
+// One numeric range check from Config::validate(): when `key` is present in
+// `object` its value must be an integer at least `minimum`, and the check
+// reports `<dotted_name> <requirement>` when it is not.  A key that is absent
+// (erased by a null override, say) is left alone; its getter then reads the
+// default.  The value is read as int64_t so a byte budget larger than an int
+// can be validated.  Throws std::runtime_error on a violation.
+void
+require_integer_at_least(const nlohmann::json& object, const char* key,
+                         int64_t minimum, const char* dotted_name,
+                         const char* requirement)
+{
+    const auto it = object.find(key);
+    if (it == object.end())
+        return;
+    if (!it->is_number_integer() || it->get<int64_t>() < minimum) {
+        throw std::runtime_error(
+            std::string("\"") + dotted_name + "\" " + requirement);
+    }
 }
 
 // True when [begin, end) holds only whitespace and comments: the object has no
@@ -951,16 +988,8 @@ std::string
 Config::node_log_dir() const
 {
     // The "%%CONFIGDIR%%/logs" default lives in config-default.jsonc, not here.
-    const std::string configured = document_["node"].value(
-        "logDir", default_document()["node"].value("logDir", std::string()));
-    const std::string resolved = resolve_placeholders(configured);
-    if (configured.find("%%CONFIGDIR%%") == std::string::npos)
-        return resolved;        // a literal directory, passed through unchanged
-    // The template writes the separator after the placeholder as '/', so the
-    // resolved path would be "C:\...\dqvn/logs" on Windows.  Convert a
-    // placeholder-derived path to the platform's preferred separator; on POSIX
-    // this is a no-op.
-    return std::filesystem::path(resolved).make_preferred().string();
+    return resolve_path_setting(document_["node"].value(
+        "logDir", default_document()["node"].value("logDir", std::string())));
 }
 
 void
@@ -1193,6 +1222,188 @@ void
 Config::set_node_peer_discovery_interval(int seconds)
 {
     document_["node"]["peerDiscoveryInterval"] = seconds;
+}
+
+std::string
+Config::node_submissions_dir() const
+{
+    // The "%%CONFIGDIR%%/submissions" default lives in config-default.jsonc,
+    // not here.
+    return resolve_path_setting(document_["node"].value(
+        "submissionsDir",
+        default_document()["node"].value("submissionsDir", std::string())));
+}
+
+void
+Config::set_node_submissions_dir(const std::string& dir)
+{
+    document_["node"]["submissionsDir"] = dir;
+}
+
+int
+Config::node_tree_cache_mib() const
+{
+    return document_["node"].value(
+        "treeCacheMiB", default_document()["node"].value("treeCacheMiB", 8));
+}
+
+void
+Config::set_node_tree_cache_mib(int mib)
+{
+    document_["node"]["treeCacheMiB"] = mib;
+}
+
+int
+Config::node_bucket_index_cache_mib() const
+{
+    return document_["node"].value(
+        "bucketIndexCacheMiB",
+        default_document()["node"].value("bucketIndexCacheMiB", 64));
+}
+
+void
+Config::set_node_bucket_index_cache_mib(int mib)
+{
+    document_["node"]["bucketIndexCacheMiB"] = mib;
+}
+
+int
+Config::node_max_entries_per_bucket() const
+{
+    return document_["node"].value(
+        "maxEntriesPerBucket",
+        default_document()["node"].value("maxEntriesPerBucket", 1000000));
+}
+
+void
+Config::set_node_max_entries_per_bucket(int entries)
+{
+    document_["node"]["maxEntriesPerBucket"] = entries;
+}
+
+int
+Config::node_checkpoint_journal_mib() const
+{
+    return document_["node"].value(
+        "checkpointJournalMiB",
+        default_document()["node"].value("checkpointJournalMiB", 4));
+}
+
+void
+Config::set_node_checkpoint_journal_mib(int mib)
+{
+    document_["node"]["checkpointJournalMiB"] = mib;
+}
+
+int
+Config::node_checkpoint_interval_sec() const
+{
+    return document_["node"].value(
+        "checkpointIntervalSec",
+        default_document()["node"].value("checkpointIntervalSec", 300));
+}
+
+void
+Config::set_node_checkpoint_interval_sec(int seconds)
+{
+    document_["node"]["checkpointIntervalSec"] = seconds;
+}
+
+int
+Config::node_store_min_free_mib() const
+{
+    return document_["node"].value(
+        "storeMinFreeMiB",
+        default_document()["node"].value("storeMinFreeMiB", 128));
+}
+
+void
+Config::set_node_store_min_free_mib(int mib)
+{
+    document_["node"]["storeMinFreeMiB"] = mib;
+}
+
+int64_t
+Config::node_store_max_bytes() const
+{
+    // int64_t: the 10 GiB default does not fit in an int.
+    return document_["node"].value(
+        "storeMaxBytes",
+        default_document()["node"].value("storeMaxBytes", int64_t(10737418240)));
+}
+
+void
+Config::set_node_store_max_bytes(int64_t bytes)
+{
+    document_["node"]["storeMaxBytes"] = bytes;
+}
+
+int
+Config::node_sync_interval() const
+{
+    return document_["node"].value(
+        "syncInterval", default_document()["node"].value("syncInterval", 300));
+}
+
+void
+Config::set_node_sync_interval(int seconds)
+{
+    document_["node"]["syncInterval"] = seconds;
+}
+
+int
+Config::node_sync_max_records() const
+{
+    return document_["node"].value(
+        "syncMaxRecords", default_document()["node"].value("syncMaxRecords", 250));
+}
+
+void
+Config::set_node_sync_max_records(int records)
+{
+    document_["node"]["syncMaxRecords"] = records;
+}
+
+int64_t
+Config::node_sync_max_bytes() const
+{
+    // int64_t: the protocol's maxBytes field is a 32-bit unsigned count, which
+    // an int cannot hold in full.
+    return document_["node"].value(
+        "syncMaxBytes", default_document()["node"].value("syncMaxBytes", int64_t(972800)));
+}
+
+void
+Config::set_node_sync_max_bytes(int64_t bytes)
+{
+    document_["node"]["syncMaxBytes"] = bytes;
+}
+
+int
+Config::node_sync_max_buckets() const
+{
+    return document_["node"].value(
+        "syncMaxBuckets", default_document()["node"].value("syncMaxBuckets", 512));
+}
+
+void
+Config::set_node_sync_max_buckets(int buckets)
+{
+    document_["node"]["syncMaxBuckets"] = buckets;
+}
+
+int
+Config::node_quiesce_timeout_sec() const
+{
+    return document_["node"].value(
+        "quiesceTimeoutSec",
+        default_document()["node"].value("quiesceTimeoutSec", 600));
+}
+
+void
+Config::set_node_quiesce_timeout_sec(int seconds)
+{
+    document_["node"]["quiesceTimeoutSec"] = seconds;
 }
 
 std::string
@@ -1447,6 +1658,36 @@ void
 Config::set_client_max_clock_skew(int seconds)
 {
     document_["client"]["maxClockSkew"] = seconds;
+}
+
+std::string
+Config::client_callsign_key_dir() const
+{
+    // The "%%CONFIGDIR%%/callsignKeys" default lives in config-default.jsonc,
+    // not here.
+    return resolve_path_setting(document_["client"].value(
+        "callsignKeyDir",
+        default_document()["client"].value("callsignKeyDir", std::string())));
+}
+
+void
+Config::set_client_callsign_key_dir(const std::string& dir)
+{
+    document_["client"]["callsignKeyDir"] = dir;
+}
+
+int
+Config::client_submit_ack_timeout() const
+{
+    return document_["client"].value(
+        "submitAckTimeout",
+        default_document()["client"].value("submitAckTimeout", 30));
+}
+
+void
+Config::set_client_submit_ack_timeout(int seconds)
+{
+    document_["client"]["submitAckTimeout"] = seconds;
 }
 
 std::string
@@ -1907,6 +2148,8 @@ Config::validate() const
     }
     if (!node.contains("logDir") || !node["logDir"].is_string())
         throw std::runtime_error("\"node.logDir\" must be a string");
+    if (!node.contains("submissionsDir") || !node["submissionsDir"].is_string())
+        throw std::runtime_error("\"node.submissionsDir\" must be a string");
     if (node.contains("comment") && !node["comment"].is_null()
             && !node["comment"].is_string())
         throw std::runtime_error("\"node.comment\" must be a string");
@@ -1980,6 +2223,38 @@ Config::validate() const
             throw std::runtime_error("\"node.listenPort\" must be in 1-65535");
     }
 
+    // Store, sync and quiesce settings (M5, T21).  A non-positive bound is a
+    // misconfiguration: each of these values names a quantity that has to exist
+    // for the store to work, except storeMinFreeMiB, where 0 means no
+    // free-space guard at all.  The byte budgets are compared as int64_t
+    // because the cap can exceed what an int holds.
+    require_integer_at_least(node, "treeCacheMiB", 1, "node.treeCacheMiB",
+                             "must be at least 1 MiB");
+    require_integer_at_least(node, "bucketIndexCacheMiB", 1,
+                             "node.bucketIndexCacheMiB", "must be at least 1 MiB");
+    require_integer_at_least(node, "maxEntriesPerBucket", 1,
+                             "node.maxEntriesPerBucket", "must be at least 1");
+    require_integer_at_least(node, "checkpointJournalMiB", 1,
+                             "node.checkpointJournalMiB", "must be at least 1 MiB");
+    require_integer_at_least(node, "checkpointIntervalSec", 1,
+                             "node.checkpointIntervalSec",
+                             "must be a positive number of seconds");
+    require_integer_at_least(node, "storeMinFreeMiB", 0, "node.storeMinFreeMiB",
+                             "must be non-negative");
+    require_integer_at_least(node, "storeMaxBytes", 1, "node.storeMaxBytes",
+                             "must be at least 1 byte");
+    require_integer_at_least(node, "syncInterval", 1, "node.syncInterval",
+                             "must be a positive number of seconds");
+    require_integer_at_least(node, "syncMaxRecords", 1, "node.syncMaxRecords",
+                             "must be at least 1");
+    require_integer_at_least(node, "syncMaxBytes", 1, "node.syncMaxBytes",
+                             "must be at least 1 byte");
+    require_integer_at_least(node, "syncMaxBuckets", 1, "node.syncMaxBuckets",
+                             "must be at least 1");
+    require_integer_at_least(node, "quiesceTimeoutSec", 1,
+                             "node.quiesceTimeoutSec",
+                             "must be a positive number of seconds");
+
     const nlohmann::json& client = document_["client"];
     if (client.contains("assumePort") && !client["assumePort"].is_number_integer())
         throw std::runtime_error("\"client.assumePort\" must be an integer");
@@ -1989,6 +2264,8 @@ Config::validate() const
     if (client.contains("clientKeyPair") && !client["clientKeyPair"].is_null()
             && !client["clientKeyPair"].is_string())
         throw std::runtime_error("\"client.clientKeyPair\" must be a string");
+    if (!client.contains("callsignKeyDir") || !client["callsignKeyDir"].is_string())
+        throw std::runtime_error("\"client.callsignKeyDir\" must be a string");
 
     // Client numeric range checks.  The merged document carries the defaults.  The checks below should only
     // fail on explicit user overrides.  Although the fields will be present in the usual case due to json
@@ -2049,6 +2326,12 @@ Config::validate() const
         if (port < 1 || port > 65535)
             throw std::runtime_error("\"client.assumePort\" must be in 1-65535");
     }
+
+    // Submission settings (M5, T21).  A zero or negative ack timeout would have
+    // the client give up before a node could answer.
+    require_integer_at_least(client, "submitAckTimeout", 1,
+                             "client.submitAckTimeout",
+                             "must be a positive number of seconds");
 
     // Identity ids are namespaced by component kind: a node id begins with
     // "N_" and a client id with "C_", so an id says what may claim it (see

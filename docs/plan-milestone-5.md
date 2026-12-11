@@ -717,14 +717,24 @@ valid and is relayed (DQ17).  A duplicate submission is an ack status, not an er
 
 T21 -- `lib/src/config/config-default.jsonc` is the single source of truth for
 defaults (`Config.h` says so explicitly), so every new key is added there first
-and the getters/setters follow the existing patterns: `node.submissionsDir`
-(`%%CONFIGDIR%%/submissions`), `node.treeCacheMiB` (8),
-`node.bucketIndexCacheMiB` (64), `node.maxEntriesPerBucket` (1000000),
-`node.maxBucketBytes`, `node.checkpointJournalMiB` (4),
-`node.checkpointIntervalSec` (300), `node.storeMinFreeMiB`,
-`node.storeMaxBytes`, `node.syncInterval`, `node.syncMaxRecords`,
-`node.syncMaxBytes`, `node.syncMaxBuckets` (512), `node.quiesceTimeoutSec` (600),
-`client.callsignKeyDir`, `client.submitAckTimeout`, `client.submitWindow`.
+and the getters/setters follow the existing patterns:
+
+ * `node.submissionsDir` (`%%CONFIGDIR%%/submissions`)
+ * `node.treeCacheMiB` (8)
+ * `node.bucketIndexCacheMiB` (64)
+ * `node.maxEntriesPerBucket` (1000000)
+ * `node.checkpointJournalMiB` (16)
+ * `node.checkpointIntervalSec` (300)
+ * `node.storeMinFreeMiB` (128)
+ * `node.storeMaxBytes` (10 GiB)
+ * `node.syncInterval` (300)
+ * `node.syncMaxRecords` (250)
+ * `node.syncMaxBytes` (950 KiB)
+ * `node.syncMaxBuckets` (512)
+ * `node.quiesceTimeoutSec` (600)
+ * `client.callsignKeyDir` (`%%CONFIGDIR%%/callsignKeys`)
+ * `client.submitAckTimeout` (30)
+
 Tests in `lib/tests/test_config.cpp` cover defaults, override, and bad values.
 
 T22 -- the DQ13 callback in `OutboundConnectionManager`, plus whatever TOFU
@@ -900,14 +910,14 @@ submissions that use the slots.
 
 T30 -- M5 uses `test-submission` for a single QSO, per
 `docs/m5-decisions.md` DQ14: the command selects or generates the callsign key
-from `--mycall`, builds the three submissions, sends them, waits for the three
-acks with `client.submitAckTimeout`, and reports the result.  Reuse the existing
-client connection path (`test-connection` already discovers a peer, dials, and
-handles disconnects).  `--dry-run` prints the frames.  The local submission
-record and resume flow are per DQ11 and are the groundwork for the batch `submit`
-command, which is deferred: M5 does not add a QSO batch file or a new `submit`
-command.  If a batch input is added later, progress output must be legible for a
-thousand-QSO batch (a line per N QSOs, not per frame).
+from `--mycall`, builds the three submissions, sends them, waits for ACKs for
+30 seconds (`client.submitAckTimeout`), and reports the result.  Reuse the
+existing client connection path (`test-connection` already discovers a peer,
+dials, and handles disconnects).  `--dry-run` prints the frames.  The local
+submission record and resume flow are per DQ11 and are the groundwork for the
+batch `submit` command, which is deferred: M5 does not add a QSO batch file or
+a new `submit` command.  If a batch input is added later, progress output must
+be legible for a thousand-QSO batch (a line per N QSOs, not per frame).
 
 T31 -- `client/tests/test_client_submit.cpp` with a fake node socket, in the
 style the existing client tests use (`test_client.cpp` already stands up a fake

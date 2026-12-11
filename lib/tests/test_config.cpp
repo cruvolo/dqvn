@@ -44,6 +44,54 @@ read_text(const fs::path& path)
                        std::istreambuf_iterator<char>());
 }
 
+// Every M5 store, sync and submission setting at the default the shipped
+// config-default.jsonc carries.  Used both for a fresh default file and for a
+// partial file that omits all of them, since the two must agree.
+void
+assert_store_defaults(const dqvn::config::Config& cfg)
+{
+    CPPUNIT_ASSERT_EQUAL(8, cfg.node_tree_cache_mib());
+    CPPUNIT_ASSERT_EQUAL(64, cfg.node_bucket_index_cache_mib());
+    CPPUNIT_ASSERT_EQUAL(1000000, cfg.node_max_entries_per_bucket());
+    CPPUNIT_ASSERT_EQUAL(4, cfg.node_checkpoint_journal_mib());
+    CPPUNIT_ASSERT_EQUAL(300, cfg.node_checkpoint_interval_sec());
+    CPPUNIT_ASSERT_EQUAL(128, cfg.node_store_min_free_mib());
+    // 10 GiB: the value that does not fit in an int.
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(10737418240), cfg.node_store_max_bytes());
+    CPPUNIT_ASSERT_EQUAL(300, cfg.node_sync_interval());
+    CPPUNIT_ASSERT_EQUAL(250, cfg.node_sync_max_records());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(972800), cfg.node_sync_max_bytes());
+    CPPUNIT_ASSERT_EQUAL(512, cfg.node_sync_max_buckets());
+    CPPUNIT_ASSERT_EQUAL(600, cfg.node_quiesce_timeout_sec());
+    CPPUNIT_ASSERT_EQUAL(30, cfg.client_submit_ack_timeout());
+}
+
+// The same settings with every one overridden, as written by the setters and
+// read back after save()/load().  Each value is distinct from its default, so a
+// setter that wrote the wrong key fails here rather than passing silently.  The
+// two directory values are literal paths, which is also the check that a
+// resolved setting is left alone when it carries no placeholder.
+void
+assert_store_overrides(const dqvn::config::Config& cfg)
+{
+    CPPUNIT_ASSERT_EQUAL(std::string("/srv/dqvn/submissions"), cfg.node_submissions_dir());
+    CPPUNIT_ASSERT_EQUAL(16, cfg.node_tree_cache_mib());
+    CPPUNIT_ASSERT_EQUAL(32, cfg.node_bucket_index_cache_mib());
+    CPPUNIT_ASSERT_EQUAL(4096, cfg.node_max_entries_per_bucket());
+    CPPUNIT_ASSERT_EQUAL(64, cfg.node_checkpoint_journal_mib());
+    CPPUNIT_ASSERT_EQUAL(120, cfg.node_checkpoint_interval_sec());
+    CPPUNIT_ASSERT_EQUAL(0, cfg.node_store_min_free_mib());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(2147483648), cfg.node_store_max_bytes());
+    CPPUNIT_ASSERT_EQUAL(60, cfg.node_sync_interval());
+    CPPUNIT_ASSERT_EQUAL(64, cfg.node_sync_max_records());
+    // The largest value the protocol's 32-bit unsigned maxBytes field can hold.
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(4294967295), cfg.node_sync_max_bytes());
+    CPPUNIT_ASSERT_EQUAL(8, cfg.node_sync_max_buckets());
+    CPPUNIT_ASSERT_EQUAL(30, cfg.node_quiesce_timeout_sec());
+    CPPUNIT_ASSERT_EQUAL(std::string("/home/op/keys"), cfg.client_callsign_key_dir());
+    CPPUNIT_ASSERT_EQUAL(90, cfg.client_submit_ack_timeout());
+}
+
 } // namespace
 
 class ConfigSuite : public CppUnit::TestFixture
@@ -108,6 +156,10 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSaveSubscribeDuplicateKeyDetected);
     CPPUNIT_TEST(testSaveSubscribeUnbalancedFileThrows);
     CPPUNIT_TEST(testSaveIdentityInsertsAfterSeparatedComma);
+    CPPUNIT_TEST(testStoreSettingsDefaults);
+    CPPUNIT_TEST(testStoreSettingsRoundTrip);
+    CPPUNIT_TEST(testStoreSettingsOverrideAndClear);
+    CPPUNIT_TEST(testStoreSettingsInvalid);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -183,6 +235,10 @@ public:
     void testSaveSubscribeDuplicateKeyDetected();
     void testSaveSubscribeUnbalancedFileThrows();
     void testSaveIdentityInsertsAfterSeparatedComma();
+    void testStoreSettingsDefaults();
+    void testStoreSettingsRoundTrip();
+    void testStoreSettingsOverrideAndClear();
+    void testStoreSettingsInvalid();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ConfigSuite);
@@ -1771,4 +1827,170 @@ ConfigSuite::testSaveIdentityInsertsAfterSeparatedComma()
 
     dqvn::config::Config reloaded(path.string());
     CPPUNIT_ASSERT_EQUAL(std::string("N_sep"), reloaded.node_id());
+}
+
+// The M5 store, sync and quiesce settings and the two submission directories
+// (T21) come from config-default.jsonc: a fresh file gets them, and a partial
+// file keeps them for every key it omits.
+void
+ConfigSuite::testStoreSettingsDefaults()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    dqvn::config::Config cfg(path.string());
+    assert_store_defaults(cfg);
+
+    // Both directories default to a path under the platform config directory.
+    const fs::path config_dir(dqvn::config::Config::config_dir());
+    CPPUNIT_ASSERT_EQUAL((config_dir / "submissions").string(), cfg.node_submissions_dir());
+    CPPUNIT_ASSERT_EQUAL((config_dir / "callsignKeys").string(),
+                         cfg.client_callsign_key_dir());
+
+    // A file that omits every one of these settings still gets the defaults.
+    write_text(path, "{ \"network\": \"test\", \"node\": { \"maxNodes\": 12 } }");
+    dqvn::config::Config partial(path.string());
+    assert_store_defaults(partial);
+    CPPUNIT_ASSERT_EQUAL((config_dir / "submissions").string(),
+                         partial.node_submissions_dir());
+    CPPUNIT_ASSERT_EQUAL((config_dir / "callsignKeys").string(),
+                         partial.client_callsign_key_dir());
+}
+
+// Every setter writes its own key: the value is visible at once, and it
+// survives save() and a reload.  A setter that wrote the wrong key would leave
+// the default in place and fail here.
+void
+ConfigSuite::testStoreSettingsRoundTrip()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    dqvn::config::Config cfg(path.string());
+    cfg.set_node_submissions_dir("/srv/dqvn/submissions");
+    cfg.set_node_tree_cache_mib(16);
+    cfg.set_node_bucket_index_cache_mib(32);
+    cfg.set_node_max_entries_per_bucket(4096);
+    cfg.set_node_checkpoint_journal_mib(64);
+    cfg.set_node_checkpoint_interval_sec(120);
+    cfg.set_node_store_min_free_mib(0);
+    cfg.set_node_store_max_bytes(static_cast<int64_t>(2147483648));
+    cfg.set_node_sync_interval(60);
+    cfg.set_node_sync_max_records(64);
+    cfg.set_node_sync_max_bytes(static_cast<int64_t>(4294967295));
+    cfg.set_node_sync_max_buckets(8);
+    cfg.set_node_quiesce_timeout_sec(30);
+    cfg.set_client_callsign_key_dir("/home/op/keys");
+    cfg.set_client_submit_ack_timeout(90);
+
+    CPPUNIT_ASSERT_EQUAL(16, cfg.node_tree_cache_mib());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(2147483648), cfg.node_store_max_bytes());
+
+    cfg.save(path.string());
+    dqvn::config::Config loaded(path.string());
+    assert_store_overrides(loaded);
+}
+
+// An explicit value in the file wins over the default, a %%CONFIGDIR%% in an
+// override is expanded like the default's, and a null erases the key so the
+// getter reads the default from config-default.jsonc again.
+void
+ConfigSuite::testStoreSettingsOverrideAndClear()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    write_text(path,
+        "{ \"network\": \"test\","
+        "  \"node\": { \"treeCacheMiB\": 2, \"storeMaxBytes\": 536870912,"
+        "              \"syncMaxBuckets\": 4, \"submissionsDir\": \"/tmp/dqvn-subs\" },"
+        "  \"client\": { \"submitAckTimeout\": 5,"
+        "                \"callsignKeyDir\": \"%%CONFIGDIR%%/keys\" } }");
+    dqvn::config::Config cfg(path.string());
+    CPPUNIT_ASSERT_EQUAL(2, cfg.node_tree_cache_mib());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(536870912), cfg.node_store_max_bytes());
+    CPPUNIT_ASSERT_EQUAL(4, cfg.node_sync_max_buckets());
+    CPPUNIT_ASSERT_EQUAL(std::string("/tmp/dqvn-subs"), cfg.node_submissions_dir());
+    CPPUNIT_ASSERT_EQUAL(5, cfg.client_submit_ack_timeout());
+    CPPUNIT_ASSERT_EQUAL(
+        (fs::path(dqvn::config::Config::config_dir()) / "keys").string(),
+        cfg.client_callsign_key_dir());
+
+    write_text(path,
+        "{ \"network\": \"test\","
+        "  \"node\": { \"treeCacheMiB\": null, \"syncMaxBuckets\": null },"
+        "  \"client\": { \"submitAckTimeout\": null } }");
+    dqvn::config::Config cleared(path.string());
+    CPPUNIT_ASSERT_EQUAL(8, cleared.node_tree_cache_mib());
+    CPPUNIT_ASSERT_EQUAL(512, cleared.node_sync_max_buckets());
+    CPPUNIT_ASSERT_EQUAL(30, cleared.client_submit_ack_timeout());
+}
+
+// A non-positive bound, a non-integer, or a wrong-typed directory is refused at
+// load time.  storeMinFreeMiB is the one bound where 0 is legal: it turns the
+// free-space guard off.
+void
+ConfigSuite::testStoreSettingsInvalid()
+{
+    struct BadSetting
+    {
+        const char* file;   // scratch filename
+        const char* text;   // configuration text
+    };
+
+    const BadSetting cases[] = {
+        { "bad-tree-cache-zero.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"treeCacheMiB\": 0 } }" },
+        { "bad-tree-cache-float.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"treeCacheMiB\": 1.5 } }" },
+        { "bad-bucket-index-cache.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"bucketIndexCacheMiB\": 0 } }" },
+        { "bad-max-entries-per-bucket.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"maxEntriesPerBucket\": 0 } }" },
+        { "bad-checkpoint-journal.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"checkpointJournalMiB\": -1 } }" },
+        { "bad-checkpoint-interval.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"checkpointIntervalSec\": 0 } }" },
+        { "bad-store-min-free.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"storeMinFreeMiB\": -1 } }" },
+        { "bad-store-max-zero.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"storeMaxBytes\": 0 } }" },
+        { "bad-store-max-string.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"storeMaxBytes\": \"10737418240\" } }" },
+        { "bad-sync-interval.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"syncInterval\": 0 } }" },
+        { "bad-sync-max-records.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"syncMaxRecords\": 0 } }" },
+        { "bad-sync-max-bytes.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"syncMaxBytes\": -1 } }" },
+        { "bad-sync-max-buckets.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"syncMaxBuckets\": 0 } }" },
+        { "bad-quiesce-timeout.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"quiesceTimeoutSec\": 0 } }" },
+        { "bad-submit-ack-timeout.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"submitAckTimeout\": 0 } }" },
+        { "bad-submissions-dir-type.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"submissionsDir\": 5 } }" },
+        { "bad-callsign-key-dir-type.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"callsignKeyDir\": 5 } }" },
+    };
+
+    for (const BadSetting& bad : cases) {
+        const fs::path path = scratch_dir() / bad.file;
+        write_text(path, bad.text);
+        CPPUNIT_ASSERT_THROW(
+            dqvn::config::Config(path.string()), std::runtime_error);
+    }
+
+    // Every bound at its minimum is accepted, including the 0 that disables the
+    // free-space guard.
+    const fs::path path = scratch_dir() / "min-store-settings.jsonc";
+    write_text(path,
+        "{ \"network\": \"test\","
+        "  \"node\": { \"treeCacheMiB\": 1, \"bucketIndexCacheMiB\": 1,"
+        "              \"maxEntriesPerBucket\": 1, \"checkpointJournalMiB\": 1,"
+        "              \"checkpointIntervalSec\": 1, \"storeMinFreeMiB\": 0,"
+        "              \"storeMaxBytes\": 1, \"syncInterval\": 1,"
+        "              \"syncMaxRecords\": 1, \"syncMaxBytes\": 1,"
+        "              \"syncMaxBuckets\": 1, \"quiesceTimeoutSec\": 1 },"
+        "  \"client\": { \"submitAckTimeout\": 1 } }");
+    const dqvn::config::Config minimal(path.string());
+    CPPUNIT_ASSERT_EQUAL(1, minimal.node_tree_cache_mib());
+    CPPUNIT_ASSERT_EQUAL(0, minimal.node_store_min_free_mib());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1), minimal.node_sync_max_bytes());
+    CPPUNIT_ASSERT_EQUAL(1, minimal.client_submit_ack_timeout());
 }
