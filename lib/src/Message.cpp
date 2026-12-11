@@ -1289,12 +1289,123 @@ QsoSubmissionPayload::validate() const
         return "qsoSubmission_v1: signature is empty";
     if (publicKeyFingerprint.empty())
         return "qsoSubmission_v1: publicKeyFingerprint is empty";
-    // semantic validation:
-    // TODO: verify base64 decodes properly
-    // TODO: verify keyPart size, hash size
-    // TODO: verify structure of payload (GCM tags, etc.)
-    // TODO: verify signature length??  is this constant?
+    // This is only the field-presence and fingerprint-shape check the Message
+    // layer applies to every frame.  The full DQ8 structural validation (hash,
+    // keypart, ciphertext, signature and revision, plus the key lookup) is
+    // validate_qso_submission_payload(), which the node and client call when
+    // they handle a submission.
     return invalid_fingerprint_detail("qsoSubmission_v1", "publicKeyFingerprint", publicKeyFingerprint);
+}
+
+namespace
+{
+
+// Decode one base64 field of a qsoSubmission_v1 payload.  On failure `error`
+// carries a rejection detail that names the field; on success `bytes` holds
+// the decoded value.  Returns false only for invalid base64; the caller checks
+// the decoded length.
+bool
+decode_submission_field(const char* field,
+                        const std::string& value,
+                        std::vector<uint8_t>& bytes,
+                        std::string& error)
+{
+    try {
+        bytes = Base64::decode(value);
+    } catch (const std::exception& e) {
+        error = std::string("qsoSubmission_v1: ") + field + " is not valid base64: " + e.what();
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+std::string
+validate_qso_submission_payload(const QsoSubmissionPayload& payload,
+                                const std::function<bool(const std::string&)>& key_known)
+{
+    const std::string prefix = "qsoSubmission_v1: ";
+
+    // matchHash: the URL-safe base64 of the 32-byte Argon2id match hash.
+    if (payload.matchHash.empty())
+        return prefix + "matchHash is empty";
+    std::vector<uint8_t> bytes;
+    std::string error;
+    if (!decode_submission_field("matchHash", payload.matchHash, bytes, error))
+        return error;
+    if (bytes.size() != 32)
+        return prefix + "matchHash must decode to 32 bytes, got " + std::to_string(bytes.size());
+
+    // keypart: one 32-byte AES key fragment.
+    if (payload.keypart.empty())
+        return prefix + "keypart is empty";
+    if (!decode_submission_field("keypart", payload.keypart, bytes, error))
+        return error;
+    if (bytes.size() != 32)
+        return prefix + "keypart must decode to 32 bytes, got " + std::to_string(bytes.size());
+
+    // payload: base64url(iv) ":" base64url(ciphertext) ":" base64url(tag),
+    // with the 12-byte IV and 16-byte tag this scheme fixes.  The ciphertext
+    // is the encrypted QSO JSON, so it is never empty.
+    if (payload.payload.empty())
+        return prefix + "payload is empty";
+    const std::size_t first = payload.payload.find(':');
+    const std::size_t second = (first == std::string::npos)
+        ? std::string::npos
+        : payload.payload.find(':', first + 1);
+    if (first == std::string::npos || second == std::string::npos ||
+        payload.payload.find(':', second + 1) != std::string::npos)
+        return prefix + "payload is not \"iv:ciphertext:tag\"";
+
+    if (!decode_submission_field("payload IV", payload.payload.substr(0, first), bytes, error))
+        return error;
+    if (bytes.size() != 12)
+        return prefix + "payload IV must decode to 12 bytes, got " + std::to_string(bytes.size());
+
+    const std::string ciphertext_b64 = payload.payload.substr(first + 1, second - first - 1);
+    if (!decode_submission_field("payload ciphertext", ciphertext_b64, bytes, error))
+        return error;
+    if (bytes.empty())
+        return prefix + "payload ciphertext is empty";
+
+    if (!decode_submission_field("payload tag", payload.payload.substr(second + 1), bytes, error))
+        return error;
+    if (bytes.size() != 16)
+        return prefix + "payload tag must decode to 16 bytes, got " + std::to_string(bytes.size());
+
+    // publicKeyFingerprint: a 32-byte digest that must name a key the receiver
+    // already holds.  The shape check comes first, so a malformed value is
+    // reported as such rather than as an unknown key.  An empty lookup answers
+    // "not known" rather than being skipped: the check is never optional.
+    const std::string fingerprint_error =
+        invalid_fingerprint_detail("qsoSubmission_v1", "publicKeyFingerprint",
+                                   payload.publicKeyFingerprint);
+    if (!fingerprint_error.empty())
+        return fingerprint_error;
+    if (!key_known || !key_known(payload.publicKeyFingerprint)) {
+        return prefix + "publicKeyFingerprint \""
+            + render_untrusted(payload.publicKeyFingerprint)
+            + "\" names no callsign signing key known to this node";
+    }
+
+    // signature: an Ed25519 callsign signature, always 64 bytes.
+    if (payload.signature.empty())
+        return prefix + "signature is empty";
+    if (!decode_submission_field("signature", payload.signature, bytes, error))
+        return error;
+    if (bytes.size() != 64)
+        return prefix + "signature must decode to 64 bytes, got " + std::to_string(bytes.size());
+
+    // revision: the QSO submission's version number.  It starts at 0 and is
+    // incremented for a resubmission with different award data, so every
+    // non-negative value is valid here; only a negative one is not a version.
+    if (payload.revision < 0) {
+        return prefix + "revision " + std::to_string(payload.revision)
+            + " is not a valid submission revision";
+    }
+
+    return "";
 }
 
 // ---------------------------------------------------------------------------

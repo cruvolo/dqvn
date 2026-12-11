@@ -723,9 +723,9 @@ namespace dqvn
         // Sign the exact payload bytes the network will see after decryption.
         const std::vector<uint8_t> signature = keypair.sign(payload_bytes);
 
-        // The QSO award-data revision stamped into each qsoSubmission_v1 payload.  The
-        // field exists so a newer revision can supersede an older record for
-        // the same match hash; only revision 0 is defined so far.
+        // The QSO submission's version number stamped into each qsoSubmission_v1
+        // payload: 0 for the first submission.  A resubmission with different
+        // award data carries 1, and so on.
         constexpr int kQsoRevision = 0;
 
         const std::string signature_b64 = Base64::encode_urlsafe(signature);

@@ -691,8 +691,8 @@ that uses the control channel.
 
 T18 -- a function that takes a decoded `qsoSubmission_v1` payload and returns a
 human-readable rejection reason or empty, covering exactly the DQ8 list: hash
-length, keypart length, ciphertext structure and IV/tag lengths, PEM parse,
-signature length, known revision.  Put it beside `QsoSubmissionPayload::validate()`, or
+length, keypart length, ciphertext structure and IV/tag lengths, key exists for fingerprint,
+signature length, valid revision.  Put it beside `QsoSubmissionPayload::validate()`, or
 extend that method's body; either way the node and the client both call it, so it
 belongs in the library.  Tests are table-driven and must include the
 accept-the-good case, never only rejections.

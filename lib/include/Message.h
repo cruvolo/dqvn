@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -394,9 +395,11 @@ namespace dqvn
         std::string validate() const override;
 
         std::string matchHash;
-        // The revision of the QSO's award data, not a version of the message or
-        // submission format: a newer revision supersedes an older record for
-        // the same match hash.  Only revision 0 is defined so far.
+        // The QSO submission's version number: 0 for the first submission of
+        // the QSO, 1 for the first resubmission with different award data, and
+        // so on.  A newer revision supersedes an older record for the same
+        // match hash.  It is the submission's version, not the message
+        // format's.
         int revision = 0;
         std::string payload;
         std::string keypart;
@@ -406,6 +409,31 @@ namespace dqvn
         // is carried here.
         std::string publicKeyFingerprint;
     };
+
+    // Validate the structure of a decoded qsoSubmission_v1 payload, returning
+    // an empty string when it is acceptable or a human-readable rejection
+    // reason.  This is the structural check of DQ8 and covers exactly that
+    // list: matchHash and keypart each decode to exactly 32 bytes, `payload`
+    // is the AES-256-GCM wire form "iv:ciphertext:tag" with a 12-byte IV and a
+    // 16-byte tag, publicKeyFingerprint is a well-formed key fingerprint for
+    // which `key_known` returns true, `signature` decodes to exactly 64 bytes,
+    // and `revision` is not negative.  `revision` is the QSO submission's
+    // version number -- 0 for the first submission, 1 for the first
+    // resubmission with different award data, and so on -- so every
+    // non-negative value is valid at this structural layer.
+    //
+    // `key_known` is the one check only the receiver can make: whether the
+    // callsign signing key named by the fingerprint has been published.  It is
+    // required, so a caller cannot silently skip it; a client validating its
+    // own outgoing submission passes a lookup that knows the key it has just
+    // published.
+    //
+    // The check is structural only.  Whether the callsign signature is valid
+    // and whether the Argon2id parameters match the year's ratchet cannot be
+    // known until a match decrypts the payload (DQ8).
+    std::string validate_qso_submission_payload(
+        const QsoSubmissionPayload& payload,
+        const std::function<bool(const std::string&)>& key_known);
 
     // One entry in the qsl_v1 payload's "signedBy" array.
     struct SignedByEntry

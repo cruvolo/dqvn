@@ -184,9 +184,9 @@ namespace dqvn
         //       HashProfile::get_for_timestamp() for that bucket's timestamp
         //       (not the QSO timestamp, so a bucket window straddling a year
         //       boundary uses each year's own salt);
-        //   revision -- the revision of the QSO's award data (0 for the
-        //       current format), not a version of the message or submission
-        //       format;
+        //   revision -- the QSO submission's version number: 0 for the first
+        //       submission, 1 for the first resubmission with different award
+        //       data, and so on;
         //   payload  -- the AES-256-GCM wire payload (AesGcm::encrypt_b64())
         //       encrypting the QSO's my_call, their_call, utc_date, band,
         //       mode, sat, and awards under the key SHA256(matchHash + "|" +
