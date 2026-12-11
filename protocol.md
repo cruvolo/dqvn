@@ -443,39 +443,47 @@ other problem.  Uses source routing.
 
 | Code | Name | Description |
 |------|------|-------------|
-|  1 | `ERR_UNKNOWN_MSG_TYPE`     | msgType is not a known protocol type |
-|  2 | `ERR_BAD_PAYLOAD_ENCODING` | payload field is not valid base64 |
-|  3 | `ERR_BAD_PAYLOAD_JSON`     | decoded payload is not valid JSON or is not a JSON object |
-|  4 | `ERR_MISSING_HEADER_FIELD` | a required header field is absent |
-|  5 | `ERR_BAD_FIELD`            | a field does not have the type expected |
-|  6 | `ERR_DUPE_JSON_KEY`        | a JSON object repeats a key |
-|  7 | `ERR_BAD_FRAME`            | frame cannot be parsed as one JSON object, or exceeds the maximum frame size |
-| 100 | `ERR_SRC_DEST_LOOPBACK`    | src and dest are identical for non-* |
-| 101 | `ERR_TTL_INVALID`          | TTL is zero or negative, or TTL is insufficient for source route |
-| 102 | `ERR_ISSUEDAT_INVALID`     | issuedAt is not a positive timestamp |
-| 103 | `ERR_EXPIRESAT_INVALID`    | expiresAt is negative or <= issuedAt |
-| 104 | `ERR_CLOCK_SKEW_EXCEEDED`  | `|now - issuedAt| > max_clock_skew` |
-| 105 | `ERR_MESSAGE_EXPIRED`      | message has expired |
-| 106 | `ERR_NONCE_MISSING`        | nonce field is empty or absent |
-| 107 | `ERR_SIGNATURE_MISMATCH`   | signature does not match source key |
-| 108 | `ERR_PAYLOAD_INVALID`      | payload semantic validation failed |
-| 109 | `ERR_SRC_MISMATCH`         | src is not the peer on the connection, a relayed src names the local id, or an outgoing one-hop message's src is not the sending component |
-| 110 | `ERR_MESSAGEID_INVALID`    | msgId is malformed (see "Header") or was already seen (duplicate or replay) |
-| 111 | `ERR_NONCE_INVALID`        | nonce is not base64 of 16 bytes or was already seen |
-| 112 | `ERR_SEENBY_INVALID`       | seenBy is absent, empty, does not start with src, or its last entry is not the peer the message arrived from |
-| 113 | `ERR_ID_INVALID`           | an id is malformed, dest breaks the message's delivery rule (a broadcast with a concrete dest, a one-hop message addressed elsewhere), or a hello's payload id and header src disagree |
-| 114 | `ERR_ID_TYPE_MISMATCH`     | a valid id names the wrong kind of component here |
-| 115 | `ERR_ROUTE_INVALID`        | source route has a loop, last entry doesn't match dest, or is null on a source-routed message |
-| 116 | `ERR_ROUTE_UNAVAIL`        | the next peer in the source route is not available from this node |
-| 200 | `ERR_NETWORK_MISMATCH`     | networkParams incompatible differences |
-| 201 | `ERR_HELLO_TIMEOUT`        | no valid hello received within timeout |
-| 202 | `ERR_CLIENT_AUTH_FAIL`     | client public key does not match stored TOFU identity |
-| 203 | `ERR_NODE_AUTH_FAIL`       | node public key does not match stored TOFU identity |
-| 204 | `ERR_TOO_MANY_NODES`       | node connection limit (`node.maxNodes`) reached |
-| 205 | `ERR_TOO_MANY_CLIENTS`     | client connection limit (`node.maxClients`) reached |
-| 206 | `ERR_UNEXPECTED_MSG_TYPE`  | message type is not valid on this kind of connection |
-| 300 | `ERR_INTERNAL`             | unspecified internal error |
-| 301 | `ERR_RATE_LIMITED`         | too many requests / rate limited |
+|  1 | `ERR_UNKNOWN_MSG_TYPE`       | msgType is not a known protocol type |
+|  2 | `ERR_BAD_PAYLOAD_ENCODING`   | payload field is not valid base64 |
+|  3 | `ERR_BAD_PAYLOAD_JSON`       | decoded payload is not valid JSON or is not a JSON object |
+|  4 | `ERR_MISSING_HEADER_FIELD`   | a required header field is absent |
+|  5 | `ERR_BAD_FIELD`              | a field does not have the type expected |
+|  6 | `ERR_DUPE_JSON_KEY`          | a JSON object repeats a key |
+|  7 | `ERR_BAD_FRAME`              | frame cannot be parsed as one JSON object, or exceeds the maximum frame size |
+| 100 | `ERR_SRC_DEST_LOOPBACK`      | src and dest are identical for non-* |
+| 101 | `ERR_TTL_INVALID`            | TTL is zero or negative, or TTL is insufficient for source route |
+| 102 | `ERR_ISSUEDAT_INVALID`       | issuedAt is not a positive timestamp |
+| 103 | `ERR_EXPIRESAT_INVALID`      | expiresAt is negative or <= issuedAt |
+| 104 | `ERR_CLOCK_SKEW_EXCEEDED`    | `|now - issuedAt| > max_clock_skew` |
+| 105 | `ERR_MESSAGE_EXPIRED`        | message has expired |
+| 106 | `ERR_NONCE_MISSING`          | nonce field is empty or absent |
+| 107 | `ERR_SIGNATURE_MISMATCH`     | signature does not match source key |
+| 108 | `ERR_PAYLOAD_INVALID`        | payload semantic validation failed |
+| 109 | `ERR_SRC_MISMATCH`           | src is not the peer on the connection, a relayed src names the local id, or an outgoing one-hop message's src is not the sending component |
+| 110 | `ERR_MESSAGEID_INVALID`      | msgId is malformed (see "Header") or was already seen (duplicate or replay) |
+| 111 | `ERR_NONCE_INVALID`          | nonce is not base64 of 16 bytes or was already seen |
+| 112 | `ERR_SEENBY_INVALID`         | seenBy is absent, empty, does not start with src, or its last entry is not the peer the message arrived from |
+| 113 | `ERR_ID_INVALID`             | an id is malformed, dest breaks the message's delivery rule (a broadcast with a concrete dest, a one-hop message addressed elsewhere), or a hello's payload id and header src disagree |
+| 114 | `ERR_ID_TYPE_MISMATCH`       | a valid id names the wrong kind of component here |
+| 115 | `ERR_ROUTE_INVALID`          | source route has a loop, last entry doesn't match dest, or is null on a source-routed message |
+| 116 | `ERR_ROUTE_UNAVAIL`          | the next peer in the source route is not available from this node |
+| 200 | `ERR_NETWORK_MISMATCH`       | networkParams incompatible differences |
+| 201 | `ERR_HELLO_TIMEOUT`          | no valid hello received within timeout |
+| 202 | `ERR_CLIENT_AUTH_FAIL`       | client public key does not match stored TOFU identity |
+| 203 | `ERR_NODE_AUTH_FAIL`         | node public key does not match stored TOFU identity |
+| 204 | `ERR_TOO_MANY_NODES`         | node connection limit (`node.maxNodes`) reached |
+| 205 | `ERR_TOO_MANY_CLIENTS`       | client connection limit (`node.maxClients`) reached |
+| 206 | `ERR_UNEXPECTED_MSG_TYPE`    | message type is not valid on this kind of connection |
+| 207 | `ERR_SUBMISSION_BAD_FORMAT`  | qsoSubmission_v1 payload failed structural validation |
+| 208 | `ERR_SUBMISSION_UNKNOWN_KEY` | publicKeyFingerprint names no published callsign signing key |
+| 209 | `ERR_SYNC_RANGE_INVALID`     | bucket range, level or span out of bounds for the tree depth |
+| 210 | `ERR_SYNC_UNAVAILABLE`       | responder does not serve this shard or has no slot |
+| 300 | `ERR_INTERNAL`               | unspecified internal error |
+| 301 | `ERR_RATE_LIMITED`           | too many requests / rate limited |
+| 302 | `ERR_SYNC_BUSY`              | responder is mid-checkpoint or compaction; retry |
+| 303 | `ERR_SYNC_DIVERGED`          | no progress in three rounds; hashes do not match data |
+| 304 | `ERR_BUCKET_FULL`            | per-bucket entry cap reached; submission refused |
+| 305 | `ERR_STORE_PAUSED`           | node is quiesced for maintenance; retry later |
 
 
 ### Established connection errors

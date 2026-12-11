@@ -1140,9 +1140,9 @@ forwards them. A request that names a shard the responder does not serve is answ
 
 Both types must be added to the list under **one hop** in `protocol.md` "Routing semantics and
 `dest`", and to the list of message types valid only on a node-to-node connection; a client
-connection sends neither and receives neither. The error numbers are in the 220 block, not the
-207 block `plan-milestone-5.md` suggested: 207-219 are left free for the submission-validation
-errors T20 must add, and `ProtocolErrors.h` is currently full through 206.
+connection sends neither and receives neither. The two submission-validation errors are 207 and
+208 in the 200 block. The sync errors that describe the request are 209 and 210 there; the
+responder's internal and resource states are 302-305 in the 300 block.
 
 Fields marked **M8/M14** are absent until the eviction and disqualification work of section 16
 lands. In M5 the fields are omitted, the responder treats them as absent, and both sides use
@@ -1283,12 +1283,12 @@ has not negotiated the feature is answered with `ERR_BAD_FIELD`.
 
 | Code | Name | Meaning |
 |---|---|---|
-| 220 | `ERR_SYNC_RANGE_INVALID` | bucket range, level or span out of bounds for the tree depth |
-| 221 | `ERR_SYNC_BUSY` | responder is mid-checkpoint or compaction; retry |
-| 222 | `ERR_SYNC_UNAVAILABLE` | responder does not serve this shard or has no slot |
-| 223 | `ERR_SYNC_DIVERGED` | no progress in three rounds; hashes do not match data |
-| 224 | `ERR_BUCKET_FULL` | per-bucket entry cap reached; submission refused |
-| 225 | `ERR_STORE_PAUSED` | node is quiesced for maintenance; retry later (22) |
+| 209 | `ERR_SYNC_RANGE_INVALID` | bucket range, level or span out of bounds for the tree depth |
+| 210 | `ERR_SYNC_UNAVAILABLE` | responder does not serve this shard or has no slot |
+| 302 | `ERR_SYNC_BUSY` | responder is mid-checkpoint or compaction; retry |
+| 303 | `ERR_SYNC_DIVERGED` | no progress in three rounds; hashes do not match data |
+| 304 | `ERR_BUCKET_FULL` | per-bucket entry cap reached; submission refused |
+| 305 | `ERR_STORE_PAUSED` | node is quiesced for maintenance; retry later (22) |
 
 There is no shard-mismatch error. A `qsoSubmission_v1` for another shard is valid and is
 relayed; the receiving node simply does not store it (14.3). The only mismatch a sync message

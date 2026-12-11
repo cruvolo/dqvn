@@ -79,9 +79,19 @@ protocol_error_message(int err)
         {ERR_TOO_MANY_CLIENTS,      "Client connection limit reached"},
         {ERR_UNEXPECTED_MSG_TYPE,   "Message type is not valid on this connection"},
 
+        // Submission and sync errors
+        {ERR_SUBMISSION_BAD_FORMAT,  "Submission payload failed structural validation"},
+        {ERR_SUBMISSION_UNKNOWN_KEY, "Submission names an unknown callsign signing key"},
+        {ERR_SYNC_RANGE_INVALID,     "Sync bucket range, level or span is out of bounds"},
+        {ERR_SYNC_UNAVAILABLE,       "Sync responder does not serve this shard or has no slot"},
+
         // Internal / resource errors
         {ERR_INTERNAL,              "Internal server error"},
         {ERR_RATE_LIMITED,          "Rate limited; too many requests"},
+        {ERR_SYNC_BUSY,             "Sync responder is busy; retry"},
+        {ERR_SYNC_DIVERGED,         "Sync diverged: hashes do not match data after three rounds"},
+        {ERR_BUCKET_FULL,           "Bucket entry limit reached; submission refused"},
+        {ERR_STORE_PAUSED,          "Store is paused for maintenance; retry later"},
     };
 
     const auto it = messages.find(err);

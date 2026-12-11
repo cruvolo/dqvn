@@ -84,6 +84,10 @@ enum ProtocolError : int {
     ERR_TOO_MANY_NODES = 204,         // node connection limit (node.maxNodes) reached
     ERR_TOO_MANY_CLIENTS = 205,       // client connection limit (node.maxClients) reached
     ERR_UNEXPECTED_MSG_TYPE = 206,    // message type is not valid on this kind of connection
+    ERR_SUBMISSION_BAD_FORMAT = 207,  // qsoSubmission_v1 payload failed structural validation
+    ERR_SUBMISSION_UNKNOWN_KEY = 208, // publicKeyFingerprint names no published callsign signing key
+    ERR_SYNC_RANGE_INVALID = 209,     // bucket range, level or span out of bounds for the tree depth
+    ERR_SYNC_UNAVAILABLE = 210,       // responder does not serve this shard or has no slot
 
     // --- Internal / resource errors (300-399) ---
     // The recipient encountered an internal condition (not the sender's
@@ -91,6 +95,10 @@ enum ProtocolError : int {
 
     ERR_INTERNAL = 300,               // unspecified internal error
     ERR_RATE_LIMITED = 301,           // too many requests / rate limited
+    ERR_SYNC_BUSY = 302,              // responder is mid-checkpoint or compaction; retry
+    ERR_SYNC_DIVERGED = 303,          // no progress in three rounds; hashes do not match data
+    ERR_BUCKET_FULL = 304,            // per-bucket entry cap reached; submission refused
+    ERR_STORE_PAUSED = 305,           // node is quiesced for maintenance; retry later
 };
 
 // ---------------------------------------------------------------------------
