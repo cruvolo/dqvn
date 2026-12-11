@@ -6,6 +6,9 @@
 
 #include "PublicIpAddress.h"
 
+#include <Bytes.h>
+#include <crypto/Sha256.h>
+
 #include <boost/asio/signal_set.hpp>
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/error.hpp>
@@ -18,6 +21,7 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -27,6 +31,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 #include <arpa/inet.h>
@@ -37,6 +42,7 @@
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 namespace dqvn
@@ -1181,10 +1187,75 @@ namespace dqvn
         };
     }
 
+    namespace
+    {
+        // The largest path bind() accepts for an AF_UNIX socket, excluding the
+        // terminating NUL: sun_path is 104 bytes on macOS and 108 on Linux, so
+        // the usable lengths are 103 and 107.  A store root deeper than that
+        // cannot hold the endpoint, which is what the fallback below is for.
+        constexpr std::size_t kUnixSocketPathMax =
+            sizeof(sockaddr_un::sun_path) - 1;
+
+        // The canonical form of a store root, or the string as given when it
+        // cannot be resolved.  The endpoint name is derived from this rather
+        // than from the caller's spelling of the root, so a node and a client
+        // that name the same directory differently -- a trailing separator, a
+        // relative path, a symlink -- still agree on the endpoint.  A root that
+        // cannot be canonicalized falls back to itself rather than failing:
+        // the derivation is not allowed to be the thing that fails.
+        std::string
+        canonical_root(const std::string& root)
+        {
+            std::error_code ec;
+            std::filesystem::path canonical =
+                std::filesystem::weakly_canonical(root, ec);
+            if (ec) {
+                ec.clear();
+                canonical = std::filesystem::absolute(root, ec);
+            }
+            return ec ? root : canonical.string();
+        }
+
+        // A short endpoint for a root too deep to hold one: a 128-bit hash of
+        // the canonical root, the same kind of naming device the Windows pipe
+        // name uses, in a directory that is always short.  It stays a pure
+        // function of the root, because that is all a client knows.
+        //
+        // /tmp rather than the platform's temporary directory: TMPDIR is not
+        // the same in a daemon's environment as in the operator's shell (a
+        // launchd job and a terminal on macOS get different /var/folders
+        // paths), and the two halves of the channel must derive one name.
+        //
+        // The name is a naming device, not a security boundary: the socket is
+        // created 0600, so it admits the current user alone, and a collision
+        // between two roots makes the second node fail to create its endpoint
+        // loudly rather than share one.
+        std::string
+        short_control_endpoint(const std::string& root)
+        {
+            const std::string key = canonical_root(root);
+            const std::vector<uint8_t> digest = crypto::Sha256::hash(
+                std::vector<uint8_t>(key.begin(), key.end()));
+            return "/tmp/dqvn-ctl-" + Bytes::to_hex(digest).substr(0, 32) + ".sock";
+        }
+    }
+
     std::string
     PosixPlatform::control_channel_name(const std::string& root) const
     {
-        return (std::filesystem::path(root) / "control.sock").string();
+        // The endpoint the store's own layout calls for: a socket file inside
+        // the store root.
+        const std::string preferred =
+            (std::filesystem::path(root) / "control.sock").string();
+        if (preferred.size() <= kUnixSocketPathMax)
+            return preferred;
+
+        // The root is too deep for the endpoint to sit inside it (103 bytes is
+        // the limit on macOS, and a store root under a system temporary
+        // directory can exceed it).  Derive a short one from the root instead,
+        // so the node still starts and a client that knows only the root
+        // finds it.
+        return short_control_endpoint(root);
     }
 
     std::unique_ptr<ControlChannelHandle>
@@ -1202,6 +1273,10 @@ namespace dqvn
                 "PosixPlatform::install_control_channel: empty root");
         }
 
+        // The root is the caller's store directory, so it is created here
+        // whether or not the endpoint ends up inside it: on POSIX the
+        // endpoint is a socket file, but a root too deep for one gets a short
+        // derived name elsewhere (see control_channel_name).
         create_directories(root);
         const std::string path = control_channel_name(root);
 

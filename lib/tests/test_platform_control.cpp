@@ -97,6 +97,7 @@ class PlatformControlSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testChannelRemovedOnDestroy);
     CPPUNIT_TEST(testRequestTimeout);
     CPPUNIT_TEST(testSocketModeOwnerOnly);
+    CPPUNIT_TEST(testDeepRootGetsShortEndpoint);
     CPPUNIT_TEST(testStaleSocketReplaced);
     CPPUNIT_TEST(testNonSocketPathRefused);
     CPPUNIT_TEST(testPipeAclOwnerOnly);
@@ -111,6 +112,7 @@ public:
     void testChannelRemovedOnDestroy();
     void testRequestTimeout();
     void testSocketModeOwnerOnly();
+    void testDeepRootGetsShortEndpoint();
     void testStaleSocketReplaced();
     void testNonSocketPathRefused();
     void testPipeAclOwnerOnly();
@@ -250,6 +252,63 @@ PlatformControlSuite::testSocketModeOwnerOnly()
 }
 
 void
+PlatformControlSuite::testDeepRootGetsShortEndpoint()
+{
+#if !defined(DQVN_TEST_HAS_UNIX_SOCKET)
+    dqvn_test::skip("the Windows endpoint is already named by a hash of the root");
+    return;
+#else
+    dqvn_test::TempDir scratch("dqvn-control-");
+    const std::size_t path_max = sizeof(sockaddr_un::sun_path) - 1;
+
+    // An ordinary root keeps the documented endpoint, a socket file inside it.
+    // A short fixed path stands in for one: this is a name derivation, so
+    // nothing is created, and the test's own scratch directory may itself be
+    // deeper than the limit when TMPDIR is.
+    CPPUNIT_ASSERT_EQUAL(std::string("/tmp/a/control.sock"),
+                         dqvn::Platform::instance().control_channel_name("/tmp/a"));
+
+    // A store root deeper than an AF_UNIX path allows: it exists on disk, and
+    // <root>/control.sock cannot be bound there on any platform (the limit is
+    // 103 bytes on macOS, 107 on Linux).  A node whose store root is under a
+    // system temporary directory has one of these, so the derivation has to
+    // produce a name it can bind.
+    std::filesystem::path deep = scratch.path();
+    while (deep.string().size() + std::strlen("/control.sock") <= 200)
+        deep /= "0123456789abcdef0123456789abcdef";
+    std::error_code ec;
+    CPPUNIT_ASSERT(std::filesystem::create_directories(deep, ec));
+
+    const std::string root = deep.string();
+    const std::string endpoint =
+        dqvn::Platform::instance().control_channel_name(root);
+    CPPUNIT_ASSERT(endpoint != root + "/control.sock");
+    CPPUNIT_ASSERT(endpoint.size() <= path_max);
+
+    // It is still a pure function of the root, which is what lets a client
+    // that knows only the root find the node.
+    CPPUNIT_ASSERT_EQUAL(endpoint,
+                         dqvn::Platform::instance().control_channel_name(root));
+    CPPUNIT_ASSERT_EQUAL(endpoint, dqvn::Platform::instance().control_channel_name(
+                                       root + "/"));
+    // Two roots do not share an endpoint.
+    CPPUNIT_ASSERT(endpoint !=
+                   dqvn::Platform::instance().control_channel_name(root + "x"));
+
+    // The channel works at the derived name, with the same permission, and the
+    // endpoint is removed with the handle exactly as the ordinary one is.
+    {
+        ChannelRunner runner(deep,
+                             [](const std::string& in) { return "reply:" + in; });
+        CPPUNIT_ASSERT_EQUAL(0600UL, dqvn_test::file_mode_bits(endpoint));
+        CPPUNIT_ASSERT_EQUAL(std::string("reply:hi"),
+                             runner.platform().request_control(root, "hi"));
+    }
+    CPPUNIT_ASSERT(!std::filesystem::exists(endpoint));
+#endif
+}
+
+void
 PlatformControlSuite::testStaleSocketReplaced()
 {
 #if !defined(DQVN_TEST_HAS_UNIX_SOCKET)
@@ -305,6 +364,11 @@ PlatformControlSuite::testNonSocketPathRefused()
             dqvn_test::io_context_for_test(), scratch.path().string(),
             [](const std::string&) { return std::string("ok"); }),
         std::runtime_error);
+
+    // Removing it is the test's job: when the root is deeper than a Unix
+    // socket path allows, the endpoint is outside the scratch directory, so
+    // nothing else would clean it up.
+    std::filesystem::remove(endpoint);
 #endif
 }
 

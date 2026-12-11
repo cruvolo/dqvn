@@ -557,9 +557,12 @@ namespace dqvn
 
         // The endpoint name of the local control channel for the store root
         // `root`, which both install_control_channel() and request_control()
-        // derive their endpoint from.  POSIX returns "<root>/control.sock".
-        // Windows returns a named pipe "\\.\pipe\dqvn-node-<id>", where <id> is
-        // a 128-bit hash of the canonical root path.
+        // derive their endpoint from.  POSIX returns "<root>/control.sock", or
+        // a short "/tmp/dqvn-ctl-<128-bit hash of the canonical root>.sock"
+        // when that path exceeds the platform's AF_UNIX path limit (103 bytes
+        // on macOS, 107 on Linux), which a deep store root can.  Windows
+        // returns a named pipe "\\.\pipe\dqvn-node-<id>", where <id> is a
+        // 128-bit hash of the canonical root path.
         //
         // The name must be derivable from `root` alone, because that is all a
         // client such as dqvn-node-remote knows: the node's pid is not part of
@@ -579,10 +582,11 @@ namespace dqvn
         // restricting it to mode 0600 between bind() and listen(), so there is
         // no window in which another user can connect.  A stale socket left by
         // a crash is removed first; a non-socket entry at the path is an
-        // error, never removed.  Windows creates a named pipe whose access
-        // control list admits the current user alone.  Either way the endpoint
-        // is the authentication: no message content is trusted beyond what the
-        // permissions already allow.
+        // error, never removed.  The root directory is created, whether or not
+        // the endpoint ends up inside it.  Windows creates a named pipe whose
+        // access control list admits the current user alone.  Either way the
+        // endpoint is the authentication: no message content is trusted
+        // beyond what the permissions already allow.
         //
         // The wire is one request line in each direction, one request per
         // connection, and it is the caller's to parse (normally one JSON
@@ -599,7 +603,8 @@ namespace dqvn
         //
         // `io` must outlive the returned handle.  Throws std::invalid_argument
         // if `handler` is empty, and std::runtime_error if the endpoint cannot
-        // be created (another process holds it, the path is too long, ...).
+        // be created (another process holds it, the root directory cannot be
+        // made, ...).
         virtual std::unique_ptr<ControlChannelHandle>
         install_control_channel(
             boost::asio::io_context& io,

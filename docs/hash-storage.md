@@ -424,7 +424,8 @@ distinction is deliberate and has two consequences:
   journal.dqvn              write-ahead journal since the checkpoint
   writer.lock               flock(LOCK_EX) held by the mutator while active (22.1)
   tmp/                      temp files for atomic replace (same filesystem)
-  control.sock              local control channel (22.1); POSIX, pipe on Windows
+  control.sock              local control channel (22.1); POSIX, pipe on Windows,
+                            or in /tmp when the root is too deep for a socket path
   dqnv/                     future M8/M14; see 16
     disqual.dqvn            disqualifications (16.3); not part of the tree
     evict.dqvn              eviction certificates (16.2); not part of the tree
@@ -454,7 +455,9 @@ fourth nibble naming the file: bucket `0xa12f` is `buckets/a/1/2/f.dqvn`.
   equivalent to a file present with zero records.
 - `control.sock` is a runtime endpoint, not store data: it is created at startup (removed if a
   crash left it) and is never copied by `store-export`. On Windows the endpoint is a named pipe,
-  so nothing appears in the directory.
+  so nothing appears in the directory; on POSIX a root too deep for a Unix socket path gets it
+  at `/tmp/dqvn-ctl-<hash>.sock` instead (22.1), so nothing appears in the directory there
+  either.
 - `meta.dqvn` is written once at first use and replaced atomically on a format upgrade.
   Opening a store whose version or depth is unknown is a fatal startup error with a legible
   message, never a silent reinterpretation.
@@ -2082,7 +2085,13 @@ mechanism, and this design does not allocate another one. Instead the node expos
 
 - `Platform::install_control_channel(io, root, handler)` in the node; on POSIX it binds an
   `AF_UNIX` socket at `<root>/control.sock`, chmods it to 0600, and only then listens, so there
-  is no window in which another user can connect (bind, chmod, listen, in that order). On
+  is no window in which another user can connect (bind, chmod, listen, in that order). A store
+  root deeper than an `AF_UNIX` path allows -- 103 bytes on macOS, 107 on Linux -- gets the
+  socket at `/tmp/dqvn-ctl-<128-bit hash of the canonical root>.sock` instead, because the
+  endpoint name must stay a pure function of the root: that is what lets a client knowing only
+  the root find it, and the hash is a naming device rather than a security boundary (the
+  0600 socket is the boundary). The fallback is what keeps a deep `node.submissionsDir` from
+  being a configuration the node cannot start on. On
   Windows it creates a named pipe `\\.\pipe\dqvn-node-<id>` with an ACL that admits the
   current user alone, `<id>` being a 128-bit hash of the canonical store root rather than the
   pid: the name is derived by `Platform::control_channel_name(root)` on both platforms, which

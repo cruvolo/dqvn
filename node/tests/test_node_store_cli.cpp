@@ -326,12 +326,14 @@ public:
         const std::string config_path = write_control_config(home, 600);
         NodeProcess proc = start_node(home, config_path);
 
-        // The endpoint is a file in the store root, and 0600 is what refuses a
-        // second user: the permission is the authentication, so nothing in a
-        // request is trusted beyond what it already allows.
+        // The endpoint is where the platform derives it from the store root --
+        // a socket file inside the root for an ordinary one, or a short
+        // derived name in /tmp when the root is too deep for a Unix socket
+        // path, which the platform's own tests cover -- and 0600 is what
+        // refuses a second user: the permission is the authentication, so
+        // nothing in a request is trusted beyond what it already allows.
         const std::string endpoint =
             dqvn::Platform::instance().control_channel_name(home.path());
-        CPPUNIT_ASSERT_EQUAL(std::string(home.path() + "/control.sock"), endpoint);
         CPPUNIT_ASSERT_EQUAL(0600UL, dqvn_test::file_mode_bits(endpoint));
 
         proc.stop();
@@ -356,11 +358,15 @@ public:
 
         TempConfigHome home;
         const std::string config_path = write_control_config(home, 600);
-        // Somebody's file where the endpoint belongs.  The node must refuse to
-        // start -- it may not serve without its operator surface, and it may
-        // not delete a file it did not create to make room -- and must say
-        // which path and why.
-        write_file(home.path() + "/control.sock", "not a socket\n");
+        // Somebody's file where the endpoint belongs.  The platform decides
+        // where that is -- inside the store root for an ordinary one, in /tmp
+        // for a root too deep for a Unix socket path -- so the file is planted
+        // at the derived name and the node must refuse to start: it may not
+        // serve without its operator surface, and it may not delete a file it
+        // did not create to make room.
+        const std::string endpoint =
+            dqvn::Platform::instance().control_channel_name(home.path());
+        write_file(endpoint, "not a socket\n");
 
         const CommandResult r =
             run_node_with_config_home(node_args(config_path), home.path());
@@ -368,10 +374,12 @@ public:
         CPPUNIT_ASSERT_MESSAGE("the failure must name the control channel",
                                contains(r.err, "control channel"));
         CPPUNIT_ASSERT_MESSAGE("the failure must name the path it refused",
-                               contains(r.err, "control.sock"));
-        // The file it refused to remove is still there.
-        CPPUNIT_ASSERT_EQUAL(std::string("not a socket\n"),
-                             read_file(home.path() + "/control.sock"));
+                               contains(r.err, endpoint));
+        // The file it refused to remove is still there.  It is removed here by
+        // the test: when the root is deep the endpoint is outside the temp
+        // home, so nothing else would clean it up.
+        CPPUNIT_ASSERT_EQUAL(std::string("not a socket\n"), read_file(endpoint));
+        CPPUNIT_ASSERT(std::filesystem::remove(endpoint));
     }
 };
 
@@ -498,13 +506,19 @@ public:
     void testNoNodeReportsFailure()
     {
         // A root with no node on it: the tool says so, naming the endpoint it
-        // tried, rather than waiting out its timeout.
+        // tried, rather than waiting out its timeout.  The endpoint is
+        // whatever the platform derives from the root -- inside it for an
+        // ordinary one, a short name in /tmp for one too deep for a Unix
+        // socket path -- so the test asks the platform rather than assuming.
         dqvn_test::TempDir scratch("dqvn-remote-none-");
         const std::string root = scratch.path().string();
+        const std::string endpoint =
+            dqvn::Platform::instance().control_channel_name(root);
 
         const CommandResult r = run_remote({"--root", root, "info", "--timeout", "2"});
         CPPUNIT_ASSERT_EQUAL(kToolRefused, r.exit_code);
-        CPPUNIT_ASSERT(contains(r.err, root));
+        CPPUNIT_ASSERT_MESSAGE("the failure must name the endpoint it tried",
+                               contains(r.err, endpoint));
         CPPUNIT_ASSERT(r.out.empty());
     }
 };
