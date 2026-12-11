@@ -471,7 +471,7 @@ whose callsign key is unknown is queued while a `callsignSigningKey_v1` request
 goes out to the node; it is not dropped.  The callback must be set before
 `start()`.
 
-Blocks: `T22`, `T30`.
+Blocks: `T22`, `T30`; through T22, `T43`, `T44`.
 
 ### DQ14: What does the client's local QSO input look like?
 
@@ -742,6 +742,7 @@ lookup and validation the decision calls for, plus tests in
 `lib/tests/test_connection_manager_*.cpp`.  Note the manager already has an
 established pattern for this kind of hook (`set_relay_callback`,
 `set_disconnect_handler`), and the callback must be set before `start()`.
+Blocks: `T30`, `T43`, `T44`.
 
 T39 -- extend `Qso` in `lib/include/Qso.h` and `lib/src/Qso.cpp` for DQ15.  Add
 the other station's band (`their_band`), the other station's transmit mode
@@ -791,6 +792,7 @@ alongside T16/T17.
 | T23 | `protocol.md`: ack and sync sections, routing, error table | DQ1, DQ2, DQ6, DQ7, DQ12, DQ17, T20 | M |
 | T24 | `docs/hash-storage.md`: rewrite as an implementation spec | DQ3, DQ4, DQ5, DQ9 | M -- DONE |
 | T41 | `proposal.md` Part 4 and `protocol.md`: match-string and payload format | DQ15, T39 | S |
+| T43 | Audit handler ownership; move `subscribeReq`/`Resp` to application handlers | T22 | M |
 
 T23 -- new sections for `qsoSubmissionAck_v1`, `submissionsSyncReq_v1` and
 `submissionsSyncResp_v1` in the same style as the existing ones (semantics line,
@@ -823,6 +825,11 @@ which is opaque on the wire.  T23 owns the ack/sync sections and the error
 table and T41 owns this section; they touch different parts of `protocol.md`,
 so either order works.
 
+T43 -- code, not documents: audit every message type as connection logic or
+application logic, then move `subscribeReq_v1`/`subscribeResp_v1` handling out
+of `OutboundConnectionManager` and `PeerConnection` and into application
+handlers, using T22's hook.  Depends: T22.  Detail: gh issue #36.
+
 ### Phase 3: Node submission path
 
 | Id | Task | Depends | Size |
@@ -831,6 +838,8 @@ so either order works.
 | T26 | Ack the submitting client; reject with `error_v1` | DQ2, T19, T20, T25 | M |
 | T27 | Wire the store into the node: startup, config, permissions, diagnostics | T16, T17, T21 | M |
 | T28 | Node tests: accept, ack, store, restart, duplicate, reject, rate limit | T25, T26, T27 | L |
+| T45 | Node callsign signing key store fed by `callsignSigningKey_v1` | DQ8 | S |
+| T44 | Queue a submission naming an unknown callsign signing key until the key arrives | T22, T43, T45 | M |
 
 T25 -- in `node/src/PeerConnection.cpp` the `qsoSubmission_v1` branch grows a
 local handler alongside the existing relay.  Order: structural validation (T18),
@@ -879,6 +888,16 @@ is relayed, not stored, not acked; a submission that trips the rate limit gets
 `ERR_RATE_LIMITED`; a second framing of the same award with a later `issuedAt`
 replaces the stored copy (one line remains); a node killed and restarted still
 has the record.
+
+T45 -- the node's callsign signing key store: fingerprint to public key PEM,
+filled from the `callsignSigningKey_v1` messages the node receives and
+validated on insert (DQ8), with the lookup `validate_qso_submission_payload()`'s
+`key_known` predicate takes.  Detail: gh issue #38.
+
+T44 -- queue a `qsoSubmission_v1` whose `publicKeyFingerprint` is not yet known,
+rather than refusing it, and hold it until the key arrives; then validate and
+continue on the normal store and ack path.  Depends: T22 (the delivery hook that
+carries the key), T43, T45.  Detail: gh issue #37.
 
 ### Phase 4: Client submission path
 
@@ -1056,11 +1075,14 @@ Phase 1 (lib)
 Phase 2 (docs)
   T20 --> T23 protocol.md     (also needs DQ1, DQ2, DQ6, DQ7, DQ12, DQ17)
   T24 hash-storage.md         DONE
+  T22 --> T43 handler ownership audit
 
 Phase 3 (node submission)
   T16, T18 --> T25 --> T26    (T26 also needs T19, T20)
   T16, T17, T21 --> T27
   T25, T26, T27 --> T28
+  T45 key store               (needs DQ8)
+  T22, T43, T45 --> T44 unknown-key queue
 
 Phase 4 (client submission)
   T21 --> T29 --> T30         (T30 also needs T19, T22, DQ11, DQ14)
@@ -1124,13 +1146,13 @@ New test files:
 | `lib/tests/test_hash_tree_evict.cpp` | T16d eviction, M8/M14 |
 | `lib/tests/test_message_ack_sync.cpp` | T19 |
 | `lib/tests/test_qso_submission_validation.cpp` | T18 |
-| `node/tests/test_node_submission.cpp` | T25, T26, T27, T28 |
+| `node/tests/test_node_submission.cpp` | T25, T26, T27, T28, T44, T45 |
 | `node/tests/test_node_sync.cpp` | T32, T33, T34 |
 | `node/tests/test_node_store_cli.cpp` | T17, T42 |
 | `client/tests/test_client_submit.cpp` | T29, T30, T31, T40 |
 
 Additions to existing files: `lib/tests/test_config.cpp` (T21),
-`lib/tests/test_connection_manager_*.cpp` (T22),
+`lib/tests/test_connection_manager_*.cpp` (T22, T43),
 `lib/tests/test_message_*.cpp` (T19, T20),
 `lib/tests/test_platform_*.cpp` (T15),
 `lib/tests/test_timestamp_qso.cpp` and `lib/tests/test_qso_submission.cpp` (T39),
