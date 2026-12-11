@@ -39,10 +39,9 @@ libdqvn_CXXFILES_windows = WindowsPlatform.cpp WindowsNamedEvent.cpp
 
 libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	libdqvn.cpp Base64.cpp Bytes.cpp ClientCache.cpp ComponentState.cpp EstablishedMessageHandler.cpp \
-	HashProfile.cpp Identity.cpp IrcClient.cpp KeepaliveController.cpp KeyCache.cpp Log.cpp Message.cpp \
-	MessageHistory.cpp NetworkParams.cpp OutboundConnectionManager.cpp PeerCache.cpp Platform.cpp \
-	ProtocolErrors.cpp PublicIpAddress.cpp Qso.cpp Timestamp.cpp Util.cpp \
-	WriteQueue.cpp
+	HashProfile.cpp HashTree.cpp Identity.cpp IrcClient.cpp KeepaliveController.cpp KeyCache.cpp Log.cpp \
+	Message.cpp MessageHistory.cpp NetworkParams.cpp OutboundConnectionManager.cpp PeerCache.cpp \
+	Platform.cpp ProtocolErrors.cpp PublicIpAddress.cpp Qso.cpp Timestamp.cpp Util.cpp WriteQueue.cpp
 
 libdqvn_OBJS = $(libdqvn_CFILES:.c=$O) $(libdqvn_CXXFILES:.cpp=$O)
 # The .so folds the two archives in with --whole-archive, so it must relink when

@@ -654,12 +654,20 @@ pieces, T16a-T16f; M5 delivers a-e and 2.0 delivers f:
 - **T16a** geometry and hashing: the 16-bit bucket path (one hex nibble per
   component, `buckets/a/1/2/f.dqvn`), the leaf digest over `(entry id, stored
   issuedAt)`, the interior `level`-bound node hash, the empty-subtree table, and
-  the in-memory node table with its 1 MiB bucket-metadata array.
+  the in-memory node table with its 1 MiB bucket-metadata array.  It also opens
+  a fresh store: it creates the root, `buckets/` and `tmp/`, and writes or
+  validates `meta.dqvn` (24 bytes: magic, format version, tree depth, creation
+  time, every integer big-endian).  Taking `writer.lock` is T16b, and the
+  free-space guard and explicit file modes are T16b and T27.
 - **T16b** bucket files: the header (`bk`, `v`, `n`, `d`, `s`), append one JSON
   line per entry with `hash` first and `msg` stripped to the signed core, lookup
   returning all entries for a full hash, the same-id merge by greatest
   `issuedAt` (a rewrite), the DQ2 NACK being the handler's job rather than the
-  store's, torn-tail repair, and the 0755/0644 permissions.
+  store's, torn-tail repair, and the 0755/0644 permissions.  It also takes the
+  single-writer `writer.lock` of `docs/hash-storage.md` 19.1, being the first
+  piece that writes: `open()` fails legibly when another process holds it, and
+  it is released only while quiesced.  T16a created the layout without it, and
+  no other piece claimed it; the test is P3 of 21.7.
 - **T16c** checkpoint and journal: the `nodes.dqvn` format, the journal record
   with add/delete/update lists and `committedBytes`, replay, checkpoint ordering
   (fsync dirty buckets, then checkpoint, rename, truncate), torn-journal rules,
@@ -1137,7 +1145,7 @@ New test files:
 
 | File | Covers |
 |------|--------|
-| `lib/tests/test_hash_tree_hash.cpp` | T16a: geometry, digests, empty table |
+| `lib/tests/test_hash_tree_hash.cpp` | T16a: geometry, digests, empty table, store open |
 | `lib/tests/test_hash_tree_ops.cpp` | T16b: insert, merge, lookup, line shape |
 | `lib/tests/test_hash_tree_crash.cpp` | T16c: replay, baselines, torn tails |
 | `lib/tests/test_hash_tree_sync.cpp` | T16e, T32: probes, compare, fetch, merge |

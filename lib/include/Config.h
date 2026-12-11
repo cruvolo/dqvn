@@ -250,8 +250,10 @@ namespace dqvn::config
         void set_node_submissions_dir(const std::string& dir);
 
         // Memory budget in MiB for the in-memory part of the hash tree.  The
-        // whole table is 4 MiB, so 4 or more caches all of it; less leaves the
-        // deepest levels on disk.  Must be at least 1.
+        // whole table is 4 MiB, so 4 or more would cache all of it and less
+        // would leave the deepest levels on disk.  M5 holds the whole table
+        // whatever this says, so the key is validated (at least 1) and reserved
+        // for the partial cache of docs/hash-storage.md 10.4.
         int node_tree_cache_mib() const;
         void set_node_tree_cache_mib(int mib);
 

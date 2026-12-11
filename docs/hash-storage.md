@@ -460,7 +460,11 @@ fourth nibble naming the file: bucket `0xa12f` is `buckets/a/1/2/f.dqvn`.
   either.
 - `meta.dqvn` is written once at first use and replaced atomically on a format upgrade.
   Opening a store whose version or depth is unknown is a fatal startup error with a legible
-  message, never a silent reinterpretation.
+  message, never a silent reinterpretation.  Its layout is 24 bytes,
+  `magic "DQVNMETA" | u32 version | u32 depth | u64 created`, and the version this document
+  specifies is 1 at depth 16.  Every integer in every file of the store is big-endian
+  (network byte order), the same order the hash inputs of section 6 use, so a value has one
+  encoding on disk, in memory and inside a hash.
 - `tmp/` is on the same filesystem as `buckets/`, so `rename()` is atomic. A leftover file
   there is a crashed compaction or checkpoint, is harmless, and is deleted at startup with
   a warning in the log. A compaction temp file is named for its bucket and seal, so a crash
@@ -702,10 +706,15 @@ The requested operations appear here in order: 1 (lookup) and 2 (contains) are 9
 12.2; 8 (messages for sync) is 13; 9 and 10 (shard split and join) are 14 and 15. Deletion,
 which the mutable tree requires, is 9.6 and section 16.
 
+The signatures below return a value or nothing, not a status: a failure is thrown (17), and an
+outcome that is ordinary operation (a duplicate, a new match-hash node) is a returned value
+rather than an exception. A store that cannot do what was asked throws, and the exception says
+why.
+
 ### 9.1 Lookup by match hash
 
 ```
-Result lookup(const Hash256& match_hash) const;
+LookupResult lookup(const Hash256& match_hash);
 ```
 
 1. `bucket = first 16 bits of match_hash`.
@@ -751,7 +760,7 @@ shard.
 ### 9.3 Insert a new match-hash node
 
 ```
-Status insert(const Entry& entry, InsertOutcome& outcome);
+void insert(const Entry& entry, InsertOutcome& outcome);
 ```
 
 "New match-hash node" is the case where the bucket does not yet contain any entry with this
@@ -766,7 +775,7 @@ current shard.
 ### 9.4 Append to an existing match-hash node
 
 ```
-Status append(const Entry& entry, InsertOutcome& outcome);
+void append(const Entry& entry, InsertOutcome& outcome);
 ```
 
 1. Derive the bucket and validate the entry structurally (the validator of T18; the store
@@ -816,7 +825,7 @@ current shard.
 ### 9.5 Insert or append
 
 ```
-Status insert_or_append(const Entry& entry, InsertOutcome& outcome);
+void insert_or_append(const Entry& entry, InsertOutcome& outcome);
 ```
 
 The only difference from 9.3/9.4 is the outcome enum: `new_hash`, `appended_hash`, `updated`,
@@ -846,7 +855,7 @@ A batch form exists because one side of a QSO produces three entries and a clien
 produces thousands:
 
 ```
-Status insert_batch(const std::vector<Entry>& entries, std::vector<InsertOutcome>& outcomes);
+void insert_batch(const std::vector<Entry>& entries, std::vector<InsertOutcome>& outcomes);
 ```
 
 The batch is applied in two phases. First, every entry is validated, its entry id computed,
@@ -875,7 +884,7 @@ hash outside of the current shard.
 ### 9.6 Erasing
 
 ```
-Status erase(const Hash256& matchHash, const std::vector<Hash256>* entryIds, EvictReason reason);
+void erase(const Hash256& matchHash, const std::vector<Hash256>* entryIds, EvictReason reason);
 ```
 
 The deletion primitive that sections 15 and 16 build on, listed here beside the insert
@@ -980,7 +989,10 @@ under 1 MiB rather than accept a pathological cache.
   policy to exploit: N = 17 is right for every store size and every workload. The configuration
   key `node.treeCacheMiB` (default 8) exists only so a memory-constrained node can trade
   latency for RAM; a value below 4 leaves part of the table on disk, and the node logs the
-  reduced N once at startup.
+  reduced N once at startup. **M5 does not build that rule.** The store holds the whole table
+  in memory whatever the budget says, so the key is validated (it must be at least 1 MiB) and
+  reserved rather than acted on, and no reduced N is possible yet; a node that needs the
+  partial cache is the node for which the rule is built, and it does not exist today.
 - A future depth of 24 (section 23, item 3) has `2^25 - 1 = 33.5M` interior nodes, 1 GiB if
   fully materialized, so it cannot all be cached on a small node. There the formula with a 64 MiB
   budget gives N = 21: levels 0..20 in memory, the four levels 21..23 fetched on a path walk.
@@ -1651,43 +1663,44 @@ public:
                        uint32_t repairedTails; uint32_t damagedBuckets; uint64_t epoch; };
     struct ShardReady { uint64_t records0, records1, bytes0, bytes1; };
 
-    static Status open(const std::string& storeRoot,
-                       const Config& cfg,
-                       std::unique_ptr<HashTree>& out);
-    Status flush();                      // write the pending journal batch
-    Status checkpoint(bool force = false);
+    static std::unique_ptr<HashTree> open(const std::string& storeRoot);
+    // T16b adds the Config parameter when the first setting the store reads
+    // lands: the per-bucket entry cap, the bucket index cache budget and the
+    // chunk size are all its.
+    void flush();                        // write the pending journal batch
+    void checkpoint(bool force = false);
 
     // 1-5: the requested minimum.
     LookupResult lookup(const Hash256& matchHash);
     bool contains(const Hash256& matchHash);
-    Status insert(const Entry& entry, InsertOutcome& outcome);        // new match-hash node
-    Status append(const Entry& entry, InsertOutcome& outcome);        // existing match-hash node
-    Status insert_or_append(const Entry& entry, InsertOutcome& outcome);
-    Status insert_batch(const std::vector<Entry>& entries, std::vector<InsertOutcome>& outcomes);
+    void insert(const Entry& entry, InsertOutcome& outcome);        // new match-hash node
+    void append(const Entry& entry, InsertOutcome& outcome);        // existing match-hash node
+    void insert_or_append(const Entry& entry, InsertOutcome& outcome);
+    void insert_batch(const std::vector<Entry>& entries, std::vector<InsertOutcome>& outcomes);
 
     // 6: rebalancing. Intentionally absent; see section 11.
     // Undoing a bad local-policy eviction is not a separate operation: it is insert() of the
     // saved entry, and it refuses if a disqualification covers the entry id (16.3).
 
     // 7-10: sync reads, deletion, shard movement.
-    Status lookup_range(uint16_t bucketStart, uint16_t bucketEnd,
-                        const std::function<bool(const Entry&)>& visitor);   // sync Phase C
-    Status summaries(uint16_t bucketStart, uint16_t bucketEnd,
-                     std::vector<BucketSummary>& out);                       // sync summary
-    Status erase(const Hash256& matchHash, const std::vector<Hash256>* entryIds,
-                 EvictReason reason);                                          // 9.6
+    void lookup_range(uint16_t bucketStart, uint16_t bucketEnd,
+                      const std::function<bool(const Entry&)>& visitor);   // sync Phase C
+    void summaries(uint16_t bucketStart, uint16_t bucketEnd,
+                   std::vector<BucketSummary>& out);                       // sync summary
+    void erase(const Hash256& matchHash, const std::vector<Hash256>* entryIds,
+               EvictReason reason);                                          // 9.6
     uint64_t applied_cutoff() const;                                          // 16.2
     Hash256 policy_digest() const;                                            // 16.4
     // M8/M14 policy. In M5 these exist only as no-ops behind a feature check, and the
     // default retention of 0 means no certificate is ever produced or accepted.
-    Status publish_eviction(uint64_t now, uint64_t retentionDays);            // 16.2
-    Status apply_certificate(const EvictionCertificate& cert);                // 16.2
-    Status apply_disqualification(const Disqualification& d);                 // 16.3
-    Status compact(const std::vector<uint16_t>& buckets = {});                // 16.5
-    Status move_to_root_depth(uint8_t newDepth);                             // 14/15
-    Status export_shard(const std::string& destRoot, const ShardMask& mask);  // 14.2 step 2
-    Status import_store(const std::string& srcRoot);                          // 22, 14.2 step 3
-    Status verify(bool deep);                                                // 8.3
+    void publish_eviction(uint64_t now, uint64_t retentionDays);              // 16.2
+    void apply_certificate(const EvictionCertificate& cert);                  // 16.2
+    void apply_disqualification(const Disqualification& d);                   // 16.3
+    void compact(const std::vector<uint16_t>& buckets = {});                  // 16.5
+    void move_to_root_depth(uint8_t newDepth);                             // 14/15
+    void export_shard(const std::string& destRoot, const ShardMask& mask);    // 14.2 step 2
+    void import_store(const std::string& srcRoot);                            // 22, 14.2 step 3
+    void verify(bool deep);                                                  // 8.3
     TreeStats stats() const;
     const Hash256& root() const;
     const Hash256& shard_root() const;
@@ -1696,11 +1709,31 @@ public:
 ```
 
 `Entry` is the decoded form of one bucket line (7.2) plus the derived `entryId`. `BucketSummary`
-is the `count`/`leafDigest` pair of 16.4. `Status` is a result type carrying an error code and
-a message rather than an exception, because a store failure is an expected runtime condition
-on a node. `Hash256` is a 32-byte array with the comparison and hex helpers `Bytes` already
-provides; the storage does not use `std::string` for hashes, so a hex/base64 confusion is a
-compile error rather than a silent mismatch.
+is the `count`/`leafDigest` pair of 16.4. `Hash256` is a 32-byte value type with the comparison,
+hex and base64 helpers `Bytes` and `Base64` already provide; the storage does not use
+`std::string` for hashes, so a hex/base64 confusion is a compile error rather than a silent
+mismatch. A comment on each function in the header names the failure it can report and the
+section that defines it.
+
+**How a store failure is reported.** By throwing, not by a returned result type: the code that
+calls the store is a single mutator (19.1) whose callers are message handlers, and a thrown
+error carries its text to the one place that logs it and answers the peer without a check
+after every call. The exception names the failure:
+
+- a `ProtocolException` carrying the wire error number when the failure is one the protocol
+  names, so `ERR_BUCKET_FULL` or `ERR_STORE_PAUSED` reaches the client unchanged (13.3). The
+  rule already in `ProtocolErrors.h` applies: a `ProtocolException` keeps its number for the
+  `error_v1`, and any other exception is an internal fault reported as `ERR_INTERNAL` with the
+  message logged and never shown as a payload problem;
+- `std::runtime_error` for a local failure that has no wire meaning: a store that cannot be
+  opened, a corrupt or unreadable checkpoint, a damaged bucket, an IO error;
+- `std::invalid_argument` for a request that is structurally impossible (a value that is not 32
+  bytes, a leaf digest of an empty or duplicated entry set), and `std::out_of_range` for a
+  level or position outside the tree.
+
+No function throws on a well-formed request: the outcome of an acceptable submission is the
+`InsertOutcome` it returns, not an exception. A duplicate is an outcome (`Duplicate`), because
+a re-sent submission is normal operation rather than an error.
 
 ## 18. Sizes and capacity
 
