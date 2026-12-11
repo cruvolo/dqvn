@@ -7,6 +7,7 @@
 #include "PublicIpAddress.h"
 
 #include <Bytes.h>
+#include <Log.h>
 #include <crypto/Sha256.h>
 
 #include <boost/asio/signal_set.hpp>
@@ -1027,6 +1028,13 @@ namespace dqvn
                 if (ec)
                     throw failure("open", ec);
 
+                // The three steps below are logged at debug: they are the
+                // transport half of the channel, and an operator following a
+                // command through the log wants the request and the response
+                // (serve()) rather than the bind.  A failure here is thrown and
+                // reported by the caller, which is why none of them logs an
+                // error of its own.
+                Log::debug() << "control channel: binding " << path_;
                 try {
                     acceptor_.bind(
                         boost::asio::local::stream_protocol::endpoint(path_), ec);
@@ -1044,11 +1052,14 @@ namespace dqvn
                         "PosixPlatform::install_control_channel: chmod " + path_
                         + ": " + std::strerror(errno));
                 }
+                Log::debug() << "control channel: endpoint " << path_
+                             << " is mode 0600 (owner only)";
 
                 acceptor_.listen(boost::asio::socket_base::max_listen_connections, ec);
                 if (ec)
                     throw failure("listen", ec);
 
+                Log::debug() << "control channel: accepting connections on " << path_;
                 accept();
             }
 
@@ -1063,7 +1074,18 @@ namespace dqvn
                 boost::system::error_code ignored;
                 acceptor_.close(ignored);
                 if (bound_) {
-                    (void)::unlink(path_.c_str());
+                    // Removing the socket file is what lets the next start bind
+                    // this path again; leaving it behind is survivable (it is
+                    // removed as stale) but worth a warning, since a failure
+                    // here means the directory is not writable any more.
+                    if (::unlink(path_.c_str()) != 0 && errno != ENOENT) {
+                        Log::warn() << "control channel: cannot remove the "
+                                       "endpoint " << path_ << ": "
+                                    << std::strerror(errno);
+                    } else {
+                        Log::debug() << "control channel: closed the endpoint at "
+                                     << path_;
+                    }
                     bound_ = false;
                 }
             }
@@ -1087,11 +1109,19 @@ namespace dqvn
                                        [self, socket](const boost::system::error_code& ec) {
                     if (self->stopped_)
                         return;
-                    if (!ec)
+                    if (!ec) {
+                        Log::debug() << "control channel: accepted a connection on "
+                                     << self->path_;
                         self->serve(socket);
-                    // Re-arm for the next connection.  A failure here is not
-                    // reported (the platform layer has no log); the endpoint
-                    // stays open and the next accept can succeed.
+                    } else {
+                        // The endpoint stays open and the next accept can
+                        // succeed, so the listener re-arms after reporting: a
+                        // persistent failure (out of descriptors, say) repeats
+                        // the record until it clears rather than failing
+                        // silently.
+                        Log::warn() << "control channel: accept on " << self->path_
+                                    << " failed: " << ec.message();
+                    }
                     self->accept();
                 });
             }
@@ -1106,8 +1136,21 @@ namespace dqvn
                     [self, socket, request](const boost::system::error_code& ec,
                                             std::size_t) {
                         if (ec) {
-                            // A closed peer, a read error, or a request past
-                            // the size bound: no response.
+                            // The three cases are worth telling apart: a client
+                            // that closes first is routine, a read error is
+                            // not, and a request past the size bound is
+                            // refused.  None of them gets a response.
+                            if (ec == boost::asio::error::not_found) {
+                                Log::warn() << "control channel: refused a request "
+                                               "larger than "
+                                            << kMaxControlRequest << " bytes";
+                            } else if (ec == boost::asio::error::eof) {
+                                Log::debug() << "control channel: client closed "
+                                                "without completing a request";
+                            } else {
+                                Log::warn() << "control channel: reading a request "
+                                               "failed: " << ec.message();
+                            }
                             close_quietly(*socket);
                             return;
                         }
@@ -1117,26 +1160,50 @@ namespace dqvn
                         if (newline != std::string::npos)
                             line.erase(newline);
 
+                        // Both halves of the exchange, in the order a reader
+                        // follows them.  The line is the caller's own text on a
+                        // socket that admits the current user alone, and Log
+                        // renders it as printable ASCII and bounds the record,
+                        // so a malformed or oversized request cannot forge a
+                        // log entry.
+                        Log::debug() << "control channel: request: " << line;
+
                         // An exception escaping a completion handler would
                         // propagate out of io_context::run() and end the node;
                         // a failed command closes its connection instead.
                         std::string response;
                         try {
                             response = self->handler_(line);
-                        } catch (const std::exception&) {
+                        } catch (const std::exception& e) {
+                            Log::warn() << "control channel: the handler failed; "
+                                           "closing without a response: "
+                                        << e.what();
                             close_quietly(*socket);
                             return;
                         } catch (...) {
+                            Log::warn() << "control channel: the handler failed "
+                                           "(unknown exception type); closing "
+                                           "without a response";
                             close_quietly(*socket);
                             return;
                         }
 
+                        Log::debug() << "control channel: response: " << response;
                         response.push_back('\n');
                         auto out = std::make_shared<std::string>(std::move(response));
                         boost::asio::async_write(
                             *socket, boost::asio::buffer(*out),
-                            [socket, out](const boost::system::error_code&,
+                            [socket, out](const boost::system::error_code& ec,
                                           std::size_t) {
+                                if (ec) {
+                                    // A client that gave up (its own timeout
+                                    // closed the connection) is the usual
+                                    // reason; the reply simply had nowhere to
+                                    // go.
+                                    Log::debug() << "control channel: writing a "
+                                                    "response failed: "
+                                                 << ec.message();
+                                }
                                 close_quietly(*socket);
                             });
                     });
@@ -1277,8 +1344,20 @@ namespace dqvn
         // whether or not the endpoint ends up inside it: on POSIX the
         // endpoint is a socket file, but a root too deep for one gets a short
         // derived name elsewhere (see control_channel_name).
+        Log::debug() << "control channel: installing for store root " << root;
         create_directories(root);
         const std::string path = control_channel_name(root);
+
+        // A root too deep for the socket file is the one naming case an
+        // operator needs to be told about: the endpoint is then somewhere they
+        // would not think to look.  Everything else about the install is at
+        // debug, because the caller (the node) reports its own endpoint at
+        // info and a second record of the same fact would only be noise.
+        if (path != (std::filesystem::path(root) / "control.sock").string()) {
+            Log::info() << "control channel: " << root
+                        << " is deeper than a Unix socket path allows ("
+                        << kUnixSocketPathMax << " bytes); using " << path;
+        }
 
         // A socket left behind by a crash is stale and is replaced.  Anything
         // else at the path is somebody's file and is never removed here.
@@ -1294,6 +1373,7 @@ namespace dqvn
                     "PosixPlatform::install_control_channel: cannot remove stale "
                     "socket " + path + ": " + std::strerror(errno));
             }
+            Log::info() << "control channel: removed the stale socket at " << path;
         } else if (errno != ENOENT) {
             throw std::runtime_error(
                 "PosixPlatform::install_control_channel: cannot examine " + path
@@ -1321,6 +1401,14 @@ namespace dqvn
         boost::asio::io_context io;
         LocalSocket socket(io);
 
+        // The client half is logged at debug for the same reason the server
+        // half is: the records are the transport detail of one command, and a
+        // caller that fails reports the failure itself -- an exception, or its
+        // own line on stderr -- so a second record at warn would say the same
+        // thing twice.
+        Log::debug() << "control channel: connecting to " << path
+                     << " for store root " << root;
+
         boost::system::error_code error;
         try {
             socket.connect(
@@ -1339,11 +1427,14 @@ namespace dqvn
         // the socket, which completes whichever read or write was pending.
         auto exchange = std::make_shared<ControlExchange>();
         exchange->request = request + "\n";
+        Log::debug() << "control channel: sending: " << request;
         boost::asio::steady_timer deadline(io);
         deadline.expires_after(std::chrono::milliseconds(timeout_ms));
-        deadline.async_wait([exchange, &socket](const boost::system::error_code& ec) {
+        deadline.async_wait([exchange, &socket, &path](const boost::system::error_code& ec) {
             if (!ec) {
                 exchange->timed_out = true;
+                Log::debug() << "control channel: no response from " << path
+                             << " before the deadline";
                 close_quietly(socket);
             }
         });
@@ -1401,6 +1492,8 @@ namespace dqvn
                 "PosixPlatform::request_control: " + path
                 + " closed without a complete response");
         }
-        return exchange->response.substr(0, newline);
+        const std::string response = exchange->response.substr(0, newline);
+        Log::debug() << "control channel: received: " << response;
+        return response;
     }
 }

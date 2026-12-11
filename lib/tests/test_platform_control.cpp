@@ -13,6 +13,7 @@
 // platform-specific part: the POSIX test asserts the socket's mode bits, and
 // the Windows test reads the pipe's DACL.
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -96,6 +97,7 @@ class PlatformControlSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNoChannelThrows);
     CPPUNIT_TEST(testChannelRemovedOnDestroy);
     CPPUNIT_TEST(testRequestTimeout);
+    CPPUNIT_TEST(testOversizedRequestRefused);
     CPPUNIT_TEST(testSocketModeOwnerOnly);
     CPPUNIT_TEST(testDeepRootGetsShortEndpoint);
     CPPUNIT_TEST(testStaleSocketReplaced);
@@ -111,6 +113,7 @@ public:
     void testNoChannelThrows();
     void testChannelRemovedOnDestroy();
     void testRequestTimeout();
+    void testOversizedRequestRefused();
     void testSocketModeOwnerOnly();
     void testDeepRootGetsShortEndpoint();
     void testStaleSocketReplaced();
@@ -231,6 +234,38 @@ PlatformControlSuite::testRequestTimeout()
     CPPUNIT_ASSERT_THROW(
         runner.platform().request_control(scratch.path().string(), "slow", 50),
         std::runtime_error);
+}
+
+void
+PlatformControlSuite::testOversizedRequestRefused()
+{
+    dqvn_test::TempDir scratch("dqvn-control-");
+    std::atomic<bool> handler_called{false};
+
+    ChannelRunner runner(scratch.path(),
+                         [&handler_called](const std::string&) {
+                             handler_called.store(true);
+                             return std::string("ok");
+                         });
+
+    // A request past the size bound is refused -- no response, and the handler
+    // never sees it -- rather than growing the server's buffer without limit.
+    // Which side reports the failure first is the platform's business (the
+    // server closes, so the client may see the close or a failed write), so
+    // the assertion is only that the caller is told.
+    const std::string oversized(1024 * 1024 + 1, 'x');
+    CPPUNIT_ASSERT_THROW(
+        runner.platform().request_control(scratch.path().string(), oversized,
+                                          5000),
+        std::runtime_error);
+    CPPUNIT_ASSERT(!handler_called.load());
+
+    // The refusal is that connection's, not the endpoint's: the next request
+    // is served normally.
+    CPPUNIT_ASSERT_EQUAL(std::string("ok"),
+                         runner.platform().request_control(scratch.path().string(),
+                                                           "small"));
+    CPPUNIT_ASSERT(handler_called.load());
 }
 
 void

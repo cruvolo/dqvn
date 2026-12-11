@@ -1431,6 +1431,10 @@ namespace dqvn
             {
                 create_pipe();
                 accept();
+                // The channel is ready here, and this is the one record of it:
+                // every later pipe instance is a per-connection detail, which
+                // create_pipe() reports as it makes it.
+                Log::debug() << "control channel: accepting connections on " << name_;
             }
 
             // Close the waiting instance.  A connected pipe is owned by the
@@ -1445,6 +1449,7 @@ namespace dqvn
                     close_quietly(*pending_);
                     pending_.reset();
                 }
+                Log::debug() << "control channel: closed the named pipe " << name_;
             }
 
         private:
@@ -1454,6 +1459,13 @@ namespace dqvn
             // than fail.  FILE_FLAG_FIRST_PIPE_INSTANCE on the first creation
             // makes a name already owned by another process fail loudly
             // instead of being joined.
+            //
+            // The two records here are the debug half of installation, which is
+            // the POSIX implementation's "binding" and "mode 0600" pair: the
+            // pipe namespace is the kernel's, so there is nothing on disk for
+            // the operator to be told about at info -- no stale endpoint
+            // survives a crash, and the name is a hash of the store root rather
+            // than a path that could be too deep for the platform.
             void create_pipe()
             {
                 PipeSecurity security;
@@ -1462,6 +1474,7 @@ namespace dqvn
                 if (first_instance_)
                     open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
 
+                Log::debug() << "control channel: creating the named pipe " << name_;
                 const HANDLE pipe = ::CreateNamedPipeA(
                     name_.c_str(), open_mode,
                     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT
@@ -1483,6 +1496,14 @@ namespace dqvn
                     throw std::runtime_error(
                         "WindowsPlatform::install_control_channel: cannot assign "
                         + name_ + ": " + ec.message());
+                }
+                // The permission is stated once, for the channel, rather than
+                // with each instance: every instance carries the same
+                // descriptor for the current user alone, so repeating it per
+                // connection would say nothing new.
+                if (first_instance_) {
+                    Log::debug() << "control channel: named pipe " << name_
+                                 << " admits the current user only";
                 }
 
                 first_instance_ = false;
@@ -1534,11 +1555,23 @@ namespace dqvn
             {
                 if (pending_ == stream)
                     pending_.reset();
-                if (stopped_ || ec) {
+                if (stopped_) {
                     close_quietly(*stream);
                     restart();
                     return;
                 }
+                if (ec) {
+                    // Like the POSIX accept failure: the channel re-arms, so a
+                    // persistent error (a name another process owns, an
+                    // unreachable resource) repeats the record until it clears
+                    // rather than failing silently.
+                    Log::warn() << "control channel: accept on " << name_
+                                << " failed: " << ec.message();
+                    close_quietly(*stream);
+                    restart();
+                    return;
+                }
+                Log::debug() << "control channel: accepted a connection on " << name_;
                 serve(stream);
             }
 
@@ -1554,7 +1587,36 @@ namespace dqvn
                     '\n',
                     [self, stream, request](const boost::system::error_code& ec,
                                             std::size_t) {
-                        if (self->stopped_ || ec) {
+                        if (self->stopped_) {
+                            self->finished(stream);
+                            return;
+                        }
+                        if (ec) {
+                            // A client that closes first is routine, a read
+                            // error is not, and a request past the size bound
+                            // is refused.  None of them gets a response.  The
+                            // closed-pipe codes are the Windows spelling of the
+                            // end of file the POSIX half sees: Asio maps
+                            // ERROR_HANDLE_EOF to its portable eof, and the
+                            // other two are recognised by value, as the client
+                            // half below already does.
+                            const bool peer_closed =
+                                ec == boost::asio::error::eof
+                                || (ec.category() == boost::system::system_category()
+                                    && (ec.value() == static_cast<int>(ERROR_HANDLE_EOF)
+                                        || ec.value() == static_cast<int>(ERROR_BROKEN_PIPE)
+                                        || ec.value() == static_cast<int>(ERROR_PIPE_NOT_CONNECTED)));
+                            if (ec == boost::asio::error::not_found) {
+                                Log::warn() << "control channel: refused a request "
+                                               "larger than "
+                                            << kMaxControlRequest << " bytes";
+                            } else if (peer_closed) {
+                                Log::debug() << "control channel: client closed "
+                                                "without completing a request";
+                            } else {
+                                Log::warn() << "control channel: reading a request "
+                                               "failed: " << ec.message();
+                            }
                             self->finished(stream);
                             return;
                         }
@@ -1564,27 +1626,50 @@ namespace dqvn
                         if (newline != std::string::npos)
                             line.erase(newline);
 
+                        // Both halves of the exchange, in the order a reader
+                        // follows them.  The line is the caller's own text on a
+                        // pipe that admits the current user alone, and Log
+                        // renders it as printable ASCII and bounds the record,
+                        // so a malformed or oversized request cannot forge a
+                        // log entry.
+                        Log::debug() << "control channel: request: " << line;
+
                         // An exception escaping a completion handler would
                         // propagate out of io_context::run() and end the node;
                         // a failed command closes its connection instead.
                         std::string response;
                         try {
                             response = self->handler_(line);
-                        } catch (const std::exception&) {
+                        } catch (const std::exception& e) {
+                            Log::warn() << "control channel: the handler failed; "
+                                           "closing without a response: "
+                                        << e.what();
                             self->finished(stream);
                             return;
                         } catch (...) {
+                            Log::warn() << "control channel: the handler failed "
+                                           "(unknown exception type); closing "
+                                           "without a response";
                             self->finished(stream);
                             return;
                         }
 
+                        Log::debug() << "control channel: response: " << response;
                         response.push_back('\n');
                         auto out =
                             std::make_shared<std::string>(std::move(response));
                         boost::asio::async_write(
                             *stream, boost::asio::buffer(*out),
-                            [self, stream, out](const boost::system::error_code&,
+                            [self, stream, out](const boost::system::error_code& ec,
                                                 std::size_t) {
+                                if (ec) {
+                                    // A client that gave up (its own deadline
+                                    // closed the pipe) is the usual reason; the
+                                    // reply simply had nowhere to go.
+                                    Log::debug() << "control channel: writing a "
+                                                    "response failed: "
+                                                 << ec.message();
+                                }
                                 self->finished(stream);
                             });
                     });
@@ -1602,7 +1687,8 @@ namespace dqvn
             // A failure here leaves the channel unable to accept, and a
             // completion has no way to report it; the channel stops instead of
             // leaving a half-installed endpoint.  The operator sees the failure
-            // as connection refused on the next request.
+            // as connection refused on the next request, and this record is
+            // what says why.
             void restart()
             {
                 if (stopped_)
@@ -1610,7 +1696,10 @@ namespace dqvn
                 try {
                     create_pipe();
                     accept();
-                } catch (const std::exception&) {
+                } catch (const std::exception& e) {
+                    Log::warn() << "control channel: cannot re-create the named "
+                                   "pipe " << name_ << "; the channel is "
+                                   "stopping: " << e.what();
                     stop();
                 }
             }
@@ -1728,6 +1817,8 @@ namespace dqvn
             if (now >= deadline) {
                 ::CancelIoEx(pipe, &overlapped);
                 (void)::GetOverlappedResult(pipe, &overlapped, &transferred, TRUE);
+                Log::debug() << "control channel: no response from " << name
+                             << " before the timeout";
                 throw std::runtime_error(
                     "WindowsPlatform::request_control: no response from " + name
                     + " before the timeout");
@@ -1740,6 +1831,8 @@ namespace dqvn
                 ::CancelIoEx(pipe, &overlapped);
                 (void)::GetOverlappedResult(pipe, &overlapped, &transferred, TRUE);
                 if (wait == WAIT_TIMEOUT) {
+                    Log::debug() << "control channel: no response from " << name
+                                 << " before the timeout";
                     throw std::runtime_error(
                         "WindowsPlatform::request_control: no response from " + name
                         + " before the timeout");
@@ -1830,6 +1923,7 @@ namespace dqvn
         // The endpoint is a pipe, so nothing is stored in the root here, but
         // creating it first keeps the canonical path the name derives from
         // stable between the node and a later client.
+        Log::debug() << "control channel: installing for store root " << root;
         create_directories(root);
 
         auto channel = std::make_shared<WindowsControlChannel>(
@@ -1852,6 +1946,14 @@ namespace dqvn
         const std::string name = control_channel_name(root);
         const auto deadline = std::chrono::steady_clock::now()
                               + std::chrono::milliseconds(timeout_ms);
+
+        // The client half is logged at debug for the same reason the server
+        // half is: the records are the transport detail of one command, and a
+        // caller that fails reports the failure itself -- an exception, or its
+        // own line on stderr -- so a second record at warn would say the same
+        // thing twice.
+        Log::debug() << "control channel: connecting to " << name
+                     << " for store root " << root;
 
         // WaitNamedPipe waits while the node is serving an earlier command, and
         // CreateFile then takes the free instance.  A second client can win
@@ -1913,6 +2015,7 @@ namespace dqvn
 
         // Send the request line.
         const std::string line = request + "\n";
+        Log::debug() << "control channel: sending: " << request;
         std::size_t sent = 0;
         while (sent < line.size()) {
             const std::size_t chunk =
@@ -1953,6 +2056,8 @@ namespace dqvn
                 "WindowsPlatform::request_control: " + name
                 + " closed without a complete response");
         }
-        return response.substr(0, newline);
+        const std::string reply = response.substr(0, newline);
+        Log::debug() << "control channel: received: " << reply;
+        return reply;
     }
 }

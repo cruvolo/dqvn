@@ -20,6 +20,9 @@
 // reached.  The reply is printed to standard output as one JSON line, which is
 // what a script reads; a refusal is also reported on standard error in words,
 // so a person running the command sees why it failed without parsing JSON.
+// The tool's own log goes to standard error as well, quiet by default (warnings
+// and above) and opened up by --debug or --trace, which is how the control
+// channel's per-exchange records become visible.
 
 #include <boost/program_options.hpp>
 
@@ -58,6 +61,10 @@ namespace
         desc.add_options()
             ("help,h", "print this help message and exit")
             ("version", "print version information and exit")
+            ("trace", "enable trace-level logging, including the control channel "
+             "exchange (most verbose)")
+            ("debug", "enable debug-level logging, including the control channel "
+             "exchange")
             ("config", po::value<std::string>(),
              "path to the node's configuration file (default: config.jsonc in the "
              "platform config directory)")
@@ -126,6 +133,7 @@ namespace
     {
         // Every command takes the global options.
         if (key == "command" || key == "help" || key == "version"
+            || key == "trace" || key == "debug"
             || key == "config" || key == "root" || key == "timeout")
             return true;
 
@@ -270,11 +278,19 @@ main(int argc, char* argv[])
         }
     }
 
-    // Loading the configuration emits info records through the pre-init guard
-    // sink, which writes to standard error.  The reply is the tool's output,
-    // so raise that floor to warnings: an operator piping the JSON out should
-    // not have to filter it out of noise.
-    Log::set_preinit_min_severity(dqvn::Severity::warn);
+    // The tool's result is the reply on standard output, so its log goes to
+    // standard error and is quiet by default: warnings and above, which is what
+    // keeps the configuration's own info records out of an operator's
+    // pipeline.  --debug and --trace lower that floor, and that is how the
+    // control channel's records become visible -- the platform logs the
+    // endpoint it derives, the connect, and both halves of the exchange at
+    // debug, so none of them appears without one of these two options.
+    if (vm.count("trace"))
+        Log::set_preinit_min_severity(dqvn::Severity::trace);
+    else if (vm.count("debug"))
+        Log::set_preinit_min_severity(dqvn::Severity::debug);
+    else
+        Log::set_preinit_min_severity(dqvn::Severity::warn);
 
     std::string root;
     if (!resolve_root(vm, root))
