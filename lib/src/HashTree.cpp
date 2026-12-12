@@ -1725,9 +1725,37 @@ HashTree::append(const Entry& entry, InsertOutcome& outcome)
     insert_or_append(entry, outcome);
 }
 
+bool
+HashTree::is_storable(const Entry& entry)
+{
+    // The rule is stored_issued_at()'s, asked rather than restated so the two
+    // cannot drift apart.  A throw here is the error case, not the common one:
+    // an entry that came from a line or a frame has a time register, and the
+    // try costs nothing until one does not.
+    try {
+        entry.stored_issued_at();
+    } catch (const std::invalid_argument&) {
+        return false;
+    }
+    return true;
+}
+
 void
 HashTree::insert_or_append(const Entry& entry, InsertOutcome& outcome)
 {
+    // Before the log line below, which prints the time register: an entry that
+    // cannot supply one is refused here, with a message that names the caller,
+    // rather than throwing out of the logging expression or out of a leaf
+    // computation with a bucket half written (6.2, 9.4 step 1).
+    if (!is_storable(entry)) {
+        Log::error() << "HashTree: " << store_root_ << ": refusing entry "
+                     << entry.entry_id.to_hex() << " (bucket "
+                     << bucket_hex(bucket_of(entry.match_hash))
+                     << "): its signed core has no non-negative integer \"issuedAt\"";
+        throw std::invalid_argument("HashTree::insert_or_append: the entry's signed core has no "
+                                    "non-negative integer \"issuedAt\", so its leaf digest cannot "
+                                    "be computed and it cannot be stored (6.2)");
+    }
     Log::debug() << "HashTree: " << store_root_ << ": storing entry "
                  << entry.entry_id.to_hex() << " (bucket " << bucket_hex(bucket_of(entry.match_hash))
                  << ", revision " << entry.revision << ", issuedAt " << entry.stored_issued_at()
@@ -1770,6 +1798,21 @@ HashTree::insert_batch(const std::vector<Entry>& entries,
     std::map<std::pair<uint16_t, Hash256>, std::size_t> pending;
     std::map<uint16_t, std::vector<std::size_t>> by_bucket;
     for (std::size_t index = 0; index < entries.size(); ++index) {
+        // 9.5 makes this the validation phase, and the one rule the store
+        // itself depends on is the time register the leaf digest commits to:
+        // an entry that cannot supply one is refused here, with its place in
+        // the batch named, before any bucket file is opened or written.
+        if (!is_storable(entries[index])) {
+            Log::error() << "HashTree: " << store_root_ << ": refusing the batch: entry "
+                         << index << " of " << entries.size()
+                         << " has no non-negative integer \"issuedAt\" in its signed core";
+            throw std::invalid_argument(
+                "HashTree::insert_batch: entry " + std::to_string(index) + " of " +
+                std::to_string(entries.size()) + " has no non-negative integer \"issuedAt\" in "
+                "its signed core, so its leaf digest cannot be computed and the batch cannot be "
+                "stored (6.2)");
+        }
+
         const uint16_t bucket = bucket_of(entries[index].match_hash);
         const std::pair<uint16_t, Hash256> key{bucket, entries[index].entry_id};
         const auto seen = pending.find(key);

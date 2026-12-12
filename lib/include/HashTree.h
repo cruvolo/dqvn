@@ -88,9 +88,10 @@ namespace dqvn
     // Failure is reported by throwing.  std::invalid_argument means the caller
     // passed something structurally impossible (a value that is not 32 bytes,
     // a leaf digest of an empty or duplicated entry set, a level past the
-    // depth, a frame whose payload does not decode); std::out_of_range means a
-    // level or position outside the table; std::runtime_error means the store
-    // cannot be opened, another process holds it, or what is on disk is not a
+    // depth, a frame whose payload does not decode, an entry whose signed core
+    // cannot supply the time register a leaf digest needs), std::out_of_range
+    // means a level or position outside the table; std::runtime_error means the
+    // store cannot be opened, another process holds it, or what is on disk is not a
     // store this version can read; and ProtocolException(ERR_BUCKET_FULL) is a
     // refusal the protocol names (11, 13.3).  Nothing here throws on a
     // well-formed request: a duplicate submission, a bucket that is full during
@@ -513,12 +514,17 @@ namespace dqvn
         // what they found, so a caller that guesses wrong gets the truth rather
         // than a silent difference.  `outcome` reports what happened.  Throws
         // ProtocolException(ERR_BUCKET_FULL) when the bucket is at
-        // node.maxEntriesPerBucket (11).
+        // node.maxEntriesPerBucket (11), and std::invalid_argument when the
+        // entry is one the store cannot hash (see insert_batch below).
         void insert(const Entry& entry, InsertOutcome& outcome);
         void append(const Entry& entry, InsertOutcome& outcome);
 
         // Store `entry`, reporting whether its match hash was new (9.5).  This
         // is the call the submission handler makes: it does not need to know.
+        // Throws std::invalid_argument, before anything is written, when the
+        // entry's signed core cannot supply the time register the leaf digest
+        // commits to (6.2): the entry could not be hashed into the leaf, so it
+        // is refused rather than stored and then found unhashable.
         void insert_or_append(const Entry& entry, InsertOutcome& outcome);
 
         // Store a batch, one outcome per entry in the order given (9.5).  The
@@ -527,6 +533,15 @@ namespace dqvn
         // is a duplicate of it.  An entry the store refuses without an error
         // (a full bucket, another shard) is kRejected in its own outcome and
         // does not stop the rest of the batch.
+        //
+        // 9.5's first phase is also where the batch is validated, and the one
+        // rule the store itself depends on is the entry's time register: the
+        // leaf digest commits to (entry id, stored issuedAt) (6.2), so an entry
+        // whose signed core cannot supply a non-negative integer `issuedAt`
+        // cannot be stored.  Such a batch is refused with std::invalid_argument
+        // naming the entry and nothing at all is written, which is what keeps a
+        // bucket from being appended to and then found unhashable partway
+        // through the commit.
         void insert_batch(const std::vector<Entry>& entries,
                           std::vector<InsertOutcome>& outcomes);
 
@@ -836,6 +851,17 @@ namespace dqvn
                               uint64_t committed_bytes,
                               const std::vector<Entry>& entries,
                               uint32_t flags);
+
+        // Whether the store can hash `entry` into a leaf at all: the digest
+        // commits to the entry's time register (6.2), and the rule for a usable
+        // one lives in Entry::stored_issued_at().  The insert paths ask this
+        // before they write anything, because an entry that fails it would
+        // otherwise throw from the middle of a leaf computation -- or, on an
+        // append, from after the line it describes was already on disk (9.4
+        // step 1, 9.5's first phase).  An entry read back from a line or built
+        // from a frame always passes, so this only ever refuses a caller-composed
+        // Entry; the caller names what it was doing in its own exception.
+        static bool is_storable(const Entry& entry);
 
         // The bucket file's header line (7.1), carrying the count and leaf of
         // the entries the file is being written with and a fresh seal.

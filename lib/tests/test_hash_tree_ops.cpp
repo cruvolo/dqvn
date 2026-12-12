@@ -232,6 +232,7 @@ class HashTreeOpsSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSecondStoreRefusedUntilTheFirstIsClosed);
     CPPUNIT_TEST(testTornTailRepair);
     CPPUNIT_TEST(testDamagedBucket);
+    CPPUNIT_TEST(testInsertRefusesAnEntryWithoutATimeRegister);
     CPPUNIT_TEST(testLineWithoutATimeRegisterIsDamaged);
     CPPUNIT_TEST(testShortenedBucketIsDamaged);
     CPPUNIT_TEST(testHeaderCarriesTheCountAndLeafAtTheWrite);
@@ -259,6 +260,7 @@ public:
     void testSecondStoreRefusedUntilTheFirstIsClosed();
     void testTornTailRepair();
     void testDamagedBucket();
+    void testInsertRefusesAnEntryWithoutATimeRegister();
     void testLineWithoutATimeRegisterIsDamaged();
     void testShortenedBucketIsDamaged();
     void testHeaderCarriesTheCountAndLeafAtTheWrite();
@@ -878,6 +880,98 @@ HashTreeOpsSuite::testDamagedBucket()
     // bucket rather than reading past the line it cannot parse.
     std::unique_ptr<dqvn::HashTree> reopened = open_store();
     CPPUNIT_ASSERT(reopened->lookup(hash).damaged_bucket);
+}
+
+// 9.4 step 1 and 9.5's first phase: the store refuses an entry it cannot hash
+// rather than persisting it.  The one structural rule the store itself depends
+// on is the time register the leaf digest commits to (6.2), and an entry whose
+// signed core cannot supply one has to be refused before anything is written:
+// the digest is computed from (entry id, stored issuedAt), so accepting it would
+// throw from the middle of a commit or, on an append, from after the line it
+// describes was already on disk.  from_submission() and from_line() cannot build
+// such an entry, so reaching this is composing an Entry by hand.  The case makes
+// the refused entry an append to a bucket that already holds a record, which is
+// the shape in which "write, then hash" would leave the file a line longer than
+// the table says.
+void
+HashTreeOpsSuite::testInsertRefusesAnEntryWithoutATimeRegister()
+{
+    // Two match hashes in one bucket, so the second is an append.
+    const dqvn::Hash256 good_hash = hash_in_bucket(0x1b1b, 0x01);
+    const dqvn::Hash256 bad_hash = hash_in_bucket(0x1b1b, 0x02);
+    const fs::path path = dqvn::HashTree::bucket_file_path(store_root().string(), 0x1b1b);
+
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    dqvn::HashTree::InsertOutcome outcome;
+    tree->insert_or_append(make_entry(good_hash, value_with_tag(0x40, 0x01),
+                                      value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                      1765000000, "msg-1"),
+                           outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kNewHash, outcome.kind);
+    const std::uintmax_t bytes_before = fs::file_size(path);
+    const std::size_t lines_before = bucket_lines(store_root(), 0x1b1b).size();
+
+    dqvn::Entry bad = make_entry(bad_hash, value_with_tag(0x40, 0x02), value_with_tag(0x20, 0x02),
+                                 signature_with_tag(0x61), 0, 1765000060, "msg-2");
+    bad.signed_core.erase("issuedAt");
+
+    bool threw = false;
+    std::string message;
+    try {
+        tree->insert_or_append(bad, outcome);
+    } catch (const std::invalid_argument& e) {
+        threw = true;
+        message = e.what();
+    }
+    CPPUNIT_ASSERT_MESSAGE("an entry with no time register must be refused", threw);
+
+    // Refused before the bucket file was touched: it is the length and the line
+    // count it had, and the store still holds its one record, so a caller's
+    // fault has not left a line the table does not describe behind (9.1).
+    CPPUNIT_ASSERT_EQUAL(bytes_before, fs::file_size(path));
+    CPPUNIT_ASSERT_EQUAL(lines_before, bucket_lines(store_root(), 0x1b1b).size());
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(1), tree->stats().records);
+    CPPUNIT_ASSERT(tree->lookup(good_hash).found);
+    CPPUNIT_ASSERT(!tree->lookup(good_hash).damaged_bucket);
+    CPPUNIT_ASSERT_MESSAGE("the refusal names the time register it could not read",
+                           message.find("issuedAt") != std::string::npos);
+
+    // The batch path refuses the whole batch the same way and names the place
+    // in it, with the file still untouched: the first phase validates before
+    // the second writes anything, so the good entry beside it is not written
+    // either (9.5).
+    std::vector<dqvn::HashTree::InsertOutcome> outcomes;
+    threw = false;
+    message.clear();
+    try {
+        tree->insert_batch({bad, make_entry(hash_in_bucket(0x1b1c, 0x03),
+                                            value_with_tag(0x40, 0x03),
+                                            value_with_tag(0x20, 0x03),
+                                            signature_with_tag(0x62), 0, 1765000060, "msg-3")},
+                           outcomes);
+    } catch (const std::invalid_argument& e) {
+        threw = true;
+        message = e.what();
+    }
+    CPPUNIT_ASSERT_MESSAGE("a batch holding an unstorable entry must be refused", threw);
+    CPPUNIT_ASSERT_EQUAL(bytes_before, fs::file_size(path));
+    CPPUNIT_ASSERT_EQUAL(lines_before, bucket_lines(store_root(), 0x1b1b).size());
+    CPPUNIT_ASSERT(!fs::exists(dqvn::HashTree::bucket_file_path(store_root().string(), 0x1b1c)));
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(1), tree->stats().records);
+    CPPUNIT_ASSERT_MESSAGE("the refusal names the entry's place in the batch",
+                           message.find("entry 0") != std::string::npos);
+
+    // The refusal is not a bucket left broken: the same entry with its time
+    // register restored stores, which is what tells "refused" from "damaged".
+    // It lands as a new match-hash node, because the refused one was never
+    // written: a store that had appended first and hashed afterwards would find
+    // the old line here and call this an append.
+    dqvn::Entry repaired = bad;
+    repaired.signed_core["issuedAt"] = static_cast<std::int64_t>(1765000060);
+    tree->insert_or_append(repaired, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kNewHash, outcome.kind);
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(2), tree->stats().records);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), bucket_lines(store_root(), 0x1b1b).size());
 }
 
 // 8.3, 9.1, 6.1 and 6.2: the time register is part of what a line means, so a
