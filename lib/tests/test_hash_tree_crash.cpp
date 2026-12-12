@@ -549,17 +549,23 @@ HashTreeCrashSuite::testCheckpointByteLayout()
 
     const std::string text = read_file(checkpoint_path());
     const std::uint64_t node_count = dqvn::HashTree::kValueCount - dqvn::HashTree::kBucketCount;
-    // magic | u32 version | u32 depth | u64 epoch | u64 nodeCount, so the node
-    // values begin at byte 32.
-    const std::size_t nodes_offset = 8 + 4 + 4 + 8 + 8;
+    // magic | u32 version | u32 depth | u32 rootDepth | u16 shardBitmask
+    // | u16 shardValue | u64 epoch | u64 nodeCount, so the node values begin at
+    // byte 40.  There is one layout now, and a store that serves the whole tree
+    // names it as the shard at depth 0 with an empty mask and an empty value
+    // (8.2).
+    const std::size_t nodes_offset = 8 + 4 + 4 + 4 + 2 + 2 + 8 + 8;
     const std::size_t rows_offset = nodes_offset + node_count * dqvn::Hash256::kSize;
     const std::size_t row_size = 2 + 8 + 8 + 4 + dqvn::Hash256::kSize;
 
     CPPUNIT_ASSERT_EQUAL(std::string("DQVNTREE"), text.substr(0, 8));
-    CPPUNIT_ASSERT_EQUAL(std::uint32_t(1), get_be32(text, 8));   // format version
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), get_be32(text, 8));   // format version
     CPPUNIT_ASSERT_EQUAL(std::uint32_t(16), get_be32(text, 12));  // tree depth
-    CPPUNIT_ASSERT_EQUAL(tree->epoch(), get_be64(text, 16));
-    CPPUNIT_ASSERT_EQUAL(node_count, get_be64(text, 24));
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), get_be32(text, 16));   // root depth
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 20));  // shard bitmask
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 22));  // shard value
+    CPPUNIT_ASSERT_EQUAL(tree->epoch(), get_be64(text, 24));
+    CPPUNIT_ASSERT_EQUAL(node_count, get_be64(text, 32));
     CPPUNIT_ASSERT_EQUAL(std::size_t(nodes_offset + node_count * dqvn::Hash256::kSize + 8 +
                                      2 * row_size + 4),
                          text.size());

@@ -290,6 +290,51 @@ namespace
         return std::to_string(count) + " " + (count == 1 ? singular : many);
     }
 
+    // The mask of the high bits a shard at `root_depth` sets: bits 15 down to
+    // 16 - root_depth, contiguous, and zero for the whole tree (5.2, 14.1).
+    //
+    // A depth the tree does not have cannot produce a mask, and the shift below
+    // would be out of range if one were handed in; the clamp keeps the
+    // arithmetic in range, and every caller that can see a bad depth --
+    // check_shard_mask(), the checkpoint parser and table_value_count() -- is
+    // what reports it, before anything is done with the mask.
+    uint16_t
+    shard_mask_of(unsigned root_depth)
+    {
+        if (root_depth == 0)
+            return 0;
+        if (root_depth >= dqvn::HashTree::kDepth)
+            return 0xffff;
+        return static_cast<uint16_t>(0xffffu << (dqvn::HashTree::kDepth - root_depth));
+    }
+
+    // The value of `bitmask`'s bits shifted down to a `depth`-bit number: the
+    // position of a shard's root node at its own level, and the prefix its
+    // buckets share (6.5).  At the tree's own depth the value is all of it, and a
+    // depth past that is clamped for the same reason shard_mask_of() clamps:
+    // nothing reads the result, because the level it came from was refused
+    // first.
+    uint32_t
+    shard_position(uint16_t value, unsigned depth)
+    {
+        if (depth == 0)
+            return 0;
+        if (depth >= dqvn::HashTree::kDepth)
+            return value;
+        return static_cast<uint32_t>(value) >> (dqvn::HashTree::kDepth - depth);
+    }
+
+    // A shard as a log line names it: its depth, its mask and its value, in the
+    // encoding the wire protocol uses (13.1's shardBitmask and shardValue).  The
+    // two are the four hex digits a bucket id is spelled with everywhere else,
+    // so a mask and a bucket range read the same way.
+    std::string
+    shard_text(unsigned root_depth, uint16_t bitmask, uint16_t value)
+    {
+        return "depth " + std::to_string(root_depth) + ", mask " + bucket_hex(bitmask) +
+               ", value " + bucket_hex(value);
+    }
+
     // The name a log line gives an outcome kind, so a debug line says what
     // happened rather than a number.
     const char*
@@ -430,13 +475,42 @@ namespace
         platform.create_directories((root / "tmp").string());
     }
 
+    // Whether `child` is `parent` or lies below it, compared as paths rather than
+    // as strings, so a store is never exported into or imported from its own
+    // bucket tree (14.2 step 2, 22).  A path that cannot be canonicalized -- one
+    // that does not exist yet, on a platform that cares -- is compared as given.
+    bool
+    path_is_within(const std::filesystem::path& parent, const std::filesystem::path& child)
+    {
+        std::error_code parent_error;
+        const std::filesystem::path outer =
+            std::filesystem::weakly_canonical(parent, parent_error);
+        std::error_code child_error;
+        const std::filesystem::path inner =
+            std::filesystem::weakly_canonical(child, child_error);
+        if (parent_error || child_error)
+            return false;
+
+        std::filesystem::path::const_iterator outer_it = outer.begin();
+        std::filesystem::path::const_iterator inner_it = inner.begin();
+        for (; outer_it != outer.end(); ++outer_it, ++inner_it) {
+            if (inner_it == inner.end() || *outer_it != *inner_it)
+                return false;
+        }
+        return true;
+    }
+
     // The byte layout of meta.dqvn (7):
     //
     //     char[8] magic "DQVNMETA" | u32 version | u32 depth | u64 created
     //
     // The format version and the tree depth are what a future format change
     // bumps, and an unknown value in either is a fatal, legible startup error
-    // rather than a silent reinterpretation of the files beneath it.
+    // rather than a silent reinterpretation of the files beneath it.  This is
+    // the version of the store itself -- the metadata file, the bucket files and
+    // the journal -- and it is deliberately not the checkpoint's, which carries
+    // its own version because its layout is the one that changes when a store
+    // takes a shard (8.2).
     constexpr char kMetaMagic[] = "DQVNMETA";
     constexpr std::size_t kMetaMagicLength = 8;
     constexpr uint32_t kFormatVersion = 1;
@@ -500,27 +574,162 @@ namespace
         return static_cast<uint32_t>(crc.checksum());
     }
 
-    // The byte layout of the checkpoint, `nodes.dqvn` (8.2):
+    // The byte layout of the checkpoint, `nodes.dqvn` (8.2).  There is one
+    // layout, version 2, and a store writes it whether it serves the whole tree
+    // or a shard of it: the shard is always named, and the whole tree is the
+    // shard at depth 0, with a zero mask and a zero value.  A file of any other
+    // version is not read -- it is discarded in favour of a rebuild from the
+    // bucket files, which is the fallback of 8.3 rather than a failure, so a
+    // store written by a build that knew only the older layout is upgraded by
+    // being rebuilt once.
     //
-    //     char[8] magic "DQVNTREE" | u32 version | u32 depth | u64 epoch
-    //     u64 nodeCount | nodeCount * 32 bytes of node values, level order
+    //     char[8] magic "DQVNTREE" | u32 version=2 | u32 depth | u32 rootDepth
+    //     | u16 shardBitmask | u16 shardValue | u64 epoch | u64 nodeCount
+    //     nodeCount * 32 bytes of node values, level order
     //     u64 bucketCount
     //     bucketCount * { u16 bucket | u64 committedBytes | u64 entryCount
     //                   | u32 flags | 32 bytes leafDigest }
     //     u32 crc32c over every byte above
     //
-    // `nodeCount` is the interior nodes only -- levels 0 to kDepth - 1 in the
-    // level order of the in-memory table (8.1) -- so it is 2^kDepth - 1 for an
-    // unsharded store.  A leaf lives in its bucket's row instead, and a bucket
-    // with no row is empty, whose value is the constant of 6.3: that is what
-    // keeps the file proportional to the records rather than to the key space.
-    // A sharded node's checkpoint would hold only its own levels (23, item 7);
-    // this build writes the unsharded table and refuses any other node count.
+    // `nodeCount` is the interior nodes only -- the levels from the store's
+    // shard root down to kDepth - 1, in the shard-relative level order of the
+    // in-memory table (8.1) -- so it is 2^(kDepth - rootDepth) - 1.  A leaf
+    // lives in its bucket's row instead, and a bucket with no row is empty,
+    // whose value is the constant of 6.3: that is what keeps the file
+    // proportional to the records rather than to the key space.
+    //
     // Every integer in the file is big-endian, as everywhere in the store.
     constexpr char kCheckpointMagic[] = "DQVNTREE";
     constexpr std::size_t kCheckpointMagicLength = 8;
-    constexpr std::size_t kCheckpointHeaderSize = kCheckpointMagicLength + 4 + 4 + 8 + 8;
+    constexpr uint32_t kCheckpointVersion = 2;
+    // 8 + 4 + 4 (magic, version, depth) + 4 + 2 + 2 (the shard)
+    // + 8 + 8 (epoch, node count).
+    constexpr std::size_t kCheckpointHeaderSize = 40;
     constexpr std::size_t kCheckpointRowSize = 2 + 8 + 8 + 4 + dqvn::Hash256::kSize;
+    // Where the fields sit: after the magic, the version and the tree depth.
+    constexpr std::size_t kCheckpointRootDepthOffset = 16;
+    constexpr std::size_t kCheckpointEpochOffset = 24;
+
+    // A checkpoint's header as a reader needs it: the version, the shard it
+    // names, the epoch and the node count.  The body of a checkpoint is only
+    // read once this has checked out, so a file that names something this build
+    // cannot serve is discarded before any of its bytes are believed (8.2, 8.3).
+    struct CheckpointHeader
+    {
+        uint32_t version = 0;
+        uint32_t depth = 0;
+        unsigned root_depth = 0;
+        uint16_t shard_bitmask = 0;
+        uint16_t shard_value = 0;
+        uint64_t epoch = 0;
+        uint64_t node_count = 0;
+    };
+
+    // Parse and check a checkpoint's header.  Returns false with `why` naming
+    // what is wrong when the file is not a checkpoint this build can read: a bad
+    // magic, a version other than the one layout this build implements, a tree
+    // depth other than kDepth, a shard that is not one of the tree's (5.2,
+    // 14.1), or a node count that is not the table of the shard the header
+    // names.  A file written by an older layout is refused here, and open()
+    // then rebuilds the table from the bucket files and writes this layout
+    // (8.3), which is how a store is upgraded rather than reinterpreted.
+    bool
+    parse_checkpoint_header(const std::string& text, CheckpointHeader& out, std::string& why)
+    {
+        if (text.size() < kCheckpointHeaderSize) {
+            why = "it is " + std::to_string(text.size()) +
+                  " bytes, too short to hold a checkpoint header";
+            return false;
+        }
+        if (std::memcmp(text.data(), kCheckpointMagic, kCheckpointMagicLength) != 0) {
+            why = std::string("it does not start with the ") + kCheckpointMagic + " magic";
+            return false;
+        }
+
+        out.version = read_be32(text, kCheckpointMagicLength);
+        out.depth = read_be32(text, kCheckpointMagicLength + 4);
+        if (out.version != kCheckpointVersion) {
+            why = "it is checkpoint format version " + std::to_string(out.version) +
+                  ", this build implements " + std::to_string(kCheckpointVersion);
+            return false;
+        }
+        if (out.depth != dqvn::HashTree::kDepth) {
+            why = "it is a depth " + std::to_string(out.depth) +
+                  " checkpoint, this build implements depth " +
+                  std::to_string(dqvn::HashTree::kDepth);
+            return false;
+        }
+
+        // The shard is always named, and the whole tree is the shard at depth 0
+        // with an empty mask and an empty value (6.5).
+        out.root_depth = read_be32(text, kCheckpointRootDepthOffset);
+        out.shard_bitmask = read_be16(text, kCheckpointRootDepthOffset + 4);
+        out.shard_value = read_be16(text, kCheckpointRootDepthOffset + 6);
+        out.epoch = read_be64(text, kCheckpointEpochOffset);
+        out.node_count = read_be64(text, kCheckpointEpochOffset + 8);
+
+        if (out.root_depth > dqvn::HashTree::kDepth) {
+            why = "it names a shard root at depth " + std::to_string(out.root_depth) +
+                  ", past the tree's depth " + std::to_string(dqvn::HashTree::kDepth);
+            return false;
+        }
+        if (out.shard_bitmask != shard_mask_of(out.root_depth)) {
+            why = "it names " + shard_text(out.root_depth, out.shard_bitmask, out.shard_value) +
+                  ", whose mask is not the one a shard at that depth has";
+            return false;
+        }
+        if ((out.shard_value & ~out.shard_bitmask) != 0) {
+            why = "it names " + shard_text(out.root_depth, out.shard_bitmask, out.shard_value) +
+                  ", whose value sets a bit its mask does not";
+            return false;
+        }
+
+        const uint64_t expected_nodes =
+            (1ull << (dqvn::HashTree::kDepth - out.root_depth)) - 1;
+        if (out.node_count != expected_nodes) {
+            why = "it holds " + std::to_string(out.node_count) + " interior nodes, the table of " +
+                  shard_text(out.root_depth, out.shard_bitmask, out.shard_value) + " holds " +
+                  std::to_string(expected_nodes);
+            return false;
+        }
+        return true;
+    }
+
+    // The shard a store root's checkpoint names, for a reader that is not
+    // opening the store: the import of another root's records (14.2 step 3, 22)
+    // asks whether that root is a shard and which one.  Returns false when there
+    // is no checkpoint or it cannot be read, which leaves the root unsharded:
+    // the bucket files are then the only record of what it holds, and its shard
+    // is the default one of 6.5.
+    bool
+    read_checkpoint_shard(const std::string& store_root,
+                          unsigned& root_depth,
+                          uint16_t& bitmask,
+                          uint16_t& value,
+                          std::string& why)
+    {
+        const std::filesystem::path path = std::filesystem::path(store_root) / "nodes.dqvn";
+        std::error_code ec;
+        if (!std::filesystem::exists(path, ec)) {
+            why = "it has no " + path.string();
+            return false;
+        }
+        std::string text;
+        try {
+            text = dqvn::read_file(path.string());
+        } catch (const std::runtime_error& e) {
+            why = std::string("cannot read ") + path.string() + ": " + e.what();
+            return false;
+        }
+        CheckpointHeader header;
+        if (!parse_checkpoint_header(text, header, why))
+            return false;
+        root_depth = header.root_depth;
+        bitmask = header.shard_bitmask;
+        value = header.shard_value;
+        return true;
+    }
+
 
     // The byte layout of one journal record (8.2):
     //
@@ -866,24 +1075,39 @@ Hash256::to_base64() const
 HashTree::HashTree(const std::string& store_root)
     : store_root_(store_root),
       empty_table_(build_empty_table()),
-      values_(kValueCount),
       meta_(kBucketCount)
 {
-    seed_empty();
-    Log::debug() << "HashTree: " << store_root_ << ": table allocated, " << kValueCount
-                 << " values (" << kValueCount * sizeof(Hash256) << " bytes) and "
+    // A store is created serving the whole tree; the checkpoint of a store that
+    // serves a shard is what moves it there at open (6.5, 14).
+    allocate_table(0);
+    Log::debug() << "HashTree: " << store_root_ << ": store created, " << values_.size()
+                 << " values (" << values_.size() * sizeof(Hash256) << " bytes) and "
                  << kBucketCount << " bucket metadata rows ("
                  << kBucketCount * sizeof(BucketMeta) << " bytes); empty root "
                  << root().to_hex();
 }
 
 void
-HashTree::seed_empty()
+HashTree::allocate_table(unsigned root_depth)
 {
-    for (unsigned level = 0; level <= kDepth; ++level) {
+    const std::size_t count = table_value_count(root_depth);
+    values_.assign(count, empty_leaf());
+    seed_empty(root_depth);
+    Log::debug() << "HashTree: " << store_root_ << ": table allocated for "
+                 << shard_text(root_depth, shard_mask_of(root_depth), shard_value_) << ": " << count
+                 << " values (" << count * sizeof(Hash256) << " bytes), "
+                 << plural((1u << (kDepth - root_depth)), "leaf", "leaves") << " and "
+                 << plural(count - (1u << (kDepth - root_depth)), "interior node",
+                           "interior nodes");
+}
+
+void
+HashTree::seed_empty(unsigned root_depth)
+{
+    for (unsigned level = root_depth; level <= kDepth; ++level) {
         const Hash256& empty = empty_subtree(level);
-        const uint32_t first = value_index(level, 0);
-        const uint32_t count = 1u << level;
+        const uint32_t first = (1u << (level - root_depth)) - 1;
+        const uint32_t count = 1u << (level - root_depth);
         for (uint32_t i = 0; i < count; ++i)
             values_[first + i] = empty;
         Log::trace() << "HashTree: " << store_root_ << ": level " << level << ": values ["
@@ -989,9 +1213,11 @@ HashTree::open(const std::string& store_root, const config::Config& cfg)
     }
     tree->last_checkpoint_ = static_cast<uint64_t>(now());
 
-    Log::info() << "HashTree: opened " << store_root << " at depth " << kDepth << ", root "
-                << tree->root().to_hex() << ", epoch " << tree->epoch_ << ", journal "
-                << tree->journal_bytes_ << " bytes";
+    Log::info() << "HashTree: opened " << store_root << " | " << shard_text(tree->root_depth_,
+                                                                          tree->shard_bitmask_,
+                                                                          tree->shard_value_)
+                << " | root " << tree->root().to_hex() << " | epoch " << tree->epoch_
+                << " | journal " << tree->journal_bytes_ << " bytes";
     return tree;
 }
 
@@ -1035,6 +1261,162 @@ HashTree::value_index(unsigned level, uint32_t pos)
                                     std::to_string(kDepth));
     }
     return (1u << level) - 1 + pos;
+}
+
+uint32_t
+HashTree::table_value_count(unsigned root_depth)
+{
+    if (root_depth > kDepth) {
+        throw std::invalid_argument("HashTree::table_value_count: a shard root at depth " +
+                                    std::to_string(root_depth) + " is past the tree's depth " +
+                                    std::to_string(kDepth));
+    }
+    // The levels a shard at `root_depth` maintains are root_depth..kDepth, which
+    // is 2^(kDepth - root_depth + 1) - 1 nodes (6.5).
+    return static_cast<uint32_t>((1u << (kDepth - root_depth + 1)) - 1);
+}
+
+uint32_t
+HashTree::shard_width(unsigned level) const
+{
+    return 1u << (level - root_depth_);
+}
+
+uint32_t
+HashTree::shard_first_position(unsigned level) const
+{
+    // The shard's top-level bits, right aligned to `level`: the position of the
+    // shard's own node there, and of the first position it covers when the level
+    // is deeper (6.5).
+    return shard_position(shard_value_, level);
+}
+
+uint32_t
+HashTree::table_index(unsigned level, uint32_t pos) const
+{
+    return pos - shard_first_position(level) + (shard_width(level) - 1);
+}
+
+bool
+HashTree::in_shard(uint16_t bucket) const
+{
+    // The bucket's high root_depth_ bits are the shard's, which is a 16-bit
+    // comparison against the mask the shard has (14.1).  A store that serves the
+    // whole tree has a mask of 0 and serves every bucket.
+    return (bucket & shard_bitmask_) == shard_value_;
+}
+
+bool
+HashTree::serves_whole_tree() const
+{
+    return root_depth_ == 0 && shard_bitmask_ == 0 && shard_value_ == 0;
+}
+
+void
+HashTree::check_shard_mask(uint8_t root_depth,
+                           uint16_t bitmask,
+                           uint16_t value,
+                           const char* operation)
+{
+    if (root_depth > kDepth) {
+        Log::error() << "HashTree: " << operation << ": a shard root at depth "
+                     << static_cast<unsigned>(root_depth) << " is past the tree's depth " << kDepth;
+        throw std::invalid_argument(std::string("HashTree::") + operation +
+                                    ": a shard root at depth " +
+                                    std::to_string(static_cast<unsigned>(root_depth)) +
+                                    " is past the tree's depth " + std::to_string(kDepth));
+    }
+    const uint16_t expected = shard_mask_of(root_depth);
+    if (bitmask != expected) {
+        Log::error() << "HashTree: " << operation << ": " << bucket_hex(bitmask)
+                     << " is not the mask of a shard at depth "
+                     << static_cast<unsigned>(root_depth) << ", which is " << bucket_hex(expected);
+        throw std::invalid_argument(
+            std::string("HashTree::") + operation + ": the shard mask " + bucket_hex(bitmask) +
+            " is not the contiguous set of high bits a shard at depth " +
+            std::to_string(static_cast<unsigned>(root_depth)) + " has (" + bucket_hex(expected) +
+            "), so it does not name a subtree of the tree");
+    }
+    if ((value & ~bitmask) != 0) {
+        Log::error() << "HashTree: " << operation << ": value " << bucket_hex(value)
+                     << " sets a bit the mask " << bucket_hex(bitmask) << " does not";
+        throw std::invalid_argument(std::string("HashTree::") + operation + ": the shard value " +
+                                    bucket_hex(value) + " sets a bit that the mask " +
+                                    bucket_hex(bitmask) +
+                                    " does not, so it does not name a position in that shard");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A shard as the wire protocol and a log line state it (6.5, 14.1)
+// ---------------------------------------------------------------------------
+
+unsigned
+HashTree::ShardMask::depth() const
+{
+    unsigned depth = 0;
+    for (unsigned bit = 0; bit < 16; ++bit) {
+        if ((bitmask & (1u << bit)) != 0)
+            ++depth;
+    }
+    return depth;
+}
+
+bool
+HashTree::ShardMask::is_valid() const
+{
+    const unsigned bits = depth();
+    return bitmask == shard_mask_of(bits) && (value & ~bitmask) == 0;
+}
+
+uint32_t
+HashTree::ShardMask::bucket_count() const
+{
+    // 2^(kDepth - depth()), which is 65536 for the whole tree: the count is a
+    // 32-bit value because a shard cannot be counted in sixteen.
+    return 1u << (kDepth - depth());
+}
+
+bool
+HashTree::ShardMask::contains(uint16_t bucket) const
+{
+    return (bucket & bitmask) == value;
+}
+
+HashTree::ShardMask
+HashTree::ShardMask::parent() const
+{
+    const unsigned bits = depth();
+    if (bits == 0) {
+        throw std::invalid_argument("HashTree::ShardMask::parent: a shard at depth 0 is the "
+                                    "whole tree, which has no parent shard");
+    }
+    // The parent is one level shallower: the bit that identifies this shard, and
+    // only that bit, is dropped (15).
+    const uint16_t bit = static_cast<uint16_t>(1u << (kDepth - bits));
+    ShardMask up;
+    up.bitmask = static_cast<uint16_t>(bitmask & ~bit);
+    up.value = static_cast<uint16_t>(value & ~bit);
+    return up;
+}
+
+void
+HashTree::ShardMask::children(ShardMask& low, ShardMask& high) const
+{
+    const unsigned bits = depth();
+    if (bits >= kDepth) {
+        throw std::invalid_argument("HashTree::ShardMask::children: a shard at depth " +
+                                    std::to_string(bits) +
+                                    " is a single bucket, which cannot be split");
+    }
+    // One level deeper, with the next bit of the value free: the two children are
+    // exactly the buckets whose next bit is 0 and 1 (14.1).
+    const uint16_t bit = static_cast<uint16_t>(1u << (kDepth - bits - 1));
+    const uint16_t mask = static_cast<uint16_t>(bitmask | bit);
+    low.bitmask = mask;
+    low.value = static_cast<uint16_t>(value);
+    high.bitmask = mask;
+    high.value = static_cast<uint16_t>(value | bit);
 }
 
 std::filesystem::path
@@ -1150,11 +1532,25 @@ HashTree::value(unsigned level, uint32_t pos) const
         throw std::out_of_range("HashTree::value: level " + std::to_string(level) +
                                 " is past the depth " + std::to_string(kDepth));
     }
+    if (level < root_depth_) {
+        // Levels above the shard root are outside what this store maintains: it
+        // holds no value for them, and answering with the empty subtree's would
+        // claim the store knows the region is empty (6.5, 14.2 step 4).
+        throw std::out_of_range("HashTree::value: level " + std::to_string(level) +
+                                " is above the shard root at depth " +
+                                std::to_string(root_depth_));
+    }
     if (pos >= (1u << level)) {
         throw std::out_of_range("HashTree::value: position " + std::to_string(pos) +
                                 " is outside level " + std::to_string(level));
     }
-    return values_[value_index(level, pos)];
+    const uint32_t first = shard_first_position(level);
+    if (pos < first || pos - first >= shard_width(level)) {
+        throw std::out_of_range("HashTree::value: position " + std::to_string(pos) + " at level " +
+                                std::to_string(level) + " is outside the store's shard " +
+                                shard_text(root_depth_, shard_bitmask_, shard_value_));
+    }
+    return values_[table_index(level, pos)];
 }
 
 void
@@ -1162,21 +1558,23 @@ HashTree::set_leaf(uint16_t bucket, const Hash256& digest)
 {
     // By value: the reference would alias the slot the assignment below
     // overwrites, and the log line would report the new value as the old one.
-    const Hash256 previous = values_[value_index(kDepth, bucket)];
-    values_[value_index(kDepth, bucket)] = digest;
+    const uint32_t leaf_index = table_index(kDepth, bucket);
+    const Hash256 previous = values_[leaf_index];
+    values_[leaf_index] = digest;
 
     // Walk up: at each level the node on the path is the parent of the pair the
     // level below holds at position 2 * pos and 2 * pos + 1, until the position
-    // is the root's (8.1).
+    // is the store's root -- level 0 for an unsharded store, the shard root for
+    // a sharded one, whose levels above it are not maintained (6.5).
     uint32_t pos = bucket;
-    for (unsigned level = kDepth; level > 0; --level) {
+    for (unsigned level = kDepth; level > root_depth_; --level) {
         pos >>= 1;
         const unsigned parent_level = level - 1;
         const uint32_t left = 2 * pos;
-        values_[value_index(parent_level, pos)] = node_hash(
+        values_[table_index(parent_level, pos)] = node_hash(
             parent_level,
-            values_[value_index(level, left)],
-            values_[value_index(level, left + 1)]);
+            values_[table_index(level, left)],
+            values_[table_index(level, left + 1)]);
     }
 
     // A caller sets either a leaf digest over the bucket's stored entries or
@@ -1344,8 +1742,14 @@ HashTree::header_line(uint16_t bucket,
 HashTree::BucketFile
 HashTree::read_bucket(uint16_t bucket) const
 {
+    return read_bucket_at(store_root_, bucket, "HashTree");
+}
+
+HashTree::BucketFile
+HashTree::read_bucket_at(const std::string& store_root, uint16_t bucket, const char* where) const
+{
     BucketFile result;
-    const std::filesystem::path path = bucket_file_path(store_root_, bucket);
+    const std::filesystem::path path = bucket_file_path(store_root, bucket);
 
     std::error_code ec;
     const bool exists = std::filesystem::exists(path, ec);
@@ -1358,8 +1762,8 @@ HashTree::read_bucket(uint16_t bucket) const
         return result;  // no file is the empty bucket (7)
 
     result.exists = true;
-    Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
-                 << ": reading " << path.string();
+    Log::debug() << "HashTree: " << where << ": " << store_root << ": bucket "
+                 << bucket_hex(bucket) << ": reading " << path.string();
     // Read through the platform's handle rather than a std::ifstream: the
     // store locks a bucket file while an append or a compaction writes it, and
     // on Windows a second handle would be denied the locked range (Platform.h).
@@ -1455,13 +1859,15 @@ HashTree::read_bucket(uint16_t bucket) const
         }
     }
 
-    Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket) << ": "
+    Log::debug() << "HashTree: " << where << ": " << store_root << ": bucket "
+                 << bucket_hex(bucket) << ": "
                  << plural(result.entries.size(), "entry", "entries") << " in "
                  << result.usable_bytes << " bytes, "
                  << plural(result.raw_bytes - result.usable_bytes, "byte", "bytes")
                  << " past the last line, seal " << seal_hex(result.seal);
     if (result.raw_bytes > result.usable_bytes) {
-        Log::trace() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+        Log::trace() << "HashTree: " << where << ": " << store_root << ": bucket "
+                     << bucket_hex(bucket)
                      << ": the torn tail is ignored by readers and cut back by the next "
                         "append (9.4)";
     }
@@ -1520,6 +1926,20 @@ HashTree::reconcile_bucket_files(bool read_all)
                         << ": not a bucket file path";
             continue;
         }
+        if (!in_shard(bucket)) {
+            // A bucket outside the shard this store serves is a leftover: its
+            // records belong to a shard this root was split away from, and the
+            // retired parent root is where they are kept (14.2 step 6).  It is
+            // left exactly as it is -- not read, not served, not rewritten --
+            // because this store has no leaf to give it and no business in it.
+            Log::warn() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                        << " is outside the store's shard "
+                        << shard_text(root_depth_, shard_bitmask_, shard_value_)
+                        << "; leaving " << item->path().string()
+                        << " alone, since the half this store gave away is kept by the root it "
+                           "was split from";
+            continue;
+        }
         seen[bucket] = 1;
 
         // The cheap half of the baseline check of 8.3: a file whose length is
@@ -1571,9 +1991,13 @@ HashTree::reconcile_bucket_files(bool read_all)
                 ? "the table has no checkpoint to trust"
                 : (file.raw_bytes > file.usable_bytes ? "its file is longer than the baseline"
                                                       : "its file is shorter than the baseline");
-        set_bucket_state(bucket, file.usable_bytes, file.entries,
-                         kBucketDirty | (file.raw_bytes > file.usable_bytes ? kBucketTornTail
-                                                                            : 0));
+        // The bits the row takes: the bucket has to be fsynced by the next
+        // checkpoint, and bytes past the last line are a tail for the next
+        // append to cut back (7.1, 8.2).
+        uint32_t flags = kBucketDirty;
+        if (file.raw_bytes > file.usable_bytes)
+            flags |= kBucketTornTail;
+        set_bucket_state(bucket, file.usable_bytes, file.entries, flags);
         ++rebuilt;
         ++bucket_count;
         record_count += file.entries.size();
@@ -1589,12 +2013,14 @@ HashTree::reconcile_bucket_files(bool read_all)
     // leaf the table holds is not the empty-leaf constant (8.3).  It is left for
     // a sync repair and reported by lookup() as damaged (9.1).
     for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
+        const uint16_t id = static_cast<uint16_t>(bucket);
+        if (!in_shard(id))
+            continue;  // not a bucket this store serves, so its row is not this store's (14.3)
         if (seen[bucket] != 0 || meta_[bucket].byte_size == 0)
             continue;
         meta_[bucket].flags |= kBucketDamaged;
         ++damaged_buckets_;
-        Log::error() << "HashTree: " << store_root_ << ": bucket "
-                     << bucket_hex(static_cast<uint16_t>(bucket))
+        Log::error() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(id)
                      << ": the file is missing but the table says it holds "
                      << plural(meta_[bucket].entry_count, "entry", "entries") << " in "
                      << meta_[bucket].byte_size << " bytes";
@@ -1668,6 +2094,20 @@ HashTree::LookupResult
 HashTree::scan(const Hash256& match_hash, const char* operation, bool collect) const
 {
     const uint16_t bucket = bucket_of(match_hash);
+    if (!in_shard(bucket)) {
+        // A hash this store does not serve is not a hash it holds nothing for:
+        // the answer would be about the network rather than about this node
+        // (9.2), which is why the request is refused rather than answered
+        // `not_found` (14.3).
+        Log::error() << "HashTree: " << store_root_ << ": " << operation << " " << match_hash.to_hex()
+                     << ": bucket " << bucket_hex(bucket) << " is outside the store's shard "
+                     << shard_text(root_depth_, shard_bitmask_, shard_value_);
+        throw std::invalid_argument(std::string("HashTree::") + operation + ": the match hash " +
+                                    match_hash.to_hex() + " is in bucket " + bucket_hex(bucket) +
+                                    ", outside the shard this store serves (" +
+                                    shard_text(root_depth_, shard_bitmask_, shard_value_) +
+                                    "), so it holds no records for it and cannot say it is absent");
+    }
     Log::debug() << "HashTree: " << store_root_ << ": " << operation << " " << match_hash.to_hex()
                  << ": bucket " << bucket_hex(bucket);
     const BucketFile file = read_bucket(bucket);
@@ -1743,21 +2183,39 @@ HashTree::is_storable(const Entry& entry)
 void
 HashTree::insert_or_append(const Entry& entry, InsertOutcome& outcome)
 {
+    // A submission for another shard is the node's to relay, not this store's to
+    // hold (14.3, DQ17), so the single-entry path refuses it rather than storing
+    // it in a root that does not serve it.  The batch path reports the same
+    // condition as an outcome instead, so one such entry does not fail the
+    // thousands around it (9.5).
+    const uint16_t bucket = bucket_of(entry.match_hash);
+    if (!in_shard(bucket)) {
+        Log::error() << "HashTree: " << store_root_ << ": refusing entry "
+                     << entry.entry_id.to_hex() << ": bucket " << bucket_hex(bucket)
+                     << " is outside the store's shard "
+                     << shard_text(root_depth_, shard_bitmask_, shard_value_);
+        throw std::invalid_argument(
+            "HashTree::insert_or_append: the match hash " + entry.match_hash.to_hex() +
+            " is in bucket " + bucket_hex(bucket) +
+            ", outside the shard this store serves (" +
+            shard_text(root_depth_, shard_bitmask_, shard_value_) +
+            "); a submission for another shard is relayed rather than stored (14.3)");
+    }
+
     // Before the log line below, which prints the time register: an entry that
     // cannot supply one is refused here, with a message that names the caller,
     // rather than throwing out of the logging expression or out of a leaf
     // computation with a bucket half written (6.2, 9.4 step 1).
     if (!is_storable(entry)) {
         Log::error() << "HashTree: " << store_root_ << ": refusing entry "
-                     << entry.entry_id.to_hex() << " (bucket "
-                     << bucket_hex(bucket_of(entry.match_hash))
+                     << entry.entry_id.to_hex() << " (bucket " << bucket_hex(bucket)
                      << "): its signed core has no non-negative integer \"issuedAt\"";
         throw std::invalid_argument("HashTree::insert_or_append: the entry's signed core has no "
                                     "non-negative integer \"issuedAt\", so its leaf digest cannot "
                                     "be computed and it cannot be stored (6.2)");
     }
     Log::debug() << "HashTree: " << store_root_ << ": storing entry "
-                 << entry.entry_id.to_hex() << " (bucket " << bucket_hex(bucket_of(entry.match_hash))
+                 << entry.entry_id.to_hex() << " (bucket " << bucket_hex(bucket)
                  << ", revision " << entry.revision << ", issuedAt " << entry.stored_issued_at()
                  << ")";
     const std::vector<Entry> entries{entry};
@@ -1772,11 +2230,11 @@ HashTree::insert_or_append(const Entry& entry, InsertOutcome& outcome)
     // an outcome so one full bucket does not fail the thousands of entries
     // around it (9.5).
     if (outcome.kind == InsertOutcome::kRejected &&
-        meta_[bucket_of(entry.match_hash)].entry_count >= max_entries_per_bucket_) {
+        meta_[bucket].entry_count >= max_entries_per_bucket_) {
         throw ProtocolException(
             ERR_BUCKET_FULL,
-            "bucket " + bucket_hex(bucket_of(entry.match_hash)) + " holds " +
-                std::to_string(meta_[bucket_of(entry.match_hash)].entry_count) +
+            "bucket " + bucket_hex(bucket) + " holds " +
+                std::to_string(meta_[bucket].entry_count) +
                 " entries, the configured maximum is " +
                 std::to_string(max_entries_per_bucket_));
     }
@@ -1814,6 +2272,19 @@ HashTree::insert_batch(const std::vector<Entry>& entries,
         }
 
         const uint16_t bucket = bucket_of(entries[index].match_hash);
+        if (!in_shard(bucket)) {
+            // 9.5: an entry for another shard is refused without an exception,
+            // so the entries of the batch that are this store's are still
+            // stored; the node relays such a submission rather than handing it
+            // to a store that does not serve its shard (14.3, DQ17).
+            outcomes[index].kind = InsertOutcome::kRejected;
+            Log::warn() << "HashTree: " << store_root_ << ": entry "
+                        << entries[index].entry_id.to_hex() << " of the batch is in bucket "
+                        << bucket_hex(bucket) << ", outside the store's shard "
+                        << shard_text(root_depth_, shard_bitmask_, shard_value_)
+                        << "; refusing it and storing the rest";
+            continue;
+        }
         const std::pair<uint16_t, Hash256> key{bucket, entries[index].entry_id};
         const auto seen = pending.find(key);
         if (seen != pending.end()) {
@@ -2074,6 +2545,7 @@ HashTree::summaries(uint16_t bucket_start,
         throw std::invalid_argument("HashTree::summaries: bucket " + bucket_hex(bucket_start) +
                                     " is past bucket " + bucket_hex(bucket_end));
     }
+    check_shard_range(bucket_start, bucket_end, "summaries");
 
     const uint32_t range = static_cast<uint32_t>(bucket_end) - bucket_start + 1;
     Log::debug() << "HashTree: " << store_root_ << ": summaries for buckets "
@@ -2126,6 +2598,7 @@ HashTree::lookup_range(uint16_t bucket_start,
         throw std::invalid_argument("HashTree::lookup_range: bucket " + bucket_hex(bucket_start) +
                                     " is past bucket " + bucket_hex(bucket_end));
     }
+    check_shard_range(bucket_start, bucket_end, "lookup_range");
 
     const uint32_t range = static_cast<uint32_t>(bucket_end) - bucket_start + 1;
     Log::debug() << "HashTree: " << store_root_ << ": range read of buckets "
@@ -2198,6 +2671,24 @@ HashTree::lookup_range(uint16_t bucket_start,
 }
 
 void
+HashTree::check_shard_range(uint16_t bucket_start,
+                            uint16_t bucket_end,
+                            const char* operation) const
+{
+    if (in_shard(bucket_start) && in_shard(bucket_end))
+        return;
+    Log::error() << "HashTree: " << store_root_ << ": " << operation << ": buckets "
+                 << bucket_hex(bucket_start) << " to " << bucket_hex(bucket_end)
+                 << " are not all inside the store's shard "
+                 << shard_text(root_depth_, shard_bitmask_, shard_value_);
+    throw std::invalid_argument(std::string("HashTree::") + operation + ": the range " +
+                                bucket_hex(bucket_start) + " to " + bucket_hex(bucket_end) +
+                                " is not one the store serves (" +
+                                shard_text(root_depth_, shard_bitmask_, shard_value_) +
+                                "), so it cannot answer for all of it (14.3)");
+}
+
+void
 HashTree::child_values(unsigned level,
                        uint32_t pos,
                        unsigned span,
@@ -2206,6 +2697,14 @@ HashTree::child_values(unsigned level,
     if (level > kDepth) {
         throw std::out_of_range("HashTree::child_values: level " + std::to_string(level) +
                                 " is past the depth " + std::to_string(kDepth));
+    }
+    if (level < root_depth_) {
+        // A node above the shard root is one this store does not hold: a compare
+        // between peers of the same shard starts at that root, and one that asks
+        // higher is asking about a region neither maintains (6.5).
+        throw std::out_of_range("HashTree::child_values: level " + std::to_string(level) +
+                                " is above the shard root at depth " +
+                                std::to_string(root_depth_));
     }
     if (span > kDepth - level) {
         throw std::invalid_argument("HashTree::child_values: a span of " + std::to_string(span) +
@@ -2216,6 +2715,13 @@ HashTree::child_values(unsigned level,
     if (pos >= (1u << level)) {
         throw std::out_of_range("HashTree::child_values: position " + std::to_string(pos) +
                                 " is outside level " + std::to_string(level));
+    }
+    const uint32_t shard_first = shard_first_position(level);
+    if (pos < shard_first || pos - shard_first >= shard_width(level)) {
+        throw std::out_of_range("HashTree::child_values: position " + std::to_string(pos) +
+                                " at level " + std::to_string(level) +
+                                " is outside the store's shard " +
+                                shard_text(root_depth_, shard_bitmask_, shard_value_));
     }
 
     // The descendants are the contiguous run of the level below the span that
@@ -2261,6 +2767,529 @@ HashTree::is_empty_subtree_value(unsigned level, const Hash256& value) const
 }
 
 // ---------------------------------------------------------------------------
+// Shards: the subtree a store serves (6.5, 14, 15, T16f)
+// ---------------------------------------------------------------------------
+
+HashTree::ShardMask
+HashTree::shard() const
+{
+    ShardMask mask;
+    mask.bitmask = shard_bitmask_;
+    mask.value = shard_value_;
+    return mask;
+}
+
+const Hash256&
+HashTree::shard_root() const
+{
+    // The table of a sharded store starts at its shard root, so the value two
+    // peers serving that shard compare is the table's own index 0 (6.5).
+    return root();
+}
+
+HashTree::ShardReady
+HashTree::shard_readiness() const
+{
+    if (root_depth_ >= kDepth) {
+        Log::error() << "HashTree: " << store_root_ << ": the store serves "
+                     << shard_text(root_depth_, shard_bitmask_, shard_value_)
+                     << ", which is a single bucket and cannot be split";
+        throw std::invalid_argument(std::string("HashTree::shard_readiness: the store serves ") +
+                                    shard_text(root_depth_, shard_bitmask_, shard_value_) +
+                                    ", a single bucket, which cannot be split");
+    }
+
+    ShardMask low;
+    ShardMask high;
+    shard().children(low, high);
+
+    // The report is the metadata array's own numbers, so it costs a pass over
+    // the shard's bucket rows and reads nothing (14.2 step 1).
+    ShardReady ready;
+    const uint32_t count = 1u << (kDepth - root_depth_);
+    for (uint32_t index = 0; index < count; ++index) {
+        const uint16_t bucket = static_cast<uint16_t>(shard_value_ + index);
+        const BucketMeta& meta = meta_[bucket];
+        if (meta.byte_size == 0 && meta.entry_count == 0)
+            continue;
+        if (low.contains(bucket)) {
+            ready.records0 += meta.entry_count;
+            ready.bytes0 += meta.byte_size;
+        } else {
+            ready.records1 += meta.entry_count;
+            ready.bytes1 += meta.byte_size;
+        }
+    }
+    Log::debug() << "HashTree: " << store_root_ << ": readiness of a split of "
+                 << shard_text(root_depth_, shard_bitmask_, shard_value_) << ": "
+                 << shard_text(low.depth(), low.bitmask, low.value) << " would hold "
+                 << plural(static_cast<std::size_t>(ready.records0), "record", "records") << " in "
+                 << ready.bytes0 << " bytes, "
+                 << shard_text(high.depth(), high.bitmask, high.value) << " would hold "
+                 << plural(static_cast<std::size_t>(ready.records1), "record", "records") << " in "
+                 << ready.bytes1 << " bytes";
+    return ready;
+}
+
+void
+HashTree::refit_table(unsigned root_depth, uint16_t shard_value, const char* operation)
+{
+    // What the store holds, read from the table that is about to be replaced:
+    // every bucket of the current shard whose leaf is not the empty-leaf
+    // constant.  The caller has checked that each of them is inside the new
+    // shard, so none is dropped by the move.
+    std::vector<std::pair<uint16_t, Hash256>> leaves;
+    const uint32_t count = 1u << (kDepth - root_depth_);
+    for (uint32_t index = 0; index < count; ++index) {
+        const uint16_t bucket = static_cast<uint16_t>(shard_value_ + index);
+        const Hash256& leaf = values_[table_index(kDepth, bucket)];
+        if (leaf != empty_leaf())
+            leaves.emplace_back(bucket, leaf);
+    }
+
+    Log::debug() << "HashTree: " << store_root_ << ": " << operation << ": moving "
+                 << shard_text(root_depth_, shard_bitmask_, shard_value_) << " to "
+                 << shard_text(root_depth, shard_mask_of(root_depth), shard_value) << ", keeping "
+                 << plural(leaves.size(), "non-empty bucket", "non-empty buckets");
+
+    // The new table: seeded with the empty tree for the new depth, which is what
+    // makes a level the shard does not reach absent rather than stale, then the
+    // leaves that survive are placed at their shard-relative indexes and the
+    // interior nodes are computed from them (6.5, 15 step 1).
+    root_depth_ = root_depth;
+    shard_bitmask_ = shard_mask_of(root_depth);
+    shard_value_ = shard_value;
+    allocate_table(root_depth_);
+    for (const std::pair<uint16_t, Hash256>& leaf : leaves) {
+        values_[table_index(kDepth, leaf.first)] = leaf.second;
+        Log::trace() << "HashTree: " << store_root_ << ": " << operation << ": bucket "
+                     << bucket_hex(leaf.first) << ": leaf " << leaf.second.to_hex()
+                     << " placed at table index " << table_index(kDepth, leaf.first);
+    }
+    recompute_interior_nodes();
+}
+
+void
+HashTree::move_to_root_depth(uint8_t new_root_depth, uint16_t new_shard_value)
+{
+    check_shard_mask(new_root_depth, shard_mask_of(new_root_depth), new_shard_value,
+                     "move_to_root_depth");
+
+    if (new_root_depth == root_depth_ && new_shard_value == shard_value_) {
+        // The move a second run of a split or a join asks for, and the reason it
+        // is harmless: the shard is already the one named (D10).
+        Log::debug() << "HashTree: " << store_root_ << ": move_to_root_depth: the store already "
+                     << "serves " << shard_text(root_depth_, shard_bitmask_, shard_value_)
+                     << ", so there is nothing to move";
+        return;
+    }
+
+    // 14.2 step 6: one root, one shard.  A store that keeps a record the new
+    // shard does not serve would be answering as that shard while holding
+    // another's data, and nothing would ever take the record away again.  The
+    // way to make a store a shard of a parent it served before is to export the
+    // half it keeps to a fresh root, so a caller that hits this has chosen the
+    // wrong primitive rather than found an impossible move.
+    const uint16_t new_mask = shard_mask_of(new_root_depth);
+    for (uint32_t index = 0; index < (1u << (kDepth - root_depth_)); ++index) {
+        const uint16_t bucket = static_cast<uint16_t>(shard_value_ + index);
+        const BucketMeta& meta = meta_[bucket];
+        if (meta.byte_size == 0 && meta.entry_count == 0)
+            continue;
+        if ((bucket & new_mask) == new_shard_value)
+            continue;
+        Log::error() << "HashTree: " << store_root_ << ": refusing to move to "
+                     << shard_text(new_root_depth, new_mask, new_shard_value) << ": bucket "
+                     << bucket_hex(bucket) << " holds " << plural(meta.entry_count, "record",
+                                                                  "records")
+                     << " in " << meta.byte_size << " bytes and is outside that shard";
+        throw std::runtime_error(
+            "HashTree::move_to_root_depth: bucket " + bucket_hex(bucket) + " of the store at " +
+            store_root_ + " holds records and is outside " +
+            shard_text(new_root_depth, new_mask, new_shard_value) +
+            "; a store serves one shard, so the half it keeps is exported to a fresh root with "
+            "export_shard() instead of a move in place (14.2 step 6)");
+    }
+
+    refit_table(new_root_depth, new_shard_value, "move_to_root_depth");
+
+    // The shard is the store's identity now, and the checkpoint is where that
+    // identity is durable (8.2): it names the new shard, so a restart serves it,
+    // and truncating the journal with it keeps records of the old table's shape
+    // from being replayed onto the new one.
+    checkpoint(true);
+    Log::info() << "HashTree: " << store_root_ << ": moved to "
+                << shard_text(root_depth_, shard_bitmask_, shard_value_) << ", shard root "
+                << root().to_hex() << ", epoch " << epoch_ << ", "
+                << plural(values_.size(), "table value", "table values");
+}
+
+std::vector<HashTree::ShardBucket>
+HashTree::shard_buckets(const ShardMask& shard) const
+{
+    std::vector<ShardBucket> buckets;
+    const uint32_t count = shard.bucket_count();
+    for (uint32_t index = 0; index < count; ++index) {
+        const uint16_t bucket = static_cast<uint16_t>(shard.first_bucket() + index);
+        const BucketMeta& meta = meta_[bucket];
+        if (meta.byte_size == 0 && meta.entry_count == 0)
+            continue;  // no file, so nothing to copy: an empty bucket is an absence (6.3)
+        ShardBucket row;
+        row.bucket = bucket;
+        row.byte_size = meta.byte_size;
+        buckets.push_back(row);
+    }
+    return buckets;
+}
+
+void
+HashTree::export_shard(const std::string& dest_root, const ShardMask& shard)
+{
+    const unsigned depth = shard.depth();
+    check_shard_mask(static_cast<uint8_t>(depth), shard.bitmask, shard.value, "export_shard");
+    if (dest_root.empty()) {
+        throw std::invalid_argument("HashTree::export_shard: the destination root is empty");
+    }
+    if (depth < root_depth_ || (shard.value & shard_bitmask_) != shard_value_) {
+        Log::error() << "HashTree: " << store_root_ << ": refusing to export "
+                     << shard_text(depth, shard.bitmask, shard.value)
+                     << ": the store serves " << shard_text(root_depth_, shard_bitmask_,
+                                                            shard_value_)
+                     << ", which does not contain it";
+        throw std::invalid_argument(
+            std::string("HashTree::export_shard: the shard ") +
+            shard_text(depth, shard.bitmask, shard.value) + " is not one of " +
+            shard_text(root_depth_, shard_bitmask_, shard_value_) +
+            " (14.2 step 2: a node exports a shard of its own)");
+    }
+
+    // The destination has to be a root nothing is serving: this store's own root
+    // or one inside it, an existing store, or a directory holding anything at
+    // all is refused rather than written over.
+    const std::filesystem::path dest(dest_root);
+    if (dest_root == store_root_ || path_is_within(store_root_, dest) ||
+        path_is_within(dest, store_root_)) {
+        Log::error() << "HashTree: " << store_root_ << ": refusing to export into "
+                     << dest_root << ": it is this store's own root or lies inside it";
+        throw std::invalid_argument("HashTree::export_shard: the destination " + dest_root +
+                                    " is the store's own root or lies inside it");
+    }
+    {
+        std::error_code ec;
+        if (std::filesystem::exists(dest, ec)) {
+            if (!std::filesystem::is_directory(dest, ec)) {
+                throw std::runtime_error("HashTree::export_shard: the destination " + dest_root +
+                                         " exists and is not a directory");
+            }
+            std::filesystem::directory_iterator first(dest, ec);
+            if (ec) {
+                throw std::runtime_error("HashTree::export_shard: cannot read the destination " +
+                                         dest_root + ": " + ec.message());
+            }
+            if (first != std::filesystem::directory_iterator()) {
+                Log::error() << "HashTree: " << store_root_ << ": refusing to export into "
+                             << dest_root << ": it is not empty";
+                throw std::runtime_error("HashTree::export_shard: the destination " + dest_root +
+                                         " is not empty, so it already holds a store or files "
+                                         "that would be overwritten");
+            }
+        }
+    }
+
+    const std::vector<ShardBucket> buckets = shard_buckets(shard);
+    Log::debug() << "HashTree: " << store_root_ << ": exporting "
+                 << shard_text(depth, shard.bitmask, shard.value) << " to " << dest_root << ": "
+                 << plural(buckets.size(), "bucket file", "bucket files") << " to copy";
+
+    // The layout, the metadata file and the destination's writer lock: the lock
+    // is what keeps a node from starting on a half-written export, and holding
+    // it until the checkpoint is renamed is what makes the export either a
+    // complete root or one this store will copy again (7, 14.2 step 2, 22).
+    create_store_layout(dest_root);
+    ensure_meta(dest_root);
+    const std::filesystem::path lock_path = dest / "writer.lock";
+    std::unique_ptr<PlatformFile> dest_lock = Platform::instance().open_for_append(lock_path.string());
+    if (!dest_lock->try_lock()) {
+        throw std::runtime_error("HashTree::export_shard: another process holds " +
+                                 lock_path.string() + ", so the store at " + dest_root +
+                                 " is in use; refusing to write an export over it");
+    }
+
+    uint64_t copied_bytes = 0;
+    for (const ShardBucket& row : buckets) {
+        const std::filesystem::path path = bucket_file_path(store_root_, row.bucket);
+        // The one check the copy cannot make for itself: a file that is missing
+        // or shorter than the committed length the table holds would make the
+        // export a silent subset, which is the one thing an export may not be.
+        // A file that is *longer* is a torn tail, which is legal and is copied
+        // with the rest (8.4); a file whose lines cannot be parsed is copied as
+        // it stands, and the exported store reports it damaged, which is the
+        // same statement the source would make about it (8.3).
+        std::error_code size_error;
+        const uint64_t length = std::filesystem::file_size(path, size_error);
+        if (size_error || length < row.byte_size) {
+            Log::error() << "HashTree: " << store_root_ << ": refusing to export bucket "
+                         << bucket_hex(row.bucket) << ": " << path.string() << " is "
+                         << (size_error ? size_error.message()
+                                        : std::to_string(length) + " bytes")
+                         << " and the table says " << row.byte_size;
+            throw std::runtime_error("HashTree::export_shard: bucket " + bucket_hex(row.bucket) +
+                                     " of the store at " + store_root_ +
+                                     " is missing or smaller than the table says; it must be "
+                                     "repaired from a peer before it is exported");
+        }
+
+        // Byte for byte: nothing about a bucket depends on the tree above it, so
+        // the copy is the same lines, the same header and the same seal (14.2
+        // step 2, D3).  It goes through tmp/ and a rename, so an interrupted
+        // export leaves no file rather than half of one (7, D8).
+        std::string text;
+        try {
+            text = read_file(path.string());
+        } catch (const std::runtime_error& e) {
+            throw std::runtime_error("HashTree::export_shard: cannot read " + path.string() +
+                                     " of the store at " + store_root_ + ": " + e.what());
+        }
+        replace_bucket_file(dest_root, row.bucket, new_seal(), text, false);
+        copied_bytes += text.size();
+        Log::trace() << "HashTree: " << store_root_ << ": export of bucket "
+                     << bucket_hex(row.bucket) << ": " << text.size() << " bytes copied to "
+                     << dest_root;
+    }
+
+    // The checkpoint last, so the root the export leaves is either a subset of
+    // the shard with no statement about the whole of it, or the shard: a crash
+    // before this write leaves the bucket files alone, and a sync completes them
+    // (14.3, D8).  It is written through tmp/ and a rename for the same reason,
+    // and it is the one file of the export that is synced.
+    const std::string checkpoint = checkpoint_bytes_for(depth, shard.value);
+    const std::filesystem::path checkpoint_path = dest / "nodes.dqvn";
+    const std::filesystem::path checkpoint_temp = dest / "tmp" / "nodes.tmp";
+    {
+        std::unique_ptr<PlatformFile> file =
+            Platform::instance().open_for_append(checkpoint_temp.string());
+        file->truncate(0);
+        file->append(checkpoint);
+        file->sync();
+    }
+    Platform::instance().rename_file(checkpoint_temp.string(), checkpoint_path.string());
+    Platform::instance().sync_directory(dest_root);
+
+    Log::info() << "HashTree: " << store_root_ << ": exported "
+                << shard_text(depth, shard.bitmask, shard.value) << " to " << dest_root << ": "
+                << plural(buckets.size(), "bucket file", "bucket files") << ", " << copied_bytes
+                << " bytes, checkpoint " << checkpoint.size() << " bytes, shard root "
+                << value(depth, shard_position(shard.value, depth)).to_hex();
+}
+
+void
+HashTree::import_store(const std::string& src_root)
+{
+    if (src_root.empty())
+        throw std::invalid_argument("HashTree::import_store: the source root is empty");
+    const std::filesystem::path src(src_root);
+    if (src_root == store_root_ || path_is_within(store_root_, src) ||
+        path_is_within(src, store_root_)) {
+        Log::error() << "HashTree: " << store_root_ << ": refusing to import from " << src_root
+                     << ": it is this store's own root or lies inside it";
+        throw std::invalid_argument("HashTree::import_store: the source " + src_root +
+                                    " is the store's own root or lies inside it");
+    }
+
+    // What a store root is: the directory its bucket files are under.  Its
+    // checkpoint and metadata are not required -- a directory of bucket files is
+    // a store (8.3) -- and its absence is what says the path is not a store at
+    // all rather than one that is empty.
+    const std::filesystem::path src_buckets = src / "buckets";
+    std::error_code ec;
+    if (!std::filesystem::is_directory(src_buckets, ec)) {
+        Log::error() << "HashTree: " << store_root_ << ": refusing to import from " << src_root
+                     << ": it has no " << src_buckets.string() << " directory";
+        throw std::runtime_error("HashTree::import_store: " + src_root +
+                                 " is not a store root: it has no buckets directory");
+    }
+
+    // The shard the source's checkpoint names, which is what a root built from
+    // an export serves (14.2 step 3, 22).  A source with no readable checkpoint
+    // is the whole tree, because a checkpoint is where a shard is written down
+    // (8.2).
+    unsigned source_depth = 0;
+    uint16_t source_mask = 0;
+    uint16_t source_value = 0;
+    std::string why;
+    const bool source_named = read_checkpoint_shard(src_root, source_depth, source_mask, source_value,
+                                                    why);
+    if (source_named) {
+        Log::debug() << "HashTree: " << store_root_ << ": the source " << src_root << " serves "
+                     << shard_text(source_depth, source_mask, source_value);
+    } else {
+        Log::debug() << "HashTree: " << store_root_ << ": the source " << src_root << " names no "
+                        "shard (" << why << "), so it is taken as the whole tree";
+    }
+
+    // What the source holds, in ascending bucket order so an import runs the same
+    // way twice (D10).
+    std::vector<uint16_t> buckets;
+    std::error_code walk_error;
+    std::filesystem::recursive_directory_iterator item(src_buckets, walk_error);
+    const std::filesystem::recursive_directory_iterator end;
+    for (; item != end; item.increment(walk_error)) {
+        if (walk_error) {
+            throw std::runtime_error("HashTree::import_store: the scan of " + src_buckets.string() +
+                                     " stopped early: " + walk_error.message());
+        }
+        std::error_code entry_error;
+        if (!item->is_regular_file(entry_error))
+            continue;
+        uint16_t bucket = 0;
+        const std::filesystem::path relative =
+            std::filesystem::relative(item->path(), src_buckets, entry_error);
+        if (entry_error || !bucket_from_path(relative, bucket)) {
+            Log::warn() << "HashTree: " << store_root_ << ": ignoring " << item->path().string()
+                        << " of the source " << src_root << ": not a bucket file path";
+            continue;
+        }
+        buckets.push_back(bucket);
+    }
+    std::sort(buckets.begin(), buckets.end());
+    buckets.erase(std::unique(buckets.begin(), buckets.end()), buckets.end());
+
+    if (buckets.empty()) {
+        Log::info() << "HashTree: " << store_root_ << ": the source " << src_root
+                    << " holds no bucket files, so there is nothing to import";
+        return;
+    }
+
+    // A source whose files do not agree with its own checkpoint -- a bucket
+    // outside the shard it names -- is one whose shard cannot be believed, and
+    // it is refused before the destination is moved to it.  The files are the
+    // authority on which entries exist (8.3), but the shard is only written
+    // down in the checkpoint (8.2), so a disagreement there is a root that has
+    // been assembled by hand or half-split, and merging part of it quietly is
+    // what this refusal prevents.
+    if (source_named) {
+        const dqvn::HashTree::ShardMask source_shard{source_mask, source_value};
+        for (uint16_t bucket : buckets) {
+            if (source_shard.contains(bucket))
+                continue;
+            Log::error() << "HashTree: " << store_root_ << ": refusing to import from " << src_root
+                         << ": its bucket " << bucket_hex(bucket)
+                         << " is outside the shard its checkpoint names ("
+                         << shard_text(source_depth, source_mask, source_value) << ")";
+            throw std::runtime_error(
+                "HashTree::import_store: the source " + src_root + " holds bucket " +
+                bucket_hex(bucket) + ", which is outside the shard its checkpoint names (" +
+                shard_text(source_depth, source_mask, source_value) +
+                "); the root is not the store its checkpoint describes, so neither its records "
+                "nor its shard can be merged from it");
+        }
+    }
+
+    // A store that is empty and still serves the whole tree becomes the shard it
+    // is given: that is the root an export builds, and a node opening one must
+    // come up serving the shard it was exported from rather than the whole tree
+    // (14.2 step 3).  A store with records, or one that has already been moved,
+    // keeps its own shard, which is the join of 15: the survivor moved to the
+    // parent shard first.
+    const TreeStats before = stats();
+    if (source_named && before.records == 0 && serves_whole_tree() &&
+        (source_depth != root_depth_ || source_value != shard_value_)) {
+        Log::info() << "HashTree: " << store_root_ << ": the store is empty, so it adopts the "
+                    << "shard of " << src_root << " ("
+                    << shard_text(source_depth, source_mask, source_value) << ")";
+        refit_table(source_depth, source_value, "import_store");
+        checkpoint(true);
+    } else if (source_named &&
+               (source_depth != root_depth_ || source_value != shard_value_)) {
+        Log::warn() << "HashTree: " << store_root_ << ": the source " << src_root << " serves "
+                    << shard_text(source_depth, source_mask, source_value) << " and this store "
+                    << "serves " << shard_text(root_depth_, shard_bitmask_, shard_value_)
+                    << "; this store keeps its own shard";
+    }
+
+    // Every record has to be one this store serves, and that is checked before
+    // any of it is written: an import that stored half of what it was given and
+    // then refused the rest would leave the operator with a root that is neither
+    // the source nor the destination (14.3).
+    for (uint16_t bucket : buckets) {
+        if (in_shard(bucket))
+            continue;
+        Log::error() << "HashTree: " << store_root_ << ": refusing to import from " << src_root
+                     << ": its bucket " << bucket_hex(bucket) << " is outside the store's shard "
+                     << shard_text(root_depth_, shard_bitmask_, shard_value_);
+        throw std::runtime_error(
+            "HashTree::import_store: the source " + src_root + " holds bucket " +
+            bucket_hex(bucket) + ", outside the shard this store serves (" +
+            shard_text(root_depth_, shard_bitmask_, shard_value_) +
+            "); a store merges only what it serves, so the join moves to the parent shard first "
+            "(15)");
+    }
+
+    Log::debug() << "HashTree: " << store_root_ << ": importing "
+                 << plural(buckets.size(), "bucket file", "bucket files") << " from " << src_root
+                 << " as " << shard_text(root_depth_, shard_bitmask_, shard_value_);
+
+    // The merge: one bucket at a time, its entries through the ordinary insert
+    // path, so the entry id and the time register decide what is new, what
+    // replaces a stored copy and what is a duplicate -- the same rule a sync
+    // fetch is merged by (9.5, 13.2).  The source's `submitted` value is not
+    // carried: the receipt time of a record belongs to the node that holds it
+    // (7.2).
+    uint64_t records = 0;
+    uint64_t stored = 0;
+    uint64_t updated = 0;
+    uint64_t duplicates = 0;
+    uint64_t refused = 0;
+    for (uint16_t bucket : buckets) {
+        const BucketFile source = read_bucket_at(src_root, bucket, "import_store");
+        if (source.damaged) {
+            throw std::runtime_error("HashTree::import_store: bucket " + bucket_hex(bucket) +
+                                     " of the source " + src_root + " is damaged (" +
+                                     source.why_damaged +
+                                     "); it must be repaired from a peer before it is imported");
+        }
+        if (source.entries.empty())
+            continue;
+
+        std::vector<InsertOutcome> outcomes;
+        insert_batch(source.entries, outcomes);
+        records += source.entries.size();
+        for (const InsertOutcome& outcome : outcomes) {
+            switch (outcome.kind) {
+            case InsertOutcome::kNewHash:
+            case InsertOutcome::kAppendedHash:
+                ++stored;
+                break;
+            case InsertOutcome::kUpdated:
+                ++updated;
+                break;
+            case InsertOutcome::kDuplicate:
+                ++duplicates;
+                break;
+            case InsertOutcome::kRejected:
+                ++refused;
+                break;
+            }
+        }
+        Log::trace() << "HashTree: " << store_root_ << ": imported bucket " << bucket_hex(bucket)
+                     << " from " << src_root << ": "
+                     << plural(source.entries.size(), "entry", "entries") << " read";
+    }
+
+    // The import is an offline operation with no journal to replay, so it ends
+    // with the checkpoint that names what it stored, which also truncates the
+    // journal the imported batches wrote (8.2, 22).
+    checkpoint(true);
+    Log::info() << "HashTree: " << store_root_ << ": imported "
+                << plural(static_cast<std::size_t>(records), "entry", "entries") << " from "
+                << src_root << ": " << plural(static_cast<std::size_t>(stored), "stored", "stored")
+                << ", " << plural(static_cast<std::size_t>(updated), "replaced", "replaced") << ", "
+                << plural(static_cast<std::size_t>(duplicates), "duplicate", "duplicates") << ", "
+                << plural(static_cast<std::size_t>(refused), "refused", "refused") << "; shard root "
+                << root().to_hex();
+}
+
+// ---------------------------------------------------------------------------
 // Compaction and erasure (9.6, 16.5, T16d)
 // ---------------------------------------------------------------------------
 
@@ -2270,6 +3299,17 @@ HashTree::erase(const Hash256& match_hash,
                 EvictReason reason)
 {
     const uint16_t bucket = bucket_of(match_hash);
+    if (!in_shard(bucket)) {
+        // A store removes only what it holds: a bucket outside its shard is not
+        // its to rewrite, and the caller naming one is a fault rather than a
+        // policy sweep that found nothing (14.3).
+        Log::error() << "HashTree: " << store_root_ << ": refusing to erase from bucket "
+                     << bucket_hex(bucket) << ": it is outside the store's shard "
+                     << shard_text(root_depth_, shard_bitmask_, shard_value_);
+        throw std::invalid_argument(std::string("HashTree::erase: bucket ") + bucket_hex(bucket) +
+                                    " is outside the shard this store serves (" +
+                                    shard_text(root_depth_, shard_bitmask_, shard_value_) + ")");
+    }
     const BucketFile file = read_bucket(bucket);
     if (entry_ids == nullptr) {
         Log::debug() << "HashTree: " << store_root_ << ": erasing every entry of "
@@ -2366,6 +3406,17 @@ HashTree::erase(const Hash256& match_hash,
 void
 HashTree::compact(const std::vector<uint16_t>& buckets)
 {
+    for (uint16_t bucket : buckets) {
+        if (!in_shard(bucket)) {
+            Log::error() << "HashTree: " << store_root_ << ": refusing to compact bucket "
+                         << bucket_hex(bucket) << ": it is outside the store's shard "
+                         << shard_text(root_depth_, shard_bitmask_, shard_value_);
+            throw std::invalid_argument(std::string("HashTree::compact: bucket ") +
+                                        bucket_hex(bucket) +
+                                        " is outside the shard this store serves (" +
+                                        shard_text(root_depth_, shard_bitmask_, shard_value_) + ")");
+        }
+    }
     const std::vector<uint16_t> targets =
         buckets.empty() ? compaction_candidates() : buckets;
     Log::debug() << "HashTree: " << store_root_ << ": compacting "
@@ -2387,6 +3438,8 @@ HashTree::compaction_candidates() const
     std::vector<uint16_t> candidates;
     for (uint32_t index = 0; index < kBucketCount; ++index) {
         const uint16_t bucket = static_cast<uint16_t>(index);
+        if (!in_shard(bucket))
+            continue;  // not this store's to rewrite (14.3)
         const BucketMeta& meta = meta_[bucket];
         if (meta.byte_size == 0)
             continue;
@@ -2751,35 +3804,68 @@ HashTree::write_checkpoint()
 std::string
 HashTree::checkpoint_bytes() const
 {
+    return checkpoint_bytes_for(root_depth_, shard_value_);
+}
+
+std::string
+HashTree::checkpoint_bytes_for(unsigned root_depth, uint16_t shard_value) const
+{
+    const uint64_t node_count = table_value_count(root_depth) - (1u << (kDepth - root_depth));
+
+    // One layout, whatever the shard: the whole tree is named as the shard at
+    // depth 0, so a reader never has to tell one shape of header from another
+    // (8.2).
     std::vector<uint8_t> out;
-    out.reserve(kCheckpointHeaderSize + (kValueCount - kBucketCount) * Hash256::kSize + 8 + 4);
+    out.reserve(kCheckpointHeaderSize + static_cast<std::size_t>(node_count) * Hash256::kSize + 8 + 4);
     append_literal(out, kCheckpointMagic);
-    append_be32(out, kFormatVersion);
+    append_be32(out, kCheckpointVersion);
     append_be32(out, kDepth);
+    append_be32(out, root_depth);
+    append_be16(out, shard_mask_of(root_depth));
+    append_be16(out, shard_value);
     append_be64(out, epoch_);
 
     // The interior nodes, level order, which is the order the in-memory table
-    // holds them in (8.1): 2^kDepth - 1 values.
-    const uint64_t node_count = kValueCount - kBucketCount;
+    // holds them in (8.1): from the shard root down to kDepth - 1.  For the
+    // store's own shard that is the front of its table; for a shard of it -- the
+    // one an export writes a checkpoint for -- each value is taken at its
+    // absolute position, which is where the two tables agree (6.5, 14.2).
     append_be64(out, node_count);
-    for (uint64_t index = 0; index < node_count; ++index)
-        append_hash(out, values_[static_cast<std::size_t>(index)]);
+    for (unsigned level = root_depth; level < kDepth; ++level) {
+        const uint32_t first = shard_position(shard_value, level);
+        const uint32_t width = 1u << (level - root_depth);
+        for (uint32_t index = 0; index < width; ++index) {
+            // `shard` is a shard of the one this store serves, so every position
+            // it names is one the table holds; the index is the shard-relative
+            // one of the table being written, which for this store's own shard
+            // is the front of its own (8.1, 6.5).
+            const Hash256& node = values_[table_index(level, first + index)];
+            append_hash(out, node);
+        }
+        Log::trace() << "HashTree: " << store_root_ << ": checkpoint of "
+                     << shard_text(root_depth, shard_mask_of(root_depth), shard_value)
+                     << ": wrote " << plural(width, "node", "nodes") << " of level " << level;
+    }
 
-    // One row per non-empty bucket.  A bucket with no row is empty, whose value
-    // is the constant of 6.3, so the file is proportional to the records rather
-    // than to the 65,536 buckets.
+    // One row per non-empty bucket of the shard.  A bucket with no row is empty,
+    // whose value is the constant of 6.3, so the file is proportional to the
+    // records rather than to the 65,536 buckets.
+    const uint16_t shard_first = static_cast<uint16_t>(shard_position(shard_value, kDepth));
+    const uint32_t shard_buckets = 1u << (kDepth - root_depth);
     uint64_t rows = 0;
-    for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
-        if (values_[value_index(kDepth, bucket)] != empty_leaf())
+    for (uint32_t index = 0; index < shard_buckets; ++index) {
+        const uint16_t bucket = static_cast<uint16_t>(shard_first + index);
+        if (values_[table_index(kDepth, bucket)] != empty_leaf())
             ++rows;
     }
     append_be64(out, rows);
-    for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
-        const Hash256& leaf = values_[value_index(kDepth, bucket)];
+    for (uint32_t index = 0; index < shard_buckets; ++index) {
+        const uint16_t bucket = static_cast<uint16_t>(shard_first + index);
+        const Hash256& leaf = values_[table_index(kDepth, bucket)];
         if (leaf == empty_leaf())
             continue;
         const BucketMeta& meta = meta_[bucket];
-        append_be16(out, static_cast<uint16_t>(bucket));
+        append_be16(out, bucket);
         append_be64(out, meta.byte_size);
         append_be64(out, meta.entry_count);
         // The dirty bit is deliberately not written: a bucket the checkpoint
@@ -2788,6 +3874,12 @@ HashTree::checkpoint_bytes() const
         append_hash(out, leaf);
     }
     append_be32(out, crc32c(out.data(), out.size()));
+    Log::debug() << "HashTree: " << store_root_ << ": checkpoint bytes for "
+                 << shard_text(root_depth, shard_mask_of(root_depth), shard_value) << ": "
+                 << plural(static_cast<std::size_t>(node_count), "interior node",
+                           "interior nodes")
+                 << ", " << plural(static_cast<std::size_t>(rows), "bucket row", "bucket rows")
+                 << ", " << out.size() << " bytes";
     return std::string(out.begin(), out.end());
 }
 
@@ -2819,55 +3911,31 @@ HashTree::load_checkpoint()
 
     // Everything is checked before anything is installed: a checkpoint that
     // fails one of these checks is not partially believed, and the files are
-    // then the record instead (8.3).
-    if (text.size() < kCheckpointHeaderSize + 4) {
-        Log::error() << "HashTree: " << store_root_ << ": " << path.string() << " is "
-                     << text.size() << " bytes, too short to be a checkpoint; rebuilding the "
-                        "table from the bucket files";
-        return false;
-    }
-    if (std::memcmp(text.data(), kCheckpointMagic, kCheckpointMagicLength) != 0) {
-        Log::error() << "HashTree: " << store_root_ << ": " << path.string()
-                     << " does not start with the " << kCheckpointMagic
-                     << " magic; rebuilding the table from the bucket files";
-        return false;
-    }
-    const uint32_t version = read_be32(text, kCheckpointMagicLength);
-    if (version != kFormatVersion) {
-        Log::error() << "HashTree: " << store_root_ << ": " << path.string()
-                     << " is checkpoint format version " << version << ", this build implements "
-                     << kFormatVersion << "; rebuilding the table from the bucket files";
-        return false;
-    }
-    const uint32_t depth = read_be32(text, kCheckpointMagicLength + 4);
-    if (depth != kDepth) {
-        Log::error() << "HashTree: " << store_root_ << ": " << path.string() << " is a depth "
-                     << depth << " checkpoint, this build implements depth " << kDepth
-                     << "; rebuilding the table from the bucket files";
-        return false;
-    }
-
-    const uint64_t epoch = read_be64(text, kCheckpointMagicLength + 8);
-    const uint64_t node_count = read_be64(text, kCheckpointMagicLength + 16);
-    if (node_count != kValueCount - kBucketCount) {
-        Log::error() << "HashTree: " << store_root_ << ": " << path.string() << " holds "
-                     << node_count << " interior nodes, an unsharded store of this build holds "
-                     << (kValueCount - kBucketCount)
+    // then the record instead (8.3).  The header carries the shard the store is
+    // to serve, so a checkpoint this build refuses leaves the store on the
+    // whole tree and the bucket files decide what it holds.
+    CheckpointHeader header;
+    std::string why;
+    if (!parse_checkpoint_header(text, header, why)) {
+        Log::error() << "HashTree: " << store_root_ << ": " << path.string() << ": " << why
                      << "; rebuilding the table from the bucket files";
         return false;
     }
     const std::size_t rows_offset =
-        kCheckpointHeaderSize + static_cast<std::size_t>(node_count) * Hash256::kSize;
+        kCheckpointHeaderSize + static_cast<std::size_t>(header.node_count) * Hash256::kSize;
     if (text.size() < rows_offset + 8 + 4) {
         Log::error() << "HashTree: " << store_root_ << ": " << path.string() << " ends before "
                         "its bucket count; rebuilding the table from the bucket files";
         return false;
     }
     const uint64_t bucket_count = read_be64(text, rows_offset);
-    if (bucket_count > kBucketCount) {
+    const uint32_t shard_buckets = 1u << (kDepth - header.root_depth);
+    if (bucket_count > shard_buckets) {
         Log::error() << "HashTree: " << store_root_ << ": " << path.string() << " holds "
-                     << bucket_count << " bucket rows, and the tree has " << kBucketCount
-                     << " buckets; rebuilding the table from the bucket files";
+                     << bucket_count << " bucket rows, and "
+                     << shard_text(header.root_depth, header.shard_bitmask, header.shard_value)
+                     << " has " << shard_buckets
+                     << "; rebuilding the table from the bucket files";
         return false;
     }
     const uint64_t expected = rows_offset + 8 + bucket_count * kCheckpointRowSize + 4;
@@ -2890,32 +3958,58 @@ HashTree::load_checkpoint()
     // installed, so a checkpoint that fails is not partially believed (8.3).
     // A count past 32 bits is a file this build cannot read rather than one to
     // truncate silently; the CRC catches the corruption that usually produces
-    // it, and this catches the rest.
+    // it, and this catches the rest.  A row for a bucket outside the shard the
+    // header names is a checkpoint of another shard's table -- or a corrupt one
+    // -- and is refused for the same reason: installing it would put a bucket
+    // the store does not serve into its table.
     {
         std::size_t row_offset = rows_offset + 8;
+        uint16_t previous_bucket = 0;
         for (uint64_t row = 0; row < bucket_count; ++row) {
+            const uint16_t bucket = read_be16(text, row_offset);
             const uint64_t entry_count = read_be64(text, row_offset + 10);
+            if (!HashTree::ShardMask{header.shard_bitmask, header.shard_value}.contains(bucket)) {
+                Log::error() << "HashTree: " << store_root_ << ": " << path.string()
+                             << ": row " << row << " names bucket " << bucket_hex(bucket)
+                             << ", outside the shard the checkpoint names ("
+                             << shard_text(header.root_depth, header.shard_bitmask,
+                                           header.shard_value)
+                             << "); rebuilding the table from the bucket files";
+                return false;
+            }
+            if (row > 0 && bucket <= previous_bucket) {
+                Log::error() << "HashTree: " << store_root_ << ": " << path.string() << ": row "
+                             << row << " names bucket " << bucket_hex(bucket)
+                             << ", which is not above the row before it ("
+                             << bucket_hex(previous_bucket)
+                             << "); rebuilding the table from the bucket files";
+                return false;
+            }
             if (entry_count > 0xffffffffu) {
                 Log::error() << "HashTree: " << store_root_ << ": " << path.string()
-                             << ": bucket " << bucket_hex(read_be16(text, row_offset))
-                             << " claims " << entry_count
+                             << ": bucket " << bucket_hex(bucket) << " claims " << entry_count
                              << " entries; rebuilding the table from the bucket files";
                 return false;
             }
+            previous_bucket = bucket;
             row_offset += kCheckpointRowSize;
         }
     }
 
-    // Install it: the interior nodes as the file holds them, then the leaves and
-    // the metadata rows.  Every bucket starts empty and every row starts zeroed,
-    // so a bucket with no row is the empty bucket of 6.3.
-    for (uint64_t index = 0; index < node_count; ++index)
-        values_[static_cast<std::size_t>(index)] =
-            hash_at(text, kCheckpointHeaderSize + static_cast<std::size_t>(index) * Hash256::kSize);
-    for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
-        values_[value_index(kDepth, bucket)] = empty_leaf();
-        meta_[bucket] = BucketMeta();
+    // Install it.  The table is allocated for the shard the checkpoint names and
+    // seeded empty -- a bucket with no row is the empty bucket of 6.3 -- and the
+    // shard identity becomes the store's, which is what makes a restart after a
+    // split come back as the shard it was moved to (6.5, 14).
+    root_depth_ = header.root_depth;
+    shard_bitmask_ = header.shard_bitmask;
+    shard_value_ = header.shard_value;
+    allocate_table(root_depth_);
+    for (uint64_t index = 0; index < header.node_count; ++index) {
+        values_[static_cast<std::size_t>(index)] = hash_at(
+            text, kCheckpointHeaderSize + static_cast<std::size_t>(index) * Hash256::kSize);
     }
+    for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket)
+        meta_[bucket] = BucketMeta();
 
     std::size_t offset = rows_offset + 8;
     uint64_t records = 0;
@@ -2928,17 +4022,19 @@ HashTree::load_checkpoint()
         // the other flags (a torn tail, damage) are states the file still has
         // and are kept (8.1, 8.2).
         meta.flags = read_be32(text, offset + 18) & ~kBucketDirty;
-        values_[value_index(kDepth, bucket)] = hash_at(text, offset + 22);
+        values_[table_index(kDepth, bucket)] = hash_at(text, offset + 22);
         offset += kCheckpointRowSize;
         records += meta.entry_count;
         Log::trace() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
                      << ": row from the checkpoint: " << meta.entry_count << " entries in "
                      << meta.byte_size << " bytes, flags " << meta.flags;
     }
-    epoch_ = epoch;
+    epoch_ = header.epoch;
 
-    Log::debug() << "HashTree: " << store_root_ << ": loaded " << path.string() << ": epoch "
-                 << epoch << ", " << plural(bucket_count, "bucket row", "bucket rows") << ", "
+    Log::debug() << "HashTree: " << store_root_ << ": loaded " << path.string() << " (format "
+                 << header.version << "): "
+                 << shard_text(root_depth_, shard_bitmask_, shard_value_) << ", epoch "
+                 << epoch_ << ", " << plural(bucket_count, "bucket row", "bucket rows") << ", "
                  << plural(records, "entry", "entries") << ", root " << root().to_hex();
     return true;
 }
@@ -3008,7 +4104,24 @@ HashTree::replay_journal(uint64_t checkpoint_epoch)
         }
 
         const uint16_t bucket = record.bucket;
-        values_[value_index(kDepth, bucket)] = record.leaf;
+        if (!in_shard(bucket)) {
+            // A record for a bucket this store does not serve cannot be applied
+            // to the table of the shard it serves.  It is the same kind of
+            // disagreement as a corrupt record -- the journal and the store no
+            // longer describe one state -- so the journal is discarded whole and
+            // the bucket files, which are the authority, are the record (8.2,
+            // 8.3).
+            Log::error() << "HashTree: " << store_root_ << ": " << path << ": the record at epoch "
+                         << record.epoch << " names bucket " << bucket_hex(bucket)
+                         << ", outside the store's shard "
+                         << shard_text(root_depth_, shard_bitmask_, shard_value_)
+                         << "; discarding the journal and rebuilding the table from the bucket "
+                            "files";
+            truncate_journal();
+            ++repaired_journals_;
+            return false;
+        }
+        values_[table_index(kDepth, bucket)] = record.leaf;
         BucketMeta& meta = meta_[bucket];
         meta.byte_size = record.committed_bytes;
         meta.entry_count = static_cast<uint32_t>(record.entry_count);
@@ -3058,15 +4171,22 @@ HashTree::replay_journal(uint64_t checkpoint_epoch)
 void
 HashTree::verify_interior_nodes() const
 {
-    for (unsigned level = kDepth; level > 0; --level) {
+    // The levels the shard maintains: its root down to one above the leaves.
+    // Each level's values are a contiguous run of the table, so the children of
+    // relative index i of a parent level are relative indexes 2i and 2i + 1 of
+    // the level below it (6.5, 8.1).
+    for (unsigned level = kDepth; level > root_depth_; --level) {
         const unsigned parent_level = level - 1;
-        const uint32_t count = 1u << parent_level;
-        for (uint32_t pos = 0; pos < count; ++pos) {
-            const Hash256& held = values_[value_index(parent_level, pos)];
+        const uint32_t count = 1u << (parent_level - root_depth_);
+        const uint32_t first_parent = (1u << (parent_level - root_depth_)) - 1;
+        const uint32_t first_child = (1u << (level - root_depth_)) - 1;
+        for (uint32_t index = 0; index < count; ++index) {
+            const Hash256& held = values_[first_parent + index];
             const Hash256 expected = node_hash(parent_level,
-                                               values_[value_index(level, 2 * pos)],
-                                               values_[value_index(level, 2 * pos + 1)]);
+                                               values_[first_child + 2 * index],
+                                               values_[first_child + 2 * index + 1]);
             if (held != expected) {
+                const uint32_t pos = shard_first_position(parent_level) + index;
                 Log::error() << "HashTree: " << store_root_ << ": the table is inconsistent at "
                              << "level " << parent_level << " position " << pos << ": it holds "
                              << held.to_hex() << ", its children hash to " << expected.to_hex();
@@ -3085,14 +4205,16 @@ HashTree::verify_interior_nodes() const
 void
 HashTree::recompute_interior_nodes()
 {
-    for (unsigned level = kDepth; level > 0; --level) {
+    for (unsigned level = kDepth; level > root_depth_; --level) {
         const unsigned parent_level = level - 1;
-        const uint32_t count = 1u << parent_level;
-        for (uint32_t pos = 0; pos < count; ++pos) {
-            values_[value_index(parent_level, pos)] =
+        const uint32_t count = 1u << (parent_level - root_depth_);
+        const uint32_t first_parent = (1u << (parent_level - root_depth_)) - 1;
+        const uint32_t first_child = (1u << (level - root_depth_)) - 1;
+        for (uint32_t index = 0; index < count; ++index) {
+            values_[first_parent + index] =
                 node_hash(parent_level,
-                          values_[value_index(level, 2 * pos)],
-                          values_[value_index(level, 2 * pos + 1)]);
+                          values_[first_child + 2 * index],
+                          values_[first_child + 2 * index + 1]);
         }
         Log::trace() << "HashTree: " << store_root_ << ": recomputed level " << parent_level
                      << " (" << count << " nodes)";
@@ -3202,6 +4324,9 @@ HashTree::stats() const
 {
     TreeStats out;
     for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
+        const uint16_t id = static_cast<uint16_t>(bucket);
+        if (!in_shard(id))
+            continue;  // another shard's records are not this store's to report (14.3)
         const BucketMeta& meta = meta_[bucket];
         out.records += meta.entry_count;
         out.bytes += meta.byte_size;
@@ -3215,6 +4340,12 @@ HashTree::stats() const
     out.damaged_buckets = static_cast<uint32_t>(damaged_buckets_);
     out.repaired_journals = static_cast<uint32_t>(repaired_journals_);
     out.epoch = epoch_;
+    Log::debug() << "HashTree: " << store_root_ << ": stats of "
+                 << shard_text(root_depth_, shard_bitmask_, shard_value_) << ": "
+                 << plural(out.records, "record", "records") << " in "
+                 << plural(out.buckets_with_records, "bucket", "buckets") << ", "
+                 << out.bytes << " bytes, largest bucket " << out.max_bucket_entries
+                 << " entries " << out.max_bucket_bytes << " bytes, epoch " << out.epoch;
     return out;
 }
 

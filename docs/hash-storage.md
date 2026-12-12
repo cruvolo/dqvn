@@ -460,7 +460,9 @@ fourth nibble naming the file: bucket `0xa12f` is `buckets/a/1/2/f.dqvn`.
   either.
 - `meta.dqvn` is written once at first use and replaced atomically on a format upgrade.
   Opening a store whose version or depth is unknown is a fatal startup error with a legible
-  message, never a silent reinterpretation.  Its layout is 24 bytes,
+  message, never a silent reinterpretation; the checkpoint's own version is a separate number,
+  because a store can be re-checkpointed in a layout this build knows while the files beneath it
+  are unchanged (8.2).  Its layout is 24 bytes,
   `magic "DQVNMETA" | u32 version | u32 depth | u64 created`, and the version this document
   specifies is 1 at depth 16.  Every integer in every file of the store is big-endian
   (network byte order), the same order the hash inputs of section 6 use, so a value has one
@@ -591,11 +593,12 @@ pointer cast -- because that is the one way this could become host-dependent.
 
 ```
 nodes.dqvn:
-  char[8] magic "DQVNTREE" | u32 version | u32 depth | u64 epoch | u64 nodeCount
-  nodeCount * 32 bytes of node values, level order          // interior nodes, levels 0..15
-  u64 bucketCount                                          // non-empty buckets only
+  char[8] magic "DQVNTREE" | u32 version=2 | u32 depth | u32 rootDepth
+  | u16 shardBitmask | u16 shardValue | u64 epoch | u64 nodeCount
+  nodeCount * 32 bytes of node values, level order   // interior nodes, levels rootDepth..15
+  u64 bucketCount                                    // non-empty buckets of the shard only
   bucketCount * { u16 bucket | u64 committedBytes | u64 entryCount
-                | u32 flags | 32 bytes leafDigest }         // ascending bucket order
+                | u32 flags | 32 bytes leafDigest }   // ascending bucket order
   u32 crc32c over every byte above
   // the policy files under dqnv/ are authoritative and are not duplicated here
 
@@ -610,15 +613,31 @@ journal.dqvn:
     u32 crc32c over the length field and the body
 ```
 
-The `version` and `depth` of the checkpoint are the storage format version and depth the rest of
-the store carries (1 and 16), and a checkpoint that names any other value, or a `nodeCount` other
-than `2^depth - 1`, is not read: it is discarded in favour of a rebuild from the bucket files, as
-any unreadable checkpoint is (8.3). `nodeCount` covers the interior nodes only; a leaf lives in
-its bucket's row, and a bucket with no row is the empty bucket, whose value is the constant of
-6.3. That is what keeps the file proportional to the records rather than to the 65,536 buckets,
-and it is why a sharded node's checkpoint would hold a smaller table (23, item 7). The `flags`
-word is written with `dirty` cleared, because a bucket the checkpoint names is one whose file the
-checkpoint has just synced (8.1).
+There is **one checkpoint layout, version 2**, and a store writes it whatever shard it serves: the
+shard is always named, and a store that serves the whole tree names it as the shard at depth 0
+with an empty mask and an empty value. A reader therefore never has to tell one shape of header
+from another, and `rootDepth` is the depth the node table in the file starts at, so a restart
+comes back as the shard the last checkpoint named (6.5, 14) and `move_to_root_depth()` (T16f) is
+durable exactly when its checkpoint lands.
+
+The `version` and `depth` of the checkpoint are the checkpoint's own version and the tree depth
+(2 and 16), and they are deliberately separate from the store's format version in `meta.dqvn`:
+the bucket files, the journal and `meta.dqvn` are unchanged by sharding, so it is the checkpoint's
+layout alone that the number marks. A checkpoint of any other version, of another depth, or whose
+`nodeCount` is not the table of the shard it names (`2^(depth - rootDepth) - 1`), is not read: it
+is discarded in favour of a rebuild from the bucket files, as any unreadable checkpoint is (8.3).
+That is also how a store written by an older build is upgraded: the file is refused, the table is
+rebuilt from the files, which are the authority on which entries exist, and the next checkpoint
+writes this layout, so the store is rebuilt once rather than reinterpreted. A checkpoint must
+also satisfy `rootDepth = popcount(shardBitmask)`, a bitmask whose set bits are contiguous from
+bit 15 down, and a value that sets no bit the mask does not; a row for a bucket outside the shard
+is refused with the rest of the file, because installing it would put a bucket the store does not
+serve into its table. `nodeCount` covers the interior nodes only; a leaf lives in its bucket's
+row, and a bucket with no row is the empty bucket, whose value is the constant of 6.3. That is
+what keeps the file proportional to the records rather than to the 65,536 buckets, and it is why a
+sharded node's checkpoint holds a smaller table (23, item 7). The `flags` word is written with
+`dirty` cleared, because a bucket the checkpoint names is one whose file the checkpoint has just
+synced (8.1).
 
 The two departures the sketch above leaves open, and which the implementation fixes:
 
@@ -1477,7 +1496,7 @@ adjacent shards merge into their parent.
 ### 15.1 Split and join as one primitive
 
 Both are expressible as "change `rootDepth` to `d'`, then run sync with the peers of the shard
-at `d'`", and both are built from the same three pieces: `move_to_root_depth(d')`, the normal
+at `d'`", and both are built from the same three pieces: `move_to_root_depth()`, the normal
 sync driver, and the eviction of 9.6. A split with `d' = d + 1` copies or syncs the owned half
 into a fresh root, donates the other half (14.3), and retires the old root; a join with
 `d' = d - 1` adds the sibling's range by sync and drops the sibling once it is caught up. The
@@ -1749,6 +1768,10 @@ public:
                        uint32_t maxBucketEntries; uint32_t maxBucketBytes;
                        uint32_t repairedTails; uint32_t damagedBuckets;
                        uint32_t repairedJournals; uint64_t epoch; };
+    struct ShardMask { uint16_t bitmask, value;   // the subtree a store serves (14.1)
+                       unsigned depth() const; bool contains(uint16_t bucket) const;
+                       bool is_valid() const; ShardMask parent() const;
+                       void children(ShardMask& low, ShardMask& high) const; };
     struct ShardReady { uint64_t records0, records1, bytes0, bytes1; };
 
     static std::unique_ptr<HashTree> open(const std::string& storeRoot,
@@ -1788,16 +1811,32 @@ public:
     void apply_certificate(const EvictionCertificate& cert);                  // 16.2
     void apply_disqualification(const Disqualification& d);                   // 16.3
     void compact(const std::vector<uint16_t>& buckets = {});                  // 16.5
-    void move_to_root_depth(uint8_t newDepth);                             // 14/15
-    void export_shard(const std::string& destRoot, const ShardMask& mask);    // 14.2 step 2
+
+    // The shard a store serves (6.5, 14, 15). `move_to_root_depth()` takes the
+    // new shard, not only its depth, because a depth alone does not name one
+    // when a store shrinks: the children of its shard are two, and the records
+    // it holds say which of them it is already serving (14.2 step 6).
+    ShardMask shard() const;
+    unsigned root_depth() const;
+    const Hash256& shard_root() const;
+    ShardReady shard_readiness() const;                                       // 14.2 step 1
+    void move_to_root_depth(uint8_t newRootDepth, uint16_t newShardValue);    // 14/15
+    void export_shard(const std::string& destRoot, const ShardMask& shard);   // 14.2 step 2
     void import_store(const std::string& srcRoot);                            // 22, 14.2 step 3
+
     void verify(bool deep);                                                  // 8.3
     TreeStats stats() const;
     const Hash256& root() const;
-    const Hash256& shard_root() const;
-    uint8_t root_depth() const;
 };
 ```
+
+`ShardMask` is the `{bitmask, value}` pair of 13.1, with `depth()`, `contains()`, `parent()`,
+`children()` and `is_valid()`: the subtree a store serves is named the same way inside the store,
+on the wire and in a log line. `ShardReady` is `{records0, records1, bytes0, bytes1}`, the two
+halves of a proposed split. `root()` is the store's own root, which is the whole tree's root for
+an unsharded store and the shard root otherwise; `value(level, pos)` takes an absolute position
+and refuses a level above that root, and a range read or a compare refuses what the shard does not
+serve, so a store never answers for a region it does not maintain.
 
 `Entry` is the decoded form of one bucket line (7.2) plus the derived `entryId`. `BucketSummary`
 is the `count`/`leafDigest` pair of 16.4, reported for the non-empty buckets of the range only,
@@ -2126,6 +2165,10 @@ likely to be re-broken by a later change.
 
 ### 21.6 Sharding (`test_hash_tree_shard.cpp`) -- Release 2.0
 
+D1 to D10 are the store-level cases, in `lib/tests/test_hash_tree_shard.cpp` (T16f); the node half
+of the same behaviour -- the vote, the discovery, the donation pass between two running nodes and
+the sync driver that completes a new shard -- is the driver of 2.0, on top of T32/T33.
+
 | # | Case | Asserts |
 |---|---|---|
 | D1 | Split by mask | The two halves' bucket sets partition the parent with no overlap and no loss |
@@ -2200,6 +2243,12 @@ that act on a running node go through the control channel of 22.1; `store-import
 | `store-import PATH` | offline | Builds and verifies a store root from an export; no node on it |
 | `store-restore PATH` | **stopped** | Replaces the configured root from an export; no node running |
 | format migration | **stopped** | Node refuses to start on an un-migrated root |
+
+A format migration is the store's (`meta.dqvn`'s) version, and the node refuses to start on a root
+that carries one it does not implement. The checkpoint's own layout is a separate number and needs
+no migration: a checkpoint of a version this build does not implement is discarded and the table
+rebuilt from the bucket files, which are the authority on which entries exist, and the next
+checkpoint writes the layout this build knows (8.2, 8.3).
 
 **`store-import` versus `store-restore`.** They act on different things:
 
@@ -2298,9 +2347,12 @@ for a result, or carry a value, is a channel command.
 6. **Observed vs. theoretical bucket distribution.** The Poisson figures in section 18 should
    be replaced by a measured histogram from the test network before the cap and compaction
    thresholds are considered final.
-7. **Sharded checkpoint.** A sharded node's table is a subtree; its checkpoint needs only that
-   subtree. Saving the format to not require the parent levels is a small change, noted so it is
-   not accidentally made mandatory now.
+7. **Sharded checkpoint.** Implemented by T16f. A node's table is the subtree it serves, so its
+   checkpoint holds that subtree alone, and the checkpoint carries the shard itself (depth, mask
+   and value) so a restart comes back serving the shard the last checkpoint named. The layout is
+   one shape for every store, which means a table that starts at the shard root rather than at
+   level 0 is the normal case rather than a variant, and a store written before the layout existed
+   is upgraded by being rebuilt from its bucket files once (8.2, 8.3).
 
 ## 24. Relation to the milestone plan and proposed task changes
 

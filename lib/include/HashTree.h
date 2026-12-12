@@ -25,9 +25,9 @@ namespace dqvn
 
     // The QSO submission store: a fixed-depth sparse binary Merkle tree over
     // the top 16 bits of the match hash, specified by docs/hash-storage.md.
-    // This file is storage format version 1; the section numbers in the
-    // comments below are that document's, and every hash input they describe
-    // is reproduced here exactly so the two cannot drift apart.
+    // This file is that document's T16, and the section numbers in the comments
+    // below are its; every hash input it describes is reproduced here exactly so
+    // the two cannot drift apart.
     //
     // The pieces of the milestone plan's T16 that are built:
     //
@@ -67,10 +67,20 @@ namespace dqvn
     //   session -- the messages, the span, the cursor and the budgets -- is the
     //   node's work (T32/T33); these reads state what the store holds in the
     //   shape that half consumes.
+    // - T16f: shard movement (14, 15) -- the shard a store serves as a subtree
+    //   of the fixed depth-16 tree, `move_to_root_depth()` to change it,
+    //   `export_shard()` to write the buckets of one shard to a fresh root
+    //   byte for byte, `import_store()` to merge another root's records in, and
+    //   the `ShardReady` readiness report a split vote needs.  A store that
+    //   serves a shard keeps only that shard's levels of the node table, so it
+    //   reports the value at its shard root as the one a peer compares (6.5).
+    //   The pass that donates the half a node gives away before it retires the
+    //   parent root is the sync machinery with the roles swapped (14.3): the
+    //   reads it needs are T16e's, and the driver is the node's (T33).
     //
-    // Still to come: shard movement (T16f, Release 2.0), the sync messages and
-    // their driver (T32/T33), and the control channel and operator commands
-    // (T17, T42).  The bucket index cache of 10.3 is not built either: an
+    // Still to come: the sync messages and their driver (T32/T33), and the
+    // control channel and operator commands (T17, T42).  The bucket index cache
+    // of 10.3 is not built either: an
     // operation reads the bucket file it touches, which is the cold path of 9.1
     // and correct at the sizes section 18 predicts.  `node.bucketIndexCacheMiB`
     // is validated and reserved, because 10.3 makes building the cache a
@@ -89,19 +99,27 @@ namespace dqvn
     // passed something structurally impossible (a value that is not 32 bytes,
     // a leaf digest of an empty or duplicated entry set, a level past the
     // depth, a frame whose payload does not decode, an entry whose signed core
-    // cannot supply the time register a leaf digest needs), std::out_of_range
-    // means a level or position outside the table; std::runtime_error means the
-    // store cannot be opened, another process holds it, or what is on disk is not a
-    // store this version can read; and ProtocolException(ERR_BUCKET_FULL) is a
-    // refusal the protocol names (11, 13.3).  Nothing here throws on a
-    // well-formed request: a duplicate submission, a bucket that is full during
-    // a batch, and an entry for another shard are outcomes, not exceptions.
+    // cannot supply the time register a leaf digest needs, a shard mask that is
+    // not contiguous, a hash or a bucket range outside the store's shard on the
+    // single-entry path), std::out_of_range means a level or position outside
+    // the table; std::runtime_error means the store cannot be opened, another
+    // process holds it, what is on disk is not a store this version can read, or
+    // a shard move would leave records outside the shard it names; and
+    // ProtocolException(ERR_BUCKET_FULL) is a refusal the protocol names (11,
+    // 13.3).  Nothing here throws on a well-formed request: a duplicate
+    // submission, a bucket that is full during a batch, and an entry for another
+    // shard in a batch are outcomes, not exceptions.
+    //
+    // A submission for another shard is relayed rather than stored (14.3,
+    // DQ17), so the node never asks the store to hold one; the store's own
+    // refusal is the guard that keeps two shards from mixing in one root.
     //
     // The store logs through dqvn::Log as it works, and the levels are a
     // contract:
     //
     // - info: the store's lifecycle, the facts an operator reads once.  A store
-    //   opened, a metadata file created.
+    //   opened, a metadata file created, a store moved to a shard, an export
+    //   completed, records imported from another root.
     // - debug: one line per operation, bucketed file and record classification:
     //   the layout and metadata read back, the config the store took, what a
     //   lookup found (or did not), what a batch contained and what each entry
@@ -114,25 +132,31 @@ namespace dqvn
     //   at), each bucket the compaction trigger selects or passes over, each
     //   sync read (the range a fetch walks and what it streamed, the summary it
     //   built, the node a compare asked about, where a page stopped and the
-    //   entry id it stopped on).  This is the level to raise to trace a
-    //   submission or a lookup through the store, a deletion, a sync session, or
-    //   a restart.
+    //   entry id it stopped on), each shard move (the shard it left and the one
+    //   it took, the values the table gained or dropped, the shard root), each
+    //   export and import (the shard, the destination, what was copied, what the
+    //   merge made of it) and the readiness report of 14.2.  This is the level
+    //   to raise to trace a submission or a lookup through the store, a
+    //   deletion, a sync session, a split, a join, or a restart.
     // - trace: the per-record detail a debug line summarizes: one line per
     //   entry classified, per line appended, per entry a range read streams and
     //   per bucket file it opens, per row a summary reports, per child a compare
     //   reports, per table level seeded, per bucket the baseline check left
-    //   alone, the checkpoint decision it was not time to take, and why a bucket
-    //   failed to be a compaction candidate, under both triggers or with no dead
-    //   bytes left.
+    //   alone, per bucket file copied by an export or a shard move, per level a
+    //   shard move reseeded, the checkpoint decision it was not time to take,
+    //   and why a bucket failed to be a compaction candidate, under both
+    //   triggers or with no dead bytes left.
     // - warn: something repaired or ignored (a bucket tail or a journal tail
     //   cut back, a bucket rebuilt from its file at open, a stray file in the
-    //   bucket tree or in tmp/, an entry refused at the per-bucket cap, and a
-    //   damaged bucket the compaction trigger passed over).
+    //   bucket tree or in tmp/, an entry refused at the per-bucket cap, an entry
+    //   refused for another shard in a batch, a bucket file outside the store's
+    //   shard left alone, a damaged bucket the compaction trigger passed over).
     // - error: a bucket whose file cannot be read as a bucket file, a bucket
     //   whose file is missing while the table says it held entries, a bucket
     //   whose file disagrees with the table when something is about to rewrite
-    //   it, a bucket whose entries do not hash to its leaf, and a checkpoint or
-    //   journal that had to be discarded and rebuilt.
+    //   it, a bucket whose entries do not hash to its leaf, a checkpoint or
+    //   journal that had to be discarded and rebuilt, and a request the store
+    //   refuses because it names another shard.
     //
     // A record below the configured minimum severity is discarded without being
     // formatted (Log.h), so a debug line on a hot path costs a comparison when
@@ -334,6 +358,12 @@ namespace dqvn
         // `cfg` supplies the settings the store reads: `node.maxEntriesPerBucket`
         // (11), `node.checkpointJournalMiB` and `node.checkpointIntervalSec`
         // (8.2, DQ18).
+        //
+        // The store's shard comes from the checkpoint (6.5, 14): a checkpoint
+        // that names a shard makes the store serve it, which is how a restart
+        // after a split comes back as the shard it was moved to, and a fresh
+        // root -- one with no checkpoint, or one whose checkpoint this build
+        // cannot read -- is the whole tree at depth 0.
         static std::unique_ptr<HashTree> open(const std::string& store_root,
                                               const config::Config& cfg);
 
@@ -361,10 +391,13 @@ namespace dqvn
         // the identity a shard is expressed in (14.1).
         static uint32_t position_at_level(const Hash256& match_hash, unsigned level);
 
-        // The position of node `pos` at `level` in the node table, the
-        // level-order index of 8.1: 2^level - 1 + pos, so level 0's single node
-        // is index 0 and the bucket `pos` of level kDepth is index
-        // kBucketCount - 1 + pos.  `level` must be at most kDepth.
+        // The position of node `pos` at `level` in the node table of a store
+        // that serves the whole tree, the level-order index of 8.1:
+        // 2^level - 1 + pos, so level 0's single node is index 0 and the bucket
+        // `pos` of level kDepth is index kBucketCount - 1 + pos.  `level` must be
+        // at most kDepth.  A sharded store's table starts at its shard root
+        // instead of at level 0 and is indexed the same way from there (6.5), so
+        // this is the depth-0 case of that layout rather than a second one.
         static uint32_t value_index(unsigned level, uint32_t pos);
 
         // The bucket file's path relative to the store root: one hex nibble per
@@ -432,18 +465,28 @@ namespace dqvn
         // --- the in-memory node table (8.1) ---
 
         // The value at `level` and `pos`: an interior node below kDepth, or a
-        // leaf digest at kDepth.  Throws std::out_of_range for a level above
-        // kDepth or a position outside [0, 2^level).
+        // leaf digest at kDepth.  `pos` is an absolute position in the tree --
+        // for a leaf that is the bucket id -- because that is what every caller
+        // has: a bucket id, or a node position a compare walked down to.  A
+        // level above the store's shard root, or a position outside the shard's
+        // range at that level, is not a value this store maintains: it throws
+        // std::out_of_range rather than answering with the empty subtree's value,
+        // which would say "nothing here" about a region the store does not serve
+        // (6.5).  Throws std::out_of_range for a level above kDepth or an
+        // absolute position outside [0, 2^level) as well.
         const Hash256& value(unsigned level, uint32_t pos) const;
 
-        // The value of the whole tree: the node at level 0, which is Z[0] while
-        // the store is empty.
-        const Hash256& root() const { return values_[value_index(0, 0)]; }
+        // The store's root value: the value at level 0 for a store that serves
+        // the whole tree, which is Z[0] of 6.3 while it is empty, and the value
+        // at the root of its shard for a sharded store.  Either way it is the
+        // hash two nodes compare to decide whether they are in sync (12.1), and
+        // the table holds it at index 0.
+        const Hash256& root() const { return values_[0]; }
 
         // Set the leaf digest of `bucket` and recompute the value of every
-        // ancestor up to the root (16 node hashes, 10.1).  A bucket that has
-        // become empty is set to empty_leaf(), which restores the empty tree's
-        // value along that path.
+        // ancestor up to the shard root (16 node hashes for an unsharded store,
+        // fewer for a sharded one, 10.1).  A bucket that has become empty is set
+        // to empty_leaf(), which restores the empty tree's value along that path.
         void set_leaf(uint16_t bucket, const Hash256& digest);
 
         // The metadata row of `bucket`, mutable so the piece that writes the
@@ -498,6 +541,11 @@ namespace dqvn
         // hash to the leaf the table holds, or that is missing while the table
         // says the bucket held entries, is `damaged_bucket`.
         //
+        // A hash whose bucket is outside the store's shard, and so a match hash
+        // this store cannot hold, throws std::invalid_argument rather than
+        // answering `not_found`: a negative answer from a node that does not
+        // serve the shard says nothing about the network (9.2).
+        //
         // Logs the bucket it read and what it found at debug, and the damage at
         // error.
         LookupResult lookup(const Hash256& match_hash) const;
@@ -506,7 +554,8 @@ namespace dqvn
         // the same filter as lookup(), answered without building the result.
         // The answer is about *this node's* store and says nothing about a
         // peer's (9.2).  It reads the bucket as lookup() does and logs the same
-        // way, naming itself as `contains`.
+        // way, naming itself as `contains`; a bucket outside the store's shard
+        // is refused with std::invalid_argument, as lookup() refuses it.
         bool contains(const Hash256& match_hash) const;
 
         // Store `entry`, which must not already have its match hash in the
@@ -514,8 +563,11 @@ namespace dqvn
         // what they found, so a caller that guesses wrong gets the truth rather
         // than a silent difference.  `outcome` reports what happened.  Throws
         // ProtocolException(ERR_BUCKET_FULL) when the bucket is at
-        // node.maxEntriesPerBucket (11), and std::invalid_argument when the
-        // entry is one the store cannot hash (see insert_batch below).
+        // node.maxEntriesPerBucket (11), std::invalid_argument when the hash is
+        // outside the store's shard (9.3, 9.4) or when the entry is one the
+        // store cannot hash (see insert_batch below).  A batch, by contrast,
+        // reports an out-of-shard entry as kRejected rather than failing the
+        // entries around it (9.5).
         void insert(const Entry& entry, InsertOutcome& outcome);
         void append(const Entry& entry, InsertOutcome& outcome);
 
@@ -523,16 +575,19 @@ namespace dqvn
         // is the call the submission handler makes: it does not need to know.
         // Throws std::invalid_argument, before anything is written, when the
         // entry's signed core cannot supply the time register the leaf digest
-        // commits to (6.2): the entry could not be hashed into the leaf, so it
-        // is refused rather than stored and then found unhashable.
+        // commits to (6.2) -- the entry could not be hashed into the leaf, so it
+        // is refused rather than stored and then found unhashable -- and when its
+        // bucket is outside the store's shard, which is the node's to relay
+        // rather than the store's to hold (14.3, DQ17).
         void insert_or_append(const Entry& entry, InsertOutcome& outcome);
 
         // Store a batch, one outcome per entry in the order given (9.5).  The
         // entries are grouped by bucket so each file is opened, read and
         // written once, and an entry that repeats one earlier in the same batch
         // is a duplicate of it.  An entry the store refuses without an error
-        // (a full bucket, another shard) is kRejected in its own outcome and
-        // does not stop the rest of the batch.
+        // (a full bucket, a hash outside the store's shard) is kRejected in its
+        // own outcome and does not stop the rest of the batch; the node relays
+        // such a submission rather than storing it (14.3, DQ17).
         //
         // 9.5's first phase is also where the batch is validated, and the one
         // rule the store itself depends on is the entry's time register: the
@@ -603,7 +658,8 @@ namespace dqvn
         // empty-leaf value of 6.3.
         //
         // Throws std::invalid_argument when `bucket_start` is past
-        // `bucket_end`.
+        // `bucket_end`, or when the range is not one the store's shard serves
+        // (14.3: a responder answers for its own shard only).
         void summaries(uint16_t bucket_start,
                        uint16_t bucket_end,
                        std::vector<BucketSummary>& out) const;
@@ -638,7 +694,8 @@ namespace dqvn
         // because a fetch may send only effective entries (6.2, 16.4).
         //
         // Throws std::invalid_argument when `bucket_start` is past
-        // `bucket_end`.
+        // `bucket_end`, or when the range is not one the store's shard serves
+        // (14.3: a responder answers for its own shard only).
         void lookup_range(uint16_t bucket_start,
                           uint16_t bucket_end,
                           const std::function<bool(const Entry&)>& visitor) const;
@@ -659,9 +716,13 @@ namespace dqvn
         // the two sides of a compare exchange sets of indexes and read an index
         // that neither lists as the empty subtree they share.
         //
-        // Throws std::out_of_range for a `level` past kDepth or a `pos` outside
-        // [0, 2^level), and std::invalid_argument for a `span` that reaches past
-        // the leaves.
+        // Throws std::out_of_range for a `level` past kDepth, a `level` above
+        // the store's shard root (6.5), or a `pos` outside the shard's range at
+        // that level, and std::invalid_argument for a `span` that reaches past
+        // the leaves.  A compare between two nodes of different depths starts at
+        // the deeper shard root's level and absolute position, which is a
+        // position the shallower store serves as a descendant (14.3's donation
+        // pass and the sync a split is completed by).
         void child_values(unsigned level,
                           uint32_t pos,
                           unsigned span,
@@ -676,6 +737,185 @@ namespace dqvn
         //
         // Throws std::invalid_argument for a level past kDepth.
         bool is_empty_subtree_value(unsigned level, const Hash256& value) const;
+
+        // --- shards: the subtree a store serves (6.5, 14, 15, T16f) ---
+        //
+        // A shard is the subtree of the fixed depth-16 tree that a store is
+        // responsible for: the node at depth popcount(bitmask) whose position is
+        // the mask's bits of `value` (14.1).  A store maintains that subtree and
+        // nothing above it, so its node table holds levels root_depth()..kDepth
+        // with the shard-relative index of 6.5 (a sharded node's table is smaller
+        // than an unsharded one's and never larger), and the value a peer
+        // compares is the one at the shard root.  An unsharded store -- what
+        // every M5 store is, and what a fresh root is -- serves the whole tree:
+        // depth 0, mask 0 and value 0, so its shard root is the tree's root.
+        //
+        // The records of a store are always inside its shard: a submission for
+        // another shard is relayed and not stored (14.3, DQ17), an export copies
+        // only one shard's buckets, and the one operation that could mix two
+        // shards in one root -- a move to a deeper shard while the store still
+        // holds the other half's records -- is refused (14.2 step 6: one root,
+        // one shard).  What makes a store a shard of a parent it served before is
+        // export_shard() of the half it keeps into a fresh root, which is then
+        // opened on its own.
+
+        // A shard: the subtree at depth popcount(bitmask) (6.5, 14.1).  The
+        // encoding is the wire protocol's: `bitmask` is the shardBitmask and
+        // `value` the shardValue, most significant bit first, and the two
+        // together are what a peer's discovery advertises.
+        struct ShardMask
+        {
+            // The high bits that identify the shard.  They are contiguous from
+            // bit 15 down, which is what makes the shard a subtree (5.2); a mask
+            // that is not is_valid() rather than a shard.
+            uint16_t bitmask = 0;
+            // The value of those bits.  `value` may not set a bit the mask does
+            // not (is_valid()), so the two cannot describe one subtree two ways.
+            uint16_t value = 0;
+
+            // popcount(bitmask): the depth of the shard's root node (6.5).
+            unsigned depth() const;
+
+            // Whether the mask's set bits are contiguous from bit 15 down and
+            // `value` sets no bit outside it.  A shard a caller built is checked
+            // with this before it is used.
+            bool is_valid() const;
+
+            // The first bucket id the shard covers, which is `value`: its bits
+            // below the mask's are zero in a valid shard.
+            uint16_t first_bucket() const { return value; }
+
+            // How many buckets the shard covers: 2^(kDepth - depth()).  It is a
+            // bucket count, so it is 65536 for the whole tree.
+            uint32_t bucket_count() const;
+
+            // Whether the shard serves `bucket`, which is the test 14.3 and DQ17
+            // make on a submission's match hash.
+            bool contains(uint16_t bucket) const;
+
+            // The shard one level shallower, which is what a join merges into
+            // (15).  Throws std::invalid_argument at depth 0, whose shard is the
+            // whole tree and has no parent.
+            ShardMask parent() const;
+
+            // The two shards one level deeper, which is what a split makes of
+            // this one (14.1): `low` takes the new bit clear and `high` takes it
+            // set.  Throws std::invalid_argument at kDepth, where the shard is a
+            // single bucket.
+            void children(ShardMask& low, ShardMask& high) const;
+        };
+
+        // The readiness report a split vote is given before it decides (14.2
+        // step 1): the records and bytes on each side of the split of this
+        // store's own shard.  `0` is the child that takes the new bit clear and
+        // `1` the child that takes it set, which is the order children() names
+        // them in.
+        struct ShardReady
+        {
+            uint64_t records0 = 0;
+            uint64_t records1 = 0;
+            uint64_t bytes0 = 0;
+            uint64_t bytes1 = 0;
+        };
+
+        // The shard this store serves (6.5, 14).  A store that has never been
+        // moved serves the whole tree: depth 0, mask 0, value 0.
+        ShardMask shard() const;
+
+        // popcount(shard().bitmask): the depth of the store's root, which is 0
+        // for an unsharded store and kDepth for a store that serves one bucket.
+        unsigned root_depth() const { return root_depth_; }
+
+        // The value of the whole tree for an unsharded store, and the value at
+        // the root of the store's shard for a sharded one: the one hash two
+        // nodes serving the same shard compare to find out whether they are in
+        // sync (12.1).  Levels above it are not maintained, so this is the
+        // highest value the store can state.
+        const Hash256& shard_root() const;
+
+        // The records and bytes on each side of the split of this store's own
+        // shard, built from the metadata array alone (14.2 step 1).  Throws
+        // std::invalid_argument for a store whose shard is one bucket, which
+        // cannot be split.
+        ShardReady shard_readiness() const;
+
+        // Change the shard this store serves (14, 15): the subtree at depth
+        // `new_root_depth` whose high bits are `new_shard_value`, which must be
+        // a shard of the tree this store is part of (the mask's bits are
+        // contiguous and `new_shard_value` sets no bit outside them).  The
+        // store's own records decide whether it may move: every bucket it holds
+        // a record in must be inside the new shard, because a root that serves
+        // one shard and holds another's records is the stale-routing hazard of
+        // 14.2 step 6.  A store that holds records elsewhere is therefore moved
+        // by exporting the half it keeps to a fresh root (export_shard) rather
+        // than in place.  The move is the memory operation of 15 step 1 -- the
+        // table is reallocated for the new depth, the leaves of the buckets the
+        // store holds are placed in it, and the interior nodes above them are
+        // recomputed -- plus the checkpoint that makes the new shard durable, so
+        // a restart serves it rather than the one before (8.2's nodeCount and
+        // the checkpoint's shard fields).  A move to the shard the store already
+        // serves is a no-op, which is what makes running a split or a join twice
+        // harmless (D10).
+        //
+        // Throws std::invalid_argument for a shard that is not one of the tree's
+        // (a discontiguous mask, a value with bits outside it, a depth past
+        // kDepth) and std::runtime_error when a record the store holds is
+        // outside the new shard, with a message naming the bucket.
+        void move_to_root_depth(uint8_t new_root_depth, uint16_t new_shard_value);
+
+        // Write the buckets of `shard` to a fresh store root at `dest_root`
+        // (14.2 step 2): one bucket file copied byte for byte -- nothing about a
+        // bucket depends on the tree above it -- plus the metadata file and a
+        // checkpoint naming `shard`, so the root is a complete store that opens
+        // as that shard, with its shard root equal to the parent's child value
+        // (D2, D3).  `shard` must be a shard of this store's own.
+        //
+        // The order is the one a crash has to leave a usable root in: the bucket
+        // files first, the checkpoint last, and the checkpoint written through
+        // tmp/ and a rename so it is complete or absent.  An export that is
+        // interrupted therefore leaves a root whose files are a subset of the
+        // shard, which a sync completes (14.3, D8); it never leaves a checkpoint
+        // that names files which are not there.  The copied bucket files are not
+        // fsynced individually: losing one of them to a power failure is a
+        // damaged bucket that a sync repairs, which is the same trade the submit
+        // path makes (DQ3), while the checkpoint itself is synced.
+        //
+        // The destination's `writer.lock` is taken for the length of the copy, so
+        // a node cannot start on a half-written export (22), and it is refused
+        // when the destination already holds a store.  Throws
+        // std::invalid_argument for a shard that is not this store's, and
+        // std::runtime_error when the destination cannot be written or a bucket
+        // of the shard is missing or shorter than the table says, since copying
+        // one of those would make the export a silent subset.
+        void export_shard(const std::string& dest_root, const ShardMask& shard);
+
+        // Merge another store root's records into this one (14.2 step 3, 22's
+        // `store-import`): every bucket file under `src_root/buckets/` is read
+        // and its entries go through insert_batch(), so the entry id and the
+        // time register merge them exactly as a sync fetch does (9.5, 13.2) and
+        // running the same import twice changes nothing (D10).  Records the
+        // store already holds are duplicates rather than second lines, and the
+        // source's checkpoint, journal and `submitted` values are not copied:
+        // the bucket files are the authority on which entries exist (8.3), and
+        // the receipt time of a record is the one this node observed (7.2).
+        //
+        // A store that is empty and still serves the whole tree adopts the
+        // source's shard, because a root built from an export is that export's
+        // shard (22); a store that has records or has already been moved keeps
+        // the shard it serves, which is the join case of 15, where the survivor
+        // moves to the parent shard first and then takes the sibling's records.
+        //
+        // Refuses, before writing a record, a source that is not a store root, a
+        // source whose files disagree with the shard its own checkpoint names (a
+        // root assembled by hand or half-split, whose shard cannot be believed),
+        // a record of the source outside the shard this store serves, and this
+        // store's own root as the source.  A source a node is running on is read
+        // rather than refused: this reads it exactly as a sync fetch would, so a
+        // torn tail or a bucket rewritten mid-read is a subset at worst, and the
+        // next sync repairs it.  Throws std::runtime_error when the source
+        // cannot be read, is not a store root, holds a damaged bucket, or
+        // disagrees with itself or with the shard this store serves.
+        void import_store(const std::string& src_root);
 
         // Why an entry was erased.  The store acts on none of these -- it is the
         // policy layer's answer (M8/M14), logged here so an operator can see
@@ -706,9 +946,11 @@ namespace dqvn
         //
         // Throws std::runtime_error when the bucket is damaged or its file
         // disagrees with the table, because what is stored there cannot be read
-        // and so cannot be rewritten (8.3).  `reason` is a policy layer's name
-        // for the removal and is logged, never acted on here: the store excludes
-        // an entry from a leaf only when the caller has already removed it.
+        // and so cannot be rewritten (8.3), and std::invalid_argument when the
+        // bucket is not one the store's shard serves: a store removes only what
+        // it holds.  `reason` is a policy layer's name for the removal and is
+        // logged, never acted on here: the store excludes an entry from a leaf
+        // only when the caller has already removed it.
         void erase(const Hash256& match_hash,
                    const std::vector<Hash256>* entry_ids,
                    EvictReason reason);
@@ -732,10 +974,11 @@ namespace dqvn
         // that gives it something to reclaim (M8/M14).
         //
         // Throws std::runtime_error for a named bucket that is damaged or that
-        // disagrees with the table, and for a leaf the rewrite does not
-        // reproduce.  A bucket the trigger selects that is damaged is skipped
-        // with a warning rather than aborting the pass, because a sync repairs
-        // it and an operator's `store-compact` should not stop at the first one.
+        // disagrees with the table, for a leaf the rewrite does not reproduce,
+        // and for a named bucket outside the store's shard.  A bucket the
+        // trigger selects that is damaged is skipped with a warning rather than
+        // aborting the pass, because a sync repairs it and an operator's
+        // `store-compact` should not stop at the first one.
         void compact(const std::vector<uint16_t>& buckets = {});
 
         // --- committing, checkpointing and replaying (8.2, T16c) ---
@@ -778,7 +1021,8 @@ namespace dqvn
         // What an operator command reports about the store (17, T27's
         // diagnostics).  It is built from the metadata array and never reads a
         // bucket file, so it is cheap; `records` counts entries, which is three
-        // times the one-sided submission count (section 4 of the document).
+        // times the one-sided submission count (section 4 of the document), and
+        // it covers the buckets the store's shard serves.
         struct TreeStats
         {
             uint64_t records = 0;
@@ -813,6 +1057,13 @@ namespace dqvn
             std::vector<Entry> entries; // in file order, which is arrival order
         };
         BucketFile read_bucket(uint16_t bucket) const;
+
+        // Read a bucket file of any store root: the body of read_bucket(), which
+        // is this store's own root, and of the import of another root's records
+        // (14.2 step 3).  `where` names the store in the log.
+        BucketFile read_bucket_at(const std::string& store_root,
+                                  uint16_t bucket,
+                                  const char* where) const;
 
         // The shared body of lookup() and contains(): the one bucket the match
         // hash names, the baseline and leaf checks of 9.1, and the entries,
@@ -930,8 +1181,88 @@ namespace dqvn
                                    const char* operation) const;
 
         // Fill the table with the empty tree: every value at every level is
-        // that level's empty-subtree hash.
-        void seed_empty();
+        // that level's empty-subtree hash.  `root_depth` is 0 for a store that
+        // serves the whole tree and the store's own depth otherwise, so the
+        // levels seeded are `root_depth`..kDepth and the levels above the shard
+        // root are not in the table at all (6.5).
+        void seed_empty(unsigned root_depth);
+
+        // --- the shard a store serves (6.5, 14, 15, T16f) ---
+
+        // (Re)allocate the node table for a shard at `root_depth` and seed it
+        // with the empty tree: 2^(kDepth - root_depth + 1) - 1 values, the
+        // interior nodes of levels root_depth..kDepth-1 first and the leaves of
+        // level kDepth last, which is the shard-relative level order of 6.5.
+        // The metadata array is indexed by bucket id and is not touched: it is
+        // the same 1 MiB for every shard.
+        void allocate_table(unsigned root_depth);
+
+        // How many values the node table of a store serving a shard at
+        // `root_depth` holds: 2^(kDepth - root_depth + 1) - 1, which is
+        // kValueCount for the whole tree (6.5, 8.1).  Throws
+        // std::invalid_argument for a depth past kDepth.
+        static uint32_t table_value_count(unsigned root_depth);
+
+        // The index in this store's table of the node at absolute position `pos`
+        // of `level`: the shard-relative index of 6.5,
+        // pos - first_position(level) + 2^(level - root_depth) - 1.  `level` must
+        // be at least root_depth() and `pos` inside the shard at that level; the
+        // callers check both before they get here, so this is arithmetic.
+        uint32_t table_index(unsigned level, uint32_t pos) const;
+
+        // The first absolute position at `level` that the store's shard covers,
+        // and the number of positions it covers there: 2^(level - root_depth).
+        // `level` must be at least root_depth() and at most kDepth.
+        uint32_t shard_first_position(unsigned level) const;
+        uint32_t shard_width(unsigned level) const;
+
+        // Whether `bucket` is one the store's shard serves (14.1, 6.5).  This is
+        // the test every read and write of a bucket passes on the way in, and
+        // the one that keeps a submission for another shard out of this root
+        // (14.3, DQ17).
+        bool in_shard(uint16_t bucket) const;
+
+        // Whether this store's shard is the whole tree: depth 0, mask 0 and
+        // value 0, which is what a store opened on a fresh root serves.
+        bool serves_whole_tree() const;
+
+        // Move the table to the shard `root_depth`/`shard_value` and recompute
+        // it: keep the leaf of every bucket whose leaf is not the empty-leaf
+        // constant, place it at its new shard-relative index, and recompute the
+        // interior nodes from the leaves up.  Every non-empty leaf must be in
+        // the new shard, which the caller has checked; a store that is empty
+        // needs no leaf work at all.  This is the memory operation of 15 step 1,
+        // and it is what carries a join's grown level set.  `operation` names
+        // the caller in the log.
+        void refit_table(unsigned root_depth, uint16_t shard_value, const char* operation);
+
+        // Check that `bitmask`'s set bits are contiguous from bit 15 down and
+        // that `value` sets no bit outside it, which is what makes the pair a
+        // shard of this tree rather than an arbitrary region (5.2, 14.1).
+        // `operation` names the caller in the log.  Throws
+        // std::invalid_argument, and logs the detail at error.
+        static void check_shard_mask(uint8_t root_depth,
+                                     uint16_t bitmask,
+                                     uint16_t value,
+                                     const char* operation);
+
+        // Refuse a bucket range the store's shard does not serve (14.3): a
+        // responder answers for its own shard only, so a range that reaches
+        // outside it is a request this store cannot answer rather than one it
+        // answers partially.  `operation` names the caller in the log.  Throws
+        // std::invalid_argument.
+        void check_shard_range(uint16_t bucket_start,
+                               uint16_t bucket_end,
+                               const char* operation) const;
+
+        // The buckets of `shard` that this store holds a record in, in ascending
+        // order, with the committed length of each file: what an export copies.
+        struct ShardBucket
+        {
+            uint16_t bucket = 0;
+            uint64_t byte_size = 0;
+        };
+        std::vector<ShardBucket> shard_buckets(const ShardMask& shard) const;
 
         // --- the checkpoint and the journal (8.2) ---
 
@@ -994,10 +1325,20 @@ namespace dqvn
         void write_checkpoint();
 
         // `nodes.dqvn` as the bytes of 8.2: the magic, the format version, the
-        // depth, the epoch, the interior node values in level order, one row
-        // per non-empty bucket in ascending bucket order, and a CRC32C over
-        // every byte before it.
+        // tree depth, the shard the file names, the epoch, the interior node
+        // values in level order, one row per non-empty bucket in ascending
+        // bucket order, and a CRC32C over every byte before it.  There is one
+        // layout: the shard is always named, and a store that serves the whole
+        // tree names the shard at depth 0 with an empty mask and an empty value.
         std::string checkpoint_bytes() const;
+
+        // The same bytes for a store serving `root_depth`/`shard_value`, taken
+        // from this store's table: the export of a shard writes a checkpoint
+        // naming the shard the fresh root will serve, whose node values are the
+        // ones this store already holds at those absolute positions (14.2 step
+        // 2, D2).  The shard must be one this store serves, so every value it
+        // asks for is in the table.
+        std::string checkpoint_bytes_for(unsigned root_depth, uint16_t shard_value) const;
 
         // Check the tree's own invariant 2 of 8.4: every interior node equals
         // node_hash of its children.  Checked before a checkpoint names the
@@ -1034,8 +1375,11 @@ namespace dqvn
         // Z[0..kDepth], the empty-subtree table of 6.3, built by the
         // constructor and cached here for the life of the store.
         std::array<Hash256, kDepth + 1> empty_table_;
-        std::vector<Hash256> values_;  // kValueCount values, level order (8.1)
-        std::vector<BucketMeta> meta_; // kBucketCount rows (8.1)
+        // The node table of the shard this store serves: 2^(kDepth -
+        // root_depth_ + 1) - 1 values in the shard-relative level order of 6.5,
+        // whose index 0 is the shard root (8.1).
+        std::vector<Hash256> values_;
+        std::vector<BucketMeta> meta_; // kBucketCount rows (8.1), indexed by bucket id
 
         // The single-writer lock of 19.1, held from open() until the store is
         // destroyed, so a second process fails to open the store rather than
@@ -1073,6 +1417,16 @@ namespace dqvn
         uint64_t epoch_ = 0;
         uint64_t journal_bytes_ = 0;
         uint64_t last_checkpoint_ = 0;
+
+        // The shard this store serves (6.5, 14): the depth of its root, the mask
+        // of the high bits that identify it and the value of those bits. A store
+        // opened on a fresh root -- and every M5 store -- serves the whole tree:
+        // depth 0, mask 0, value 0.  The checkpoint is where the three are made
+        // durable (8.2), so a restart serves the shard the last checkpoint named
+        // rather than the one before a split.
+        unsigned root_depth_ = 0;
+        uint16_t shard_bitmask_ = 0;
+        uint16_t shard_value_ = 0;
 
         // Diagnostics the operator commands report (TreeStats): tails
         // repaired before an append, buckets found damaged by a read, and
