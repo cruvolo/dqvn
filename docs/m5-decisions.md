@@ -79,9 +79,41 @@ When two submissions match, the node can validate more.
 
 Most of the work is in M14.
 
-At this point, just stop writing if the disk has less than X MiB free, or Y%
-free.  Also add an option to bound the total on-disk datastore to Z MiB.  Set
-by configuration values.  Fatal and shutdown when violated?  I think so.
+Original answer, superseded by the revision below: "At this point, just stop
+writing if the disk has less than X MiB free, or Y% free.  Also add an option to
+bound the total on-disk datastore to Z MiB.  Set by configuration values.  Fatal
+and shutdown when violated?  I think so."
+
+Revised 2026-12-12.  What M5 carries is the bounds that need no policy to be
+meaningful: the per-bucket entry cap (`node.maxEntriesPerBucket`, refused with
+`ERR_BUCKET_FULL`) and the per-peer sync budgets (`node.syncMaxBytes`,
+`node.syncMaxRecords`) that the sync handler enforces on the wire.
+
+The disk-space bounds are deferred to M8/M14, with the rest of the deletion
+policy:
+
+- With no eviction there is no answer for what a node should do at a bound.
+  Refusing writes only helps next to a way to reclaim space, so the bound and the
+  reclamation are one decision, and that decision is M14.
+- The three texts that described it disagreed: `docs/hash-storage.md` 7.3 said a
+  node below the free-space floor refuses to start, the original answer above said
+  fatal and shutdown, and `config-default.jsonc` said the node stops accepting new
+  entries and reports itself degraded.  A rule stated three ways is not specified.
+- Nothing implements it today, so deferring costs no rework.  M5 keeps the two
+  configuration keys (`node.storeMinFreeMiB`, `node.storeMaxBytes`) validated and
+  reserved, and no code reads them.
+
+`node.storeRetentionDays` is deferred with the same policy, not only its
+enforcement: the key, its `config-default.jsonc` default, its `networkParams`
+entry and the `NetworkParams::compare()` check of `docs/hash-storage.md` 16.6
+arrive together with the certificates that read it.  A key nothing consults, and
+a comparison for a field no M5 message carries, would be rules no test can state.
+
+When the bounds do land, `docs/hash-storage.md` 7.3 and 16.6 state the intended
+behavior: a store below the free-space floor or past the byte cap refuses new
+entries and reports itself `degraded` in discovery, fatal and legible rather than
+a silent degradation, with the protocol error a refused submission gets settled
+as part of that work.
 
 ## DQ10: Where does a client keep a per-callsign key?
 

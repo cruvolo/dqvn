@@ -6,7 +6,8 @@
 // docs/hash-storage.md sections 9.6, 16.5 and 19.2): what compaction reclaims and
 // what it refuses to rewrite, the trigger that selects buckets when it is called
 // without a list, and every shape of `erase()` -- one entry, every entry of a
-// match hash, the last entry of a bucket, and the requests that remove nothing.
+// match hash, the last entry of a bucket, the id of another match hash that
+// shares the bucket, and the requests that remove nothing.
 // Case E4 of the document's test plan (21.4) is the compaction that shrinks a
 // file and leaves the root alone, and E6 is the bucket that goes away with its
 // last entry.  The rest of 21.4 -- certificates, disqualifications, retention --
@@ -378,6 +379,7 @@ class HashTreeEvictSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testTriggerSkipsADamagedBucket);
     CPPUNIT_TEST(testEraseEveryEntryOfAMatchHash);
     CPPUNIT_TEST(testEraseNamedEntryIds);
+    CPPUNIT_TEST(testEraseNamedEntryIdsStayInTheNamedMatchHash);
     CPPUNIT_TEST(testEraseTheLastEntryOfABucket);
     CPPUNIT_TEST(testEraseThatRemovesNothing);
     CPPUNIT_TEST(testEraseRefusesDamage);
@@ -397,6 +399,7 @@ public:
     void testTriggerSkipsADamagedBucket();
     void testEraseEveryEntryOfAMatchHash();
     void testEraseNamedEntryIds();
+    void testEraseNamedEntryIdsStayInTheNamedMatchHash();
     void testEraseTheLastEntryOfABucket();
     void testEraseThatRemovesNothing();
     void testEraseRefusesDamage();
@@ -862,6 +865,60 @@ HashTreeEvictSuite::testEraseNamedEntryIds()
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), records[1].removed.size());
     CPPUNIT_ASSERT(records[1].removed[0] == second.entry_id);
     CPPUNIT_ASSERT_EQUAL(std::uint64_t(1), records[1].entry_count);
+}
+
+// 9.6: a named entry id is removed only from the match hash the caller names.  A
+// bucket holds many match hashes and the ids are looked up in that bucket, so an
+// id that is stored in the bucket under a neighbor's record must not reach the
+// neighbor's line: a sweep of one record cannot delete another record that
+// happens to share its bucket.
+void
+HashTreeEvictSuite::testEraseNamedEntryIdsStayInTheNamedMatchHash()
+{
+    const dqvn::Hash256 hash_a = hash_in_bucket(0x0e15, 0x01);
+    const dqvn::Hash256 hash_b = hash_in_bucket(0x0e15, 0x02);
+    const dqvn::Entry in_a = entry_of(hash_a, 0x01, 0, 1765000000);
+    const dqvn::Entry in_b = entry_of(hash_b, 0x02, 0, 1765000000);
+
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    std::vector<dqvn::HashTree::InsertOutcome> outcomes;
+    tree->insert_batch({in_a, in_b}, outcomes);
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), tree->bucket_meta(0x0e15).entry_count);
+    const std::string before = read_file(bucket_path(0x0e15));
+    const std::uint64_t epoch_before = tree->epoch();
+
+    // The other match hash's id, named against this one: nothing is removed, so
+    // nothing is rewritten and the epoch does not move.
+    const std::vector<dqvn::Hash256> other{in_b.entry_id};
+    tree->erase(hash_a, &other, dqvn::HashTree::EvictReason::kDisqualified);
+
+    CPPUNIT_ASSERT_EQUAL(before, read_file(bucket_path(0x0e15)));
+    CPPUNIT_ASSERT_EQUAL(epoch_before, tree->epoch());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), journal_records(store_root()).size());
+    CPPUNIT_ASSERT(tree->lookup(hash_a).found);
+    CPPUNIT_ASSERT(tree->lookup(hash_b).found);
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), tree->bucket_meta(0x0e15).entry_count);
+
+    // Both ids named against hash_a: the one that belongs to hash_a goes, the
+    // one that belongs to hash_b stays.
+    const std::vector<dqvn::Hash256> both{in_a.entry_id, in_b.entry_id};
+    tree->erase(hash_a, &both, dqvn::HashTree::EvictReason::kDisqualified);
+
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(1), tree->bucket_meta(0x0e15).entry_count);
+    const dqvn::HashTree::LookupResult a_found = tree->lookup(hash_a);
+    CPPUNIT_ASSERT(!a_found.found);
+    CPPUNIT_ASSERT(!a_found.damaged_bucket);
+    const dqvn::HashTree::LookupResult b_found = tree->lookup(hash_b);
+    CPPUNIT_ASSERT(b_found.found);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), b_found.entries.size());
+    CPPUNIT_ASSERT(b_found.entries[0].entry_id == in_b.entry_id);
+    CPPUNIT_ASSERT(tree->root() == root_of_only(in_b));
+
+    const std::vector<JournalRecordView> records = journal_records(store_root());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), records.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), records[1].removed.size());
+    CPPUNIT_ASSERT(records[1].removed[0] == in_a.entry_id);
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0e15), records[1].bucket);
 }
 
 // E6, 6.3 and 9.6: the last entry of a bucket does not leave a header-only file

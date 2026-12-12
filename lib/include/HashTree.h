@@ -937,7 +937,10 @@ namespace dqvn
         //
         // With `entry_ids` null every entry whose match hash is `match_hash` is
         // removed; otherwise the named entry ids are.  An id names its match
-        // hash (6.1), so the ids are looked up in `match_hash`'s bucket.
+        // hash (6.1), so the ids are looked up in `match_hash`'s bucket, and a
+        // named id whose line is under another match hash of that same bucket
+        // is left alone: the removal is confined to the match hash the caller
+        // named, so a sweep of one record cannot reach a neighbor's line.
         //
         // A bucket whose last entry goes away has its file deleted rather than
         // left as a header-only file, and its leaf becomes the empty-leaf

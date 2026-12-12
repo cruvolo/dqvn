@@ -3368,23 +3368,36 @@ HashTree::erase(const Hash256& match_hash,
     // The survivors and the ids the removal covers.  An id names its match
     // hash (6.1), so an id the caller named is looked up in the bucket that
     // hash names; a bucket holds many match hashes, and an id that is not
-    // there is simply not removed.  In M5 every stored entry is effective --
-    // there is no cutoff and no disqualification until M8/M14 -- so what is
-    // removed is exactly what was named.
+    // there is simply not removed.  A named id that is in the bucket but under
+    // *another* match hash is not removed either: the removal is confined to
+    // the match hash the caller named, so a policy sweep of one record cannot
+    // reach a neighbor's line in the same bucket (9.6).  In M5 every stored
+    // entry is effective -- there is no cutoff and no disqualification until
+    // M8/M14 -- so what is removed is exactly what was named.
     std::set<Hash256> named;
     if (entry_ids != nullptr)
         named.insert(entry_ids->begin(), entry_ids->end());
 
     std::vector<Entry> survivors;
     std::vector<Hash256> removed;
+    std::vector<Hash256> elsewhere;
     survivors.reserve(file.entries.size());
     for (const Entry& entry : file.entries) {
-        const bool erase_this = entry_ids == nullptr ? (entry.match_hash == match_hash)
-                                                     : (named.count(entry.entry_id) != 0);
-        if (erase_this)
+        if (entry.match_hash != match_hash) {
+            if (entry_ids != nullptr && named.count(entry.entry_id) != 0)
+                elsewhere.push_back(entry.entry_id);
+            survivors.push_back(entry);
+            continue;
+        }
+        if (entry_ids == nullptr || named.count(entry.entry_id) != 0)
             removed.push_back(entry.entry_id);
         else
             survivors.push_back(entry);
+    }
+    for (const Hash256& id : elsewhere) {
+        Log::trace() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                     << ": not erasing entry " << id.to_hex()
+                     << ": its line is under another match hash of the bucket";
     }
 
     if (removed.empty()) {
@@ -3392,7 +3405,10 @@ HashTree::erase(const Hash256& match_hash,
         // error: the policy layer may sweep a range that holds no such entry
         // (17).  Nothing is rewritten and no journal record is staged.
         Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
-                     << " holds none of the named entries, so nothing is erased";
+                     << " holds none of the named entries of " << match_hash.to_hex()
+                     << ", so nothing is erased ("
+                     << plural(elsewhere.size(), "named id belongs", "named ids belong")
+                     << " to another match hash of the bucket)";
         return;
     }
 

@@ -376,16 +376,22 @@ Blocks: `T18`, `T25`, `T20`.
 
 ### DQ9: Which anti-spam bounds land in M5?
 
-Decision: implement (iii) a free-space guard that stops accepting writes below
-`node.storeMinFreeMiB` and a configured total on-disk cap, fatal and legible when
-violated, and (iv) a bound on outstanding sync bytes per peer
-(`node.syncMaxBytes`, `node.syncMaxRecords`).  No automatic eviction runs in
-M5; the policy work is M8/M14 (section 16 of `docs/hash-storage.md`).
+Decision (revised 2026-12-12; the earlier answer kept the disk bounds in M5 and
+is superseded, see `docs/m5-decisions.md` DQ9): M5 implements (iv), the bound on
+outstanding sync bytes per peer (`node.syncMaxBytes`, `node.syncMaxRecords`), and
+the per-bucket entry cap (`node.maxEntriesPerBucket`, refused with
+`ERR_BUCKET_FULL`) that the store already carries.  The free-space guard and the
+total on-disk cap are deferred to M8/M14 with the rest of the deletion policy,
+because with no eviction there is nothing a bound could do but refuse writes
+forever, and because the three texts that described the guard disagreed about
+which of "refuse to start", "shut down" and "stop accepting writes" it means.
 
-A rate limit and a disk guard protect the node that is running M5 today without
-requiring the deletion machinery, which is not ready.  The age and size keys
-exist from the start so M14 can turn them on without a config change, and so a
-node operator can cap growth now if they choose to.
+The two configuration keys (`node.storeMinFreeMiB`, `node.storeMaxBytes`) stay:
+they are validated and reserved in M5, an operator can set them, and no code
+reads them until the policy lands.  `node.storeRetentionDays` is deferred with
+that policy as well: the key, its default, and its `networkParams` comparison
+arrive with the certificates that read it, since a key nothing consults would be
+a rule no test can state.
 
 Blocks: `T25`, `T32`, `T33`.
 
@@ -795,6 +801,12 @@ and the getters/setters follow the existing patterns:
 The two compaction triggers of `docs/hash-storage.md` 16.5 landed with T16d
 rather than here, because only compaction reads them: `node.compactionThreshold`
 (20, a percentage in 1-100) and `node.maxBucketBytes` (64 MiB).
+
+`node.storeRetentionDays` is deliberately not an M5 key: per the revised DQ9 it
+arrives with the eviction policy that reads it (M8/M14), together with its
+`networkParams` entry and comparison.  `node.storeMinFreeMiB` and
+`node.storeMaxBytes` do land here, validated and reserved, and no code reads
+them until that same policy lands.
 
 Tests in `lib/tests/test_config.cpp` cover defaults, override, and bad values.
 

@@ -58,7 +58,8 @@ range scanning) is confined to places that cannot change the observable set of r
   compaction, and sync. The policy machinery -- sections 16.2-16.4, 16.6-16.7 and all of 21.4
   -- is future M8 (trust) and M14 (anti-spam): the `dqnv/` files, eviction certificates,
   disqualifications, cutoff and `policyDigest` are designed here but not built in M5, and
-  automatic eviction is off (`storeRetentionDays` 0). Section 16.5 (compaction) is M5, because
+  automatic eviction is off: no cutoff exists in M5, and the retention and disk-space keys of
+  16.6 arrive with the policy that reads them. Section 16.5 (compaction) is M5, because
   it also reclaims torn tails and uncommitted appends, not only evicted entries. Section 21.6
   (shard split and join) is future Release 2.0. Every mention of a certificate, cutoff or
   policy digest is marked **M8/M14**, and every sharding exercise **2.0**.
@@ -553,9 +554,17 @@ read from `msg`, local facts are only ever `submitted`, and no record comparison
 - The store does not follow symlinks when creating or opening a bucket file (`O_NOFOLLOW`
   where the platform has it), so a local attacker cannot redirect a write. This is about
   write integrity, not secrecy.
-- The node refuses to start if the store root is not writable, or if free space is below
-  `node.storeMinFreeMiB` (DQ9); both are fatal and legible, and neither silently degrades to
-  memory-only operation.
+- The node refuses to start if the store root is not writable; that is fatal and legible, and
+  it never silently degrades to memory-only operation.
+- The disk-space bounds are **M8/M14**, and M5 implements neither. `node.storeMinFreeMiB` and
+  `node.storeMaxBytes` exist as configuration keys from the start so an operator can set them
+  and so M14 turns them on without a config change, but nothing reads them yet: with no
+  eviction there is no answer for what the node should do when it reaches a bound, because
+  refusing writes only makes sense next to a way to reclaim space. When the bounds land they
+  are the local-policy path of 16.6: a store below the free-space floor refuses new entries,
+  and one past the byte cap refuses them and reports itself `degraded`, both fatal and legible
+  rather than a silent degradation. The behavior they will have, and the protocol error a
+  refused submission gets, are settled with the rest of the policy layer.
 
 ## 8. In-memory model and consistency with disk
 
@@ -966,6 +975,13 @@ effective set is empty is deleted rather than left as a header-only file, and it
 the empty constant. `apply_certificate`, `apply_disqualification`, `publish_eviction` and the
 local-policy path all call it; none of them has its own removal code. See 16.5 for the crash
 rules and 19.2 for the recovery rows.
+
+The removal is confined to `matchHash`. A bucket holds many match hashes, and the named ids are
+looked up in that bucket rather than at a store-wide index, so an id is removed only when its
+line is under the match hash the caller named: a named id that is stored in the same bucket
+under *another* match hash is left alone, which is what keeps a sweep of one record from
+deleting a record it was never aimed at. An id the caller names that the bucket does not hold
+at all is not removed either.
 
 What it refuses, because the removal is computed from the lines the file holds: a bucket whose
 file cannot be parsed, one whose file is missing while the table says it held entries, and one
@@ -1511,7 +1527,8 @@ because `proposal.md` constraint 13 requires untrusted QSOs to be expired and pu
 design goal is that deletion is bounded, safe, and convergent, without a central authority.
 M5 implements the mutable tree, the per-bucket leaf recompute, `erase()` (9.6) and compaction
 (16.5), but none of the *policy*: no certificate is published or accepted, no disqualification
-is honored, and `storeRetentionDays` is 0, which keeps every policy path inert. M8/M14 are
+is honored, no cutoff exists, and the retention and disk-space keys of 16.6 land with the
+policy that reads them, which keeps every policy path inert. M8/M14 are
 then a policy layer over an existing mechanism, not a storage rewrite.
 
 ### 16.1 Three kinds of deletion
@@ -1720,6 +1737,11 @@ needed and specified here:
 Without a bound, "deletion is allowed" is a loophole for denial of service in the other
 direction: a peer could claim everything is spam. The bounds:
 
+- All four bounds below are **M8/M14**, and M5 implements none of them: it holds the two
+  configuration keys, validated and reserved. What M5 does carry is the refusal a full bucket
+  gets (`ERR_BUCKET_FULL`, 11), which the store implements, and the per-peer sync budgets
+  `node.syncMaxRecords` and `node.syncMaxBytes`, which the sync handler (T32) enforces on the
+  wire; those two are the bounds the milestone's own DQ9 answer settles.
 - The retention is a configuration value, not a per-node whim, and is published in the node's
   `networkParams` as `storeRetentionDays` so two peers agree on it before sync. Because
   `protocol.md` says unknown `networkParams` fields are ignored, this needs a matching check in
@@ -1728,7 +1750,10 @@ direction: a peer could claim everything is spam. The bounds:
   node publishes a certificate; because the cutoff is shared, it is a network-wide setting
   rather than a local one, and a zero-retention node cannot sync with an evicting network (its
   peers would sweep it through certificates it refuses, so the roots could never agree). The
-  default is zero, which keeps the feature off until the network decides to turn it on.
+  default is zero, which keeps the feature off until the network decides to turn it on. The key
+  lands with the certificates that read it, not in M5: a key nothing consults, and a
+  `NetworkParams::compare()` rule for a field no M5 message carries, would be a rule no test
+  could state.
 - A certificate can only evict what is already past the retention floor (16.2), so the
   strongest certificate a hostile node can publish removes what the network had already agreed
   to remove; it cannot reach a fresh record.
@@ -1737,7 +1762,8 @@ direction: a peer could claim everything is spam. The bounds:
 - Local policy deletion of data the network still considers valid is allowed only to keep the
   node under `node.storeMaxBytes`; it is logged with counts and entry ids, and the node reports
   itself as `degraded` in discovery so peers do not treat its summary as authoritative for
-  repairs. A degraded node is repaired by sync when the pressure clears.
+  repairs. A degraded node is repaired by sync when the pressure clears. The guard's own
+  behavior is 7.3: the keys exist in M5, and the enforcement arrives with this policy layer.
 
 ### 16.7 Does deletion break the "hashes authenticate" claim?
 
@@ -2394,11 +2420,17 @@ proposals for review, not edits made to those files:
   `node.bucketIndexCacheMiB` (64), `node.maxEntriesPerBucket` (1000000),
   `node.compactionThreshold` (20, a percentage), `node.maxBucketBytes` (64 MiB),
   `node.checkpointJournalMiB` (16), `node.checkpointIntervalSec` (300),
-  `node.syncMaxBuckets` (512), and the ones the plan already names (`node.storeRetentionDays`,
-  `node.storeMinFreeMiB`, `node.syncMaxRecords`, `node.syncMaxBytes`). Each needs a default in
+  `node.syncMaxBuckets` (512), and the ones the plan already names (`node.storeMinFreeMiB`,
+  `node.syncMaxRecords`, `node.syncMaxBytes`). Each needs a default in
   `config-default.jsonc` and a test in `test_config.cpp`, per the plan's own rule.
-  `storeRetentionDays` also goes into `networkParams` with a `compare()` check (16.6), which is
-  a `NetworkParams.cpp` change as well as a config one.
+  `node.storeMinFreeMiB` and `node.storeMaxBytes` are validated and reserved in M5 and read by
+  nothing until the policy layer of 16.6 lands (7.3); they are keys an operator can set today
+  and the enforcement arrives with M8/M14.
+- **`storeRetentionDays` is a policy key, not an M5 one.** Its config default, its
+  `networkParams` entry and the `compare()` check of 16.6 arrive together with the
+  certificates that read it (M8/M14), because a key nothing consults and a comparison for a
+  field no M5 message carries are rules no test can state. M5's submission path has no cutoff
+  check for it to drive (9.4 step 3 is M8/M14).
 - **No change** to the submission path (T25/T26), the client path (T29-T31) or the protocol
   frame rules. They store and fetch entries (7.2) and the `qsoSubmission_v1` wire message is
   untouched. The behavioral additions are the cutoff and disqualification checks in the
