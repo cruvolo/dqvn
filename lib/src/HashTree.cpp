@@ -15,6 +15,8 @@
 
 #include <crypto/Sha256.h>
 
+#include <boost/crc.hpp>
+
 #include <openssl/err.h>
 #include <openssl/rand.h>
 
@@ -35,6 +37,23 @@ namespace
     // Field values in the hashes that follow are big-endian (network byte
     // order) everywhere in the store, so a value has one encoding on disk, in
     // memory and in a hash input.
+    //
+    // The `append_be*` functions below shift a value out one byte at a time and
+    // the `read_be*` functions shift it back in, and that is what makes the
+    // encoding independent of the host's byte order: `value >> 8` and
+    // `value & 0xff` are defined on the value, not on how it is laid out in
+    // memory, so a big-endian machine writes and reads exactly the bytes a
+    // little-endian one does.  There is deliberately no `ntohl`/`htonl`-style
+    // conversion here, and so nothing for Platform to abstract: those convert a
+    // word that is already in host order in memory, which is the very thing this
+    // avoids (they would also need a 64-bit variant that neither POSIX nor
+    // Windows provides).  The corresponding rule for anyone extending this file
+    // is that no integer may ever be moved to or from a file with a `memcpy`, a
+    // union or a `reinterpret_cast`: on a little-endian machine that looks
+    // identical to the code here, and on a big-endian one it writes the bytes
+    // reversed.  A change that broke this would pass every test on the CI hosts,
+    // which are all little-endian, so it is a rule to hold by inspection as well
+    // as by test.
 
     void
     append_literal(std::vector<uint8_t>& out, const char* text)
@@ -390,6 +409,266 @@ namespace
         return value;
     }
 
+    uint16_t
+    read_be16(const std::string& text, std::size_t offset)
+    {
+        const uint16_t high = static_cast<uint8_t>(text[offset]);
+        const uint16_t low = static_cast<uint8_t>(text[offset + 1]);
+        return static_cast<uint16_t>((high << 8) | low);
+    }
+
+    uint64_t
+    read_be64(const std::string& text, std::size_t offset)
+    {
+        uint64_t value = 0;
+        for (std::size_t i = 0; i < 8; ++i) {
+            value = (value << 8) |
+                    static_cast<uint8_t>(text[offset + i]);
+        }
+        return value;
+    }
+
+    // The 32 bytes at `offset` as a value.  Every caller has already checked
+    // that the bytes are there, and every one is reading a hash out of a file
+    // the store itself wrote, where the only way to disagree is corruption.
+    dqvn::Hash256
+    hash_at(const std::string& text, std::size_t offset)
+    {
+        const std::vector<uint8_t> bytes(text.begin() + static_cast<std::ptrdiff_t>(offset),
+                                         text.begin() +
+                                             static_cast<std::ptrdiff_t>(offset) +
+                                             static_cast<std::ptrdiff_t>(dqvn::Hash256::kSize));
+        return dqvn::Hash256::from_bytes(bytes);
+    }
+
+    // CRC32C (Castagnoli), the checksum the checkpoint and every journal record
+    // carry (7, 8.2).  The parameters are the standard ones: the polynomial in
+    // its normal form with the input and the remainder reflected, which is the
+    // value a hardware crc32c instruction or any standard Castagnoli
+    // implementation of the same bytes gives.  Boost is used rather than a
+    // hand-rolled table so there is one implementation rather than one per
+    // caller.
+    uint32_t
+    crc32c(const void* data, std::size_t length)
+    {
+        boost::crc_optimal<32, 0x1EDC6F41, 0xFFFFFFFF, 0xFFFFFFFF, true, true> crc;
+        crc.process_bytes(data, length);
+        return static_cast<uint32_t>(crc.checksum());
+    }
+
+    // The byte layout of the checkpoint, `nodes.dqvn` (8.2):
+    //
+    //     char[8] magic "DQVNTREE" | u32 version | u32 depth | u64 epoch
+    //     u64 nodeCount | nodeCount * 32 bytes of node values, level order
+    //     u64 bucketCount
+    //     bucketCount * { u16 bucket | u64 committedBytes | u64 entryCount
+    //                   | u32 flags | 32 bytes leafDigest }
+    //     u32 crc32c over every byte above
+    //
+    // `nodeCount` is the interior nodes only -- levels 0 to kDepth - 1 in the
+    // level order of the in-memory table (8.1) -- so it is 2^kDepth - 1 for an
+    // unsharded store.  A leaf lives in its bucket's row instead, and a bucket
+    // with no row is empty, whose value is the constant of 6.3: that is what
+    // keeps the file proportional to the records rather than to the key space.
+    // A sharded node's checkpoint would hold only its own levels (23, item 7);
+    // this build writes the unsharded table and refuses any other node count.
+    // Every integer in the file is big-endian, as everywhere in the store.
+    constexpr char kCheckpointMagic[] = "DQVNTREE";
+    constexpr std::size_t kCheckpointMagicLength = 8;
+    constexpr std::size_t kCheckpointHeaderSize = kCheckpointMagicLength + 4 + 4 + 8 + 8;
+    constexpr std::size_t kCheckpointRowSize = 2 + 8 + 8 + 4 + dqvn::Hash256::kSize;
+
+    // The byte layout of one journal record (8.2):
+    //
+    //     u32 length | u64 epoch | u16 bucket | u64 entryCount
+    //     | u64 committedBytes | u64 seal | 32 bytes leafDigest
+    //     | u32 delCount | delCount * 32 bytes
+    //     | u32 addCount | addCount * 32 bytes
+    //     | u32 updCount | updCount * 32 bytes
+    //     | u32 crc32c
+    //
+    // `length` counts the body that follows it, and the CRC covers the length
+    // field and the body, so a record whose length field is itself corrupt
+    // fails the check rather than sending a reader to the wrong offset.  That
+    // is a departure from the document's sketch, which leaves the two open; it
+    // is recorded in section 8.2 of docs/hash-storage.md.
+    constexpr std::size_t kJournalBodyFixed =
+        8 + 2 + 8 + 8 + 8 + dqvn::Hash256::kSize + 4 + 4 + 4;
+
+    // The bytes of one record, ready to append to the journal.  The caller
+    // stages a batch's records and writes them together, after the bucket
+    // appends they describe (8.2).
+    std::string
+    journal_record_bytes(uint64_t epoch,
+                         uint16_t bucket,
+                         uint64_t entry_count,
+                         uint64_t committed_bytes,
+                         uint64_t seal,
+                         const dqvn::Hash256& leaf,
+                         const std::vector<dqvn::Hash256>& removed,
+                         const std::vector<dqvn::Hash256>& added,
+                         const std::vector<dqvn::Hash256>& updated)
+    {
+        std::vector<uint8_t> body;
+        body.reserve(kJournalBodyFixed +
+                     32 * (removed.size() + added.size() + updated.size()));
+        append_be64(body, epoch);
+        append_be16(body, bucket);
+        append_be64(body, entry_count);
+        append_be64(body, committed_bytes);
+        append_be64(body, seal);
+        append_hash(body, leaf);
+        append_be32(body, static_cast<uint32_t>(removed.size()));
+        for (const dqvn::Hash256& id : removed)
+            append_hash(body, id);
+        append_be32(body, static_cast<uint32_t>(added.size()));
+        for (const dqvn::Hash256& id : added)
+            append_hash(body, id);
+        append_be32(body, static_cast<uint32_t>(updated.size()));
+        for (const dqvn::Hash256& id : updated)
+            append_hash(body, id);
+
+        std::vector<uint8_t> record;
+        record.reserve(body.size() + 8);
+        append_be32(record, static_cast<uint32_t>(body.size()));
+        record.insert(record.end(), body.begin(), body.end());
+        append_be32(record, crc32c(record.data(), record.size()));
+        return std::string(record.begin(), record.end());
+    }
+
+    // One journal record as replay reads it.  It is what the store needs to put
+    // the table back where the file left it: the bucket, the length its file
+    // ended at, the count, and the leaf digest.  The id lists are kept for the
+    // diagnostics a `verify --deep` or a compaction report wants (8.2), and the
+    // seal for the compaction replay of 16.5 (T16d); replay itself trusts the
+    // digest.
+    struct JournalRecord
+    {
+        uint64_t epoch = 0;
+        uint16_t bucket = 0;
+        uint64_t entry_count = 0;
+        uint64_t committed_bytes = 0;
+        uint64_t seal = 0;
+        dqvn::Hash256 leaf;
+        std::vector<dqvn::Hash256> removed;
+        std::vector<dqvn::Hash256> added;
+        std::vector<dqvn::Hash256> updated;
+    };
+
+    // What a pass over the journal file found: the records that are intact, the
+    // length of the file that holds them, and whether what follows is a torn
+    // final record (cut it back) or a record that is bad but not final (the
+    // journal cannot be trusted at all, 8.2).
+    struct JournalParse
+    {
+        std::vector<JournalRecord> records;
+        uint64_t usable_bytes = 0;
+        bool torn_tail = false;
+        bool corrupt = false;
+        std::string why;
+    };
+
+    // One record's body, which is `length` bytes long and starts four bytes
+    // after `offset`.  Returns false when the fields do not describe the body
+    // they are in, which is corruption of the same kind as a bad CRC: the three
+    // id counts must consume it exactly.
+    bool
+    parse_journal_body(const std::string& text,
+                       std::size_t offset,
+                       uint32_t length,
+                       JournalRecord& record)
+    {
+        std::size_t position = offset + 4;
+        record.epoch = read_be64(text, position);
+        position += 8;
+        record.bucket = read_be16(text, position);
+        position += 2;
+        record.entry_count = read_be64(text, position);
+        position += 8;
+        if (record.entry_count > 0xffffffffu)
+            return false;
+        record.committed_bytes = read_be64(text, position);
+        position += 8;
+        record.seal = read_be64(text, position);
+        position += 8;
+        record.leaf = hash_at(text, position);
+        position += dqvn::Hash256::kSize;
+
+        std::vector<dqvn::Hash256>* const lists[3] = {&record.removed, &record.added,
+                                                     &record.updated};
+        for (std::vector<dqvn::Hash256>* const list : lists) {
+            const uint32_t count = read_be32(text, position);
+            position += 4;
+            // The count is bounded by what is left, so a count that overruns the
+            // body is a malformed record rather than an allocation of whatever
+            // the bytes happen to say.
+            if (count > (offset + 4 + length - position) / dqvn::Hash256::kSize)
+                return false;
+            for (uint32_t i = 0; i < count; ++i) {
+                list->push_back(hash_at(text, position));
+                position += dqvn::Hash256::kSize;
+            }
+        }
+        return position == offset + 4 + length;
+    }
+
+    JournalParse
+    parse_journal(const std::string& text)
+    {
+        JournalParse result;
+        std::size_t offset = 0;
+        while (offset < text.size()) {
+            // The smallest possible record is a body with no ids.  Anything
+            // shorter than one, or a length that reaches past the file, is the
+            // end of the usable part of it rather than a record to interpret.
+            if (text.size() - offset < 4 + kJournalBodyFixed + 4) {
+                result.torn_tail = true;
+                result.why = std::to_string(text.size() - offset) +
+                             " bytes at byte " + std::to_string(offset) +
+                             " are too short for a record";
+                break;
+            }
+            const uint32_t length = read_be32(text, offset);
+            if (length < kJournalBodyFixed || length > text.size() - offset - 8) {
+                result.torn_tail = true;
+                result.why = "the record at byte " + std::to_string(offset) +
+                             " declares a body of " + std::to_string(length) +
+                             " bytes, which no record can have there";
+                break;
+            }
+
+            const std::size_t end = offset + 4 + length + 4;
+            const uint32_t stored_crc = read_be32(text, end - 4);
+            const uint32_t actual_crc = crc32c(text.data() + offset, 4 + length);
+            JournalRecord record;
+            const bool body_ok = parse_journal_body(text, offset, length, record);
+            if (stored_crc != actual_crc || !body_ok) {
+                // A record that ends the file is the torn tail a crash mid-write
+                // leaves.  One with more records after it cannot be cut back to,
+                // because it can no longer be told from a record that was valid
+                // when written and was corrupted later (8.2).
+                if (end == text.size()) {
+                    result.torn_tail = true;
+                    result.why = "the final record at byte " + std::to_string(offset) +
+                                 (stored_crc != actual_crc ? " has a bad CRC" :
+                                                             " does not describe its body");
+                } else {
+                    result.corrupt = true;
+                    result.why = "the record at byte " + std::to_string(offset) +
+                                 (stored_crc != actual_crc ? " has a bad CRC" :
+                                                             " does not describe its body") +
+                                 ", and it is not the last record";
+                }
+                break;
+            }
+
+            result.records.push_back(record);
+            offset = end;
+        }
+        result.usable_bytes = offset;
+        return result;
+    }
+
     // Write meta.dqvn for a store being created.  The file goes to tmp/ and is
     // renamed into place, so a crash mid-write leaves no meta.dqvn at all
     // rather than a half-written one the next open would refuse; tmp/ is on the
@@ -595,15 +874,70 @@ HashTree::open(const std::string& store_root, const config::Config& cfg)
     tree->writer_lock_ = std::move(writer_lock);
     tree->max_entries_per_bucket_ =
         static_cast<uint32_t>(cfg.node_max_entries_per_bucket());
+    // The two checkpoint keys of 8.2, held in the units this code compares in.
+    // The configuration documents both as at least 1 and this clamps rather than
+    // trusting it, because a zero byte budget would checkpoint on every commit.
+    tree->checkpoint_journal_bytes_ =
+        static_cast<uint64_t>(std::max(1, cfg.node_checkpoint_journal_mib())) * 1024 * 1024;
+    tree->checkpoint_interval_sec_ =
+        static_cast<uint64_t>(std::max(1, cfg.node_checkpoint_interval_sec()));
     Log::debug() << "HashTree: " << store_root << ": node.maxEntriesPerBucket = "
-                 << tree->max_entries_per_bucket_;
+                 << tree->max_entries_per_bucket_ << ", node.checkpointJournalMiB = "
+                 << cfg.node_checkpoint_journal_mib() << ", node.checkpointIntervalSec = "
+                 << cfg.node_checkpoint_interval_sec();
 
-    // Until T16c reads a checkpoint, the files are the only record of what is
-    // stored, so the table is rebuilt from them (8.3).
-    tree->rescan_buckets();
+    // The journal handle is open for the life of the store: a commit appends
+    // through it, a checkpoint truncates it, and a start reads it back (8.2).
+    tree->journal_ = Platform::instance().open_for_append(
+        (std::filesystem::path(store_root) / "journal.dqvn").string());
+
+    // A crashed checkpoint or compaction leaves its temp file in tmp/; it is
+    // harmless, and this is where it is removed, once the lock above says no
+    // other process can be using it (7).
+    tree->remove_stray_temp_files();
+
+    // 8.2 and 8.3, in order: the checkpoint, then the journal on top of it, then
+    // the bucket files, which are the authority on which entries exist.
+    const bool checkpoint_loaded = tree->load_checkpoint();
+    bool table_stands = false;
+    if (checkpoint_loaded) {
+        table_stands = tree->replay_journal(tree->epoch_);
+    } else {
+        // A journal without the checkpoint it was written against describes
+        // deltas from a state this store does not have, so it is discarded and
+        // the table comes from the files instead (8.3).  A store that has never
+        // been checkpointed has no journal to discard: that is an ordinary first
+        // start, not a repair.
+        const uint64_t discarded = tree->journal_->size();
+        if (discarded > 0) {
+            Log::warn() << "HashTree: " << store_root << ": there is no checkpoint to replay the "
+                        << discarded << " bytes of journal.dqvn against, so the journal is "
+                        << "discarded and the table is rebuilt from the bucket files";
+            ++tree->repaired_journals_;
+        } else {
+            Log::debug() << "HashTree: " << store_root
+                         << ": there is neither a checkpoint nor a journal, so the bucket files "
+                            "are the record of what is stored";
+        }
+        tree->truncate_journal();
+    }
+    const uint64_t rebuilt = tree->reconcile_bucket_files(!table_stands);
+
+    // A table rebuilt from the files is not what the checkpoint on disk
+    // describes, so write one: without it every start repeats the scan.  The
+    // checkpoint's own rule fsyncs the buckets it names first, which is what
+    // puts the lines a replay or a rebuild learned about on stable storage
+    // (8.2).
+    if (rebuilt > 0) {
+        Log::info() << "HashTree: " << store_root << ": rebuilt " << rebuilt
+                    << " bucket(s) from their files, taking a checkpoint";
+        tree->write_checkpoint();
+    }
+    tree->last_checkpoint_ = static_cast<uint64_t>(now());
 
     Log::info() << "HashTree: opened " << store_root << " at depth " << kDepth << ", root "
-                << tree->root().to_hex();
+                << tree->root().to_hex() << ", epoch " << tree->epoch_ << ", journal "
+                << tree->journal_bytes_ << " bytes";
     return tree;
 }
 
@@ -1080,14 +1414,21 @@ HashTree::set_bucket_state(uint16_t bucket,
     set_leaf(bucket, entries.empty() ? empty_leaf() : leaf_digest(bucket, leaf_entries_of(entries)));
 }
 
-void
-HashTree::rescan_buckets()
+uint64_t
+HashTree::reconcile_bucket_files(bool read_all)
 {
     const std::filesystem::path buckets_dir = std::filesystem::path(store_root_) / "buckets";
     std::error_code ec;
-    if (!std::filesystem::exists(buckets_dir, ec))
-        return;
+    if (!std::filesystem::exists(buckets_dir, ec)) {
+        Log::debug() << "HashTree: " << store_root_ << ": there is no "
+                     << buckets_dir.string() << " yet, so the store is empty";
+        return 0;
+    }
 
+    // Which buckets have a file, so the pass below can tell a bucket the table
+    // knows from one whose file went away.
+    std::vector<uint8_t> seen(kBucketCount, 0);
+    uint64_t rebuilt = 0;
     uint64_t bucket_count = 0;
     uint64_t record_count = 0;
     std::error_code walk_error;
@@ -1111,6 +1452,24 @@ HashTree::rescan_buckets()
                         << ": not a bucket file path";
             continue;
         }
+        seen[bucket] = 1;
+
+        // The cheap half of the baseline check of 8.3: a file whose length is
+        // still the committed length the table holds is the file the table
+        // describes, so it is not read at all.  That is what makes a restart a
+        // directory walk plus a short journal replay rather than a scan of the
+        // whole store.
+        if (!read_all) {
+            std::error_code size_error;
+            const uint64_t raw = std::filesystem::file_size(item->path(), size_error);
+            if (!size_error && raw == meta_[bucket].byte_size) {
+                Log::trace() << "HashTree: " << store_root_ << ": bucket "
+                             << bucket_hex(bucket) << ": " << raw
+                             << " bytes, the length the table holds";
+                ++bucket_count;
+                continue;
+            }
+        }
 
         const BucketFile file = read_bucket(bucket);
         if (file.damaged) {
@@ -1120,19 +1479,65 @@ HashTree::rescan_buckets()
                          << " is damaged: " << file.why_damaged;
             continue;
         }
-        set_bucket_state(bucket, file.usable_bytes, file.entries, 0);
+        if (!read_all && file.usable_bytes == meta_[bucket].byte_size) {
+            // The file is longer than its baseline only past the last line: a
+            // crash mid-append.  Readers stop at the last line and the next
+            // append cuts the partial one back (9.4), so the table stands and
+            // this is not damage (8.4).
+            meta_[bucket].flags |= kBucketTornTail;
+            Log::warn() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                        << ": " << (file.raw_bytes - file.usable_bytes)
+                        << " bytes past the last line, ignored by readers and cut back by the "
+                           "next append";
+            ++bucket_count;
+            continue;
+        }
+
+        // The file is the authority on which entries exist (8.3), so the table
+        // row is rebuilt from it: a longer file is an append whose journal
+        // record never landed, and a shorter one a compaction whose record
+        // never landed.  The bucket is marked dirty because the checkpoint that
+        // next names it has to fsync it first (8.2).
+        const char* const why =
+            read_all
+                ? "the table has no checkpoint to trust"
+                : (file.raw_bytes > file.usable_bytes ? "its file is longer than the baseline"
+                                                      : "its file is shorter than the baseline");
+        set_bucket_state(bucket, file.usable_bytes, file.entries,
+                         kBucketDirty | (file.raw_bytes > file.usable_bytes ? kBucketTornTail
+                                                                            : 0));
+        ++rebuilt;
         ++bucket_count;
         record_count += file.entries.size();
-        Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
-                     << ": table rebuilt from "
-                     << plural(file.entries.size(), "entry", "entries") << " in "
-                     << file.usable_bytes << " bytes, leaf " << value(kDepth, bucket).to_hex()
-                     << ", flags " << meta_[bucket].flags;
+        Log::warn() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                    << ": rebuilt the table row from its file (" << why << "): "
+                    << plural(file.entries.size(), "entry", "entries") << " in "
+                    << file.usable_bytes << " bytes, leaf " << value(kDepth, bucket).to_hex()
+                    << ", flags " << meta_[bucket].flags;
     }
-    Log::debug() << "HashTree: " << store_root_ << ": rescan read "
-                 << plural(bucket_count, "bucket", "buckets") << " holding "
+
+    // A bucket the table says held entries whose file is gone is damage rather
+    // than an empty bucket: the missing file cannot be read as "empty" when the
+    // leaf the table holds is not the empty-leaf constant (8.3).  It is left for
+    // a sync repair and reported by lookup() as damaged (9.1).
+    for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
+        if (seen[bucket] != 0 || meta_[bucket].byte_size == 0)
+            continue;
+        meta_[bucket].flags |= kBucketDamaged;
+        ++damaged_buckets_;
+        Log::error() << "HashTree: " << store_root_ << ": bucket "
+                     << bucket_hex(static_cast<uint16_t>(bucket))
+                     << ": the file is missing but the table says it holds "
+                     << plural(meta_[bucket].entry_count, "entry", "entries") << " in "
+                     << meta_[bucket].byte_size << " bytes";
+    }
+
+    Log::debug() << "HashTree: " << store_root_ << ": reconciled "
+                 << plural(bucket_count, "bucket", "buckets") << " with the table, "
+                 << plural(rebuilt, "row rebuilt", "rows rebuilt") << " around "
                  << plural(record_count, "entry", "entries") << ", "
                  << plural(damaged_buckets_, "damaged bucket", "damaged buckets");
+    return rebuilt;
 }
 
 HashTree::LookupResult
@@ -1164,8 +1569,23 @@ HashTree::scan(const Hash256& match_hash, const char* operation, bool collect) c
                      << " is damaged: " << file.why_damaged;
         return result;
     }
-    if (!file.exists)
+    if (!file.exists) {
+        // A bucket the table says held entries whose file is gone is damage,
+        // not an empty bucket: the absence of a file cannot be read as "empty"
+        // when the table's leaf for it is not the empty-leaf constant (8.3).
+        // A bucket that never had a file is an empty bucket and is not_found
+        // (6.3).
+        const BucketMeta& missing = meta_[bucket];
+        if (missing.byte_size != 0) {
+            result.damaged_bucket = true;
+            Log::error() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                         << ": the file is missing but the table says it holds "
+                         << plural(missing.entry_count, "entry", "entries") << " in "
+                         << missing.byte_size << " bytes";
+            return result;
+        }
         return result;  // not_found: an absent file and an empty bucket are one answer (6.3)
+    }
 
     // The baseline and leaf checks of 9.1: the file must be the length the
     // table says, and its lines must hash to the leaf the table holds.  A
@@ -1297,6 +1717,13 @@ HashTree::insert_batch(const std::vector<Entry>& entries,
     for (const std::pair<const uint16_t, std::vector<std::size_t>>& group : by_bucket)
         apply_bucket(group.first, group.second, entries, outcomes);
 
+    // The commit: every bucket file of the batch is written before any of the
+    // batch's journal records is, and the records go to the journal in one
+    // append.  That ordering is what makes a crash mid-batch something the
+    // baseline check of 8.3 repairs -- the files are ahead of the journal, not
+    // behind it (8.2, 9.5).
+    flush();
+
     // One line for the whole batch, so a caller that logs a submission does not
     // have to read the per-bucket lines to find out what happened.
     std::size_t stored = 0;
@@ -1360,6 +1787,12 @@ HashTree::apply_bucket(uint16_t bucket,
 
     std::vector<Entry> result = file.entries;
     std::vector<std::string> appended;
+    // The ids the journal record of this bucket carries: what was added and
+    // whose stored copy was replaced.  The record is staged, not written, so
+    // the whole batch's records go to the journal after every bucket file of
+    // the batch has been written (8.2).
+    std::vector<Hash256> added_ids;
+    std::vector<Hash256> updated_ids;
     bool rewrite = false;
     for (std::size_t index : indices) {
         const Entry& incoming = entries[index];
@@ -1385,6 +1818,7 @@ HashTree::apply_bucket(uint16_t bucket,
             // The receipt time is this node's own, never the sender's (7.2).
             added.submitted = static_cast<uint64_t>(now());
             appended.push_back(added.to_line());
+            added_ids.push_back(added.entry_id);
             result.push_back(added);
             Log::trace() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
                          << ": entry " << incoming.entry_id.to_hex() << " is "
@@ -1414,6 +1848,7 @@ HashTree::apply_bucket(uint16_t bucket,
         replaced.submitted = previous.submitted;
         previous = replaced;
         rewrite = true;
+        updated_ids.push_back(incoming.entry_id);
         outcomes[index].kind = InsertOutcome::kUpdated;
         Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
                      << ": entry " << incoming.entry_id.to_hex()
@@ -1431,6 +1866,11 @@ HashTree::apply_bucket(uint16_t bucket,
     }
 
     uint64_t committed_bytes = 0;
+    // The seal the file ends up carrying: an append leaves the header's alone,
+    // a rewrite gives it a new one (7.1).  The journal record carries it, which
+    // is what lets a later compaction replay tell whether the rename it
+    // expected happened (16.5, T16d).
+    uint64_t seal = file.seal;
     if (file.exists && !rewrite) {
         // A pure append, through the file the store already knows.  The
         // bucket's own lock is held while it is written (9.4 step 4); the
@@ -1477,7 +1917,7 @@ HashTree::apply_bucket(uint16_t bucket,
         // fail on Windows), and the process that holds writer.lock is the only
         // writer there can be.  T16d revisits this for compaction, whose window
         // is longer.
-        const uint64_t seal = new_seal();
+        seal = new_seal();
         const Hash256 leaf =
             result.empty() ? empty_leaf() : leaf_digest(bucket, leaf_entries_of(result));
         std::string text =
@@ -1489,6 +1929,8 @@ HashTree::apply_bucket(uint16_t bucket,
     }
 
     set_bucket_state(bucket, committed_bytes, result, kBucketDirty);
+    stage_journal_record(bucket, result.size(), committed_bytes, seal, value(kDepth, bucket),
+                         std::vector<Hash256>(), added_ids, updated_ids);
     const char* const action = !file.exists ? "created"
                                             : (rewrite ? "rewrote" : "appended to");
     Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket) << ": "
@@ -1496,6 +1938,595 @@ HashTree::apply_bucket(uint16_t bucket,
                  << committed_bytes << " bytes (" << appended.size() << " added), leaf "
                  << value(kDepth, bucket).to_hex() << ", flags "
                  << bucket_meta(bucket).flags;
+}
+
+// ---------------------------------------------------------------------------
+// The checkpoint and the journal (8.2, 8.3)
+// ---------------------------------------------------------------------------
+
+void
+HashTree::stage_journal_record(uint16_t bucket,
+                              uint64_t entry_count,
+                              uint64_t committed_bytes,
+                              uint64_t seal,
+                              const Hash256& leaf,
+                              const std::vector<Hash256>& removed,
+                              const std::vector<Hash256>& added,
+                              const std::vector<Hash256>& updated)
+{
+    // The batch's epoch is taken when its first record is staged, so every
+    // record of one commit carries the same one (8.2).
+    if (pending_epoch_ == 0)
+        pending_epoch_ = epoch_ + 1;
+    const std::string record = journal_record_bytes(pending_epoch_, bucket, entry_count,
+                                                    committed_bytes, seal, leaf, removed, added,
+                                                    updated);
+    pending_journal_ += record;
+    Log::trace() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                 << ": staged a journal record for epoch " << pending_epoch_ << ": "
+                 << record.size() << " bytes, " << added.size() << " added, "
+                 << updated.size() << " replaced, " << removed.size() << " removed";
+}
+
+void
+HashTree::flush()
+{
+    if (pending_journal_.empty()) {
+        Log::trace() << "HashTree: " << store_root_ << ": nothing staged to commit";
+    } else {
+        // One append for the whole batch, after the bucket files it describes
+        // (8.2).  There is no fsync here; a checkpoint is what syncs, and a
+        // record lost to a power failure is repaired from a peer (DQ3, 12).
+        const std::size_t length = pending_journal_.size();
+        journal_->append(pending_journal_);
+        journal_bytes_ += length;
+        epoch_ = pending_epoch_;
+        pending_journal_.clear();
+        pending_epoch_ = 0;
+        Log::debug() << "HashTree: " << store_root_ << ": committed " << length
+                     << " bytes of journal at epoch " << epoch_ << ", journal now "
+                     << journal_bytes_ << " bytes of "
+                     << checkpoint_journal_bytes_ << " before a checkpoint";
+    }
+    checkpoint_if_due();
+}
+
+void
+HashTree::checkpoint_if_due()
+{
+    const uint64_t current = static_cast<uint64_t>(now());
+    const bool bytes_due = journal_bytes_ >= checkpoint_journal_bytes_;
+    const bool time_due =
+        journal_bytes_ > 0 && current >= last_checkpoint_ + checkpoint_interval_sec_;
+    if (!bytes_due && !time_due) {
+        Log::trace() << "HashTree: " << store_root_ << ": no checkpoint due: journal "
+                     << journal_bytes_ << " of " << checkpoint_journal_bytes_ << " bytes, "
+                     << (current - last_checkpoint_) << " of " << checkpoint_interval_sec_
+                     << " seconds"
+                     << (journal_bytes_ == 0 ? " (nothing to record)" : "");
+        return;
+    }
+    Log::debug() << "HashTree: " << store_root_ << ": a checkpoint is due: "
+                 << (bytes_due ? "the journal reached node.checkpointJournalMiB"
+                               : "node.checkpointIntervalSec passed")
+                 << " (journal " << journal_bytes_ << " bytes at epoch " << epoch_ << ")";
+    write_checkpoint();
+}
+
+void
+HashTree::checkpoint(bool force)
+{
+    if (!force) {
+        // An empty journal and no dirty bucket mean there is nothing a
+        // checkpoint would record, and writing one is a 2 MiB write for
+        // nothing (8.2).
+        if (journal_bytes_ == 0 && pending_journal_.empty() && !has_dirty_bucket()) {
+            Log::debug() << "HashTree: " << store_root_
+                         << ": no checkpoint written: nothing has changed since epoch "
+                         << epoch_;
+            return;
+        }
+    }
+    write_checkpoint();
+}
+
+void
+HashTree::write_checkpoint()
+{
+    // 8.4 invariant 2 first: a table that does not satisfy it is a fault in this
+    // store, and a checkpoint must not carry it into the next start.
+    verify_interior_nodes();
+
+    // 8.2: every dirty bucket file is synced before the checkpoint names a line
+    // in it, so the checkpoint never describes data a power loss could take.
+    sync_dirty_buckets();
+
+    const std::string bytes = checkpoint_bytes();
+    const std::filesystem::path path = std::filesystem::path(store_root_) / "nodes.dqvn";
+    const std::filesystem::path temp = std::filesystem::path(store_root_) / "tmp" / "nodes.tmp";
+    {
+        std::unique_ptr<PlatformFile> file =
+            Platform::instance().open_for_append(temp.string());
+        // A leftover temp file from a crashed checkpoint would otherwise be
+        // appended to and then renamed over the good checkpoint.
+        file->truncate(0);
+        file->append(bytes);
+        file->sync();
+    }
+    Platform::instance().rename_file(temp.string(), path.string());
+    Platform::instance().sync_directory(store_root_);
+
+    // The journal goes last.  A crash before the truncation leaves records at or
+    // below the epoch just written, and replay skips them, which is what makes
+    // the operation idempotent (8.2, 19.2).
+    truncate_journal();
+    for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket)
+        meta_[bucket].flags &= ~kBucketDirty;
+    last_checkpoint_ = static_cast<uint64_t>(now());
+    Log::info() << "HashTree: " << store_root_ << ": checkpointed epoch " << epoch_ << " ("
+                << bytes.size() << " bytes) to " << path.string() << " and truncated the journal";
+}
+
+std::string
+HashTree::checkpoint_bytes() const
+{
+    std::vector<uint8_t> out;
+    out.reserve(kCheckpointHeaderSize + (kValueCount - kBucketCount) * Hash256::kSize + 8 + 4);
+    append_literal(out, kCheckpointMagic);
+    append_be32(out, kFormatVersion);
+    append_be32(out, kDepth);
+    append_be64(out, epoch_);
+
+    // The interior nodes, level order, which is the order the in-memory table
+    // holds them in (8.1): 2^kDepth - 1 values.
+    const uint64_t node_count = kValueCount - kBucketCount;
+    append_be64(out, node_count);
+    for (uint64_t index = 0; index < node_count; ++index)
+        append_hash(out, values_[static_cast<std::size_t>(index)]);
+
+    // One row per non-empty bucket.  A bucket with no row is empty, whose value
+    // is the constant of 6.3, so the file is proportional to the records rather
+    // than to the 65,536 buckets.
+    uint64_t rows = 0;
+    for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
+        if (values_[value_index(kDepth, bucket)] != empty_leaf())
+            ++rows;
+    }
+    append_be64(out, rows);
+    for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
+        const Hash256& leaf = values_[value_index(kDepth, bucket)];
+        if (leaf == empty_leaf())
+            continue;
+        const BucketMeta& meta = meta_[bucket];
+        append_be16(out, static_cast<uint16_t>(bucket));
+        append_be64(out, meta.byte_size);
+        append_be64(out, meta.entry_count);
+        // The dirty bit is deliberately not written: a bucket the checkpoint
+        // names has just been fsynced, which is what the bit means (8.2).
+        append_be32(out, meta.flags & ~kBucketDirty);
+        append_hash(out, leaf);
+    }
+    append_be32(out, crc32c(out.data(), out.size()));
+    return std::string(out.begin(), out.end());
+}
+
+bool
+HashTree::load_checkpoint()
+{
+    const std::filesystem::path path = std::filesystem::path(store_root_) / "nodes.dqvn";
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(path, ec);
+    if (ec) {
+        Log::error() << "HashTree: " << store_root_ << ": cannot check " << path.string()
+                     << ": " << ec.message() << "; rebuilding the table from the bucket files";
+        return false;
+    }
+    if (!exists) {
+        Log::debug() << "HashTree: " << store_root_ << ": there is no " << path.string()
+                     << ", so the bucket files are the only record of what is stored";
+        return false;
+    }
+
+    std::string text;
+    try {
+        text = read_file(path.string());
+    } catch (const std::runtime_error& e) {
+        Log::error() << "HashTree: " << store_root_ << ": cannot read " << path.string() << ": "
+                     << e.what() << "; rebuilding the table from the bucket files";
+        return false;
+    }
+
+    // Everything is checked before anything is installed: a checkpoint that
+    // fails one of these checks is not partially believed, and the files are
+    // then the record instead (8.3).
+    if (text.size() < kCheckpointHeaderSize + 4) {
+        Log::error() << "HashTree: " << store_root_ << ": " << path.string() << " is "
+                     << text.size() << " bytes, too short to be a checkpoint; rebuilding the "
+                        "table from the bucket files";
+        return false;
+    }
+    if (std::memcmp(text.data(), kCheckpointMagic, kCheckpointMagicLength) != 0) {
+        Log::error() << "HashTree: " << store_root_ << ": " << path.string()
+                     << " does not start with the " << kCheckpointMagic
+                     << " magic; rebuilding the table from the bucket files";
+        return false;
+    }
+    const uint32_t version = read_be32(text, kCheckpointMagicLength);
+    if (version != kFormatVersion) {
+        Log::error() << "HashTree: " << store_root_ << ": " << path.string()
+                     << " is checkpoint format version " << version << ", this build implements "
+                     << kFormatVersion << "; rebuilding the table from the bucket files";
+        return false;
+    }
+    const uint32_t depth = read_be32(text, kCheckpointMagicLength + 4);
+    if (depth != kDepth) {
+        Log::error() << "HashTree: " << store_root_ << ": " << path.string() << " is a depth "
+                     << depth << " checkpoint, this build implements depth " << kDepth
+                     << "; rebuilding the table from the bucket files";
+        return false;
+    }
+
+    const uint64_t epoch = read_be64(text, kCheckpointMagicLength + 8);
+    const uint64_t node_count = read_be64(text, kCheckpointMagicLength + 16);
+    if (node_count != kValueCount - kBucketCount) {
+        Log::error() << "HashTree: " << store_root_ << ": " << path.string() << " holds "
+                     << node_count << " interior nodes, an unsharded store of this build holds "
+                     << (kValueCount - kBucketCount)
+                     << "; rebuilding the table from the bucket files";
+        return false;
+    }
+    const std::size_t rows_offset =
+        kCheckpointHeaderSize + static_cast<std::size_t>(node_count) * Hash256::kSize;
+    if (text.size() < rows_offset + 8 + 4) {
+        Log::error() << "HashTree: " << store_root_ << ": " << path.string() << " ends before "
+                        "its bucket count; rebuilding the table from the bucket files";
+        return false;
+    }
+    const uint64_t bucket_count = read_be64(text, rows_offset);
+    if (bucket_count > kBucketCount) {
+        Log::error() << "HashTree: " << store_root_ << ": " << path.string() << " holds "
+                     << bucket_count << " bucket rows, and the tree has " << kBucketCount
+                     << " buckets; rebuilding the table from the bucket files";
+        return false;
+    }
+    const uint64_t expected = rows_offset + 8 + bucket_count * kCheckpointRowSize + 4;
+    if (text.size() != expected) {
+        Log::error() << "HashTree: " << store_root_ << ": " << path.string() << " is "
+                     << text.size() << " bytes but its header describes " << expected
+                     << "; rebuilding the table from the bucket files";
+        return false;
+    }
+    const uint32_t stored_crc = read_be32(text, text.size() - 4);
+    const uint32_t actual_crc = crc32c(text.data(), text.size() - 4);
+    if (stored_crc != actual_crc) {
+        Log::error() << "HashTree: " << store_root_ << ": " << path.string() << " has CRC32C "
+                     << stored_crc << ", its bytes hash to " << actual_crc
+                     << "; rebuilding the table from the bucket files";
+        return false;
+    }
+
+    // The row fields that the table cannot hold are rejected before any row is
+    // installed, so a checkpoint that fails is not partially believed (8.3).
+    // A count past 32 bits is a file this build cannot read rather than one to
+    // truncate silently; the CRC catches the corruption that usually produces
+    // it, and this catches the rest.
+    {
+        std::size_t row_offset = rows_offset + 8;
+        for (uint64_t row = 0; row < bucket_count; ++row) {
+            const uint64_t entry_count = read_be64(text, row_offset + 10);
+            if (entry_count > 0xffffffffu) {
+                Log::error() << "HashTree: " << store_root_ << ": " << path.string()
+                             << ": bucket " << bucket_hex(read_be16(text, row_offset))
+                             << " claims " << entry_count
+                             << " entries; rebuilding the table from the bucket files";
+                return false;
+            }
+            row_offset += kCheckpointRowSize;
+        }
+    }
+
+    // Install it: the interior nodes as the file holds them, then the leaves and
+    // the metadata rows.  Every bucket starts empty and every row starts zeroed,
+    // so a bucket with no row is the empty bucket of 6.3.
+    for (uint64_t index = 0; index < node_count; ++index)
+        values_[static_cast<std::size_t>(index)] =
+            hash_at(text, kCheckpointHeaderSize + static_cast<std::size_t>(index) * Hash256::kSize);
+    for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
+        values_[value_index(kDepth, bucket)] = empty_leaf();
+        meta_[bucket] = BucketMeta();
+    }
+
+    std::size_t offset = rows_offset + 8;
+    uint64_t records = 0;
+    for (uint64_t row = 0; row < bucket_count; ++row) {
+        const uint16_t bucket = read_be16(text, offset);
+        BucketMeta& meta = meta_[bucket];
+        meta.byte_size = read_be64(text, offset + 2);
+        meta.entry_count = static_cast<uint32_t>(read_be64(text, offset + 10));
+        // A bucket a checkpoint names has just been fsynced, so it is not dirty;
+        // the other flags (a torn tail, damage) are states the file still has
+        // and are kept (8.1, 8.2).
+        meta.flags = read_be32(text, offset + 18) & ~kBucketDirty;
+        values_[value_index(kDepth, bucket)] = hash_at(text, offset + 22);
+        offset += kCheckpointRowSize;
+        records += meta.entry_count;
+        Log::trace() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                     << ": row from the checkpoint: " << meta.entry_count << " entries in "
+                     << meta.byte_size << " bytes, flags " << meta.flags;
+    }
+    epoch_ = epoch;
+
+    Log::debug() << "HashTree: " << store_root_ << ": loaded " << path.string() << ": epoch "
+                 << epoch << ", " << plural(bucket_count, "bucket row", "bucket rows") << ", "
+                 << plural(records, "entry", "entries") << ", root " << root().to_hex();
+    return true;
+}
+
+bool
+HashTree::replay_journal(uint64_t checkpoint_epoch)
+{
+    const std::string path = (std::filesystem::path(store_root_) / "journal.dqvn").string();
+    const uint64_t size = journal_->size();
+    if (size == 0) {
+        Log::debug() << "HashTree: " << store_root_ << ": " << path
+                     << " is empty, so there is nothing to replay";
+        journal_bytes_ = 0;
+        return true;
+    }
+
+    std::string text(static_cast<std::size_t>(size), '\0');
+    std::size_t read = 0;
+    while (read < text.size()) {
+        const std::size_t got = journal_->read_at(read, &text[read], text.size() - read);
+        if (got == 0)
+            break;
+        read += got;
+    }
+    if (read != text.size()) {
+        throw std::runtime_error("HashTree: " + path + " is " + std::to_string(size) +
+                                 " bytes but only " + std::to_string(read) +
+                                 " could be read; the store cannot be opened");
+    }
+
+    const JournalParse parsed = parse_journal(text);
+    if (parsed.corrupt) {
+        // 8.2 calls a bad record that is not the final one a fatal integrity
+        // error, and 8.3 repairs a corrupt journal by scanning the bucket files.
+        // What happens here is the repair, and it is what keeps 8.2's intent:
+        // the journal is not partially believed -- it is discarded whole -- and
+        // the bucket files, which are the authority, are then the only record.
+        Log::error() << "HashTree: " << store_root_ << ": " << path << ": " << parsed.why
+                     << "; discarding the journal and rebuilding the table from the bucket files";
+        truncate_journal();
+        ++repaired_journals_;
+        return false;
+    }
+    if (parsed.torn_tail) {
+        // A crash mid-write leaves a partial final record.  The records before
+        // it are intact, because each one carries its own length and CRC (8.2,
+        // 19.2).
+        Log::warn() << "HashTree: " << store_root_ << ": " << path
+                    << ": cut back a torn journal tail at byte " << parsed.usable_bytes << ": "
+                    << parsed.why;
+        journal_->truncate(parsed.usable_bytes);
+        ++repaired_journals_;
+    }
+
+    uint64_t applied = 0;
+    uint64_t skipped = 0;
+    for (const JournalRecord& record : parsed.records) {
+        if (record.epoch <= checkpoint_epoch) {
+            // A crash between the checkpoint's rename and its truncation leaves
+            // records the checkpoint already holds; replay skips them rather
+            // than applying them twice (8.2, 19.2).
+            ++skipped;
+            Log::trace() << "HashTree: " << store_root_ << ": bucket "
+                         << bucket_hex(record.bucket) << ": skipping the record of epoch "
+                         << record.epoch << ", at or below the checkpoint's " << checkpoint_epoch;
+            continue;
+        }
+
+        const uint16_t bucket = record.bucket;
+        values_[value_index(kDepth, bucket)] = record.leaf;
+        BucketMeta& meta = meta_[bucket];
+        meta.byte_size = record.committed_bytes;
+        meta.entry_count = static_cast<uint32_t>(record.entry_count);
+        // The lines were appended by a run that never fsynced them, so the
+        // checkpoint that next names this bucket has to put them on stable
+        // storage first (8.2).  The id lists are diagnostics here: the leaf
+        // digest the record carries is what replay applies.
+        meta.flags |= kBucketDirty;
+        if (record.epoch > epoch_)
+            epoch_ = record.epoch;
+        ++applied;
+        Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                     << ": replayed the record of epoch " << record.epoch << ": "
+                     << plural(record.entry_count, "entry", "entries") << " in "
+                     << record.committed_bytes << " bytes, seal " << seal_hex(record.seal)
+                     << ", leaf " << record.leaf.to_hex() << ", "
+                     << record.removed.size() << " removed, " << record.added.size()
+                     << " added, " << record.updated.size() << " replaced";
+    }
+    if (applied > 0)
+        recompute_interior_nodes();
+
+    journal_bytes_ = parsed.usable_bytes;
+    if (applied == 0 && parsed.usable_bytes > 0) {
+        // Every record was at or below the checkpoint's epoch, so the journal
+        // describes nothing the checkpoint does not already hold.
+        Log::debug() << "HashTree: " << store_root_ << ": every journal record is at or below "
+                        "checkpoint epoch "
+                     << checkpoint_epoch << "; truncating the journal";
+        truncate_journal();
+    }
+    Log::debug() << "HashTree: " << store_root_ << ": replayed "
+                 << plural(applied, "journal record", "journal records") << " ("
+                 << skipped << " at or below epoch " << checkpoint_epoch << "), root "
+                 << root().to_hex() << ", epoch " << epoch_;
+    return true;
+}
+
+void
+HashTree::verify_interior_nodes() const
+{
+    for (unsigned level = kDepth; level > 0; --level) {
+        const unsigned parent_level = level - 1;
+        const uint32_t count = 1u << parent_level;
+        for (uint32_t pos = 0; pos < count; ++pos) {
+            const Hash256& held = values_[value_index(parent_level, pos)];
+            const Hash256 expected = node_hash(parent_level,
+                                               values_[value_index(level, 2 * pos)],
+                                               values_[value_index(level, 2 * pos + 1)]);
+            if (held != expected) {
+                Log::error() << "HashTree: " << store_root_ << ": the table is inconsistent at "
+                             << "level " << parent_level << " position " << pos << ": it holds "
+                             << held.to_hex() << ", its children hash to " << expected.to_hex();
+                throw std::runtime_error(
+                    "HashTree: the in-memory tree of the store at " + store_root_ +
+                    " is inconsistent with its own leaves at level " +
+                    std::to_string(parent_level) + " position " + std::to_string(pos) +
+                    "; refusing to write a checkpoint that names it");
+            }
+        }
+    }
+    Log::debug() << "HashTree: " << store_root_
+                 << ": every interior node agrees with its children";
+}
+
+void
+HashTree::recompute_interior_nodes()
+{
+    for (unsigned level = kDepth; level > 0; --level) {
+        const unsigned parent_level = level - 1;
+        const uint32_t count = 1u << parent_level;
+        for (uint32_t pos = 0; pos < count; ++pos) {
+            values_[value_index(parent_level, pos)] =
+                node_hash(parent_level,
+                          values_[value_index(level, 2 * pos)],
+                          values_[value_index(level, 2 * pos + 1)]);
+        }
+        Log::trace() << "HashTree: " << store_root_ << ": recomputed level " << parent_level
+                     << " (" << count << " nodes)";
+    }
+    Log::debug() << "HashTree: " << store_root_ << ": recomputed the interior nodes from the "
+                    "leaves, root "
+                 << root().to_hex();
+}
+
+void
+HashTree::sync_dirty_buckets()
+{
+    uint64_t synced = 0;
+    for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
+        if ((meta_[bucket].flags & kBucketDirty) == 0)
+            continue;
+        const uint16_t id = static_cast<uint16_t>(bucket);
+        const std::filesystem::path path = bucket_file_path(store_root_, id);
+        std::error_code ec;
+        if (!std::filesystem::exists(path, ec)) {
+            // Opening a file to sync it would create it, and an empty bucket
+            // file is damage rather than an empty bucket (7.1, 9.1).
+            Log::warn() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(id)
+                        << " is marked dirty but " << path.string()
+                        << " is missing; not creating it for the checkpoint";
+            continue;
+        }
+        std::unique_ptr<PlatformFile> file =
+            Platform::instance().open_for_append(path.string());
+        file->sync();
+        ++synced;
+        Log::trace() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(id)
+                     << ": flushed " << meta_[bucket].byte_size << " bytes to stable storage";
+    }
+    Log::debug() << "HashTree: " << store_root_ << ": flushed "
+                 << plural(synced, "dirty bucket file", "dirty bucket files")
+                 << " before the checkpoint";
+}
+
+bool
+HashTree::has_dirty_bucket() const
+{
+    for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
+        if (meta_[bucket].flags & kBucketDirty)
+            return true;
+    }
+    return false;
+}
+
+void
+HashTree::truncate_journal()
+{
+    journal_->truncate(0);
+    const std::size_t dropped = pending_journal_.size();
+    journal_bytes_ = 0;
+    // A staged batch is superseded by whatever truncated the journal: a
+    // checkpoint already names every bucket the batch wrote and has fsynced it.
+    pending_journal_.clear();
+    pending_epoch_ = 0;
+    Log::debug() << "HashTree: " << store_root_ << ": journal truncated to 0 bytes"
+                 << (dropped > 0 ? " (a staged batch of " + std::to_string(dropped) +
+                                       " bytes was dropped, the checkpoint names it)"
+                                 : "");
+}
+
+void
+HashTree::remove_stray_temp_files()
+{
+    const std::filesystem::path tmp = std::filesystem::path(store_root_) / "tmp";
+    std::error_code ec;
+    if (!std::filesystem::exists(tmp, ec)) {
+        Log::debug() << "HashTree: " << store_root_ << ": there is no " << tmp.string()
+                     << " yet, so there is nothing left over to remove";
+        return;
+    }
+
+    std::filesystem::directory_iterator item(tmp, ec);
+    const std::filesystem::directory_iterator end;
+    uint64_t removed = 0;
+    for (; item != end; item.increment(ec)) {
+        if (ec) {
+            Log::warn() << "HashTree: " << store_root_ << ": the " << tmp.string()
+                        << " scan stopped early: " << ec.message();
+            break;
+        }
+        std::error_code entry_error;
+        if (!item->is_regular_file(entry_error))
+            continue;
+        Log::warn() << "HashTree: " << store_root_ << ": removing " << item->path().string()
+                    << ", which a crashed checkpoint or compaction left behind";
+        std::error_code remove_error;
+        std::filesystem::remove(item->path(), remove_error);
+        if (remove_error) {
+            Log::warn() << "HashTree: " << store_root_ << ": " << item->path().string()
+                        << " could not be removed: " << remove_error.message();
+            continue;
+        }
+        ++removed;
+    }
+    if (removed == 0)
+        Log::debug() << "HashTree: " << store_root_ << ": " << tmp.string()
+                     << " held nothing left over from a crash";
+}
+
+HashTree::TreeStats
+HashTree::stats() const
+{
+    TreeStats out;
+    for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
+        const BucketMeta& meta = meta_[bucket];
+        out.records += meta.entry_count;
+        out.bytes += meta.byte_size;
+        if (meta.entry_count > 0)
+            ++out.buckets_with_records;
+        out.max_bucket_entries = std::max(out.max_bucket_entries, meta.entry_count);
+        out.max_bucket_bytes =
+            std::max(out.max_bucket_bytes, static_cast<uint32_t>(meta.byte_size));
+    }
+    out.repaired_tails = static_cast<uint32_t>(repaired_tails_);
+    out.damaged_buckets = static_cast<uint32_t>(damaged_buckets_);
+    out.repaired_journals = static_cast<uint32_t>(repaired_journals_);
+    out.epoch = epoch_;
+    return out;
 }
 
 } // namespace dqvn

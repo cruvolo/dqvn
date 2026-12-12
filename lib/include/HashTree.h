@@ -37,9 +37,18 @@ namespace dqvn
     //   entry, lookup, the insert paths of 9.3 to 9.5 with the merge rule of
     //   9.4, the torn-tail repair, the single-writer lock, and the full rescan
     //   of 8.3 that rebuilds the table from the files at open.
+    // - T16c: the checkpoint and the journal (8.2) -- the byte layout of
+    //   `nodes.dqvn` and of a journal record with its add, delete and update
+    //   lists and its `committedBytes`, the commit that writes a batch's
+    //   journal records after the bucket appends they describe, replay at open,
+    //   the checkpoint order with its fsyncs, the torn-journal rules, the
+    //   startup baseline check of 8.3 in both directions, and the diagnostics
+    //   an operator command reads (17).  There is deliberately no fsync on the
+    //   commit path (DQ3): the journal is a recovery record for this node's own
+    //   crash, not a durability promise to the client, and a record lost to a
+    //   power failure is repaired from a peer (12).
     //
-    // Still to come: the checkpoint and journal with their fast replay and
-    // baseline check (T16c), compaction and `erase()` (T16d), the sync read
+    // Still to come: compaction and `erase()` (T16d), the sync read
     // paths (T16e) and shard movement (T16f).  The bucket index cache of 10.3
     // is not built either: an operation reads the bucket file it touches, which
     // is the cold path of 9.1 and correct at the sizes section 18 predicts, and
@@ -72,14 +81,21 @@ namespace dqvn
     //   lookup found (or did not), what a batch contained and what each entry
     //   became, each bucket file as it is read and written (its lengths, entry
     //   count and seal), each metadata update, each leaf set and the root it
-    //   produced.  This is the level to raise to trace a submission or a
-    //   lookup through the store.
+    //   produced, each journal batch as it is committed, each journal record as
+    //   it is replayed, and each checkpoint as it is taken (its epoch, its
+    //   bytes, the buckets it flushed).  This is the level to raise to trace a
+    //   submission or a lookup through the store, or a restart.
     // - trace: the per-record detail a debug line summarizes: one line per
-    //   entry classified, per line appended, per table level seeded.
-    // - warn: something repaired or ignored (a torn tail cut back, a stray file
-    //   in the bucket tree, an entry refused at the per-bucket cap) and,
+    //   entry classified, per line appended, per table level seeded, per bucket
+    //   the baseline check left alone, and the checkpoint decision it was not
+    //   time to take.
+    // - warn: something repaired or ignored (a bucket tail or a journal tail
+    //   cut back, a bucket rebuilt from its file at open, a stray file in the
+    //   bucket tree or in tmp/, an entry refused at the per-bucket cap) and,
     //   through the callers, a damaged bucket.
-    // - error: a bucket whose file cannot be read as a bucket file.
+    // - error: a bucket whose file cannot be read as a bucket file, a bucket
+    //   whose file is missing while the table says it held entries, and a
+    //   checkpoint or journal that had to be discarded and rebuilt.
     //
     // A record below the configured minimum severity is discarded without being
     // formatted (Log.h), so a debug line on a hot path costs a comparison when
@@ -251,20 +267,30 @@ namespace dqvn
 
         // Open the store at `store_root`, creating the directory tree and
         // `meta.dqvn` if they do not exist (7), and return a store whose node
-        // table describes what the bucket files hold.  With no checkpoint to
-        // read (T16c), that means the full rescan of 8.3: every bucket file is
-        // read, its entries are parsed, and its leaf and metadata are
-        // recomputed from them.  A bucket whose file cannot be read or parsed
-        // is marked damaged and counted; nothing is repaired or rewritten by an
-        // open.  Throws std::runtime_error when the root cannot be created,
-        // `meta.dqvn` cannot be read or names a format this build does not
-        // implement, or another process holds `writer.lock` (19.1).
+        // table describes what the bucket files hold.  The sequence is the one
+        // 8.2 and 8.3 fix: load `nodes.dqvn` if it is there and readable,
+        // replay the journal records newer than its epoch, then reconcile the
+        // table with the bucket files -- reading only the ones whose committed
+        // length disagrees with the table.  With no checkpoint to read, or one
+        // that cannot be read, the journal has nothing to attach to and the
+        // table has to be rebuilt from every bucket file (the full rescan of
+        // 8.3, which is the fallback rather than the rule); the rebuilt table is
+        // then checkpointed so the next start does not repeat the scan.  A
+        // bucket that is rebuilt or replayed from a file is marked dirty, so the
+        // checkpoint that next names it fsyncs it first.  A bucket whose file
+        // cannot be read or parsed is marked damaged and counted; nothing is
+        // repaired or rewritten by an open beyond the checkpoint and the journal
+        // truncation above.  Throws std::runtime_error when the root cannot be
+        // created, `meta.dqvn` cannot be read or names a format this build does
+        // not implement, another process holds `writer.lock` (19.1), or a file
+        // of the store cannot be read or written.
         //
         // The store takes the single-writer lock for as long as it is open and
         // keeps it until it is destroyed; releasing it while the node is
         // quiesced for an export is the control channel's work (22.1, T17), and
-        // `cfg` supplies the settings the store reads: for this piece,
-        // `node.maxEntriesPerBucket` (11).
+        // `cfg` supplies the settings the store reads: `node.maxEntriesPerBucket`
+        // (11), `node.checkpointJournalMiB` and `node.checkpointIntervalSec`
+        // (8.2, DQ18).
         static std::unique_ptr<HashTree> open(const std::string& store_root,
                                               const config::Config& cfg);
 
@@ -408,8 +434,9 @@ namespace dqvn
             // True when at least one effective entry has the match hash.
             bool found = false;
             // True when the bucket file could not be trusted: its committed length
-            // disagrees with the table, its header is not a header, or a line in it
-            // is not an entry line.  The caller logs it and asks for a sync repair;
+            // disagrees with the table, its header is not a header, a line in it
+            // is not an entry line, or the file is missing while the table says
+            // it held entries.  The caller logs it and asks for a sync repair;
             // the entries below are then empty (8.3, 9.1).
             bool damaged_bucket = false;
             // Every effective entry with the match hash, in the order the bucket
@@ -424,8 +451,9 @@ namespace dqvn
         // bucket that hash names.  A bucket file that is absent, or present
         // with no usable lines, is `not_found` rather than an error: an empty
         // bucket and a missing file are the same statement (6.3, 9.1).  A file
-        // whose committed length disagrees with the table, or whose lines do
-        // not hash to the leaf the table holds, is `damaged_bucket`.
+        // whose committed length disagrees with the table, whose lines do not
+        // hash to the leaf the table holds, or that is missing while the table
+        // says the bucket held entries, is `damaged_bucket`.
         //
         // Logs the bucket it read and what it found at debug, and the damage at
         // error.
@@ -459,6 +487,61 @@ namespace dqvn
         // does not stop the rest of the batch.
         void insert_batch(const std::vector<Entry>& entries,
                           std::vector<InsertOutcome>& outcomes);
+
+        // --- committing, checkpointing and replaying (8.2, T16c) ---
+
+        // Write the journal batch the changes so far have staged and then
+        // evaluate the checkpoint cadence.  Every operation that changes a
+        // bucket file is written and then its journal record is staged, so a
+        // caller that has just stored entries finds the journal correct on
+        // return; the method is public so that the ordering rule of 8.2 -- the
+        // journal batch is written after the bucket appends it describes -- has
+        // one place that performs the write.  A call may therefore take a
+        // checkpoint, when the journal has reached node.checkpointJournalMiB or
+        // node.checkpointIntervalSec has passed since the last one.
+        void flush();
+
+        // Commit the table to `nodes.dqvn` and truncate the journal (8.2).
+        // With `force` false this writes a checkpoint only when there is
+        // something to record -- a staged batch, a journal with records in it,
+        // or a bucket marked dirty -- because an empty one is a 2 MiB write for
+        // nothing.  With `force` true it writes one whether or not anything
+        // changed.  The order is the one 8.2 fixes, and the fsyncs in it are
+        // why this is not on the commit path: fsync every dirty bucket file,
+        // write and fsync `tmp/nodes.tmp`, rename it over `nodes.dqvn`, fsync
+        // the store directory, then truncate the journal.  Throws
+        // std::runtime_error when the table does not satisfy the tree's own
+        // invariant 2 of 8.4 (an implementation fault, and one a checkpoint
+        // must not record) or when a file cannot be written.
+        void checkpoint(bool force = false);
+
+        // The epoch of the table (8.2): the counter the last committed batch
+        // gave it, which a checkpoint records and the next start skips records
+        // at or below.  Diagnostic.
+        uint64_t epoch() const { return epoch_; }
+
+        // The journal's length in bytes: what a restart would replay before the
+        // baseline check.  Zero after a checkpoint, and grown by each committed
+        // batch; the checkpoint cadence is expressed in it.
+        uint64_t journal_bytes() const { return journal_bytes_; }
+
+        // What an operator command reports about the store (17, T27's
+        // diagnostics).  It is built from the metadata array and never reads a
+        // bucket file, so it is cheap; `records` counts entries, which is three
+        // times the one-sided submission count (section 4 of the document).
+        struct TreeStats
+        {
+            uint64_t records = 0;
+            uint64_t buckets_with_records = 0;
+            uint64_t bytes = 0;                 // the total of the bucket files' committed lengths
+            uint32_t max_bucket_entries = 0;
+            uint32_t max_bucket_bytes = 0;
+            uint32_t repaired_tails = 0;        // bucket tails cut back before an append (9.4)
+            uint32_t damaged_buckets = 0;
+            uint32_t repaired_journals = 0;     // journal tails cut back or journals discarded (8.2)
+            uint64_t epoch = 0;
+        };
+        TreeStats stats() const;
 
     private:
         explicit HashTree(const std::string& store_root);
@@ -519,11 +602,102 @@ namespace dqvn
         // that level's empty-subtree hash.
         void seed_empty();
 
-        // The full rescan of 8.3: read every bucket file, rebuild its leaf and
-        // metadata, and report what was found.  Called by open() until T16c
-        // provides the checkpoint that makes it the fallback rather than the
-        // rule.
-        void rescan_buckets();
+        // --- the checkpoint and the journal (8.2) ---
+
+        // Visit every bucket file under `buckets/` and reconcile the table with
+        // it (8.3).  With `read_all` set -- a table with no checkpoint it could
+        // load -- every file is read and the table is rebuilt from its lines.
+        // Without it, a file whose committed length still equals the table's
+        // baseline is left unread, and one whose length differs in either
+        // direction is rebuilt from the file, which is the authority: a longer
+        // file is an append whose journal record never landed, and a shorter
+        // one is a compaction whose journal record never landed.  A bucket
+        // whose file is missing while the table says it held entries is marked
+        // damaged and left for a sync repair.  Returns the number of buckets it
+        // rebuilt, which is what tells open() that the checkpoint it loaded no
+        // longer describes the table.
+        uint64_t reconcile_bucket_files(bool read_all);
+
+        // Read `nodes.dqvn` into the table.  Returns false when there is none
+        // or it is not a checkpoint this build can read (a bad magic, a version
+        // or depth this build does not implement, a length that does not
+        // describe its rows, or a CRC32C that does not check out); the caller
+        // then rebuilds from the bucket files, which is the fallback of 8.3
+        // rather than a failure.  Logs what it found.
+        bool load_checkpoint();
+
+        // Replay `journal.dqvn` onto the table a checkpoint loaded, skipping
+        // records at or below `checkpoint_epoch` (a crash between the
+        // checkpoint's rename and its truncation leaves those, 19.2).  A torn
+        // final record is cut back with a warning; a record that is bad but not
+        // final makes the journal untrustworthy, so the journal is discarded
+        // and the bucket files are then the only record (8.3).  Returns false
+        // in that case, and true when the table stands.
+        bool replay_journal(uint64_t checkpoint_epoch);
+
+        // Stage one journal record for a bucket a commit just changed: the
+        // epoch the batch takes, the bucket, the entry count and committed
+        // length the file now has, the seal a rewrite gave it, its new leaf
+        // digest, and the entry ids added and whose stored copy was replaced.
+        // `removed` is empty in this piece: nothing deletes an entry until
+        // compaction and erase() (T16d), and the field is in the record format
+        // because a compaction record carries it (8.2).
+        void stage_journal_record(uint16_t bucket,
+                                  uint64_t entry_count,
+                                  uint64_t committed_bytes,
+                                  uint64_t seal,
+                                  const Hash256& leaf,
+                                  const std::vector<Hash256>& removed,
+                                  const std::vector<Hash256>& added,
+                                  const std::vector<Hash256>& updated);
+
+        // Take a checkpoint when the journal has reached the configured byte
+        // threshold or the configured interval has passed since the last one
+        // (8.2).  Called from flush(), so the cadence is a function of what has
+        // been committed rather than of a timer thread.
+        void checkpoint_if_due();
+
+        // The body of checkpoint(): the table's serialized form, the fsyncs and
+        // the rename of 8.2, and the journal truncation.  Never called without
+        // first checking that the table is consistent with its own leaves.
+        void write_checkpoint();
+
+        // `nodes.dqvn` as the bytes of 8.2: the magic, the format version, the
+        // depth, the epoch, the interior node values in level order, one row
+        // per non-empty bucket in ascending bucket order, and a CRC32C over
+        // every byte before it.
+        std::string checkpoint_bytes() const;
+
+        // Check the tree's own invariant 2 of 8.4: every interior node equals
+        // node_hash of its children.  Checked before a checkpoint names the
+        // table, because a table that does not satisfy it is a fault in the
+        // store rather than in what is on disk, and writing it would carry the
+        // fault into the next start.  Throws std::runtime_error naming the
+        // level and position that disagrees.
+        void verify_interior_nodes() const;
+
+        // Recompute every interior node from the leaves, bottom up.  Called
+        // after a journal replay changed leaf values, which is the one path
+        // that sets a leaf without walking the path above it.
+        void recompute_interior_nodes();
+
+        // fsync every bucket file marked kBucketDirty, before a checkpoint
+        // names the lines in it (8.2).  A dirty bucket whose file is gone is
+        // reported and skipped rather than created empty.
+        void sync_dirty_buckets();
+
+        // Whether any bucket is marked kBucketDirty.
+        bool has_dirty_bucket() const;
+
+        // Set the journal to empty and forget the staged batch, which a
+        // checkpoint has just superseded: it already names every bucket the
+        // batch wrote, and has fsynced it.
+        void truncate_journal();
+
+        // Delete the files a crashed checkpoint or compaction left in `tmp/`,
+        // with a warning each (7).  Called from open() once the writer lock is
+        // held, so nothing else can be using them.
+        void remove_stray_temp_files();
 
         std::string store_root_;
         // Z[0..kDepth], the empty-subtree table of 6.3, built by the
@@ -537,13 +711,39 @@ namespace dqvn
         // writing to it.
         std::unique_ptr<PlatformFile> writer_lock_;
 
-        // The settings this piece reads, copied at open().
-        uint32_t max_entries_per_bucket_ = 0;
+        // The journal (8.2), open for the life of the store: one handle that
+        // appends the committed batches, truncates at a checkpoint and is read
+        // back at a start.
+        std::unique_ptr<PlatformFile> journal_;
 
-        // Diagnostics the operator commands report (T16c's TreeStats): tails
-        // repaired before an append, and buckets found damaged by a read.
+        // A committed batch's journal records, as the bytes flush() writes in
+        // one append, and the epoch they carry.  Records are staged as each
+        // bucket is written and the batch is written once at the end of the
+        // commit, which is the ordering 8.2 requires; `pending_epoch_` is zero
+        // when nothing is staged.
+        std::string pending_journal_;
+        uint64_t pending_epoch_ = 0;
+
+        // The settings this piece reads, copied at open().  The two checkpoint
+        // keys are held in the unit this code compares in, clamped to the
+        // minimum the configuration documents so a bad value cannot make the
+        // store checkpoint on every commit.
+        uint32_t max_entries_per_bucket_ = 0;
+        uint64_t checkpoint_journal_bytes_ = 0;
+        uint64_t checkpoint_interval_sec_ = 0;
+
+        // The table's epoch (8.2) and the size of the journal a restart would
+        // replay; the byte count is what the checkpoint cadence compares.
+        uint64_t epoch_ = 0;
+        uint64_t journal_bytes_ = 0;
+        uint64_t last_checkpoint_ = 0;
+
+        // Diagnostics the operator commands report (TreeStats): tails
+        // repaired before an append, buckets found damaged by a read, and
+        // journal tails cut back or journals discarded at a start.
         uint64_t repaired_tails_ = 0;
         uint64_t damaged_buckets_ = 0;
+        uint64_t repaired_journals_ = 0;
     };
 }
 

@@ -37,7 +37,8 @@ CPPFLAGS += $(LIB_BOOST_LOG_DEFS)
 CPPFLAGS += -DDQVN_NAMED_EVENT_HARNESS='"$(TOPDIR)/lib/tests/$(OUTDIR)/named-event-harness$E"'
 
 dqvn-lib-test$E_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_profile.cpp \
-	test_hash_tree_hash.cpp test_hash_tree_ops.cpp test_platform_public_ip.cpp \
+	test_hash_tree_hash.cpp test_hash_tree_ops.cpp test_hash_tree_crash.cpp \
+	test_platform_public_ip.cpp \
 	test_platform_diagnostic.cpp test_timestamp_qso.cpp test_platform_storage.cpp \
 	test_platform_control.cpp \
 	test_log.cpp test_dqvn.cpp test_message_numeric.cpp test_message_shard.cpp \

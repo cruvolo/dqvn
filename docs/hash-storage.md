@@ -582,25 +582,54 @@ Bucket contents are not in memory beyond the bucket index cache described in sec
 
 ### 8.2 Checkpoint and journal
 
+Every integer in both files is big-endian, as everywhere in the store, and every hash is its
+32 raw bytes rather than its hex or base64 text. The byte order of the machine writing the file
+never enters into it: an integer is emitted and consumed as bytes, one at a time, so a node on a
+big-endian host and one on a little-endian host produce and accept identical files. Nothing in
+the store may move an integer to or from a file as a host word -- a `memcpy`, a union or a
+pointer cast -- because that is the one way this could become host-dependent.
+
 ```
 nodes.dqvn:
-  magic "DQVNTREE" | u32 version | u32 depth | u64 epoch | u64 nodeCount
-  nodeCount * 32 bytes of node values, level order          // interior nodes
-  u64 bucketCount
+  char[8] magic "DQVNTREE" | u32 version | u32 depth | u64 epoch | u64 nodeCount
+  nodeCount * 32 bytes of node values, level order          // interior nodes, levels 0..15
+  u64 bucketCount                                          // non-empty buckets only
   bucketCount * { u16 bucket | u64 committedBytes | u64 entryCount
-                | u32 flags | 32 bytes leafDigest }         // non-empty buckets only
-  u32 crc32c over everything above
+                | u32 flags | 32 bytes leafDigest }         // ascending bucket order
+  u32 crc32c over every byte above
   // the policy files under dqnv/ are authoritative and are not duplicated here
 
 journal.dqvn:
   repeated records, each:
-    u32 length | u64 epoch | u16 bucket | u64 entryCount | u64 committedBytes
+    u32 length                                   // the bytes of the body that follow
+    u64 epoch | u16 bucket | u64 entryCount | u64 committedBytes
     | u64 seal | 32 bytes leafDigest
     | u32 delCount | delCount * 32 bytes removed entry ids
     | u32 addCount | addCount * 32 bytes added entry ids
     | u32 updCount | updCount * 32 bytes entry ids whose stored copy was replaced
-    | u32 crc32c over the record
+    u32 crc32c over the length field and the body
 ```
+
+The `version` and `depth` of the checkpoint are the storage format version and depth the rest of
+the store carries (1 and 16), and a checkpoint that names any other value, or a `nodeCount` other
+than `2^depth - 1`, is not read: it is discarded in favour of a rebuild from the bucket files, as
+any unreadable checkpoint is (8.3). `nodeCount` covers the interior nodes only; a leaf lives in
+its bucket's row, and a bucket with no row is the empty bucket, whose value is the constant of
+6.3. That is what keeps the file proportional to the records rather than to the 65,536 buckets,
+and it is why a sharded node's checkpoint would hold a smaller table (23, item 7). The `flags`
+word is written with `dirty` cleared, because a bucket the checkpoint names is one whose file the
+checkpoint has just synced (8.1).
+
+The two departures the sketch above leaves open, and which the implementation fixes:
+
+- **`length` counts the body only, and the `crc32c` covers the length field and the body.** A
+  record whose length field is itself corrupt therefore fails the CRC rather than sending a
+  reader to the wrong bytes, which is what makes a torn tail a single well-defined case.
+- **`crc32c` is CRC32C (Castagnoli)** with the standard parameters: the polynomial `0x1EDC6F41`
+  in its normal form, the initial remainder and the final xor both `0xFFFFFFFF`, and the input
+  and the remainder reflected. It is the checksum a hardware `crc32c` instruction or a standard
+  Castagnoli implementation produces for the same bytes. The checkpoint uses the same function
+  over everything before its trailing CRC.
 
 - Every record carries the exact `committedBytes` at which its bucket file ended, and the
   checkpoint stores the same value per non-empty bucket. This is the *baseline* the startup
@@ -627,11 +656,22 @@ journal.dqvn:
   `epoch > checkpoint.epoch`. A record carries the leaf digest it produced, so replay sets it
   and recomputes every interior node on the path to the root from the children. It does not
   need the entry set to do this, which is why the digest, not the id lists, is what replay
-  trusts. Each digest is independently checked against a rescan whenever
-  the bucket file is read (8.3, 9.1); a mismatch there is a fatal integrity error rather than a
-  silent choice between memory and disk. The id lists are used only to answer a disqualification
-  or a `verify --deep`, not to rebuild the digest, so a compaction record replays correctly
-  without replay having to know which entries survived.
+  trusts. Each digest is independently checked against a rescan whenever the bucket file is
+  read (8.3, 9.1); a mismatch there is damage rather than a silent choice between memory and
+  disk, so the bucket is reported as damaged and a sync repairs it. The id lists are used only
+  to answer a disqualification or a `verify --deep`, not to rebuild the digest, so a compaction
+  record replays correctly without replay having to know which entries survived.
+- A journal is only ever replayed onto the checkpoint it was written against. A store with no
+  checkpoint to load (a first start, a lost or corrupt checkpoint) has no state for the records
+  to apply to, so the journal is discarded rather than replayed and the table is rebuilt from
+  the bucket files (8.3). A record whose bucket was replayed or rebuilt is marked dirty, so the
+  checkpoint that next names it syncs its file first.
+- Recovery is then the sequence of 8.3: load the checkpoint, replay the journal onto it, and
+  reconcile the table with the bucket files -- reading only the files whose committed length
+  disagrees with the baseline, and marking a bucket whose file is missing while the table says
+  it held entries as damaged. A table that had to be rebuilt from the files, or that had no
+  checkpoint to load, is checkpointed before the open returns, so a store that lost its derived
+  files pays the scan once rather than on every start.
 - Checkpointing, in order: `fsync()` every dirty bucket file; write a new `nodes.tmp` from
   memory; `fsync()` it; `rename()` over `nodes.dqvn`; `fsync()` the directory; then
   truncate `journal.dqvn` to zero. The first step is what makes the checkpoint a statement about
@@ -640,11 +680,18 @@ journal.dqvn:
   checkpoint was meant to avoid. If a crash happens between the rename and the truncate,
   replay finds only records at epochs at or below the checkpoint's and skips them, so the
   operation is idempotent.
-- A torn journal tail (a partial record, or a CRC failure on the final record) is truncated
-  back to the last complete record, logged at warn, and counted in diagnostics. Every
-  earlier record is intact because records are self-delimiting with a length and a CRC. A
-  record whose CRC is bad anywhere but the tail is a fatal integrity error, because it can no
-  longer be distinguished from a record that was valid when written and was later corrupted.
+- A torn journal tail (a partial final record, or a length or CRC failure on the final record)
+  is truncated back to the last complete record, logged at warn, and counted in diagnostics:
+  the store's `TreeStats` carries `repairedTails` for the bucket tails of 9.4 and
+  `repairedJournals` for the journal repairs and discards of this section, which the operator
+  commands report (17, 22). Every earlier record is intact because records are self-delimiting
+  with a length and a CRC.
+  A record whose length or CRC is bad anywhere but the tail cannot be told from a record that
+  was valid when written and was later corrupted, so the journal as a whole is not trusted:
+  it is discarded in its entirety, and the bucket files, which are the authority, are then the
+  only record (8.3). What 8.2 forbids is *partially believing* the file -- reading past a
+  record it could not verify -- and discarding it whole satisfies that while leaving the node
+  a repair rather than a start that refuses.
 - Checkpoint cadence is measured in journal bytes, not records: a checkpoint is taken when
   `journal.dqvn` has grown by `node.checkpointJournalMiB` (default 16) or when
   `node.checkpointIntervalSec` (default 300) has passed, whichever comes first. The unit is
@@ -1667,13 +1714,16 @@ public:
                           kind; std::vector<Entry> duplicates; };
     struct TreeStats { uint64_t records; uint64_t bucketsWithRecords; uint64_t bytes;
                        uint32_t maxBucketEntries; uint32_t maxBucketBytes;
-                       uint32_t repairedTails; uint32_t damagedBuckets; uint64_t epoch; };
+                       uint32_t repairedTails; uint32_t damagedBuckets;
+                       uint32_t repairedJournals; uint64_t epoch; };
     struct ShardReady { uint64_t records0, records1, bytes0, bytes1; };
 
     static std::unique_ptr<HashTree> open(const std::string& storeRoot,
                                           const Config& cfg);
     void flush();                        // write the pending journal batch
     void checkpoint(bool force = false);
+    uint64_t epoch() const;              // the last committed batch's counter (8.2)
+    uint64_t journal_bytes() const;      // what a restart would replay (8.2)
 
     // 1-5: the requested minimum.
     LookupResult lookup(const Hash256& matchHash);

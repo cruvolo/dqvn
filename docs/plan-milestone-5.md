@@ -682,6 +682,24 @@ pieces, T16a-T16f; M5 delivers a-e and 2.0 delivers f:
   with add/delete/update lists and `committedBytes`, replay, checkpoint ordering
   (fsync dirty buckets, then checkpoint, rename, truncate), torn-journal rules,
   the baseline check in both directions, and the policy files' inert M5 state.
+
+  The byte layout of both files is now exact, and `docs/hash-storage.md` 8.2
+  states it: the journal record's `length` counts its body only and the CRC32C
+  covers the length field and the body, so a corrupt length fails the check
+  instead of aiming a reader at the wrong offset; the checkpoint's `nodeCount`
+  is the interior nodes of an unsharded store (`2^16 - 1`) and a checkpoint that
+  names any other is discarded like any other unreadable one; its `flags` word
+  is written with the dirty bit cleared, since the file it names has just been
+  fsynced.  A record that is bad but is not the final one does not make the
+  start fail: 8.2 calls that a fatal integrity error and 8.3 repairs a corrupt
+  journal by scanning the bucket files, and what the implementation does is the
+  repair -- the journal is discarded whole, never partially believed, and the
+  files, which are the authority, are then the only record.  A journal with no
+  checkpoint to attach to is discarded for the same reason, and a table rebuilt
+  from the files, or one with no checkpoint to load, is checkpointed before
+  `open()` returns so the scan is paid once rather than on every start.  The
+  policy files under `dqnv/` are entirely M8/M14: M5 creates neither the
+  directory nor the files, so C11 of section 21.3 belongs to that work.
 - **T16d** compaction: trigger, temp file + rename, leaf invariance check, and
   the crash rows of section 19.2.  Eviction proper is M8/M14, not M5.
 - **T16e** sync reads: range iteration (streaming callback, not a vector),
@@ -1157,7 +1175,7 @@ New test files:
 |------|--------|
 | `lib/tests/test_hash_tree_hash.cpp` | T16a: geometry, digests, empty table, store open |
 | `lib/tests/test_hash_tree_ops.cpp` | T16b: insert, merge, lookup, line shape |
-| `lib/tests/test_hash_tree_crash.cpp` | T16c: replay, baselines, torn tails |
+| `lib/tests/test_hash_tree_crash.cpp` | T16c: layouts, commit, replay, baselines, torn tails |
 | `lib/tests/test_hash_tree_sync.cpp` | T16e, T32: probes, compare, fetch, merge |
 | `lib/tests/test_hash_tree_platform.cpp` | T15, T16: paths, modes, locking, channel |
 | `lib/tests/test_hash_tree_shard.cpp` | T16f, Release 2.0 |
