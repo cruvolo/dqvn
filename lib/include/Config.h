@@ -258,7 +258,9 @@ namespace dqvn::config
         void set_node_tree_cache_mib(int mib);
 
         // Memory budget in MiB for the LRU of per-bucket entry indexes, a pure
-        // cache rebuilt from the bucket file on a miss.  Must be at least 1.
+        // cache rebuilt from the bucket file on a miss.  M5 does not build the
+        // cache -- an operation reads the bucket file it touches -- so the key
+        // is validated (at least 1) and reserved.  Must be at least 1.
         int node_bucket_index_cache_mib() const;
         void set_node_bucket_index_cache_mib(int mib);
 

@@ -81,7 +81,9 @@
 
     // MiB of RAM for the LRU of per-bucket entry indexes (match hash to line
     // offsets), rebuilt from the bucket file after a miss.  A pure cache:
-    // nothing is lost when it is small, only speed.
+    // nothing is lost when it is small, only speed.  M5 does not build it: an
+    // operation reads the bucket file it touches, and the key is validated and
+    // reserved until a measurement says the cache is needed.
     "bucketIndexCacheMiB": 64,
 
     // Refuse further entries to a single bucket past this count, with

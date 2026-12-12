@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "Config.h"
 #include "HashTree.h"
 #include "test_support.h"
 
@@ -190,7 +191,17 @@ private:
     fs::path store_root() const { return dir_->path() / kStoreDirName; }
     std::unique_ptr<dqvn::HashTree> open_store() const
     {
-        return dqvn::HashTree::open(store_root().string());
+        return open_store_at(store_root());
+    }
+    // A second store must have its own root: the writer lock of 19.1 lets one
+    // store own a root at a time, so two stores in one test cannot share one.
+    std::unique_ptr<dqvn::HashTree> open_store_at(const fs::path& root) const
+    {
+        // A configuration in the test's own scratch directory, so the store's
+        // settings are the shipped defaults and the operator's real
+        // configuration is never read.
+        const dqvn::config::Config cfg((dir_->path() / "config.jsonc").string());
+        return dqvn::HashTree::open(root.string(), cfg);
     }
 
     std::unique_ptr<dqvn_test::TempDir> dir_;
@@ -337,7 +348,8 @@ HashTreeHashSuite::testMetaFormatRefused()
 void
 HashTreeHashSuite::testOpenRefusesEmptyRoot()
 {
-    CPPUNIT_ASSERT_THROW(dqvn::HashTree::open(""), std::invalid_argument);
+    const dqvn::config::Config cfg((dir_->path() / "config.jsonc").string());
+    CPPUNIT_ASSERT_THROW(dqvn::HashTree::open("", cfg), std::invalid_argument);
 }
 
 // A store whose creation crashed leaves the temp file the metadata write goes
@@ -672,7 +684,7 @@ HashTreeHashSuite::testSetLeafPropagatesToRoot()
 
     // Two buckets that are not siblings land in different subtrees, and a
     // bucket far away leaves the near path's values alone.
-    std::unique_ptr<dqvn::HashTree> far = open_store();
+    std::unique_ptr<dqvn::HashTree> far = open_store_at(dir_->path() / "other-submissions");
     far->set_leaf(0xffff, digest0);
     CPPUNIT_ASSERT(far->value(16, 0xffff) == digest0);
     CPPUNIT_ASSERT(far->value(16, 0) == far->empty_leaf());

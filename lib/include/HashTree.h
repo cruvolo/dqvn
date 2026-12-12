@@ -13,40 +13,78 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 namespace dqvn
 {
+    namespace config { class Config; }
+    class Message;
+    class PlatformFile;
+    class QsoSubmissionPayload;
+
     // The QSO submission store: a fixed-depth sparse binary Merkle tree over
     // the top 16 bits of the match hash, specified by docs/hash-storage.md.
     // This file is storage format version 1; the section numbers in the
     // comments below are that document's, and every hash input they describe
     // is reproduced here exactly so the two cannot drift apart.
     //
-    // This piece (T16a of the milestone plan, issue #6) delivers the geometry,
-    // the node and leaf hashes, the entry id, the empty-subtree table and the
-    // in-memory node table with its per-bucket metadata, plus enough of the
-    // store's on-disk layout to open a fresh store.  Bucket files (T16b), the
-    // checkpoint and journal (T16c), compaction (T16d), the sync read paths
-    // (T16e) and shard movement (T16f) come later and extend this class; an
-    // open store therefore has an empty table and the root of an empty tree
-    // until T16c replays what is on disk.
+    // The pieces of the milestone plan's T16 that are built:
+    //
+    // - T16a: the geometry, the node and leaf hashes, the entry id, the
+    //   empty-subtree table, the in-memory node table with its per-bucket
+    //   metadata, and the store's layout and `meta.dqvn`.
+    // - T16b: the bucket files (7.1, 7.2) -- the header line, one line per
+    //   entry, lookup, the insert paths of 9.3 to 9.5 with the merge rule of
+    //   9.4, the torn-tail repair, the single-writer lock, and the full rescan
+    //   of 8.3 that rebuilds the table from the files at open.
+    //
+    // Still to come: the checkpoint and journal with their fast replay and
+    // baseline check (T16c), compaction and `erase()` (T16d), the sync read
+    // paths (T16e) and shard movement (T16f).  The bucket index cache of 10.3
+    // is not built either: an operation reads the bucket file it touches, which
+    // is the cold path of 9.1 and correct at the sizes section 18 predicts, and
+    // `node.bucketIndexCacheMiB` is validated and reserved until T16e needs it.
     //
     // Threading (19.1): every function is called from the single store mutator
     // that owns the table and the bucket files, so none of them takes a lock
-    // the caller does not already hold.
+    // the caller does not already hold.  The store takes the process-wide
+    // `writer.lock` for as long as it is open, which is what makes "one
+    // mutator" true across processes as well as threads.
     //
     // Failure is reported by throwing.  std::invalid_argument means the caller
     // passed something structurally impossible (a value that is not 32 bytes,
     // a leaf digest of an empty or duplicated entry set, a level past the
-    // depth); std::out_of_range means a level or position outside the table;
-    // std::runtime_error means the store cannot be opened, or what is on disk
-    // is not a store this version can read.  Nothing here throws on a
-    // well-formed request.
+    // depth, a frame whose payload does not decode); std::out_of_range means a
+    // level or position outside the table; std::runtime_error means the store
+    // cannot be opened, another process holds it, or what is on disk is not a
+    // store this version can read; and ProtocolException(ERR_BUCKET_FULL) is a
+    // refusal the protocol names (11, 13.3).  Nothing here throws on a
+    // well-formed request: a duplicate submission, a bucket that is full during
+    // a batch, and an entry for another shard are outcomes, not exceptions.
     //
-    // The store logs through dqvn::Log as it works: info for the lifecycle (a
-    // store opened, a metadata file created), debug for the detail an operator
-    // debugging a store wants (the layout and metadata read back, each leaf
-    // set and the root it produced).  The pure hashing functions of section 6
-    // log nothing: they run once per hash and have no state to report.
+    // The store logs through dqvn::Log as it works, and the levels are a
+    // contract:
+    //
+    // - info: the store's lifecycle, the facts an operator reads once.  A store
+    //   opened, a metadata file created.
+    // - debug: one line per operation, bucketed file and record classification:
+    //   the layout and metadata read back, the config the store took, what a
+    //   lookup found (or did not), what a batch contained and what each entry
+    //   became, each bucket file as it is read and written (its lengths, entry
+    //   count and seal), each metadata update, each leaf set and the root it
+    //   produced.  This is the level to raise to trace a submission or a
+    //   lookup through the store.
+    // - trace: the per-record detail a debug line summarizes: one line per
+    //   entry classified, per line appended, per table level seeded.
+    // - warn: something repaired or ignored (a torn tail cut back, a stray file
+    //   in the bucket tree, an entry refused at the per-bucket cap) and,
+    //   through the callers, a damaged bucket.
+    // - error: a bucket whose file cannot be read as a bucket file.
+    //
+    // A record below the configured minimum severity is discarded without being
+    // formatted (Log.h), so a debug line on a hot path costs a comparison when
+    // debug logging is off.  The pure hashing functions of section 6 log
+    // nothing: they run once per hash and have no state to report.
 
     // A 32-byte value of the store: a match hash, an entry id, a callsign key
     // fingerprint, a keypart, a leaf digest, or an interior node value.  The
@@ -113,6 +151,67 @@ namespace dqvn
     // the id stable across re-encryption and sensitive to a changed award.
     using PayloadSignature = std::array<uint8_t, 64>;
 
+    // One stored entry: the line of 7.2 plus the identity fields the entry id
+    // is computed over (6.1).  A caller builds one with from_submission() from
+    // a frame it has received, or gets one back from lookup() or a sync fetch,
+    // which parse a stored line with from_line().
+    //
+    // The line is the authority on what is stored; every field here is either
+    // read from it or derived from it, never a second authority for the same
+    // fact (7.2).
+    struct Entry
+    {
+        // The identity fields of 6.1: the five inputs of the entry id, the
+        // first of which is also the bucket key.
+        Hash256 match_hash;
+        uint64_t revision = 0;
+        Hash256 key_fingerprint;
+        Hash256 keypart;
+        PayloadSignature signature{};
+
+        // This node's receipt time, the one local fact a line carries (7.2).
+        // The store sets it when it stores the entry, and a value a caller put
+        // here is ignored; on an update the stored copy's value is kept,
+        // because it is when this node first held that id.
+        uint64_t submitted = 0;
+
+        // The invariant, signed core of the frame: `msgId`, `msgType`, `src`,
+        // `dest`, `issuedAt`, `expiresAt` when present, `nonce`, `payload` and
+        // `signature`, with the mutable relay fields stripped.  It is kept as
+        // the frame's own JSON so the signature can be re-verified from the
+        // stored line.
+        nlohmann::json signed_core;
+
+        // The entry id of 6.1, derived from the identity fields above by
+        // from_line() and from_submission().
+        Hash256 entry_id;
+
+        // The stored copy's time register: `issuedAt` from the signed core,
+        // which the leaf digest commits to (6.2).  Throws std::invalid_argument
+        // when the signed core has no usable `issuedAt`.
+        uint64_t stored_issued_at() const;
+
+        // The stored line of 7.2, terminated by a LF: the match hash as hex
+        // first, this node's receipt time, and the signed core.
+        std::string to_line() const;
+
+        // Parse a stored line (7.2) back into an entry, recomputing the entry
+        // id from the base64 payload inside the signed core (6.1).  Throws
+        // std::invalid_argument for anything that is not a well-formed entry
+        // line: a missing or mistyped field, a hash that does not decode to 32
+        // bytes, or a payload whose identity fields do not.
+        static Entry from_line(const nlohmann::json& line);
+
+        // Build the entry for a frame this node has received: `frame` supplies
+        // the signed core and `payload` the identity fields.  Intended for the
+        // submission handler, which has already validated the payload
+        // structurally (T18); a payload field that does not decode throws
+        // std::invalid_argument rather than storing an entry whose id would
+        // differ from every other node's.
+        static Entry from_submission(const Message& frame,
+                                     const QsoSubmissionPayload& payload);
+    };
+
     class HashTree
     {
     public:
@@ -151,21 +250,30 @@ namespace dqvn
         };
 
         // Open the store at `store_root`, creating the directory tree and
-        // `meta.dqvn` if they do not exist (7), and return a tree whose node
-        // table is the empty tree of 6.3: every interior value is the
-        // empty-subtree hash for its level and every leaf is the empty-leaf
-        // constant, so root() is Z[0].  Throws std::runtime_error when the
-        // root cannot be created, when `meta.dqvn` cannot be read, or when it
-        // names a format version or a tree depth this build does not
-        // implement.
+        // `meta.dqvn` if they do not exist (7), and return a store whose node
+        // table describes what the bucket files hold.  With no checkpoint to
+        // read (T16c), that means the full rescan of 8.3: every bucket file is
+        // read, its entries are parsed, and its leaf and metadata are
+        // recomputed from them.  A bucket whose file cannot be read or parsed
+        // is marked damaged and counted; nothing is repaired or rewritten by an
+        // open.  Throws std::runtime_error when the root cannot be created,
+        // `meta.dqvn` cannot be read or names a format this build does not
+        // implement, or another process holds `writer.lock` (19.1).
         //
-        // The store's configuration (the per-bucket entry cap, the cache
-        // budgets, the checkpoint cadence) is read by the pieces that use it;
-        // T16b adds it to this signature when the first of them lands.  Taking
-        // the writer lock of 19.1, checking free space against
-        // node.storeMinFreeMiB (7.3) and loading the checkpoint and journal
-        // (8.2) are likewise later pieces.
-        static std::unique_ptr<HashTree> open(const std::string& store_root);
+        // The store takes the single-writer lock for as long as it is open and
+        // keeps it until it is destroyed; releasing it while the node is
+        // quiesced for an export is the control channel's work (22.1, T17), and
+        // `cfg` supplies the settings the store reads: for this piece,
+        // `node.maxEntriesPerBucket` (11).
+        static std::unique_ptr<HashTree> open(const std::string& store_root,
+                                              const config::Config& cfg);
+
+        // The store is created by open() and destroyed by whoever holds it: the
+        // destructor closes the bucket handles and releases `writer.lock`.  Not
+        // copyable, because it owns the table and the lock (19.1).
+        ~HashTree();
+        HashTree(const HashTree&) = delete;
+        HashTree& operator=(const HashTree&) = delete;
 
         // The root of the store, as given to open().
         const std::string& store_root() const { return store_root_; }
@@ -274,12 +382,148 @@ namespace dqvn
         const BucketMeta& bucket_meta(uint16_t bucket) const { return meta_[bucket]; }
         BucketMeta& bucket_meta(uint16_t bucket) { return meta_[bucket]; }
 
+        // What one call to insert(), append() or insert_or_append() did with an
+        // entry, and the reason it did nothing when it did nothing.
+        struct InsertOutcome
+        {
+            enum Kind
+            {
+                kNewHash,       // the bucket held no entry for this match hash (9.3)
+                kAppendedHash,  // it held one, and this is another entry (9.4)
+                kUpdated,       // the same entry id was stored with an older time register
+                kDuplicate,     // the same entry id is stored with an equal or greater time
+                kRejected,      // refused without an exception: a full bucket, another shard
+            };
+
+            Kind kind = kRejected;
+
+            // For kDuplicate, the stored entry that was already there: the ack path
+            // of DQ2 gives the client back what the node holds (9.4 step 2).
+            std::vector<Entry> duplicates;
+        };
+
+        // The answer to lookup() (9.1).
+        struct LookupResult
+        {
+            // True when at least one effective entry has the match hash.
+            bool found = false;
+            // True when the bucket file could not be trusted: its committed length
+            // disagrees with the table, its header is not a header, or a line in it
+            // is not an entry line.  The caller logs it and asks for a sync repair;
+            // the entries below are then empty (8.3, 9.1).
+            bool damaged_bucket = false;
+            // Every effective entry with the match hash, in the order the bucket
+            // file holds them, which is local arrival order and differs between
+            // nodes; a caller that needs an order sorts by entry id (9.1).
+            std::vector<Entry> entries;
+        };
+
+        // --- looking up and storing entries (9.1 to 9.5) ---
+
+        // Every effective entry whose match hash is `match_hash`, from the one
+        // bucket that hash names.  A bucket file that is absent, or present
+        // with no usable lines, is `not_found` rather than an error: an empty
+        // bucket and a missing file are the same statement (6.3, 9.1).  A file
+        // whose committed length disagrees with the table, or whose lines do
+        // not hash to the leaf the table holds, is `damaged_bucket`.
+        //
+        // Logs the bucket it read and what it found at debug, and the damage at
+        // error.
+        LookupResult lookup(const Hash256& match_hash) const;
+
+        // Whether any effective entry has this match hash.  The same bucket and
+        // the same filter as lookup(), answered without building the result.
+        // The answer is about *this node's* store and says nothing about a
+        // peer's (9.2).  It reads the bucket as lookup() does and logs the same
+        // way, naming itself as `contains`.
+        bool contains(const Hash256& match_hash) const;
+
+        // Store `entry`, which must not already have its match hash in the
+        // bucket (9.3), or which must (9.4); both do the same work and report
+        // what they found, so a caller that guesses wrong gets the truth rather
+        // than a silent difference.  `outcome` reports what happened.  Throws
+        // ProtocolException(ERR_BUCKET_FULL) when the bucket is at
+        // node.maxEntriesPerBucket (11).
+        void insert(const Entry& entry, InsertOutcome& outcome);
+        void append(const Entry& entry, InsertOutcome& outcome);
+
+        // Store `entry`, reporting whether its match hash was new (9.5).  This
+        // is the call the submission handler makes: it does not need to know.
+        void insert_or_append(const Entry& entry, InsertOutcome& outcome);
+
+        // Store a batch, one outcome per entry in the order given (9.5).  The
+        // entries are grouped by bucket so each file is opened, read and
+        // written once, and an entry that repeats one earlier in the same batch
+        // is a duplicate of it.  An entry the store refuses without an error
+        // (a full bucket, another shard) is kRejected in its own outcome and
+        // does not stop the rest of the batch.
+        void insert_batch(const std::vector<Entry>& entries,
+                          std::vector<InsertOutcome>& outcomes);
+
     private:
         explicit HashTree(const std::string& store_root);
+
+        // Read a bucket file into memory: its header, its entries, and the two
+        // lengths the baseline check needs (the committed length through the
+        // last LF, and the file's length as found, which is larger when an
+        // append was cut short).  A bucket that is absent is not an error; a
+        // bucket whose file cannot be parsed comes back marked damaged, with
+        // `why_damaged` naming what was wrong.  Logs what it read at debug.
+        struct BucketFile
+        {
+            bool exists = false;        // a file is there
+            bool damaged = false;       // it is not a bucket file this version can read
+            std::string why_damaged;    // the detail for the log and the caller
+            uint64_t usable_bytes = 0;  // committed length: through the last LF
+            uint64_t raw_bytes = 0;     // the length as found; larger is a torn tail
+            uint64_t seal = 0;          // the header's seal (7.1)
+            std::vector<Entry> entries; // in file order, which is arrival order
+        };
+        BucketFile read_bucket(uint16_t bucket) const;
+
+        // The shared body of lookup() and contains(): the one bucket the match
+        // hash names, the baseline and leaf checks of 9.1, and the entries,
+        // collected only when `collect` is set so that a caller which wants
+        // only the answer does not copy what it does not look at.  `operation`
+        // names the caller in the log.
+        LookupResult scan(const Hash256& match_hash,
+                          const char* operation,
+                          bool collect) const;
+
+        // Record what a bucket file now holds and recompute its leaf: the
+        // committed length, the entries in file order, and the flag bits to
+        // set.  The leaf digest covers the (entry id, stored time) pairs of
+        // every entry (6.2), or is the empty-leaf constant when there are none.
+        void set_bucket_state(uint16_t bucket,
+                              uint64_t committed_bytes,
+                              const std::vector<Entry>& entries,
+                              uint32_t flags);
+
+        // The bucket file's header line (7.1), carrying the count and leaf of
+        // the entries the file is being written with and a fresh seal.
+        static std::string header_line(uint16_t bucket,
+                                       uint32_t entry_count,
+                                       const Hash256& leaf,
+                                       uint64_t seal);
+
+        // Store the entries at `indices` of `entries` in one bucket: read the
+        // file, classify each entry against what is stored, write the result,
+        // and update the leaf and metadata.  Outcomes are recorded at the
+        // caller's index for each entry.
+        void apply_bucket(uint16_t bucket,
+                          const std::vector<std::size_t>& indices,
+                          const std::vector<Entry>& entries,
+                          std::vector<InsertOutcome>& outcomes);
 
         // Fill the table with the empty tree: every value at every level is
         // that level's empty-subtree hash.
         void seed_empty();
+
+        // The full rescan of 8.3: read every bucket file, rebuild its leaf and
+        // metadata, and report what was found.  Called by open() until T16c
+        // provides the checkpoint that makes it the fallback rather than the
+        // rule.
+        void rescan_buckets();
 
         std::string store_root_;
         // Z[0..kDepth], the empty-subtree table of 6.3, built by the
@@ -287,6 +531,19 @@ namespace dqvn
         std::array<Hash256, kDepth + 1> empty_table_;
         std::vector<Hash256> values_;  // kValueCount values, level order (8.1)
         std::vector<BucketMeta> meta_; // kBucketCount rows (8.1)
+
+        // The single-writer lock of 19.1, held from open() until the store is
+        // destroyed, so a second process fails to open the store rather than
+        // writing to it.
+        std::unique_ptr<PlatformFile> writer_lock_;
+
+        // The settings this piece reads, copied at open().
+        uint32_t max_entries_per_bucket_ = 0;
+
+        // Diagnostics the operator commands report (T16c's TreeStats): tails
+        // repaired before an append, and buckets found damaged by a read.
+        uint64_t repaired_tails_ = 0;
+        uint64_t damaged_buckets_ = 0;
     };
 }
 

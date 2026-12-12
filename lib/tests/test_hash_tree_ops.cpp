@@ -1,0 +1,1089 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
+
+// Unit tests for the bucket files of dqvn::HashTree (lib/src/HashTree.cpp;
+// docs/hash-storage.md sections 7, 9.1 to 9.5, 8.3 and 19.2): the header line,
+// the entry line, lookup, the insert paths and their merge rule, the torn-tail
+// repair, the single-writer lock and the rescan at open.  Cases O1 to O12 of
+// the document's test plan (21.2) are here.
+//
+// The entries are synthetic but structurally exact: a submission payload with
+// the same base64 fields a real one carries, wrapped in a signed core with the
+// same field set.  The store never verifies a signature or decrypts anything
+// (DQ8), so the callsign signature and the ciphertext are opaque bytes here, the
+// way they are opaque to a node.  testFromSubmissionRealFrame() builds one
+// through the real Qso and Message classes, so the path the node will take is
+// covered too.
+//
+// Every store lives under its own dqvn_test::TempDir, and a test that needs a
+// second store gives it a second root: the writer lock of 19.1 lets one store
+// own a root at a time, which is itself a case below.
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "Base64.h"
+#include "Config.h"
+#include "HashProfile.h"
+#include "HashTree.h"
+#include "Message.h"
+#include "ProtocolErrors.h"
+#include "Qso.h"
+#include "Util.h"
+#include "test_message_common.h"
+#include "test_support.h"
+
+#include "crypto/Ed25519KeyPair.h"
+
+#include <nlohmann/json.hpp>
+
+#include <cppunit/extensions/HelperMacros.h>
+
+namespace fs = std::filesystem;
+
+namespace
+{
+
+const char* const kStoreDirName = "submissions";
+
+// The one submission this suite stores by hand, as a set of fields.  The
+// match hash lands in the bucket its first two bytes name, so a test can put
+// entries in a chosen bucket.
+dqvn::Hash256
+hash_in_bucket(std::uint16_t bucket, std::uint8_t tag)
+{
+    std::vector<std::uint8_t> bytes(dqvn::Hash256::kSize, 0);
+    bytes[0] = static_cast<std::uint8_t>(bucket >> 8);
+    bytes[1] = static_cast<std::uint8_t>(bucket & 0xff);
+    bytes[2] = tag;
+    return dqvn::Hash256::from_bytes(bytes);
+}
+
+dqvn::Hash256
+value_with_tag(std::uint8_t first, std::uint8_t tag)
+{
+    std::vector<std::uint8_t> bytes(dqvn::Hash256::kSize, 0);
+    bytes[0] = first;
+    bytes[1] = tag;
+    return dqvn::Hash256::from_bytes(bytes);
+}
+
+dqvn::PayloadSignature
+signature_with_tag(std::uint8_t tag)
+{
+    dqvn::PayloadSignature signature{};
+    for (std::size_t i = 0; i < signature.size(); ++i)
+        signature[i] = static_cast<std::uint8_t>(tag + i);
+    return signature;
+}
+
+// The signed core of a frame carrying `payload`: the field set of 7.2 with the
+// mutable relay fields absent, which is what the store keeps.
+nlohmann::json
+signed_core_of(const nlohmann::json& payload, std::uint64_t issued_at, const std::string& msg_id)
+{
+    const std::string text = payload.dump();
+    nlohmann::json core;
+    core["msgId"] = msg_id;
+    core["msgType"] = "qsoSubmission_v1";
+    core["src"] = "C_testsender";
+    core["dest"] = "*";
+    core["issuedAt"] = static_cast<std::int64_t>(issued_at);
+    core["nonce"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(16, 0x5a));
+    core["payload"] = dqvn::Base64::encode_std_padded(
+        std::vector<std::uint8_t>(text.begin(), text.end()));
+    core["signature"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(64, 0x11));
+    return core;
+}
+
+// The submission payload JSON for one entry: the four identity fields of 6.1
+// plus the revision, in the shape a real submission has.
+nlohmann::json
+submission_payload(const dqvn::Hash256& match_hash,
+                   const dqvn::Hash256& keypart,
+                   const dqvn::Hash256& fingerprint,
+                   const dqvn::PayloadSignature& signature,
+                   std::uint64_t revision)
+{
+    nlohmann::json payload;
+    payload["matchHash"] = match_hash.to_base64();
+    payload["revision"] = static_cast<std::int64_t>(revision);
+    payload["payload"] = "AAAAAAAAAAAAAAAA:BBBBBBBB:CCCCCCCCCCCCCCCC";
+    payload["keypart"] = keypart.to_base64();
+    payload["signature"] =
+        dqvn::Base64::encode_urlsafe(std::vector<std::uint8_t>(signature.begin(),
+                                                              signature.end()));
+    payload["publicKeyFingerprint"] = fingerprint.to_base64();
+    return payload;
+}
+
+// One entry as the node's submission handler will build it (T25): the decoded
+// identity fields plus the signed core, and the entry id over those fields.
+// The store recomputes the id when it reads the line back, so a round trip
+// through a test using this helper checks that the two agree.
+dqvn::Entry
+make_entry(const dqvn::Hash256& match_hash,
+           const dqvn::Hash256& keypart,
+           const dqvn::Hash256& fingerprint,
+           const dqvn::PayloadSignature& signature,
+           std::uint64_t revision,
+           std::uint64_t issued_at,
+           const std::string& msg_id)
+{
+    dqvn::Entry entry;
+    entry.match_hash = match_hash;
+    entry.revision = revision;
+    entry.keypart = keypart;
+    entry.key_fingerprint = fingerprint;
+    entry.signature = signature;
+    entry.signed_core =
+        signed_core_of(submission_payload(match_hash, keypart, fingerprint, signature, revision),
+                       issued_at,
+                       msg_id);
+    entry.entry_id = dqvn::HashTree::entry_id(match_hash, revision, fingerprint, keypart,
+                                              signature);
+    return entry;
+}
+
+// The lines of a bucket file, the header first, from the file itself: an
+// assertion about what is on disk rather than about what the store remembers.
+std::vector<std::string>
+bucket_lines(const fs::path& store_root, std::uint16_t bucket)
+{
+    const fs::path path = dqvn::HashTree::bucket_file_path(store_root.string(), bucket);
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return {};
+
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        lines.push_back(line);
+    }
+    return lines;
+}
+
+std::string
+read_file(const fs::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+void
+append_file(const fs::path& path, const std::string& text)
+{
+    std::ofstream out(path, std::ios::binary | std::ios::app);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+}
+
+nlohmann::json
+parse_line(const std::string& line)
+{
+    return nlohmann::json::parse(line);
+}
+
+// The hash profiles the shipped default configuration's active network
+// carries, read through a throwaway config path so no operator's real
+// configuration is touched.  create_submissions takes no defaults, so the one
+// test that builds a real submission must supply them.
+const std::vector<dqvn::HashProfile>&
+default_profiles()
+{
+    static const std::vector<dqvn::HashProfile> profiles = []() {
+        const dqvn_test::TempDir dir("dqvn-hashtree-profile-test-");
+        const dqvn::config::Config cfg((dir.path() / "config.jsonc").string());
+        const std::optional<dqvn::config::Network> active =
+            cfg.network_by_name(cfg.network());
+        if (!active)
+            throw std::runtime_error("test: the default configuration has no active network");
+        return active->hash_profiles;
+    }();
+    return profiles;
+}
+
+} // namespace
+
+class HashTreeOpsSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(HashTreeOpsSuite);
+    CPPUNIT_TEST(testInsertThenLookup);
+    CPPUNIT_TEST(testLookupOfAnAbsentBucket);
+    CPPUNIT_TEST(testTwoEntriesOneHash);
+    CPPUNIT_TEST(testTwoSidesOfOneHash);
+    CPPUNIT_TEST(testDuplicateAndOlderCopy);
+    CPPUNIT_TEST(testUpdateToALaterTime);
+    CPPUNIT_TEST(testOutcomeKinds);
+    CPPUNIT_TEST(testBatchAcrossBuckets);
+    CPPUNIT_TEST(testBatchRepeatsWithinTheBatch);
+    CPPUNIT_TEST(testFullHashFilter);
+    CPPUNIT_TEST(testLookupOrderIsArrivalOrder);
+    CPPUNIT_TEST(testReopenRebuildsTheTable);
+    CPPUNIT_TEST(testSecondStoreRefusedUntilTheFirstIsClosed);
+    CPPUNIT_TEST(testTornTailRepair);
+    CPPUNIT_TEST(testDamagedBucket);
+    CPPUNIT_TEST(testShortenedBucketIsDamaged);
+    CPPUNIT_TEST(testHeaderCarriesTheCountAndLeafAtTheWrite);
+    CPPUNIT_TEST(testPerBucketCap);
+    CPPUNIT_TEST(testFileModes);
+    CPPUNIT_TEST(testFromSubmissionRealFrame);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void setUp() override;
+    void tearDown() override;
+
+    void testInsertThenLookup();
+    void testLookupOfAnAbsentBucket();
+    void testTwoEntriesOneHash();
+    void testTwoSidesOfOneHash();
+    void testDuplicateAndOlderCopy();
+    void testUpdateToALaterTime();
+    void testOutcomeKinds();
+    void testBatchAcrossBuckets();
+    void testBatchRepeatsWithinTheBatch();
+    void testFullHashFilter();
+    void testLookupOrderIsArrivalOrder();
+    void testReopenRebuildsTheTable();
+    void testSecondStoreRefusedUntilTheFirstIsClosed();
+    void testTornTailRepair();
+    void testDamagedBucket();
+    void testShortenedBucketIsDamaged();
+    void testHeaderCarriesTheCountAndLeafAtTheWrite();
+    void testPerBucketCap();
+    void testFileModes();
+    void testFromSubmissionRealFrame();
+
+private:
+    fs::path store_root() const { return dir_->path() / kStoreDirName; }
+
+    std::unique_ptr<dqvn::HashTree> open_store() const
+    {
+        return open_store_at(store_root());
+    }
+
+    std::unique_ptr<dqvn::HashTree> open_store_at(const fs::path& root,
+                                                 int max_entries_per_bucket = 0) const
+    {
+        dqvn::config::Config cfg((dir_->path() / "config.jsonc").string());
+        if (max_entries_per_bucket > 0)
+            cfg.set_node_max_entries_per_bucket(max_entries_per_bucket);
+        return dqvn::HashTree::open(root.string(), cfg);
+    }
+
+    std::unique_ptr<dqvn_test::TempDir> dir_;
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(HashTreeOpsSuite);
+
+void
+HashTreeOpsSuite::setUp()
+{
+    dir_ = std::make_unique<dqvn_test::TempDir>("dqvn-hashtree-ops-");
+}
+
+void
+HashTreeOpsSuite::tearDown()
+{
+    dir_.reset();
+}
+
+// O1 and O10: an entry goes in, comes back, and is on disk in the shape of 7.1
+// and 7.2.
+void
+HashTreeOpsSuite::testInsertThenLookup()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Hash256 hash = hash_in_bucket(0xa12f, 0x01);
+    const dqvn::Hash256 keypart = value_with_tag(0x40, 0x02);
+    const dqvn::Hash256 fingerprint = value_with_tag(0x20, 0x03);
+    const dqvn::PayloadSignature signature = signature_with_tag(0x60);
+    const dqvn::Entry entry = make_entry(hash, keypart, fingerprint, signature, 0, 1765000000,
+                                         "msg-1");
+
+    const dqvn::Hash256 empty_root = tree->root();
+    const std::uint64_t before = static_cast<std::uint64_t>(dqvn::now());
+    dqvn::HashTree::InsertOutcome outcome;
+    tree->insert_or_append(entry, outcome);
+    const std::uint64_t after = static_cast<std::uint64_t>(dqvn::now());
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kNewHash, outcome.kind);
+    CPPUNIT_ASSERT(outcome.duplicates.empty());
+    // A new match-hash node changes the root: the leaf covers one more entry.
+    CPPUNIT_ASSERT(tree->root() != empty_root);
+
+    const dqvn::HashTree::LookupResult found = tree->lookup(hash);
+    CPPUNIT_ASSERT(found.found);
+    CPPUNIT_ASSERT(!found.damaged_bucket);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), found.entries.size());
+    // The id the reader recomputes from the payload is the one the insert was
+    // given: a mismatch here would mean two nodes disagree on the record.
+    CPPUNIT_ASSERT(found.entries[0].entry_id == entry.entry_id);
+    CPPUNIT_ASSERT(found.entries[0].match_hash == hash);
+    CPPUNIT_ASSERT(found.entries[0].revision == 0);
+    CPPUNIT_ASSERT(found.entries[0].signature == signature);
+    CPPUNIT_ASSERT(found.entries[0].keypart == keypart);
+    CPPUNIT_ASSERT(found.entries[0].key_fingerprint == fingerprint);
+    CPPUNIT_ASSERT_EQUAL(entry.signed_core.dump(), found.entries[0].signed_core.dump());
+    // The receipt time is this node's own clock, read when it stored the
+    // entry, and never the sender's issuedAt (7.2).
+    CPPUNIT_ASSERT(found.entries[0].submitted >= before);
+    CPPUNIT_ASSERT(found.entries[0].submitted <= after);
+    CPPUNIT_ASSERT(found.entries[0].submitted != 1765000000u);
+    CPPUNIT_ASSERT(found.entries[0].stored_issued_at() == 1765000000u);
+
+    // O2: the sibling hash in the same bucket is not present, and neither is a
+    // hash in a bucket with no file.
+    CPPUNIT_ASSERT(tree->contains(hash));
+    CPPUNIT_ASSERT(!tree->contains(hash_in_bucket(0xa12f, 0x02)));
+    CPPUNIT_ASSERT(!tree->contains(hash_in_bucket(0x0000, 0x01)));
+
+    // The file is at the nibble path of 7, holds a header and one entry line,
+    // and the entry line has the field set of 7.2 with `hash` first.
+    CPPUNIT_ASSERT(fs::is_regular_file(dqvn::HashTree::bucket_file_path(store_root().string(),
+                                                                        0xa12f)));
+    const std::vector<std::string> lines = bucket_lines(store_root(), 0xa12f);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), lines.size());
+    const nlohmann::json header = parse_line(lines[0]);
+    CPPUNIT_ASSERT_EQUAL(std::string("a12f"), header.at("bk").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(1, header.at("v").get<int>());
+    // At the write, the header's count and leaf describe the file (7.1).
+    CPPUNIT_ASSERT_EQUAL(1u, header.at("n").get<unsigned>());
+    CPPUNIT_ASSERT_EQUAL(dqvn::Hash256::from_base64(header.at("d").get<std::string>())
+                             .to_hex(),
+                         tree->value(dqvn::HashTree::kDepth, 0xa12f).to_hex());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(8), dqvn::Base64::decode(header.at("s").get<std::string>())
+                                             .size());
+
+    CPPUNIT_ASSERT_EQUAL(std::string("{\"hash\":\""), lines[1].substr(0, 9));
+    const nlohmann::json line = parse_line(lines[1]);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), line.size());
+    CPPUNIT_ASSERT_EQUAL(hash.to_hex(), line.at("hash").get<std::string>());
+    const nlohmann::json& msg = line.at("msg");
+    // The signed core and nothing else: no mutable relay field survived, and
+    // every signed field is there.
+    CPPUNIT_ASSERT(!msg.contains("ttl"));
+    CPPUNIT_ASSERT(!msg.contains("seenBy"));
+    CPPUNIT_ASSERT(!msg.contains("sourceRoute"));
+    for (const char* field : {"msgId", "msgType", "src", "dest", "issuedAt", "nonce", "payload",
+                              "signature"}) {
+        CPPUNIT_ASSERT_MESSAGE(field, msg.contains(field));
+    }
+    // The line is the authority, so the metadata mirrors it (8.1).
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(1), tree->bucket_meta(0xa12f).entry_count);
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(lines[0].size() + 1 + lines[1].size() + 1),
+                         tree->bucket_meta(0xa12f).byte_size);
+}
+
+// O8: an absent bucket is not_found and no error, and looking does not create
+// the file it found nothing in.
+void
+HashTreeOpsSuite::testLookupOfAnAbsentBucket()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Hash256 hash = hash_in_bucket(0x1234, 0x01);
+
+    const dqvn::HashTree::LookupResult found = tree->lookup(hash);
+    CPPUNIT_ASSERT(!found.found);
+    CPPUNIT_ASSERT(!found.damaged_bucket);
+    CPPUNIT_ASSERT(found.entries.empty());
+    CPPUNIT_ASSERT(!tree->contains(hash));
+    CPPUNIT_ASSERT(!fs::exists(dqvn::HashTree::bucket_file_path(store_root().string(), 0x1234)));
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), tree->bucket_meta(0x1234).entry_count);
+}
+
+// O3: two entries for one match hash are two entries, and the leaf covers both.
+void
+HashTreeOpsSuite::testTwoEntriesOneHash()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Hash256 hash = hash_in_bucket(0xbeef, 0x01);
+    const dqvn::Entry first = make_entry(hash, value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x10), 0,
+                                         1765000000, "msg-1");
+    const dqvn::Entry second = make_entry(hash, value_with_tag(0x40, 0x02),
+                                          value_with_tag(0x20, 0x01), signature_with_tag(0x20), 1,
+                                          1765000060, "msg-2");
+
+    dqvn::HashTree::InsertOutcome outcome;
+    tree->insert_or_append(first, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kNewHash, outcome.kind);
+    tree->insert_or_append(second, outcome);
+    // The match hash is already in the bucket, so this is another entry for
+    // it, not a new match-hash node (9.3, 9.4).
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kAppendedHash, outcome.kind);
+
+    const dqvn::HashTree::LookupResult found = tree->lookup(hash);
+    CPPUNIT_ASSERT(found.found);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), found.entries.size());
+    CPPUNIT_ASSERT(found.entries[0].entry_id == first.entry_id);
+    CPPUNIT_ASSERT(found.entries[1].entry_id == second.entry_id);
+
+    // The leaf is the digest of both (entry id, stored time) pairs (6.2).
+    const std::vector<dqvn::LeafEntry> leaf{{first.entry_id, 1765000000},
+                                            {second.entry_id, 1765000060}};
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::leaf_digest(0xbeef, leaf).to_hex(),
+                         tree->value(dqvn::HashTree::kDepth, 0xbeef).to_hex());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), bucket_lines(store_root(), 0xbeef).size());
+}
+
+// O4: the two sides of one QSO share a match hash and differ in fingerprint,
+// keypart and signature, so they are two entries and neither is a duplicate.
+void
+HashTreeOpsSuite::testTwoSidesOfOneHash()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Hash256 hash = hash_in_bucket(0x0001, 0x01);
+    const dqvn::Entry side_a = make_entry(hash, value_with_tag(0x40, 0x0a),
+                                          value_with_tag(0x20, 0x0a), signature_with_tag(0x30), 0,
+                                          1765000000, "msg-a");
+    const dqvn::Entry side_b = make_entry(hash, value_with_tag(0x40, 0x0b),
+                                          value_with_tag(0x20, 0x0b), signature_with_tag(0x40), 0,
+                                          1765001000, "msg-b");
+
+    dqvn::HashTree::InsertOutcome outcome;
+    tree->insert_or_append(side_a, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kNewHash, outcome.kind);
+    tree->insert_or_append(side_b, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kAppendedHash, outcome.kind);
+
+    const dqvn::HashTree::LookupResult found = tree->lookup(hash);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), found.entries.size());
+    CPPUNIT_ASSERT(found.entries[0].entry_id != found.entries[1].entry_id);
+    // They are the same award and different callers: the fingerprints, the
+    // keyparts and the signatures differ, which is what makes them two ids.
+    CPPUNIT_ASSERT(found.entries[0].key_fingerprint != found.entries[1].key_fingerprint);
+    CPPUNIT_ASSERT(found.entries[0].keypart != found.entries[1].keypart);
+    CPPUNIT_ASSERT(found.entries[0].signature != found.entries[1].signature);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), bucket_lines(store_root(), 0x0001).size());
+}
+
+// O5 and O12: the same entry again, and an older copy of it, are duplicates and
+// change nothing.
+void
+HashTreeOpsSuite::testDuplicateAndOlderCopy()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Hash256 hash = hash_in_bucket(0x0f0f, 0x01);
+    const dqvn::Entry entry = make_entry(hash, value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1765000000, "msg-1");
+
+    dqvn::HashTree::InsertOutcome outcome;
+    tree->insert_or_append(entry, outcome);
+    const std::uint64_t bytes = tree->bucket_meta(0x0f0f).byte_size;
+    const dqvn::Hash256 root = tree->root();
+
+    // The same framing again: the id is the same, so it is a duplicate, and
+    // the stored entry comes back for the ack (9.4 step 2, DQ2).
+    tree->insert_or_append(entry, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kDuplicate, outcome.kind);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), outcome.duplicates.size());
+    CPPUNIT_ASSERT(outcome.duplicates[0].entry_id == entry.entry_id);
+    CPPUNIT_ASSERT_EQUAL(bytes, tree->bucket_meta(0x0f0f).byte_size);
+    CPPUNIT_ASSERT(tree->root() == root);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), bucket_lines(store_root(), 0x0f0f).size());
+
+    // An older reframing of the same award carries no new information (6.1).
+    const dqvn::Entry older = make_entry(hash, value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1764999000, "msg-0");
+    tree->insert_or_append(older, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kDuplicate, outcome.kind);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), outcome.duplicates.size());
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(1765000000),
+                         outcome.duplicates[0].stored_issued_at());
+    CPPUNIT_ASSERT_EQUAL(bytes, tree->bucket_meta(0x0f0f).byte_size);
+    CPPUNIT_ASSERT(tree->root() == root);
+}
+
+// O11: a later reframing of the same award replaces the stored copy, and the
+// time register and the leaf digest move with it.
+void
+HashTreeOpsSuite::testUpdateToALaterTime()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Hash256 hash = hash_in_bucket(0x2222, 0x01);
+    const dqvn::Entry first = make_entry(hash, value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1765000000, "msg-1");
+    const dqvn::Entry other = make_entry(hash_in_bucket(0x2222, 0x02), value_with_tag(0x40, 0x09),
+                                         value_with_tag(0x20, 0x09), signature_with_tag(0x09), 0,
+                                         1765000000, "msg-9");
+
+    dqvn::HashTree::InsertOutcome outcome;
+    tree->insert_or_append(first, outcome);
+    tree->insert_or_append(other, outcome);
+    const std::vector<std::string> before = bucket_lines(store_root(), 0x2222);
+    const dqvn::Hash256 root_before = tree->root();
+    const std::uint64_t receipt_time = tree->lookup(first.match_hash).entries[0].submitted;
+
+    // The same award, framed later.  The ciphertext and the header may differ;
+    // the identity fields and the award payload do not (6.1).
+    dqvn::Entry later = first;
+    later.signed_core["issuedAt"] = static_cast<std::int64_t>(1765000600);
+    later.signed_core["msgId"] = "msg-1-again";
+    tree->insert_or_append(later, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kUpdated, outcome.kind);
+    CPPUNIT_ASSERT(outcome.duplicates.empty());
+    CPPUNIT_ASSERT(tree->root() != root_before);
+
+    // One line for the id, not two, and it is the later copy.
+    const std::vector<std::string> after = bucket_lines(store_root(), 0x2222);
+    CPPUNIT_ASSERT_EQUAL(before.size(), after.size());
+    const dqvn::HashTree::LookupResult found = tree->lookup(first.match_hash);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), found.entries.size());
+    CPPUNIT_ASSERT(found.entries[0].entry_id == first.entry_id);
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(1765000600), found.entries[0].stored_issued_at());
+    // The other record in the same bucket is untouched and still found.
+    const dqvn::HashTree::LookupResult untouched = tree->lookup(other.match_hash);
+    CPPUNIT_ASSERT(untouched.found);
+    CPPUNIT_ASSERT(untouched.entries[0].entry_id == other.entry_id);
+    // The node keeps the receipt time it first recorded for this id, rather
+    // than the time of the rewrite (7.2).
+    CPPUNIT_ASSERT_EQUAL(receipt_time, found.entries[0].submitted);
+
+    // The other entry's line is byte for byte what it was: a rewrite replaces
+    // one line, not the file's contents.
+    const nlohmann::json other_before = parse_line(before[2]);
+    const nlohmann::json other_after = parse_line(after[2]);
+    CPPUNIT_ASSERT_EQUAL(other_before.dump(), other_after.dump());
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), tree->bucket_meta(0x2222).entry_count);
+}
+
+// O7: the four kinds of outcome a caller can observe.
+void
+HashTreeOpsSuite::testOutcomeKinds()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Hash256 hash = hash_in_bucket(0x3333, 0x01);
+    const dqvn::Entry first = make_entry(hash, value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1765000000, "msg-1");
+    const dqvn::Entry second = make_entry(hash, value_with_tag(0x40, 0x02),
+                                          value_with_tag(0x20, 0x02), signature_with_tag(0x61), 1,
+                                          1765000000, "msg-2");
+
+    dqvn::HashTree::InsertOutcome outcome;
+    tree->insert(first, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kNewHash, outcome.kind);
+
+    tree->append(second, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kAppendedHash, outcome.kind);
+
+    // A caller that asks for insert() on an existing hash, or append() on a new
+    // one, gets what actually happened rather than what it expected.
+    tree->insert(second, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kDuplicate, outcome.kind);
+    tree->append(make_entry(hash_in_bucket(0x3334, 0x01), value_with_tag(0x40, 0x03),
+                            value_with_tag(0x20, 0x03), signature_with_tag(0x62), 0, 1765000000,
+                            "msg-3"),
+                 outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kNewHash, outcome.kind);
+
+    dqvn::Entry later = first;
+    later.signed_core["issuedAt"] = static_cast<std::int64_t>(1765000900);
+    tree->insert_or_append(later, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kUpdated, outcome.kind);
+    tree->insert_or_append(later, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kDuplicate, outcome.kind);
+}
+
+// O6: one submitting side of a QSO is three buckets, and a batch writes each of
+// them once.
+void
+HashTreeOpsSuite::testBatchAcrossBuckets()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Entry one = make_entry(hash_in_bucket(0x4400, 0x01), value_with_tag(0x40, 0x01),
+                                       value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                       1765000000, "msg-1");
+    const dqvn::Entry two = make_entry(hash_in_bucket(0x5500, 0x01), value_with_tag(0x40, 0x01),
+                                       value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                       1765000300, "msg-2");
+    const dqvn::Entry three = make_entry(hash_in_bucket(0x6600, 0x01), value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1765000600, "msg-3");
+
+    std::vector<dqvn::HashTree::InsertOutcome> outcomes;
+    tree->insert_batch({one, two, three}, outcomes);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), outcomes.size());
+    for (const dqvn::HashTree::InsertOutcome& outcome : outcomes)
+        CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kNewHash, outcome.kind);
+
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), bucket_lines(store_root(), 0x4400).size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), bucket_lines(store_root(), 0x5500).size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), bucket_lines(store_root(), 0x6600).size());
+    CPPUNIT_ASSERT(tree->lookup(one.match_hash).found);
+    CPPUNIT_ASSERT(tree->lookup(two.match_hash).found);
+    CPPUNIT_ASSERT(tree->lookup(three.match_hash).found);
+
+    // The same batch again is three duplicates and writes nothing.
+    const std::uint64_t bytes = tree->bucket_meta(0x4400).byte_size;
+    tree->insert_batch({one, two, three}, outcomes);
+    for (const dqvn::HashTree::InsertOutcome& outcome : outcomes)
+        CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kDuplicate, outcome.kind);
+    CPPUNIT_ASSERT_EQUAL(bytes, tree->bucket_meta(0x4400).byte_size);
+}
+
+// 9.5: an entry that repeats one earlier in the same batch is a duplicate of
+// that one, not a second line.
+void
+HashTreeOpsSuite::testBatchRepeatsWithinTheBatch()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Hash256 hash = hash_in_bucket(0x7777, 0x01);
+    const dqvn::Entry entry = make_entry(hash, value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1765000000, "msg-1");
+    const dqvn::Entry other = make_entry(hash, value_with_tag(0x40, 0x02),
+                                         value_with_tag(0x20, 0x02), signature_with_tag(0x61), 1,
+                                         1765000000, "msg-2");
+
+    std::vector<dqvn::HashTree::InsertOutcome> outcomes;
+    tree->insert_batch({entry, entry, other, entry}, outcomes);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(4), outcomes.size());
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kNewHash, outcomes[0].kind);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kDuplicate, outcomes[1].kind);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kAppendedHash, outcomes[2].kind);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kDuplicate, outcomes[3].kind);
+    // The first occurrence wins, and the duplicate reports it (9.5).
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), outcomes[1].duplicates.size());
+    CPPUNIT_ASSERT(outcomes[1].duplicates[0].entry_id == entry.entry_id);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), bucket_lines(store_root(), 0x7777).size());
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), tree->bucket_meta(0x7777).entry_count);
+}
+
+// O9: two hashes sharing the first 16 bits are one bucket but two records, and
+// neither leaks into the other's lookup.
+void
+HashTreeOpsSuite::testFullHashFilter()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Hash256 left = hash_in_bucket(0x8888, 0x01);
+    const dqvn::Hash256 right = hash_in_bucket(0x8888, 0x02);  // same bucket, other byte
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::bucket_of(left), dqvn::HashTree::bucket_of(right));
+
+    dqvn::HashTree::InsertOutcome outcome;
+    tree->insert_or_append(make_entry(left, value_with_tag(0x40, 0x01), value_with_tag(0x20, 0x01),
+                                      signature_with_tag(0x60), 0, 1765000000, "msg-l"),
+                           outcome);
+    tree->insert_or_append(make_entry(right, value_with_tag(0x40, 0x01), value_with_tag(0x20, 0x01),
+                                      signature_with_tag(0x60), 0, 1765000000, "msg-r"),
+                           outcome);
+
+    const dqvn::HashTree::LookupResult found_left = tree->lookup(left);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), found_left.entries.size());
+    CPPUNIT_ASSERT(found_left.entries[0].match_hash == left);
+    const dqvn::HashTree::LookupResult found_right = tree->lookup(right);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), found_right.entries.size());
+    CPPUNIT_ASSERT(found_right.entries[0].match_hash == right);
+    CPPUNIT_ASSERT(found_left.entries[0].entry_id != found_right.entries[0].entry_id);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), bucket_lines(store_root(), 0x8888).size());
+}
+
+// 9.1: the order is local arrival order, which is the file's order.
+void
+HashTreeOpsSuite::testLookupOrderIsArrivalOrder()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Hash256 hash = hash_in_bucket(0x9999, 0x01);
+    std::vector<dqvn::Entry> entries;
+    for (std::uint8_t index = 0; index < 5; ++index) {
+        entries.push_back(make_entry(hash, value_with_tag(0x40, index),
+                                     value_with_tag(0x20, index),
+                                     signature_with_tag(static_cast<std::uint8_t>(0x60 + index)),
+                                     index, 1765000000 + index, "msg-" + std::to_string(index)));
+    }
+    // The last one first, so arrival order and id order cannot be confused.
+    std::vector<dqvn::Entry> shuffled{entries[4], entries[0], entries[2], entries[1], entries[3]};
+    std::vector<dqvn::HashTree::InsertOutcome> outcomes;
+    tree->insert_batch(shuffled, outcomes);
+
+    const dqvn::HashTree::LookupResult found = tree->lookup(hash);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(5), found.entries.size());
+    for (std::size_t index = 0; index < shuffled.size(); ++index)
+        CPPUNIT_ASSERT(found.entries[index].entry_id == shuffled[index].entry_id);
+}
+
+// 8.3: the files are the authority, so a reopened store describes what they
+// hold without a checkpoint to read.
+void
+HashTreeOpsSuite::testReopenRebuildsTheTable()
+{
+    const dqvn::Hash256 hash = hash_in_bucket(0xaaaa, 0x01);
+    const dqvn::Entry entry = make_entry(hash, value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1765000000, "msg-1");
+
+    dqvn::Hash256 root;
+    std::uint64_t bytes = 0;
+    {
+        std::unique_ptr<dqvn::HashTree> tree = open_store();
+        dqvn::HashTree::InsertOutcome outcome;
+        tree->insert_or_append(entry, outcome);
+        tree->insert_or_append(make_entry(hash_in_bucket(0xbbbb, 0x01), value_with_tag(0x40, 0x02),
+                                          value_with_tag(0x20, 0x02), signature_with_tag(0x62), 1,
+                                          1765000060, "msg-2"),
+                               outcome);
+        root = tree->root();
+        bytes = tree->bucket_meta(0xaaaa).byte_size;
+    }
+
+    std::unique_ptr<dqvn::HashTree> reopened = open_store();
+    CPPUNIT_ASSERT(reopened->root() == root);
+    const dqvn::HashTree::LookupResult found = reopened->lookup(hash);
+    CPPUNIT_ASSERT(found.found);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), found.entries.size());
+    CPPUNIT_ASSERT(found.entries[0].entry_id == entry.entry_id);
+    CPPUNIT_ASSERT_EQUAL(bytes, reopened->bucket_meta(0xaaaa).byte_size);
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(1), reopened->bucket_meta(0xaaaa).entry_count);
+    // And an insert after the reopen still sees the stored entry as stored:
+    // the same entry is a duplicate rather than a second line.
+    dqvn::HashTree::InsertOutcome outcome;
+    reopened->insert_or_append(entry, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kDuplicate, outcome.kind);
+}
+
+// 19.1, case P3 of 21.7: one store owns a root at a time.
+void
+HashTreeOpsSuite::testSecondStoreRefusedUntilTheFirstIsClosed()
+{
+    std::unique_ptr<dqvn::HashTree> first = open_store();
+    std::string message;
+    bool threw = false;
+    try {
+        open_store();
+    } catch (const std::runtime_error& e) {
+        threw = true;
+        message = e.what();
+    }
+    CPPUNIT_ASSERT_MESSAGE("a second store on one root must be refused", threw);
+    CPPUNIT_ASSERT_MESSAGE("the refusal must name the lock",
+                           message.find("writer.lock") != std::string::npos);
+
+    // Releasing the first store releases the lock.
+    first.reset();
+    std::unique_ptr<dqvn::HashTree> second = open_store();
+    CPPUNIT_ASSERT(second != nullptr);
+}
+
+// 9.4 step 5 and 19.2: a torn tail is ignored by a reader and cut back by the
+// next append.
+void
+HashTreeOpsSuite::testTornTailRepair()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Hash256 hash = hash_in_bucket(0xcccc, 0x01);
+    const dqvn::Entry entry = make_entry(hash, value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1765000000, "msg-1");
+    dqvn::HashTree::InsertOutcome outcome;
+    tree->insert_or_append(entry, outcome);
+
+    // A crash mid-append leaves a partial line.  A reader stops at the last LF,
+    // so the entry is still found and the bucket is not damaged.
+    const fs::path path = dqvn::HashTree::bucket_file_path(store_root().string(), 0xcccc);
+    append_file(path, "{\"hash\":\"cccc");
+    CPPUNIT_ASSERT(tree->lookup(hash).found);
+    CPPUNIT_ASSERT(!tree->lookup(hash).damaged_bucket);
+    // The file has the header, the complete entry line, and the partial text:
+    // the last of the three is what a reader ignores and an append repairs.
+    const std::vector<std::string> torn = bucket_lines(store_root(), 0xcccc);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), torn.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("{\"hash\":\"cccc"), torn[2]);
+
+    // The next append repairs the tail before writing, so the two entries are
+    // separate lines and the partial text is gone.
+    const dqvn::Entry second = make_entry(hash, value_with_tag(0x40, 0x02),
+                                          value_with_tag(0x20, 0x02), signature_with_tag(0x61), 1,
+                                          1765000060, "msg-2");
+    tree->insert_or_append(second, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kAppendedHash, outcome.kind);
+
+    const std::string text = read_file(path);
+    // The file ends exactly at a line terminator, and every line of it is a
+    // complete JSON object: the partial text was cut back rather than left to
+    // merge with the line written after it.
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), text.size() - text.rfind('\n'));
+    const std::vector<std::string> lines = bucket_lines(store_root(), 0xcccc);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), lines.size());
+    for (const std::string& line : lines) {
+        bool parsed = true;
+        try {
+            parse_line(line);
+        } catch (const std::exception&) {
+            parsed = false;
+        }
+        CPPUNIT_ASSERT_MESSAGE("every line must be complete JSON: " + line, parsed);
+    }
+    const dqvn::HashTree::LookupResult found = tree->lookup(hash);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), found.entries.size());
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), tree->bucket_meta(0xcccc).entry_count);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::uint64_t>(text.size()),
+                         tree->bucket_meta(0xcccc).byte_size);
+}
+
+// 8.3 and 9.1: a bucket file that is not one is reported as damaged, never as
+// empty and never as a silent partial read.
+void
+HashTreeOpsSuite::testDamagedBucket()
+{
+    const dqvn::Hash256 hash = hash_in_bucket(0xdddd, 0x01);
+    const dqvn::Entry entry = make_entry(hash, value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1765000000, "msg-1");
+    {
+        std::unique_ptr<dqvn::HashTree> tree = open_store();
+        dqvn::HashTree::InsertOutcome outcome;
+        tree->insert_or_append(entry, outcome);
+
+        // A line that is not an entry line: the bucket holds records the store
+        // cannot read, which is damage rather than an empty bucket.
+        const fs::path path = dqvn::HashTree::bucket_file_path(store_root().string(), 0xdddd);
+        append_file(path, "not a JSON line\n");
+        const dqvn::HashTree::LookupResult damaged = tree->lookup(hash);
+        CPPUNIT_ASSERT(damaged.damaged_bucket);
+        CPPUNIT_ASSERT(!damaged.found);
+        CPPUNIT_ASSERT(damaged.entries.empty());
+        CPPUNIT_ASSERT(!tree->contains(hash));
+
+        // Writing to it would mean merging against records the store cannot
+        // see, so it is refused (the remedy is a sync repair, 9.1).
+        bool threw = false;
+        try {
+            tree->insert_or_append(make_entry(hash_in_bucket(0xdddd, 0x02),
+                                              value_with_tag(0x40, 0x02),
+                                              value_with_tag(0x20, 0x02),
+                                              signature_with_tag(0x62), 0, 1765000060, "msg-2"),
+                                   outcome);
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        CPPUNIT_ASSERT_MESSAGE("a damaged bucket must not be written to", threw);
+    }
+
+    // The reopened store finds the same damage: the scan of 8.3 marks the
+    // bucket rather than reading past the line it cannot parse.
+    std::unique_ptr<dqvn::HashTree> reopened = open_store();
+    CPPUNIT_ASSERT(reopened->lookup(hash).damaged_bucket);
+}
+
+// 8.3 and 9.1: a file that is shorter than the table says is damage, not a
+// short-but-valid bucket.  A growth-only check would call this bucket healthy.
+void
+HashTreeOpsSuite::testShortenedBucketIsDamaged()
+{
+    const dqvn::Hash256 hash = hash_in_bucket(0x1212, 0x01);
+    const dqvn::Entry entry = make_entry(hash, value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1765000000, "msg-1");
+    {
+        std::unique_ptr<dqvn::HashTree> tree = open_store();
+        dqvn::HashTree::InsertOutcome outcome;
+        tree->insert_or_append(entry, outcome);
+        CPPUNIT_ASSERT(tree->lookup(hash).found);
+
+        // An operator, a partial restore, or a disk fault cut the last line
+        // off.  The table still describes the longer file, so the bucket no
+        // longer matches what the store believes it holds.
+        const fs::path path = dqvn::HashTree::bucket_file_path(store_root().string(), 0x1212);
+        const std::uintmax_t full = fs::file_size(path);
+        const std::uintmax_t header_only = fs::file_size(path) / 2;
+        fs::resize_file(path, header_only + 1);
+        const dqvn::HashTree::LookupResult damaged = tree->lookup(hash);
+        CPPUNIT_ASSERT(damaged.damaged_bucket);
+        CPPUNIT_ASSERT(!damaged.found);
+        CPPUNIT_ASSERT(full > header_only);
+    }
+
+    // Reopened, the scan reads the short file and records what it holds, so the
+    // bucket is consistent again (with the entry gone, which sync repairs).
+    std::unique_ptr<dqvn::HashTree> reopened = open_store();
+    const dqvn::HashTree::LookupResult found = reopened->lookup(hash);
+    CPPUNIT_ASSERT(!found.found);
+    CPPUNIT_ASSERT(!found.damaged_bucket);
+}
+
+// 7.1: the header carries the count and leaf of the file at the moment it is
+// written, which is why an append makes it historical rather than wrong.
+void
+HashTreeOpsSuite::testHeaderCarriesTheCountAndLeafAtTheWrite()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Hash256 hash = hash_in_bucket(0xeeee, 0x01);
+    const dqvn::Entry entry = make_entry(hash, value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1765000000, "msg-1");
+    dqvn::HashTree::InsertOutcome outcome;
+    tree->insert_or_append(entry, outcome);
+
+    const std::string header_text = bucket_lines(store_root(), 0xeeee)[0];
+    const nlohmann::json header = parse_line(header_text);
+    CPPUNIT_ASSERT_EQUAL(1u, header.at("n").get<unsigned>());
+
+    // An append leaves the header alone: the file grows, the header's count
+    // does not, and the table keeps the true count (8.1, 8.3).
+    tree->insert_or_append(make_entry(hash, value_with_tag(0x40, 0x02),
+                                      value_with_tag(0x20, 0x02), signature_with_tag(0x61), 1,
+                                      1765000060, "msg-2"),
+                           outcome);
+    CPPUNIT_ASSERT_EQUAL(header_text, bucket_lines(store_root(), 0xeeee)[0]);
+    CPPUNIT_ASSERT_EQUAL(1u, parse_line(bucket_lines(store_root(), 0xeeee)[0]).at("n").get<unsigned>());
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), tree->bucket_meta(0xeeee).entry_count);
+
+    // A rewrite (here, an update) writes the header with what the file then
+    // holds, and a new seal, because the file is a new file.
+    const std::string seal_before = header.at("s").get<std::string>();
+    dqvn::Entry later = entry;
+    later.signed_core["issuedAt"] = static_cast<std::int64_t>(1765000900);
+    tree->insert_or_append(later, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kUpdated, outcome.kind);
+
+    const nlohmann::json rewritten = parse_line(bucket_lines(store_root(), 0xeeee)[0]);
+    CPPUNIT_ASSERT_EQUAL(2u, rewritten.at("n").get<unsigned>());
+    // A rewrite is a new file, so it carries a new seal (7.1).
+    CPPUNIT_ASSERT(rewritten.at("s").get<std::string>() != seal_before);
+    // And the count and leaf it carries are the ones the table then holds.
+    CPPUNIT_ASSERT_EQUAL(dqvn::Hash256::from_base64(rewritten.at("d").get<std::string>())
+                             .to_hex(),
+                         tree->value(dqvn::HashTree::kDepth, 0xeeee).to_hex());
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), tree->bucket_meta(0xeeee).entry_count);
+}
+
+// 11 and 13.3: the per-bucket cap stops a bucket growing without bound, as an
+// error for one submission and as an outcome inside a batch.
+void
+HashTreeOpsSuite::testPerBucketCap()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store_at(store_root(), 1);
+    const dqvn::Hash256 hash = hash_in_bucket(0xf0f0, 0x01);
+    const dqvn::Entry first = make_entry(hash, value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1765000000, "msg-1");
+    dqvn::HashTree::InsertOutcome outcome;
+    tree->insert_or_append(first, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kNewHash, outcome.kind);
+
+    // One entry per bucket here, so a second entry of any kind is refused with
+    // the error the protocol names (11).
+    const dqvn::Entry second = make_entry(hash, value_with_tag(0x40, 0x02),
+                                          value_with_tag(0x20, 0x02), signature_with_tag(0x61), 1,
+                                          1765000060, "msg-2");
+    bool threw = false;
+    std::string message;
+    try {
+        tree->insert_or_append(second, outcome);
+    } catch (const dqvn::ProtocolException& e) {
+        threw = true;
+        message = e.what();
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_BUCKET_FULL), e.error_num());
+    }
+    CPPUNIT_ASSERT_MESSAGE("a full bucket must refuse a submission", threw);
+    CPPUNIT_ASSERT(message.find("f0f0") != std::string::npos);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), bucket_lines(store_root(), 0xf0f0).size());
+
+    // The batch path reports the same condition as an outcome, so the entries
+    // around it still land (9.5).
+    std::vector<dqvn::HashTree::InsertOutcome> outcomes;
+    tree->insert_batch({second, make_entry(hash_in_bucket(0xf0f1, 0x01), value_with_tag(0x40, 0x03),
+                                           value_with_tag(0x20, 0x03), signature_with_tag(0x62), 0,
+                                           1765000060, "msg-3")},
+                       outcomes);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kRejected, outcomes[0].kind);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kNewHash, outcomes[1].kind);
+    CPPUNIT_ASSERT(tree->lookup(hash_in_bucket(0xf0f1, 0x01)).found);
+}
+
+// 7.3: the store's directories are 0755 and its files 0644.  A submission
+// holds no secret -- the payload is encrypted and the callsigns are not
+// recoverable -- and the store is deliberately open and inspectable, so an
+// operator can grep it, back it up and verify it with standard tools.
+void
+HashTreeOpsSuite::testFileModes()
+{
+    if (!dqvn_test::has_posix_file_modes()) {
+        dqvn_test::skip("no POSIX file modes on this platform");
+        return;
+    }
+
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Hash256 hash = hash_in_bucket(0xa12f, 0x01);
+    dqvn::HashTree::InsertOutcome outcome;
+    tree->insert_or_append(make_entry(hash, value_with_tag(0x40, 0x01),
+                                      value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                      1765000000, "msg-1"),
+                           outcome);
+
+    // The root and the nibble directories the store created.
+    CPPUNIT_ASSERT_EQUAL(0755UL, dqvn_test::file_mode_bits(store_root()));
+    CPPUNIT_ASSERT_EQUAL(0755UL, dqvn_test::file_mode_bits(store_root() / "buckets"));
+    CPPUNIT_ASSERT_EQUAL(0755UL, dqvn_test::file_mode_bits(store_root() / "buckets" / "a"));
+    CPPUNIT_ASSERT_EQUAL(0755UL,
+                         dqvn_test::file_mode_bits(store_root() / "buckets" / "a" / "1" / "2"));
+    // A bucket file written through the temp-and-rename path of 9.4 step 6
+    // keeps the mode it was created with, and so does the metadata file.
+    CPPUNIT_ASSERT_EQUAL(0644UL,
+                         dqvn_test::file_mode_bits(
+                             dqvn::HashTree::bucket_file_path(store_root().string(), 0xa12f)));
+    CPPUNIT_ASSERT_EQUAL(0644UL, dqvn_test::file_mode_bits(store_root() / "meta.dqvn"));
+}
+
+// The path the node will take (T25): a real submitted frame, built by Qso and
+// signed by Message, turned into entries the way the handler will.
+void
+HashTreeOpsSuite::testFromSubmissionRealFrame()
+{
+    dqvn::crypto::Ed25519KeyPair signing_key = dqvn::crypto::Ed25519KeyPair::generate();
+    dqvn::Qso qso("K1ABC", "W2DEF", "40m", "SSB", 1786372259);
+    qso.set_awards({{"state", "CT"}});
+    const std::vector<nlohmann::json> submissions =
+        qso.create_submissions(signing_key, 3, 5, default_profiles());
+
+    const dqvn::ComponentState state = dqvn_test::make_test_state("C_testsender");
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    std::vector<dqvn::Entry> entries;
+    for (const nlohmann::json& submission : submissions) {
+        dqvn::QsoSubmissionPayload payload;
+        payload.from_json(submission);
+        dqvn::Message frame(payload.clone(), state, "*");
+        entries.push_back(dqvn::Entry::from_submission(frame, payload));
+    }
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), entries.size());
+    // One QSO is three buckets, so three match hashes that differ only in the
+    // timestamp bucket.
+    CPPUNIT_ASSERT(entries[0].match_hash != entries[1].match_hash);
+
+    std::vector<dqvn::HashTree::InsertOutcome> outcomes;
+    tree->insert_batch(entries, outcomes);
+    for (const dqvn::HashTree::InsertOutcome& outcome : outcomes)
+        CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kNewHash, outcome.kind);
+
+    for (const dqvn::Entry& entry : entries) {
+        const dqvn::HashTree::LookupResult found = tree->lookup(entry.match_hash);
+        CPPUNIT_ASSERT(found.found);
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), found.entries.size());
+        // The id the handler computed equals the one the store recomputes from
+        // the stored line, which is what makes two nodes agree on a record.
+        CPPUNIT_ASSERT(found.entries[0].entry_id == entry.entry_id);
+        // The stored line kept the signed core, so a holder of the sender's key
+        // can re-verify the frame from the file.
+        CPPUNIT_ASSERT(!found.entries[0].signed_core.contains("ttl"));
+        CPPUNIT_ASSERT(!found.entries[0].signed_core.contains("seenBy"));
+        CPPUNIT_ASSERT_EQUAL(std::string("qsoSubmission_v1"),
+                             found.entries[0].signed_core.at("msgType").get<std::string>());
+    }
+
+    // The same frame again is a duplicate, and the store adds nothing.
+    tree->insert_batch(entries, outcomes);
+    for (const dqvn::HashTree::InsertOutcome& outcome : outcomes)
+        CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kDuplicate, outcome.kind);
+}

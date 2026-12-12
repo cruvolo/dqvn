@@ -668,6 +668,16 @@ pieces, T16a-T16f; M5 delivers a-e and 2.0 delivers f:
   piece that writes: `open()` fails legibly when another process holds it, and
   it is released only while quiesced.  T16a created the layout without it, and
   no other piece claimed it; the test is P3 of 21.7.
+
+  `open()` also takes the store's configuration, because the per-bucket cap
+  (`node.maxEntriesPerBucket`) is the first setting the store reads.  With no
+  checkpoint to read yet, `open()` rebuilds the table from the bucket files --
+  the full rescan of 8.3, which T16c keeps as the fallback for a lost or corrupt
+  checkpoint rather than the rule, so that code is not thrown away.  The bucket
+  index cache of 10.3 is not built: an operation reads the bucket file it
+  touches, which is the cold path of 9.1, and `node.bucketIndexCacheMiB` is
+  validated and reserved: whether it is worth building is a measurement of real
+  workloads, not an assumption, and is recorded as gh issue #39 outside M5.
 - **T16c** checkpoint and journal: the `nodes.dqvn` format, the journal record
   with add/delete/update lists and `committedBytes`, replay, checkpoint ordering
   (fsync dirty buckets, then checkpoint, rename, truncate), torn-journal rules,

@@ -728,9 +728,11 @@ LookupResult lookup(const Hash256& match_hash);
 4. If the file does not exist, return `not_found`; zero usable lines in an existing file is
    the same answer, because a header-only file is the empty bucket (6.3). Readers stop at the
    last LF, so a torn trailing line (a crash mid-append) is invisible to them before it is
-   repaired. If the file exists but its length differs from `committedBytes` in memory (8.2),
-   or its leaf in the node table is neither the empty-leaf constant nor the digest of the lines
-   actually read, return `damaged_bucket`; the caller logs it and requests a sync repair.
+   repaired, and the length compared below is the committed length through that LF, which is
+   why a torn tail is not damage (8.4). If the file exists but that length differs from
+   `committedBytes` in memory (8.2), or its leaf in the node table is neither the empty-leaf
+   constant nor the digest of the lines actually read, return `damaged_bucket`; the caller
+   logs it and requests a sync repair.
 
 Cost: one bucket open plus a scan of the bucket, or an indexed seek. At the design target of
 10^7 records a bucket is about 150 KB, which is well under a millisecond of sequential read on
@@ -942,7 +944,12 @@ below the level where wear or write amplification matters for this workload.
 A per-bucket map `match_hash -> [line offsets]`, built on first access by scanning the bucket
 file and updated incrementally on append. An LRU holds the indexes of the most recently used
 buckets in memory, keyed by bucket id, with a budget of `node.bucketIndexCacheMiB` (default
-64). A bucket index is one 40-byte entry per distinct match hash: about 6 KB at 10^7 records
+64). **M5 does not build it.** An operation reads the bucket file it touches -- the cold path
+of 9.1, which is correct and cheap at the sizes of section 18 -- and the key is validated and
+reserved. Whether it is worth building is a measurement of a real workload, because the cache
+covers a shrinking fraction of a growing store while accesses are uniformly random (5.3); that
+measurement is gh issue #39.
+A bucket index is one 40-byte entry per distinct match hash: about 6 KB at 10^7 records
 (mean 153 per bucket) and about 60 KB at 10^8 (mean 1,526), so 64 MiB holds roughly ten
 thousand buckets at 10^7 and a thousand at 10^8 -- comfortably more than a validation scan of
 a region touches at once.
@@ -1663,10 +1670,8 @@ public:
                        uint32_t repairedTails; uint32_t damagedBuckets; uint64_t epoch; };
     struct ShardReady { uint64_t records0, records1, bytes0, bytes1; };
 
-    static std::unique_ptr<HashTree> open(const std::string& storeRoot);
-    // T16b adds the Config parameter when the first setting the store reads
-    // lands: the per-bucket entry cap, the bucket index cache budget and the
-    // chunk size are all its.
+    static std::unique_ptr<HashTree> open(const std::string& storeRoot,
+                                          const Config& cfg);
     void flush();                        // write the pending journal batch
     void checkpoint(bool force = false);
 
