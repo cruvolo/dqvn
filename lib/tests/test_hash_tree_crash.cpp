@@ -626,7 +626,7 @@ HashTreeCrashSuite::testBatchJournalRecords()
 
     // Three entries, three buckets, three records, one epoch, and a file each
     // written once (9.5).
-    CPPUNIT_ASSERT_EQUAL(std::size_t(3), tree->stats().buckets_with_records);
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(3), tree->stats().buckets_with_records);
     const std::vector<TestJournalRecord> records = parse_journal(read_file(journal_path()));
     CPPUNIT_ASSERT_EQUAL(std::size_t(3), records.size());
     const std::vector<dqvn::Entry> entries{one, two, three};
@@ -740,7 +740,7 @@ HashTreeCrashSuite::testTornJournalTail()
     CPPUNIT_ASSERT_EQUAL(whole_bytes.size(), read_file(journal_path()).size());
     CPPUNIT_ASSERT_EQUAL(std::uint32_t(1), reopened->stats().repaired_journals);
     CPPUNIT_ASSERT_EQUAL(epoch + 1, reopened->epoch());
-    CPPUNIT_ASSERT_EQUAL(whole_bytes.size(), reopened->journal_bytes());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::uint64_t>(whole_bytes.size()), reopened->journal_bytes());
     CPPUNIT_ASSERT(reopened->root() == root);
     CPPUNIT_ASSERT_EQUAL(checkpoint_text, read_file(checkpoint_path()));
     const dqvn::HashTree::LookupResult found = reopened->lookup(entry.match_hash);
@@ -920,7 +920,7 @@ HashTreeCrashSuite::testCheckpointEpochSkipsOlderRecords()
     // Every record was at or below the checkpoint's epoch, so the journal
     // describes nothing the checkpoint does not already hold and is truncated.
     CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), reopened->journal_bytes());
-    CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), read_file(journal_path()).size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(0), read_file(journal_path()).size());
 }
 
 // 8.3: a checkpoint that cannot be read is not a failure, it is a rebuild.
@@ -1021,7 +1021,7 @@ HashTreeCrashSuite::testCorruptJournalRecordDiscarded()
 
     std::unique_ptr<dqvn::HashTree> reopened = open_store();
     CPPUNIT_ASSERT_EQUAL(std::uint32_t(1), reopened->stats().repaired_journals);
-    CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), read_file(journal_path()).size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(0), read_file(journal_path()).size());
     CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), reopened->journal_bytes());
     CPPUNIT_ASSERT(reopened->root() == root);
     CPPUNIT_ASSERT_EQUAL(std::uint64_t(3), reopened->stats().records);
@@ -1087,7 +1087,7 @@ HashTreeCrashSuite::testLostCheckpointAndJournal()
     write_file(journal_path(), journal_record(orphan));
     std::unique_ptr<dqvn::HashTree> from_files = open_store();
     CPPUNIT_ASSERT(from_files->root() == root);
-    CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), read_file(journal_path()).size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(0), read_file(journal_path()).size());
     CPPUNIT_ASSERT_EQUAL(std::uint32_t(1), from_files->stats().repaired_journals);
     CPPUNIT_ASSERT_EQUAL(std::uint32_t(1), from_files->bucket_meta(0x6060).entry_count);
     CPPUNIT_ASSERT(from_files->lookup(first.match_hash).found);
