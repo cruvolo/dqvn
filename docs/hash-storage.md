@@ -1775,6 +1775,9 @@ public:
                       const std::function<bool(const Entry&)>& visitor);   // sync Phase C
     void summaries(uint16_t bucketStart, uint16_t bucketEnd,
                    std::vector<BucketSummary>& out);                       // sync summary
+    void child_values(unsigned level, uint32_t pos, unsigned span,
+                      std::vector<ChildValue>& out);                       // sync compare
+    bool is_empty_subtree_value(unsigned level, const Hash256& value) const;  // 6.3's default test
     void erase(const Hash256& matchHash, const std::vector<Hash256>* entryIds,
                EvictReason reason);                                          // 9.6
     uint64_t applied_cutoff() const;                                          // 16.2
@@ -1797,11 +1800,23 @@ public:
 ```
 
 `Entry` is the decoded form of one bucket line (7.2) plus the derived `entryId`. `BucketSummary`
-is the `count`/`leafDigest` pair of 16.4. `Hash256` is a 32-byte value type with the comparison,
-hex and base64 helpers `Bytes` and `Base64` already provide; the storage does not use
-`std::string` for hashes, so a hex/base64 confusion is a compile error rather than a silent
-mismatch. A comment on each function in the header names the failure it can report and the
-section that defines it.
+is the `count`/`leafDigest` pair of 16.4, reported for the non-empty buckets of the range only,
+because the absence of a row is the empty-leaf value (6.3). `ChildValue` is one row of the
+compare phase: an index in [0, `2^span`) and the node value the table holds for it, which is what
+13.1's `children` list and 13.2's `childHashes` rows carry, reported for the non-empty descendants
+only, since an empty subtree is a value rather than an absence (6.3). `Hash256` is a 32-byte value
+type with the comparison, hex and base64 helpers `Bytes` and `Base64` already provide; the
+storage does not use `std::string` for hashes, so a hex/base64 confusion is a compile error
+rather than a silent mismatch. A comment on each function in the header names the failure it can
+report and the section that defines it.
+
+The three read paths state one side's tree to a sync session, in the shape the session's messages
+consume: `child_values()` is the compare phase's view of a node, `summaries()` is the summary
+mode's, and `lookup_range()` is the fetch's, which visits in the order 13 fixes -- bucket
+ascending, then entry id ascending within a bucket, so the cursor a page leaves is a total order
+both sides agree on -- and stops when the visitor returns false, which is how a page ends at its
+budget (DQ7). A bucket whose file is damaged is skipped with an error by `lookup_range()` rather
+than served or allowed to fail the walk (8.3); the repair is a session in the other direction.
 
 **How a store failure is reported.** By throwing, not by a returned result type: the code that
 calls the store is a single mutator (19.1) whose callers are message handlers, and a thrown

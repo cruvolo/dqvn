@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -55,12 +56,28 @@ namespace dqvn
     //   that decides *what* to erase -- eviction certificates, disqualifications
     //   and retention -- is M8/M14 and is not here: M5 ships the primitive, and
     //   nothing in M5 calls it.
+    // - T16e: the sync read paths (9, 12.2, 13) -- the range read a fetch
+    //   streams from, in the fetch order of 13 (buckets ascending, and within a
+    //   bucket by entry id ascending), the per-bucket rows the summary mode of
+    //   16.4 reports, the non-empty child values the compare phase descends by,
+    //   and the default-value test those rest on.  The receive side is
+    //   deliberately not a second path: a fetched entry goes through
+    //   insert_or_append(), which merges by the entry id and the time register
+    //   exactly as a submission does (9.5, 13.2).  The protocol half of a sync
+    //   session -- the messages, the span, the cursor and the budgets -- is the
+    //   node's work (T32/T33); these reads state what the store holds in the
+    //   shape that half consumes.
     //
-    // Still to come: the sync read
-    // paths (T16e) and shard movement (T16f).  The bucket index cache of 10.3
-    // is not built either: an operation reads the bucket file it touches, which
-    // is the cold path of 9.1 and correct at the sizes section 18 predicts, and
-    // `node.bucketIndexCacheMiB` is validated and reserved until T16e needs it.
+    // Still to come: shard movement (T16f, Release 2.0), the sync messages and
+    // their driver (T32/T33), and the control channel and operator commands
+    // (T17, T42).  The bucket index cache of 10.3 is not built either: an
+    // operation reads the bucket file it touches, which is the cold path of 9.1
+    // and correct at the sizes section 18 predicts.  `node.bucketIndexCacheMiB`
+    // is validated and reserved, because 10.3 makes building the cache a
+    // measurement of a real workload rather than an assumption of this milestone
+    // (gh issue #39), and the read paths here -- a sequential bucket range
+    // rather than a lookup by match hash -- are not the ones a cache of
+    // per-match-hash offsets would speed up.
     //
     // Threading (19.1): every function is called from the single store mutator
     // that owns the table and the bucket files, so none of them takes a lock
@@ -93,14 +110,19 @@ namespace dqvn
     //   it is replayed, each checkpoint as it is taken (its epoch, its bytes,
     //   the buckets it flushed), each compaction and erasure (the bucket it
     //   rewrote or deleted, what it removed, the seal and length the file ended
-    //   at), and each bucket the compaction trigger selects or passes over.
-    //   This is the level to raise to trace a submission or a lookup through the
-    //   store, a deletion, or a restart.
+    //   at), each bucket the compaction trigger selects or passes over, each
+    //   sync read (the range a fetch walks and what it streamed, the summary it
+    //   built, the node a compare asked about, where a page stopped and the
+    //   entry id it stopped on).  This is the level to raise to trace a
+    //   submission or a lookup through the store, a deletion, a sync session, or
+    //   a restart.
     // - trace: the per-record detail a debug line summarizes: one line per
-    //   entry classified, per line appended, per table level seeded, per bucket
-    //   the baseline check left alone, the checkpoint decision it was not time
-    //   to take, and why a bucket failed to be a compaction candidate, under
-    //   both triggers or with no dead bytes left.
+    //   entry classified, per line appended, per entry a range read streams and
+    //   per bucket file it opens, per row a summary reports, per child a compare
+    //   reports, per table level seeded, per bucket the baseline check left
+    //   alone, the checkpoint decision it was not time to take, and why a bucket
+    //   failed to be a compaction candidate, under both triggers or with no dead
+    //   bytes left.
     // - warn: something repaired or ignored (a bucket tail or a journal tail
     //   cut back, a bucket rebuilt from its file at open, a stray file in the
     //   bucket tree or in tmp/, an entry refused at the per-bucket cap, and a
@@ -114,7 +136,11 @@ namespace dqvn
     // A record below the configured minimum severity is discarded without being
     // formatted (Log.h), so a debug line on a hot path costs a comparison when
     // debug logging is off.  The pure hashing functions of section 6 log
-    // nothing: they run once per hash and have no state to report.
+    // nothing, and neither does the default test is_empty_subtree_value(),
+    // which a compare asks once per descendant: those run per hash or per child
+    // and have no state to report.  The functions that do report are the ones
+    // that read a file, change a bucket or walk a range, and each names the
+    // bucket, the entry ids and the counts involved.
 
     // A 32-byte value of the store: a match hash, an entry id, a callsign key
     // fingerprint, a keypart, a leaf digest, or an interior node value.  The
@@ -229,7 +255,9 @@ namespace dqvn
         // id from the base64 payload inside the signed core (6.1).  Throws
         // std::invalid_argument for anything that is not a well-formed entry
         // line: a missing or mistyped field, a hash that does not decode to 32
-        // bytes, or a payload whose identity fields do not.
+        // bytes, a signed core with no non-negative integer `issuedAt` (the time
+        // register the leaf digest commits to, 6.2), or a payload whose identity
+        // fields do not.
         static Entry from_line(const nlohmann::json& line);
 
         // Build the entry for a frame this node has received: `frame` supplies
@@ -502,6 +530,138 @@ namespace dqvn
         void insert_batch(const std::vector<Entry>& entries,
                           std::vector<InsertOutcome>& outcomes);
 
+        // --- the sync read paths (9, 12.2, 13, T16e) ---
+        //
+        // What the store states about itself to answer a sync session: the
+        // child values a compare descends by, the per-bucket rows a summary
+        // reports, and the range read a fetch streams from.  The session itself
+        // -- the messages of 13, the span, the cursor and the budgets of 12.2 --
+        // belongs to the node (T32/T33); these functions are the reads it makes
+        // of one side's tree.  The receive side is not here: a fetched entry is
+        // handed to insert_or_append(), which merges by the entry id and the
+        // time register exactly as a submission does (9.5, 13.2).
+
+        // One bucket's row of a sync summary (13.2's `summaries`, 16.4): the
+        // entries the bucket file holds and the leaf digest the node table holds
+        // for it.
+        struct BucketSummary
+        {
+            uint16_t bucket = 0;
+
+            // Entries the file holds, whether or not they are still effective:
+            // the bucket metadata's `entry_count` (8.1).  In M5 every stored
+            // entry is effective, so this is also the count the leaf below
+            // covers; the two differ only once eviction exists, when a line
+            // stays in the file until the next compaction (6.2, 16.4).
+            uint64_t count = 0;
+
+            // The leaf digest at kDepth: over the bucket's effective entries
+            // (6.2), which is the value the compare phase and the root are built
+            // from.
+            Hash256 leaf_digest;
+        };
+
+        // One descendant of a node in the compare phase (12.2, 13.1's
+        // `children` and 13.2's `childHashes`): the index of the subtree under
+        // the node, in [0, 2^span), and the value the table holds for it.
+        struct ChildValue
+        {
+            // The position of the descendant within the node, so the descendant
+            // is the node at level `level + span` and position
+            // `pos * 2^span + index`.  Sixteen bits is exactly the width of the
+            // index at the deepest span the tree has, and it is the width the
+            // wire carries one in (`SyncChildHash::index`).
+            uint16_t index = 0;
+            Hash256 value;
+        };
+
+        // Append a row for each non-empty bucket of `bucket_start..bucket_end`
+        // inclusive, in ascending bucket order (16.4).  Built from the node
+        // table and the bucket metadata alone: it reads no bucket file, so it is
+        // cheap enough to answer a range of a few hundred buckets, and it is the
+        // node's statement about its own tree rather than about what is on disk.
+        // A bucket whose file is damaged still has the row the table gives it;
+        // that its lines cannot be served shows on the fetch path instead (8.3).
+        //
+        // An empty bucket is not reported at all, which is a complete statement
+        // because the tree commits to emptiness: the absence of a row is the
+        // empty-leaf value of 6.3.
+        //
+        // Throws std::invalid_argument when `bucket_start` is past
+        // `bucket_end`.
+        void summaries(uint16_t bucket_start,
+                       uint16_t bucket_end,
+                       std::vector<BucketSummary>& out) const;
+
+        // Stream the stored entries of the buckets `bucket_start..bucket_end`
+        // inclusive to `visitor`, one call per entry, in the fetch order of 13:
+        // buckets ascending, and within a bucket by entry id ascending.  That
+        // order is what a fetch cursor rests on -- it is a total order over the
+        // entries two nodes agree on, so a page boundary resumed from the last
+        // entry id neither repeats nor skips a record -- and it is deliberately
+        // not the file's order, which is arrival order and differs between
+        // nodes (9.1).
+        //
+        // `visitor` returns false to stop the walk, which is how a responder
+        // stops at its record or byte budget and leaves a cursor (12.2 Phase C).
+        // It receives a const reference to an entry the store holds only for the
+        // call, and it is copied into the std::function the call takes, so what
+        // it records has to live outside it: a functor pointing at the caller's
+        // state, or a lambda that captures by reference.
+        //
+        // A bucket with no file is the empty bucket and contributes no call
+        // (6.3).  A bucket whose file is damaged -- one that cannot be read, one
+        // whose file is missing while the table says it held entries, or one
+        // whose lines disagree with the table -- is skipped with an error rather
+        // than failing the walk or serving lines the table does not describe:
+        // one damaged bucket must not stop the sync of the thousands of records
+        // around it, and its repair is a sync in the other direction (8.3, 9.1).
+        //
+        // In M5 every stored entry is effective, so every line of a healthy
+        // bucket is streamed.  The eviction cutoff of 16.2 and the
+        // disqualification set of 16.3 belong right here once they exist,
+        // because a fetch may send only effective entries (6.2, 16.4).
+        //
+        // Throws std::invalid_argument when `bucket_start` is past
+        // `bucket_end`.
+        void lookup_range(uint16_t bucket_start,
+                          uint16_t bucket_end,
+                          const std::function<bool(const Entry&)>& visitor) const;
+
+        // Append the non-empty descendants `span` levels below the node at
+        // (`level`, `pos`), in ascending index order (12.2's compare phase).  A
+        // descendant is the node at level `level + span` and position
+        // `pos * 2^span + index`, so a `span` of 0 reports the node itself as
+        // index 0 and a `span` of `kDepth - level` reaches the leaves.  Each
+        // entry appended is one child reference of the wire protocol: a
+        // requester's `children` list is the indexes, and a responder's
+        // `childHashes` rows are the indexes and values it holds for the ones
+        // the requester does not.
+        //
+        // A descendant whose value is the empty-subtree value of its level is
+        // not reported: an empty subtree is represented by a value rather than
+        // by an absence (6.3), so what a caller gets is its non-empty set, and
+        // the two sides of a compare exchange sets of indexes and read an index
+        // that neither lists as the empty subtree they share.
+        //
+        // Throws std::out_of_range for a `level` past kDepth or a `pos` outside
+        // [0, 2^level), and std::invalid_argument for a `span` that reaches past
+        // the leaves.
+        void child_values(unsigned level,
+                          uint32_t pos,
+                          unsigned span,
+                          std::vector<ChildValue>& out) const;
+
+        // Whether `value` is the all-empty subtree value for a node at `level`
+        // (6.3): the value the table holds for a subtree that holds no records,
+        // which is what a compare reads as "nothing here" rather than as an
+        // absence.  This is the "deciding whether a node value is the default"
+        // use of the Z table, and it is level-bound: the default at one level is
+        // not the default at another.
+        //
+        // Throws std::invalid_argument for a level past kDepth.
+        bool is_empty_subtree_value(unsigned level, const Hash256& value) const;
+
         // Why an entry was erased.  The store acts on none of these -- it is the
         // policy layer's answer (M8/M14), logged here so an operator can see
         // which authority removed a record (9.6, 16.1).
@@ -647,6 +807,26 @@ namespace dqvn
         LookupResult scan(const Hash256& match_hash,
                           const char* operation,
                           bool collect) const;
+
+        // The reason a bucket file is not the file the node table describes, or
+        // an empty string when it is (8.3, 8.4 invariant 1, 9.1).  The cases,
+        // in the order they are checked:
+        //
+        // - the file cannot be read as a bucket file at all (`file.damaged`);
+        // - the file is gone while the table says the bucket held entries,
+        //   which is damage rather than an empty bucket, because the missing
+        //   file's leaf is not the empty-leaf constant;
+        // - the committed length differs from the table's baseline in either
+        //   direction (a longer file is an append whose journal record never
+        //   landed, a shorter one a compaction whose record never landed);
+        // - the lines the file holds do not hash to the leaf the table holds,
+        //   which is the one disagreement the length check cannot see.
+        //
+        // The one body every read path uses, so a lookup and a range read can
+        // never disagree about whether a bucket is trustworthy.  It reads no
+        // file: `file` has already been read by the caller.  The caller logs the
+        // result at error and reports the bucket as damaged, or skips it.
+        std::string bucket_disagreement(uint16_t bucket, const BucketFile& file) const;
 
         // Record what a bucket file now holds and recompute its leaf: the
         // committed length, the entries in file order, and the flag bits to

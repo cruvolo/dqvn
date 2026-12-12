@@ -98,6 +98,17 @@ namespace
         return a.entry_id < b.entry_id;
     }
 
+    // The order a fetch streams one bucket's entries in (13): by entry id
+    // alone.  The leaf digest sorts by the same key, so the order a page's
+    // cursor names is the order the digest is defined over as well; the file's
+    // own order is arrival order, which is local and differs between nodes
+    // (9.1).
+    bool
+    entry_id_less(const dqvn::Entry& a, const dqvn::Entry& b)
+    {
+        return a.entry_id < b.entry_id;
+    }
+
     // A bucket id as the four hexadecimal digits it is spelled with everywhere
     // else: its path (7), the shard mask of the wire protocol, the "bk" field
     // of the bucket header (7.1).
@@ -1242,6 +1253,20 @@ Entry::from_line(const nlohmann::json& line)
                                     "\", not \"qsoSubmission_v1\"");
     }
 
+    // The time register is part of what a line means: the leaf digest commits to
+    // (entry id, stored issuedAt) (6.1, 6.2), so a core that cannot supply one is
+    // not an entry line.  The rule itself lives in stored_issued_at(); it is
+    // asked here, at the one place every reader and writer of a line passes
+    // through, because what the rule catches is a line no node can hash, and
+    // leaving it to the leaf computation turns it into an exception out of a
+    // read, a reconcile or a compaction instead of the damage it is (9.1).
+    try {
+        entry.stored_issued_at();
+    } catch (const std::invalid_argument&) {
+        throw std::invalid_argument("stored entry line: the signed core has no non-negative "
+                                    "integer \"issuedAt\"");
+    }
+
     decode_identity_fields(decode_signed_core_payload(*msg), entry);
     if (entry.match_hash != hash) {
         throw std::invalid_argument("stored entry line: field \"hash\" is " + hash_text +
@@ -1597,6 +1622,48 @@ HashTree::contains(const Hash256& match_hash) const
     return scan(match_hash, "contains", false).found;
 }
 
+std::string
+HashTree::bucket_disagreement(uint16_t bucket, const BucketFile& file) const
+{
+    if (file.damaged)
+        return file.why_damaged;
+
+    const BucketMeta& meta = meta_[bucket];
+    if (!file.exists) {
+        // A bucket the table says held entries whose file is gone is damage
+        // rather than an empty bucket: the absence of a file cannot be read as
+        // "empty" when the table's leaf for it is not the empty-leaf constant
+        // (8.3).  A bucket that never had a file is an empty bucket (6.3).
+        if (meta.byte_size != 0) {
+            return "the file is missing but the table says it holds " +
+                   plural(meta.entry_count, "entry", "entries") + " in " +
+                   std::to_string(meta.byte_size) + " bytes";
+        }
+        return std::string();
+    }
+
+    if (file.usable_bytes != meta.byte_size) {
+        // The committed length through the last LF, in either direction: a
+        // longer file is an append whose journal record never landed and a
+        // shorter one a compaction whose record never landed (8.3).  A torn tail
+        // past the last LF is not this: it is invisible to readers (8.4, 9.1).
+        return "its committed length is " + std::to_string(file.usable_bytes) +
+               " bytes and the table says " + std::to_string(meta.byte_size);
+    }
+
+    // The leaf the table names covers the entries the lines encode, or the
+    // empty-leaf constant when the file holds none (6.2, 6.3).  This is the one
+    // disagreement the length check cannot see (8.4 invariant 1).
+    const Hash256& table_leaf = value(kDepth, bucket);
+    const Hash256 actual_leaf =
+        file.entries.empty() ? empty_leaf() : leaf_digest(bucket, leaf_entries_of(file.entries));
+    if (table_leaf != actual_leaf) {
+        return "its lines hash to " + actual_leaf.to_hex() + " and the table holds " +
+               table_leaf.to_hex();
+    }
+    return std::string();
+}
+
 HashTree::LookupResult
 HashTree::scan(const Hash256& match_hash, const char* operation, bool collect) const
 {
@@ -1606,52 +1673,18 @@ HashTree::scan(const Hash256& match_hash, const char* operation, bool collect) c
     const BucketFile file = read_bucket(bucket);
     LookupResult result;
 
-    if (file.damaged) {
+    // The baseline and leaf checks of 9.1, shared with the range read of T16e
+    // so the two cannot answer differently about one bucket.  A disagreement is
+    // damage rather than a silent choice between memory and disk (8.3).
+    const std::string disagreement = bucket_disagreement(bucket, file);
+    if (!disagreement.empty()) {
         result.damaged_bucket = true;
         Log::error() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
-                     << " is damaged: " << file.why_damaged;
+                     << " is damaged: " << disagreement;
         return result;
     }
-    if (!file.exists) {
-        // A bucket the table says held entries whose file is gone is damage,
-        // not an empty bucket: the absence of a file cannot be read as "empty"
-        // when the table's leaf for it is not the empty-leaf constant (8.3).
-        // A bucket that never had a file is an empty bucket and is not_found
-        // (6.3).
-        const BucketMeta& missing = meta_[bucket];
-        if (missing.byte_size != 0) {
-            result.damaged_bucket = true;
-            Log::error() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
-                         << ": the file is missing but the table says it holds "
-                         << plural(missing.entry_count, "entry", "entries") << " in "
-                         << missing.byte_size << " bytes";
-            return result;
-        }
+    if (!file.exists)
         return result;  // not_found: an absent file and an empty bucket are one answer (6.3)
-    }
-
-    // The baseline and leaf checks of 9.1: the file must be the length the
-    // table says, and its lines must hash to the leaf the table holds.  A
-    // disagreement is damage rather than a silent choice between the two
-    // (8.3).
-    const BucketMeta& meta = meta_[bucket];
-    if (file.usable_bytes != meta.byte_size) {
-        result.damaged_bucket = true;
-        Log::error() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
-                     << " is " << file.usable_bytes << " bytes, the table says "
-                     << meta.byte_size;
-        return result;
-    }
-    const Hash256& table_leaf = value(kDepth, bucket);
-    const Hash256 actual_leaf =
-        file.entries.empty() ? empty_leaf() : leaf_digest(bucket, leaf_entries_of(file.entries));
-    if (table_leaf != actual_leaf) {
-        result.damaged_bucket = true;
-        Log::error() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
-                     << " hashes to " << actual_leaf.to_hex() << ", the table holds "
-                     << table_leaf.to_hex();
-        return result;
-    }
 
     for (const Entry& entry : file.entries) {
         if (entry.match_hash == match_hash) {
@@ -1983,6 +2016,205 @@ HashTree::apply_bucket(uint16_t bucket,
                  << committed_bytes << " bytes (" << appended.size() << " added), leaf "
                  << value(kDepth, bucket).to_hex() << ", flags "
                  << bucket_meta(bucket).flags;
+}
+
+// ---------------------------------------------------------------------------
+// The sync read paths (9, 12.2, 13, T16e)
+// ---------------------------------------------------------------------------
+
+void
+HashTree::summaries(uint16_t bucket_start,
+                    uint16_t bucket_end,
+                    std::vector<BucketSummary>& out) const
+{
+    if (bucket_start > bucket_end) {
+        throw std::invalid_argument("HashTree::summaries: bucket " + bucket_hex(bucket_start) +
+                                    " is past bucket " + bucket_hex(bucket_end));
+    }
+
+    const uint32_t range = static_cast<uint32_t>(bucket_end) - bucket_start + 1;
+    Log::debug() << "HashTree: " << store_root_ << ": summaries for buckets "
+                 << bucket_hex(bucket_start) << " to " << bucket_hex(bucket_end) << " ("
+                 << plural(range, "bucket", "buckets") << "), built from the table and the bucket "
+                 << "metadata without reading a file";
+
+    const std::size_t first = out.size();
+    uint64_t entries_counted = 0;
+    uint64_t damaged = 0;
+    for (uint32_t bucket = bucket_start; bucket <= bucket_end; ++bucket) {
+        const uint16_t id = static_cast<uint16_t>(bucket);
+        const BucketMeta& meta = meta_[id];
+        const bool damaged_row = (meta.flags & kBucketDamaged) != 0;
+        if (damaged_row)
+            ++damaged;
+        if (meta.entry_count == 0) {
+            // An empty bucket is not reported at all: the sparse tree's absence
+            // of a row is the empty-leaf value it would report (6.3).
+            continue;
+        }
+
+        BucketSummary row;
+        row.bucket = id;
+        row.count = meta.entry_count;
+        row.leaf_digest = value(kDepth, id);
+        out.push_back(row);
+        entries_counted += row.count;
+        Log::trace() << "HashTree: " << store_root_ << ": summary of bucket " << bucket_hex(id)
+                     << ": " << plural(row.count, "entry", "entries") << " in " << meta.byte_size
+                     << " bytes, leaf " << row.leaf_digest.to_hex() << ", flags " << meta.flags
+                     << (damaged_row ? ", which is what the table holds for a damaged bucket"
+                                     : "");
+    }
+
+    Log::debug() << "HashTree: " << store_root_ << ": summary of buckets " << bucket_hex(bucket_start)
+                 << " to " << bucket_hex(bucket_end) << ": appended "
+                 << plural(out.size() - first, "non-empty bucket row", "non-empty bucket rows")
+                 << " of " << plural(range, "bucket", "buckets") << " covering "
+                 << plural(entries_counted, "entry", "entries") << ", "
+                 << plural(damaged, "damaged bucket", "damaged buckets");
+}
+
+void
+HashTree::lookup_range(uint16_t bucket_start,
+                       uint16_t bucket_end,
+                       const std::function<bool(const Entry&)>& visitor) const
+{
+    if (bucket_start > bucket_end) {
+        throw std::invalid_argument("HashTree::lookup_range: bucket " + bucket_hex(bucket_start) +
+                                    " is past bucket " + bucket_hex(bucket_end));
+    }
+
+    const uint32_t range = static_cast<uint32_t>(bucket_end) - bucket_start + 1;
+    Log::debug() << "HashTree: " << store_root_ << ": range read of buckets "
+                 << bucket_hex(bucket_start) << " to " << bucket_hex(bucket_end) << " ("
+                 << plural(range, "bucket", "buckets") << ")";
+
+    uint64_t buckets_read = 0;
+    uint64_t buckets_empty = 0;
+    uint64_t buckets_damaged = 0;
+    uint64_t entries_streamed = 0;
+    for (uint32_t bucket = bucket_start; bucket <= bucket_end; ++bucket) {
+        const uint16_t id = static_cast<uint16_t>(bucket);
+        BucketFile file = read_bucket(id);
+
+        const std::string disagreement = bucket_disagreement(id, file);
+        if (!disagreement.empty()) {
+            // The lines cannot be trusted and must not be served as if they were
+            // the set the table describes.  The walk goes on rather than failing
+            // the session: one unreadable file must not stop the sync of the
+            // thousands of records around it, and what repairs this bucket is a
+            // session in the other direction (8.3, 9.1).
+            ++buckets_damaged;
+            Log::error() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(id)
+                         << ": skipped by a range read: " << disagreement;
+            continue;
+        }
+        if (!file.exists) {
+            // An absent file is the empty bucket, which has no line to stream
+            // (6.3).
+            ++buckets_empty;
+            continue;
+        }
+
+        // The fetch order of 13: by entry id within the bucket, so a cursor
+        // naming the last entry of a page is a total order both sides agree on.
+        // The file's own order is arrival order, which differs between nodes
+        // (9.1).
+        std::sort(file.entries.begin(), file.entries.end(), entry_id_less);
+        ++buckets_read;
+        Log::trace() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(id)
+                     << ": streaming " << plural(file.entries.size(), "entry", "entries")
+                     << " of the bucket file in entry id order";
+        for (const Entry& entry : file.entries) {
+            // Every stored entry is effective in M5, so the walk streams every
+            // line.  The cutoff of 16.2 and the disqualification set of 16.3
+            // filter here once they exist (6.2, 16.4).
+            ++entries_streamed;
+            Log::trace() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(id)
+                         << ": streaming entry " << entry.entry_id.to_hex() << " (match hash "
+                         << entry.match_hash.to_hex() << ", revision " << entry.revision
+                         << ", issuedAt " << entry.stored_issued_at() << ", submitted "
+                         << entry.submitted << ")";
+            if (!visitor(entry)) {
+                Log::debug() << "HashTree: " << store_root_ << ": the range visitor stopped the walk"
+                             << " in bucket " << bucket_hex(id) << " after "
+                             << plural(entries_streamed, "entry", "entries") << " of "
+                             << plural(buckets_read, "bucket file", "bucket files")
+                             << ": the last entry sent is " << entry.entry_id.to_hex();
+                return;
+            }
+        }
+    }
+
+    Log::debug() << "HashTree: " << store_root_ << ": range of buckets "
+                 << bucket_hex(bucket_start) << " to " << bucket_hex(bucket_end) << ": streamed "
+                 << plural(entries_streamed, "entry", "entries") << " from "
+                 << plural(buckets_read, "bucket file", "bucket files") << ", "
+                 << plural(buckets_empty, "empty bucket", "empty buckets") << ", "
+                 << plural(buckets_damaged, "damaged bucket", "damaged buckets");
+}
+
+void
+HashTree::child_values(unsigned level,
+                       uint32_t pos,
+                       unsigned span,
+                       std::vector<ChildValue>& out) const
+{
+    if (level > kDepth) {
+        throw std::out_of_range("HashTree::child_values: level " + std::to_string(level) +
+                                " is past the depth " + std::to_string(kDepth));
+    }
+    if (span > kDepth - level) {
+        throw std::invalid_argument("HashTree::child_values: a span of " + std::to_string(span) +
+                                    " below level " + std::to_string(level) +
+                                    " reaches past the leaves at depth " +
+                                    std::to_string(kDepth));
+    }
+    if (pos >= (1u << level)) {
+        throw std::out_of_range("HashTree::child_values: position " + std::to_string(pos) +
+                                " is outside level " + std::to_string(level));
+    }
+
+    // The descendants are the contiguous run of the level below the span that
+    // the node's subtree owns: the node at (level, pos) covers positions
+    // pos * 2^span .. pos * 2^span + 2^span - 1 of level level + span (8.1).
+    const unsigned descendant_level = level + span;
+    const uint32_t base = static_cast<uint32_t>(pos << span);
+    const uint32_t width = 1u << span;
+
+    const std::size_t first = out.size();
+    uint32_t empty = 0;
+    for (uint32_t index = 0; index < width; ++index) {
+        const Hash256& descendant = value(descendant_level, base + index);
+        if (is_empty_subtree_value(descendant_level, descendant)) {
+            // An empty subtree is a value, not an absence (6.3), so it is
+            // counted for the line below rather than reported as a child.
+            ++empty;
+            continue;
+        }
+
+        ChildValue child;
+        child.index = static_cast<uint16_t>(index);
+        child.value = descendant;
+        out.push_back(child);
+        Log::trace() << "HashTree: " << store_root_ << ": child " << child.index << " of node " << pos
+                     << " at level " << level << ": value " << child.value.to_hex();
+    }
+
+    const std::size_t found = out.size() - first;
+    Log::debug() << "HashTree: " << store_root_ << ": children of node " << pos << " at level "
+                 << level << " (span " << span << "): "
+                 << plural(found, "non-empty child", "non-empty children") << " of " << width
+                 << " at level " << descendant_level << ", "
+                 << plural(empty, "empty subtree", "empty subtrees");
+}
+
+bool
+HashTree::is_empty_subtree_value(unsigned level, const Hash256& value) const
+{
+    // empty_subtree() validates the level, so a level past the depth throws
+    // std::invalid_argument from there.
+    return value == empty_subtree(level);
 }
 
 // ---------------------------------------------------------------------------

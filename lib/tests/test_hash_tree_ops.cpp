@@ -5,8 +5,9 @@
 // Unit tests for the bucket files of dqvn::HashTree (lib/src/HashTree.cpp;
 // docs/hash-storage.md sections 7, 9.1 to 9.5, 8.3 and 19.2): the header line,
 // the entry line, lookup, the insert paths and their merge rule, the torn-tail
-// repair, the single-writer lock and the rescan at open.  Cases O1 to O12 of
-// the document's test plan (21.2) are here.
+// repair, the single-writer lock, the rescan at open, and what a file that is
+// not the one the table describes does to each of them (8.3, 9.1).  Cases O1 to
+// O12 of the document's test plan (21.2) are here.
 //
 // The entries are synthetic but structurally exact: a submission payload with
 // the same base64 fields a real one carries, wrapped in a signed core with the
@@ -231,6 +232,7 @@ class HashTreeOpsSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSecondStoreRefusedUntilTheFirstIsClosed);
     CPPUNIT_TEST(testTornTailRepair);
     CPPUNIT_TEST(testDamagedBucket);
+    CPPUNIT_TEST(testLineWithoutATimeRegisterIsDamaged);
     CPPUNIT_TEST(testShortenedBucketIsDamaged);
     CPPUNIT_TEST(testHeaderCarriesTheCountAndLeafAtTheWrite);
     CPPUNIT_TEST(testPerBucketCap);
@@ -257,6 +259,7 @@ public:
     void testSecondStoreRefusedUntilTheFirstIsClosed();
     void testTornTailRepair();
     void testDamagedBucket();
+    void testLineWithoutATimeRegisterIsDamaged();
     void testShortenedBucketIsDamaged();
     void testHeaderCarriesTheCountAndLeafAtTheWrite();
     void testPerBucketCap();
@@ -873,6 +876,54 @@ HashTreeOpsSuite::testDamagedBucket()
 
     // The reopened store finds the same damage: the scan of 8.3 marks the
     // bucket rather than reading past the line it cannot parse.
+    std::unique_ptr<dqvn::HashTree> reopened = open_store();
+    CPPUNIT_ASSERT(reopened->lookup(hash).damaged_bucket);
+}
+
+// 8.3, 9.1, 6.1 and 6.2: the time register is part of what a line means, so a
+// signed core that cannot supply one is not an entry line.  The case edits a
+// stored line in place -- one key renamed, the byte count unchanged -- so the
+// file is still the length the table holds and every other check passes.  The
+// line parser is what has to refuse it, because the leaf digest is computed from
+// (entry id, stored issuedAt): a line without a readable time register cannot be
+// hashed, and a store that only found out when it hashed one would throw out of
+// a read, a reconcile or a compaction instead of reporting damage.
+void
+HashTreeOpsSuite::testLineWithoutATimeRegisterIsDamaged()
+{
+    const dqvn::Hash256 hash = hash_in_bucket(0x1a1a, 0x01);
+    const dqvn::Entry entry = make_entry(hash, value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1765000000, "msg-1");
+    {
+        std::unique_ptr<dqvn::HashTree> tree = open_store();
+        dqvn::HashTree::InsertOutcome outcome;
+        tree->insert_or_append(entry, outcome);
+        CPPUNIT_ASSERT(tree->lookup(hash).found);
+
+        const fs::path path = dqvn::HashTree::bucket_file_path(store_root().string(), 0x1a1a);
+        const std::uintmax_t before = fs::file_size(path);
+        std::string text = read_file(path);
+        const std::size_t at = text.find("\"issuedAt\"");
+        CPPUNIT_ASSERT(at != std::string::npos);
+        text.replace(at, 10, "\"issuedat\"");
+        {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out << text;
+        }
+        CPPUNIT_ASSERT_EQUAL(before, fs::file_size(path));
+
+        // Damage, reported rather than thrown: the bucket is not the set the
+        // table describes, so the caller logs it and asks for a sync (9.1).
+        const dqvn::HashTree::LookupResult damaged = tree->lookup(hash);
+        CPPUNIT_ASSERT(damaged.damaged_bucket);
+        CPPUNIT_ASSERT(!damaged.found);
+        CPPUNIT_ASSERT(damaged.entries.empty());
+        CPPUNIT_ASSERT(!tree->contains(hash));
+    }
+
+    // A reopen still opens: a bucket that is damaged is damage, not a fault that
+    // stops the store (8.3).
     std::unique_ptr<dqvn::HashTree> reopened = open_store();
     CPPUNIT_ASSERT(reopened->lookup(hash).damaged_bucket);
 }

@@ -712,7 +712,20 @@ pieces, T16a-T16f; M5 delivers a-e and 2.0 delivers f:
   config keys the trigger reads (T21 area).
 - **T16e** sync reads: range iteration (streaming callback, not a vector),
   per-bucket summaries, level hashes for the compare phase, and the entry merge
-  rule on the receive side.
+  rule on the receive side.  -- DONE.  `lookup_range()`, `summaries()`,
+  `child_values()` and the default-value test they rest on are in
+  `lib/include/HashTree.h`; the fetch order is the one 13 fixes (buckets
+  ascending, then entry id ascending within a bucket), so the cursor a page
+  leaves is a total order both nodes agree on, and a damaged bucket is skipped
+  with an error rather than served or allowed to stop the walk (8.3).  The
+  receive side needs no second store API: a fetched entry goes through
+  `insert_or_append()`, which merges by the entry id and the time register
+  exactly as a submission does and never applies the DQ2 NACK.  The tests are
+  `lib/tests/test_hash_tree_sync.cpp`: S1 to S8 and S16 of 21.5 at the store
+  level, including a compare descent that reports the buckets two stores
+  disagree about, a two-store convergence check against a store built from the
+  union, and the pagination a page boundary and its cursor produce.  The
+  protocol half of sync is T32/T33.
 - **T16f** shard move and export (Release 2.0): `move_to_root_depth`,
   `export_shard`, `import_store`, the donation pass, and the protocol tests of
   section 21.6.
