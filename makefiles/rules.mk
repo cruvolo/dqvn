@@ -158,6 +158,11 @@ tests: subdirs $(BUILDTESTS)
 # populated from each test's <exe>_LDPATH variable (a colon-separated list of
 # library directories, e.g. LIB_DQVN_LDPATH from libdqvn.mk), preserving any
 # pre-existing value from the environment.  The variable is named per platform
+# ($(TEST_ENV)): extra environment for the test binaries, set by the OS makefiles
+# of a build that needs it and empty otherwise.  The sanitizer build uses it to
+# hand LeakSanitizer the suppressions for the io_context the test support leaks
+# on purpose (lib/tests/lsan.supp).
+#
 # ($(LDPATHVAR)): Linux and other ELF systems search LD_LIBRARY_PATH, while
 # macOS searches DYLD_LIBRARY_PATH.  LDPATH is NOT a loader variable on either
 # platform, so setting it alone leaves the library unfound.
@@ -166,7 +171,7 @@ test: tests
 	@$(foreach t,$(BUILDTESTS),echo "  test: $(t)"; \
 	  lp="$($(t)_LDPATH)"; \
 	  if [ -n "$${$(LDPATHVAR)}" ]; then lp="$$lp$(LDPATHSEP)$${$(LDPATHVAR)}"; fi; \
-	  env "$(LDPATHVAR)=$$lp" $(OUTDIR)/$(t) || exit 1; )
+	  env "$(LDPATHVAR)=$$lp" $(TEST_ENV) $(OUTDIR)/$(t) || exit 1; )
 
 .PHONY: libs
 libs: subdirs $(BUILDLIBS)

@@ -51,6 +51,10 @@ ifeq ($(BUILD), san)
   CFLAGS += -fsanitize=address,undefined -O0 -g
   CPPFLAGS += -DDEBUG -UNDEBUG
   LDFLAGS += -fsanitize=address,undefined
+  # LeakSanitizer runs with the suppressions of lib/tests/lsan.supp, which cover
+  # the io_context dqvn_test::io_context_for_test() leaks on purpose.  Without
+  # them every run reports that graph and the test rule fails on it.
+  TEST_ENV += LSAN_OPTIONS=suppressions=$(TOPDIR)/lib/tests/lsan.supp
 endif
 
 # optimize, no debug, want symbols (for core file debugging)

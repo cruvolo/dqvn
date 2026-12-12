@@ -1,0 +1,36 @@
+# LeakSanitizer suppressions for the sanitizer build: make BUILD=san
+#
+# dqvn_test::io_context_for_test() (lib/tests/support/test_support.h) allocates
+# an io_context and deliberately never destroys it, because destroying one that
+# owns a timer can leave Asio's internal IOCP timer thread running against the
+# freed context on Windows, and the fault then lands in whichever later test
+# next creates a timer.  The analysis and the upstream issue are in
+# docs/windows-tests-porting.md ("Destroying a timer-bearing io_context on
+# Windows").  Every test that needs a context calls for one and leaks it, so a
+# sanitizer run without this file reports the whole object graph of those
+# contexts: the contexts themselves, the completion handlers queued on them, the
+# connection managers, write queues, control listeners and parsed keys those
+# handlers hold, and so on.  Suppressing the allocation below removes all of it,
+# which is how the set was confirmed to be exactly that graph and nothing else
+# (no block in the report came from the store or from any other test file).
+#
+# The other deliberate leak is the child-process registry the test support keeps
+# for tests that spawn a daemon: active_children() in
+# lib/tests/support/process_common.cpp allocates a thread_local vector on the
+# heap and never frees it, so that it outlives every ChildProcess Impl whose
+# destructor unregisters from it, a container freed at thread_local teardown
+# would be destroyed before that.  A test's serving thread exiting before the
+# binary does makes it unreachable, which is when LeakSanitizer reports it (the
+# client suite's fake-node threads do exactly that).
+#
+# Both patterns name a function rather than a test suite or a path, so a leak
+# whose stack does not pass through one of them is a real one and is still
+# reported, and the two are the only deliberate leaks in the tree.
+leak:*io_context_for_test*
+leak:*active_children*
+
+# One caveat, so nobody reads a clean run as more than it is: LeakSanitizer
+# reports everything reachable only from a suppressed block as suppressed too,
+# so a leak hanging off one of these two is not reported either.  For the
+# registry that means an Impl a test forgot to destroy, in a thread that has
+# exited, would be missed; nothing else in either graph is owned by a test.

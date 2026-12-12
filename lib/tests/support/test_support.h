@@ -58,7 +58,10 @@ namespace dqvn_test
     // is bounded; production keeps its long-lived context alive in the same
     // way.
     //
-    // Do not wrap this in a smart pointer, and do not delete the result.
+    // Do not wrap this in a smart pointer, and do not delete the result.  The
+    // sanitizer build (make BUILD=san) suppresses this allocation by name in
+    // lib/tests/lsan.supp, so a run under LeakSanitizer reports everything else
+    // and nothing from here.
     inline boost::asio::io_context&
     io_context_for_test()
     {
