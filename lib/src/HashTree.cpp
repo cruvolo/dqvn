@@ -299,6 +299,24 @@ namespace
         return "unknown outcome";
     }
 
+    // The name a log line gives the authority that asked for an erasure, so a
+    // debug line says which policy removed a record rather than a number (16.1).
+    const char*
+    evict_reason_name(dqvn::HashTree::EvictReason reason)
+    {
+        switch (reason) {
+        case dqvn::HashTree::EvictReason::kAge:
+            return "age";
+        case dqvn::HashTree::EvictReason::kDisqualified:
+            return "disqualification";
+        case dqvn::HashTree::EvictReason::kLocalPolicy:
+            return "local policy";
+        case dqvn::HashTree::EvictReason::kShardMove:
+            return "shard move";
+        }
+        return "an unnamed reason";
+    }
+
     // The leaf encoding of a set of entries: (entry id, stored time) pairs of
     // 6.2, which is what the leaf digest commits to.
     std::vector<dqvn::LeafEntry>
@@ -315,11 +333,18 @@ namespace
     // bucket and the seal, then renamed over the bucket (7, 9.4 step 6).  The
     // rename is the last step, so a crash leaves either the old file or the
     // complete new one.
+    //
+    // `durable` is set by the maintenance rewrites of 9.6 and 16.5, which may
+    // sync: the temp file is fsynced before the rename and the bucket's own
+    // directory after it, so the file the caller read is gone for good once the
+    // call returns rather than at the next checkpoint.  The submit path leaves
+    // it false, because DQ3 keeps every fsync out of it.
     void
     replace_bucket_file(const std::string& store_root,
                         uint16_t bucket,
                         uint64_t seal,
-                        const std::string& text)
+                        const std::string& text,
+                        bool durable)
     {
         const std::filesystem::path path =
             dqvn::HashTree::bucket_file_path(store_root, bucket);
@@ -336,11 +361,19 @@ namespace
                 platform.open_for_append(temp.string());
             file->truncate(0);
             file->append(text);
+            if (durable)
+                file->sync();
         }
         platform.rename_file(temp.string(), path.string());
+        if (durable) {
+            // The destination's directory, so the name that now points at the
+            // rewritten file survives a power loss (7).
+            platform.sync_directory(path.parent_path().string());
+        }
         dqvn::Log::debug() << "HashTree: " << store_root << ": wrote "
                            << dqvn::HashTree::bucket_file_path(store_root, bucket).string()
-                           << " from " << temp.string() << " (" << text.size() << " bytes)";
+                           << " from " << temp.string() << " (" << text.size() << " bytes"
+                           << (durable ? ", synced" : "") << ")";
     }
 
     // The digest of an all-empty bucket (6.3).  It is a constant, not a
@@ -881,10 +914,20 @@ HashTree::open(const std::string& store_root, const config::Config& cfg)
         static_cast<uint64_t>(std::max(1, cfg.node_checkpoint_journal_mib())) * 1024 * 1024;
     tree->checkpoint_interval_sec_ =
         static_cast<uint64_t>(std::max(1, cfg.node_checkpoint_interval_sec()));
+    // The two compaction triggers of 16.5: the dead share of a file past which
+    // it is rewritten, and the length past which it is rewritten whatever share
+    // is dead.  The percentage is clamped to 1-100 rather than trusted, because
+    // a zero would make every bucket a candidate and a share past 100 could
+    // never be reached; the configuration refuses both (T21).
+    tree->compaction_threshold_pct_ =
+        static_cast<uint64_t>(std::min(100, std::max(1, cfg.node_compaction_threshold())));
+    tree->max_bucket_bytes_ = static_cast<uint64_t>(std::max<int64_t>(1, cfg.node_max_bucket_bytes()));
     Log::debug() << "HashTree: " << store_root << ": node.maxEntriesPerBucket = "
                  << tree->max_entries_per_bucket_ << ", node.checkpointJournalMiB = "
                  << cfg.node_checkpoint_journal_mib() << ", node.checkpointIntervalSec = "
-                 << cfg.node_checkpoint_interval_sec();
+                 << cfg.node_checkpoint_interval_sec() << ", node.compactionThreshold = "
+                 << tree->compaction_threshold_pct_ << ", node.maxBucketBytes = "
+                 << tree->max_bucket_bytes_;
 
     // The journal handle is open for the life of the store: a commit appends
     // through it, a checkpoint truncates it, and a start reads it back (8.2).
@@ -1924,7 +1967,9 @@ HashTree::apply_bucket(uint16_t bucket,
             header_line(bucket, static_cast<uint32_t>(result.size()), leaf, seal);
         for (const Entry& entry : result)
             text += entry.to_line();
-        replace_bucket_file(store_root_, bucket, seal, text);
+        // Not durable: this is a rewrite the submit path can reach, and DQ3
+        // keeps every fsync out of that path.  The next checkpoint syncs it.
+        replace_bucket_file(store_root_, bucket, seal, text, false);
         committed_bytes = text.size();
     }
 
@@ -1938,6 +1983,367 @@ HashTree::apply_bucket(uint16_t bucket,
                  << committed_bytes << " bytes (" << appended.size() << " added), leaf "
                  << value(kDepth, bucket).to_hex() << ", flags "
                  << bucket_meta(bucket).flags;
+}
+
+// ---------------------------------------------------------------------------
+// Compaction and erasure (9.6, 16.5, T16d)
+// ---------------------------------------------------------------------------
+
+void
+HashTree::erase(const Hash256& match_hash,
+                const std::vector<Hash256>* entry_ids,
+                EvictReason reason)
+{
+    const uint16_t bucket = bucket_of(match_hash);
+    const BucketFile file = read_bucket(bucket);
+    if (entry_ids == nullptr) {
+        Log::debug() << "HashTree: " << store_root_ << ": erasing every entry of "
+                     << match_hash.to_hex() << " (bucket " << bucket_hex(bucket) << ") by "
+                     << evict_reason_name(reason) << ": the bucket holds "
+                     << plural(file.entries.size(), "entry", "entries");
+    } else {
+        Log::debug() << "HashTree: " << store_root_ << ": erasing "
+                     << plural(entry_ids->size(), "named entry", "named entries") << " of "
+                     << match_hash.to_hex() << " (bucket " << bucket_hex(bucket) << ") by "
+                     << evict_reason_name(reason) << ": the bucket holds "
+                     << plural(file.entries.size(), "entry", "entries");
+    }
+
+    // What is on disk cannot be read, or is not what the table describes, so
+    // rewriting it would commit the disagreement: refuse and let a sync repair
+    // it, the same way apply_bucket() does (8.3, 9.1).
+    if (file.damaged) {
+        Log::error() << "HashTree: " << store_root_ << ": refusing to erase from damaged bucket "
+                     << bucket_hex(bucket) << ": " << file.why_damaged;
+        throw std::runtime_error("HashTree: bucket " + bucket_hex(bucket) + " of the store at " +
+                                 store_root_ + " is damaged (" + file.why_damaged +
+                                 "); it must be repaired from a peer before anything is erased");
+    }
+    if (!file.exists) {
+        if (meta_[bucket].byte_size != 0) {
+            Log::error() << "HashTree: " << store_root_ << ": refusing to erase from bucket "
+                         << bucket_hex(bucket) << ": the file is missing but the table says it "
+                         << "holds " << meta_[bucket].entry_count << " entries";
+            throw std::runtime_error("HashTree: the file of bucket " + bucket_hex(bucket) +
+                                     " of the store at " + store_root_ +
+                                     " is missing while the table says it holds entries; it must "
+                                     "be repaired from a peer before anything is erased");
+        }
+        // An absent file is the empty bucket (6.3): there is nothing to remove.
+        Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                     << " holds no entries, so nothing is erased";
+        return;
+    }
+    if (file.usable_bytes != meta_[bucket].byte_size) {
+        Log::error() << "HashTree: " << store_root_ << ": refusing to erase from bucket "
+                     << bucket_hex(bucket) << ": its file is " << file.usable_bytes
+                     << " bytes, the table says " << meta_[bucket].byte_size;
+        throw std::runtime_error("HashTree: bucket " + bucket_hex(bucket) + " of the store at " +
+                                 store_root_ + " is " + std::to_string(file.usable_bytes) +
+                                 " bytes, the table says " +
+                                 std::to_string(meta_[bucket].byte_size) +
+                                 "; it must be repaired from a peer before anything is erased");
+    }
+
+    // What the file holds has to be the set the table names before any of it is
+    // removed, or the removal would be computed against entries this store never
+    // committed (8.4 invariant 1).
+    verify_effective_leaf(bucket, file.entries, "erase");
+
+    // The survivors and the ids the removal covers.  An id names its match
+    // hash (6.1), so an id the caller named is looked up in the bucket that
+    // hash names; a bucket holds many match hashes, and an id that is not
+    // there is simply not removed.  In M5 every stored entry is effective --
+    // there is no cutoff and no disqualification until M8/M14 -- so what is
+    // removed is exactly what was named.
+    std::set<Hash256> named;
+    if (entry_ids != nullptr)
+        named.insert(entry_ids->begin(), entry_ids->end());
+
+    std::vector<Entry> survivors;
+    std::vector<Hash256> removed;
+    survivors.reserve(file.entries.size());
+    for (const Entry& entry : file.entries) {
+        const bool erase_this = entry_ids == nullptr ? (entry.match_hash == match_hash)
+                                                     : (named.count(entry.entry_id) != 0);
+        if (erase_this)
+            removed.push_back(entry.entry_id);
+        else
+            survivors.push_back(entry);
+    }
+
+    if (removed.empty()) {
+        // An erase that covers nothing is ordinary operation rather than an
+        // error: the policy layer may sweep a range that holds no such entry
+        // (17).  Nothing is rewritten and no journal record is staged.
+        Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                     << " holds none of the named entries, so nothing is erased";
+        return;
+    }
+
+    Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket) << ": "
+                 << plural(removed.size(), "entry", "entries") << " of "
+                 << match_hash.to_hex() << " erased by " << evict_reason_name(reason) << ", "
+                 << plural(survivors.size(), "entry", "entries") << " left";
+    rewrite_bucket(bucket, survivors, removed, file.raw_bytes);
+}
+
+void
+HashTree::compact(const std::vector<uint16_t>& buckets)
+{
+    const std::vector<uint16_t> targets =
+        buckets.empty() ? compaction_candidates() : buckets;
+    Log::debug() << "HashTree: " << store_root_ << ": compacting "
+                 << plural(targets.size(), "bucket", "buckets")
+                 << (buckets.empty() ? ", which the trigger of 16.5 selected" : ", named by the caller");
+    for (uint16_t bucket : targets)
+        compact_bucket(bucket);
+}
+
+std::vector<uint16_t>
+HashTree::compaction_candidates() const
+{
+    // In M5 the only dead bytes are those a crash left past the last line of a
+    // bucket file, which is exactly what the torn-tail flag records -- an
+    // append repairs such a tail and clears the flag (9.4) -- so only a flagged
+    // bucket is examined.  The flag says dead bytes exist; the file's length is
+    // what says how many.  When eviction lands (M8/M14) the entries below the
+    // applied cutoff are dead too, and this is where their buckets are found.
+    std::vector<uint16_t> candidates;
+    for (uint32_t index = 0; index < kBucketCount; ++index) {
+        const uint16_t bucket = static_cast<uint16_t>(index);
+        const BucketMeta& meta = meta_[bucket];
+        if (meta.byte_size == 0)
+            continue;
+        if (meta.flags & kBucketDamaged) {
+            Log::warn() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                        << " is damaged, so it is not a compaction candidate: a sync repairs it";
+            continue;
+        }
+        if ((meta.flags & kBucketTornTail) == 0)
+            continue;
+
+        const std::filesystem::path path = bucket_file_path(store_root_, bucket);
+        std::error_code ec;
+        const uint64_t length = std::filesystem::file_size(path, ec);
+        if (ec) {
+            Log::warn() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                        << ": cannot measure " << path.string() << ": " << ec.message()
+                        << ", so it is not a compaction candidate";
+            continue;
+        }
+        if (length <= meta.byte_size) {
+            // The bytes past the last line are gone: an append cut the tail
+            // back, or a compaction already reclaimed it.
+            Log::trace() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                         << ": " << length << " bytes with no dead bytes left";
+            continue;
+        }
+
+        const uint64_t dead = length - meta.byte_size;
+        // The product cannot overflow: a bucket file is at most a few hundred
+        // megabytes (11), so neither side of the comparison comes near 2^64.
+        const bool over_share = dead * 100 > compaction_threshold_pct_ * length;
+        const bool over_size = length > max_bucket_bytes_;
+        if (!over_share && !over_size) {
+            Log::trace() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                         << ": " << dead << " dead bytes of " << length
+                         << " is under both triggers";
+            continue;
+        }
+        candidates.push_back(bucket);
+        Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                     << " is a compaction candidate: " << dead << " dead bytes of " << length
+                     << " bytes, because it is "
+                     << (over_size ? "past node.maxBucketBytes" : "past node.compactionThreshold");
+    }
+    Log::debug() << "HashTree: " << store_root_ << ": the trigger of 16.5 selected "
+                 << plural(candidates.size(), "bucket", "buckets") << " of the store";
+    return candidates;
+}
+
+void
+HashTree::compact_bucket(uint16_t bucket)
+{
+    const BucketFile file = read_bucket(bucket);
+    if (file.damaged) {
+        Log::error() << "HashTree: " << store_root_ << ": refusing to compact damaged bucket "
+                     << bucket_hex(bucket) << ": " << file.why_damaged;
+        throw std::runtime_error("HashTree: bucket " + bucket_hex(bucket) + " of the store at " +
+                                 store_root_ + " is damaged (" + file.why_damaged +
+                                 "); it must be repaired from a peer before it is rewritten");
+    }
+    if (!file.exists) {
+        if (meta_[bucket].byte_size != 0) {
+            Log::error() << "HashTree: " << store_root_ << ": refusing to compact bucket "
+                         << bucket_hex(bucket) << ": the file is missing but the table says it "
+                         << "holds " << meta_[bucket].entry_count << " entries";
+            throw std::runtime_error("HashTree: the file of bucket " + bucket_hex(bucket) +
+                                     " of the store at " + store_root_ +
+                                     " is missing while the table says it holds entries; it must "
+                                     "be repaired from a peer before it is rewritten");
+        }
+        Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                     << " has no file, so there is nothing to compact";
+        return;
+    }
+    if (file.usable_bytes != meta_[bucket].byte_size) {
+        Log::error() << "HashTree: " << store_root_ << ": refusing to compact bucket "
+                     << bucket_hex(bucket) << ": its file is " << file.usable_bytes
+                     << " bytes, the table says " << meta_[bucket].byte_size;
+        throw std::runtime_error("HashTree: bucket " + bucket_hex(bucket) + " of the store at " +
+                                 store_root_ + " is " + std::to_string(file.usable_bytes) +
+                                 " bytes, the table says " +
+                                 std::to_string(meta_[bucket].byte_size) +
+                                 "; it must be repaired from a peer before it is rewritten");
+    }
+
+    const uint64_t dead = file.raw_bytes - file.usable_bytes;
+    if (dead == 0) {
+        // The common case in M5: every byte of the file belongs to an entry
+        // line, so a rewrite would reclaim nothing and only churn the file, its
+        // seal and the journal (16.5).
+        Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                     << " has nothing dead in " << file.usable_bytes
+                     << " bytes, so it is not rewritten";
+        return;
+    }
+
+    // Every entry the file holds is effective: the exclusions of 6.2 -- below
+    // the applied eviction cutoff, or covered by a disqualification -- are
+    // M8/M14, and the filter that applies them goes here when they exist.
+    const std::vector<Entry> survivors = file.entries;
+
+    // The invariant 16.5 rests on: compaction is space reclamation, so the
+    // effective set does not change and the digest it hashes to must be the leaf
+    // the table already holds, checked before the rename.
+    verify_effective_leaf(bucket, survivors, "compact");
+
+    Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket) << ": "
+                 << plural(dead, "dead byte", "dead bytes") << " of " << file.raw_bytes
+                 << ", " << plural(survivors.size(), "entry", "entries")
+                 << " survive and the leaf is unchanged at " << value(kDepth, bucket).to_hex();
+    // Nothing is removed: a dead byte was never an entry line, so the removal
+    // list of the journal record is empty (8.2, 16.5).
+    rewrite_bucket(bucket, survivors, std::vector<Hash256>(), file.raw_bytes);
+}
+
+void
+HashTree::verify_effective_leaf(uint16_t bucket,
+                                const std::vector<Entry>& entries,
+                                const char* operation) const
+{
+    Hash256 recomputed;
+    try {
+        recomputed = entries.empty() ? empty_leaf() : leaf_digest(bucket, leaf_entries_of(entries));
+    } catch (const std::invalid_argument& e) {
+        // leaf_digest() refuses a set that names one entry id twice.  On disk
+        // that is a broken bucket (8.4 invariant 4) rather than an impossible
+        // request, so it is reported as damage.
+        Log::error() << "HashTree: " << store_root_ << ": refusing to " << operation << " bucket "
+                     << bucket_hex(bucket) << ": " << e.what();
+        throw std::runtime_error("HashTree: the entries of bucket " + bucket_hex(bucket) +
+                                 " of the store at " + store_root_ +
+                                 " cannot be digested (" + e.what() +
+                                 "); it must be repaired from a peer before it is rewritten");
+    }
+
+    const Hash256& stored = value(kDepth, bucket);
+    if (recomputed != stored) {
+        Log::error() << "HashTree: " << store_root_ << ": refusing to " << operation << " bucket "
+                     << bucket_hex(bucket) << ": its entries hash to " << recomputed.to_hex()
+                     << ", the table holds " << stored.to_hex();
+        throw std::runtime_error(
+            "HashTree: the effective entries of bucket " + bucket_hex(bucket) + " of the store at " +
+            store_root_ + " hash to " + recomputed.to_hex() + ", but its leaf is " +
+            stored.to_hex() + "; refusing to " + operation +
+            " it, because the file is not the one the table describes (8.4 invariant 1)");
+    }
+    Log::trace() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket) << ": "
+                 << plural(entries.size(), "effective entry", "effective entries")
+                 << " hash to the leaf the table holds, " << stored.to_hex();
+}
+
+void
+HashTree::rewrite_bucket(uint16_t bucket,
+                         const std::vector<Entry>& survivors,
+                         const std::vector<Hash256>& removed,
+                         uint64_t expected_bytes)
+{
+    const std::filesystem::path path = bucket_file_path(store_root_, bucket);
+
+    // The file must still be the one that was read.  An append that landed
+    // between the read and this rewrite would be dropped by the rename, and a
+    // silent loss is worse than a refusal.  The single mutator of 19.1 makes
+    // that impossible inside this process; the check is here because only
+    // writer.lock keeps a cooperating tool out, and that lock is the one thing
+    // this store does not hold against its own reads.
+    std::error_code size_error;
+    const uint64_t current = std::filesystem::file_size(path, size_error);
+    if (size_error) {
+        throw std::runtime_error("HashTree: cannot measure " + path.string() + " before rewriting "
+                                 "it: " + size_error.message());
+    }
+    if (current != expected_bytes) {
+        Log::error() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket) << ": "
+                     << path.string() << " is " << current << " bytes, " << expected_bytes
+                     << " when it was read";
+        throw std::runtime_error("HashTree: bucket " + bucket_hex(bucket) + " of the store at " +
+                                 store_root_ + " changed from " + std::to_string(expected_bytes) +
+                                 " to " + std::to_string(current) +
+                                 " bytes while it was being read; it must be repaired from a peer");
+    }
+
+    uint64_t committed_bytes = 0;
+    // The seal the journal record carries.  It identifies the file the rewrite
+    // created, so a replay can tell the rewrite from the file it replaced; a
+    // bucket that goes away has no file to identify and carries zero (7.1, 8.2).
+    uint64_t seal = 0;
+    // The flags the table row takes.  A rewritten file has to be fsynced by the
+    // next checkpoint; a deleted one has nothing to sync, and marking it dirty
+    // would make the checkpoint look for a file that is gone.
+    uint32_t flags = 0;
+
+    if (survivors.empty()) {
+        // 9.6: a bucket whose effective set is empty is deleted rather than left
+        // as a header-only file, and its leaf is the empty-leaf constant.  The
+        // directory is synced because the removal is a directory entry change,
+        // and this is a maintenance operation that may sync.
+        std::error_code remove_error;
+        std::filesystem::remove(path, remove_error);
+        if (remove_error) {
+            throw std::runtime_error("HashTree: cannot remove " + path.string() +
+                                     " for the store at " + store_root_ + ": " +
+                                     remove_error.message());
+        }
+        Platform::instance().sync_directory(path.parent_path().string());
+        Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                     << ": deleted " << path.string() << ": it holds no entries now, so its leaf is "
+                     << "the empty-leaf constant and its file is gone";
+    } else {
+        seal = new_seal();
+        const Hash256 leaf = leaf_digest(bucket, leaf_entries_of(survivors));
+        std::string text = header_line(bucket, static_cast<uint32_t>(survivors.size()), leaf, seal);
+        for (const Entry& entry : survivors)
+            text += entry.to_line();
+        replace_bucket_file(store_root_, bucket, seal, text, true);
+        committed_bytes = text.size();
+        flags = kBucketDirty;
+    }
+
+    set_bucket_state(bucket, committed_bytes, survivors, flags);
+    stage_journal_record(bucket, survivors.size(), committed_bytes, seal, value(kDepth, bucket),
+                         removed, std::vector<Hash256>(), std::vector<Hash256>());
+    // The rewrite is committed at once: the journal record follows the file it
+    // describes, and the checkpoint cadence is evaluated on it like any batch
+    // (8.2).
+    flush();
+    Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket) << ": "
+                 << (survivors.empty() ? "now empty" : "rewritten")
+                 << ", " << plural(removed.size(), "entry", "entries") << " removed, "
+                 << plural(survivors.size(), "entry", "entries") << " left in " << committed_bytes
+                 << " bytes, seal " << seal_hex(seal) << ", leaf " << value(kDepth, bucket).to_hex()
+                 << ", epoch " << epoch_;
 }
 
 // ---------------------------------------------------------------------------
@@ -2331,11 +2737,18 @@ HashTree::replay_journal(uint64_t checkpoint_epoch)
         BucketMeta& meta = meta_[bucket];
         meta.byte_size = record.committed_bytes;
         meta.entry_count = static_cast<uint32_t>(record.entry_count);
-        // The lines were appended by a run that never fsynced them, so the
-        // checkpoint that next names this bucket has to put them on stable
-        // storage first (8.2).  The id lists are diagnostics here: the leaf
-        // digest the record carries is what replay applies.
-        meta.flags |= kBucketDirty;
+        // A record that leaves the bucket empty is a removal that deleted its
+        // file (9.6): there is nothing for the next checkpoint to fsync, and a
+        // bucket left marked dirty would send it looking for a file that is
+        // gone.  Any other record describes lines a run appended without
+        // fsyncing them, so the checkpoint that next names this bucket has to
+        // put them on stable storage first (8.2).  The id lists are diagnostics
+        // here: the leaf digest the record carries is what replay applies.
+        const bool emptied = record.committed_bytes == 0 && record.leaf == empty_leaf();
+        if (emptied)
+            meta.flags &= ~kBucketDirty;
+        else
+            meta.flags |= kBucketDirty;
         if (record.epoch > epoch_)
             epoch_ = record.epoch;
         ++applied;
@@ -2345,7 +2758,8 @@ HashTree::replay_journal(uint64_t checkpoint_epoch)
                      << record.committed_bytes << " bytes, seal " << seal_hex(record.seal)
                      << ", leaf " << record.leaf.to_hex() << ", "
                      << record.removed.size() << " removed, " << record.added.size()
-                     << " added, " << record.updated.size() << " replaced";
+                     << " added, " << record.updated.size() << " replaced"
+                     << (emptied ? ", so the bucket is gone and its file with it" : "");
     }
     if (applied > 0)
         recompute_interior_nodes();

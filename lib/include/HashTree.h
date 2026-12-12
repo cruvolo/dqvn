@@ -47,8 +47,16 @@ namespace dqvn
     //   commit path (DQ3): the journal is a recovery record for this node's own
     //   crash, not a durability promise to the client, and a record lost to a
     //   power failure is repaired from a peer (12).
+    // - T16d: compaction and `erase()` (9.6, 16.5) -- the rewrite of one bucket
+    //   file to a temp file and a rename over the original with a fresh seal,
+    //   the leaf invariance check a compaction rests on, the trigger that
+    //   selects the buckets to compact, the removal list the journal carries,
+    //   and the deletion of a bucket whose last entry went away.  The policy
+    //   that decides *what* to erase -- eviction certificates, disqualifications
+    //   and retention -- is M8/M14 and is not here: M5 ships the primitive, and
+    //   nothing in M5 calls it.
     //
-    // Still to come: compaction and `erase()` (T16d), the sync read
+    // Still to come: the sync read
     // paths (T16e) and shard movement (T16f).  The bucket index cache of 10.3
     // is not built either: an operation reads the bucket file it touches, which
     // is the cold path of 9.1 and correct at the sizes section 18 predicts, and
@@ -82,20 +90,26 @@ namespace dqvn
     //   became, each bucket file as it is read and written (its lengths, entry
     //   count and seal), each metadata update, each leaf set and the root it
     //   produced, each journal batch as it is committed, each journal record as
-    //   it is replayed, and each checkpoint as it is taken (its epoch, its
-    //   bytes, the buckets it flushed).  This is the level to raise to trace a
-    //   submission or a lookup through the store, or a restart.
+    //   it is replayed, each checkpoint as it is taken (its epoch, its bytes,
+    //   the buckets it flushed), each compaction and erasure (the bucket it
+    //   rewrote or deleted, what it removed, the seal and length the file ended
+    //   at), and each bucket the compaction trigger selects or passes over.
+    //   This is the level to raise to trace a submission or a lookup through the
+    //   store, a deletion, or a restart.
     // - trace: the per-record detail a debug line summarizes: one line per
     //   entry classified, per line appended, per table level seeded, per bucket
-    //   the baseline check left alone, and the checkpoint decision it was not
-    //   time to take.
+    //   the baseline check left alone, the checkpoint decision it was not time
+    //   to take, and why a bucket failed to be a compaction candidate, under
+    //   both triggers or with no dead bytes left.
     // - warn: something repaired or ignored (a bucket tail or a journal tail
     //   cut back, a bucket rebuilt from its file at open, a stray file in the
-    //   bucket tree or in tmp/, an entry refused at the per-bucket cap) and,
-    //   through the callers, a damaged bucket.
+    //   bucket tree or in tmp/, an entry refused at the per-bucket cap, and a
+    //   damaged bucket the compaction trigger passed over).
     // - error: a bucket whose file cannot be read as a bucket file, a bucket
-    //   whose file is missing while the table says it held entries, and a
-    //   checkpoint or journal that had to be discarded and rebuilt.
+    //   whose file is missing while the table says it held entries, a bucket
+    //   whose file disagrees with the table when something is about to rewrite
+    //   it, a bucket whose entries do not hash to its leaf, and a checkpoint or
+    //   journal that had to be discarded and rebuilt.
     //
     // A record below the configured minimum severity is discarded without being
     // formatted (Log.h), so a debug line on a hot path costs a comparison when
@@ -488,6 +502,67 @@ namespace dqvn
         void insert_batch(const std::vector<Entry>& entries,
                           std::vector<InsertOutcome>& outcomes);
 
+        // Why an entry was erased.  The store acts on none of these -- it is the
+        // policy layer's answer (M8/M14), logged here so an operator can see
+        // which authority removed a record (9.6, 16.1).
+        enum class EvictReason
+        {
+            kAge,           // the applied eviction cutoff passed it (16.2)
+            kDisqualified,  // a signed disqualification covered it (16.3)
+            kLocalPolicy,   // the operator or disk pressure (16.1, 16.6)
+            kShardMove,     // the bucket belongs to another shard now (14, 15)
+        };
+
+        // --- compaction and erasure (9.6, 16.5, T16d) ---
+
+        // Remove entries and reclaim the space their lines hold, by rewriting
+        // the one bucket they are in: the survivors go to a temp file, which is
+        // synced and renamed over the bucket, the header line is rewritten with
+        // the new count, digest and seal, and the removal is journaled (9.6).
+        //
+        // With `entry_ids` null every entry whose match hash is `match_hash` is
+        // removed; otherwise the named entry ids are.  An id names its match
+        // hash (6.1), so the ids are looked up in `match_hash`'s bucket.
+        //
+        // A bucket whose last entry goes away has its file deleted rather than
+        // left as a header-only file, and its leaf becomes the empty-leaf
+        // constant.  An erase that removes nothing is a no-op: nothing is
+        // rewritten, no journal record is staged, and the epoch does not move.
+        //
+        // Throws std::runtime_error when the bucket is damaged or its file
+        // disagrees with the table, because what is stored there cannot be read
+        // and so cannot be rewritten (8.3).  `reason` is a policy layer's name
+        // for the removal and is logged, never acted on here: the store excludes
+        // an entry from a leaf only when the caller has already removed it.
+        void erase(const Hash256& match_hash,
+                   const std::vector<Hash256>* entry_ids,
+                   EvictReason reason);
+
+        // Rewrite bucket files to reclaim their dead bytes (16.5): the bytes a
+        // crash left past the last line in M5, and in M8/M14 also the lines of
+        // entries an eviction removed.  The leaf does not change -- it already
+        // covers only the effective entries (6.2) -- and a compaction that
+        // recomputes a different digest refuses to rename and throws instead,
+        // because that means the filter that decides which entries are effective
+        // is wrong.
+        //
+        // With a list, exactly those buckets are compacted; a named bucket that
+        // has nothing dead is left alone, which is the M5 common case (the next
+        // append cuts a torn tail back anyway).  With an empty list every bucket
+        // the trigger of 16.5 selects is compacted: one whose dead bytes are
+        // past node.compactionThreshold percent of the file, or whose file is
+        // past node.maxBucketBytes.  Nothing calls this on a schedule: in M5
+        // compaction runs when an operator, the control channel (22.1) or a test
+        // asks for it, and the periodic pass arrives with the eviction policy
+        // that gives it something to reclaim (M8/M14).
+        //
+        // Throws std::runtime_error for a named bucket that is damaged or that
+        // disagrees with the table, and for a leaf the rewrite does not
+        // reproduce.  A bucket the trigger selects that is damaged is skipped
+        // with a warning rather than aborting the pass, because a sync repairs
+        // it and an operator's `store-compact` should not stop at the first one.
+        void compact(const std::vector<uint16_t>& buckets = {});
+
         // --- committing, checkpointing and replaying (8.2, T16c) ---
 
         // Write the journal batch the changes so far have staged and then
@@ -597,6 +672,56 @@ namespace dqvn
                           const std::vector<std::size_t>& indices,
                           const std::vector<Entry>& entries,
                           std::vector<InsertOutcome>& outcomes);
+
+        // --- compaction and erasure (9.6, 16.5, T16d) ---
+
+        // Write one bucket file from `survivors`, or delete it when they are
+        // empty, and commit the change: the new committed length, entry count,
+        // leaf and flags go into the table row, and one journal record carries
+        // the new length, the new seal and the removed ids (8.2, 9.6).  The
+        // rewrite is the one maintenance operation that syncs -- the temp file
+        // is fsynced before the rename and the bucket's directory after it, so
+        // the removal does not depend on the next checkpoint (9.6, 16.5).
+        // `expected_bytes` is the length the caller read the file at, checked
+        // just before the rewrite so a file that changed under the reader is
+        // refused rather than silently overwritten.
+        void rewrite_bucket(uint16_t bucket,
+                            const std::vector<Entry>& survivors,
+                            const std::vector<Hash256>& removed,
+                            uint64_t expected_bytes);
+
+        // The buckets the trigger of 16.5 selects when compact() is called
+        // without a list: one whose dead bytes are past
+        // node.compactionThreshold percent of its file, or whose file is past
+        // node.maxBucketBytes.  In M5 the only dead bytes are the fragment a
+        // crash left past the last line, which is what the torn-tail flag
+        // records, so only a bucket carrying that flag is examined and the
+        // size rule can only add a bucket that is already a candidate.  A
+        // damaged bucket is never a candidate: it is repaired from a peer, not
+        // rewritten.
+        std::vector<uint16_t> compaction_candidates() const;
+
+        // Compact one bucket: read its file, keep every effective entry, verify
+        // that their digest is the leaf the table already holds, and rewrite.
+        // A bucket with nothing dead is left as it is, which is the common case
+        // in M5.
+        void compact_bucket(uint16_t bucket);
+
+        // Check invariants 1 and 4 of 8.4 for one bucket before its file is
+        // rewritten: the digest of the effective entries the file holds is the
+        // leaf the table names, and no entry id appears twice.  A mismatch means
+        // the file is not the file the table describes -- damage, or an
+        // implementation fault in the filter that decides which entries are
+        // effective -- and either way nothing may be written over it.  `operation`
+        // names the caller in the log.  Throws std::runtime_error.
+        //
+        // In M5 the caller passes every line the file holds, because every stored
+        // entry is effective: there is no cutoff and no disqualification.  Those
+        // are M8/M14, and the caller passes the effective subset once they exist,
+        // which is the set the leaf digest of 6.2 covers.
+        void verify_effective_leaf(uint16_t bucket,
+                                   const std::vector<Entry>& entries,
+                                   const char* operation) const;
 
         // Fill the table with the empty tree: every value at every level is
         // that level's empty-subtree hash.
@@ -731,6 +856,11 @@ namespace dqvn
         uint32_t max_entries_per_bucket_ = 0;
         uint64_t checkpoint_journal_bytes_ = 0;
         uint64_t checkpoint_interval_sec_ = 0;
+        // The two compaction triggers of 16.5, copied at open(): the dead share
+        // of a file past which it is rewritten, and the length past which it is
+        // rewritten whatever share is dead.
+        uint64_t compaction_threshold_pct_ = 0;
+        uint64_t max_bucket_bytes_ = 0;
 
         // The table's epoch (8.2) and the size of the journal a restart would
         // replay; the byte count is what the checkpoint cadence compares.

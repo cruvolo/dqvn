@@ -53,6 +53,9 @@ assert_store_defaults(const dqvn::config::Config& cfg)
     CPPUNIT_ASSERT_EQUAL(8, cfg.node_tree_cache_mib());
     CPPUNIT_ASSERT_EQUAL(64, cfg.node_bucket_index_cache_mib());
     CPPUNIT_ASSERT_EQUAL(1000000, cfg.node_max_entries_per_bucket());
+    CPPUNIT_ASSERT_EQUAL(20, cfg.node_compaction_threshold());
+    // 64 MiB: the bucket length compaction refuses to let grow further.
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(67108864), cfg.node_max_bucket_bytes());
     CPPUNIT_ASSERT_EQUAL(16, cfg.node_checkpoint_journal_mib());
     CPPUNIT_ASSERT_EQUAL(300, cfg.node_checkpoint_interval_sec());
     CPPUNIT_ASSERT_EQUAL(128, cfg.node_store_min_free_mib());
@@ -78,6 +81,8 @@ assert_store_overrides(const dqvn::config::Config& cfg)
     CPPUNIT_ASSERT_EQUAL(16, cfg.node_tree_cache_mib());
     CPPUNIT_ASSERT_EQUAL(32, cfg.node_bucket_index_cache_mib());
     CPPUNIT_ASSERT_EQUAL(4096, cfg.node_max_entries_per_bucket());
+    CPPUNIT_ASSERT_EQUAL(35, cfg.node_compaction_threshold());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(2147483648), cfg.node_max_bucket_bytes());
     CPPUNIT_ASSERT_EQUAL(64, cfg.node_checkpoint_journal_mib());
     CPPUNIT_ASSERT_EQUAL(120, cfg.node_checkpoint_interval_sec());
     CPPUNIT_ASSERT_EQUAL(0, cfg.node_store_min_free_mib());
@@ -1867,6 +1872,8 @@ ConfigSuite::testStoreSettingsRoundTrip()
     cfg.set_node_tree_cache_mib(16);
     cfg.set_node_bucket_index_cache_mib(32);
     cfg.set_node_max_entries_per_bucket(4096);
+    cfg.set_node_compaction_threshold(35);
+    cfg.set_node_max_bucket_bytes(static_cast<int64_t>(2147483648));
     cfg.set_node_checkpoint_journal_mib(64);
     cfg.set_node_checkpoint_interval_sec(120);
     cfg.set_node_store_min_free_mib(0);
@@ -1897,7 +1904,8 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
     write_text(path,
         "{ \"network\": \"test\","
         "  \"node\": { \"treeCacheMiB\": 2, \"storeMaxBytes\": 536870912,"
-        "              \"syncMaxBuckets\": 4, \"submissionsDir\": \"/tmp/dqvn-subs\" },"
+        "              \"syncMaxBuckets\": 4, \"submissionsDir\": \"/tmp/dqvn-subs\","
+        "              \"compactionThreshold\": 75, \"maxBucketBytes\": 1048576 },"
         "  \"client\": { \"submitAckTimeout\": 5,"
         "                \"callsignKeyDir\": \"%%CONFIGDIR%%/keys\" } }");
     dqvn::config::Config cfg(path.string());
@@ -1905,6 +1913,8 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
     CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(536870912), cfg.node_store_max_bytes());
     CPPUNIT_ASSERT_EQUAL(4, cfg.node_sync_max_buckets());
     CPPUNIT_ASSERT_EQUAL(std::string("/tmp/dqvn-subs"), cfg.node_submissions_dir());
+    CPPUNIT_ASSERT_EQUAL(75, cfg.node_compaction_threshold());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1048576), cfg.node_max_bucket_bytes());
     CPPUNIT_ASSERT_EQUAL(5, cfg.client_submit_ack_timeout());
     CPPUNIT_ASSERT_EQUAL(
         (fs::path(dqvn::config::Config::config_dir()) / "keys").string(),
@@ -1912,11 +1922,14 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
 
     write_text(path,
         "{ \"network\": \"test\","
-        "  \"node\": { \"treeCacheMiB\": null, \"syncMaxBuckets\": null },"
+        "  \"node\": { \"treeCacheMiB\": null, \"syncMaxBuckets\": null,"
+        "              \"compactionThreshold\": null, \"maxBucketBytes\": null },"
         "  \"client\": { \"submitAckTimeout\": null } }");
     dqvn::config::Config cleared(path.string());
     CPPUNIT_ASSERT_EQUAL(8, cleared.node_tree_cache_mib());
     CPPUNIT_ASSERT_EQUAL(512, cleared.node_sync_max_buckets());
+    CPPUNIT_ASSERT_EQUAL(20, cleared.node_compaction_threshold());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(67108864), cleared.node_max_bucket_bytes());
     CPPUNIT_ASSERT_EQUAL(30, cleared.client_submit_ack_timeout());
 }
 
@@ -1941,6 +1954,16 @@ ConfigSuite::testStoreSettingsInvalid()
           "{ \"network\": \"test\", \"node\": { \"bucketIndexCacheMiB\": 0 } }" },
         { "bad-max-entries-per-bucket.jsonc",
           "{ \"network\": \"test\", \"node\": { \"maxEntriesPerBucket\": 0 } }" },
+        { "bad-compaction-threshold-zero.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"compactionThreshold\": 0 } }" },
+        { "bad-compaction-threshold-high.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"compactionThreshold\": 101 } }" },
+        { "bad-compaction-threshold-float.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"compactionThreshold\": 20.5 } }" },
+        { "bad-max-bucket-bytes-zero.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"maxBucketBytes\": 0 } }" },
+        { "bad-max-bucket-bytes-string.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"maxBucketBytes\": \"67108864\" } }" },
         { "bad-checkpoint-journal.jsonc",
           "{ \"network\": \"test\", \"node\": { \"checkpointJournalMiB\": -1 } }" },
         { "bad-checkpoint-interval.jsonc",
@@ -1982,7 +2005,8 @@ ConfigSuite::testStoreSettingsInvalid()
     write_text(path,
         "{ \"network\": \"test\","
         "  \"node\": { \"treeCacheMiB\": 1, \"bucketIndexCacheMiB\": 1,"
-        "              \"maxEntriesPerBucket\": 1, \"checkpointJournalMiB\": 1,"
+        "              \"maxEntriesPerBucket\": 1, \"compactionThreshold\": 1,"
+        "              \"maxBucketBytes\": 1, \"checkpointJournalMiB\": 1,"
         "              \"checkpointIntervalSec\": 1, \"storeMinFreeMiB\": 0,"
         "              \"storeMaxBytes\": 1, \"syncInterval\": 1,"
         "              \"syncMaxRecords\": 1, \"syncMaxBytes\": 1,"
@@ -1990,6 +2014,8 @@ ConfigSuite::testStoreSettingsInvalid()
         "  \"client\": { \"submitAckTimeout\": 1 } }");
     const dqvn::config::Config minimal(path.string());
     CPPUNIT_ASSERT_EQUAL(1, minimal.node_tree_cache_mib());
+    CPPUNIT_ASSERT_EQUAL(1, minimal.node_compaction_threshold());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1), minimal.node_max_bucket_bytes());
     CPPUNIT_ASSERT_EQUAL(0, minimal.node_store_min_free_mib());
     CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1), minimal.node_sync_max_bytes());
     CPPUNIT_ASSERT_EQUAL(1, minimal.client_submit_ack_timeout());

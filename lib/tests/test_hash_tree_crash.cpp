@@ -7,9 +7,11 @@
 // the byte layout of nodes.dqvn and of a journal record, the commit that writes
 // a batch's records after the bucket appends they describe, replay at open, the
 // checkpoint order and its truncation, the torn-tail rules on both files, and
-// the startup baseline check in both directions.  Cases C1 to C5, C8 and C9 of
-// the document's test plan (21.3) are here; C6, C7 and C10 belong to compaction
-// (T16d), and C11 to the policy files (M8/M14).
+// the startup baseline check in both directions.  Cases C1 to C10 of the
+// document's test plan (21.3) are here, C6, C7 and C10 being the three rows of
+// the crash matrix that belong to compaction (T16d, 16.5); C11 is the policy
+// files (M8/M14).  The behaviour of compaction and of `erase()` beyond the
+// crash rows is in the sibling test_hash_tree_evict.cpp.
 //
 // The entries are the same synthetic-but-structurally-exact submissions the
 // sibling test_hash_tree_ops.cpp uses, and the journal and checkpoint bytes are
@@ -390,6 +392,9 @@ class HashTreeCrashSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testShortenedBucketRebuilt);
     CPPUNIT_TEST(testMissingBucketFileIsDamaged);
     CPPUNIT_TEST(testAutomaticCheckpointByTime);
+    CPPUNIT_TEST(testCompactionCrashBeforeRename);
+    CPPUNIT_TEST(testCompactionCrashAfterRename);
+    CPPUNIT_TEST(testCompactionJournalRecord);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -409,6 +414,9 @@ public:
     void testShortenedBucketRebuilt();
     void testMissingBucketFileIsDamaged();
     void testAutomaticCheckpointByTime();
+    void testCompactionCrashBeforeRename();
+    void testCompactionCrashAfterRename();
+    void testCompactionJournalRecord();
 
 private:
     fs::path store_root() const { return dir_->path() / kStoreDirName; }
@@ -1241,4 +1249,220 @@ HashTreeCrashSuite::testAutomaticCheckpointByTime()
     CPPUNIT_ASSERT(reopened->lookup(first.match_hash).found);
     CPPUNIT_ASSERT(reopened->lookup(second.match_hash).found);
     CPPUNIT_ASSERT(reopened->lookup(third.match_hash).found);
+}
+
+// C6 and 19.2: a compaction that crashed before its rename leaves the temp file
+// it was building in tmp/ and the original bucket untouched.  The next start
+// removes the temp and serves the entries, which is what "the rename is the last
+// step" buys.
+void
+HashTreeCrashSuite::testCompactionCrashBeforeRename()
+{
+    const dqvn::Entry first = make_entry(hash_in_bucket(0x1234, 0x01),
+                                         value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1765000000, "msg-1");
+    const dqvn::Entry second = make_entry(hash_in_bucket(0x1234, 0x02),
+                                          value_with_tag(0x40, 0x02),
+                                          value_with_tag(0x20, 0x02), signature_with_tag(0x61), 0,
+                                          1765000060, "msg-2");
+
+    dqvn::Hash256 root;
+    std::uint64_t committed = 0;
+    std::string bucket_text;
+    {
+        std::unique_ptr<dqvn::HashTree> tree = open_store();
+        std::vector<dqvn::HashTree::InsertOutcome> outcomes;
+        tree->insert_batch({first, second}, outcomes);
+        tree->checkpoint(true);
+        root = tree->root();
+        committed = tree->bucket_meta(0x1234).byte_size;
+        bucket_text = read_file(bucket_path(0x1234));
+        CPPUNIT_ASSERT_EQUAL(committed, static_cast<std::uint64_t>(bucket_text.size()));
+    }
+
+    // What a crash in the middle of a compaction leaves behind: the temp file
+    // the rewrite was writing, named for its bucket and its seal (7), still
+    // partial because the rename into the bucket's directory never ran.
+    const fs::path temp = store_root() / "tmp" / "1234.0102030405060708.tmp";
+    write_file(temp, "{\"bk\":\"1234\",\"v\":1,\"n\":1,\"d\":\"AAAA");
+    CPPUNIT_ASSERT(fs::exists(temp));
+
+    std::unique_ptr<dqvn::HashTree> reopened = open_store();
+    // The temp file is gone, the bucket is byte for byte what it was, and
+    // nothing was rebuilt or counted as a repair: the cleanup is not a repair.
+    CPPUNIT_ASSERT(!fs::exists(temp));
+    CPPUNIT_ASSERT_EQUAL(bucket_text, read_file(bucket_path(0x1234)));
+    CPPUNIT_ASSERT_EQUAL(committed, reopened->bucket_meta(0x1234).byte_size);
+    CPPUNIT_ASSERT(reopened->root() == root);
+    const dqvn::HashTree::LookupResult first_found = reopened->lookup(first.match_hash);
+    CPPUNIT_ASSERT(first_found.found);
+    CPPUNIT_ASSERT(!first_found.damaged_bucket);
+    CPPUNIT_ASSERT(reopened->lookup(second.match_hash).found);
+    const dqvn::HashTree::TreeStats stats = reopened->stats();
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(2), stats.records);
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), stats.damaged_buckets);
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), stats.repaired_journals);
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), stats.repaired_tails);
+}
+
+// C7 and 19.2: a crash after a compaction's rename but before its journal record
+// leaves a file the checkpoint has not heard about.  The bucket file is the
+// authority (8.3), so the next start rescans it and the removal survives.
+void
+HashTreeCrashSuite::testCompactionCrashAfterRename()
+{
+    const dqvn::Entry keep = make_entry(hash_in_bucket(0x2345, 0x01), value_with_tag(0x40, 0x01),
+                                        value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                        1765000000, "msg-1");
+    const dqvn::Entry gone = make_entry(hash_in_bucket(0x2345, 0x02), value_with_tag(0x40, 0x02),
+                                        value_with_tag(0x20, 0x02), signature_with_tag(0x61), 0,
+                                        1765000060, "msg-2");
+
+    dqvn::Hash256 root_after_erase;
+    std::uint64_t committed_before = 0;
+    std::uint64_t committed_after = 0;
+    {
+        std::unique_ptr<dqvn::HashTree> tree = open_store();
+        std::vector<dqvn::HashTree::InsertOutcome> outcomes;
+        tree->insert_batch({keep, gone}, outcomes);
+        tree->checkpoint(true);
+        committed_before = tree->bucket_meta(0x2345).byte_size;
+        // The checkpoint just truncated the journal, so the record the erase
+        // writes is the whole file: dropping the journal below is exactly "the
+        // record did not land".
+        CPPUNIT_ASSERT_EQUAL(std::size_t(0), read_file(journal_path()).size());
+
+        const std::vector<dqvn::Hash256> ids{gone.entry_id};
+        tree->erase(gone.match_hash, &ids, dqvn::HashTree::EvictReason::kLocalPolicy);
+        root_after_erase = tree->root();
+        committed_after = tree->bucket_meta(0x2345).byte_size;
+        CPPUNIT_ASSERT(committed_after < committed_before);
+        CPPUNIT_ASSERT_EQUAL(committed_after,
+                             static_cast<std::uint64_t>(fs::file_size(bucket_path(0x2345))));
+        CPPUNIT_ASSERT(!tree->lookup(gone.match_hash).found);
+        CPPUNIT_ASSERT(tree->lookup(keep.match_hash).found);
+        CPPUNIT_ASSERT(read_file(journal_path()).size() > 0);
+    }
+
+    // The crash: the rename landed (the bucket holds the compacted file) and the
+    // journal record that describes it did not.
+    write_file(journal_path(), "");
+
+    std::unique_ptr<dqvn::HashTree> reopened = open_store();
+    // The file is the authority, so the shorter one is rebuilt from: the record
+    // whose line is gone is gone, and the root is the one the clean erase left,
+    // which is the assertion that the removal was not lost.
+    const dqvn::HashTree::LookupResult erased = reopened->lookup(gone.match_hash);
+    CPPUNIT_ASSERT(!erased.found);
+    CPPUNIT_ASSERT(!erased.damaged_bucket);
+    CPPUNIT_ASSERT(reopened->lookup(keep.match_hash).found);
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(1), reopened->bucket_meta(0x2345).entry_count);
+    CPPUNIT_ASSERT_EQUAL(committed_after, reopened->bucket_meta(0x2345).byte_size);
+    CPPUNIT_ASSERT(reopened->root() == root_after_erase);
+    const dqvn::HashTree::TreeStats stats = reopened->stats();
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(1), stats.records);
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), stats.damaged_buckets);
+    // An empty journal is not a torn one: nothing was discarded.
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), stats.repaired_journals);
+}
+
+// C10 and 16.5: the record a compaction writes carries the seal of the file it
+// created and the length that file ended at, so a replay reproduces the
+// post-compaction state and replaying the same record again is a no-op.
+void
+HashTreeCrashSuite::testCompactionJournalRecord()
+{
+    const dqvn::Entry first = make_entry(hash_in_bucket(0x3456, 0x01),
+                                         value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1765000000, "msg-1");
+    const dqvn::Entry second = make_entry(hash_in_bucket(0x3456, 0x02),
+                                          value_with_tag(0x40, 0x02),
+                                          value_with_tag(0x20, 0x02), signature_with_tag(0x61), 0,
+                                          1765000060, "msg-2");
+
+    dqvn::Hash256 root;
+    std::uint64_t committed = 0;
+    std::uint64_t seal_after = 0;
+    std::uint64_t record_bytes = 0;
+    std::string checkpoint_text;
+    {
+        std::unique_ptr<dqvn::HashTree> tree = open_store();
+        std::vector<dqvn::HashTree::InsertOutcome> outcomes;
+        tree->insert_batch({first, second}, outcomes);
+        tree->checkpoint(true);
+        committed = tree->bucket_meta(0x3456).byte_size;
+        // The fragment of a line that a crash in the middle of an append leaves
+        // past the last LF: in M5 the dead bytes a compaction reclaims (16.5),
+        // which a reader ignores (9.1).  It is written here rather than by the
+        // store, which repairs such a tail on the next append instead (9.4).
+        const std::string fragment = "{\"hash\":\"a1234";
+        append_file(bucket_path(0x3456), fragment);
+        CPPUNIT_ASSERT_EQUAL(committed + fragment.size(),
+                             static_cast<std::uint64_t>(fs::file_size(bucket_path(0x3456))));
+
+        const std::uint64_t seal_before = header_seal(bucket_path(0x3456));
+        tree->compact({0x3456});
+        root = tree->root();
+        // The file is now exactly its committed length: the fragment is gone and
+        // a rewrite gave the header a new seal (7.1).
+        CPPUNIT_ASSERT_EQUAL(committed,
+                             static_cast<std::uint64_t>(fs::file_size(bucket_path(0x3456))));
+        CPPUNIT_ASSERT_EQUAL(committed, tree->bucket_meta(0x3456).byte_size);
+        seal_after = header_seal(bucket_path(0x3456));
+        CPPUNIT_ASSERT(seal_after != seal_before);
+
+        const std::vector<TestJournalRecord> records = parse_journal(read_file(journal_path()));
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), records.size());
+        const TestJournalRecord& record = records[0];
+        // The insert was epoch 1 and the checkpoint it took recorded that; the
+        // compaction's commit is the next epoch (8.2).
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(2), record.epoch);
+        CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x3456), record.bucket);
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(2), record.entry_count);
+        CPPUNIT_ASSERT_EQUAL(committed, record.committed_bytes);
+        CPPUNIT_ASSERT_EQUAL(seal_after, record.seal);
+        CPPUNIT_ASSERT(record.seal != seal_before);
+        CPPUNIT_ASSERT_EQUAL(tree->value(dqvn::HashTree::kDepth, 0x3456).to_hex(),
+                             record.leaf.to_hex());
+        // A dead byte was never an entry, so the removal list is empty (16.5).
+        CPPUNIT_ASSERT(record.removed.empty());
+        CPPUNIT_ASSERT(record.added.empty());
+        CPPUNIT_ASSERT(record.updated.empty());
+        record_bytes = static_cast<std::uint64_t>(journal_record(record).size());
+        CPPUNIT_ASSERT_EQUAL(record_bytes, tree->journal_bytes());
+        checkpoint_text = read_file(checkpoint_path());
+    }
+
+    // A replay applies the record onto a checkpoint that describes the file
+    // before the compaction.  The length and the leaf are the same either way,
+    // so the state is the one the compaction left, and the record stays in the
+    // journal for the second replay below.
+    std::unique_ptr<dqvn::HashTree> replayed = open_store();
+    CPPUNIT_ASSERT(replayed->root() == root);
+    CPPUNIT_ASSERT_EQUAL(committed, replayed->bucket_meta(0x3456).byte_size);
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(2), replayed->stats().records);
+    CPPUNIT_ASSERT_EQUAL(record_bytes, replayed->journal_bytes());
+    CPPUNIT_ASSERT_EQUAL(checkpoint_text, read_file(checkpoint_path()));
+    CPPUNIT_ASSERT(replayed->lookup(first.match_hash).found);
+    CPPUNIT_ASSERT(replayed->lookup(second.match_hash).found);
+    // The lines it names have not been fsynced since the compaction, so the
+    // checkpoint that next names the bucket has to sync it (8.2).
+    CPPUNIT_ASSERT((replayed->bucket_meta(0x3456).flags & dqvn::HashTree::kBucketDirty) != 0);
+    replayed.reset();
+
+    // The same bytes a second time: replaying a compaction record is idempotent
+    // because the seal identifies the file it expects and the length matches it.
+    std::unique_ptr<dqvn::HashTree> again = open_store();
+    CPPUNIT_ASSERT(again->root() == root);
+    CPPUNIT_ASSERT_EQUAL(committed, again->bucket_meta(0x3456).byte_size);
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(2), again->stats().records);
+    CPPUNIT_ASSERT_EQUAL(record_bytes, again->journal_bytes());
+    CPPUNIT_ASSERT_EQUAL(checkpoint_text, read_file(checkpoint_path()));
+    // The file the record identifies is the one still there: the second replay
+    // expected the seal the first replay saw and found it.
+    CPPUNIT_ASSERT_EQUAL(seal_after, header_seal(bucket_path(0x3456)));
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), again->stats().repaired_journals);
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), again->stats().damaged_buckets);
 }

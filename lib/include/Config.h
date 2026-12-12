@@ -269,6 +269,18 @@ namespace dqvn::config
         int node_max_entries_per_bucket() const;
         void set_node_max_entries_per_bucket(int entries);
 
+        // The share of a bucket file that may be dead bytes before compaction
+        // rewrites it, as a percentage (docs/hash-storage.md 16.5).  A dead
+        // byte belongs to no entry line.  Must be in 1-100.
+        int node_compaction_threshold() const;
+        void set_node_compaction_threshold(int percent);
+
+        // Rewrite a bucket file whose length is past this many bytes, whatever
+        // share of it is dead (16.5).  An int64_t for the same reason as
+        // node_store_max_bytes(): the value is a file size.  Must be at least 1.
+        int64_t node_max_bucket_bytes() const;
+        void set_node_max_bucket_bytes(int64_t bytes);
+
         // Take a checkpoint once the journal has grown by this many MiB, which
         // bounds crash replay.  Must be at least 1.
         int node_checkpoint_journal_mib() const;

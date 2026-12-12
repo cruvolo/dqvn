@@ -1282,6 +1282,35 @@ Config::set_node_max_entries_per_bucket(int entries)
 }
 
 int
+Config::node_compaction_threshold() const
+{
+    return document_["node"].value(
+        "compactionThreshold",
+        default_document()["node"].value("compactionThreshold", 20));
+}
+
+void
+Config::set_node_compaction_threshold(int percent)
+{
+    document_["node"]["compactionThreshold"] = percent;
+}
+
+int64_t
+Config::node_max_bucket_bytes() const
+{
+    // int64_t: the value is a file size, and a bucket can be past 2 GiB.
+    return document_["node"].value(
+        "maxBucketBytes", default_document()["node"].value("maxBucketBytes",
+                                                           int64_t(67108864)));
+}
+
+void
+Config::set_node_max_bucket_bytes(int64_t bytes)
+{
+    document_["node"]["maxBucketBytes"] = bytes;
+}
+
+int
 Config::node_checkpoint_journal_mib() const
 {
     return document_["node"].value(
@@ -2234,6 +2263,18 @@ Config::validate() const
                              "node.bucketIndexCacheMiB", "must be at least 1 MiB");
     require_integer_at_least(node, "maxEntriesPerBucket", 1,
                              "node.maxEntriesPerBucket", "must be at least 1");
+    require_integer_at_least(node, "compactionThreshold", 1,
+                             "node.compactionThreshold", "must be in 1-100");
+    // The threshold is a percentage of a file, so it is bounded above as well
+    // as below: 0 would compact every bucket on every pass, and past 100 no
+    // file could ever reach it.
+    if (node.contains("compactionThreshold") &&
+            node["compactionThreshold"].is_number_integer() &&
+            node["compactionThreshold"].get<int64_t>() > 100) {
+        throw std::runtime_error("\"node.compactionThreshold\" must be in 1-100");
+    }
+    require_integer_at_least(node, "maxBucketBytes", 1, "node.maxBucketBytes",
+                             "must be at least 1 byte");
     require_integer_at_least(node, "checkpointJournalMiB", 1,
                              "node.checkpointJournalMiB", "must be at least 1 MiB");
     require_integer_at_least(node, "checkpointIntervalSec", 1,

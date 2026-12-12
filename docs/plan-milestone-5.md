@@ -701,7 +701,15 @@ pieces, T16a-T16f; M5 delivers a-e and 2.0 delivers f:
   policy files under `dqnv/` are entirely M8/M14: M5 creates neither the
   directory nor the files, so C11 of section 21.3 belongs to that work.
 - **T16d** compaction: trigger, temp file + rename, leaf invariance check, and
-  the crash rows of section 19.2.  Eviction proper is M8/M14, not M5.
+  the crash rows of section 19.2.  Eviction proper is M8/M14, not M5.  -- DONE.
+  `compact()` rewrites the buckets it is given (or, with no list, the ones the
+  trigger selects) and `erase()` is the removal primitive; nothing calls either
+  on a schedule, so the periodic pass of `docs/hash-storage.md` 16.5 arrives
+  with the eviction policy that gives it something to reclaim.  The crash rows
+  C6, C7 and C10 are in `lib/tests/test_hash_tree_crash.cpp` and the rest of the
+  behaviour is in `lib/tests/test_hash_tree_evict.cpp` (E4 and E6 of 21.4);
+  `node.compactionThreshold` (20) and `node.maxBucketBytes` (64 MiB) are the two
+  config keys the trigger reads (T21 area).
 - **T16e** sync reads: range iteration (streaming callback, not a vector),
   per-bucket summaries, level hashes for the compare phase, and the entry merge
   rule on the receive side.
@@ -770,6 +778,10 @@ and the getters/setters follow the existing patterns:
  * `node.quiesceTimeoutSec` (600)
  * `client.callsignKeyDir` (`%%CONFIGDIR%%/callsignKeys`)
  * `client.submitAckTimeout` (30)
+
+The two compaction triggers of `docs/hash-storage.md` 16.5 landed with T16d
+rather than here, because only compaction reads them: `node.compactionThreshold`
+(20, a percentage in 1-100) and `node.maxBucketBytes` (64 MiB).
 
 Tests in `lib/tests/test_config.cpp` cover defaults, override, and bad values.
 

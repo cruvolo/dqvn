@@ -948,6 +948,17 @@ the empty constant. `apply_certificate`, `apply_disqualification`, `publish_evic
 local-policy path all call it; none of them has its own removal code. See 16.5 for the crash
 rules and 19.2 for the recovery rows.
 
+What it refuses, because the removal is computed from the lines the file holds: a bucket whose
+file cannot be parsed, one whose file is missing while the table says it held entries, and one
+whose committed length disagrees with the table. Each of those is damage (8.3) and is repaired
+by a sync, not by a rewrite that would commit whatever the disagreement is; the same three cases
+are the ones `insert` refuses (9.4). Before the survivors are written, the digest of the entries
+the file holds is checked against the leaf the table names, which is invariant 1 of 8.4 and
+catches the one disagreement the length and parse checks cannot: a file of the right length
+whose lines are not the ones the leaf commits to. An erasure that removes nothing is not an
+error and not a rewrite: it logs and returns, because a policy sweep may name an entry a peer
+never stored, and the epoch does not move.
+
 ### 9.7 Rebalancing
 
 No structural rebalancing is ever needed, and there is no code for it. The reasons are in
@@ -1645,11 +1656,18 @@ needed and specified here:
   already covers only effective entries (6.2), so compaction is a space reclamation and the
   implementation verifies the recomputed digest equals the stored one before the rename. This
   is a useful invariant, not bookkeeping -- a mismatch means the filter in 6.2 is wrong.
-  Compaction is triggered per bucket by `node.compactionThreshold` (default: dead lines --
-  uncommitted tails in M5, evicted entries in M8/M14 -- exceed 20% of the file, or the file
-  exceeds `node.maxBucketBytes`), by a periodic pass, and by operator command. In M5 the only
-  dead lines are torn tails and appends whose journal record never landed; the eviction share
-  of the trigger is inert until M8/M14. It runs on the store mutator.
+  Compaction is triggered per bucket by `node.compactionThreshold` (default: dead bytes --
+  uncommitted tails in M5, evicted entries in M8/M14 -- exceed 20 percent of the file, or the
+  file exceeds `node.maxBucketBytes`, default 64 MiB), by a periodic pass, and by operator
+  command. In M5 the only dead bytes are those a crash left past the last line of a bucket
+  file; the eviction share of the trigger is inert until M8/M14. It runs on the store mutator.
+  **M5 runs it only when asked.** `compact()` compacts the buckets it is given, and with no
+  list it compacts the ones the trigger selects; nothing calls it on a schedule, because until
+  eviction exists there is nothing a periodic pass could reclaim that the next append does not
+  already cut back. The periodic pass, and with it the trigger's place in the commit path,
+  arrives with the eviction policy of M8/M14. Until then the trigger is what an operator's
+  `store-compact` with no bucket list applies (22), and a bucket with no dead bytes is left
+  alone whichever way it was selected.
 - **Journaling the removal.** A journal record with the new `committedBytes`, the removed list
   and the new header's seal is written for each compacted bucket. Replay uses `committedBytes`
   and the seal to reproduce the post-compaction file state; it does not need the surviving ids,
@@ -1661,7 +1679,22 @@ needed and specified here:
   rescans it, and recomputes the leaf -- so the removal is not lost. If it happens before the rename,
   the temp file is orphaned, the original is intact, and the removal is retried. There is no
   ordering in which the survivors are lost: the renamed file always contains every survivor,
-  and the original contains a superset of them.
+  and the original contains a superset of them. Two cases the shapes above do not cover, stated
+  because the implementation has to pick a behavior for them:
+    - A compaction that removes *no line* -- in M5, every one, since only tail bytes are dead --
+      rewrites the file to the same length with a new seal. A lost journal record for it is
+      therefore invisible to the baseline check, and does not need to be visible: the file the
+      record names and the file on disk hold the same entries, so the state is the same either
+      way, and only the seal tells the two apart. The seal is recorded so that is knowable, not
+      because anything must act on it.
+    - A bucket whose last effective entry is erased is *deleted* (9.6). A crash after the
+      deletion but before its journal record leaves the file gone and the table, which a
+      checkpoint still describes, saying the bucket held entries: the baseline check reports
+      damage (8.3) rather than a removal, and a sync then fetches the records back. That is the
+      resurrection hazard 16.2 names, and it is why deletion is not convergent in M5 and why the
+      cutoff, not the file's absence, is what makes it so in M8/M14. An erasure syncs the file it
+      replaced and the directory the name lived in (9.6), which narrows this window to a power
+      loss between two syscalls rather than tolerating it.
 
 ### 16.6 Boundedness
 
@@ -2021,7 +2054,14 @@ the empty-leaf constant does. C2 and C3 together prove a crash cannot merge two 
 one unparseable line, the failure mode the previous version of this file noted against
 itself. C10 and C11 cover the new second journal shape and the policy files.
 
-### 21.4 Deletion and eviction (`test_hash_tree_evict.cpp`) -- M8/M14
+### 21.4 Deletion and eviction (`test_hash_tree_evict.cpp`) -- E4 and E6 are M5, the rest M8/M14
+
+E4 and E6 are the two cases the removal primitive of M5 can exercise on its own: compaction that
+reclaims dead bytes, and the bucket that goes away with its last entry. The file also holds the
+cases that check what the primitive refuses -- a damaged bucket, a file that disagrees with the
+table, a file whose entries do not hash to the leaf -- and the trigger that selects buckets when
+compaction is called with no list (16.5). E1, E2, E3, E5 and E7 to E12 need the certificate and
+disqualification machinery and arrive with it.
 
 | # | Case | Asserts |
 |---|---|---|
@@ -2262,7 +2302,8 @@ proposals for review, not edits made to those files:
   message pair survives with a new body and a policy pre-step.
 - **T16** becomes `HashTree` per this document, split into T16a (geometry, hashing, in-memory
   table), T16b (bucket files, insert/lookup, crash repair), T16c (journal, checkpoint,
-  recovery), T16d (eviction, compaction), T16e (sync read paths), T16f (shard move/export).
+  recovery), T16d (compaction and `erase()`; the policy that decides what to erase is M8/M14),
+  T16e (sync read paths), T16f (shard move/export).
   This is a larger task than "L"; the split is what makes it reviewable.
 - **T24** (this document) is done; the remaining documentation task is T35, operator docs.
 - **T32/T33** keep their shape: the handler serves `submissionsSyncReq_v1` and
@@ -2283,7 +2324,8 @@ proposals for review, not edits made to those files:
   test file on each OS, including a Unix-socket permission check and a Windows ACL check.
 - **T21 config keys**, in addition to the ones the plan lists: `node.submissionsDir`
   (replacing the plan's `node.storeDir`, to match the `submissions/` root), `node.treeCacheMiB` (8),
-  `node.bucketIndexCacheMiB` (64), `node.maxEntriesPerBucket` (1000000), `node.maxBucketBytes`,
+  `node.bucketIndexCacheMiB` (64), `node.maxEntriesPerBucket` (1000000),
+  `node.compactionThreshold` (20, a percentage), `node.maxBucketBytes` (64 MiB),
   `node.checkpointJournalMiB` (16), `node.checkpointIntervalSec` (300),
   `node.syncMaxBuckets` (512), and the ones the plan already names (`node.storeRetentionDays`,
   `node.storeMinFreeMiB`, `node.syncMaxRecords`, `node.syncMaxBytes`). Each needs a default in
