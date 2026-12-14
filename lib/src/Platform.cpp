@@ -8,12 +8,38 @@
 #include "MacOSPlatform.h"
 #include "WindowsPlatform.h"
 
+#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
 #include <string>
 
 namespace dqvn
 {
+    std::optional<uint64_t>
+    Platform::free_space_bytes_override()
+    {
+        // The tests' seam for the store's free-space guard (Platform.h): a
+        // genuinely full filesystem cannot be arranged in CI, so a test names
+        // the free space to report.  An unset, empty or unparseable value means
+        // "no override", and so does a value with a sign or a trailing
+        // character: strtoull() would otherwise accept " 12" and "12abc", and
+        // silently reporting a number the operator did not write is worse than
+        // ignoring the variable.
+        const char* text = std::getenv("DQVN_TEST_FREE_SPACE_BYTES");
+        if (text == nullptr || *text == '\0')
+            return std::nullopt;
+        for (const char* p = text; *p != '\0'; ++p) {
+            if (*p < '0' || *p > '9')
+                return std::nullopt;
+        }
+        errno = 0;
+        const unsigned long long value = std::strtoull(text, nullptr, 10);
+        if (errno != 0)
+            return std::nullopt;
+        return static_cast<uint64_t>(value);
+    }
+
     std::string
     Platform::config_directory_override()
     {

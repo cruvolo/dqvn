@@ -30,6 +30,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -43,6 +44,7 @@
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -473,6 +475,31 @@ namespace dqvn
                 "PosixPlatform::sync_directory: fsync " + path + ": "
                 + std::strerror(err));
         }
+    }
+
+    // statvfs() is the POSIX query for this, and it is the same call on Linux
+    // and macOS.  f_bavail counts the blocks available to a process running as
+    // this user -- a filesystem reserve is already excluded, which is what the
+    // store can actually use -- and f_frsize is their size in bytes (f_bsize is
+    // the optimal transfer size, which is not the allocation unit on every
+    // filesystem).  A filesystem that reports 0 for f_frsize is the one case
+    // where f_bsize is the only size on offer.
+    uint64_t
+    PosixPlatform::free_space_bytes(const std::string& path) const
+    {
+        if (const std::optional<uint64_t> override_bytes = free_space_bytes_override();
+            override_bytes) {
+            return *override_bytes;
+        }
+
+        struct statvfs info;
+        if (::statvfs(path.c_str(), &info) != 0) {
+            throw std::runtime_error("PosixPlatform::free_space_bytes: statvfs "
+                                     + path + ": " + std::strerror(errno));
+        }
+        const uint64_t block = info.f_frsize != 0 ? static_cast<uint64_t>(info.f_frsize)
+                                                  : static_cast<uint64_t>(info.f_bsize);
+        return static_cast<uint64_t>(info.f_bavail) * block;
     }
 
     // The non-throwing form, for callers that cannot handle an exception (the

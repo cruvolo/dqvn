@@ -13,6 +13,7 @@
 #include <ctime>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -233,6 +234,32 @@ namespace dqvn
         // immediately, because rename_file() is already write-through there.
         // Throws std::runtime_error on failure.
         virtual void sync_directory(const std::string& path) const = 0;
+
+        // The space this process may still write on the filesystem that holds
+        // `path`, in bytes: the figure the store's free-space guard compares
+        // against `node.storeMinFreeMiB` (docs/hash-storage.md 7.3, 16.6).  It
+        // is the space available to an unprivileged process, not the space the
+        // filesystem has in total, so a reserve an administrator keeps is
+        // already excluded.  POSIX reads it with `::statvfs()`, Windows with
+        // `::GetDiskFreeSpaceEx()`.  `path` may name a file or a directory, and
+        // it must exist.  Throws std::runtime_error when the query fails, which
+        // a missing path is.
+        //
+        // TEST SEAM: when the environment variable DQVN_TEST_FREE_SPACE_BYTES
+        // holds a non-negative integer, that value is reported instead of the
+        // filesystem's.  A store below its floor cannot be arranged in CI by
+        // filling a filesystem, so the tests set the variable through
+        // dqvn_test::env_set() (lib/tests/support) and put a store below the
+        // floor with it; every implementation honors it through
+        // free_space_bytes_override() below, so the seam has one definition.
+        virtual uint64_t free_space_bytes(const std::string& path) const = 0;
+
+        // The value of the DQVN_TEST_FREE_SPACE_BYTES override described above,
+        // or std::nullopt when the variable is unset, empty, or not a
+        // non-negative integer.  A value that does not parse is ignored rather
+        // than fatal: this is a test seam, and a typo in it must not become a
+        // store that cannot open.
+        static std::optional<uint64_t> free_space_bytes_override();
 
         // Restrict `path` to owner read/write access (mode 0600 on POSIX).
         // Returns true on success and false on failure, leaving errno set on

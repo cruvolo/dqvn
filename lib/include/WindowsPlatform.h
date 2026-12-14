@@ -30,6 +30,7 @@ namespace dqvn
         void rename_file(const std::string& source,
                          const std::string& destination) const override;
         void sync_directory(const std::string& path) const override;
+        uint64_t free_space_bytes(const std::string& path) const override;
         void write_file_atomic(const std::string& path,
                                const std::string& text) const override;
         bool make_file_private(const std::string& path) const override;

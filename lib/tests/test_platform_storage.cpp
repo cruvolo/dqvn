@@ -23,6 +23,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "Platform.h"
@@ -95,6 +96,9 @@ class PlatformStorageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testRenameMissingThrows);
     CPPUNIT_TEST(testSyncDirectory);
     CPPUNIT_TEST(testSyncDirectoryMissingThrows);
+    CPPUNIT_TEST(testFreeSpaceBytes);
+    CPPUNIT_TEST(testFreeSpaceBytesMissingThrows);
+    CPPUNIT_TEST(testFreeSpaceBytesOverride);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -120,6 +124,9 @@ public:
     void testRenameMissingThrows();
     void testSyncDirectory();
     void testSyncDirectoryMissingThrows();
+    void testFreeSpaceBytes();
+    void testFreeSpaceBytesMissingThrows();
+    void testFreeSpaceBytesOverride();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(PlatformStorageSuite);
@@ -478,4 +485,77 @@ PlatformStorageSuite::testSyncDirectoryMissingThrows()
         dqvn::Platform::instance().sync_directory(missing.string()),
         std::runtime_error);
 #endif
+}
+
+// The free space the store's guard reads (Platform.h): a real filesystem
+// always has some, and a scratch directory it just created is on one.
+void
+PlatformStorageSuite::testFreeSpaceBytes()
+{
+    dqvn_test::TempDir scratch("dqvn-storage-");
+    const fs::path file = scratch.path() / "bucket.dqvn";
+    write_text(file, "one line\n");
+
+    const uint64_t by_directory =
+        dqvn::Platform::instance().free_space_bytes(scratch.path().string());
+    const uint64_t by_file = dqvn::Platform::instance().free_space_bytes(file.string());
+    // Zero would mean the query failed silently, which is the failure mode that
+    // matters: a store told it has no room would refuse every entry.
+    CPPUNIT_ASSERT(by_directory > 0);
+    CPPUNIT_ASSERT(by_file > 0);
+    // A file names the volume its directory is on, so the two readings are the
+    // same figure up to whatever the filesystem allocated in between.
+    const uint64_t difference =
+        by_directory > by_file ? by_directory - by_file : by_file - by_directory;
+    CPPUNIT_ASSERT(difference < 1024 * 1024);
+}
+
+void
+PlatformStorageSuite::testFreeSpaceBytesMissingThrows()
+{
+    dqvn_test::TempDir scratch("dqvn-storage-");
+    const fs::path missing = scratch.path() / "not-a-filesystem";
+    CPPUNIT_ASSERT_THROW(
+        dqvn::Platform::instance().free_space_bytes(missing.string()),
+        std::runtime_error);
+}
+
+// The test seam of Platform.h: a store below its floor cannot be arranged in CI
+// by filling a filesystem, so DQVN_TEST_FREE_SPACE_BYTES names the free space to
+// report.  A value that is not a non-negative integer is ignored rather than
+// becoming a store that cannot open.
+void
+PlatformStorageSuite::testFreeSpaceBytesOverride()
+{
+    const char* const name = "DQVN_TEST_FREE_SPACE_BYTES";
+    const std::optional<std::string> saved = dqvn_test::env_get(name);
+    dqvn_test::TempDir scratch("dqvn-storage-");
+    const std::string path = scratch.path().string();
+
+    const uint64_t real = dqvn::Platform::instance().free_space_bytes(path);
+    CPPUNIT_ASSERT(real > 0);
+
+    CPPUNIT_ASSERT(dqvn_test::env_set(name, "1048576"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(1048576),
+                         dqvn::Platform::instance().free_space_bytes(path));
+
+    // Zero is a legal override, and the one a test uses to make the floor bind.
+    CPPUNIT_ASSERT(dqvn_test::env_set(name, "0"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(0),
+                         dqvn::Platform::instance().free_space_bytes(path));
+
+    // These are not numbers, so they must not be reported as one.
+    for (const char* const text : {"", "-1", "1 MiB", "12abc", " 12"}) {
+        CPPUNIT_ASSERT(dqvn_test::env_set(name, text));
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(std::string("override \"") + text + "\"",
+                                     real, dqvn::Platform::instance().free_space_bytes(path));
+    }
+
+    CPPUNIT_ASSERT(dqvn_test::env_unset(name));
+    CPPUNIT_ASSERT_EQUAL(real, dqvn::Platform::instance().free_space_bytes(path));
+
+    // Restore the variable as the test found it before asserting, so a failure
+    // here cannot leak the seam into the next case.
+    if (saved)
+        (void)dqvn_test::env_set(name, *saved);
 }

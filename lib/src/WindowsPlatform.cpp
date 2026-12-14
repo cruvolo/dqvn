@@ -446,6 +446,31 @@ namespace dqvn
     {
     }
 
+    // GetDiskFreeSpaceExA() is the Windows query for this.  The output the code
+    // below reads is its first, the free bytes available to the calling user,
+    // rather than the volume's total free space, so a per-user disk quota is
+    // already accounted for and the figure is the one the store can write into.
+    // The call takes a path to name a volume, so the file or directory named by
+    // `path` selects one.
+    uint64_t
+    WindowsPlatform::free_space_bytes(const std::string& path) const
+    {
+        if (const std::optional<uint64_t> override_bytes = free_space_bytes_override();
+            override_bytes) {
+            return *override_bytes;
+        }
+
+        ULARGE_INTEGER available{};
+        if (::GetDiskFreeSpaceExA(path.c_str(), &available, nullptr, nullptr) == 0) {
+            const DWORD error = ::GetLastError();
+            throw std::runtime_error(
+                "WindowsPlatform::free_space_bytes: GetDiskFreeSpaceExA " + path
+                + " failed: error " + std::to_string(static_cast<unsigned long>(error))
+                + ": " + std::system_category().message(static_cast<int>(error)));
+        }
+        return static_cast<uint64_t>(available.QuadPart);
+    }
+
     // Write to a temporary in the destination directory, flush it, and replace
     // the destination with MoveFileExA(MOVEFILE_REPLACE_EXISTING).  On NTFS that
     // replacement is atomic, so a reader sees the complete old file or the
