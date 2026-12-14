@@ -483,7 +483,7 @@ other problem.  Uses source routing.
 | 302 | `ERR_SYNC_BUSY`              | responder is mid-checkpoint or compaction; retry |
 | 303 | `ERR_SYNC_DIVERGED`          | no progress in three rounds; hashes do not match data |
 | 304 | `ERR_BUCKET_FULL`            | per-bucket entry cap reached; submission refused |
-| 305 | `ERR_STORE_PAUSED`           | node is quiesced for maintenance; retry later |
+| 305 | `ERR_STORE_PAUSED`           | store is paused for maintenance or disk pressure; retry later |
 
 
 ### Established connection errors

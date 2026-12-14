@@ -98,7 +98,7 @@ enum ProtocolError : int {
     ERR_SYNC_BUSY = 302,              // responder is mid-checkpoint or compaction; retry
     ERR_SYNC_DIVERGED = 303,          // no progress in three rounds; hashes do not match data
     ERR_BUCKET_FULL = 304,            // per-bucket entry cap reached; submission refused
-    ERR_STORE_PAUSED = 305,           // node is quiesced for maintenance; retry later
+    ERR_STORE_PAUSED = 305,           // node is quiesced for maintenance or disk pressure; retry later
 };
 
 // ---------------------------------------------------------------------------

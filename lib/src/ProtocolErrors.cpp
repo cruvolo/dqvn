@@ -91,7 +91,7 @@ protocol_error_message(int err)
         {ERR_SYNC_BUSY,             "Sync responder is busy; retry"},
         {ERR_SYNC_DIVERGED,         "Sync diverged: hashes do not match data after three rounds"},
         {ERR_BUCKET_FULL,           "Bucket entry limit reached; submission refused"},
-        {ERR_STORE_PAUSED,          "Store is paused for maintenance; retry later"},
+        {ERR_STORE_PAUSED,          "Store is paused for maintenance or disk pressure; retry later"},
     };
 
     const auto it = messages.find(err);
