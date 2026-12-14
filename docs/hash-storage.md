@@ -1848,6 +1848,13 @@ public:
                        bool is_valid() const; ShardMask parent() const;
                        void children(ShardMask& low, ShardMask& high) const; };
     struct ShardReady { uint64_t records0, records1, bytes0, bytes1; };
+    struct VerifyResult {                            // what verify() found (8.4, T16c)
+        bool interior_consistent; std::string interior_problem;   // invariant 2, 8.4
+        struct DamagedBucket { uint16_t bucket; std::string problem; };
+        std::vector<DamagedBucket> damaged_buckets;  // invariant 1 and 4, deep only
+        uint64_t buckets_checked, buckets_read, torn_tails;       // deep only
+        TreeStats stats; uint64_t journalBytes;      // 17, 8.2
+        bool clean() const; };
 
     static std::unique_ptr<HashTree> open(const std::string& storeRoot,
                                           const Config& cfg);
@@ -1899,7 +1906,7 @@ public:
     void export_shard(const std::string& destRoot, const ShardMask& shard);   // 14.2 step 2
     void import_store(const std::string& srcRoot);                            // 22, 14.2 step 3
 
-    void verify(bool deep);                                                  // 8.3
+    VerifyResult verify(bool deep) const;                                     // 8.3, 8.4
     TreeStats stats() const;
     const Hash256& root() const;
 
@@ -1941,7 +1948,11 @@ is the `count`/`leafDigest` pair of 16.4, reported for the non-empty buckets of 
 because the absence of a row is the empty-leaf value (6.3). `ChildValue` is one row of the
 compare phase: an index in [0, `2^span`) and the node value the table holds for it, which is what
 13.1's `children` list and 13.2's `childHashes` rows carry, reported for the non-empty descendants
-only, since an empty subtree is a value rather than an absence (6.3). `Hash256` is a 32-byte value
+only, since an empty subtree is a value rather than an absence (6.3). `VerifyResult` is what
+`verify()` found (8.4): invariant 2 at both depths, and with `deep` the per-bucket damage of
+invariant 1 and invariant 4, each with the bucket id and the reason `bucket_disagreement()`
+states, plus the counts and counters of `TreeStats` and `journal_bytes()`; `clean()` is the single
+verdict the command's caller reads. `Hash256` is a 32-byte value
 type with the comparison, hex and base64 helpers `Bytes` and `Base64` already provide; the
 storage does not use `std::string` for hashes, so a hex/base64 confusion is a compile error
 rather than a silent mismatch. A comment on each function in the header names the failure it can

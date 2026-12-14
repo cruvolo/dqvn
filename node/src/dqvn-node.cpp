@@ -37,6 +37,7 @@
 #include "node_version.h"
 #include "NodeNodeConnectionManager.h"
 #include "NodeState.h"
+#include "NodeStoreService.h"
 #include "StoreControl.h"
 #include "TcpServer.h"
 
@@ -707,9 +708,9 @@ main(int argc, char* argv[])
         // 22.1): a local endpoint -- <submissionsDir>/control.sock on POSIX, a
         // current-user named pipe on Windows -- that carries one-line JSON
         // commands and their replies, and is what dqvn-node-remote and the
-        // store CLI drive.  It is installed here, before the listener starts
-        // and before io.run(), so the node is never serving without its
-        // operator surface.
+        // store CLI drive.  It is installed here, after the store it serves and
+        // before the listener starts and io.run(), so the node is never serving
+        // without its operator surface.
         //
         // The endpoint's permission is the authentication (0600, or an ACL
         // admitting the current user alone), so nothing in a request is
@@ -721,16 +722,6 @@ main(int argc, char* argv[])
         // are kept apart by the store's writer.lock (T16), not by this
         // endpoint: a live node's socket cannot be told from a stale one, so
         // the second start replaces it.
-        //
-        // The submission store itself arrives with T27, which attaches a
-        // StoreService here; until then the store-backed commands (info,
-        // verify, compact, evict) are refused with ERR_INTERNAL and only the
-        // quiesce handshake, which is the node's own, acts.  The store *is*
-        // opened and guarded below, so a store the node cannot use stops it at
-        // startup; what is missing until T27 is the store's connection to this
-        // channel and the submission handler that writes to it.
-        dqvn::node::StoreControl store_control(
-            io, std::chrono::seconds(cfg.node_quiesce_timeout_sec()));
         const std::string submissions_dir = cfg.node_submissions_dir();
 
         // The submission store (T16, docs/hash-storage.md 7).  It is opened
@@ -744,9 +735,11 @@ main(int argc, char* argv[])
         // at the end of main() reports it as "node failed to start" and exits.
         //
         // The submission handler that stores what arrives is T25's, and the
-        // control channel's store-backed commands are T42's; neither is here
-        // yet, so this store is written to by nothing but the space guard below
-        // and by a sync or an operator command once those land.
+        // rest of the control channel's store-backed commands are T27's and
+        // T42's; the store's read-only verify (8.4, T16c) is wired to the
+        // channel today, so this store is otherwise written to by nothing but
+        // the space guard below and by a sync or an operator command once those
+        // land.
         std::unique_ptr<dqvn::HashTree> submission_store;
         try {
             submission_store = dqvn::HashTree::open(submissions_dir, cfg);
@@ -761,6 +754,17 @@ main(int argc, char* argv[])
         // store; armed below, once the store is known to have opened.
         std::unique_ptr<dqvn::StoreSpaceGuard> space_guard =
             std::make_unique<dqvn::StoreSpaceGuard>(io, *submission_store);
+
+        // The store's half of the control channel (T16c, T27, T42): the object
+        // StoreControl dispatches the store-backed commands to.  Declared after
+        // the store and before the channel, so it is destroyed after the channel
+        // that points at it and before the store it references.
+        std::unique_ptr<dqvn::node::NodeStoreService> store_service =
+            std::make_unique<dqvn::node::NodeStoreService>(*submission_store);
+
+        dqvn::node::StoreControl store_control(
+            io, std::chrono::seconds(cfg.node_quiesce_timeout_sec()));
+        store_control.set_store_service(store_service.get());
 
         // What the store says about itself and about the disk it is on, so that
         // the operator reads the bounds and the room left at every start rather
@@ -794,8 +798,8 @@ main(int argc, char* argv[])
         }
         Log::info() << "control channel listening at "
                     << dqvn::Platform::instance().control_channel_name(submissions_dir);
-        Log::debug() << "the store is not attached to the control channel yet; its "
-                        "operator commands report ERR_INTERNAL until T27";
+        Log::debug() << "store-backed commands: verify is served by the store; info, compact and "
+                        "the submission path are T27's and T42's, so they report ERR_INTERNAL";
 
         // The listen port comes from the active network profile's default node
         // port, unless node.listenPort in the configuration overrides it, and

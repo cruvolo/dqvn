@@ -1085,6 +1085,88 @@ namespace dqvn
         };
         TreeStats stats() const;
 
+        // What verify() found (8.4, 17).  It is a returned value rather than an
+        // exception, because finding damage is the command's purpose: the
+        // invariants of 8.4 are the store's own statements, and a command that
+        // reports them is how an operator learns that a file, a partial restore
+        // or a bad compaction left the store inconsistent (3).  verify() never
+        // changes the store, so the result is a snapshot of what it read.
+        struct VerifyResult
+        {
+            // Invariant 2 (8.4): every interior node equals node_hash of its
+            // children, recomputed from the leaf digests the table already
+            // holds.  A mismatch is a fault in the table itself rather than in
+            // a file, and `interior_problem` describes the first one; the string
+            // is empty exactly when the table is consistent.
+            bool interior_consistent = true;
+            std::string interior_problem;
+
+            // One bucket whose file disagrees with the table, or that repeats an
+            // entry id.  Deep only: a shallow verify reads no bucket file and
+            // cannot make a statement about one (8.4).
+            struct DamagedBucket
+            {
+                uint16_t bucket = 0;
+                // What is wrong with it, in the terms bucket_disagreement()
+                // states: a file that cannot be read, one that is missing while
+                // the table says it held entries, a committed length that
+                // differs from the baseline, lines that do not hash to the leaf
+                // the table names (invariant 1, 8.3), or an entry id that
+                // appears twice (invariant 4).
+                std::string problem;
+            };
+            // Every damaged bucket, not the first: a deep verify reports each
+            // one rather than stopping, because an operator repairing a store
+            // wants the whole list (9.1).  Empty for a shallow verify.
+            std::vector<DamagedBucket> damaged_buckets;
+
+            // Deep only.  `buckets_checked` is every bucket of the store's shard
+            // (the whole tree unsharded), `buckets_read` the ones whose file
+            // exists and was read, and `torn_tails` the files whose last line is
+            // incomplete.  A torn tail is informational rather than damage: it
+            // is a crash mid-append, invisible to readers until the next append
+            // repairs it (8.4, 9.4), and a verify that does not take
+            // writer.lock may see one.
+            uint64_t buckets_checked = 0;
+            uint64_t buckets_read = 0;
+            uint64_t torn_tails = 0;
+
+            // The store's counts and counters (17): the epoch, the record and
+            // bucket counts, the largest bucket, and the repair counters, read
+            // from the metadata array and never from a bucket file.
+            TreeStats stats;
+            // journal_bytes(): what a restart would replay (8.2).
+            uint64_t journal_bytes = 0;
+
+            // True when the check found nothing: the interior nodes agree and no
+            // bucket is damaged.  A torn tail does not make a store unclean.
+            bool clean() const
+            {
+                return interior_consistent && damaged_buckets.empty();
+            }
+        };
+
+        // Check the store's own consistency (8.3, 8.4, 17, T16c).  A shallow
+        // verify (`deep` false) recomputes the interior node values from the
+        // leaf digests the table already holds and checks invariant 2, reading
+        // no bucket file; a deep verify additionally reads every bucket of the
+        // shard and checks invariant 1 (its lines hash to the leaf the table
+        // names) and invariant 4 (no entry id twice in a bucket), reporting each
+        // damaged bucket rather than stopping at the first.
+        //
+        // It does not take `writer.lock`: it reads the table and the bucket
+        // files the way a backup would, so a bucket caught mid-append is
+        // reported as a torn tail rather than as damage (8.4).  Every per-bucket
+        // check goes through the same rule a read uses (bucket_disagreement),
+        // so a verify and a lookup can never disagree about whether a bucket is
+        // trustworthy (8.3, 9.1).
+        //
+        // Nothing about the store is changed and nothing here throws for
+        // damage: the result is what the check found, which is what the command
+        // exists to report.  A bucket file that cannot be read at all is
+        // reported as a damaged bucket too.
+        VerifyResult verify(bool deep) const;
+
         // --- the store's own bounds (7.3, 16.6) ---
         //
         // The two settings that bound the store rather than its records:
@@ -1507,6 +1589,13 @@ namespace dqvn
         // 2, D2).  The shard must be one this store serves, so every value it
         // asks for is in the table.
         std::string checkpoint_bytes_for(unsigned root_depth, uint16_t shard_value) const;
+
+        // The first interior node that does not equal node_hash of its children,
+        // described as the sentence verify_interior_nodes() throws and verify()
+        // reports, or an empty string when the table satisfies invariant 2 of
+        // 8.4.  The one body both use, so a checkpoint's check and an operator's
+        // verify cannot disagree about the table.
+        std::string interior_disagreement() const;
 
         // Check the tree's own invariant 2 of 8.4: every interior node equals
         // node_hash of its children.  Checked before a checkpoint names the

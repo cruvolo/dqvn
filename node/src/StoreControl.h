@@ -7,15 +7,16 @@
 // JSON commands, and this class turns each one into either a store operation
 // or a change to the node's quiesce state and formats the reply.
 //
-// The store itself is a separate object: StoreService below is the seam the
-// submission store plugs into, and until T27 attaches the store the node holds
-// (T16b opens it, but a service for it is T27's) every store-backed command is
-// refused
-// with ERR_INTERNAL and only the quiesce handshake, which belongs to the node
-// rather than to the store, does anything.  What is complete here is the
-// channel, the command vocabulary and its validation, the two-step export
-// handshake, the timeout that is its safety net, and the ERR_STORE_PAUSED
-// answer a submission gets while the store is stopped.
+// The store itself is a separate object: StoreService below is the seam it
+// plugs into, and the node attaches NodeStoreService over the store it opens.
+// That service serves `verify`, the read-only consistency check of
+// docs/hash-storage.md 8.4 (T16c), through the store's mutator thread; the
+// commands whose store side is still to come -- `info` and the submission path
+// (T27), `compact` (T42) -- refuse themselves with ERR_INTERNAL and a message
+// naming the task.  What is complete here is the channel, the command
+// vocabulary and its validation, the two-step export handshake, the timeout
+// that is its safety net, and the ERR_STORE_PAUSED answer a submission gets
+// while the store is stopped.
 //
 // Threading: every method runs on the node's io_context thread (the handler
 // Platform calls runs there, and so does the quiesce timer), so the state
@@ -42,10 +43,10 @@
 namespace dqvn::node
 {
     // What the control channel can ask of the submission store.  The node
-    // holds a pointer to one of these; the store (T16) implements it and T27
-    // attaches it.  Every method runs on the io_context thread, and each is
-    // expected to keep its own work bounded, because the channel holds the
-    // connection until the command returns.
+    // holds a pointer to one of these; NodeStoreService implements it over the
+    // store the node opens.  Every method runs on the io_context thread, and
+    // each is expected to keep its own work bounded, because the channel holds
+    // the connection until the command returns.
     class StoreService
     {
     public:
@@ -54,7 +55,8 @@ namespace dqvn::node
         // Read-only commands, allowed while the store is quiesced: they read
         // the files and do not touch the mutator or writer.lock.  `deep`
         // verifies every bucket rather than only the checkpoint and the
-        // buckets the journal marks dirty.
+        // buckets the journal marks dirty.  A service that does not serve one
+        // of them yet refuses it with ERR_INTERNAL rather than answering.
         virtual nlohmann::json info() = 0;
         virtual nlohmann::json verify(bool deep) = 0;
 
@@ -84,8 +86,10 @@ namespace dqvn::node
         StoreControl(const StoreControl&) = delete;
         StoreControl& operator=(const StoreControl&) = delete;
 
-        // Attach the store the store-backed commands act on, or detach it
-        // with nullptr (the initial state, until T27).
+        // Attach the store the store-backed commands act on, or detach it with
+        // nullptr.  The node attaches one before it installs the channel and
+        // holds it for the life of the node, so a command never finds the seam
+        // empty; the pointer must stay valid until this object is destroyed.
         void set_store_service(StoreService* service);
 
         // Answer one request line, without its LF, with one response line,

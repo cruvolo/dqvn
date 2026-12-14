@@ -401,6 +401,28 @@ namespace
         return leaf;
     }
 
+    // The entry id a bucket's lines repeat, as hex, or an empty string when
+    // every id appears once: invariant 4 of 8.4.  The insert path enforces it
+    // (9.4 step 2, 9.5's pending set), so reaching it means a file written by
+    // something other than this store, which is exactly what a deep verify is
+    // for.  It is checked before leaf_digest() rather than left to it because
+    // the digest refuses a duplicated set by throwing (6.2), and a verify
+    // reports damage rather than throwing out of the middle of a pass.
+    std::string
+    duplicate_entry_id_of(const std::vector<dqvn::Entry>& entries)
+    {
+        std::vector<dqvn::Hash256> ids;
+        ids.reserve(entries.size());
+        for (const dqvn::Entry& entry : entries)
+            ids.push_back(entry.entry_id);
+        std::sort(ids.begin(), ids.end());
+        for (std::size_t i = 1; i < ids.size(); ++i) {
+            if (ids[i - 1] == ids[i])
+                return ids[i].to_hex();
+        }
+        return std::string();
+    }
+
     // Write `text` as a bucket file: to a temp file under tmp/ named for the
     // bucket and the seal, then renamed over the bucket (7, 9.4 step 6).  The
     // rename is the last step, so a crash leaves either the old file or the
@@ -4301,8 +4323,8 @@ HashTree::replay_journal(uint64_t checkpoint_epoch)
     return true;
 }
 
-void
-HashTree::verify_interior_nodes() const
+std::string
+HashTree::interior_disagreement() const
 {
     // The levels the shard maintains: its root down to one above the leaves.
     // Each level's values are a contiguous run of the table, so the children of
@@ -4320,16 +4342,25 @@ HashTree::verify_interior_nodes() const
                                                values_[first_child + 2 * index + 1]);
             if (held != expected) {
                 const uint32_t pos = shard_first_position(parent_level) + index;
-                Log::error() << "HashTree: " << store_root_ << ": the table is inconsistent at "
-                             << "level " << parent_level << " position " << pos << ": it holds "
-                             << held.to_hex() << ", its children hash to " << expected.to_hex();
-                throw std::runtime_error(
-                    "HashTree: the in-memory tree of the store at " + store_root_ +
-                    " is inconsistent with its own leaves at level " +
-                    std::to_string(parent_level) + " position " + std::to_string(pos) +
-                    "; refusing to write a checkpoint that names it");
+                return "is inconsistent with its own leaves at level " +
+                       std::to_string(parent_level) + " position " + std::to_string(pos) +
+                       ": it holds " + held.to_hex() + ", its children hash to " +
+                       expected.to_hex();
             }
         }
+    }
+    return std::string();
+}
+
+void
+HashTree::verify_interior_nodes() const
+{
+    const std::string disagreement = interior_disagreement();
+    if (!disagreement.empty()) {
+        Log::error() << "HashTree: " << store_root_ << ": the table " << disagreement;
+        throw std::runtime_error(
+            "HashTree: the in-memory tree of the store at " + store_root_ + " " + disagreement +
+            "; refusing to write a checkpoint that names it");
     }
     Log::debug() << "HashTree: " << store_root_
                  << ": every interior node agrees with its children";
@@ -4480,6 +4511,109 @@ HashTree::stats() const
                  << out.bytes << " bytes, largest bucket " << out.max_bucket_entries
                  << " entries " << out.max_bucket_bytes << " bytes, epoch " << out.epoch;
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// verify (8.3, 8.4, 17, T16c)
+// ---------------------------------------------------------------------------
+
+HashTree::VerifyResult
+HashTree::verify(bool deep) const
+{
+    VerifyResult result;
+    result.stats = stats();
+    result.journal_bytes = journal_bytes_;
+
+    // Invariant 2 of 8.4, at both depths and reading no bucket file: recompute
+    // every interior node from the leaf digests the table holds and compare.
+    // This is the check write_checkpoint() makes before it names the table; here
+    // it is reported rather than thrown, because a command that cannot say what
+    // it found is not a verification (17).  Four MiB of hashing at the design
+    // depth, which is what 8.4 calls cheap.
+    result.interior_problem = interior_disagreement();
+    result.interior_consistent = result.interior_problem.empty();
+    if (!result.interior_consistent) {
+        Log::error() << "HashTree: " << store_root_ << ": verify: the table "
+                     << result.interior_problem;
+    }
+
+    if (!deep) {
+        Log::info() << "HashTree: " << store_root_ << ": shallow verify of "
+                    << shard_text(root_depth_, shard_bitmask_, shard_value_) << ": "
+                    << (result.interior_consistent ? "every interior node agrees with its children"
+                                                   : "the table does not satisfy invariant 2")
+                    << "; no bucket file was read";
+        return result;
+    }
+
+    // Invariant 1 and the baseline of 8.3, for every bucket of the shard: the
+    // whole tree unsharded, which is what an M5 store serves.  Every bucket is
+    // examined and not only the ones with a file, because "the file is gone
+    // while the table says the bucket held entries" is one of the damages
+    // bucket_disagreement() reports (8.3).  The rule is the one a read uses, so
+    // a verify and a lookup cannot disagree about a bucket (9.1).
+    for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
+        const uint16_t id = static_cast<uint16_t>(bucket);
+        if (!in_shard(id))
+            continue;  // another shard's buckets are not this store's to verify (14.3)
+        ++result.buckets_checked;
+
+        BucketFile file;
+        try {
+            file = read_bucket(id);
+        } catch (const std::exception& e) {
+            // read_bucket() reports a file it cannot parse as damage itself; an
+            // exception here is a failure to open or read it at all, which is
+            // the same statement to the operator and must not stop the pass.
+            result.damaged_buckets.push_back(
+                VerifyResult::DamagedBucket{id, "cannot be read: " + std::string(e.what())});
+            Log::error() << "HashTree: " << store_root_ << ": verify of bucket " << bucket_hex(id)
+                         << ": cannot be read: " << e.what();
+            continue;
+        }
+
+        if (file.exists) {
+            ++result.buckets_read;
+            // A partial last line is a crash mid-append, which readers ignore
+            // until the next append repairs it (8.4, 9.4): informational, and
+            // counted rather than reported as damage.
+            if (!file.damaged && file.raw_bytes > file.usable_bytes)
+                ++result.torn_tails;
+        }
+
+        // Invariant 4 of 8.4 first, so that the leaf digest of the next check
+        // cannot throw on the set it is given (6.2): a file that repeats an id
+        // is damaged, and naming the id is more use than a refusal.
+        if (file.exists && !file.damaged) {
+            const std::string duplicate = duplicate_entry_id_of(file.entries);
+            if (!duplicate.empty()) {
+                result.damaged_buckets.push_back(VerifyResult::DamagedBucket{
+                    id, "holds entry id " + duplicate + " twice (invariant 4 of 8.4)"});
+                Log::error() << "HashTree: " << store_root_ << ": verify: bucket "
+                             << bucket_hex(id) << " is damaged: "
+                             << result.damaged_buckets.back().problem;
+                continue;
+            }
+        }
+
+        const std::string disagreement = bucket_disagreement(id, file);
+        if (disagreement.empty())
+            continue;
+        result.damaged_buckets.push_back(VerifyResult::DamagedBucket{id, disagreement});
+        Log::error() << "HashTree: " << store_root_ << ": verify: bucket " << bucket_hex(id)
+                     << " is damaged: " << disagreement;
+    }
+
+    Log::info() << "HashTree: " << store_root_ << ": deep verify of "
+                << shard_text(root_depth_, shard_bitmask_, shard_value_) << ": "
+                << (result.interior_consistent ? "every interior node agrees with its children"
+                                               : "the table does not satisfy invariant 2")
+                << "; " << plural(result.buckets_checked, "bucket", "buckets") << " examined, "
+                << plural(result.buckets_read, "file", "files") << " read, "
+                << plural(result.damaged_buckets.size(), "damaged bucket", "damaged buckets")
+                << ", " << plural(result.torn_tails, "torn tail", "torn tails")
+                << " (informational)";
+    return result;
 }
 
 // ---------------------------------------------------------------------------

@@ -15,10 +15,14 @@
 // the node installs (its permission and its removal at shutdown), and the
 // tool's exit codes and output.
 //
-// The submission store itself is T27's work; until it is attached, the
-// store-backed commands are refused with ERR_INTERNAL, so the tests assert
-// that refusal as the "no store yet" case and use the quiesce commands, which
-// belong to the node, to check the state that a later submission path reads.
+// The store's part of the channel is wired today for `verify` (T16c, 8.4):
+// the read-only consistency check reaches HashTree::verify() through the
+// channel, so these tests assert what it reports -- a clean store at both
+// depths, and a bucket file the node's table does not describe -- while the
+// commands that belong to T27 and T42 (info, compact) are still refused with
+// ERR_INTERNAL, which is the "not wired yet" case.  The quiesce commands belong
+// to the node, and the tests use them to check the state a later submission path
+// reads.
 
 #include "test_node_common.h"
 
@@ -29,6 +33,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <Base64.h>
 
 #include <cppunit/extensions/HelperMacros.h>
 
@@ -108,6 +114,34 @@ namespace
         CPPUNIT_ASSERT(proc.wait_for_output("control channel listening at", 3000));
         return proc;
     }
+
+    // Write a bucket file the running node's table does not describe, under the
+    // store root at `store_root` (the root the control-channel configuration
+    // points the node at).  The file is well formed -- header and all -- so a
+    // reader accepts it: what disagrees is its committed length against the
+    // baseline the table holds for a bucket it believes empty, which is the
+    // damage a deep verify exists to find (8.3, 8.4 invariant 1).  It is
+    // written while the node runs on purpose: a start would reconcile the file
+    // into the table instead of reporting it.
+    void
+    plant_bucket_file(const std::string& store_root, std::uint16_t bucket)
+    {
+        static const char kDigits[] = "0123456789abcdef";
+        std::string hex;
+        for (int shift = 12; shift >= 0; shift -= 4)
+            hex.push_back(kDigits[(bucket >> shift) & 0x0f]);
+
+        const std::filesystem::path dir = std::filesystem::path(store_root) / "buckets" /
+                                          std::string(1, hex[0]) / std::string(1, hex[1]) /
+                                          std::string(1, hex[2]);
+        std::filesystem::create_directories(dir);
+
+        nlohmann::json header{{"bk", hex}, {"v", 1}, {"n", 0}};
+        header["d"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(32, 0));
+        header["s"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(8, 0));
+        write_file((dir / (std::string(1, hex[3]) + ".dqvn")).string(),
+                   header.dump() + "\n");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -117,7 +151,8 @@ class StoreControlSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(StoreControlSuite);
     CPPUNIT_TEST(testExportResumeRoundTrip);
-    CPPUNIT_TEST(testStoreCommandsWithoutStoreAttached);
+    CPPUNIT_TEST(testVerifyIsServedByTheStore);
+    CPPUNIT_TEST(testUnwiredStoreCommandsRefused);
     CPPUNIT_TEST(testQuiesceRefusesMutatingCommands);
     CPPUNIT_TEST(testQuiesceTimeoutResumes);
     CPPUNIT_TEST(testMalformedRequestsRefused);
@@ -163,19 +198,61 @@ public:
         proc.stop();
     }
 
-    void testStoreCommandsWithoutStoreAttached()
+    // The store's read-only verify is wired to the channel: an empty store is
+    // clean, the shallow check reads no bucket file, and the deep one examines
+    // every bucket of the tree (8.4, 17).
+    void testVerifyIsServedByTheStore()
     {
         TempConfigHome home;
         const std::string config_path = write_control_config(home, 600);
         NodeProcess proc = start_node(home, config_path);
 
-        // The commands that need the store reach the dispatcher and are
-        // refused with ERR_INTERNAL, because no store is attached to the node
-        // yet (T27).  This is the seam: the command is recognized and
-        // answered, not treated as unknown and not left unanswered.
+        const nlohmann::json shallow =
+            control_request(home.path(), request_line("verify"));
+        CPPUNIT_ASSERT_EQUAL(true, shallow.at("ok").get<bool>());
+        const nlohmann::json& shallow_result = shallow.at("result");
+        CPPUNIT_ASSERT_EQUAL(true, shallow_result.at("clean").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(false, shallow_result.at("deep").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(true, shallow_result.at("interiorConsistent").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(0),
+                             shallow_result.at("records").get<std::uint64_t>());
+        CPPUNIT_ASSERT_EQUAL(std::size_t(0),
+                             shallow_result.at("damagedBuckets").size());
+        // Only a deep check examines buckets, so the shallow reply carries none
+        // of the bucket counts.
+        CPPUNIT_ASSERT(!shallow_result.contains("bucketsChecked"));
+        CPPUNIT_ASSERT(!shallow_result.contains("tornTails"));
+
+        const nlohmann::json deep =
+            control_request(home.path(), request_line("verify", {{"deep", true}}));
+        CPPUNIT_ASSERT_EQUAL(true, deep.at("ok").get<bool>());
+        const nlohmann::json& deep_result = deep.at("result");
+        CPPUNIT_ASSERT_EQUAL(true, deep_result.at("clean").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(true, deep_result.at("deep").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(true, deep_result.at("interiorConsistent").get<bool>());
+        // The whole tree is one shard here, so every bucket is examined and none
+        // has a file.
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(65536),
+                             deep_result.at("bucketsChecked").get<std::uint64_t>());
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(0),
+                             deep_result.at("bucketsRead").get<std::uint64_t>());
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(0),
+                             deep_result.at("tornTails").get<std::uint64_t>());
+
+        proc.stop();
+    }
+
+    // The commands the store does not serve yet are refused by the service with
+    // ERR_INTERNAL and a message naming the task that owns them; the channel
+    // answers them rather than leaving the operator with no reply.
+    void testUnwiredStoreCommandsRefused()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        NodeProcess proc = start_node(home, config_path);
+
         const std::vector<std::pair<std::string, nlohmann::json>> commands{
             {"info", nlohmann::json::object()},
-            {"verify", {{"deep", true}}},
             {"compact", {{"buckets", {0, 65535}}}},
             {"evict", {{"olderThanDays", 30}}},
         };
@@ -220,16 +297,18 @@ public:
 
         // The read-only commands are still served: they do not touch the
         // mutator or writer.lock, and an operator checking the store during an
-        // export gets an answer rather than ERR_STORE_PAUSED.
+        // export gets an answer rather than ERR_STORE_PAUSED.  The store's
+        // consistency check is one of them (17).
         const nlohmann::json verified =
             control_request(home.path(), request_line("verify"));
-        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_INTERNAL),
-                             verified.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(true, verified.at("ok").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(true, verified.at("result").at("clean").get<bool>());
 
         (void)control_request(home.path(), request_line("resume"));
 
         // With the store running again the mutating commands reach the store
-        // and fail there, for want of one, rather than being paused out.
+        // rather than being paused out; compact is still T42's, so the refusal
+        // is now the store's own.
         const nlohmann::json compacted =
             control_request(home.path(), request_line("compact", {{"buckets", {1}}}));
         CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_INTERNAL),
@@ -405,6 +484,8 @@ class RemoteToolSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testHelpListsCommands);
     CPPUNIT_TEST(testVersionOption);
     CPPUNIT_TEST(testExportAndResumeAgainstLiveNode);
+    CPPUNIT_TEST(testVerifyAgainstLiveNode);
+    CPPUNIT_TEST(testVerifyReportsADamagedBucket);
     CPPUNIT_TEST(testRefusalReportedAndFails);
     CPPUNIT_TEST(testRootFromDefaultConfiguration);
     CPPUNIT_TEST(testUnknownCommandAndForeignOptionRefused);
@@ -452,15 +533,70 @@ public:
         proc.stop();
     }
 
+    // `verify` is the one store-backed command the tool carries end to end
+    // today (T16c): the tool builds the request, the node's control channel
+    // dispatches it to the store's own check of 8.4, and the reply is the
+    // report.  The shallow form reads no bucket file, and --deep reads them all.
+    void testVerifyAgainstLiveNode()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        NodeProcess proc = start_node(home, config_path);
+
+        const CommandResult shallow = run_remote({"--config", config_path, "verify"});
+        CPPUNIT_ASSERT_EQUAL(kToolOk, shallow.exit_code);
+        CPPUNIT_ASSERT(contains(shallow.out, "\"ok\":true"));
+        CPPUNIT_ASSERT(contains(shallow.out, "\"clean\":true"));
+        CPPUNIT_ASSERT(contains(shallow.out, "\"deep\":false"));
+        CPPUNIT_ASSERT(shallow.err.empty());
+
+        const CommandResult deep =
+            run_remote({"--config", config_path, "verify", "--deep"});
+        CPPUNIT_ASSERT_EQUAL(kToolOk, deep.exit_code);
+        CPPUNIT_ASSERT(contains(deep.out, "\"clean\":true"));
+        CPPUNIT_ASSERT(contains(deep.out, "\"deep\":true"));
+        // Every bucket of an unsharded store is examined by the deep check.
+        CPPUNIT_ASSERT(contains(deep.out, "\"bucketsChecked\":65536"));
+
+        proc.stop();
+    }
+
+    // The whole point of --deep: a bucket file the node's table does not
+    // describe is damage, reported by name and reason.  The shallow check reads
+    // no file and calls the same store clean, which is the difference between
+    // the two forms (8.4).
+    void testVerifyReportsADamagedBucket()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        NodeProcess proc = start_node(home, config_path);
+        plant_bucket_file(home.path(), 0x0022);
+
+        const CommandResult shallow = run_remote({"--config", config_path, "verify"});
+        CPPUNIT_ASSERT_EQUAL(kToolOk, shallow.exit_code);
+        CPPUNIT_ASSERT_MESSAGE("a shallow verify reads no bucket file",
+                               contains(shallow.out, "\"clean\":true"));
+
+        const CommandResult deep =
+            run_remote({"--config", config_path, "verify", "--deep"});
+        CPPUNIT_ASSERT_EQUAL(kToolOk, deep.exit_code);
+        CPPUNIT_ASSERT(contains(deep.out, "\"clean\":false"));
+        CPPUNIT_ASSERT(contains(deep.out, "\"bucket\":\"0022\""));
+        CPPUNIT_ASSERT_MESSAGE("the report must say what is wrong with the bucket",
+                               contains(deep.out, "\"problem\":"));
+
+        proc.stop();
+    }
+
     void testRefusalReportedAndFails()
     {
         TempConfigHome home;
         const std::string config_path = write_control_config(home, 600);
         NodeProcess proc = start_node(home, config_path);
 
-        // No store is attached yet, so a store command is refused: the reply
-        // is printed for a script, the reason is printed for a person, and the
-        // exit code says the command did not happen.
+        // The store does not serve compact yet (it is T42's), so the command is
+        // refused: the reply is printed for a script, the reason is printed for
+        // a person, and the exit code says the command did not happen.
         const CommandResult refused =
             run_remote({"--config", config_path, "compact", "--bucket", "1"});
         CPPUNIT_ASSERT_EQUAL(kToolRefused, refused.exit_code);
