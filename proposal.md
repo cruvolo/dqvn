@@ -842,29 +842,31 @@ In order to scale to hundreds of millions of QSOs, nodes will self-organize
 into shards by bitmasks on the match hash.
 
 Shard state will consist of two values, the shard bitmask and the shard value,
-which both operate on the MSB of the hash.  So bitmask 0x00 would cover the
-entire network.  But bitmask 0x80 would shard the network into two pieces, one
-piece with shard value 0x00 and the other with shard value 0x80.  Likewise
-consider a bitmask of 0xC0, which would shard the network into four pieces.
-See the following table:
+which both operate on the MSB of the match hash.  16-bit values were chosen to
+allow up to 65536 different shards as the network scales.  So bitmask 0x0000
+would cover the entire network.  But bitmask 0x8000 would shard the network
+into two pieces, one piece with shard value 0x0000 and the other with shard
+value 0x8000.  Likewise consider a bitmask of 0xC000, which would shard the
+network into four pieces.  See the following table:
 
-| Pieces | bitmask hex (binary) | shard value hex (binary) |
-| -----: | -------------------: | -----------------------: |
-|      1 |      0x00 (00000000) |          0x00 (00000000) |
-|      2 |      0x80 (10000000) |          0x00 (00000000) |
-|      2 |      0x80 (10000000) |          0x80 (10000000) |
-|      4 |      0xC0 (11000000) |          0x00 (00000000) |
-|      4 |      0xC0 (11000000) |          0x40 (01000000) |
-|      4 |      0xC0 (11000000) |          0x80 (10000000) |
-|      4 |      0xC0 (11000000) |          0xC0 (11000000) |
-|      8 |      0xE0 (11100000) |          0x00 (00000000) |
-|      8 |      0xE0 (11100000) |          0x20 (00100000) |
-|      8 |      0xE0 (11100000) |          0x40 (01000000) |
-|      8 |      0xE0 (11100000) |          0x60 (01100000) |
-|      8 |      0xE0 (11100000) |          0x80 (10000000) |
-|      8 |      0xE0 (11100000) |          0xA0 (10100000) |
-|      8 |      0xE0 (11100000) |          0xC0 (11000000) |
-|      8 |      0xE0 (11100000) |          0xE0 (11100000) |
+| Pieces | bitmask hex (binary)         | shard value hex (binary)     |
+| -----: | ---------------------------: | ---------------------------: |
+|      1 | 0x0000 (0000'0000'0000'0000) | 0x0000 (0000'0000'0000'0000) |
+|      2 | 0x8000 (1000'0000'0000'0000) | 0x0000 (0000'0000'0000'0000) |
+|      2 | 0x8000 (1000'0000'0000'0000) | 0x8000 (1000'0000'0000'0000) |
+|      4 | 0xC000 (1100'0000'0000'0000) | 0x0000 (0000'0000'0000'0000) |
+|      4 | 0xC000 (1100'0000'0000'0000) | 0x4000 (0100'0000'0000'0000) |
+|      4 | 0xC000 (1100'0000'0000'0000) | 0x8000 (1000'0000'0000'0000) |
+|      4 | 0xC000 (1100'0000'0000'0000) | 0xC000 (1100'0000'0000'0000) |
+|      8 | 0xE000 (1110'0000'0000'0000) | 0x0000 (0000'0000'0000'0000) |
+|      8 | 0xE000 (1110'0000'0000'0000) | 0x2000 (0010'0000'0000'0000) |
+|      8 | 0xE000 (1110'0000'0000'0000) | 0x4000 (0100'0000'0000'0000) |
+|      8 | 0xE000 (1110'0000'0000'0000) | 0x6000 (0110'0000'0000'0000) |
+|      8 | 0xE000 (1110'0000'0000'0000) | 0x8000 (1000'0000'0000'0000) |
+|      8 | 0xE000 (1110'0000'0000'0000) | 0xA000 (1010'0000'0000'0000) |
+|      8 | 0xE000 (1110'0000'0000'0000) | 0xC000 (1100'0000'0000'0000) |
+|      8 | 0xE000 (1110'0000'0000'0000) | 0xE000 (1110'0000'0000'0000) |
+|   etc. | | |
 
 When the number of peers within a shard meets a threshold, the shard may split
 into two groups, and the peers will choose at random whether to join the bit
