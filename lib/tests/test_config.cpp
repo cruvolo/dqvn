@@ -59,8 +59,8 @@ assert_store_defaults(const dqvn::config::Config& cfg)
     CPPUNIT_ASSERT_EQUAL(16, cfg.node_checkpoint_journal_mib());
     CPPUNIT_ASSERT_EQUAL(300, cfg.node_checkpoint_interval_sec());
     CPPUNIT_ASSERT_EQUAL(128, cfg.node_store_min_free_mib());
-    // 10 GiB: the value that does not fit in an int.
-    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(10737418240), cfg.node_store_max_bytes());
+    // 10240 MiB: the shipped cap, which is 10 GiB.
+    CPPUNIT_ASSERT_EQUAL(10240, cfg.node_store_max_mib());
     CPPUNIT_ASSERT_EQUAL(300, cfg.node_sync_interval());
     CPPUNIT_ASSERT_EQUAL(250, cfg.node_sync_max_records());
     CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(972800), cfg.node_sync_max_bytes());
@@ -86,7 +86,7 @@ assert_store_overrides(const dqvn::config::Config& cfg)
     CPPUNIT_ASSERT_EQUAL(64, cfg.node_checkpoint_journal_mib());
     CPPUNIT_ASSERT_EQUAL(120, cfg.node_checkpoint_interval_sec());
     CPPUNIT_ASSERT_EQUAL(0, cfg.node_store_min_free_mib());
-    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(2147483648), cfg.node_store_max_bytes());
+    CPPUNIT_ASSERT_EQUAL(2048, cfg.node_store_max_mib());
     CPPUNIT_ASSERT_EQUAL(60, cfg.node_sync_interval());
     CPPUNIT_ASSERT_EQUAL(64, cfg.node_sync_max_records());
     // The largest value the protocol's 32-bit unsigned maxBytes field can hold.
@@ -1877,7 +1877,7 @@ ConfigSuite::testStoreSettingsRoundTrip()
     cfg.set_node_checkpoint_journal_mib(64);
     cfg.set_node_checkpoint_interval_sec(120);
     cfg.set_node_store_min_free_mib(0);
-    cfg.set_node_store_max_bytes(static_cast<int64_t>(2147483648));
+    cfg.set_node_store_max_mib(2048);
     cfg.set_node_sync_interval(60);
     cfg.set_node_sync_max_records(64);
     cfg.set_node_sync_max_bytes(static_cast<int64_t>(4294967295));
@@ -1887,7 +1887,7 @@ ConfigSuite::testStoreSettingsRoundTrip()
     cfg.set_client_submit_ack_timeout(90);
 
     CPPUNIT_ASSERT_EQUAL(16, cfg.node_tree_cache_mib());
-    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(2147483648), cfg.node_store_max_bytes());
+    CPPUNIT_ASSERT_EQUAL(2048, cfg.node_store_max_mib());
 
     cfg.save(path.string());
     dqvn::config::Config loaded(path.string());
@@ -1903,14 +1903,14 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
     const fs::path path = scratch_dir() / "config.jsonc";
     write_text(path,
         "{ \"network\": \"test\","
-        "  \"node\": { \"treeCacheMiB\": 2, \"storeMaxBytes\": 536870912,"
+        "  \"node\": { \"treeCacheMiB\": 2, \"storeMaxMiB\": 512,"
         "              \"syncMaxBuckets\": 4, \"submissionsDir\": \"/tmp/dqvn-subs\","
         "              \"compactionThreshold\": 75, \"maxBucketBytes\": 1048576 },"
         "  \"client\": { \"submitAckTimeout\": 5,"
         "                \"callsignKeyDir\": \"%%CONFIGDIR%%/keys\" } }");
     dqvn::config::Config cfg(path.string());
     CPPUNIT_ASSERT_EQUAL(2, cfg.node_tree_cache_mib());
-    CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(536870912), cfg.node_store_max_bytes());
+    CPPUNIT_ASSERT_EQUAL(512, cfg.node_store_max_mib());
     CPPUNIT_ASSERT_EQUAL(4, cfg.node_sync_max_buckets());
     CPPUNIT_ASSERT_EQUAL(std::string("/tmp/dqvn-subs"), cfg.node_submissions_dir());
     CPPUNIT_ASSERT_EQUAL(75, cfg.node_compaction_threshold());
@@ -1971,9 +1971,9 @@ ConfigSuite::testStoreSettingsInvalid()
         { "bad-store-min-free.jsonc",
           "{ \"network\": \"test\", \"node\": { \"storeMinFreeMiB\": -1 } }" },
         { "bad-store-max-zero.jsonc",
-          "{ \"network\": \"test\", \"node\": { \"storeMaxBytes\": 0 } }" },
+          "{ \"network\": \"test\", \"node\": { \"storeMaxMiB\": 0 } }" },
         { "bad-store-max-string.jsonc",
-          "{ \"network\": \"test\", \"node\": { \"storeMaxBytes\": \"10737418240\" } }" },
+          "{ \"network\": \"test\", \"node\": { \"storeMaxMiB\": \"10240\" } }" },
         { "bad-sync-interval.jsonc",
           "{ \"network\": \"test\", \"node\": { \"syncInterval\": 0 } }" },
         { "bad-sync-max-records.jsonc",
@@ -2008,7 +2008,7 @@ ConfigSuite::testStoreSettingsInvalid()
         "              \"maxEntriesPerBucket\": 1, \"compactionThreshold\": 1,"
         "              \"maxBucketBytes\": 1, \"checkpointJournalMiB\": 1,"
         "              \"checkpointIntervalSec\": 1, \"storeMinFreeMiB\": 0,"
-        "              \"storeMaxBytes\": 1, \"syncInterval\": 1,"
+        "              \"storeMaxMiB\": 1, \"syncInterval\": 1,"
         "              \"syncMaxRecords\": 1, \"syncMaxBytes\": 1,"
         "              \"syncMaxBuckets\": 1, \"quiesceTimeoutSec\": 1 },"
         "  \"client\": { \"submitAckTimeout\": 1 } }");

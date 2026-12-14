@@ -582,7 +582,7 @@ StoreStartupSuite::testNodeOpensTheStoreAndReportsIt()
     CPPUNIT_ASSERT(proc.wait_for_output("submission store ", 3000));
     CPPUNIT_ASSERT(proc.output_contains("1073741824 bytes free"));
     CPPUNIT_ASSERT(proc.output_contains("node.storeMinFreeMiB = 1"));
-    CPPUNIT_ASSERT(proc.output_contains("node.storeMaxBytes = 10737418240"));
+    CPPUNIT_ASSERT(proc.output_contains("node.storeMaxMiB = 10240"));
     proc.stop(2000);
 }
 

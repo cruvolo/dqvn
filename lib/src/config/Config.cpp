@@ -1352,19 +1352,18 @@ Config::set_node_store_min_free_mib(int mib)
     document_["node"]["storeMinFreeMiB"] = mib;
 }
 
-int64_t
-Config::node_store_max_bytes() const
+int
+Config::node_store_max_mib() const
 {
-    // int64_t: the 10 GiB default does not fit in an int.
     return document_["node"].value(
-        "storeMaxBytes",
-        default_document()["node"].value("storeMaxBytes", int64_t(10737418240)));
+        "storeMaxMiB",
+        default_document()["node"].value("storeMaxMiB", 10240));
 }
 
 void
-Config::set_node_store_max_bytes(int64_t bytes)
+Config::set_node_store_max_mib(int mib)
 {
-    document_["node"]["storeMaxBytes"] = bytes;
+    document_["node"]["storeMaxMiB"] = mib;
 }
 
 int
@@ -2255,8 +2254,9 @@ Config::validate() const
     // Store, sync and quiesce settings (M5, T21).  A non-positive bound is a
     // misconfiguration: each of these values names a quantity that has to exist
     // for the store to work, except storeMinFreeMiB, where 0 means no
-    // free-space guard at all.  The byte budgets are compared as int64_t
-    // because the cap can exceed what an int holds.
+    // free-space guard at all.  The budgets still counted in bytes
+    // (maxBucketBytes, syncMaxBytes) are compared as int64_t because a file or
+    // page size can exceed what an int holds.
     require_integer_at_least(node, "treeCacheMiB", 1, "node.treeCacheMiB",
                              "must be at least 1 MiB");
     require_integer_at_least(node, "bucketIndexCacheMiB", 1,
@@ -2282,8 +2282,8 @@ Config::validate() const
                              "must be a positive number of seconds");
     require_integer_at_least(node, "storeMinFreeMiB", 0, "node.storeMinFreeMiB",
                              "must be non-negative");
-    require_integer_at_least(node, "storeMaxBytes", 1, "node.storeMaxBytes",
-                             "must be at least 1 byte");
+    require_integer_at_least(node, "storeMaxMiB", 1, "node.storeMaxMiB",
+                             "must be at least 1 MiB");
     require_integer_at_least(node, "syncInterval", 1, "node.syncInterval",
                              "must be a positive number of seconds");
     require_integer_at_least(node, "syncMaxRecords", 1, "node.syncMaxRecords",

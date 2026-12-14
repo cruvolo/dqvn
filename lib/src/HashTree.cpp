@@ -384,7 +384,7 @@ namespace
         case dqvn::HashTree::SpaceState::kBelowFreeFloor:
             return "below node.storeMinFreeMiB";
         case dqvn::HashTree::SpaceState::kPastByteCap:
-            return "past node.storeMaxBytes";
+            return "past node.storeMaxMiB";
         }
         return "an unnamed space state";
     }
@@ -1175,19 +1175,21 @@ HashTree::open(const std::string& store_root, const config::Config& cfg)
     tree->max_bucket_bytes_ = static_cast<uint64_t>(std::max<int64_t>(1, cfg.node_max_bucket_bytes()));
     // The two space bounds of 7.3 and 16.6.  The floor is held in bytes and 0
     // is the configuration's way of turning that half off, so it is clamped at
-    // 0 rather than at 1; the cap is clamped to at least one byte, because a
-    // zero would make every store refuse every entry.
+    // 0 rather than at 1; the cap is configured in MiB and held in bytes, and is
+    // clamped to at least 1 MiB, because a zero would make every store refuse
+    // every entry.
     tree->min_free_bytes_ =
         static_cast<uint64_t>(std::max(0, cfg.node_store_min_free_mib())) * 1024 * 1024;
-    tree->max_store_bytes_ = static_cast<uint64_t>(std::max<int64_t>(1, cfg.node_store_max_bytes()));
+    tree->max_store_bytes_ =
+        static_cast<uint64_t>(std::max(1, cfg.node_store_max_mib())) * 1024 * 1024;
     Log::debug() << "HashTree: " << store_root << ": node.maxEntriesPerBucket = "
                  << tree->max_entries_per_bucket_ << ", node.checkpointJournalMiB = "
                  << cfg.node_checkpoint_journal_mib() << ", node.checkpointIntervalSec = "
                  << cfg.node_checkpoint_interval_sec() << ", node.compactionThreshold = "
                  << tree->compaction_threshold_pct_ << ", node.maxBucketBytes = "
                  << tree->max_bucket_bytes_ << ", node.storeMinFreeMiB = "
-                 << cfg.node_store_min_free_mib() << ", node.storeMaxBytes = "
-                 << tree->max_store_bytes_;
+                 << cfg.node_store_min_free_mib() << ", node.storeMaxMiB = "
+                 << cfg.node_store_max_mib();
 
     // The journal handle is open for the life of the store: a commit appends
     // through it, a checkpoint truncates it, and a start reads it back (8.2).
@@ -4495,8 +4497,9 @@ HashTree::space_bound_text() const
     }
     case SpaceState::kPastByteCap: {
         const uint64_t excess = report.store_bytes - report.max_store_bytes;
-        return "node.storeMaxBytes is " + plural(report.max_store_bytes, "byte", "bytes")
-               + " and the store holds " + plural(report.store_bytes, "byte", "bytes") + ", "
+        return "node.storeMaxMiB is " + plural(report.max_store_bytes / (1024 * 1024), "MiB", "MiB")
+               + " (" + plural(report.max_store_bytes, "byte", "bytes")
+               + ") and the store holds " + plural(report.store_bytes, "byte", "bytes") + ", "
                + plural(excess, "byte", "bytes") + " past it";
     }
     case SpaceState::kOk:
@@ -4536,8 +4539,8 @@ HashTree::check_space()
             Log::info() << "HashTree: " << store_root_ << ": the store is within its space bounds "
                         << "again (" << report.free_bytes << " bytes free, " << report.store_bytes
                         << " bytes stored, node.storeMinFreeMiB = "
-                        << (report.min_free_bytes / (1024 * 1024)) << ", node.storeMaxBytes = "
-                        << report.max_store_bytes << "); accepting new entries";
+                        << (report.min_free_bytes / (1024 * 1024)) << ", node.storeMaxMiB = "
+                        << (report.max_store_bytes / (1024 * 1024)) << "); accepting new entries";
         } else {
             Log::error() << "HashTree: " << store_root_ << ": disk pressure: " << space_bound_text()
                          << "; the store is not accepting new entries until this clears";

@@ -5,7 +5,7 @@
 // Unit tests for the store's two space bounds (lib/src/HashTree.cpp and
 // lib/src/StoreSpaceGuard.cpp; docs/hash-storage.md 7.3 and 16.6): the
 // free-space floor of `node.storeMinFreeMiB`, the on-disk cap of
-// `node.storeMaxBytes`, the fatal start and the pause they produce, and the
+// `node.storeMaxMiB`, the fatal start and the pause they produce, and the
 // periodic re-check that notices a pause clearing.  Case P5 of the document's
 // test plan (21.7) is here, together with the runtime half of the same
 // behavior, which the plan lists as E11's M5 shape (gh issues #41 and #42).
@@ -57,6 +57,23 @@ const char* const kPlentyOfFreeSpace = "1073741824";
 
 // The override variable itself (Platform.h).
 const char* const kFreeSpaceVariable = "DQVN_TEST_FREE_SPACE_BYTES";
+
+// The cap a test sets when the cap is not what it is testing: 1 GiB, well above
+// anything a test store holds, so it never binds.
+const int kLooseCapMib = 1024;
+
+// The smallest cap the configuration allows, `node.storeMaxMiB` of 1 MiB, which
+// is what a test that wants the cap to bind sets, in both the MiB the key is
+// stated in and the bytes the store compares in.
+const int kCapMib = 1;
+const std::uint64_t kCapBytes = static_cast<std::uint64_t>(kCapMib) * 1024 * 1024;
+
+// An upper bound on the entries one fill stores, so that a fill whose target the
+// store cannot reach fails the calling test's own assertion rather than looping
+// here.  A line comes to about a kilobyte, which the journal and the bucket file
+// each hold a copy of, so the largest fill here -- twice the 1 MiB cap -- takes
+// a couple of thousand of them.
+const std::uint32_t kFillLimit = 8192;
 
 // The free-space override, in force for the life of the object and put back
 // when it goes out of scope, so that a failing assertion inside a test cannot
@@ -119,8 +136,8 @@ signature_with_tag(std::uint8_t tag)
 // One entry, structurally exact and opaque as in test_hash_tree_ops.cpp: the
 // identity fields of a submission payload, a signed core with the same field
 // set, and a callsign signature of the 64 bytes 6.1 hashes.  A line comes to
-// about a kilobyte, which is a real submission's size (18), so a test reaches a
-// few-kilobyte cap in a handful of records.
+// about a kilobyte, which is a real submission's size (18), so filling a store
+// to the smallest cap it can be given, 1 MiB, takes about a thousand of them.
 dqvn::Entry
 make_entry(const dqvn::Hash256& match_hash, std::uint8_t tag, std::uint64_t issued_at)
 {
@@ -176,6 +193,27 @@ file_bytes(const fs::path& store_root, const char* name)
     return error ? 0 : static_cast<std::uint64_t>(size);
 }
 
+// The bytes every file under `root` occupies, measured from the directory rather
+// than from the store's own accounting: a store whose size is under-reported is
+// one whose cap never binds.  This is the same set of files the store counts as
+// its size (7.3) -- the bucket files, the journal, the checkpoint and
+// `meta.dqvn` -- plus the writer lock, which is empty.
+std::uint64_t
+directory_bytes(const fs::path& root)
+{
+    std::uint64_t total = 0;
+    std::error_code walk_error;
+    for (const fs::directory_entry& entry : fs::recursive_directory_iterator(root, walk_error)) {
+        std::error_code entry_error;
+        if (!entry.is_regular_file(entry_error) || entry_error)
+            continue;
+        const std::uintmax_t size = entry.file_size(entry_error);
+        if (!entry_error)
+            total += static_cast<std::uint64_t>(size);
+    }
+    return total;
+}
+
 // A configuration of the test's own, never the operator's, in `dir`.
 std::unique_ptr<dqvn::config::Config>
 make_config(const fs::path& dir)
@@ -190,7 +228,7 @@ class HashTreeSpaceSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(HashTreeSpaceSuite);
     CPPUNIT_TEST(testStoreBytesCountsTheWholeStore);
     CPPUNIT_TEST(testRefusesToOpenBelowTheFreeFloor);
-    CPPUNIT_TEST(testRefusesToOpenPastTheByteCap);
+    CPPUNIT_TEST(testRefusesToOpenPastTheSizeCap);
     CPPUNIT_TEST(testOpensWithinBothBounds);
     CPPUNIT_TEST(testRefusesNewEntriesPastTheCap);
     CPPUNIT_TEST(testResumesWhenTheCapClears);
@@ -204,7 +242,7 @@ public:
 
     void testStoreBytesCountsTheWholeStore();
     void testRefusesToOpenBelowTheFreeFloor();
-    void testRefusesToOpenPastTheByteCap();
+    void testRefusesToOpenPastTheSizeCap();
     void testOpensWithinBothBounds();
     void testRefusesNewEntriesPastTheCap();
     void testResumesWhenTheCapClears();
@@ -215,11 +253,11 @@ private:
     fs::path store_root() const { return dir_->path() / kStoreDirName; }
 
     // Open a store with the shipped defaults except for the keys a test sets.
-    std::unique_ptr<dqvn::HashTree> open_store(std::uint64_t max_bytes,
-                                               int min_free_mib = 0) const
+    // The cap is given in MiB, the unit node.storeMaxMiB is stated in.
+    std::unique_ptr<dqvn::HashTree> open_store(int max_mib, int min_free_mib = 0) const
     {
         std::unique_ptr<dqvn::config::Config> cfg = make_config(dir_->path());
-        cfg->set_node_store_max_bytes(static_cast<int64_t>(max_bytes));
+        cfg->set_node_store_max_mib(max_mib);
         cfg->set_node_store_min_free_mib(min_free_mib);
         return dqvn::HashTree::open(store_root().string(), *cfg);
     }
@@ -235,12 +273,14 @@ private:
     // Store entries, one per bucket, until the store's own size reaches `cap`,
     // and return the entries stored.  Throws (from the store) if a bound is
     // reached before that, which is how a test with too small a cap fails
-    // loudly rather than looping.
+    // loudly rather than looping, and stops at kFillLimit entries so that a cap
+    // the fill cannot reach fails the caller's own assertion instead.
     std::vector<dqvn::Entry> fill_to(std::unique_ptr<dqvn::HashTree>& tree, std::uint64_t cap)
     {
         std::vector<dqvn::Entry> stored;
-        for (std::uint8_t tag = 1; tag < 60 && tree->store_bytes() < cap; ++tag) {
-            const dqvn::Entry entry = entry_for(static_cast<std::uint16_t>(0x1000 + tag), tag);
+        for (std::uint32_t i = 0; i < kFillLimit && tree->store_bytes() < cap; ++i) {
+            const dqvn::Entry entry = entry_for(static_cast<std::uint16_t>(0x1000 + i),
+                                               static_cast<std::uint8_t>(i));
             dqvn::HashTree::InsertOutcome outcome;
             tree->insert_or_append(entry, outcome);
             stored.push_back(entry);
@@ -284,7 +324,7 @@ void
 HashTreeSpaceSuite::testStoreBytesCountsTheWholeStore()
 {
     const FreeSpaceOverride free_space(kPlentyOfFreeSpace);
-    std::unique_ptr<dqvn::HashTree> tree = open_store(1ull << 40);
+    std::unique_ptr<dqvn::HashTree> tree = open_store(kLooseCapMib);
     const std::vector<dqvn::Entry> stored = fill_to(tree, 3000);
     CPPUNIT_ASSERT(!stored.empty());
 
@@ -325,7 +365,7 @@ HashTreeSpaceSuite::testRefusesToOpenBelowTheFreeFloor()
     {
         const FreeSpaceOverride free_space(std::to_string(1024 * 1024));
         try {
-            (void)open_store(1ull << 40, 128);
+            (void)open_store(kLooseCapMib, 128);
             CPPUNIT_ASSERT_MESSAGE("a store below its free-space floor must not open", false);
         } catch (const std::runtime_error& e) {
             const std::string text = e.what();
@@ -340,7 +380,7 @@ HashTreeSpaceSuite::testRefusesToOpenBelowTheFreeFloor()
     // was the refusal.
     {
         const FreeSpaceOverride free_space("0");
-        std::unique_ptr<dqvn::HashTree> tree = open_store(1ull << 40, 0);
+        std::unique_ptr<dqvn::HashTree> tree = open_store(kLooseCapMib, 0);
         CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::SpaceState::kOk, tree->space_report().state);
     }
 
@@ -348,7 +388,7 @@ HashTreeSpaceSuite::testRefusesToOpenBelowTheFreeFloor()
     // has to pass for an ordinary store on an ordinary disk, or the enforcement
     // would be a store that never opens.
     const FreeSpaceOverride free_space(kPlentyOfFreeSpace);
-    std::unique_ptr<dqvn::HashTree> ordinary = open_store(1ull << 40);
+    std::unique_ptr<dqvn::HashTree> ordinary = open_store(kLooseCapMib);
     CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::SpaceState::kOk, ordinary->space_report().state);
 }
 
@@ -356,18 +396,34 @@ HashTreeSpaceSuite::testRefusesToOpenBelowTheFreeFloor()
 // the rule, and the one that would otherwise let a node run every write of a
 // store it cannot add to.
 void
-HashTreeSpaceSuite::testRefusesToOpenPastTheByteCap()
+HashTreeSpaceSuite::testRefusesToOpenPastTheSizeCap()
 {
     const FreeSpaceOverride free_space(kPlentyOfFreeSpace);
+    // A store filled to twice the smallest cap the configuration allows, 1 MiB,
+    // under a cap that does not bind, and then reopened under the 1 MiB one.  It
+    // was never checkpointed, so the reopen reads the bucket files and takes a
+    // checkpoint, and the size it judges the cap against is the store's whole
+    // on-disk size -- the bucket files and that checkpoint, over the cap on the
+    // bucket files alone.
+    {
+        std::unique_ptr<dqvn::HashTree> tree = open_store(kLooseCapMib);
+        const std::vector<dqvn::Entry> stored = fill_to(tree, 2 * kCapBytes);
+        CPPUNIT_ASSERT(!stored.empty());
+        CPPUNIT_ASSERT(tree->store_bytes() >= 2 * kCapBytes);
+    }
+
     try {
-        (void)open_store(1);
-        CPPUNIT_ASSERT_MESSAGE("a store past its byte cap must not open", false);
+        (void)open_store(kCapMib);
+        CPPUNIT_ASSERT_MESSAGE("a store past its size cap must not open", false);
     } catch (const std::runtime_error& e) {
         const std::string text = e.what();
-        CPPUNIT_ASSERT(text.find("node.storeMaxBytes") != std::string::npos);
-        // The metadata file alone is past a cap of one byte, so the shortfall is
-        // what the store holds above it.
-        CPPUNIT_ASSERT(text.find(std::to_string(file_bytes(store_root(), "meta.dqvn"))) !=
+        CPPUNIT_ASSERT(text.find("node.storeMaxMiB") != std::string::npos);
+        // The key, the cap it is set to in both units, and the shortfall: what
+        // the store holds is measured from its files rather than from the
+        // store's own accounting, so a size the store under-reported would not
+        // satisfy this.
+        CPPUNIT_ASSERT(text.find("1 MiB (1048576 bytes)") != std::string::npos);
+        CPPUNIT_ASSERT(text.find(std::to_string(directory_bytes(store_root()) - kCapBytes)) !=
                        std::string::npos);
     }
 }
@@ -376,7 +432,7 @@ void
 HashTreeSpaceSuite::testOpensWithinBothBounds()
 {
     const FreeSpaceOverride free_space(kPlentyOfFreeSpace);
-    // The shipped bounds: a 128 MiB floor and a 10 GiB cap.
+    // The shipped bounds: a 128 MiB floor and a 10 GiB cap (10240 MiB).
     std::unique_ptr<dqvn::config::Config> cfg = make_config(dir_->path());
     std::unique_ptr<dqvn::HashTree> tree =
         dqvn::HashTree::open(store_root().string(), *cfg);
@@ -398,8 +454,8 @@ void
 HashTreeSpaceSuite::testRefusesNewEntriesPastTheCap()
 {
     const FreeSpaceOverride free_space(kPlentyOfFreeSpace);
-    const std::uint64_t cap = 3000;
-    std::unique_ptr<dqvn::HashTree> tree = open_store(cap);
+    const std::uint64_t cap = kCapBytes;
+    std::unique_ptr<dqvn::HashTree> tree = open_store(kCapMib);
     const std::vector<dqvn::Entry> stored = fill_to(tree, cap);
     CPPUNIT_ASSERT(!stored.empty());
     CPPUNIT_ASSERT(tree->store_bytes() >= cap);
@@ -412,7 +468,7 @@ HashTreeSpaceSuite::testRefusesNewEntriesPastTheCap()
     } catch (const dqvn::ProtocolException& e) {
         CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_STORE_PAUSED), e.error_num());
         const std::string text = e.what();
-        CPPUNIT_ASSERT(text.find("node.storeMaxBytes") != std::string::npos);
+        CPPUNIT_ASSERT(text.find("node.storeMaxMiB") != std::string::npos);
         CPPUNIT_ASSERT(text.find(std::to_string(cap)) != std::string::npos);
         CPPUNIT_ASSERT(text.find(std::to_string(tree->store_bytes() - cap)) != std::string::npos);
     }
@@ -436,8 +492,8 @@ void
 HashTreeSpaceSuite::testResumesWhenTheCapClears()
 {
     const FreeSpaceOverride free_space(kPlentyOfFreeSpace);
-    const std::uint64_t cap = 3000;
-    std::unique_ptr<dqvn::HashTree> tree = open_store(cap);
+    const std::uint64_t cap = kCapBytes;
+    std::unique_ptr<dqvn::HashTree> tree = open_store(kCapMib);
     const std::vector<dqvn::Entry> stored = fill_to(tree, cap);
     CPPUNIT_ASSERT(tree->store_bytes() >= cap);
     // The insert that crossed the cap checked before it wrote, so the crossing
@@ -466,8 +522,8 @@ void
 HashTreeSpaceSuite::testGuardRecheckWithoutTheTimer()
 {
     const FreeSpaceOverride free_space(kPlentyOfFreeSpace);
-    const std::uint64_t cap = 3000;
-    std::unique_ptr<dqvn::HashTree> tree = open_store(cap);
+    const std::uint64_t cap = kCapBytes;
+    std::unique_ptr<dqvn::HashTree> tree = open_store(kCapMib);
     dqvn::StoreSpaceGuard guard(dqvn_test::io_context_for_test(), *tree);
 
     CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::SpaceState::kOk, guard.recheck());
@@ -488,8 +544,8 @@ void
 HashTreeSpaceSuite::testGuardNoticesTheCapClearing()
 {
     const FreeSpaceOverride free_space(kPlentyOfFreeSpace);
-    const std::uint64_t cap = 3000;
-    std::unique_ptr<dqvn::HashTree> tree = open_store(cap);
+    const std::uint64_t cap = kCapBytes;
+    std::unique_ptr<dqvn::HashTree> tree = open_store(kCapMib);
     const std::vector<dqvn::Entry> stored = fill_to(tree, cap);
     CPPUNIT_ASSERT(tree->store_bytes() >= cap);
     CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::SpaceState::kPastByteCap, tree->check_space());

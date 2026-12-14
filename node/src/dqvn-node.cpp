@@ -739,7 +739,7 @@ main(int argc, char* argv[])
         // rather than a node that comes up and then cannot hold what it is
         // sent.  Three ways it refuses: a root that is not writable (7.3), and
         // the two space bounds of 7.3 (gh issues #41 and #42) -- a root below
-        // node.storeMinFreeMiB, and one at or past node.storeMaxBytes.  The
+        // node.storeMinFreeMiB, and one at or past node.storeMaxMiB.  The
         // exception carries the key, the value and the shortfall, and the catch
         // at the end of main() reports it as "node failed to start" and exits.
         //
@@ -772,8 +772,8 @@ main(int argc, char* argv[])
                     << " records in " << store_stats.buckets_with_records << " buckets, "
                     << space.store_bytes << " bytes on disk, " << space.free_bytes
                     << " bytes free (node.storeMinFreeMiB = "
-                    << (space.min_free_bytes / (1024 * 1024)) << ", node.storeMaxBytes = "
-                    << space.max_store_bytes << ")";
+                    << (space.min_free_bytes / (1024 * 1024)) << ", node.storeMaxMiB = "
+                    << (space.max_store_bytes / (1024 * 1024)) << ")";
         space_guard->start();
 
         // Declared after store_control on purpose: the platform's channel

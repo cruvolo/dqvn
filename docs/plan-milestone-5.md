@@ -382,7 +382,7 @@ M5 implements (iv), the bound on
 outstanding sync bytes per peer (`node.syncMaxBytes`, `node.syncMaxRecords`), and
 the per-bucket entry cap (`node.maxEntriesPerBucket`, refused with
 `ERR_BUCKET_FULL`) that the store already carries.  It also enforces the two
-disk-space bounds (`node.storeMinFreeMiB`, `node.storeMaxBytes`), per the user's
+disk-space bounds (`node.storeMinFreeMiB`, `node.storeMaxMiB`), per the user's
 instruction on gh issues #41 and #42: a store that opens with a bound already
 violated is a fatal, legible startup failure, and one that reaches a bound while
 running pauses -- new entries are refused with `ERR_STORE_PAUSED`, the store
@@ -676,7 +676,7 @@ pieces, T16a-T16f; M5 delivers a-e and 2.0 delivers f:
   piece that writes: `open()` fails legibly when another process holds it, and
   it is released only while quiesced.  T16a created the layout without it, and
   no other piece claimed it; the test is P3 of 21.7.  -- DONE, including the two
-  disk-space bounds (`node.storeMinFreeMiB` and `node.storeMaxBytes`, gh issues
+  disk-space bounds (`node.storeMinFreeMiB` and `node.storeMaxMiB`, gh issues
   #41 and #42): `open()` refuses a store that is already past either one,
   `insert_batch()` refuses a new entry while one is violated, with
   `ERR_STORE_PAUSED`, `Platform::free_space_bytes()` and `HashTree::store_bytes()`
@@ -803,7 +803,7 @@ and the getters/setters follow the existing patterns:
  * `node.checkpointJournalMiB` (16)
  * `node.checkpointIntervalSec` (300)
  * `node.storeMinFreeMiB` (128)
- * `node.storeMaxBytes` (10 GiB)
+ * `node.storeMaxMiB` (10240)
  * `node.syncInterval` (300)
  * `node.syncMaxRecords` (250)
  * `node.syncMaxBytes` (950 KiB)
@@ -819,7 +819,7 @@ rather than here, because only compaction reads them: `node.compactionThreshold`
 `node.storeRetentionDays` is deliberately not an M5 key: per the revised DQ9 it
 arrives with the eviction policy that reads it (M8/M14), together with its
 `networkParams` entry and comparison.  `node.storeMinFreeMiB` and
-`node.storeMaxBytes` land here and are read by the store (T16b, gh issues #41 and
+`node.storeMaxMiB` land here and are read by the store (T16b, gh issues #41 and
 #42): the store refuses to open past either bound and refuses new entries while
 one is violated.  The reclamation the cap is meant to drive remains M8/M14.
 
@@ -969,7 +969,7 @@ listener, arms the `StoreSpaceGuard` beside it -- the periodic re-check of the
 space bounds -- and logs its record count, size, free space and bounds at
 startup.  A store directory that cannot be opened is a fatal, legible startup
 failure, and the bounds make it so in two more cases: a store below
-`node.storeMinFreeMiB`, one at or past `node.storeMaxBytes`, and one another
+`node.storeMinFreeMiB`, one at or past `node.storeMaxMiB`, and one another
 node already holds (`writer.lock`) each stop the node with the key, the
 shortfall and the log line rather than running without writing.  What T27 still
 owes is the rest: the `StoreService` that connects the store to the control
@@ -1297,7 +1297,7 @@ intact.
 3. **Disk growth.**  One submitting side of a QSO is three records at roughly
    1 KB each; a completed QSO is six.  With no automatic eviction in M5, the store
    only grows, and a re-asserted record can extend its life.  Mitigation:
-   `node.storeMaxBytes` and the free-space floor are enforced by the store (T16b,
+   `node.storeMaxMiB` and the free-space floor are enforced by the store (T16b,
    gh issues #41 and #42), so a node at a bound stops accepting entries and says
    why rather than filling its disk; the size table is in `docs/hash-storage.md`
    section 18, and the reclamation that would let it start again is M14.
@@ -1378,7 +1378,7 @@ intact.
       end.
 - [ ] Rate limits are enforced and tested.
 - [ ] The store's space bounds are enforced: a store below
-      `node.storeMinFreeMiB` or at or past `node.storeMaxBytes` refuses to open
+      `node.storeMinFreeMiB` or at or past `node.storeMaxMiB` refuses to open
       with a message naming the key and the shortfall, a store that reaches a
       bound while running refuses new entries with `ERR_STORE_PAUSED`, and it
       accepts them again once the space is freed.

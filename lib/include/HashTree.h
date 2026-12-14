@@ -39,7 +39,7 @@ namespace dqvn
     //   9.4, the torn-tail repair, the single-writer lock, and the full rescan
     //   of 8.3 that rebuilds the table from the files at open.  It also enforces
     //   the store's two space bounds (7.3, 16.6): a store below
-    //   `node.storeMinFreeMiB` or at or past `node.storeMaxBytes` refuses to
+    //   `node.storeMinFreeMiB` or at or past `node.storeMaxMiB` refuses to
     //   open when the bound is already violated and refuses new entries while
     //   it is violated, which is a pause rather than a deletion -- the
     //   reclamation those bounds are meant to drive is M8/M14.  The periodic
@@ -375,7 +375,7 @@ namespace dqvn
         // (11), `node.checkpointJournalMiB` and `node.checkpointIntervalSec`
         // (8.2, DQ18), `node.compactionThreshold` and `node.maxBucketBytes`
         // (16.5), and the two space bounds `node.storeMinFreeMiB` and
-        // `node.storeMaxBytes` (7.3, 16.6).
+        // `node.storeMaxMiB` (7.3, 16.6).
         //
         // A store that opens with a space bound of 7.3 already violated is
         // refused rather than opened and then refusing every write: the check
@@ -631,7 +631,7 @@ namespace dqvn
         //
         // The store's space bounds (7.3, 16.6) are the one condition that is
         // not about any entry: a store with less free space than
-        // node.storeMinFreeMiB, or at or past node.storeMaxBytes, accepts no new
+        // node.storeMinFreeMiB, or at or past node.storeMaxMiB, accepts no new
         // entry at all, and it throws ProtocolException(ERR_STORE_PAUSED) naming
         // the key and the shortfall rather than reporting kRejected, which would
         // say the entry was at fault.  The check is taken here, on the way in,
@@ -1087,7 +1087,7 @@ namespace dqvn
         // The two settings that bound the store rather than its records:
         // `node.storeMinFreeMiB`, the free space the filesystem holding the
         // store must have for the store to accept a new entry, and
-        // `node.storeMaxBytes`, the total on-disk size past which it accepts
+        // `node.storeMaxMiB`, the total on-disk size past which it accepts
         // none.  Both are read at open() and enforced from then on; a store that
         // opens with either already violated is refused (open), and one that
         // reaches a bound while running refuses new entries until it clears,
@@ -1105,7 +1105,7 @@ namespace dqvn
         {
             kOk,              // there is room: a new entry is stored
             kBelowFreeFloor,  // the filesystem has less free space than node.storeMinFreeMiB
-            kPastByteCap,     // the store's own on-disk size is at or past node.storeMaxBytes
+            kPastByteCap,     // the store's own on-disk size is at or past node.storeMaxMiB
         };
 
         // What the last check measured, and what it compared against.  Kept so
@@ -1117,7 +1117,7 @@ namespace dqvn
             uint64_t free_bytes = 0;      // free space on the filesystem holding the store
             uint64_t store_bytes = 0;     // the store's own on-disk size
             uint64_t min_free_bytes = 0;  // node.storeMinFreeMiB in bytes, 0 when the floor is off
-            uint64_t max_store_bytes = 0; // node.storeMaxBytes in bytes
+            uint64_t max_store_bytes = 0; // node.storeMaxMiB in bytes
         };
 
         // Measure the store's free space and its own size, compare both against
@@ -1125,7 +1125,8 @@ namespace dqvn
         // The bounds are exclusive in the ways their names say: the store is
         // below its floor when it has *less* free space than
         // node.storeMinFreeMiB, and past its cap when its own size is *at or
-        // above* node.storeMaxBytes.  A floor of 0 disables that half, which is
+        // above* node.storeMaxMiB (the configuration states it in MiB; the
+        // comparison is in bytes).  A floor of 0 disables that half, which is
         // what `node.storeMinFreeMiB` documents; the cap has no off switch
         // beyond a value no store can reach.
         //
@@ -1158,7 +1159,7 @@ namespace dqvn
 
         // The store's own on-disk size in bytes: the committed length of each
         // bucket file of the store's shard, plus `journal.dqvn`, `nodes.dqvn`
-        // and `meta.dqvn`.  This is the figure `node.storeMaxBytes` bounds, and
+        // and `meta.dqvn`.  This is the figure `node.storeMaxMiB` bounds, and
         // it is deliberately not `TreeStats::bytes`, which is the bucket files
         // alone.  It is the *committed* bucket length, so a torn tail (9.4) and
         // the temp files of a checkpoint or compaction in progress are not
@@ -1410,9 +1411,11 @@ namespace dqvn
         // the key, the value it is set to, what was measured and the shortfall,
         // as in "node.storeMinFreeMiB is 128 MiB (134217728 bytes) and the
         // filesystem holding the store has 1048576 bytes free, 133169152 bytes
-        // short of it".  Built from space_report_, which check_space() has just
-        // set, so a caller that has not checked gets the last check's numbers.
-        // The empty string when the state is kOk.
+        // short of it", or "node.storeMaxMiB is 1 MiB (1048576 bytes) and the
+        // store holds 3000000 bytes, 1951424 bytes past it".  Built from
+        // space_report_, which check_space() has just set, so a caller that has
+        // not checked gets the last check's numbers.  The empty string when the
+        // state is kOk.
         std::string space_bound_text() const;
 
         // The length of one of the store's own files, or 0 when it is not
@@ -1571,10 +1574,11 @@ namespace dqvn
         uint64_t max_bucket_bytes_ = 0;
 
         // The two space bounds of 7.3 and 16.6, copied at open() in the unit
-        // this code compares in, and the numbers the last check measured.  A
-        // floor of 0 is the configuration's way of turning that half off; the
-        // cap is clamped to at least 1 so that a bad value cannot make every
-        // store refuse every entry, rather than trusted.
+        // this code compares in -- bytes, from the MiB the configuration states
+        // them in -- and the numbers the last check measured.  A floor of 0 is
+        // the configuration's way of turning that half off; the cap is clamped
+        // to at least 1 MiB so that a bad value cannot make every store refuse
+        // every entry, rather than trusted.
         uint64_t min_free_bytes_ = 0;
         uint64_t max_store_bytes_ = 0;
         SpaceReport space_report_;

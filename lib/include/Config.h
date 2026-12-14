@@ -276,8 +276,8 @@ namespace dqvn::config
         void set_node_compaction_threshold(int percent);
 
         // Rewrite a bucket file whose length is past this many bytes, whatever
-        // share of it is dead (16.5).  An int64_t for the same reason as
-        // node_store_max_bytes(): the value is a file size.  Must be at least 1.
+        // share of it is dead (16.5).  An int64_t because the value is a file
+        // size.  Must be at least 1.
         int64_t node_max_bucket_bytes() const;
         void set_node_max_bucket_bytes(int64_t bytes);
 
@@ -298,13 +298,13 @@ namespace dqvn::config
         int node_store_min_free_mib() const;
         void set_node_store_min_free_mib(int mib);
 
-        // The total on-disk cap for the store, in bytes: a store at or past it
+        // The total on-disk cap for the store, in MiB: a store at or past it
         // refuses new entries, and refuses to open when it is already past
         // (docs/hash-storage.md 7.3, 16.6; gh issue #42).  The store counts its
-        // bucket files, its journal, its checkpoint and `meta.dqvn`.  An
-        // int64_t because it exceeds the range of an int.  Must be at least 1.
-        int64_t node_store_max_bytes() const;
-        void set_node_store_max_bytes(int64_t bytes);
+        // bucket files, its journal, its checkpoint and `meta.dqvn`.  Must be at
+        // least 1.
+        int node_store_max_mib() const;
+        void set_node_store_max_mib(int mib);
 
         // Seconds between periodic sync passes with a same-shard peer.  Must be
         // at least 1.

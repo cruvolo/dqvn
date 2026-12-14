@@ -563,7 +563,7 @@ read from `msg`, local facts are only ever `submitted`, and no record comparison
   it never silently degrades to memory-only operation.
 - **The disk-space bounds are enforced by the store** (implemented; gh issues #41 and #42).
   The two keys are `node.storeMinFreeMiB`, the free space the filesystem holding the store
-  must have, and `node.storeMaxBytes`, the store's own on-disk size, counted over the bucket
+  must have, and `node.storeMaxMiB`, the store's own on-disk size, counted over the bucket
   files, the journal, the checkpoint and `meta.dqvn`. The rule has two halves:
     - **At startup, a violated bound is fatal.** `HashTree::open()` measures both bounds and
       throws with a message naming the key, the value it is set to and the shortfall, so a node
@@ -590,7 +590,7 @@ read from `msg`, local facts are only ever `submitted`, and no record comparison
   peer would see in
   discovery (16.6) is **M8/M14**: it needs a field the protocol does not carry yet, which is why
   the enforcement is a refusal and a log line here rather than a new message.
-  An operator setting `node.storeMaxBytes` should keep it clear of the checkpoint, which is
+  An operator setting `node.storeMaxMiB` should keep it clear of the checkpoint, which is
   about 5 MiB at depth 16 (18): a cap below that is a store that goes past it as soon as its
   first checkpoint lands and then pauses for good, because nothing reclaims the checkpoint's
   own bytes.
@@ -1770,7 +1770,7 @@ Without a bound, "deletion is allowed" is a loophole for denial of service in th
 direction: a peer could claim everything is spam. The bounds:
 
 - All four bounds below are the store's business, and two of them are **implemented**:
-  `node.storeMinFreeMiB` and `node.storeMaxBytes` are read and enforced by `HashTree`, as 7.3
+  `node.storeMinFreeMiB` and `node.storeMaxMiB` are read and enforced by `HashTree`, as 7.3
   states, with the refusal a full bucket gets (`ERR_BUCKET_FULL`, 11) and the per-peer sync
   budgets `node.syncMaxRecords` and `node.syncMaxBytes`, which the sync handler (T32) enforces
   on the wire. What stays M8/M14 is the *reclamation* those bounds are meant to drive: erasing
@@ -1796,7 +1796,7 @@ direction: a peer could claim everything is spam. The bounds:
 - Disqualification requires a signature from one of the keys in 16.3; an unsigned
   "delete everything" statement is not a message type.
 - Local policy deletion of data the network still considers valid is allowed only to keep the
-  node under `node.storeMaxBytes`; it is logged with counts and entry ids, and the node reports
+  node under `node.storeMaxMiB`; it is logged with counts and entry ids, and the node reports
   itself as `degraded` in discovery so peers do not treat its summary as authoritative for
   repairs. A degraded node is repaired by sync when the pressure clears. **M8/M14**, except for
   the part that is already built: the bounds themselves are enforced, as 7.3 states -- the store
@@ -1988,8 +1988,8 @@ The journal column is the steady-state size between checkpoints, and it is const
 the checkpoint is taken when the journal reaches `node.checkpointJournalMiB` (16). That is
 also the figure to plan disk for: journal plus checkpoint is about 21 MiB of transient space,
 whatever the store holds. The bucket metadata adds 1 MiB to the node table at every size.
-The default byte cap of 7.3, 10 GiB, is therefore the 10^7-record row: a node that stores more
-than that stops accepting entries until the operator raises `node.storeMaxBytes` or frees
+The default cap of 7.3, 10240 MiB (10 GiB), is therefore the 10^7-record row: a node that stores
+more than that stops accepting entries until the operator raises `node.storeMaxMiB` or frees
 space, which is the bound's whole purpose and is why the reclamation of 16.6 belongs beside
 it.
 
@@ -2300,7 +2300,7 @@ arranged in CI, so the floor's cases use the `DQVN_TEST_FREE_SPACE_BYTES` overri
 |---|---|---|
 | A1 | Store size | `store_bytes()` is the buckets plus the journal, checkpoint and metadata files |
 | A2 | Below the floor at open | `open()` throws naming `storeMinFreeMiB` and the shortfall; floor 0 opens it |
-| A3 | Past the cap at open | `open()` throws naming `storeMaxBytes` and what the store holds |
+| A3 | Past the cap at open | `open()` throws naming `storeMaxMiB` and what the store holds |
 | A4 | Within both bounds | The report carries both measurements and both values, not re-derived ones |
 | A5 | Past the cap while running | The next entry and the next batch are refused `ERR_STORE_PAUSED` |
 | A6 | Resume without a timer | An erasure under the cap lets the next entry in: the entry path re-checks |
@@ -2515,9 +2515,9 @@ proposals for review, not edits made to those files:
   `node.compactionThreshold` (20, a percentage), `node.maxBucketBytes` (64 MiB),
   `node.checkpointJournalMiB` (16), `node.checkpointIntervalSec` (300),
   `node.syncMaxBuckets` (512), and the ones the plan already names (`node.storeMinFreeMiB`,
-  `node.storeMaxBytes`, `node.syncMaxRecords`, `node.syncMaxBytes`). Each needs a default in
+  `node.storeMaxMiB`, `node.syncMaxRecords`, `node.syncMaxBytes`). Each needs a default in
   `config-default.jsonc` and a test in `test_config.cpp`, per the plan's own rule.
-  `node.storeMinFreeMiB` and `node.storeMaxBytes` are read and enforced by the store (7.3,
+  `node.storeMinFreeMiB` and `node.storeMaxMiB` are read and enforced by the store (7.3,
   gh issues #41 and #42); the reclamation they are meant to drive -- the local-policy deletion
   of 16.6 -- is what stays with M8/M14.
 - **`storeRetentionDays` is a policy key, not an M5 one.** Its config default, its
@@ -2546,7 +2546,7 @@ proposals for review, not edits made to those files:
 | Rebalancing | None, ever; shard assignment is the only balancing |
 | Sync | Probe root (plus cutoff/policy when M8/M14); compare levels; fetch |
 | Deletion (M8/M14) | Signed eviction certificate, disqualification tombstone, local policy |
-| Space bounds (7.3) | `storeMinFreeMiB`, `storeMaxBytes`; fatal at open, paused while running |
+| Space bounds (7.3) | `storeMinFreeMiB`, `storeMaxMiB`; fatal at open, paused while running |
 | Sharding | Subtree at `rootDepth`; split/join = change depth + sync |
 | Goals order | Correctness first, sharding second, performance third |
 
