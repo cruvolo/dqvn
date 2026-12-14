@@ -291,17 +291,18 @@ namespace dqvn::config
         int node_checkpoint_interval_sec() const;
         void set_node_checkpoint_interval_sec(int seconds);
 
-        // Not yet enforced: the free-space guard is M8/M14 policy, and nothing
-        // reads this until it lands (docs/hash-storage.md 7.3, 16.6).  When it
-        // does, a store with less free space than this many MiB on the
-        // filesystem holding it refuses new entries.  0 disables the guard.
+        // The free-space guard of the store: a store whose filesystem has less
+        // free space than this many MiB refuses new entries, and refuses to open
+        // at all if it is already below the floor (docs/hash-storage.md 7.3,
+        // 16.6; gh issue #41).  0 disables the guard.  Must be non-negative.
         int node_store_min_free_mib() const;
         void set_node_store_min_free_mib(int mib);
 
-        // Not yet enforced, for the same reason.  The total on-disk cap for the
-        // store, in bytes; when the policy lands, a node over the cap refuses
-        // new entries and reports itself degraded.  An int64_t because it
-        // exceeds the range of an int.  Must be at least 1.
+        // The total on-disk cap for the store, in bytes: a store at or past it
+        // refuses new entries, and refuses to open when it is already past
+        // (docs/hash-storage.md 7.3, 16.6; gh issue #42).  The store counts its
+        // bucket files, its journal, its checkpoint and `meta.dqvn`.  An
+        // int64_t because it exceeds the range of an int.  Must be at least 1.
         int64_t node_store_max_bytes() const;
         void set_node_store_max_bytes(int64_t bytes);
 

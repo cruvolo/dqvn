@@ -376,22 +376,24 @@ Blocks: `T18`, `T25`, `T20`.
 
 ### DQ9: Which anti-spam bounds land in M5?
 
-Decision (revised 2026-12-12; the earlier answer kept the disk bounds in M5 and
-is superseded, see `docs/m5-decisions.md` DQ9): M5 implements (iv), the bound on
+Decision (revised 2026-12-12; the earlier answers, which deferred the disk bounds
+and then kept them reserved, are superseded -- see `docs/m5-decisions.md` DQ9):
+M5 implements (iv), the bound on
 outstanding sync bytes per peer (`node.syncMaxBytes`, `node.syncMaxRecords`), and
 the per-bucket entry cap (`node.maxEntriesPerBucket`, refused with
-`ERR_BUCKET_FULL`) that the store already carries.  The free-space guard and the
-total on-disk cap are deferred to M8/M14 with the rest of the deletion policy,
-because with no eviction there is nothing a bound could do but refuse writes
-forever, and because the three texts that described the guard disagreed about
-which of "refuse to start", "shut down" and "stop accepting writes" it means.
+`ERR_BUCKET_FULL`) that the store already carries.  It also enforces the two
+disk-space bounds (`node.storeMinFreeMiB`, `node.storeMaxBytes`), per the user's
+instruction on gh issues #41 and #42: a store that opens with a bound already
+violated is a fatal, legible startup failure, and one that reaches a bound while
+running pauses -- new entries are refused with `ERR_STORE_PAUSED`, the store
+re-checks on every entry and every ten seconds, and it resumes by itself once the
+pressure clears.  What stays deferred is the reclamation the cap is meant to
+drive (the local-policy deletion of `docs/hash-storage.md` 16.6, M8/M14) and the
+`degraded` flag in discovery, which needs a protocol field.
 
-The two configuration keys (`node.storeMinFreeMiB`, `node.storeMaxBytes`) stay:
-they are validated and reserved in M5, an operator can set them, and no code
-reads them until the policy lands.  `node.storeRetentionDays` is deferred with
-that policy as well: the key, its default, and its `networkParams` comparison
-arrive with the certificates that read it, since a key nothing consults would be
-a rule no test can state.
+`node.storeRetentionDays` is deferred with that policy as well: the key, its
+default, and its `networkParams` comparison arrive with the certificates that
+read it, since a key nothing consults would be a rule no test can state.
 
 Blocks: `T25`, `T32`, `T33`.
 
@@ -664,7 +666,7 @@ pieces, T16a-T16f; M5 delivers a-e and 2.0 delivers f:
   a fresh store: it creates the root, `buckets/` and `tmp/`, and writes or
   validates `meta.dqvn` (24 bytes: magic, format version, tree depth, creation
   time, every integer big-endian).  Taking `writer.lock` is T16b, and the
-  free-space guard and explicit file modes are T16b and T27.
+  explicit file modes are T16b and T27.
 - **T16b** bucket files: the header (`bk`, `v`, `n`, `d`, `s`), append one JSON
   line per entry with `hash` first and `msg` stripped to the signed core, lookup
   returning all entries for a full hash, the same-id merge by greatest
@@ -673,7 +675,18 @@ pieces, T16a-T16f; M5 delivers a-e and 2.0 delivers f:
   single-writer `writer.lock` of `docs/hash-storage.md` 19.1, being the first
   piece that writes: `open()` fails legibly when another process holds it, and
   it is released only while quiesced.  T16a created the layout without it, and
-  no other piece claimed it; the test is P3 of 21.7.
+  no other piece claimed it; the test is P3 of 21.7.  -- DONE, including the two
+  disk-space bounds (`node.storeMinFreeMiB` and `node.storeMaxBytes`, gh issues
+  #41 and #42): `open()` refuses a store that is already past either one,
+  `insert_batch()` refuses a new entry while one is violated, with
+  `ERR_STORE_PAUSED`, `Platform::free_space_bytes()` and `HashTree::store_bytes()`
+  are the two measurements, `HashTree::check_space()` is the comparison and its
+  log, and `StoreSpaceGuard` is the periodic re-check that resumes a paused store
+  while nothing is being submitted.  Tests are 21.8 (`test_hash_tree_space.cpp`),
+  P5 of 21.7 and `StoreStartupSuite` in `node/tests/test_node_store_cli.cpp`.
+  The node opens the store at startup and arms the guard, ahead of the rest of
+  T27: a store below a bound or one another node holds now stops the node, and
+  the operator reads the store's numbers in its startup log.
 
   `open()` also takes the store's configuration, because the per-bucket cap
   (`node.maxEntriesPerBucket`) is the first setting the store reads.  With no
@@ -737,7 +750,8 @@ pieces, T16a-T16f; M5 delivers a-e and 2.0 delivers f:
   section 21.6.
 
 Tests are the files of `docs/hash-storage.md` section 21: `test_hash_tree_hash`,
-`_ops`, `_crash`, `_evict` (M8/M14), `_sync`, `_shard` (2.0), `_platform`, plus
+`_ops`, `_crash`, `_evict` (M8/M14), `_sync`, `_shard` (2.0), `_space` (the two
+disk-space bounds, gh issues #41 and #42), `_platform`, plus
 the model/fuzz tests.  Keep each under 2000 lines; the split above is the
 boundary.
 
@@ -805,8 +819,9 @@ rather than here, because only compaction reads them: `node.compactionThreshold`
 `node.storeRetentionDays` is deliberately not an M5 key: per the revised DQ9 it
 arrives with the eviction policy that reads it (M8/M14), together with its
 `networkParams` entry and comparison.  `node.storeMinFreeMiB` and
-`node.storeMaxBytes` do land here, validated and reserved, and no code reads
-them until that same policy lands.
+`node.storeMaxBytes` land here and are read by the store (T16b, gh issues #41 and
+#42): the store refuses to open past either bound and refuses new entries while
+one is violated.  The reclamation the cap is meant to drive remains M8/M14.
 
 Tests in `lib/tests/test_config.cpp` cover defaults, override, and bad values.
 
@@ -946,8 +961,20 @@ documented permissions, installs the control channel and its quiesce handler
 `TcpServer`/`NodeNodeConnectionManager` (both already forward callbacks to their
 connections), checkpoints on shutdown (including the signal path), and extends
 `dump_diagnostics()` with record count, bucket count/bytes, largest bucket,
-journal size, repaired tails and epoch.  A store directory that cannot be opened
-is a fatal, legible startup failure.
+journal size, repaired tails, epoch and the store's space state
+(`HashTree::space_report()` and `store_bytes()`, so an operator sees the numbers
+the refusal cites).  What is already in place from T16b (gh issues #41 and #42)
+is the store itself: the node opens it before the control channel and the
+listener, arms the `StoreSpaceGuard` beside it -- the periodic re-check of the
+space bounds -- and logs its record count, size, free space and bounds at
+startup.  A store directory that cannot be opened is a fatal, legible startup
+failure, and the bounds make it so in two more cases: a store below
+`node.storeMinFreeMiB`, one at or past `node.storeMaxBytes`, and one another
+node already holds (`writer.lock`) each stop the node with the key, the
+shortfall and the log line rather than running without writing.  What T27 still
+owes is the rest: the `StoreService` that connects the store to the control
+channel's commands, the checkpoint on shutdown, and the `dump_diagnostics()`
+fields.
 
 T28 -- `node/tests/test_node_submission.cpp`, following the existing node test
 harness (`test_node_common.h`), with randomized ports and temp directories.
@@ -1213,6 +1240,7 @@ New test files:
 | `lib/tests/test_hash_tree_hash.cpp` | T16a: geometry, digests, empty table, store open |
 | `lib/tests/test_hash_tree_ops.cpp` | T16b: insert, merge, lookup, line shape |
 | `lib/tests/test_hash_tree_crash.cpp` | T16c: layouts, commit, replay, baselines, torn tails |
+| `lib/tests/test_hash_tree_space.cpp` | T16b: the space bounds, the guard, P5 of 21.7 and A1-A8 of 21.8 |
 | `lib/tests/test_hash_tree_sync.cpp` | T16e, T32: probes, compare, fetch, merge |
 | `lib/tests/test_hash_tree_platform.cpp` | T15, T16: paths, modes, locking, channel |
 | `lib/tests/test_hash_tree_shard.cpp` | T16f, Release 2.0 |
@@ -1259,7 +1287,7 @@ intact.
    epochs, a fetch that re-sends a rejected entry, a same-id merge that picks the
    wrong time, or a partition where one side evicted what the other kept.
    Mitigation: T34's partition and time-register cases, the model/fuzz tests of
-   `docs/hash-storage.md` 21.8, and keeping the merge rule (greatest signed
+   `docs/hash-storage.md` 21.9, and keeping the merge rule (greatest signed
    `issuedAt`) in one function used by both the store and sync.
 2. **The store is the first stateful component.**  Every other part of the
    system so far is in-memory and restartable.  Crash safety, permissions,
@@ -1269,8 +1297,10 @@ intact.
 3. **Disk growth.**  One submitting side of a QSO is three records at roughly
    1 KB each; a completed QSO is six.  With no automatic eviction in M5, the store
    only grows, and a re-asserted record can extend its life.  Mitigation:
-   `node.storeMaxBytes` and the free-space guard are live in M5, the size table is
-   in `docs/hash-storage.md` section 18.
+   `node.storeMaxBytes` and the free-space floor are enforced by the store (T16b,
+   gh issues #41 and #42), so a node at a bound stops accepting entries and says
+   why rather than filling its disk; the size table is in `docs/hash-storage.md`
+   section 18, and the reclamation that would let it start again is M14.
 4. **Windows portability of the store and the channel.**  `flock`,
    `LockFileEx`, `FlushFileBuffers`, `O_APPEND`, atomic rename, `AF_UNIX` and
    the nibble paths all differ.  Mitigation: T15 is one contained task with
@@ -1347,6 +1377,11 @@ intact.
       `AO91`, trailing `|` does not change the hash, and each matches end to
       end.
 - [ ] Rate limits are enforced and tested.
+- [ ] The store's space bounds are enforced: a store below
+      `node.storeMinFreeMiB` or at or past `node.storeMaxBytes` refuses to open
+      with a message naming the key and the shortfall, a store that reaches a
+      bound while running refuses new entries with `ERR_STORE_PAUSED`, and it
+      accepts them again once the space is freed.
 - [ ] `make clean && make -j8` and `make test` are clean on Linux.
 - [ ] CI is green on macOS and Windows.
 - [ ] No trailing whitespace, no CRLF, no em or en dashes, headers and licenses

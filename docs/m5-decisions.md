@@ -84,30 +84,41 @@ writing if the disk has less than X MiB free, or Y% free.  Also add an option to
 bound the total on-disk datastore to Z MiB.  Set by configuration values.  Fatal
 and shutdown when violated?  I think so."
 
-Revised 2026-12-12.  What M5 carries is the bounds that need no policy to be
+Revised again 2026-12-12 (second revision), per the user's instruction on gh
+issues #41 and #42.  What M5 carries is the bounds that need no policy to be
 meaningful: the per-bucket entry cap (`node.maxEntriesPerBucket`, refused with
-`ERR_BUCKET_FULL`) and the per-peer sync budgets (`node.syncMaxBytes`,
-`node.syncMaxRecords`) that the sync handler enforces on the wire.
+`ERR_BUCKET_FULL`), the per-peer sync budgets (`node.syncMaxBytes`,
+`node.syncMaxRecords`) that the sync handler enforces on the wire, and now the
+two disk-space bounds, whose behavior the user settled at the same time:
 
-The disk-space bounds are deferred to M8/M14, with the rest of the deletion
-policy:
+- **At startup, a violated bound is fatal.**  `HashTree::open()` throws, naming
+  the key, the value it is set to and the shortfall, so a node that cannot write
+  does not come up and then refuse every write.
+- **While running, a violated bound pauses the store.**  New entries are refused
+  with `ERR_STORE_PAUSED` (305), which is the answer a submission gets and the
+  signal for the client to retry (DQ2).  The store re-checks on every entry, so
+  it resumes by itself the moment the pressure clears, and every ten seconds by
+  `StoreSpaceGuard`, so a store that is paused while nothing is being submitted
+  is noticed and logged as it clears.
+- **Nothing is deleted.**  The reclamation the earlier revision named as the
+  reason to defer is still M8/M14, so a paused store stays paused until an
+  operator frees space or raises the bound, and the `degraded` flag a peer would
+  read in discovery stays with that policy (it needs a protocol field no message
+  carries today).  That is why the deferred half is now the *reclamation* rather
+  than the enforcement.
 
-- With no eviction there is no answer for what a node should do at a bound.
-  Refusing writes only helps next to a way to reclaim space, so the bound and the
-  reclamation are one decision, and that decision is M14.
-- The three texts that described it disagreed: `docs/hash-storage.md` 7.3 said a
-  node below the free-space floor refuses to start, the original answer above said
-  fatal and shutdown, and `config-default.jsonc` said the node stops accepting new
-  entries and reports itself degraded.  A rule stated three ways is not specified.
-- Nothing implements it today, so deferring costs no rework.  M5 keeps the two
-  configuration keys (`node.storeMinFreeMiB`, `node.storeMaxBytes`) validated and
-  reserved, and no code reads them.
+The earlier revision deferred the bounds, and the original answer above proposed
+them without settling whether the node refuses to start, shuts down, or stops
+accepting entries; `docs/hash-storage.md` 7.3 and `config-default.jsonc` now say
+what the code does, which is the two halves above.
 
-`node.storeRetentionDays` is deferred with the same policy, not only its
-enforcement: the key, its `config-default.jsonc` default, its `networkParams`
+`node.storeRetentionDays` is still deferred with the eviction policy, not only
+its enforcement: the key, its `config-default.jsonc` default, its `networkParams`
 entry and the `NetworkParams::compare()` check of `docs/hash-storage.md` 16.6
 arrive together with the certificates that read it.  A key nothing consults, and
 a comparison for a field no M5 message carries, would be rules no test can state.
+Nothing about the two disk-space keys needs that parameter: they are measured
+against the filesystem and the store's own size, both of which exist already.
 
 When the bounds do land, `docs/hash-storage.md` 7.3 and 16.6 state the intended
 behavior: a store below the free-space floor or past the byte cap refuses new

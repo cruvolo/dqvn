@@ -497,7 +497,8 @@ std::string discovery_nick(const std::string& address, uint16_t port);
 // directory, so the run leaves no state behind.
 CommandResult run_node_with_config_home(
     const std::vector<std::string>& args,
-    const std::string& config_home);
+    const std::string& config_home,
+    const std::map<std::string, std::string>& extra_env = {});
 
 // Spawn a live (long-running) node with the given arguments, prepending the
 // node binary path as argv[0] (the counterpart of run_node for processes that
@@ -513,7 +514,8 @@ NodeProcess spawn_node(const std::vector<std::string>& args);
 // process is reaped before the directory is removed).
 NodeProcess spawn_node_with_config_home(
     const std::vector<std::string>& args,
-    const std::string& config_home);
+    const std::string& config_home,
+    const std::map<std::string, std::string>& extra_env = {});
 
 // Read the whole of `path`, or "" if it does not exist.
 std::string read_file(const std::string& path);
@@ -530,12 +532,20 @@ std::string write_quiet_logging_config(const TempConfigHome& home);
 // where the control channel's endpoint is derived from and appears -- and the
 // quiesce timeout the export handshake's safety net uses.
 //
+// `store_min_free_mib` is node.storeMinFreeMiB for the run: the default of 0
+// disables the store's free-space guard, which is what the control-channel
+// tests want, because a test asserts the node's behavior and not the free space
+// of whatever filesystem the test host put its scratch directory on.  A test
+// that wants the guard sets the floor here and DQVN_TEST_FREE_SPACE_BYTES in the
+// child's environment (the `extra_env` argument of spawn_node_with_config_home).
+//
 // The text is returned rather than written, because the tests write it both
 // where a path can be handed to the node and the tool (--config <path>) and as
 // the default <config dir>/config.jsonc, which is what the tool reads when it
 // is given no root at all.
 std::string store_control_config_text(const std::string& submissions_dir,
-                                      int quiesce_timeout_sec);
+                                      int quiesce_timeout_sec,
+                                      int store_min_free_mib = 0);
 
 // Write the node.maxNodes / node.maxClients capacity configuration into `home`,
 // whose path is returned.

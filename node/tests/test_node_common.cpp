@@ -225,14 +225,18 @@ discovery_nick(const std::string& address, uint16_t port)
         boost::asio::ip::make_address(address), port, "dq__").nick;
 }
 
-// Run the node with DQVN_CONFIG_HOME pointed at `config_home`.  The variable
-// is overlaid on the child's environment only, so the parent is untouched.
+// Run the node with DQVN_CONFIG_HOME pointed at `config_home`, `extra_env`
+// beside it.  Both are overlaid on the child's environment only, so the parent
+// is untouched; `extra_env` is how a test sets a variable the node reads that
+// is not the configuration directory, such as the store's free-space override
+// (DQVN_TEST_FREE_SPACE_BYTES, Platform.h).
 CommandResult
 run_node_with_config_home(const std::vector<std::string>& args,
-                          const std::string& config_home)
+                          const std::string& config_home,
+                          const std::map<std::string, std::string>& extra_env)
 {
-    const std::map<std::string, std::string> env{
-        {"DQVN_CONFIG_HOME", config_home}};
+    std::map<std::string, std::string> env{{"DQVN_CONFIG_HOME", config_home}};
+    env.insert(extra_env.begin(), extra_env.end());
     NodeProcess proc(node_argv(args), env);
     return finish_command(proc);
 }
@@ -247,13 +251,14 @@ spawn_node(const std::vector<std::string>& args)
 }
 
 // Spawn a live (long-running) node with DQVN_CONFIG_HOME pointed at
-// `config_home`.  The variable is passed in the child's environment only.
+// `config_home`, `extra_env` beside it (see run_node_with_config_home above).
 NodeProcess
 spawn_node_with_config_home(const std::vector<std::string>& args,
-                            const std::string& config_home)
+                            const std::string& config_home,
+                            const std::map<std::string, std::string>& extra_env)
 {
-    const std::map<std::string, std::string> env{
-        {"DQVN_CONFIG_HOME", config_home}};
+    std::map<std::string, std::string> env{{"DQVN_CONFIG_HOME", config_home}};
+    env.insert(extra_env.begin(), extra_env.end());
     return NodeProcess(node_argv(args), env);
 }
 
@@ -317,12 +322,14 @@ write_quiet_logging_config(const TempConfigHome& home)
 // uses.
 std::string
 store_control_config_text(const std::string& submissions_dir,
-                          int quiesce_timeout_sec)
+                          int quiesce_timeout_sec,
+                          int store_min_free_mib)
 {
     nlohmann::json config;
     config["network"] = "test";
     config["node"] = {{"advertiseAddr", nlohmann::json::array({"203.0.113.9:16230"})},
                       {"submissionsDir", submissions_dir},
+                      {"storeMinFreeMiB", store_min_free_mib},
                       {"quiesceTimeoutSec", quiesce_timeout_sec}};
     config["networks"] = nlohmann::json::array({test_network_params()});
     return config.dump(2) + "\n";

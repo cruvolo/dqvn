@@ -68,14 +68,20 @@ namespace
     // Write the control-channel configuration into `home` and return its path.
     // The store root is `home` itself: it is a private temporary directory that
     // nothing else in the test uses, so the endpoint the node installs there
-    // (<root>/control.sock) is the only thing a run leaves in it, and the tests
-    // need no other path.
+    // (<root>/control.sock) and the submission store it opens there (T16b) are
+    // the only things a run leaves in it, and the tests need no other path.
+    // `store_min_free_mib` is node.storeMinFreeMiB for the run; 0, the default,
+    // disables the free-space guard, so a control-channel test does not depend
+    // on how full the test host's filesystem is.
     std::string
-    write_control_config(const TempConfigHome& home, int quiesce_timeout_sec)
+    write_control_config(const TempConfigHome& home,
+                         int quiesce_timeout_sec,
+                         int store_min_free_mib = 0)
     {
         const std::string config_path = home.path() + "/control-config.jsonc";
         write_file(config_path,
-                   store_control_config_text(home.path(), quiesce_timeout_sec));
+                   store_control_config_text(home.path(), quiesce_timeout_sec,
+                                             store_min_free_mib));
         return config_path;
     }
 
@@ -93,10 +99,12 @@ namespace
     // Start a node for a control-channel test and wait until its control
     // channel is installed.  `home` must outlive the returned process.
     NodeProcess
-    start_node(const TempConfigHome& home, const std::string& config_path)
+    start_node(const TempConfigHome& home,
+               const std::string& config_path,
+               const std::map<std::string, std::string>& extra_env = {})
     {
         NodeProcess proc =
-            spawn_node_with_config_home(node_args(config_path), home.path());
+            spawn_node_with_config_home(node_args(config_path), home.path(), extra_env);
         CPPUNIT_ASSERT(proc.wait_for_output("control channel listening at", 3000));
         return proc;
     }
@@ -524,3 +532,103 @@ public:
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(RemoteToolSuite);
+
+// ---------------------------------------------------------------------------
+// StoreStartupSuite: the submission store at a node's startup (T16b,
+// docs/hash-storage.md 7.3; gh issues #41 and #42)
+// ---------------------------------------------------------------------------
+//
+// The node opens the store (T16, wired in here ahead of the rest of T27) before
+// it installs its control channel or binds its listener, so a store it cannot
+// use is a startup failure with the reason in the log rather than a node that
+// comes up and then cannot hold what it is sent.  These cases are the two ways
+// that happens, plus the ordinary start that shows the store is there.
+class StoreStartupSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(StoreStartupSuite);
+    CPPUNIT_TEST(testNodeOpensTheStoreAndReportsIt);
+    CPPUNIT_TEST(testRefusesToStartBelowTheFreeFloor);
+    CPPUNIT_TEST(testRefusesToStartOnAStoreAnotherNodeHolds);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testNodeOpensTheStoreAndReportsIt();
+    void testRefusesToStartBelowTheFreeFloor();
+    void testRefusesToStartOnAStoreAnotherNodeHolds();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(StoreStartupSuite);
+
+void
+StoreStartupSuite::testNodeOpensTheStoreAndReportsIt()
+{
+    TempConfigHome home;
+    // A floor the run clears, so this is the ordinary case: the free space the
+    // guard sees is the override below, not whatever the test host's
+    // filesystem happens to have.
+    const std::string config_path = write_control_config(home, 600, 1);
+    NodeProcess proc = start_node(
+        home, config_path, {{"DQVN_TEST_FREE_SPACE_BYTES", "1073741824"}});
+
+    // The store's layout is created at the root the configuration names, which
+    // for these tests is the config home itself.
+    const std::filesystem::path root(home.path());
+    CPPUNIT_ASSERT(std::filesystem::exists(root / "meta.dqvn"));
+    CPPUNIT_ASSERT(std::filesystem::is_directory(root / "buckets"));
+
+    // And the node states the store's numbers at startup, so an operator reads
+    // the bounds and the room left without a debugger: 1 GiB free from the
+    // override, against the floor of 1 MiB and the default 10 GiB cap.
+    CPPUNIT_ASSERT(proc.wait_for_output("submission store ", 3000));
+    CPPUNIT_ASSERT(proc.output_contains("1073741824 bytes free"));
+    CPPUNIT_ASSERT(proc.output_contains("node.storeMinFreeMiB = 1"));
+    CPPUNIT_ASSERT(proc.output_contains("node.storeMaxBytes = 10737418240"));
+    proc.stop(2000);
+}
+
+void
+StoreStartupSuite::testRefusesToStartBelowTheFreeFloor()
+{
+    TempConfigHome home;
+    const std::string config_path = write_control_config(home, 600, 128);
+    // 1 MiB free against a floor of 128 MiB: the node must not start, and what
+    // it says must name the key, the value it is set to, what the filesystem
+    // reported and the shortfall (127 MiB), which is what an operator needs to
+    // act on.
+    const CommandResult r = run_node_with_config_home(
+        node_args(config_path), home.path(),
+        {{"DQVN_TEST_FREE_SPACE_BYTES", "1048576"}});
+    CPPUNIT_ASSERT_EQUAL(EXIT_FAILURE, r.exit_code);
+    CPPUNIT_ASSERT_MESSAGE("the failure must be a startup failure: " + r.err,
+                           contains(r.err, "node failed to start"));
+    CPPUNIT_ASSERT_MESSAGE("the failure must name the store: " + r.err,
+                           contains(r.err, "submission store"));
+    CPPUNIT_ASSERT_MESSAGE("the failure must name the key: " + r.err,
+                           contains(r.err, "node.storeMinFreeMiB"));
+    CPPUNIT_ASSERT_MESSAGE("the failure must state the shortfall: " + r.err,
+                           contains(r.err, "133169152"));
+}
+
+void
+StoreStartupSuite::testRefusesToStartOnAStoreAnotherNodeHolds()
+{
+    TempConfigHome home;
+    const std::string config_path = write_control_config(home, 600);
+    NodeProcess first = start_node(home, config_path);
+
+    // A second node on the same store root is refused by the store's
+    // single-writer lock (19.1) rather than by the port: one root, one node,
+    // whatever else the second one would have done.
+    const CommandResult second =
+        run_node_with_config_home(node_args(config_path), home.path());
+    CPPUNIT_ASSERT_EQUAL(EXIT_FAILURE, second.exit_code);
+    CPPUNIT_ASSERT_MESSAGE("the refusal must name the lock: " + second.err,
+                           contains(second.err, "writer.lock"));
+    CPPUNIT_ASSERT_MESSAGE("the refusal must name the store: " + second.err,
+                           contains(second.err, "submission store"));
+
+    // The first node kept its store and is still answering its operator.
+    const nlohmann::json reply = control_request(home.path(), request_line("resume"));
+    CPPUNIT_ASSERT_EQUAL(true, reply.at("ok").get<bool>());
+    first.stop(2000);
+}

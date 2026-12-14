@@ -22,12 +22,14 @@
 
 #include <ClientCache.h>
 #include <Config.h>
+#include <HashTree.h>
 #include <IrcClient.h>
 #include <KeyCache.h>
 #include <Log.h>
 #include <PeerCache.h>
 #include <Platform.h>
 #include <PublicIpAddress.h>
+#include <StoreSpaceGuard.h>
 #include <Util.h>
 #include <crypto/KeyPair.h>
 #include <libdqvn.h>
@@ -723,10 +725,57 @@ main(int argc, char* argv[])
         // The submission store itself arrives with T27, which attaches a
         // StoreService here; until then the store-backed commands (info,
         // verify, compact, evict) are refused with ERR_INTERNAL and only the
-        // quiesce handshake, which is the node's own, acts.
+        // quiesce handshake, which is the node's own, acts.  The store *is*
+        // opened and guarded below, so a store the node cannot use stops it at
+        // startup; what is missing until T27 is the store's connection to this
+        // channel and the submission handler that writes to it.
         dqvn::node::StoreControl store_control(
             io, std::chrono::seconds(cfg.node_quiesce_timeout_sec()));
         const std::string submissions_dir = cfg.node_submissions_dir();
+
+        // The submission store (T16, docs/hash-storage.md 7).  It is opened
+        // here, before the control channel and the listener, so that a store
+        // the node cannot use is a startup failure with the reason in the log
+        // rather than a node that comes up and then cannot hold what it is
+        // sent.  Three ways it refuses: a root that is not writable (7.3), and
+        // the two space bounds of 7.3 (gh issues #41 and #42) -- a root below
+        // node.storeMinFreeMiB, and one at or past node.storeMaxBytes.  The
+        // exception carries the key, the value and the shortfall, and the catch
+        // at the end of main() reports it as "node failed to start" and exits.
+        //
+        // The submission handler that stores what arrives is T25's, and the
+        // control channel's store-backed commands are T42's; neither is here
+        // yet, so this store is written to by nothing but the space guard below
+        // and by a sync or an operator command once those land.
+        std::unique_ptr<dqvn::HashTree> submission_store;
+        try {
+            submission_store = dqvn::HashTree::open(submissions_dir, cfg);
+        } catch (const std::exception& e) {
+            throw std::runtime_error("cannot open the submission store at \""
+                                     + submissions_dir + "\": " + e.what());
+        }
+        // The periodic re-check of those bounds (StoreSpaceGuard): the store
+        // refuses new entries itself, and this is what notices a paused store
+        // clearing while nothing is being submitted to it.  Declared after the
+        // store, because destructors run in reverse and the guard holds the
+        // store; armed below, once the store is known to have opened.
+        std::unique_ptr<dqvn::StoreSpaceGuard> space_guard =
+            std::make_unique<dqvn::StoreSpaceGuard>(io, *submission_store);
+
+        // What the store says about itself and about the disk it is on, so that
+        // the operator reads the bounds and the room left at every start rather
+        // than only when one of them is reached.  The state is what the guard
+        // re-checks every ten seconds and what a refusal quotes.
+        const dqvn::HashTree::TreeStats store_stats = submission_store->stats();
+        const dqvn::HashTree::SpaceReport& space = submission_store->space_report();
+        Log::info() << "submission store " << submissions_dir << ": " << store_stats.records
+                    << " records in " << store_stats.buckets_with_records << " buckets, "
+                    << space.store_bytes << " bytes on disk, " << space.free_bytes
+                    << " bytes free (node.storeMinFreeMiB = "
+                    << (space.min_free_bytes / (1024 * 1024)) << ", node.storeMaxBytes = "
+                    << space.max_store_bytes << ")";
+        space_guard->start();
+
         // Declared after store_control on purpose: the platform's channel
         // holds the handler that references it, and locals are destroyed in
         // reverse order, so the channel goes first.  Both are destroyed after
@@ -745,8 +794,8 @@ main(int argc, char* argv[])
         }
         Log::info() << "control channel listening at "
                     << dqvn::Platform::instance().control_channel_name(submissions_dir);
-        Log::debug() << "no submission store attached yet; the store control "
-                        "commands report ERR_INTERNAL";
+        Log::debug() << "the store is not attached to the control channel yet; its "
+                        "operator commands report ERR_INTERNAL until T27";
 
         // The listen port comes from the active network profile's default node
         // port, unless node.listenPort in the configuration overrides it, and

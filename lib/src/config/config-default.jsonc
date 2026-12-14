@@ -109,17 +109,11 @@
     // journal is still small, so a quiet node does not accumulate replay.
     "checkpointIntervalSec": 300,
 
-    // NOT YET ENFORCED (M8/M14, per docs/hash-storage.md 7.3 and 16.6): stop
-    // accepting new entries when the filesystem holding the store has less free
-    // space than this.  The value is validated and reserved from M5 so an
-    // operator can set it and the policy layer turns it on without a config
-    // change; nothing reads it yet.  0 will disable the guard.
+    // When disk space has this amount free or less, stop writing to the hash
+    // datastore.
     "storeMinFreeMiB": 128,
 
-    // NOT YET ENFORCED (M8/M14, per docs/hash-storage.md 7.3 and 16.6): total
-    // on-disk cap for the store, in bytes (10 GiB).  When the policy lands, a
-    // node over the cap refuses new entries and reports itself degraded in
-    // discovery.
+    // The hash datastore's total on-disk cap, in bytes (10 GiB)
     "storeMaxBytes": 10737418240,
 
     // Seconds between periodic sync passes with a same-shard peer.

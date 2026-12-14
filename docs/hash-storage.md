@@ -25,7 +25,8 @@ required. Sharding is an aligned subtree: a shard is the subtree at depth
 same synchronization messages. Deletion is convergent because eviction is a signed certificate
 whose cutoff every node applies identically; section 16 makes that argument, including the
 "resurrection" hazard it creates and how it is closed. That policy machinery is M8/M14 work;
-M5 ships the mutable store and the `erase()` primitive, with retention limits off.
+M5 ships the mutable store and the `erase()` primitive, with retention limits off and the two
+disk-space bounds of 7.3 enforced as a refusal.
 
 The three goals, in order, are **correctness**, **scaling** via sharding, and **performance**.
 Every choice below is made against that order: the tree is as simple as it can be while keeping
@@ -54,12 +55,16 @@ range scanning) is confined to places that cannot change the observable set of r
 - Storage code is `lib/include/HashTree.h` and `lib/src/HashTree.cpp`, LGPLv3 only, with
   OS-specific file operations behind `Platform` as `CLAUDE.md` requires. This document is
   the implementation spec for that task (T16 in the milestone plan, reshaped).
-- **Timeframe.** M5 implements the tree, bucket files, journal, checkpoint, `erase()`,
-  compaction, and sync. The policy machinery -- sections 16.2-16.4, 16.6-16.7 and all of 21.4
-  -- is future M8 (trust) and M14 (anti-spam): the `dqnv/` files, eviction certificates,
-  disqualifications, cutoff and `policyDigest` are designed here but not built in M5, and
-  automatic eviction is off: no cutoff exists in M5, and the retention and disk-space keys of
-  16.6 arrive with the policy that reads them. Section 16.5 (compaction) is M5, because
+- **Timeframe.** The tree, bucket files, journal, checkpoint, `erase()`, compaction, sync, and
+  the two disk-space bounds of 7.3 are built. The policy machinery -- sections 16.2-16.4, 16.6-16.7
+  and all of 21.4 -- is future M8 (trust) and M14 (anti-spam): the `dqnv/` files, eviction
+  certificates, disqualifications, cutoff and `policyDigest` are designed here but not built,
+  and automatic eviction is off: no cutoff exists, `storeRetentionDays` arrives with the
+  certificates that read it, and the reclamation that the byte cap of 7.3 is meant to drive --
+  deleting what the cap forces out, and the `degraded` flag in discovery -- arrives with that
+  policy. What the two disk-space keys do today is refuse: a store past a bound does not open,
+  and one that reaches a bound while running pauses until the pressure clears. Section 16.5
+  (compaction) is built, because
   it also reclaims torn tails and uncommitted appends, not only evicted entries. Section 21.6
   (shard split and join) is future Release 2.0. Every mention of a certificate, cutoff or
   policy digest is marked **M8/M14**, and every sharding exercise **2.0**.
@@ -556,15 +561,39 @@ read from `msg`, local facts are only ever `submitted`, and no record comparison
   write integrity, not secrecy.
 - The node refuses to start if the store root is not writable; that is fatal and legible, and
   it never silently degrades to memory-only operation.
-- The disk-space bounds are **M8/M14**, and M5 implements neither. `node.storeMinFreeMiB` and
-  `node.storeMaxBytes` exist as configuration keys from the start so an operator can set them
-  and so M14 turns them on without a config change, but nothing reads them yet: with no
-  eviction there is no answer for what the node should do when it reaches a bound, because
-  refusing writes only makes sense next to a way to reclaim space. When the bounds land they
-  are the local-policy path of 16.6: a store below the free-space floor refuses new entries,
-  and one past the byte cap refuses them and reports itself `degraded`, both fatal and legible
-  rather than a silent degradation. The behavior they will have, and the protocol error a
-  refused submission gets, are settled with the rest of the policy layer.
+- **The disk-space bounds are enforced by the store** (implemented; gh issues #41 and #42).
+  The two keys are `node.storeMinFreeMiB`, the free space the filesystem holding the store
+  must have, and `node.storeMaxBytes`, the store's own on-disk size, counted over the bucket
+  files, the journal, the checkpoint and `meta.dqvn`. The rule has two halves:
+    - **At startup, a violated bound is fatal.** `HashTree::open()` measures both bounds and
+      throws with a message naming the key, the value it is set to and the shortfall, so a node
+      that could not write refuses to start rather than coming up and refusing every write. The
+      free-space half is checked before the recovery work, so a store below its floor fails
+      without writing anything; the size half is checked again once the table describes what is
+      on disk, because a store's size is only known then.
+    - **While running, a violated bound pauses the store.** New entries are refused with
+      `ERR_STORE_PAUSED` (305) and the same statement of the key and the shortfall, which is the
+      answer a submission gets and the signal for the client to retry (DQ2). Nothing is deleted:
+      reclamation is the local-policy deletion of 16.6, which is M8/M14, so a paused store stays
+      paused until space is freed or the operator raises the bound.
+  The check is taken on every new entry, so a store whose pressure has cleared accepts the next
+  submission with no operator action and no timer in between, and every ten seconds by
+  `StoreSpaceGuard`, so a paused store that nothing is being submitted to is noticed and logged
+  as it clears.  The node opens the store before it installs its control channel or binds its
+  listener, and arms the guard beside it, so both halves of the rule are live in the node: a
+  store it cannot use stops the node before it serves anything, and one that reaches a bound
+  while running pauses and resumes without an operator.  (The node's submission handler and its
+  operator commands are T25/T42; the store is opened and guarded today, and written to by
+  nothing but a sync or an operator command until those land.)  A transition is logged once in
+  each direction (entering at
+  error, clearing at info); `HashTree::space_report()` carries the numbers. The `degraded` flag a
+  peer would see in
+  discovery (16.6) is **M8/M14**: it needs a field the protocol does not carry yet, which is why
+  the enforcement is a refusal and a log line here rather than a new message.
+  An operator setting `node.storeMaxBytes` should keep it clear of the checkpoint, which is
+  about 5 MiB at depth 16 (18): a cap below that is a store that goes past it as soon as its
+  first checkpoint lands and then pauses for good, because nothing reclaims the checkpoint's
+  own bytes.
 
 ## 8. In-memory model and consistency with disk
 
@@ -1015,6 +1044,7 @@ section 11. The only data movement between nodes is a shard split or join (secti
 | lookup of a bucket range for sync | sequential scan of the bucket | leaf digest per bucket |
 | root compare | none | 32-byte compare |
 | level compare (span 6) | none | 64 child indexes, <= 320 bytes |
+| space check (7.3) | 1 free-space query, 3 file sizes | pass over the metadata array |
 
 ### 10.2 Why SSD
 
@@ -1525,10 +1555,12 @@ not two code paths; the difference in the tests is the data set, not the code.
 exists because the tree is not append-only (section 1 and the user decision it records) and
 because `proposal.md` constraint 13 requires untrusted QSOs to be expired and purged. The
 design goal is that deletion is bounded, safe, and convergent, without a central authority.
-M5 implements the mutable tree, the per-bucket leaf recompute, `erase()` (9.6) and compaction
-(16.5), but none of the *policy*: no certificate is published or accepted, no disqualification
-is honored, no cutoff exists, and the retention and disk-space keys of 16.6 land with the
-policy that reads them, which keeps every policy path inert. M8/M14 are
+The store implements the mutable tree, the per-bucket leaf recompute, `erase()` (9.6),
+compaction (16.5) and the two disk-space bounds of 7.3, but none of the *policy*: no
+certificate is published or accepted, no disqualification
+is honored, no cutoff exists, and `storeRetentionDays` lands with the
+policy that reads it, which keeps every retention path inert. What the bounds do is refuse,
+not delete: the space they free is freed by an operator or a compaction. M8/M14 are
 then a policy layer over an existing mechanism, not a storage rewrite.
 
 ### 16.1 Three kinds of deletion
@@ -1737,11 +1769,15 @@ needed and specified here:
 Without a bound, "deletion is allowed" is a loophole for denial of service in the other
 direction: a peer could claim everything is spam. The bounds:
 
-- All four bounds below are **M8/M14**, and M5 implements none of them: it holds the two
-  configuration keys, validated and reserved. What M5 does carry is the refusal a full bucket
-  gets (`ERR_BUCKET_FULL`, 11), which the store implements, and the per-peer sync budgets
-  `node.syncMaxRecords` and `node.syncMaxBytes`, which the sync handler (T32) enforces on the
-  wire; those two are the bounds the milestone's own DQ9 answer settles.
+- All four bounds below are the store's business, and two of them are **implemented**:
+  `node.storeMinFreeMiB` and `node.storeMaxBytes` are read and enforced by `HashTree`, as 7.3
+  states, with the refusal a full bucket gets (`ERR_BUCKET_FULL`, 11) and the per-peer sync
+  budgets `node.syncMaxRecords` and `node.syncMaxBytes`, which the sync handler (T32) enforces
+  on the wire. What stays M8/M14 is the *reclamation* those bounds are meant to drive: erasing
+  what the size cap forces out, the `degraded` flag a peer reads in discovery, and
+  `storeRetentionDays`, whose certificates produce the entries a reclamation removes. A store
+  over its cap therefore refuses new entries until an operator frees space or raises the bound,
+  and nothing deletes records on its own.
 - The retention is a configuration value, not a per-node whim, and is published in the node's
   `networkParams` as `storeRetentionDays` so two peers agree on it before sync. Because
   `protocol.md` says unknown `networkParams` fields are ignored, this needs a matching check in
@@ -1762,8 +1798,11 @@ direction: a peer could claim everything is spam. The bounds:
 - Local policy deletion of data the network still considers valid is allowed only to keep the
   node under `node.storeMaxBytes`; it is logged with counts and entry ids, and the node reports
   itself as `degraded` in discovery so peers do not treat its summary as authoritative for
-  repairs. A degraded node is repaired by sync when the pressure clears. The guard's own
-  behavior is 7.3: the keys exist in M5, and the enforcement arrives with this policy layer.
+  repairs. A degraded node is repaired by sync when the pressure clears. **M8/M14**, except for
+  the part that is already built: the bounds themselves are enforced, as 7.3 states -- the store
+  refuses to open past a bound and refuses new entries while one is violated, which is a pause
+  rather than a deletion. What is missing here is the reclamation this row describes (deleting
+  what the cap forces out) and the `degraded` flag in discovery, which needs a protocol field.
 
 ### 16.7 Does deletion break the "hashes authenticate" claim?
 
@@ -1853,6 +1892,29 @@ public:
     void verify(bool deep);                                                  // 8.3
     TreeStats stats() const;
     const Hash256& root() const;
+
+    // The store's own bounds (7.3, 16.6); implemented.
+    enum class SpaceState { Ok, BelowFreeFloor, PastByteCap };
+    struct SpaceReport { SpaceState state; uint64_t freeBytes, storeBytes,
+                         minFreeBytes, maxStoreBytes; };
+    SpaceState check_space();             // measure both bounds, log a transition, answer
+    const SpaceReport& space_report() const;   // what the last check measured
+    uint64_t store_bytes() const;         // the store's own on-disk size, what the cap bounds
+};
+
+// The periodic re-check of those bounds, on the node's io_context (lib/include/StoreSpaceGuard.h):
+// a timer that calls check_space() every ten seconds, so a paused store that nothing is being
+// submitted to is noticed and logged as it clears. The store refuses on every entry by itself,
+// so the guard is the idle half of the same rule; the node constructs one beside the store it
+// opens and arms it at startup. Platform::free_space_bytes() is the query both rest on.
+class StoreSpaceGuard
+{
+public:
+    StoreSpaceGuard(boost::asio::io_context& io, HashTree& store,
+                    std::chrono::milliseconds interval = std::chrono::seconds(10));
+    void start();
+    void stop();
+    HashTree::SpaceState recheck();       // the timer's body, without the clock
 };
 ```
 
@@ -1889,7 +1951,8 @@ error carries its text to the one place that logs it and answers the peer withou
 after every call. The exception names the failure:
 
 - a `ProtocolException` carrying the wire error number when the failure is one the protocol
-  names, so `ERR_BUCKET_FULL` or `ERR_STORE_PAUSED` reaches the client unchanged (13.3). The
+  names, so `ERR_BUCKET_FULL` for a bucket at its entry cap, or `ERR_STORE_PAUSED` for a store
+  whose space bound of 7.3 is violated, reaches the client unchanged (13.3). The
   rule already in `ProtocolErrors.h` applies: a `ProtocolException` keeps its number for the
   `error_v1`, and any other exception is an internal fault reported as `ERR_INTERNAL` with the
   message logged and never shown as a payload problem;
@@ -1925,6 +1988,10 @@ The journal column is the steady-state size between checkpoints, and it is const
 the checkpoint is taken when the journal reaches `node.checkpointJournalMiB` (16). That is
 also the figure to plan disk for: journal plus checkpoint is about 21 MiB of transient space,
 whatever the store holds. The bucket metadata adds 1 MiB to the node table at every size.
+The default byte cap of 7.3, 10 GiB, is therefore the 10^7-record row: a node that stores more
+than that stops accepting entries until the operator raises `node.storeMaxBytes` or frees
+space, which is the bound's whole purpose and is why the reclamation of 16.6 belongs beside
+it.
 
 - **Node table** is 5 MiB at every size (4 MiB of hashes plus 1 MiB of bucket metadata),
   because it is a function of depth, not of record count. This is the property that makes
@@ -2216,13 +2283,36 @@ the sync driver that completes a new shard -- is the driver of 2.0, on top of T3
 | P2 | Symlink refusal | A bucket path replaced by a symlink is not followed (POSIX where supported) |
 | P3 | Two processes | Second `open()` on one root fails legibly, no corruption |
 | P4 | Read-only verify | `verify` runs beside a writer without blocking it unduly |
-| P5 | Free-space guard | `open()` with less free space than the configured minimum fails fatally |
+| P5 | Space bounds at open | `open()` below the floor or past the cap fails fatally (A1-A4 of 21.8) |
 | P6 | Windows paths | Nibble paths, long config roots, `MoveFileEx` replace; on CI |
 
 P3 and P6 are the ones the CI round is most likely to fail first (see T36 in the milestone
 plan); they are listed so they are not discovered by a user.
 
-### 21.8 Property and fuzz testing
+### 21.8 The store's space bounds (`test_hash_tree_space.cpp`, gh issues #41 and #42)
+
+The two bounds of 7.3 and 16.6 are the store's own, so their cases are the store's: the fatal
+start, the pause, the resume, and the periodic re-check. A genuinely full filesystem cannot be
+arranged in CI, so the floor's cases use the `DQVN_TEST_FREE_SPACE_BYTES` override of
+`Platform.h`, and the floor's own query is covered in `test_platform_storage.cpp`.
+
+| # | Case | Asserts |
+|---|---|---|
+| A1 | Store size | `store_bytes()` is the buckets plus the journal, checkpoint and metadata files |
+| A2 | Below the floor at open | `open()` throws naming `storeMinFreeMiB` and the shortfall; floor 0 opens it |
+| A3 | Past the cap at open | `open()` throws naming `storeMaxBytes` and what the store holds |
+| A4 | Within both bounds | The report carries both measurements and both values, not re-derived ones |
+| A5 | Past the cap while running | The next entry and the next batch are refused `ERR_STORE_PAUSED` |
+| A6 | Resume without a timer | An erasure under the cap lets the next entry in: the entry path re-checks |
+| A7 | Guard re-check | `recheck()` answers both ways, including the state an erasure leaves |
+| A8 | Guard notices the clearing | The timer turns a stale state back to `Ok`; the store accepts again |
+
+A2 and A3 are the fatal half, and the floor-0 case in A2 is what makes A2 a test of the floor
+rather than of the override. A5 and A6 together are the pause and the resume: the point of the
+rule is that the store stops writing and starts again by itself. A8 is the one case that proves
+the timer, by leaving the recorded state stale in a way only a re-check can clear.
+
+### 21.9 Property and fuzz testing
 
 - **Model check.** A trivial in-memory model (a `map<bucket, map<entryId, maxIssuedAt>>` plus a
   simulated clock) is the oracle for every randomized sequence of insert/reframe/evict/compact/
@@ -2243,7 +2333,7 @@ plan); they are listed so they are not discovered by a user.
 - **Scale smoke (not in CI).** 10^6 records generated and looked up, to keep the constants in
   section 18 honest; a nightly target, marked slow.
 
-### 21.9 What the test suite must prove about the goals
+### 21.10 What the test suite must prove about the goals
 
 1. **Correctness:** the model oracle and the crash injection; H3/H4/H5 for the hash format;
    C2-C11 for durability; O11/O12/S16 for the time register; E2, E3, E7-E12 for deletion;
@@ -2415,17 +2505,21 @@ proposals for review, not edits made to those files:
   commands listed in 22.1. No new signal is allocated; `SIGUSR1` stays the dump and
   `SIGINT`/`SIGTERM` the shutdown. This is a T15-area change and needs a test in the platform
   test file on each OS, including a Unix-socket permission check and a Windows ACL check.
+  `free_space_bytes()` joins it from the store's side (7.3): the bytes an unprivileged process
+  may still write on the filesystem holding a path, `::statvfs()` on POSIX and
+  `::GetDiskFreeSpaceEx()` on Windows, with the `DQVN_TEST_FREE_SPACE_BYTES` override a test
+  uses to put a store below its floor without filling a filesystem.
 - **T21 config keys**, in addition to the ones the plan lists: `node.submissionsDir`
   (replacing the plan's `node.storeDir`, to match the `submissions/` root), `node.treeCacheMiB` (8),
   `node.bucketIndexCacheMiB` (64), `node.maxEntriesPerBucket` (1000000),
   `node.compactionThreshold` (20, a percentage), `node.maxBucketBytes` (64 MiB),
   `node.checkpointJournalMiB` (16), `node.checkpointIntervalSec` (300),
   `node.syncMaxBuckets` (512), and the ones the plan already names (`node.storeMinFreeMiB`,
-  `node.syncMaxRecords`, `node.syncMaxBytes`). Each needs a default in
+  `node.storeMaxBytes`, `node.syncMaxRecords`, `node.syncMaxBytes`). Each needs a default in
   `config-default.jsonc` and a test in `test_config.cpp`, per the plan's own rule.
-  `node.storeMinFreeMiB` and `node.storeMaxBytes` are validated and reserved in M5 and read by
-  nothing until the policy layer of 16.6 lands (7.3); they are keys an operator can set today
-  and the enforcement arrives with M8/M14.
+  `node.storeMinFreeMiB` and `node.storeMaxBytes` are read and enforced by the store (7.3,
+  gh issues #41 and #42); the reclamation they are meant to drive -- the local-policy deletion
+  of 16.6 -- is what stays with M8/M14.
 - **`storeRetentionDays` is a policy key, not an M5 one.** Its config default, its
   `networkParams` entry and the `compare()` check of 16.6 arrive together with the
   certificates that read it (M8/M14), because a key nothing consults and a comparison for a
@@ -2452,6 +2546,7 @@ proposals for review, not edits made to those files:
 | Rebalancing | None, ever; shard assignment is the only balancing |
 | Sync | Probe root (plus cutoff/policy when M8/M14); compare levels; fetch |
 | Deletion (M8/M14) | Signed eviction certificate, disqualification tombstone, local policy |
+| Space bounds (7.3) | `storeMinFreeMiB`, `storeMaxBytes`; fatal at open, paused while running |
 | Sharding | Subtree at `rootDepth`; split/join = change depth + sync |
 | Goals order | Correctness first, sharding second, performance third |
 

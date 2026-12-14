@@ -163,15 +163,22 @@ public:
         // refuses two active listeners on the same address:port, and
         // SO_EXCLUSIVEADDRUSE on Windows).  Wait for the first listener to be
         // up before spawning the second, so the failure is deterministic.
+        //
+        // The second node is given a configuration directory of its own, which
+        // is what keeps this a test of the port: a second node on the *same*
+        // home would fail earlier, on the submission store's single-writer
+        // `writer.lock` (docs/hash-storage.md 19.1), and that refusal is a case
+        // of its own in test_node_store_cli.cpp.
         TempConfigHome home;
         NodeProcess first = spawn_node_with_config_home(
             {"--foreground", "--logstderr", "--no-discovery", "--listenPort", std::to_string(kTestPort)},
             home.path());
         CPPUNIT_ASSERT(first.wait_for_output(" port " + std::to_string(kTestPort),
                                              3000));
+        TempConfigHome other_home;
         const CommandResult second = run_node_with_config_home(
             {"--foreground", "--logstderr", "--no-discovery", "--listenPort", std::to_string(kTestPort)},
-            home.path());
+            other_home.path());
         CPPUNIT_ASSERT_EQUAL(1, second.exit_code);
         // The second node failed while binding, which its own message names.
         // What the kernel's text says about why is deliberately not asserted:

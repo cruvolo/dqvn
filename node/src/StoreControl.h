@@ -8,8 +8,9 @@
 // or a change to the node's quiesce state and formats the reply.
 //
 // The store itself is a separate object: StoreService below is the seam the
-// submission store plugs into, and until the store lands (T16, wired in by
-// T27) the node attaches no service, so every store-backed command is refused
+// submission store plugs into, and until T27 attaches the store the node holds
+// (T16b opens it, but a service for it is T27's) every store-backed command is
+// refused
 // with ERR_INTERNAL and only the quiesce handshake, which belongs to the node
 // rather than to the store, does anything.  What is complete here is the
 // channel, the command vocabulary and its validation, the two-step export

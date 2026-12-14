@@ -37,7 +37,14 @@ namespace dqvn
     // - T16b: the bucket files (7.1, 7.2) -- the header line, one line per
     //   entry, lookup, the insert paths of 9.3 to 9.5 with the merge rule of
     //   9.4, the torn-tail repair, the single-writer lock, and the full rescan
-    //   of 8.3 that rebuilds the table from the files at open.
+    //   of 8.3 that rebuilds the table from the files at open.  It also enforces
+    //   the store's two space bounds (7.3, 16.6): a store below
+    //   `node.storeMinFreeMiB` or at or past `node.storeMaxBytes` refuses to
+    //   open when the bound is already violated and refuses new entries while
+    //   it is violated, which is a pause rather than a deletion -- the
+    //   reclamation those bounds are meant to drive is M8/M14.  The periodic
+    //   re-check that notices a pause clearing is `StoreSpaceGuard`, beside this
+    //   header.
     // - T16c: the checkpoint and the journal (8.2) -- the byte layout of
     //   `nodes.dqvn` and of a journal record with its add, delete and update
     //   lists and its `committedBytes`, the commit that writes a batch's
@@ -103,12 +110,15 @@ namespace dqvn
     // not contiguous, a hash or a bucket range outside the store's shard on the
     // single-entry path), std::out_of_range means a level or position outside
     // the table; std::runtime_error means the store cannot be opened, another
-    // process holds it, what is on disk is not a store this version can read, or
-    // a shard move would leave records outside the shard it names; and
-    // ProtocolException(ERR_BUCKET_FULL) is a refusal the protocol names (11,
-    // 13.3).  Nothing here throws on a well-formed request: a duplicate
-    // submission, a bucket that is full during a batch, and an entry for another
-    // shard in a batch are outcomes, not exceptions.
+    // process holds it, what is on disk is not a store this version can read, a
+    // shard move would leave records outside the shard it names, or the space
+    // bounds of 7.3 cannot be measured; and ProtocolException is a refusal the
+    // protocol names -- ERR_BUCKET_FULL for a bucket at its entry cap (11) and
+    // ERR_STORE_PAUSED for a store that is not accepting new entries until its
+    // disk pressure clears (7.3, 16.6, 13.3).  Nothing here throws on a
+    // well-formed request: a duplicate submission, a bucket that is full during
+    // a batch, and an entry for another shard in a batch are outcomes, not
+    // exceptions.
     //
     // A submission for another shard is relayed rather than stored (14.3,
     // DQ17), so the node never asks the store to hold one; the store's own
@@ -149,14 +159,20 @@ namespace dqvn
     // - warn: something repaired or ignored (a bucket tail or a journal tail
     //   cut back, a bucket rebuilt from its file at open, a stray file in the
     //   bucket tree or in tmp/, an entry refused at the per-bucket cap, an entry
-    //   refused for another shard in a batch, a bucket file outside the store's
-    //   shard left alone, a damaged bucket the compaction trigger passed over).
+    //   refused because the store is not accepting new entries under its space
+    //   bounds, an entry refused for another shard in a batch, a bucket file
+    //   outside the store's shard left alone, a damaged bucket the compaction
+    //   trigger passed over).
     // - error: a bucket whose file cannot be read as a bucket file, a bucket
     //   whose file is missing while the table says it held entries, a bucket
     //   whose file disagrees with the table when something is about to rewrite
     //   it, a bucket whose entries do not hash to its leaf, a checkpoint or
-    //   journal that had to be discarded and rebuilt, and a request the store
-    //   refuses because it names another shard.
+    //   journal that had to be discarded and rebuilt, a request the store
+    //   refuses because it names another shard, and the check that finds a
+    //   space bound of 7.3 violated, which is where an operator reads which key
+    //   was reached and by how much.  That line appears once per change of
+    //   state: the store logs nothing while it stays in one, and logs one info
+    //   line when it has room again.
     //
     // A record below the configured minimum severity is discarded without being
     // formatted (Log.h), so a debug line on a hot path costs a comparison when
@@ -357,7 +373,20 @@ namespace dqvn
         // quiesced for an export is the control channel's work (22.1, T17), and
         // `cfg` supplies the settings the store reads: `node.maxEntriesPerBucket`
         // (11), `node.checkpointJournalMiB` and `node.checkpointIntervalSec`
-        // (8.2, DQ18).
+        // (8.2, DQ18), `node.compactionThreshold` and `node.maxBucketBytes`
+        // (16.5), and the two space bounds `node.storeMinFreeMiB` and
+        // `node.storeMaxBytes` (7.3, 16.6).
+        //
+        // A store that opens with a space bound of 7.3 already violated is
+        // refused rather than opened and then refusing every write: the check
+        // is taken before the recovery work, so a store below its free-space
+        // floor fails without writing anything, and again once the table
+        // describes what is on disk, so the byte cap is judged against the
+        // store's whole size.  Throws std::runtime_error naming the key, the
+        // value it is set to and the shortfall, which is the fatal start of
+        // 7.3: an operator raises the bound or frees the space and starts
+        // again.  A store that opens within its bounds is checked from then on
+        // by check_space(), which every new entry passes through.
         //
         // The store's shard comes from the checkpoint (6.5, 14): a checkpoint
         // that names a shard makes the store serve it, which is how a restart
@@ -563,11 +592,13 @@ namespace dqvn
         // what they found, so a caller that guesses wrong gets the truth rather
         // than a silent difference.  `outcome` reports what happened.  Throws
         // ProtocolException(ERR_BUCKET_FULL) when the bucket is at
-        // node.maxEntriesPerBucket (11), std::invalid_argument when the hash is
-        // outside the store's shard (9.3, 9.4) or when the entry is one the
-        // store cannot hash (see insert_batch below).  A batch, by contrast,
-        // reports an out-of-shard entry as kRejected rather than failing the
-        // entries around it (9.5).
+        // node.maxEntriesPerBucket (11), ProtocolException(ERR_STORE_PAUSED)
+        // when the store is not accepting new entries under its space bounds
+        // (7.3, 16.6), std::invalid_argument when the hash is outside the
+        // store's shard (9.3, 9.4) or when the entry is one the store cannot
+        // hash (see insert_batch below).  A batch, by contrast, reports an
+        // out-of-shard entry as kRejected rather than failing the entries
+        // around it (9.5).
         void insert(const Entry& entry, InsertOutcome& outcome);
         void append(const Entry& entry, InsertOutcome& outcome);
 
@@ -597,6 +628,17 @@ namespace dqvn
         // naming the entry and nothing at all is written, which is what keeps a
         // bucket from being appended to and then found unhashable partway
         // through the commit.
+        //
+        // The store's space bounds (7.3, 16.6) are the one condition that is
+        // not about any entry: a store with less free space than
+        // node.storeMinFreeMiB, or at or past node.storeMaxBytes, accepts no new
+        // entry at all, and it throws ProtocolException(ERR_STORE_PAUSED) naming
+        // the key and the shortfall rather than reporting kRejected, which would
+        // say the entry was at fault.  The check is taken here, on the way in,
+        // rather than trusted from an earlier one: it is one filesystem query
+        // and one pass over the metadata array, and taking it here is what makes
+        // a store whose pressure has cleared accept the first submission that
+        // arrives after it, with no timer or operator action in between.
         void insert_batch(const std::vector<Entry>& entries,
                           std::vector<InsertOutcome>& outcomes);
 
@@ -1040,6 +1082,93 @@ namespace dqvn
         };
         TreeStats stats() const;
 
+        // --- the store's own bounds (7.3, 16.6) ---
+        //
+        // The two settings that bound the store rather than its records:
+        // `node.storeMinFreeMiB`, the free space the filesystem holding the
+        // store must have for the store to accept a new entry, and
+        // `node.storeMaxBytes`, the total on-disk size past which it accepts
+        // none.  Both are read at open() and enforced from then on; a store that
+        // opens with either already violated is refused (open), and one that
+        // reaches a bound while running refuses new entries until it clears,
+        // which is what the pause and its re-check are for.
+        //
+        // What the bounds do not do is delete anything: the reclamation the
+        // 16.1 local-policy row wants -- erasing what the size cap forces out --
+        // is M8/M14, so a store past its cap stays past it until an operator
+        // compacts or erases, or the bound is raised.  Refusing new entries is
+        // the whole of the enforcement here.  An operator sees the state in the
+        // logs (a transition each way) and in the store's report below.
+
+        // What the store's bounds say about accepting a new entry.
+        enum class SpaceState
+        {
+            kOk,              // there is room: a new entry is stored
+            kBelowFreeFloor,  // the filesystem has less free space than node.storeMinFreeMiB
+            kPastByteCap,     // the store's own on-disk size is at or past node.storeMaxBytes
+        };
+
+        // What the last check measured, and what it compared against.  Kept so
+        // that the refusal text, the log lines and an operator command all
+        // report one set of numbers rather than each taking its own measurement.
+        struct SpaceReport
+        {
+            SpaceState state = SpaceState::kOk;
+            uint64_t free_bytes = 0;      // free space on the filesystem holding the store
+            uint64_t store_bytes = 0;     // the store's own on-disk size
+            uint64_t min_free_bytes = 0;  // node.storeMinFreeMiB in bytes, 0 when the floor is off
+            uint64_t max_store_bytes = 0; // node.storeMaxBytes in bytes
+        };
+
+        // Measure the store's free space and its own size, compare both against
+        // the configured bounds, and report whether a new entry may be stored.
+        // The bounds are exclusive in the ways their names say: the store is
+        // below its floor when it has *less* free space than
+        // node.storeMinFreeMiB, and past its cap when its own size is *at or
+        // above* node.storeMaxBytes.  A floor of 0 disables that half, which is
+        // what `node.storeMinFreeMiB` documents; the cap has no off switch
+        // beyond a value no store can reach.
+        //
+        // A change of state is logged once: entering a violated state at error,
+        // naming the key, the value it is set to and the shortfall, and
+        // returning to kOk at info.  Staying in one logs nothing, because this
+        // runs on every batch and on every re-check, and a line per call would
+        // bury the transition.  Every call reports its numbers at trace.
+        //
+        // Cheap enough to run per batch (10.1): one filesystem query, one pass
+        // over the metadata array, and the sizes of the journal, the checkpoint
+        // and the metadata file.  It is *not* cheap enough for a caller to run
+        // per record of a batch, which is why insert_batch() takes it once for
+        // the batch.
+        //
+        // The store re-checks for itself on every new entry, so a store that
+        // has room again accepts the next one whatever else does or does not
+        // happen.  The StoreSpaceGuard class is the other half: a periodic
+        // re-check, so a store that is paused while nothing is being submitted
+        // is noticed and logged as it clears (16.6).
+        //
+        // Throws std::runtime_error when either measurement fails: a store that
+        // cannot say how much room it has must not accept entries, and the
+        // failure is a local IO fault with no wire meaning (17).
+        SpaceState check_space();
+
+        // The numbers the last check_space() measured, or a report of kOk with
+        // zeroes before the first one, which open() always takes.  Diagnostic.
+        const SpaceReport& space_report() const { return space_report_; }
+
+        // The store's own on-disk size in bytes: the committed length of each
+        // bucket file of the store's shard, plus `journal.dqvn`, `nodes.dqvn`
+        // and `meta.dqvn`.  This is the figure `node.storeMaxBytes` bounds, and
+        // it is deliberately not `TreeStats::bytes`, which is the bucket files
+        // alone.  It is the *committed* bucket length, so a torn tail (9.4) and
+        // the temp files of a checkpoint or compaction in progress are not
+        // counted; the first is reclaimed by the next append or compaction and
+        // the second live in `tmp/` for the length of one operation, so both are
+        // below the noise of a 10 GiB cap.  It reads no bucket file, so it is
+        // cheap, and it is derived from the metadata array rather than kept as a
+        // running total, so it cannot drift from what the table says.
+        uint64_t store_bytes() const;
+
     private:
         explicit HashTree(const std::string& store_root);
 
@@ -1267,6 +1396,32 @@ namespace dqvn
         };
         std::vector<ShardBucket> shard_buckets(const ShardMask& shard) const;
 
+        // --- the store's own bounds (7.3, 16.6) ---
+
+        // check_space() and then refuse the store when either bound is
+        // violated: the fatal half of 7.3, which open() calls before the
+        // recovery work and again after it.  Throws std::runtime_error carrying
+        // the same sentence a refusal quotes, so the key, the value it is set to
+        // and the shortfall read the same whether the store failed to open or
+        // refused an entry.
+        void require_space_for_open();
+
+        // The sentence a refusal or a log line states a violated bound with:
+        // the key, the value it is set to, what was measured and the shortfall,
+        // as in "node.storeMinFreeMiB is 128 MiB (134217728 bytes) and the
+        // filesystem holding the store has 1048576 bytes free, 133169152 bytes
+        // short of it".  Built from space_report_, which check_space() has just
+        // set, so a caller that has not checked gets the last check's numbers.
+        // The empty string when the state is kOk.
+        std::string space_bound_text() const;
+
+        // The length of one of the store's own files, or 0 when it is not
+        // there.  A file that cannot be examined counts as absent rather than
+        // failing the measurement: this feeds a bound, and turning an
+        // unreadable file into an exception would report a disk-space refusal
+        // as an internal fault.
+        uint64_t store_file_bytes(const char* name) const;
+
         // --- the checkpoint and the journal (8.2) ---
 
         // Visit every bucket file under `buckets/` and reconcile the table with
@@ -1414,6 +1569,15 @@ namespace dqvn
         // rewritten whatever share is dead.
         uint64_t compaction_threshold_pct_ = 0;
         uint64_t max_bucket_bytes_ = 0;
+
+        // The two space bounds of 7.3 and 16.6, copied at open() in the unit
+        // this code compares in, and the numbers the last check measured.  A
+        // floor of 0 is the configuration's way of turning that half off; the
+        // cap is clamped to at least 1 so that a bad value cannot make every
+        // store refuse every entry, rather than trusted.
+        uint64_t min_free_bytes_ = 0;
+        uint64_t max_store_bytes_ = 0;
+        SpaceReport space_report_;
 
         // The table's epoch (8.2) and the size of the journal a restart would
         // replay; the byte count is what the checkpoint cadence compares.

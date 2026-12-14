@@ -373,6 +373,22 @@ namespace
         return "an unnamed reason";
     }
 
+    // The name a log line gives a space state, so a trace line says what the
+    // store's bounds found rather than a number (7.3, 16.6).
+    const char*
+    space_state_name(dqvn::HashTree::SpaceState state)
+    {
+        switch (state) {
+        case dqvn::HashTree::SpaceState::kOk:
+            return "within bounds";
+        case dqvn::HashTree::SpaceState::kBelowFreeFloor:
+            return "below node.storeMinFreeMiB";
+        case dqvn::HashTree::SpaceState::kPastByteCap:
+            return "past node.storeMaxBytes";
+        }
+        return "an unnamed space state";
+    }
+
     // The leaf encoding of a set of entries: (entry id, stored time) pairs of
     // 6.2, which is what the leaf digest commits to.
     std::vector<dqvn::LeafEntry>
@@ -1157,17 +1173,36 @@ HashTree::open(const std::string& store_root, const config::Config& cfg)
     tree->compaction_threshold_pct_ =
         static_cast<uint64_t>(std::min(100, std::max(1, cfg.node_compaction_threshold())));
     tree->max_bucket_bytes_ = static_cast<uint64_t>(std::max<int64_t>(1, cfg.node_max_bucket_bytes()));
+    // The two space bounds of 7.3 and 16.6.  The floor is held in bytes and 0
+    // is the configuration's way of turning that half off, so it is clamped at
+    // 0 rather than at 1; the cap is clamped to at least one byte, because a
+    // zero would make every store refuse every entry.
+    tree->min_free_bytes_ =
+        static_cast<uint64_t>(std::max(0, cfg.node_store_min_free_mib())) * 1024 * 1024;
+    tree->max_store_bytes_ = static_cast<uint64_t>(std::max<int64_t>(1, cfg.node_store_max_bytes()));
     Log::debug() << "HashTree: " << store_root << ": node.maxEntriesPerBucket = "
                  << tree->max_entries_per_bucket_ << ", node.checkpointJournalMiB = "
                  << cfg.node_checkpoint_journal_mib() << ", node.checkpointIntervalSec = "
                  << cfg.node_checkpoint_interval_sec() << ", node.compactionThreshold = "
                  << tree->compaction_threshold_pct_ << ", node.maxBucketBytes = "
-                 << tree->max_bucket_bytes_;
+                 << tree->max_bucket_bytes_ << ", node.storeMinFreeMiB = "
+                 << cfg.node_store_min_free_mib() << ", node.storeMaxBytes = "
+                 << tree->max_store_bytes_;
 
     // The journal handle is open for the life of the store: a commit appends
     // through it, a checkpoint truncates it, and a start reads it back (8.2).
     tree->journal_ = Platform::instance().open_for_append(
         (std::filesystem::path(store_root) / "journal.dqvn").string());
+
+    // The space bounds of 7.3 and 16.6, checked before the recovery work so
+    // that a store below its free-space floor fails without writing anything at
+    // all.  The floor is complete already, since it is the filesystem's answer
+    // rather than the store's; the cap is only understated here, because the
+    // table the metadata array holds is still empty and the bucket files it
+    // accounts for have not been read yet, so this check can miss a store that
+    // is past its cap but never invents one.  The check below, after the
+    // recovery, judges the cap against the store's whole size.
+    tree->require_space_for_open();
 
     // A crashed checkpoint or compaction leaves its temp file in tmp/; it is
     // harmless, and this is where it is removed, once the lock above says no
@@ -1212,6 +1247,13 @@ HashTree::open(const std::string& store_root, const config::Config& cfg)
         tree->write_checkpoint();
     }
     tree->last_checkpoint_ = static_cast<uint64_t>(now());
+
+    // The space bounds once more, now that the table describes what is on disk:
+    // this is the check the byte cap needs, because store_bytes() counts the
+    // bucket files the metadata array accounts for and that array was empty
+    // above.  A store that passes both is opened; one that does not is refused
+    // here without having served anything.
+    tree->require_space_for_open();
 
     Log::info() << "HashTree: opened " << store_root << " | " << shard_text(tree->root_depth_,
                                                                           tree->shard_bitmask_,
@@ -2244,6 +2286,23 @@ void
 HashTree::insert_batch(const std::vector<Entry>& entries,
                        std::vector<InsertOutcome>& outcomes)
 {
+    // The store's own bounds (7.3, 16.6) come first, because they are the one
+    // condition that is about the store rather than about any entry in it, and
+    // before the outcomes are sized: a refused batch has no outcome per entry
+    // to report.  A violation refuses the whole batch with the protocol's pause
+    // error rather than marking each entry kRejected: nothing is wrong with the
+    // entries, the store cannot hold them yet, and the answer a client should
+    // get is "retry later" (DQ2, 13.3).  Measuring here rather than trusting an
+    // earlier measurement is what makes a store whose pressure has cleared
+    // accept the next submission, with no timer or operator action needed.
+    const SpaceState space = check_space();
+    if (space != SpaceState::kOk) {
+        Log::warn() << "HashTree: " << store_root_ << ": refusing a batch of "
+                    << plural(entries.size(), "entry", "entries") << ": " << space_bound_text();
+        throw ProtocolException(ERR_STORE_PAUSED,
+                                "the store is not accepting new entries: " + space_bound_text());
+    }
+
     outcomes.assign(entries.size(), InsertOutcome());
     Log::debug() << "HashTree: " << store_root_ << ": batch of "
                  << plural(entries.size(), "entry", "entries")
@@ -4363,6 +4422,132 @@ HashTree::stats() const
                  << out.bytes << " bytes, largest bucket " << out.max_bucket_entries
                  << " entries " << out.max_bucket_bytes << " bytes, epoch " << out.epoch;
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// The store's own bounds (7.3, 16.6)
+// ---------------------------------------------------------------------------
+
+void
+HashTree::require_space_for_open()
+{
+    // The fatal half of 7.3: measure the bounds and refuse the store when one
+    // is violated, with the same sentence a refusal quotes, so an operator
+    // reads the key, the value and the shortfall either way.  The two call
+    // sites in open() say why it runs where it does.
+    if (check_space() == SpaceState::kOk)
+        return;
+    throw std::runtime_error("HashTree: refusing to open the store at " + store_root_ + ": "
+                             + space_bound_text());
+}
+
+uint64_t
+HashTree::store_file_bytes(const char* name) const
+{
+    std::error_code error;
+    const std::uintmax_t size = std::filesystem::file_size(
+        (std::filesystem::path(store_root_) / name).string(), error);
+    if (error) {
+        // Not there, or not examinable.  Both count as nothing rather than
+        // failing the measurement: `meta.dqvn` and `nodes.dqvn` are absent on a
+        // fresh store, and a file this cannot read is a different fault from a
+        // full disk, reported by whatever operation touches it (see the header).
+        Log::trace() << "HashTree: " << store_root_ << ": cannot measure " << name << ": "
+                     << error.message();
+        return 0;
+    }
+    return static_cast<uint64_t>(size);
+}
+
+uint64_t
+HashTree::store_bytes() const
+{
+    uint64_t total = 0;
+    for (uint32_t bucket = 0; bucket < kBucketCount; ++bucket) {
+        const uint16_t id = static_cast<uint16_t>(bucket);
+        if (!in_shard(id))
+            continue;  // another shard's records are not this store's bytes (14.3)
+        total += meta_[bucket].byte_size;
+    }
+    // The journal by its file's length rather than journal_bytes_, which is the
+    // part a restart would replay: the bound is about the space the store
+    // occupies, and a torn tail occupies it until an append repairs it.
+    total += journal_ ? journal_->size() : 0;
+    total += store_file_bytes("nodes.dqvn");
+    total += store_file_bytes("meta.dqvn");
+    return total;
+}
+
+std::string
+HashTree::space_bound_text() const
+{
+    const SpaceReport& report = space_report_;
+    switch (report.state) {
+    case SpaceState::kBelowFreeFloor: {
+        // The state was reached by comparing the two, so the subtraction
+        // cannot go below zero.
+        const uint64_t shortfall = report.min_free_bytes - report.free_bytes;
+        return "node.storeMinFreeMiB is " + plural(report.min_free_bytes / (1024 * 1024), "MiB", "MiB")
+               + " (" + plural(report.min_free_bytes, "byte", "bytes")
+               + ") and the filesystem holding the store has "
+               + plural(report.free_bytes, "byte", "bytes") + " free, "
+               + plural(shortfall, "byte", "bytes") + " short of it";
+    }
+    case SpaceState::kPastByteCap: {
+        const uint64_t excess = report.store_bytes - report.max_store_bytes;
+        return "node.storeMaxBytes is " + plural(report.max_store_bytes, "byte", "bytes")
+               + " and the store holds " + plural(report.store_bytes, "byte", "bytes") + ", "
+               + plural(excess, "byte", "bytes") + " past it";
+    }
+    case SpaceState::kOk:
+        break;
+    }
+    return std::string();
+}
+
+HashTree::SpaceState
+HashTree::check_space()
+{
+    SpaceReport report;
+    report.min_free_bytes = min_free_bytes_;
+    report.max_store_bytes = max_store_bytes_;
+    // Both measurements are taken here rather than carried over from the last
+    // check: the whole point of the check is that either side can have changed
+    // since, which is how a store resumes by itself.  Either call throws
+    // std::runtime_error, and it is deliberately not caught here: a store that
+    // cannot measure its room must not report that it has any.
+    report.free_bytes = Platform::instance().free_space_bytes(store_root_);
+    report.store_bytes = store_bytes();
+
+    // The floor first: it is the bound that protects the whole filesystem, so
+    // when both are violated it is the one worth naming.
+    if (report.min_free_bytes != 0 && report.free_bytes < report.min_free_bytes)
+        report.state = SpaceState::kBelowFreeFloor;
+    else if (report.store_bytes >= report.max_store_bytes)
+        report.state = SpaceState::kPastByteCap;
+
+    // The report is in place before the log lines below, which read it through
+    // space_bound_text().
+    const SpaceState previous = space_report_.state;
+    space_report_ = report;
+
+    if (report.state != previous) {
+        if (report.state == SpaceState::kOk) {
+            Log::info() << "HashTree: " << store_root_ << ": the store is within its space bounds "
+                        << "again (" << report.free_bytes << " bytes free, " << report.store_bytes
+                        << " bytes stored, node.storeMinFreeMiB = "
+                        << (report.min_free_bytes / (1024 * 1024)) << ", node.storeMaxBytes = "
+                        << report.max_store_bytes << "); accepting new entries";
+        } else {
+            Log::error() << "HashTree: " << store_root_ << ": disk pressure: " << space_bound_text()
+                         << "; the store is not accepting new entries until this clears";
+        }
+    }
+    Log::trace() << "HashTree: " << store_root_ << ": space: " << report.free_bytes
+                 << " bytes free, " << report.store_bytes << " bytes stored, floor "
+                 << report.min_free_bytes << " bytes, cap " << report.max_store_bytes
+                 << " bytes: " << space_state_name(report.state);
+    return report.state;
 }
 
 } // namespace dqvn
