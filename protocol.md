@@ -117,7 +117,7 @@ node-to-node and not client-to-node.
 The connecting peer then should make the following requests:
 
 * nodeDiscoveryReq_v1 -- to learn about peers on the network
-* nodeSyncReq_v1 -- to synchronize peers (TBD, FIXME TODO)
+* submissionsSyncReq_v1 -- to synchronize submissions with the peer (below)
 
 After the responses to these requests are completed, then the two nodes should
 have the same state and be in sync.
@@ -222,12 +222,13 @@ consistent with it.  The rules apply to a frame a component receives and to one 
 * **Broadcast** (`qsoSubmission_v1`, `qsl_v1`, `callsignSigningKey_v1`): `dest` must be `*`.  A concrete `dest` would silently
   narrow the message to one recipient, so it is malformed and refused with `ERR_ID_INVALID`.
 * **One hop** (`nodeHello_v1`, `clientHello_v1`, `ping_v1`, `pong_v1`, `goodbye_v1`, `nodeDiscoveryReq_v1`,
-  `nodeDiscoveryResp_v1`, `subscribeReq_v1`, `subscribeResp_v1`): `dest` must name the component the message
+  `nodeDiscoveryResp_v1`, `subscribeReq_v1`, `subscribeResp_v1`, `submissionsSyncReq_v1`,
+  `submissionsSyncResp_v1`): `dest` must name the component the message
   is addressed to.  A one-hop message received by a component other than the one it names is refused with
   `ERR_ID_INVALID`, and one must not be sent with `dest` `*`.  The one exception is a hello: a listening node
   sends its hello on accept before it has read the peer's hello, so it does not know the peer's id yet and
   uses `*`.
-* **Source route** (`error_v1`, future): `dest` names the final recipient, which may be a node or a client,
+* **Source route** (`error_v1`, `qsoSubmissionAck_v1`; future): `dest` names the final recipient, which may be a node or a client,
   and must not be `*`.  When `sourceRoute` is non-empty:
   * the first entry is the current hop, the following entries are the remaining hops in order, and the last
     entry must equal `dest`;
@@ -283,6 +284,22 @@ A repeated key within the same object is therefore a protocol error
 (`ERR_DUPE_JSON_KEY`), and the recipient must not act on the frame.  The same
 key name in two *different* objects -- two array elements, or the header and the
 payload -- is not a repeat and is legal.
+
+### Message types by connection kind
+
+A message type may be valid on only one kind of connection, because the two kinds
+carry different traffic.  A frame of such a type that arrives on the other kind is
+refused with `ERR_UNEXPECTED_MSG_TYPE` (206) and is not acted on.
+
+* **Node to node only** (`submissionsSyncReq_v1`, `submissionsSyncResp_v1`): sync is a
+  node-to-node session, so a client connection neither sends nor receives them.
+* **Client to node only** (`subscribeReq_v1`, `subscribeResp_v1`): a subscription belongs to
+  a client, and a node does not subscribe to QSL notices.
+
+Every other type is valid on either connection, subject to its routing semantics.
+The two hellos are not classified here: a listening node sends `nodeHello_v1` on
+accept, before it knows which kind of peer it has, and the peer's own hello
+settles that.
 
 ## Node Hello `nodeHello_v1` payload
 
@@ -687,6 +704,192 @@ sent by `callsignSigningKey_v1` messages (above).
 }
 ```
 
+A submission is stored by the nodes serving its shard, and each of them
+acknowledges it with `qsoSubmissionAck_v1` (below).  A node whose shard does not
+hold the `matchHash` relays the frame like any other broadcast and neither stores
+it nor acknowledges it.
+
+The signature is of the future decrypted plaintext, so it cannot be verified at
+submission time.  The node only checks the structure of the submission and that
+it's not a duplicate.
+
+## QSO Submission Ack `qsoSubmissionAck_v1` payload
+
+Semantics: source route, sent by each node that accepts a `qsoSubmission_v1`
+frame, addressed back to the submitting client.  One frame produces one ack
+from every node that accepts it, so a three-bucket contact produces three acks
+per node.
+
+An ack means the record was accepted: it was handed to the store.  It does not
+imply a guarantee of successful storage.  Any dropped submissions can be
+synchronized from peers as needed.
+
+If rejected, an `error_v1` is sent in response.
+
+The one exception is a repeat of a record already stored, which is answered
+with a `NACK`, `Duplicate` ack, so a client that has nothing to retry knows the
+record is already there.
+
+A node outside the submission's shard relays the frame and sends no ack.  A client
+waits for the first successful ack and keeps a record of every ack it receives.
+
+```jsonc
+{
+  "inResponseTo": "<msgId of the qsoSubmission_v1 frame>",
+  "matchHash": "q9zCHTV9HegMCTI98NkjzJIpG3KQtSA5eq1x8PdrEkQ",  // from the submission
+  "state": "ACK",            // ACK | NACK; extensible token, not a boolean
+  "status": "Success",       // Success | Duplicate; extensible token, not a boolean
+  "highestRevision": 1,      // when NACK Duplicate: need a revision greater than this
+  "storedAt": 1745942400
+}
+```
+
+| Field             | Required| Meaning |
+|-------------------|---------|---------|
+| `inResponseTo`    | yes     | The `msgId` of the `qsoSubmission_v1` frame this answers. |
+| `matchHash`       | yes     | Echo of the submission's `matchHash`, so a client awaiting three acks can attribute each one to its frame. |
+| `state`           | yes     | `ACK` for an accepted frame, `NACK` for a refused one. |
+| `status`          | yes     | `Success` for a newly stored frame, `Duplicate` for a repeat of a record already stored. |
+| `highestRevision` | if dupe | The highest revision already stored for the submission's `(matchHash, publicKeyFingerprint)` pair; a further submission must carry a greater revision.  Absent otherwise. |
+| `storedAt`        | yes     | Unix time the node stored the record: the receipt time of the record for an ack, the stored record's time for a duplicate.  The node's own time, not the submission's `issuedAt`. |
+
+* The two pairs this version defines are `ACK`/`Success` and `NACK`/`Duplicate`.
+  An `ACK` reporting `Duplicate`, or a `NACK` reporting `Success` is not valid.
+  A `state` or `status` a receiver does not know must not be read as acceptance.
+* A duplicate NACK must carry `highestRevision`, so the client can tell whether a
+  re-send could ever be accepted.
+
+## Submissions sync request `submissionsSyncReq_v1` payload
+
+Semantics: one hop, node to node only, sent only to a node that advertises the
+same shard (same `shardBitmask`, `shardValue` and `rootDepth`) and never relayed.
+A request naming a shard the responder does not serve is `ERR_SYNC_UNAVAILABLE`.
+One request and response pair can carry each phase of a sync session -- root
+probe, level comparison, entry fetch and the per-bucket summary -- so a session
+is a stream of small frames.
+
+* `syncType` decides which body is present and what the responder does:
+  * `probe` is the cheap check: the responder compares `rootHash` and answers
+    `inSync`.  It is sent after a local commit that changes the root, and on
+    reconnect, so a quiet store costs nothing.
+  * `compare` is the descent: the responder answers the children the requester
+    lacks, and recomputes `span` from its own record count rather than trusting
+    the request, refusing a mismatch with `ERR_SYNC_RANGE_INVALID`.
+  * `fetch` streams entries in bucket order and then entry id order, so a
+    dropped connection resumes from `cursor` without a repeat or a gap.
+  * `summary` reports a count and a leaf digest per bucket
+
+```jsonc
+{
+  "rootDepth": 0,              // required, 0..16: popcount(shardBitmask)
+  "shardBitmask": 0,           // required, u16: same encoding as nodeHello/discovery
+  "shardValue": 0,             // required, u16: the high bits this node serves
+  "syncType": "probe",         // required: probe | compare | fetch | summary
+  "rootEpoch": 184467,         // required, u64: epoch of the requester's applied root
+  "rootHash": "<base64 32B>",  // required for probe/compare; absent otherwise
+  "treeSizeRecords": 1000000,  // required, u64: records in the requester's shard
+
+  "compare": {                 // required iff syncType == "compare"
+    "level": 4,                // required, rootDepth..16: node whose children are compared
+    "span": 6,                 // required, 0..min(6, 16-level): children below level
+    "children": [ 2, 5, 63 ]   // required: indexes of the requester's non-empty children
+  },
+
+  "fetch": {                   // required iff syncType == "fetch"
+    "bucketStart": 4096,       // required, u16: first bucket id in the range
+    "bucketEnd": 4607,         // required, u16: last bucket id, inclusive
+    "cursor": "<opaque>"       // optional: absent on the first request of a range
+  },
+
+  "summary": {                 // required iff syncType == "summary"
+    "bucketStart": 0,          // required, u16
+    "bucketEnd": 65535         // required, u16, inclusive
+  },
+
+  "maxRecords": 512,           // optional, u32: response record budget, default syncMaxRecords
+  "maxBytes": 262144           // optional, u32: response byte budget, default syncMaxBytes
+}
+```
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `rootDepth`       | yes | Depth of the requester's shard root; must equal `popcount(shardBitmask)`. |
+| `shardBitmask`    | yes | The shard the requester serves, in the discovery encoding. |
+| `shardValue`      | yes | The value of those bits.  Must match the responder's, or `ERR_SYNC_UNAVAILABLE`. |
+| `syncType`        | yes | Which body is present and what the responder does. |
+| `rootEpoch`       | yes | The requester's checkpoint epoch; used for logs and loop detection, never for correctness. |
+| `rootHash`        | probe/compare | The requester's root over its shard. |
+| `treeSizeRecords` | yes | Used to derive and check `span` and to size limits; not compared for equality. |
+| `compare.level`   | compare | The node whose `2^span` descendants are compared. |
+| `compare.span`    | compare | Levels reported at once; capped by the responder at `16 - level`. |
+| `compare.children`| compare | Ascending indexes of the requester's non-empty children under that node. |
+| `fetch.bucketStart` / `bucketEnd` | fetch | Range of bucket ids to stream, inclusive of both ends. |
+| `fetch.cursor`    | fetch | Opaque continuation from a previous `nextCursor`; absent on the first call. |
+| `summary.bucketStart` / `bucketEnd` | summary | Range whose per-bucket counts and digests are wanted. |
+| `maxRecords`      | no | Response record budget; the responder clamps it to its own configured maximum. |
+| `maxBytes`        | no | Response byte budget; clamped to leave room for the frame header. |
+
+## Submissions sync response `submissionsSyncResp_v1` payload
+
+Semantics: one hop, node to node only, the response to a `submissionsSyncReq_v1`
+in the same session.  At most one of `records`, `childHashes` and `summaries` is
+present, and the echoed `syncType` says which.  Every response carries the
+responder's shard identity and root, so the requester can check each round.  A
+response must fit one frame, so `maxBytes` is clamped to leave room for the
+frame header whatever the request asks.
+
+`records` are full entry lines, exactly as the store writes them, whose `msg` is
+the signed core of the frame with the mutable relay fields stripped.  The receiver
+writes its own `submitted`: the sender's value is advisory, because the field
+means *this* node's receipt time.  A record that arrives by sync is inserted
+locally and is never relayed.
+
+The responder emits at least one entry when one exists even if that entry alone
+exceeds `maxBytes`, so a large record cannot wedge the walk.  An empty `records`
+array with a `nextCursor` means "continue"; an empty one with no cursor means the
+range was genuinely empty, which the requester can act on because the tree commits
+to emptiness.
+
+```jsonc
+{
+  "syncType": "probe",         // required: echoes the request
+  "inSync": false,             // required for probe; absent otherwise
+  "rootDepth": 0,              // required: responder's shard root
+  "shardBitmask": 0,           // required
+  "shardValue": 0,             // required
+  "rootHash": "<b64 32B>",     // required: responder's root at rootDepth
+  "rootEpoch": 184467,         // required: responder's applied epoch
+
+  "records": [                 // fetch: full entry lines, exactly as stored
+    { "hash": "a12f...", "submitted": 1765000000, "msg": { } }
+  ],
+
+  "childHashes": [             // compare: the children the requester lacks
+    { "index": 2, "hash": "<b64 32B>" }
+  ],
+
+  "summaries": [               // summary: per-bucket counts and digests
+    { "bucket": 4096, "count": 3, "leafDigest": "<b64 32B>" }
+  ],
+
+  "nextCursor": "<opaque>",    // optional: continuation for the next fetch; absent when done
+  "maxRecords": 512,           // optional: what the responder applied, for logs
+  "maxBytes": 262144           // optional: idem
+}
+```
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `syncType`    | yes   | Echoes the request so the requester knows which body is present. |
+| `inSync`      | probe | True only if the roots, cutoffs and policy digests all match. |
+| `rootDepth`, `shardBitmask`, `shardValue` | yes | The responder's shard identity, checked against the request. |
+| `rootHash`    | yes   | The responder's root at `rootDepth`. |
+| `rootEpoch`   | yes   | The responder's applied epoch at the moment the body was built. |
+| `records`     | fetch | Full stored entries, `msg` stripped to the signed core. |
+| `childHashes` | compare | Ascending indexes and 32-byte node values for the children the requester lacks. |
+| `summaries`   | summary | Per-bucket `count` and `leafDigest`, in ascending bucket order. |
+| `nextCursor`  | fetch   | Continuation token; absent means the requested range is exhausted. |
+| `maxRecords`, `maxBytes` | no | What the responder actually applied, so a requester can adapt its next request. |
 
 ## QSL notice `qsl_v1` payload
 

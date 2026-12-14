@@ -1282,7 +1282,7 @@ These are the "stable snapshot" requirements that distributed Merkle-diff design
 TigerBeetle's state sync) emphasize as more important than the hash function itself: a phantom
 from a shifting snapshot is the main way a diff protocol loops or misses a key.
 
-## 13. Synchronization messages (proposed for `protocol.md`)
+## 13. Synchronization messages (normative text in `protocol.md`)
 
 Two message types, a request and a response, carry every phase of section 12: root probe, level
 comparison, leaf fetch and the per-bucket summary. One pair rather than one per phase keeps a
@@ -1293,11 +1293,13 @@ the sending node. They are never relayed: a node outside the shard neither recei
 forwards them. A request that names a shard the responder does not serve is answered with
 `ERR_SYNC_UNAVAILABLE`, not relayed and not rejected as malformed.
 
-Both types must be added to the list under **one hop** in `protocol.md` "Routing semantics and
-`dest`", and to the list of message types valid only on a node-to-node connection; a client
-connection sends neither and receives neither. The two submission-validation errors are 207 and
-208 in the 200 block. The sync errors that describe the request are 209 and 210 there; the
-responder's internal and resource states are 302-305 in the 300 block.
+Both types are on the **one hop** list in `protocol.md` "Routing semantics and `dest`", and on
+the node-to-node-only list in "Message types by connection kind"; a client connection sends
+neither and receives neither. The sections and field tables below are also in `protocol.md`,
+which is the normative copy; this section keeps them beside the design they implement. The two
+submission-validation errors are 207 and 208 in the 200 block. The sync errors that describe
+the request are 209 and 210 there; the responder's internal and resource states are 302-305 in
+the 300 block.
 
 Fields marked **M8/M14** are absent until the eviction and disqualification work of section 16
 lands. In M5 the fields are omitted, the responder treats them as absent, and both sides use

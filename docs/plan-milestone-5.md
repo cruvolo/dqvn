@@ -881,20 +881,20 @@ alongside T16/T17.
 
 | Id | Task | Depends | Size |
 |----|------|---------|------|
-| T23 | `protocol.md`: ack and sync sections, routing, error table | DQ1, DQ2, DQ6, DQ7, DQ12, DQ17, T20 | M |
+| T23 | `protocol.md`: ack and sync sections, routing, error table | DQ1, DQ2, DQ6, DQ7, DQ12, DQ17, T20 | M -- DONE |
 | T24 | `docs/hash-storage.md`: rewrite as an implementation spec | DQ3, DQ4, DQ5, DQ9 | M -- DONE |
 | T41 | `proposal.md` Part 4 and `protocol.md`: match-string and payload format | DQ15, T39 | S |
 | T43 | Audit handler ownership; move `subscribeReq`/`Resp` to application handlers | T22 | M |
 
-T23 -- new sections for `qsoSubmissionAck_v1`, `submissionsSyncReq_v1` and
-`submissionsSyncResp_v1` in the same style as the existing ones (semantics line,
-JSON schema with comments, required/optional field table), the new error numbers,
-and the rules from DQ12.  Add both sync types to the **one hop** list under
-"Routing semantics and `dest`" and to the node-to-node-only list.  Also record
-the `qsoSubmission_v1` name (DQ1), the DQ8 note that the node cannot verify the
-callsign signature at submission time, and the DQ17 rule that a submission for
-another shard is relayed and not stored or acked.  The field tables are drafted
-in `docs/hash-storage.md` section 13 and can be merged as written.
+T23 -- DONE.  `protocol.md` now carries the ack and both sync sections in the
+existing style (semantics line, JSON schema with comments, required/optional
+field table), the ack added to the **source route** list, both sync types to the
+**one hop** list, and a new "Message types by connection kind" list holding the
+sync pair as node-to-node only.  The error numbers were already in the table
+from T20, and the sections record the DQ8 submit-time validation limit, the DQ17
+shard relay rule and the DQ12 ack and no-re-flood rules.  The field tables of
+`docs/hash-storage.md` section 13 are merged as written, and that section now
+points at `protocol.md` as the normative copy.
 
 T24 -- DONE.  `docs/hash-storage.md` is now the implementation spec: tree
 geometry, hashing, bucket and entry format, entry identity and the time
