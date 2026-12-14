@@ -257,9 +257,13 @@ in `docs/m5-decisions.md` as "DQ4".  The points the implementer needs:
   storing node's receipt time, and `msg` is the *signed core* of the frame
   (`msgId`, `msgType`, `src`, `dest`, `issuedAt`, `expiresAt`, `nonce`,
   `payload`, `signature`) with the mutable relay fields stripped.
-- **Entry id:** SHA-256 over `match_hash || revision || fingerprint || keypart ||
-  payload_signature`.  The signature signs the plaintext award payload, so it is
-  stable across re-encryption; the frame header and ciphertext are excluded.
+- **Entry id:** SHA-256 over the domain string `"dqvn-entry-v1"`, a `0x00` type
+  byte, `match_hash`, the revision as a big-endian u64, `fingerprint`, `keypart`
+  and `payload_signature`, in that order; section 6.1 of `docs/hash-storage.md`
+  gives the byte-exact input.  The domain string and type byte are what separate
+  the id from any other hash built from the same fields.  The signature signs the
+  plaintext award payload, so the id is stable across re-encryption; the frame
+  header and ciphertext are excluded.
 - **Time register:** the stored copy of an id is the frame with the greatest
   signed `issuedAt`; the leaf digest commits to `(entry id, stored time)`.  This
   is what makes eviction convergent.

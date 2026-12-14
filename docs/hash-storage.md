@@ -46,12 +46,13 @@ range scanning) is confined to places that cannot change the observable set of r
   lists the plan changes that this redesign implies, for the user to review.
 - `docs/m5-decisions.md` DQ4 is the decision that this document answers, and DQ3 (no fsync
   in the submit path) and DQ9 (the disk-space guard) are assumed as stated there. DQ5 chose
-  storage inline on the io_context; this format needs a single mutator, and section 19.1 puts
-  a bounded worker queue in front of that mutator so a bucket open or compaction does not
-  stall the loop, while noting the format is unchanged if DQ5 is revisited. DQ6 (sync
-  ordering) and DQ12 (re-flood rules) are assumed but *changed*: the Merkle comparison
-  replaces the count-only summary for finding gaps, and eviction and disqualification add
-  certificate and tombstone exchange. Section 24 lists all of it.
+  storage inline on the io_context; this format needs a single mutator, and under DQ5 the io
+  thread is it, so a bucket open or a compaction costs the loop the latency section 10 sizes
+  rather than stalling a queue. Section 19.1 notes that the format is unchanged if a worker
+  with a bounded queue is put in front of the mutator later. DQ6 (sync ordering) and DQ12
+  (re-flood rules) are assumed but *changed*: the Merkle comparison replaces the count-only
+  summary for finding gaps, and eviction and disqualification add certificate and tombstone
+  exchange. Section 24 lists all of it.
 - Storage code is `lib/include/HashTree.h` and `lib/src/HashTree.cpp`, LGPLv3 only, with
   OS-specific file operations behind `Platform` as `CLAUDE.md` requires. This document is
   the implementation spec for that task (T16 in the milestone plan, reshaped).
@@ -805,9 +806,11 @@ Held at every point where the store is quiescent:
    `rootDepth`.
 4. No entry appears twice in a bucket under the same entry id.
 
-Invariants 1 and 2 are checked on checkpoint write (cheap: 4 MiB of hashing) and by
-`store-verify`. Invariant 4 is enforced by the insert path (section 9.4) and re-checked by
-`verify --deep`.
+Invariant 2 is checked on every checkpoint write (cheap: 4 MiB of hashing) and by `store-verify`,
+which recomputes the interior nodes from the leaf digests the node table already holds.
+Invariant 1 is a statement about the bucket files, so it is checked by `store-verify --deep`,
+which reads every bucket. Invariant 4 is enforced by the insert path (section 9.4) and re-checked
+by `verify --deep`.
 
 ## 9. Operations
 
@@ -906,7 +909,7 @@ void append(const Entry& entry, InsertOutcome& outcome);
    other insertion. Same-shard check: if the match hash falls outside this node's shard, throw
    (9.3) rather than treating it as a store error.
 4. Take `flock(LOCK_EX)` on the bucket file. (The writer lock in the store root is already held
-   by the worker; the per-bucket lock serializes an append against a second cooperating
+   by the mutator; the per-bucket lock serializes an append against a second cooperating
    process and against a compaction of the same bucket.)
 5. If the file is non-empty and its last byte is not LF, truncate back to the last LF and log
    a repaired-tail warning with the number of bytes discarded. This is the DQ4 repair rule and
@@ -1440,7 +1443,7 @@ has not negotiated the feature is answered with `ERR_BAD_FIELD`.
 | 302 | `ERR_SYNC_BUSY` | responder is mid-checkpoint or compaction; retry |
 | 303 | `ERR_SYNC_DIVERGED` | no progress in three rounds; hashes do not match data |
 | 304 | `ERR_BUCKET_FULL` | per-bucket entry cap reached; submission refused |
-| 305 | `ERR_STORE_PAUSED` | node is quiesced for maintenance; retry later (22) |
+| 305 | `ERR_STORE_PAUSED` | store is paused for maintenance or disk pressure; retry later (7.3, 22) |
 
 There is no shard-mismatch error. A `qsoSubmission_v1` for another shard is valid and is
 relayed; the receiving node simply does not store it (14.3). The only mismatch a sync message
@@ -1824,9 +1827,9 @@ rolling file.
 ## 17. API surface
 
 `lib/include/HashTree.h`, LGPLv3 only. All functions are called from the single store
-mutator per 19.1 (a worker thread in the plan's reading of DQ5); the node marshals asynchronous
-requests into it. No function takes a lock internally that the mutator does not already hold,
-and the header says so.
+mutator per 19.1, which under DQ5 is the node's io_context thread; the node marshals
+asynchronous requests into it. No function takes a lock internally that the mutator does not
+already hold, and the header says so.
 
 ```cpp
 class HashTree
@@ -2022,15 +2025,17 @@ benefit; section 5.2 says the same.
 ### 19.1 Threading
 
 - One store mutator owns everything mutable: the node table, the bucket index cache, the
-  journal file, the open bucket handles. In the plan's reading of DQ5 this is a dedicated
-  worker with a bounded queue in front, so a blocking bucket open or compaction does not stall
-  the io_context; the code may equally run it inline if DQ5 is revisited. What matters for the
-  format is exactly one mutator, which is what makes the "no lock in the header" claim of
-  section 17 true.
+  journal file, the open bucket handles. DQ5 decided that this mutator is the node's
+  io_context thread, inline: there is no store worker and no completion plumbing in M5, so a
+  blocking bucket open or a compaction costs the loop the latency section 10 sizes rather than
+  stalling a queue. A later milestone may put a dedicated worker with a bounded queue in front
+  of the mutator; the format does not change if it does, because what matters for the format
+  is exactly one mutator, which is what makes the "no lock in the header" claim of section 17
+  true.
 - The format requires a single mutator and no per-commit fsync (8.2); both are about ordering
-  and where code runs, not about bytes on disk. If DQ5 is revisited and storage moves fully
-  inline on the io_context, the format and every recovery rule here are unchanged; only the
-  latency of a blocking open or a compaction moves onto the io thread.
+  and where code runs, not about bytes on disk. If DQ5 is revisited and storage moves to a
+  worker thread, the format and every recovery rule here are unchanged; only the latency of a
+  blocking open or a compaction moves off the io thread.
 - A separate `flock(LOCK_EX)` on `writer.lock` makes a second *process* fail to open the
   store rather than corrupt it. The error is legible and fatal. The mutator holds it while the
   node is active and releases it only while quiesced for `store-export` (22.1). The channel's
@@ -2333,7 +2338,7 @@ recorded state stale in a way only a re-check can clear.
   entries not evicted by the applied cutoff and not disqualified). This is the test that
   catches an incremental-update bug the targeted cases miss.
 - **Sequence fuzz.** Random operations, random reopen points, random crash injection between
-  every two write operations (a seam in the store's IO wrapper that can abort the worker at a
+  every two write operations (a seam in the store's IO wrapper that can abort the mutator at a
   chosen point), asserting recovery to a root the model agrees with once the durability rule
   of 9.4 is applied: an entry whose commit returned must survive, one whose commit did not
   returned may legitimately be absent or present. The crash matrix of 19.2 is the seed list;
@@ -2365,7 +2370,7 @@ that act on a running node go through the control channel of 22.1; `store-import
 | Command | Mode | Notes |
 |---|---|---|
 | `store-info` | online | Reads `meta.dqvn`, checkpoint and directory stats; may be seconds stale |
-| `store-verify [--deep]` | online | Recomputes leaves and path; `--deep` reads every bucket |
+| `store-verify [--deep]` | online | Recomputes the path from the table's leaves; `--deep` reads every bucket |
 | `store-compact [--bucket ...]` | online | Queued on the store mutator like an append |
 | `store-evict --older-than-days N` | online | M8/M14: publishes a certificate (16.2), recomputes leaves |
 | `store-export PATH` | **quiesced** | The only consistent-snapshot format; see 22.1 |
