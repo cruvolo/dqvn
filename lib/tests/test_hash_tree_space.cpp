@@ -62,17 +62,20 @@ const char* const kFreeSpaceVariable = "DQVN_TEST_FREE_SPACE_BYTES";
 // anything a test store holds, so it never binds.
 const int kLooseCapMib = 1024;
 
-// The smallest cap the configuration allows, `node.storeMaxMiB` of 1 MiB, which
-// is what a test that wants the cap to bind sets, in both the MiB the key is
-// stated in and the bytes the store compares in.
-const int kCapMib = 1;
+// The cap a test sets when it wants the cap to bind: 3 MiB, the smallest cap
+// above the checkpoint every open leaves behind (about 2 MiB at depth 16; 8.2),
+// because the cap is judged against the store's whole on-disk size.  A cap below
+// the checkpoint is a store that refuses to open rather than one that pauses,
+// which is A3's case; A5 and A6 are the pause, and they need a store that opens.
+const int kCapMib = 3;
 const std::uint64_t kCapBytes = static_cast<std::uint64_t>(kCapMib) * 1024 * 1024;
 
 // An upper bound on the entries one fill stores, so that a fill whose target the
 // store cannot reach fails the calling test's own assertion rather than looping
 // here.  A line comes to about a kilobyte, which the journal and the bucket file
-// each hold a copy of, so the largest fill here -- twice the 1 MiB cap -- takes
-// a couple of thousand of them.
+// each hold a copy of, so the largest fill here -- twice the 3 MiB cap, of which
+// the store's own checkpoint is the first 2 MiB -- takes about four and a half
+// thousand of them.
 const std::uint32_t kFillLimit = 8192;
 
 // The free-space override, in force for the life of the object and put back
@@ -325,7 +328,10 @@ HashTreeSpaceSuite::testStoreBytesCountsTheWholeStore()
 {
     const FreeSpaceOverride free_space(kPlentyOfFreeSpace);
     std::unique_ptr<dqvn::HashTree> tree = open_store(kLooseCapMib);
-    const std::vector<dqvn::Entry> stored = fill_to(tree, 3000);
+    // The store holds the checkpoint of its own empty table from the first open
+    // (8.2), so the fill is stated as a few kilobytes of records on top of what
+    // the open already left rather than as an absolute size.
+    const std::vector<dqvn::Entry> stored = fill_to(tree, tree->store_bytes() + 3000);
     CPPUNIT_ASSERT(!stored.empty());
 
     // What the store counts: the bucket lines it holds, the journal a restart
@@ -394,17 +400,19 @@ HashTreeSpaceSuite::testRefusesToOpenBelowTheFreeFloor()
 
 // A store already past its cap does not open either (7.3): the fatal half of
 // the rule, and the one that would otherwise let a node run every write of a
-// store it cannot add to.
+// store it cannot add to.  Two shapes of store are over their cap: one whose
+// records put it there, and one that holds nothing but the checkpoint an open
+// leaves behind (8.2), which is what a cap below the checkpoint's own size
+// produces.
 void
 HashTreeSpaceSuite::testRefusesToOpenPastTheSizeCap()
 {
     const FreeSpaceOverride free_space(kPlentyOfFreeSpace);
-    // A store filled to twice the smallest cap the configuration allows, 1 MiB,
-    // under a cap that does not bind, and then reopened under the 1 MiB one.  It
-    // was never checkpointed, so the reopen reads the bucket files and takes a
-    // checkpoint, and the size it judges the cap against is the store's whole
-    // on-disk size -- the bucket files and that checkpoint, over the cap on the
-    // bucket files alone.
+    // A store filled to twice the cap under a cap that does not bind, and then
+    // reopened under the binding one.  The cap is judged against the store's
+    // whole on-disk size, which is the bucket files, the journal, the checkpoint
+    // an open leaves behind and `meta.dqvn` (7.3, 8.2), so the fill aims at twice
+    // the cap in total.
     {
         std::unique_ptr<dqvn::HashTree> tree = open_store(kLooseCapMib);
         const std::vector<dqvn::Entry> stored = fill_to(tree, 2 * kCapBytes);
@@ -422,10 +430,39 @@ HashTreeSpaceSuite::testRefusesToOpenPastTheSizeCap()
         // the store holds is measured from its files rather than from the
         // store's own accounting, so a size the store under-reported would not
         // satisfy this.
-        CPPUNIT_ASSERT(text.find("1 MiB (1048576 bytes)") != std::string::npos);
+        CPPUNIT_ASSERT(text.find("3 MiB (3145728 bytes)") != std::string::npos);
         CPPUNIT_ASSERT(text.find(std::to_string(directory_bytes(store_root()) - kCapBytes)) !=
                        std::string::npos);
     }
+
+    // The smallest cap the configuration allows, 1 MiB, under a store that has
+    // never held a record: the checkpoint the open writes is itself past the cap,
+    // so the store refuses to open rather than opening and pausing for good,
+    // because nothing reclaims the checkpoint's own bytes (7.3).
+    const fs::path empty_root = dir_->path() / "empty";
+    std::unique_ptr<dqvn::config::Config> tight = make_config(dir_->path());
+    tight->set_node_store_max_mib(1);
+    tight->set_node_store_min_free_mib(0);
+    try {
+        (void)dqvn::HashTree::open(empty_root.string(), *tight);
+        CPPUNIT_ASSERT_MESSAGE("a cap below the checkpoint must not open", false);
+    } catch (const std::runtime_error& e) {
+        const std::string text = e.what();
+        CPPUNIT_ASSERT(text.find("node.storeMaxMiB") != std::string::npos);
+        CPPUNIT_ASSERT(text.find("1 MiB (1048576 bytes)") != std::string::npos);
+    }
+    // The file it was judged against is the checkpoint of the empty tree, and it
+    // and `meta.dqvn` are all the store holds: the header, every interior node, no
+    // bucket row and the CRC (8.2).  A store that held records too would be the
+    // case above rather than this one.
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(8 + 4 + 4 + 4 + 2 + 2 + 8 + 8 +
+                                       (dqvn::HashTree::kValueCount - dqvn::HashTree::kBucketCount) *
+                                           dqvn::Hash256::kSize +
+                                       8 + 4),
+                         file_bytes(empty_root, "nodes.dqvn"));
+    CPPUNIT_ASSERT_EQUAL(file_bytes(empty_root, "meta.dqvn") +
+                             file_bytes(empty_root, "nodes.dqvn"),
+                         directory_bytes(empty_root));
 }
 
 void

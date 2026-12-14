@@ -590,10 +590,10 @@ read from `msg`, local facts are only ever `submitted`, and no record comparison
   peer would see in
   discovery (16.6) is **M8/M14**: it needs a field the protocol does not carry yet, which is why
   the enforcement is a refusal and a log line here rather than a new message.
-  An operator setting `node.storeMaxMiB` should keep it clear of the checkpoint, which is
-  about 5 MiB at depth 16 (18): a cap below that is a store that goes past it as soon as its
-  first checkpoint lands and then pauses for good, because nothing reclaims the checkpoint's
-  own bytes.
+  An operator setting `node.storeMaxMiB` should keep it clear of the checkpoint, because a
+  store holds one from its first open and nothing reclaims the checkpoint's own bytes: a cap
+  below the checkpoint's size is a store that refuses to open, since the checkpoint the open
+  writes puts it past the cap before it holds a single record (8.2, 18).
 
 ## 8. In-memory model and consistency with disk
 
@@ -2194,12 +2194,15 @@ O4 and O9 are the assertions that a naive "one entry per bucket" store would fai
 | C9 | Bucket file shortened | Size check marks it damaged, not shorter-but-valid |
 | C10 | Compaction journal | Seal and `committedBytes` match; second replay is a no-op |
 | C11 | Policy replay | Both files replay to the same cutoff and digest |
+| C12 | First start | An open with no checkpoint to load leaves one; the next start reads it, not a rescan |
 
 C4 catches the ordering bug in both directions: a committed append that was lost, and a
 present append whose commit was lost. C9 proves the baseline check earns its keep; E5 proves
 the empty-leaf constant does. C2 and C3 together prove a crash cannot merge two records into
 one unparseable line, the failure mode the previous version of this file noted against
-itself. C10 and C11 cover the new second journal shape and the policy files.
+itself. C10 and C11 cover the new second journal shape and the policy files. C12 is the rule
+of 8.2 that an open which loaded no checkpoint writes one, which is what a first start on an
+empty root does (gh issue #46).
 
 ### 21.4 Deletion and eviction (`test_hash_tree_evict.cpp`) -- E4 and E6 are M5, the rest M8/M14
 
@@ -2300,7 +2303,7 @@ arranged in CI, so the floor's cases use the `DQVN_TEST_FREE_SPACE_BYTES` overri
 |---|---|---|
 | A1 | Store size | `store_bytes()` is the buckets plus the journal, checkpoint and metadata files |
 | A2 | Below the floor at open | `open()` throws naming `storeMinFreeMiB` and the shortfall; floor 0 opens it |
-| A3 | Past the cap at open | `open()` throws naming `storeMaxMiB` and what the store holds |
+| A3 | Past the cap at open | `open()` throws naming `storeMaxMiB` and what it holds, records or not |
 | A4 | Within both bounds | The report carries both measurements and both values, not re-derived ones |
 | A5 | Past the cap while running | The next entry and the next batch are refused `ERR_STORE_PAUSED` |
 | A6 | Resume without a timer | An erasure under the cap lets the next entry in: the entry path re-checks |
@@ -2308,9 +2311,12 @@ arranged in CI, so the floor's cases use the `DQVN_TEST_FREE_SPACE_BYTES` overri
 | A8 | Guard notices the clearing | The timer turns a stale state back to `Ok`; the store accepts again |
 
 A2 and A3 are the fatal half, and the floor-0 case in A2 is what makes A2 a test of the floor
-rather than of the override. A5 and A6 together are the pause and the resume: the point of the
-rule is that the store stops writing and starts again by itself. A8 is the one case that proves
-the timer, by leaving the recorded state stale in a way only a re-check can clear.
+rather than of the override. A3 is taken twice because a store can be past its cap with no
+records in it at all: a cap below the checkpoint an open writes leaves a store that holds
+nothing but that file, and it refuses to open rather than opening and pausing for good. A5 and
+A6 together are the pause and the resume: the point of the rule is that the store stops
+writing and starts again by itself. A8 is the one case that proves the timer, by leaving the
+recorded state stale in a way only a re-check can clear.
 
 ### 21.9 Property and fuzz testing
 

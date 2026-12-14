@@ -357,16 +357,19 @@ namespace dqvn
         // length disagrees with the table.  With no checkpoint to read, or one
         // that cannot be read, the journal has nothing to attach to and the
         // table has to be rebuilt from every bucket file (the full rescan of
-        // 8.3, which is the fallback rather than the rule); the rebuilt table is
-        // then checkpointed so the next start does not repeat the scan.  A
-        // bucket that is rebuilt or replayed from a file is marked dirty, so the
-        // checkpoint that next names it fsyncs it first.  A bucket whose file
-        // cannot be read or parsed is marked damaged and counted; nothing is
-        // repaired or rewritten by an open beyond the checkpoint and the journal
-        // truncation above.  Throws std::runtime_error when the root cannot be
-        // created, `meta.dqvn` cannot be read or names a format this build does
-        // not implement, another process holds `writer.lock` (19.1), or a file
-        // of the store cannot be read or written.
+        // 8.3, which is the fallback rather than the rule).  A table that was
+        // rebuilt, or an open that loaded no checkpoint at all, is checkpointed
+        // before the open returns (8.2), so a store that lost its derived files
+        // pays the scan once rather than on every start and a first start on an
+        // empty root leaves one behind.  A bucket that is rebuilt or replayed
+        // from a file is marked dirty, so the checkpoint that next names it
+        // fsyncs it first.  A bucket whose file cannot be read or parsed is
+        // marked damaged and counted; nothing is repaired or rewritten by an
+        // open beyond the checkpoint and the journal truncation above.  Throws
+        // std::runtime_error when the root cannot be created, `meta.dqvn` cannot
+        // be read or names a format this build does not implement, another
+        // process holds `writer.lock` (19.1), or a file of the store cannot be
+        // read or written.
         //
         // The store takes the single-writer lock for as long as it is open and
         // keeps it until it is destroyed; releasing it while the node is

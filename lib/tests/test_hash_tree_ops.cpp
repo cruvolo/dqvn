@@ -743,6 +743,14 @@ HashTreeOpsSuite::testReopenRebuildsTheTable()
         bytes = tree->bucket_meta(0xaaaa).byte_size;
     }
 
+    // The checkpoint goes, so the bucket files are the only record of what the
+    // store holds and the reopen has to scan them (8.2, 8.3).  Every open leaves
+    // a checkpoint behind now, which is why this one is removed rather than
+    // being absent: the case is the rescan, not the file's absence.
+    std::error_code ec;
+    const bool removed = fs::remove(store_root() / "nodes.dqvn", ec);
+    CPPUNIT_ASSERT_MESSAGE("the store must have had a checkpoint to remove", removed && !ec);
+
     std::unique_ptr<dqvn::HashTree> reopened = open_store();
     CPPUNIT_ASSERT(reopened->root() == root);
     const dqvn::HashTree::LookupResult found = reopened->lookup(hash);

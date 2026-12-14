@@ -380,6 +380,7 @@ class HashTreeCrashSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(HashTreeCrashSuite);
     CPPUNIT_TEST(testReopenFromCheckpoint);
+    CPPUNIT_TEST(testFirstStartLeavesACheckpoint);
     CPPUNIT_TEST(testCheckpointByteLayout);
     CPPUNIT_TEST(testBatchJournalRecords);
     CPPUNIT_TEST(testTornJournalTail);
@@ -402,6 +403,7 @@ public:
     void tearDown() override;
 
     void testReopenFromCheckpoint();
+    void testFirstStartLeavesACheckpoint();
     void testCheckpointByteLayout();
     void testBatchJournalRecords();
     void testTornJournalTail();
@@ -527,6 +529,49 @@ HashTreeCrashSuite::testReopenFromCheckpoint()
     dqvn::HashTree::InsertOutcome outcome;
     reopened->insert_or_append(first, outcome);
     CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kDuplicate, outcome.kind);
+}
+
+// 8.2 and gh issue #46: an open that loaded no checkpoint is checkpointed before
+// it returns, which the document states as one rule with two cases -- a table
+// that had to be rebuilt from the files, and one that had no checkpoint to load.
+// The second is a first start on an empty root, and it used to leave without a
+// `nodes.dqvn`, so the rule and the code disagreed.
+void
+HashTreeCrashSuite::testFirstStartLeavesACheckpoint()
+{
+    dqvn::Hash256 root;
+    {
+        std::unique_ptr<dqvn::HashTree> tree = open_store();
+        CPPUNIT_ASSERT_MESSAGE("a first start on an empty root must leave a checkpoint",
+                               fs::exists(checkpoint_path()));
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), tree->stats().records);
+        root = tree->root();
+    }
+
+    // It is the empty tree's own checkpoint: the header, every interior node of
+    // the whole tree, no bucket row at all, and the CRC (8.2).
+    const std::string text = read_file(checkpoint_path());
+    const std::uint64_t node_count = dqvn::HashTree::kValueCount - dqvn::HashTree::kBucketCount;
+    const std::size_t nodes_offset = 8 + 4 + 4 + 4 + 2 + 2 + 8 + 8;
+    CPPUNIT_ASSERT_EQUAL(std::string("DQVNTREE"), text.substr(0, 8));
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), get_be32(text, 8));    // format version
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(16), get_be32(text, 12));  // tree depth
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), get_be32(text, 16));   // root depth
+    CPPUNIT_ASSERT_EQUAL(node_count, get_be64(text, 32));
+    CPPUNIT_ASSERT_EQUAL(root.to_hex(), get_hash(text, nodes_offset).to_hex());
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), get_be64(text, nodes_offset + node_count * 32));
+    CPPUNIT_ASSERT_EQUAL(std::size_t(nodes_offset + node_count * 32 + 8 + 4), text.size());
+    CPPUNIT_ASSERT_EQUAL(crc32c(text.substr(0, text.size() - 4)), get_be32(text, text.size() - 4));
+
+    // The next start reads that file rather than rebuilding the table: an open
+    // that rebuilt anything writes a checkpoint of its own, so the bytes being
+    // the same is what says this one wrote nothing (8.3).
+    std::unique_ptr<dqvn::HashTree> reopened = open_store();
+    CPPUNIT_ASSERT(reopened->root() == root);
+    CPPUNIT_ASSERT_EQUAL(text, read_file(checkpoint_path()));
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), reopened->stats().records);
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), reopened->stats().repaired_journals);
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), reopened->stats().damaged_buckets);
 }
 
 // 8.2: the checkpoint's bytes are the layout the document states, field for
@@ -1220,10 +1265,14 @@ HashTreeCrashSuite::testAutomaticCheckpointByTime()
     {
         // A long interval: a commit does not checkpoint, however many there are.
         std::unique_ptr<dqvn::HashTree> tree = open_store_at(store_root(), 64, 3600);
+        // The open wrote the checkpoint a store with none to load gets (8.2), and
+        // this keeps its bytes: the commit below must not replace them, or the
+        // cadence would be checkpointing on every commit.
+        const std::string opened_checkpoint = read_file(checkpoint_path());
         dqvn::HashTree::InsertOutcome outcome;
         tree->insert_or_append(first, outcome);
         CPPUNIT_ASSERT(tree->journal_bytes() > 0);
-        CPPUNIT_ASSERT(!fs::exists(checkpoint_path()));
+        CPPUNIT_ASSERT_EQUAL(opened_checkpoint, read_file(checkpoint_path()));
         tree->checkpoint(true);
         root = tree->root();
     }
