@@ -698,11 +698,21 @@ sent by `callsignSigningKey_v1` messages (above).
   "matchHash": "q9zCHTV9HegMCTI98NkjzJIpG3KQtSA5eq1x8PdrEkQ",
   "revision": 0,
   "payload": "fk7EE-IMIZCij0mEm_-t8A:m2oNs01....hx3IASBCAo:DJDPQqUndudZ4tvB1M37Bg",
-  "keypart": "dn--DOZ55eIj1W7U-NnSi0nBYJZahoaYctDQJwVYzPs"
+  "keypart": "dn--DOZ55eIj1W7U-NnSi0nBYJZahoaYctDQJwVYzPs",
   "signature": "9TAJ4IoXiQtSO8FOuaXO0b9d8OrleAL0Ay7cCXGUVOKAomvzMcCBVsyhw1TW-XEPBmlPnZsUqIShlAzWQnkSCg",
   "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
 }
 ```
+
+The `matchHash` is opaque on the wire: nodes compare hashes and never see the
+match string that produced one.  Its construction, including how a cross-band,
+cross-mode or satellite contact is represented, is defined in `proposal.md`
+"Part 4".  Both stations of a contact compute the same `matchHash` when they
+submit their own side of it.
+
+The `payload` holds the encrypted QSO detail, which can only be decrypted once
+both sides of a match are known.  Its plaintext is a JSON object signed with
+the callsign signing key named by `publicKeyFingerprint`.
 
 A submission is stored by the nodes serving its shard, and each of them
 acknowledges it with `qsoSubmissionAck_v1` (below).  A node whose shard does not

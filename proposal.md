@@ -272,11 +272,18 @@ which means that this is a candidate QSO match to produce a QSL record.
 A user will take the fields in a QSO record, and use them to construct a hash.
 The following fields are required and will be used to construct the hash:
 
-* user's callsign
-* other side's callsign
-* band
-* mode
-* timestamp
+ * user's callsign
+ * other side's callsign
+ * band
+ * mode
+ * timestamp
+
+Additionally, if the QSO was cross-band, cross-mode or via satellite, the
+following fields will be used as well:
+
+ * RX band if cross-band
+ * RX mode if cross-mode
+ * satellite canonical name if via satellite
 
 Both participants in the QSO *must construct the same hash*, which means that
 the data being hashed must be normalized and represented in the same way by
@@ -294,9 +301,20 @@ Callsigns, including prefixes, suffixes, SSIDs and necessary decorations all
 fall within the ASCII character set, so standard ASCII (or ASCII-compatible
 such as UTF-8) lexicographical sort should be used.
 
-Similarly, band and mode must be normalized as much as possible.  So for the
-two single sideband modes, `LSB` and `USB` get normalized to `SSB`.  And
-similar for other modes as needed.
+Similarly, band and mode must be normalized as much as possible.  Bands are
+normalized to the ADIF band names, such as `20m` and `80m` (with `75m` folded
+into `80m`), and modes to the ADIF mode enumeration, where the two single
+sideband modes `LSB` and `USB` get normalized to `SSB`.  And similar for other
+modes as needed.
+
+Each station's transmit band and mode go in the slot of its own callsign in
+the sorted order, so a cross-band or cross-mode contact produces the same match
+string from either side (see "Hash generation").  A second band or mode is
+present only for such a contact, and is left empty when both sides used the
+same value.
+
+Satellite names are uppercased and stripped of every character that is not
+`A-Z` or `0-9`, so `AO-91`, `AO 91` and `ao91` all reduce to `AO91`.
 
 ### Timestamp quantization
 
@@ -333,17 +351,36 @@ bits will be used as the matching hash.  The latter 256 bits will be used as a
 key (below).
 
 ```
-match_string = "call1|call2|band|mode|bucket_timestamp"
+match_string = "call1|call2|band1|band2|mode1|mode2|sat|bucket_timestamp"
 raw_hash = argon2id(match_string, "SALT_LTE_2026_OsF28YVFuHHpraRI")
 matching_hash = raw_hash[ 0, 32]
 matching_key  = raw_hash[33, 64]
 ```
 
-Where call1 and call2 are the sorted callsigns, band and mode are normalized,
-and the bucket timestamp is in seconds since epoch (Unix time).
+Where call1 and call2 are the sorted callsigns; band1 and mode1 are call1's
+transmitting band and mode, and band2 and mode2 are call2's, each normalized
+and placed in the slot of its own callsign.  A station fills whichever slots
+its own callsign occupies rather than always the `1` slots.  band2 is omitted
+when both stations used the same band, and mode2 when both used the same mode,
+leaving both empty for a single-band, single-mode contact. `sat` is omitted when
+no satellite was used.  Satellite names are normalized as described above, so
+`AO-91` becomes `AO91`.  Lastly, the bucket timestamp is in seconds since epoch
+(Unix time).
 
-Note that three hashes will be generated for each QSO, one for each timestamp
-bucket.
+Examples:
+
+ * `K1ABC|W2DEF|20m||SSB|||1775844300` -- single band, single mode, no satellite
+ * `K1ABC|W2DEF|2m||SSB|CW||1775844600` -- cross-mode: SSB/CW
+ * `K1ABC|W2DEF|60m|80m|SSB|||1775844900` -- cross-band: 60m/80m
+ * `K1ABC|W2DEF|2m||FM||AO91|1775845200` -- via satellite AO-91
+
+Trailing field separators are stripped from the match string before hashing.
+This is a no-op today, since the bucket timestamp is the last field and is
+never empty, but it allows a future version to append fields after the
+timestamp without changing the hash of a QSO where those fields are empty.
+
+Note that three match strings (and hashes) will be generated for each QSO, one
+for each timestamp bucket.
 
 In the future, hashes other than Argon2id may be selected, but the difficulty
 should be similarly memory-bound, parallelism-bound and cpu-bound.  Any hash
@@ -390,7 +427,8 @@ use the same mechanism.
 QSO payloads contain all information that should be publicly published upon
 validation of the QSO.  That includes both callsigns, the UTC date (not the
 timestamp as that would enable more enumeration attacks), the band, the mode,
-and any award criteria.  Things like DXCC country, US state, POTA park, etc.
+the satellite name (omitted for a contact not made via satellite), and any
+award criteria.  Things like DXCC country, US state, POTA park, etc.
 would go into the award criteria.  This should be constructed as a JSON
 fragment and then signed with the user's private key.
 
@@ -402,7 +440,7 @@ An example payload follows:
     "dxcc": "USA",
     "state": "CT"
   },
-  "band": "20M",
+  "band": "20m",
   "mode": "SSB",
   "my_call": "K1ABC",
   "their_call": "W2DEF",
@@ -412,7 +450,7 @@ An example payload follows:
 
 The QSO payload then must be encrypted with the `matching_key` value which was
 the second half of the hashed data returned from Argon2ID being run based on
-the QSO data.  It is required to be deterministic so that both sides of the
+the match string.  It is required to be deterministic so that both sides of the
 QSO generate the same key.
 
 ```
@@ -593,7 +631,7 @@ With that said, there are several known areas of weakness:
    Let us compute the entropy of a standard QSO `match_string`:
 
    ```
-   match_string = "call1|call2|band|mode|bucket_timestamp"
+   match_string = "call1|call2|band1|band2|mode1|mode2|sat|bucket_timestamp"
    ```
 
    For most countries, callsigns are typically in 1x2, 2x1, 2x2, 1x3, or 2x3
@@ -621,12 +659,20 @@ With that said, there are several known areas of weakness:
    bucket size, there are 105,120 buckets in a (non-leap) year.  That's 17
    bits of entropy.  Do that over 16 years and it's another 4 bits.
 
-   The total is: 27 + 27 + 4 + 3 + 17 + 4 = 82 bits for a full enumeration.
+   The total is: 27 + 27 + 4 + 3 + 17 + 4 = 82 bits for a full enumeration of
+   the common form, in which `band2`, `mode2` and `sat` are empty.
+
+   The optional fields widen that.  A second band value has 12 possible values
+   plus `empty`, about 3.7 bits, and a second mode value 8 plus `empty`, about
+   3.2 bits, so enumerating both cross-band and cross-mode contacts adds about
+   7 bits and takes the total to about 89.  Satellite names add a few bits
+   more.  The estimates below use the narrower 82-bit common form, so they are
+   conservative.
 
    If the attacker only wants to enumerate his own possible QSO matches, take
-   27 bits off and we get 55 bits.  The callsign space can be both expanded
-   with prefixes, suffixes and other formats, and it can be narrowed by
-   limiting the QSOs to a particular target region.
+   27 bits off and we get 55 bits (62 with the optional fields).  The callsign
+   space can be both expanded with prefixes, suffixes and other formats, and
+   it can be narrowed by limiting the QSOs to a particular target region.
 
    With current fast systems, expect about 100 ms to compute a hash.  It would
    take 114 million years to enumerate 2^55 opposing QSOs.  At that rate,
