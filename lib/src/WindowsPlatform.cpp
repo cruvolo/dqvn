@@ -395,8 +395,26 @@ namespace dqvn
     // because Win32File issues every read and write with its own OVERLAPPED
     // offset and needs neither completion ports nor a file pointer; appends
     // are positioned explicitly at the current end under the caller's lock.
+    //
+    // FILE_FLAG_OPEN_REPARSE_POINT, passed unless the caller asked for symlinks
+    // to be allowed, is Windows' answer to POSIX O_NOFOLLOW, which CreateFile
+    // has no flag for: it opens the reparse point itself rather than the path it
+    // names, so the handle below can be asked what the file it names actually
+    // is.  GetFileInformationByHandle() then reports
+    // FILE_ATTRIBUTE_REPARSE_POINT on such a handle for a symbolic link, a
+    // directory junction, or any other redirected name, and that is the
+    // refusal: a link where a store file belongs would let a local attacker
+    // send a write (or a read) to a file the operator did not choose
+    // (docs/hash-storage.md 7.3).  The question is put to the handle the store
+    // would write through rather than to the name, so a rename cannot slip
+    // between the check and the open.  Every reparse point is refused rather
+    // than only a link, which is the conservative direction: the store creates
+    // these files itself with attributes it chose, so a reparse point on one of
+    // them is a statement the store did not make.  A file the store did not
+    // write -- a deduplicated file, a Windows Overlay Filter compressed file, a
+    // cloud placeholder -- is refused the same way.
     std::unique_ptr<PlatformFile>
-    WindowsPlatform::open_for_append(const std::string& path) const
+    WindowsPlatform::open_for_append(const std::string& path, bool allow_symlinks) const
     {
         if (path.empty()) {
             throw std::runtime_error(
@@ -408,13 +426,32 @@ namespace dqvn
         if (!parent.empty())
             create_directories(parent.string());
 
+        const DWORD attributes = FILE_ATTRIBUTE_NORMAL |
+            (allow_symlinks ? 0 : static_cast<DWORD>(FILE_FLAG_OPEN_REPARSE_POINT));
         const HANDLE handle =
             ::CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE,
                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                          nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                          nullptr, OPEN_ALWAYS, attributes, nullptr);
         if (handle == INVALID_HANDLE_VALUE) {
             throw win32_error("WindowsPlatform::open_for_append: CreateFileA",
                               path, ::GetLastError());
+        }
+
+        if (!allow_symlinks) {
+            BY_HANDLE_FILE_INFORMATION info {};
+            if (::GetFileInformationByHandle(handle, &info) == 0) {
+                const DWORD error = ::GetLastError();
+                ::CloseHandle(handle);
+                throw win32_error("WindowsPlatform::open_for_append: GetFileInformationByHandle",
+                                  path, error);
+            }
+            if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                ::CloseHandle(handle);
+                throw std::runtime_error(
+                    "WindowsPlatform::open_for_append: " + path
+                    + " is a reparse point (a symbolic link, a junction, or another redirected "
+                      "name), and the store does not follow one (docs/hash-storage.md 7.3)");
+            }
         }
         return std::unique_ptr<PlatformFile>(new Win32File(handle, path));
     }

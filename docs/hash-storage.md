@@ -556,9 +556,16 @@ read from `msg`, local facts are only ever `submitted`, and no record comparison
   and the store is explicitly an open, inspectable record. Private permissions would only
   make an operator's `grep`, backup and `store-verify` harder and would suggest a
   confidentiality the format does not provide.
-- The store does not follow symlinks when creating or opening a bucket file (`O_NOFOLLOW`
-  where the platform has it), so a local attacker cannot redirect a write. This is about
-  write integrity, not secrecy.
+- The store does not follow symlinks when creating or opening a bucket file, so a local
+  attacker cannot redirect a write. This is about write integrity, not secrecy. The refusal
+  is part of the open rather than a check before it, so nothing can be swapped into the path
+  in between: POSIX passes `O_NOFOLLOW`, and Windows -- which has no such flag -- opens the
+  reparse point itself (`FILE_FLAG_OPEN_REPARSE_POINT`) and refuses the handle it gets when
+  the file it names is one. It covers every file the store opens and not only the bucket
+  files, because the journal, the checkpoint, the `tmp/` file a rewrite renames into place
+  and `writer.lock` are no safer to redirect than a bucket is. A read gets the same
+  treatment: a bucket path that is a symlink is reported as a damaged bucket (8.3, 9.1)
+  rather than read through, and an operation that would write it is refused (9.4).
 - The node refuses to start if the store root is not writable; that is fatal and legible, and
   it never silently degrades to memory-only operation.
 - **The disk-space bounds are enforced by the store** (implemented; gh issues #41 and #42).

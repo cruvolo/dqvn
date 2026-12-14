@@ -448,6 +448,30 @@ namespace
                            << (durable ? ", synced" : "") << ")";
     }
 
+    // Read `file` from its start into `text`, which the caller has sized to the
+    // length it means to read, and return the number of bytes actually read.  A
+    // short return means the file ended early, which the caller judges: a bucket
+    // read reports it as damage (9.1) and an export refuses it (14.2).
+    //
+    // The store reads its bucket files through the platform's handle rather
+    // than a std::ifstream for two reasons (Platform.h).  It is the handle the
+    // store locks and appends through on Windows, so a second handle would be
+    // denied the locked range; and it is the handle that refuses to follow a
+    // symbolic link where a bucket file belongs (7.3), while a std::ifstream
+    // would follow one and read the file it points at.
+    std::size_t
+    read_from_start(dqvn::PlatformFile& file, std::string& text)
+    {
+        std::size_t read = 0;
+        while (read < text.size()) {
+            const std::size_t got = file.read_at(read, &text[read], text.size() - read);
+            if (got == 0)
+                break;
+            read += got;
+        }
+        return read;
+    }
+
     // The digest of an all-empty bucket (6.3).  It is a constant, not a
     // function of a bucket, which is what makes emptiness a value two nodes can
     // compare rather than an absence they must interpret.
@@ -1239,13 +1263,19 @@ HashTree::open(const std::string& store_root, const config::Config& cfg)
     const uint64_t rebuilt = tree->reconcile_bucket_files(!table_stands);
 
     // A table rebuilt from the files is not what the checkpoint on disk
-    // describes, so write one: without it every start repeats the scan.  The
-    // checkpoint's own rule fsyncs the buckets it names first, which is what
-    // puts the lines a replay or a rebuild learned about on stable storage
-    // (8.2).
-    if (rebuilt > 0) {
-        Log::info() << "HashTree: " << store_root << ": rebuilt " << rebuilt
-                    << " bucket(s) from their files, taking a checkpoint";
+    // describes, and an open that loaded no checkpoint has none to leave behind,
+    // so one is written either way: without it every start repeats the scan, and
+    // a store that never had a checkpoint never gets one.  The checkpoint's own
+    // rule fsyncs the buckets it names first, which is what puts the lines a
+    // replay or a rebuild learned about on stable storage (8.2).
+    if (rebuilt > 0 || !checkpoint_loaded) {
+        if (rebuilt > 0) {
+            Log::info() << "HashTree: " << store_root << ": rebuilt " << rebuilt
+                        << " bucket(s) from their files, taking a checkpoint";
+        } else {
+            Log::info() << "HashTree: " << store_root
+                        << ": there is no checkpoint to load, so the table is checkpointed";
+        }
         tree->write_checkpoint();
     }
     tree->last_checkpoint_ = static_cast<uint64_t>(now());
@@ -1795,6 +1825,23 @@ HashTree::read_bucket_at(const std::string& store_root, uint16_t bucket, const c
     BucketFile result;
     const std::filesystem::path path = bucket_file_path(store_root, bucket);
 
+    // A bucket path that is a symbolic link is refused before anything is read
+    // from it (7.3).  The platform's open is what enforces that, by refusing the
+    // link atomically; what this check adds is the *reason*: a refusal thrown
+    // out of a read would reach a caller that logs damage and asks a peer for a
+    // repair (8.3, 9.1) as an exception instead of as the damaged bucket it is.
+    // Reading the link's target is not an option in either case, because that is
+    // a file the operator did not put here.  A failure to read the status is not
+    // this case -- is_symlink() is then false -- and the exists() below reports
+    // it; a link swapped in after this check is still refused by the open.
+    std::error_code link_error;
+    if (std::filesystem::is_symlink(std::filesystem::symlink_status(path, link_error))) {
+        result.damaged = true;
+        result.why_damaged = "the path is a symbolic link, and the store does not follow "
+                             "one (7.3)";
+        return result;
+    }
+
     std::error_code ec;
     const bool exists = std::filesystem::exists(path, ec);
     if (ec) {
@@ -1821,13 +1868,7 @@ HashTree::read_bucket_at(const std::string& store_root, uint16_t bucket, const c
     }
 
     std::string text(result.raw_bytes, '\0');
-    std::size_t read = 0;
-    while (read < text.size()) {
-        const std::size_t got = file->read_at(read, &text[read], text.size() - read);
-        if (got == 0)
-            break;
-        read += got;
-    }
+    const std::size_t read = read_from_start(*file, text);
     if (read != result.raw_bytes) {
         result.damaged = true;
         result.why_damaged = "short read: " + std::to_string(read) + " of " +
@@ -3104,9 +3145,24 @@ HashTree::export_shard(const std::string& dest_root, const ShardMask& shard)
         // the copy is the same lines, the same header and the same seal (14.2
         // step 2, D3).  It goes through tmp/ and a rename, so an interrupted
         // export leaves no file rather than half of one (7, D8).
+        //
+        // The source is read through the platform's handle, as every other
+        // bucket read is, so this is one more open that refuses to follow a
+        // symbolic link where a bucket file belongs (7.3): a link here would
+        // copy the file it points at into the export.  The bytes are taken as
+        // they stand, a torn tail and all, because an export is a copy and not
+        // a repair.
         std::string text;
         try {
-            text = read_file(path.string());
+            std::unique_ptr<PlatformFile> file =
+                Platform::instance().open_for_append(path.string());
+            const uint64_t length = file->size();
+            text.resize(length);
+            const std::size_t read = read_from_start(*file, text);
+            if (read != text.size()) {
+                throw std::runtime_error("short read: " + std::to_string(read) + " of " +
+                                         std::to_string(text.size()) + " bytes");
+            }
         } catch (const std::runtime_error& e) {
             throw std::runtime_error("HashTree::export_shard: cannot read " + path.string() +
                                      " of the store at " + store_root_ + ": " + e.what());
@@ -4451,9 +4507,10 @@ HashTree::store_file_bytes(const char* name) const
         (std::filesystem::path(store_root_) / name).string(), error);
     if (error) {
         // Not there, or not examinable.  Both count as nothing rather than
-        // failing the measurement: `meta.dqvn` and `nodes.dqvn` are absent on a
-        // fresh store, and a file this cannot read is a different fault from a
-        // full disk, reported by whatever operation touches it (see the header).
+        // failing the measurement: a store that has never been checkpointed has
+        // no `nodes.dqvn` yet, and a file this cannot read is a different fault
+        // from a full disk, reported by whatever operation touches it (see the
+        // header).
         Log::trace() << "HashTree: " << store_root_ << ": cannot measure " << name << ": "
                      << error.message();
         return 0;

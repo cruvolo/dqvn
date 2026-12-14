@@ -211,8 +211,25 @@ namespace dqvn
         // the file inherits its directory's access control list.  The handle
         // is read/write, so it can be locked and read as well as appended to.
         // Throws std::runtime_error on failure.
+        //
+        // A path whose final component is a symbolic link is refused, never
+        // followed, unless `allow_symlinks` says otherwise: every file this
+        // opens is one the store created for itself, so a link at one of those
+        // paths is either an operator's mistake or a redirect, and following it
+        // would let a local attacker send a write (or a read) to a file the
+        // operator did not choose (docs/hash-storage.md 7.3).  The refusal is
+        // part of the open, not a check before it, so there is no window in
+        // which the path could be swapped: POSIX passes O_NOFOLLOW, and Windows
+        // -- whose CreateFile has no such flag -- opens the reparse point itself
+        // (FILE_FLAG_OPEN_REPARSE_POINT) and refuses the handle it gets when the
+        // file it names is one.  A refusal is a std::runtime_error naming the
+        // path and the rule.  `allow_symlinks` set to true asks for the ordinary
+        // filesystem behavior instead -- resolve the link and open the file it
+        // names -- which no caller in the store asks for, because every store
+        // file is one the store made itself.
         virtual std::unique_ptr<PlatformFile>
-        open_for_append(const std::string& path) const = 0;
+        open_for_append(const std::string& path,
+                        bool allow_symlinks = false) const = 0;
 
         // Atomically replace `destination` with `source`, which must be on the
         // same filesystem.  A reader sees either the complete old destination

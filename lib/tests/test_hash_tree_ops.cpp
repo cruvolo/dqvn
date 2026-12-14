@@ -238,6 +238,7 @@ class HashTreeOpsSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testHeaderCarriesTheCountAndLeafAtTheWrite);
     CPPUNIT_TEST(testPerBucketCap);
     CPPUNIT_TEST(testFileModes);
+    CPPUNIT_TEST(testSymlinkedBucketIsRefused);
     CPPUNIT_TEST(testFromSubmissionRealFrame);
     CPPUNIT_TEST_SUITE_END();
 
@@ -266,6 +267,7 @@ public:
     void testHeaderCarriesTheCountAndLeafAtTheWrite();
     void testPerBucketCap();
     void testFileModes();
+    void testSymlinkedBucketIsRefused();
     void testFromSubmissionRealFrame();
 
 private:
@@ -1188,6 +1190,76 @@ HashTreeOpsSuite::testFileModes()
                          dqvn_test::file_mode_bits(
                              dqvn::HashTree::bucket_file_path(store_root().string(), 0xa12f)));
     CPPUNIT_ASSERT_EQUAL(0644UL, dqvn_test::file_mode_bits(store_root() / "meta.dqvn"));
+}
+
+// 7.3 and P2 of 21.7: a bucket path replaced by a symbolic link is refused,
+// never followed.  The file the link points at is not the bucket the node table
+// describes, so a read reports the bucket as damaged (8.3, 9.1) and a write
+// refuses it outright (9.4), and in neither case is the file outside the store
+// opened, let alone written to.  A link is what a local attacker with access to
+// the store's directories would leave behind to redirect the store's own I/O.
+void
+HashTreeOpsSuite::testSymlinkedBucketIsRefused()
+{
+    const dqvn::Hash256 hash = hash_in_bucket(0xa12f, 0x01);
+    const dqvn::Entry entry = make_entry(hash, value_with_tag(0x40, 0x01),
+                                         value_with_tag(0x20, 0x01), signature_with_tag(0x60), 0,
+                                         1765000000, "msg-1");
+    const fs::path path = dqvn::HashTree::bucket_file_path(store_root().string(), 0xa12f);
+    {
+        std::unique_ptr<dqvn::HashTree> tree = open_store();
+        dqvn::HashTree::InsertOutcome outcome;
+        tree->insert_or_append(entry, outcome);
+        CPPUNIT_ASSERT(tree->lookup(hash).found);
+
+        // The file outside the store, and the link at the bucket's own path
+        // that points at it.  The bucket file itself is gone, so the path the
+        // table knows is now a name that resolves somewhere else.
+        const fs::path outside = dir_->path() / "outside.dqvn";
+        append_file(outside, "not a bucket file\n");
+        CPPUNIT_ASSERT(fs::remove(path));
+        if (!dqvn_test::create_symlink(outside, path)) {
+            dqvn_test::skip("this host does not permit creating symbolic links");
+            return;
+        }
+
+        // A read refuses it as damage rather than reading the target, which is
+        // what a caller acts on: it logs the bucket and asks a peer to repair
+        // it (8.3).
+        const dqvn::HashTree::LookupResult damaged = tree->lookup(hash);
+        CPPUNIT_ASSERT(damaged.damaged_bucket);
+        CPPUNIT_ASSERT(!damaged.found);
+        CPPUNIT_ASSERT(damaged.entries.empty());
+        CPPUNIT_ASSERT(!tree->contains(hash));
+
+        // A write would append a line to the file the link names, so it is
+        // refused, and the refusal says which rule it is (9.4).
+        bool threw = false;
+        std::string message;
+        try {
+            tree->insert_or_append(make_entry(hash_in_bucket(0xa12f, 0x02),
+                                              value_with_tag(0x40, 0x02),
+                                              value_with_tag(0x20, 0x02),
+                                              signature_with_tag(0x62), 0, 1765000060, "msg-2"),
+                                   outcome);
+        } catch (const std::runtime_error& e) {
+            threw = true;
+            message = e.what();
+        }
+        CPPUNIT_ASSERT_MESSAGE("a write through a symlinked bucket must be refused", threw);
+        CPPUNIT_ASSERT(message.find("symbolic link") != std::string::npos);
+
+        // The file the link points at is exactly as it was: nothing was
+        // appended to it and nothing was read from it into the store.
+        CPPUNIT_ASSERT_EQUAL(std::string("not a bucket file\n"), read_file(outside));
+    }
+
+    // Reopened, the store finds the link for itself and reports the bucket
+    // damaged, and it opens: damage is a repair rather than a fault that stops
+    // the store (8.3).
+    std::unique_ptr<dqvn::HashTree> reopened = open_store();
+    CPPUNIT_ASSERT(reopened->lookup(hash).damaged_bucket);
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(1), reopened->stats().damaged_buckets);
 }
 
 // The path the node will take (T25): a real submitted frame, built by Qso and

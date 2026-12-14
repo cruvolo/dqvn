@@ -401,8 +401,18 @@ namespace dqvn
     // apply the process umask, and the daemon's is 0077, so a created file
     // would otherwise be 0600 instead of the store's 0644.  An existing file
     // keeps the mode it has, in case an operator narrowed it deliberately.
+    //
+    // O_NOFOLLOW is on both attempts, including the O_EXCL one, unless the
+    // caller asked for symlinks to be allowed: a symbolic link where a store
+    // file belongs is refused rather than followed, so it cannot redirect a
+    // write (or a read) to a file the operator did not put there
+    // (docs/hash-storage.md 7.3).  The link is refused by the kernel as part of
+    // the open, so there is no window between a check and the open in which the
+    // path could be swapped; open() reports it as ELOOP.  With O_EXCL the link
+    // would otherwise be seen as EEXIST and the second attempt would follow it.
+    // `allow_symlinks` drops the flag, which is the ordinary open() behavior.
     std::unique_ptr<PlatformFile>
-    PosixPlatform::open_for_append(const std::string& path) const
+    PosixPlatform::open_for_append(const std::string& path, bool allow_symlinks) const
     {
         if (path.empty()) {
             throw std::runtime_error(
@@ -414,15 +424,26 @@ namespace dqvn
         if (!parent.empty())
             create_directories(parent.string());
 
-        int fd = ::open(path.c_str(), O_RDWR | O_APPEND | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        const int no_follow = allow_symlinks ? 0 : O_NOFOLLOW;
+        int fd = ::open(path.c_str(),
+                        O_RDWR | O_APPEND | O_CREAT | O_EXCL | O_CLOEXEC | no_follow, 0644);
         const bool created = fd >= 0;
         if (fd < 0 && errno == EEXIST) {
-            fd = ::open(path.c_str(), O_RDWR | O_APPEND | O_CLOEXEC);
+            fd = ::open(path.c_str(), O_RDWR | O_APPEND | O_CLOEXEC | no_follow);
         }
         if (fd < 0) {
+            const int error = errno;
+            if (no_follow != 0 && error == ELOOP) {
+                // The operator's own words for ELOOP are "too many levels of
+                // symbolic links", which does not say what the store wanted.
+                throw std::runtime_error(
+                    "PosixPlatform::open_for_append: " + path
+                    + " is a symbolic link, and the store does not follow one "
+                      "(docs/hash-storage.md 7.3)");
+            }
             throw std::runtime_error(
                 "PosixPlatform::open_for_append: cannot open " + path + ": "
-                + std::strerror(errno));
+                + std::strerror(error));
         }
 
         if (created && ::fchmod(fd, 0644) != 0) {

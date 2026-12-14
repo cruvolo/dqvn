@@ -24,6 +24,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 
 #include "Platform.h"
@@ -69,6 +70,28 @@ namespace
         }
         return result;
     }
+
+    // The refusal of a symbolic link, as the platform states it (7.3): the open
+    // throws and the link is still a link afterward, so nothing was followed,
+    // replaced, or written through.  The message is returned so a caller can
+    // check the words it carries, which are the platform's own: POSIX reports
+    // ELOOP, whose text ("too many levels of symbolic links") is replaced with
+    // the store's sentence, and Windows reports the reparse point it refused.
+    std::string
+    assert_symlink_refused(const fs::path& path)
+    {
+        bool threw = false;
+        std::string message;
+        try {
+            (void)dqvn::Platform::instance().open_for_append(path.string());
+        } catch (const std::runtime_error& e) {
+            threw = true;
+            message = e.what();
+        }
+        CPPUNIT_ASSERT_MESSAGE("a symbolic link must be refused", threw);
+        CPPUNIT_ASSERT_MESSAGE("the refusal must leave the link in place", fs::is_symlink(path));
+        return message;
+    }
 }
 
 class PlatformStorageSuite : public CppUnit::TestFixture
@@ -79,6 +102,10 @@ class PlatformStorageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testOpenCreates0644);
     CPPUNIT_TEST(testOpenKeepsExistingMode);
     CPPUNIT_TEST(testOpenDirectoryThrows);
+    CPPUNIT_TEST(testOpenRefusesSymlinkToFile);
+    CPPUNIT_TEST(testOpenRefusesDanglingSymlink);
+    CPPUNIT_TEST(testOpenRefusesSymlinkToDirectory);
+    CPPUNIT_TEST(testOpenFollowsSymlinkWhenAllowed);
     CPPUNIT_TEST(testAppendAtEnd);
     CPPUNIT_TEST(testSizeTracksAppends);
     CPPUNIT_TEST(testReadAtOffset);
@@ -107,6 +134,10 @@ public:
     void testOpenCreates0644();
     void testOpenKeepsExistingMode();
     void testOpenDirectoryThrows();
+    void testOpenRefusesSymlinkToFile();
+    void testOpenRefusesDanglingSymlink();
+    void testOpenRefusesSymlinkToDirectory();
+    void testOpenFollowsSymlinkWhenAllowed();
     void testAppendAtEnd();
     void testSizeTracksAppends();
     void testReadAtOffset();
@@ -218,6 +249,112 @@ PlatformStorageSuite::testOpenDirectoryThrows()
 
     CPPUNIT_ASSERT_THROW(dqvn::Platform::instance().open_for_append(path.string()),
                          std::runtime_error);
+}
+
+// 7.3 and P2 of 21.7: a path that is a symbolic link is refused, never followed,
+// so the file it points at cannot be reached through the store's own opens.  A
+// bucket path replaced by a link is how a local attacker would arrange for a
+// write (or a read) to land on a file the operator did not choose.
+void
+PlatformStorageSuite::testOpenRefusesSymlinkToFile()
+{
+    dqvn_test::TempDir scratch("dqvn-storage-");
+    const fs::path target = scratch.path() / "outside.dqvn";
+    const fs::path path = scratch.path() / "buckets" / "a" / "1" / "2" / "f.dqvn";
+    write_text(target, "the file the link points at\n");
+    CPPUNIT_ASSERT(fs::create_directories(path.parent_path()));
+    if (!dqvn_test::create_symlink(target, path)) {
+        dqvn_test::skip("this host does not permit creating symbolic links");
+        return;
+    }
+
+    const std::string message = assert_symlink_refused(path);
+    // The refusal says which rule it is rather than leaving the operator with
+    // the platform's own wording for it.
+    CPPUNIT_ASSERT(message.find("symbolic link") != std::string::npos);
+    // The target is exactly as it was: not truncated, not extended, not
+    // rewritten by a handle that went through the link.
+    CPPUNIT_ASSERT_EQUAL(std::string("the file the link points at\n"), read_text(target));
+}
+
+// A link whose target does not exist is refused the same way, and it is the
+// case the O_EXCL attempt is what exposes: the link itself exists, so the
+// attempt to create the file fails with "it is already there", and the second
+// attempt would follow the link and create the file it names if the open did
+// not refuse it.
+void
+PlatformStorageSuite::testOpenRefusesDanglingSymlink()
+{
+    dqvn_test::TempDir scratch("dqvn-storage-");
+    const fs::path absent = scratch.path() / "never-created.dqvn";
+    const fs::path path = scratch.path() / "bucket.dqvn";
+    if (!dqvn_test::create_symlink(absent, path)) {
+        dqvn_test::skip("this host does not permit creating symbolic links");
+        return;
+    }
+
+    // The message is not pinned here: which sentence a link whose target is
+    // absent draws is the platform's (POSIX refuses it as ELOOP, the same as a
+    // link to a file), and the refusal is the part that matters.
+    (void)assert_symlink_refused(path);
+    // The file the link names was not created in its place.
+    CPPUNIT_ASSERT(!fs::exists(absent));
+}
+
+// A link to a directory is refused too: on POSIX the open refuses a link of
+// either kind, and on Windows a link to a directory is a junction, which is a
+// reparse point and is refused for that reason.
+void
+PlatformStorageSuite::testOpenRefusesSymlinkToDirectory()
+{
+    dqvn_test::TempDir scratch("dqvn-storage-");
+    const fs::path target = scratch.path() / "elsewhere";
+    const fs::path path = scratch.path() / "bucket.dqvn";
+    CPPUNIT_ASSERT(fs::create_directory(target));
+    if (!dqvn_test::create_symlink(target, path)) {
+        dqvn_test::skip("this host does not permit creating symbolic links");
+        return;
+    }
+
+    // The message is not pinned here either: on Windows a handle to a
+    // directory is refused by the open in its own words before the store's
+    // reparse rule is reached, which is a refusal all the same.
+    (void)assert_symlink_refused(path);
+    // Nothing was created inside the directory, and nothing was written to it.
+    CPPUNIT_ASSERT(fs::is_directory(target));
+    CPPUNIT_ASSERT(fs::is_empty(target));
+}
+
+// The other side of the flag: with symlinks allowed the open resolves the link
+// and reads and writes the file it names, which is the ordinary filesystem
+// behavior and what a caller that made the link itself asks for (7.3).  The
+// case is here so that the refusals above are pinned as a decision the platform
+// makes rather than as a way it cannot open files.
+void
+PlatformStorageSuite::testOpenFollowsSymlinkWhenAllowed()
+{
+    dqvn_test::TempDir scratch("dqvn-storage-");
+    const fs::path target = scratch.path() / "outside.dqvn";
+    write_text(target, "linked\n");
+    const fs::path path = scratch.path() / "bucket.dqvn";
+    if (!dqvn_test::create_symlink(target, path)) {
+        dqvn_test::skip("this host does not permit creating symbolic links");
+        return;
+    }
+
+    const bool allow_symlinks = true;
+    {
+        const std::unique_ptr<dqvn::PlatformFile> file =
+            dqvn::Platform::instance().open_for_append(path.string(), allow_symlinks);
+        // The handle is the file the link names, not the link: what the caller
+        // reads and appends to through it is that file's bytes.
+        CPPUNIT_ASSERT_EQUAL(std::string("linked\n"), read_all(*file));
+        file->append("appended\n");
+    }
+
+    // The link is still a link, and the bytes landed in its target.
+    CPPUNIT_ASSERT(fs::is_symlink(path));
+    CPPUNIT_ASSERT_EQUAL(std::string("linked\nappended\n"), read_text(target));
 }
 
 void

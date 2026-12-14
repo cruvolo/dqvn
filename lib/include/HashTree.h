@@ -1181,7 +1181,11 @@ namespace dqvn
         // last LF, and the file's length as found, which is larger when an
         // append was cut short).  A bucket that is absent is not an error; a
         // bucket whose file cannot be parsed comes back marked damaged, with
-        // `why_damaged` naming what was wrong.  Logs what it read at debug.
+        // `why_damaged` naming what was wrong.  So does one whose path is a
+        // symbolic link: the store does not follow one (7.3), and reading the
+        // file it points at would be reading a file the operator did not put
+        // here, so the bucket is reported damaged rather than read.
+        // Logs what it read at debug.
         struct BucketFile
         {
             bool exists = false;        // a file is there
