@@ -126,8 +126,7 @@ test_submission_options()
         ("utctime", po::value<std::string>(), "QSO time in ISO 8601 format (T and Z optional)")
         ("mode", po::value<std::string>(), "radio mode (e.g. CW, FT8, SSB)")
         ("band", po::value<std::string>(), "band (e.g. 20m, 40m)")
-        ("awards", po::value<std::string>(), "JSON object with awards data for the QSO (default {})")
-        ("keyfile", po::value<std::string>(), "file with the raw 32-byte signing key");
+        ("awards", po::value<std::string>(), "JSON object with awards data for the QSO (default {})");
     return desc;
 }
 
@@ -169,10 +168,10 @@ int
 test_submission_command(const po::variables_map& vm,
                         const dqvn::config::Config& cfg)
 {
-    // The QSO fields and the signing key are all required; only --awards may
-    // be omitted, in which case it defaults to an empty JSON object.
+    // The QSO fields are all required; only --awards may be omitted, in which
+    // case it defaults to an empty JSON object.
     const char* required_options[] = {
-        "mycall", "theircall", "utctime", "mode", "band", "keyfile"
+        "mycall", "theircall", "utctime", "mode", "band"
     };
     for (const char* name : required_options) {
         if (!vm.count(name)) {

@@ -338,7 +338,7 @@ public:
         const dqvn_test::CommandResult r = run_client(
             {"test-submission", "--no-discovery", "--quiet", "--mycall", "K1ABC",
              "--theircall", "W2DEF", "--utctime", "2026-04-10T12:01:00Z",
-             "--mode", "SSB", "--band", "20m", "--keyfile", "/nonexistent/key.bin"});
+             "--mode", "SSB", "--band", "20m"});
         if (sigpipe_would_kill_the_client()) {
             CPPUNIT_ASSERT_MESSAGE(
                 "the client was killed by a closed stdout (exit 141 = SIGPIPE);"
