@@ -87,6 +87,26 @@ namespace dqvn
             return sid;
         }
 
+        // The security identifier of Everyone (the well-known "World" SID),
+        // copied out so it outlives the buffer CreateWellKnownSid() fills.
+        // Throws std::runtime_error if it cannot be built, as
+        // current_user_sid() does.  Used by the shared-read policy: on POSIX
+        // that policy is the file mode's "other" bits, and this is the Windows
+        // trustee that stands for the same thing.
+        std::vector<BYTE>
+        world_sid()
+        {
+            std::vector<BYTE> sid(SECURITY_MAX_SID_SIZE);
+            DWORD size = static_cast<DWORD>(sid.size());
+            if (!::CreateWellKnownSid(WinWorldSid, nullptr, sid.data(), &size)) {
+                throw std::runtime_error(
+                    "WindowsPlatform: CreateWellKnownSid(WinWorldSid) failed: error "
+                    + std::to_string(static_cast<unsigned long>(::GetLastError())));
+            }
+            sid.resize(size);
+            return sid;
+        }
+
         // Point one EXPLICIT_ACCESS at `sid` (used by both the owner-only and
         // the shared-file policies).
         void
@@ -653,6 +673,37 @@ namespace dqvn
         EXPLICIT_ACCESS_A access{};
         allow_sid(access, sid.data(), FILE_ALL_ACCESS);
         return set_file_dacl(path, &access, 1);
+    }
+
+    // The inverse of make_file_private(): two entries in a protected DACL, full
+    // control for the current user and read access for Everyone.  This matches
+    // the POSIX 0644 policy -- the owner may read and write the file, anyone
+    // else may read it -- and the file is no longer owner-only, so
+    // file_is_private() reports false, since an access-allowed entry names a SID
+    // other than the current user's.  The read grant is the one a reader needs
+    // to open, read and copy the file (FILE_GENERIC_READ is the standard read
+    // mask), and nothing here grants another user write access.
+    bool
+    WindowsPlatform::make_file_public(const std::string& path) const
+    {
+        std::vector<BYTE> user;
+        std::vector<BYTE> world;
+        try {
+            user = current_user_sid();
+            world = world_sid();
+        } catch (const std::runtime_error&) {
+            return false;
+        }
+
+        EXPLICIT_ACCESS_A entries[2];
+        allow_sid(entries[0], user.data(), FILE_ALL_ACCESS);
+        allow_sid(entries[1], world.data(), FILE_GENERIC_READ);
+        // allow_sid() names the trustee of a component's own key, which is a
+        // user; Everyone is a well-known group.  SetEntriesInAclA() reads the
+        // form and the name rather than the type, so this is for the ACL's own
+        // description rather than for the check.
+        entries[1].Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+        return set_file_dacl(path, entries, 2);
     }
 
     // True when every access-allowed entry in the file's DACL names the current

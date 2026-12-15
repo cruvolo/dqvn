@@ -555,6 +555,18 @@ namespace dqvn
         return ::chmod(path.c_str(), 0600) == 0;
     }
 
+    // The inverse: owner read/write and read for everyone else.  0644 is what a
+    // file created under the usual umask gets, and it is what a caller that is
+    // publishing a file everyone may read asks for.  As make_file_private() is
+    // the owner-only policy in one place, this is the shared-read policy; a
+    // caller that needs some other mode needs a policy of its own, not a mode
+    // argument here.  A failure leaves errno set, as make_file_private() does.
+    bool
+    PosixPlatform::make_file_public(const std::string& path) const
+    {
+        return ::chmod(path.c_str(), 0644) == 0;
+    }
+
     // A file is private when its mode grants nothing beyond owner read and
     // write, which is exactly what make_file_private() sets.  The check masks
     // the file-type bits first so S_IFREG and friends cannot make an otherwise

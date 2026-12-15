@@ -315,6 +315,24 @@ namespace dqvn
         // succeed on its own.
         virtual bool file_is_private(const std::string& path) const = 0;
 
+        // The inverse of make_file_private(): give `path` the ordinary access a
+        // file that holds no secret has, owner read/write and read for everyone
+        // else (mode 0644 on POSIX, so file_is_private() is false afterwards).
+        // On Windows the file's access control list is replaced with read access
+        // for Everyone and full access for the current user (a protected DACL,
+        // so no inherited entries are added back), which is the equivalent of
+        // 0644 and likewise not private.
+        //
+        // Returns true on success and false on failure, leaving errno set on
+        // POSIX, as make_file_private() does.  A caller uses this for a file
+        // whose contents are public -- a callsign signing key's public key, which
+        // travels in the clear on the network -- so that an operator, a backup
+        // tool or another component running as a different user can read it.
+        // It is not a way to publish a private key: nothing here decides that a
+        // file may be shared, and a caller must have established it before
+        // calling.
+        virtual bool make_file_public(const std::string& path) const = 0;
+
         // True when the process runs with superuser privileges: on POSIX, when
         // its effective user ID is 0.  Windows returns false, since an
         // administrator token does not bypass file permissions the way root

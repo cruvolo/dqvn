@@ -105,6 +105,7 @@ class PlatformStorageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testCreatePrivateDirectory);
     CPPUNIT_TEST(testCreatePrivateDirectoryTightensExisting);
     CPPUNIT_TEST(testCreatePrivateDirectoryEmptyThrows);
+    CPPUNIT_TEST(testMakeFilePrivateAndPublic);
     CPPUNIT_TEST(testOpenRefusesSymlinkToFile);
     CPPUNIT_TEST(testOpenRefusesDanglingSymlink);
     CPPUNIT_TEST(testOpenRefusesSymlinkToDirectory);
@@ -140,6 +141,7 @@ public:
     void testCreatePrivateDirectory();
     void testCreatePrivateDirectoryTightensExisting();
     void testCreatePrivateDirectoryEmptyThrows();
+    void testMakeFilePrivateAndPublic();
     void testOpenRefusesSymlinkToFile();
     void testOpenRefusesDanglingSymlink();
     void testOpenRefusesSymlinkToDirectory();
@@ -308,6 +310,44 @@ PlatformStorageSuite::testCreatePrivateDirectoryEmptyThrows()
 {
     CPPUNIT_ASSERT_THROW(dqvn::Platform::instance().create_private_directory(""),
                          std::runtime_error);
+}
+
+// The two permission policies a caller can put on a file it owns:
+// make_file_private() (0600; a protected DACL naming the current user on
+// Windows) and make_file_public() (0644; read for Everyone on Windows), which
+// is the policy the callsign signing key store writes its public keys with.  The
+// atomic write is the private one, so a caller that wants the shared policy asks
+// for it explicitly.
+void
+PlatformStorageSuite::testMakeFilePrivateAndPublic()
+{
+    dqvn_test::TempDir scratch("dqvn-storage-");
+    const fs::path path = scratch.path() / "key.pem";
+    const dqvn::Platform& platform = dqvn::Platform::instance();
+
+    const std::string text = "-----BEGIN PUBLIC KEY-----\n";
+    platform.write_file_atomic(path.string(), text);
+    // What an atomic write produces is owner-only on both platforms.
+    CPPUNIT_ASSERT(platform.file_is_private(path.string()));
+    if (dqvn_test::has_posix_file_modes())
+        CPPUNIT_ASSERT_EQUAL(0600UL, dqvn_test::file_mode_bits(path));
+
+    // The public policy is its inverse: anyone may read the file, and it is no
+    // longer reported as private.
+    CPPUNIT_ASSERT(platform.make_file_public(path.string()));
+    CPPUNIT_ASSERT(!platform.file_is_private(path.string()));
+    if (dqvn_test::has_posix_file_modes())
+        CPPUNIT_ASSERT_EQUAL(0644UL, dqvn_test::file_mode_bits(path));
+
+    // And back again, so a caller can move a file between the two policies in
+    // either direction.
+    CPPUNIT_ASSERT(platform.make_file_private(path.string()));
+    CPPUNIT_ASSERT(platform.file_is_private(path.string()));
+    if (dqvn_test::has_posix_file_modes())
+        CPPUNIT_ASSERT_EQUAL(0600UL, dqvn_test::file_mode_bits(path));
+
+    // Neither policy touches the contents.
+    CPPUNIT_ASSERT_EQUAL(text, read_text(path));
 }
 
 // 7.3 and P2 of 21.7: a path that is a symbolic link is refused, never followed,
