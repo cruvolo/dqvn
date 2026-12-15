@@ -552,12 +552,17 @@ HashTreeCrashSuite::testFirstStartLeavesACheckpoint()
     // the whole tree, no bucket row at all, and the CRC (8.2).
     const std::string text = read_file(checkpoint_path());
     const std::uint64_t node_count = dqvn::HashTree::kValueCount - dqvn::HashTree::kBucketCount;
-    const std::size_t nodes_offset = 8 + 4 + 4 + 4 + 2 + 2 + 8 + 8;
+    // magic | u32 version | u32 depth | u16 shardBitmask | u16 shardValue
+    // | u64 epoch | u64 nodeCount, so the node values begin at byte 36.  There
+    // is no root depth field: the shard root's depth is the popcount of the
+    // mask, and the whole tree is the mask 0x0000 at depth 0.
+    const std::size_t nodes_offset = 8 + 4 + 4 + 2 + 2 + 8 + 8;
     CPPUNIT_ASSERT_EQUAL(std::string("DQVNTREE"), text.substr(0, 8));
-    CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), get_be32(text, 8));    // format version
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(3), get_be32(text, 8));    // format version
     CPPUNIT_ASSERT_EQUAL(std::uint32_t(16), get_be32(text, 12));  // tree depth
-    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), get_be32(text, 16));   // root depth
-    CPPUNIT_ASSERT_EQUAL(node_count, get_be64(text, 32));
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 16));  // shard bitmask
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 18));  // shard value
+    CPPUNIT_ASSERT_EQUAL(node_count, get_be64(text, 28));
     CPPUNIT_ASSERT_EQUAL(root.to_hex(), get_hash(text, nodes_offset).to_hex());
     CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), get_be64(text, nodes_offset + node_count * 32));
     CPPUNIT_ASSERT_EQUAL(std::size_t(nodes_offset + node_count * 32 + 8 + 4), text.size());
@@ -594,23 +599,22 @@ HashTreeCrashSuite::testCheckpointByteLayout()
 
     const std::string text = read_file(checkpoint_path());
     const std::uint64_t node_count = dqvn::HashTree::kValueCount - dqvn::HashTree::kBucketCount;
-    // magic | u32 version | u32 depth | u32 rootDepth | u16 shardBitmask
-    // | u16 shardValue | u64 epoch | u64 nodeCount, so the node values begin at
-    // byte 40.  There is one layout now, and a store that serves the whole tree
-    // names it as the shard at depth 0 with an empty mask and an empty value
-    // (8.2).
-    const std::size_t nodes_offset = 8 + 4 + 4 + 4 + 2 + 2 + 8 + 8;
+    // magic | u32 version | u32 depth | u16 shardBitmask | u16 shardValue
+    // | u64 epoch | u64 nodeCount, so the node values begin at byte 36.  There
+    // is one layout now, and a store that serves the whole tree names it as the
+    // shard at depth 0 with an empty mask and an empty value (8.2); the depth of
+    // a shard's root is the popcount of its mask, not a field of the file.
+    const std::size_t nodes_offset = 8 + 4 + 4 + 2 + 2 + 8 + 8;
     const std::size_t rows_offset = nodes_offset + node_count * dqvn::Hash256::kSize;
     const std::size_t row_size = 2 + 8 + 8 + 4 + dqvn::Hash256::kSize;
 
     CPPUNIT_ASSERT_EQUAL(std::string("DQVNTREE"), text.substr(0, 8));
-    CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), get_be32(text, 8));   // format version
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(3), get_be32(text, 8));   // format version
     CPPUNIT_ASSERT_EQUAL(std::uint32_t(16), get_be32(text, 12));  // tree depth
-    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), get_be32(text, 16));   // root depth
-    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 20));  // shard bitmask
-    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 22));  // shard value
-    CPPUNIT_ASSERT_EQUAL(tree->epoch(), get_be64(text, 24));
-    CPPUNIT_ASSERT_EQUAL(node_count, get_be64(text, 32));
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 16));  // shard bitmask
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 18));  // shard value
+    CPPUNIT_ASSERT_EQUAL(tree->epoch(), get_be64(text, 20));
+    CPPUNIT_ASSERT_EQUAL(node_count, get_be64(text, 28));
     CPPUNIT_ASSERT_EQUAL(std::size_t(nodes_offset + node_count * dqvn::Hash256::kSize + 8 +
                                      2 * row_size + 4),
                          text.size());

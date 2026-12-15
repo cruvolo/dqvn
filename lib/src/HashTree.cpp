@@ -637,7 +637,7 @@ namespace
     }
 
     // The byte layout of the checkpoint, `nodes.dqvn` (8.2).  There is one
-    // layout, version 2, and a store writes it whether it serves the whole tree
+    // layout, version 3, and a store writes it whether it serves the whole tree
     // or a shard of it: the shard is always named, and the whole tree is the
     // shard at depth 0, with a zero mask and a zero value.  A file of any other
     // version is not read -- it is discarded in favour of a rebuild from the
@@ -645,7 +645,7 @@ namespace
     // store written by a build that knew only the older layout is upgraded by
     // being rebuilt once.
     //
-    //     char[8] magic "DQVNTREE" | u32 version=2 | u32 depth | u32 rootDepth
+    //     char[8] magic "DQVNTREE" | u32 version=3 | u32 depth
     //     | u16 shardBitmask | u16 shardValue | u64 epoch | u64 nodeCount
     //     nodeCount * 32 bytes of node values, level order
     //     u64 bucketCount
@@ -653,24 +653,29 @@ namespace
     //                   | u32 flags | 32 bytes leafDigest }
     //     u32 crc32c over every byte above
     //
+    // The shard is named by its mask and value alone, and the depth of its root
+    // (`rootDepth`) is the popcount of the mask, so it is not a field: the mask
+    // determines it, and a second copy could only disagree with the mask that
+    // states it (6.5).
+    //
     // `nodeCount` is the interior nodes only -- the levels from the store's
     // shard root down to kDepth - 1, in the shard-relative level order of the
-    // in-memory table (8.1) -- so it is 2^(kDepth - rootDepth) - 1.  A leaf
-    // lives in its bucket's row instead, and a bucket with no row is empty,
-    // whose value is the constant of 6.3: that is what keeps the file
+    // in-memory table (8.1) -- so it is 2^(kDepth - popcount(shardBitmask)) - 1.
+    // A leaf lives in its bucket's row instead, and a bucket with no row is
+    // empty, whose value is the constant of 6.3: that is what keeps the file
     // proportional to the records rather than to the key space.
     //
     // Every integer in the file is big-endian, as everywhere in the store.
     constexpr char kCheckpointMagic[] = "DQVNTREE";
     constexpr std::size_t kCheckpointMagicLength = 8;
-    constexpr uint32_t kCheckpointVersion = 2;
-    // 8 + 4 + 4 (magic, version, depth) + 4 + 2 + 2 (the shard)
+    constexpr uint32_t kCheckpointVersion = 3;
+    // 8 + 4 + 4 (magic, version, depth) + 2 + 2 (the shard mask and value)
     // + 8 + 8 (epoch, node count).
-    constexpr std::size_t kCheckpointHeaderSize = 40;
+    constexpr std::size_t kCheckpointHeaderSize = 36;
     constexpr std::size_t kCheckpointRowSize = 2 + 8 + 8 + 4 + dqvn::Hash256::kSize;
     // Where the fields sit: after the magic, the version and the tree depth.
-    constexpr std::size_t kCheckpointRootDepthOffset = 16;
-    constexpr std::size_t kCheckpointEpochOffset = 24;
+    constexpr std::size_t kCheckpointShardOffset = 16;
+    constexpr std::size_t kCheckpointEpochOffset = 20;
 
     // A checkpoint's header as a reader needs it: the version, the shard it
     // names, the epoch and the node count.  The body of a checkpoint is only
@@ -680,6 +685,8 @@ namespace
     {
         uint32_t version = 0;
         uint32_t depth = 0;
+        // Derived from the mask, not read from the file: the depth of the
+        // shard's root is popcount(shard_bitmask) (6.5).
         unsigned root_depth = 0;
         uint16_t shard_bitmask = 0;
         uint16_t shard_value = 0;
@@ -722,22 +729,25 @@ namespace
             return false;
         }
 
-        // The shard is always named, and the whole tree is the shard at depth 0
-        // with an empty mask and an empty value (6.5).
-        out.root_depth = read_be32(text, kCheckpointRootDepthOffset);
-        out.shard_bitmask = read_be16(text, kCheckpointRootDepthOffset + 4);
-        out.shard_value = read_be16(text, kCheckpointRootDepthOffset + 6);
+        // The shard is always named by its mask and value, and the whole tree is
+        // the shard at depth 0 with an empty mask and an empty value (6.5).  The
+        // depth of the shard's root is the popcount of the mask, so it is read
+        // from the mask rather than from a field of the file: a field would be a
+        // second statement of the same fact, and the two could disagree.
+        out.shard_bitmask = read_be16(text, kCheckpointShardOffset);
+        out.shard_value = read_be16(text, kCheckpointShardOffset + 2);
         out.epoch = read_be64(text, kCheckpointEpochOffset);
         out.node_count = read_be64(text, kCheckpointEpochOffset + 8);
 
-        if (out.root_depth > dqvn::HashTree::kDepth) {
-            why = "it names a shard root at depth " + std::to_string(out.root_depth) +
-                  ", past the tree's depth " + std::to_string(dqvn::HashTree::kDepth);
-            return false;
-        }
+        dqvn::HashTree::ShardMask named;
+        named.bitmask = out.shard_bitmask;
+        named.value = out.shard_value;
+        out.root_depth = named.depth();
+
         if (out.shard_bitmask != shard_mask_of(out.root_depth)) {
-            why = "it names " + shard_text(out.root_depth, out.shard_bitmask, out.shard_value) +
-                  ", whose mask is not the one a shard at that depth has";
+            why = "it names shard mask " + bucket_hex(out.shard_bitmask) + " with value " +
+                  bucket_hex(out.shard_value) +
+                  ", and a mask is the contiguous set of high bits a shard has (5.2)";
             return false;
         }
         if ((out.shard_value & ~out.shard_bitmask) != 0) {
@@ -759,15 +769,15 @@ namespace
 
     // The shard a store root's checkpoint names, for a reader that is not
     // opening the store: the import of another root's records (14.2 step 3, 22)
-    // asks whether that root is a shard and which one.  Returns false when there
-    // is no checkpoint or it cannot be read, which leaves the root unsharded:
-    // the bucket files are then the only record of what it holds, and its shard
-    // is the default one of 6.5.
+    // asks whether that root is a shard and which one.  The shard is its mask
+    // and value; the depth of its root is the mask's popcount, which
+    // `ShardMask::depth()` answers, so nothing separate is handed back.  Returns
+    // false when there is no checkpoint or it cannot be read, which leaves the
+    // root unsharded: the bucket files are then the only record of what it
+    // holds, and its shard is the default one of 6.5.
     bool
     read_checkpoint_shard(const std::string& store_root,
-                          unsigned& root_depth,
-                          uint16_t& bitmask,
-                          uint16_t& value,
+                          dqvn::HashTree::ShardMask& shard,
                           std::string& why)
     {
         const std::filesystem::path path = std::filesystem::path(store_root) / "nodes.dqvn";
@@ -786,9 +796,8 @@ namespace
         CheckpointHeader header;
         if (!parse_checkpoint_header(text, header, why))
             return false;
-        root_depth = header.root_depth;
-        bitmask = header.shard_bitmask;
-        value = header.shard_value;
+        shard.bitmask = header.shard_bitmask;
+        shard.value = header.shard_value;
         return true;
     }
 
@@ -3252,15 +3261,13 @@ HashTree::import_store(const std::string& src_root)
     // an export serves (14.2 step 3, 22).  A source with no readable checkpoint
     // is the whole tree, because a checkpoint is where a shard is written down
     // (8.2).
-    unsigned source_depth = 0;
-    uint16_t source_mask = 0;
-    uint16_t source_value = 0;
+    dqvn::HashTree::ShardMask source_shard;
     std::string why;
-    const bool source_named = read_checkpoint_shard(src_root, source_depth, source_mask, source_value,
-                                                    why);
+    const bool source_named = read_checkpoint_shard(src_root, source_shard, why);
+    const unsigned source_depth = source_shard.depth();
     if (source_named) {
         Log::debug() << "HashTree: " << store_root_ << ": the source " << src_root << " serves "
-                     << shard_text(source_depth, source_mask, source_value);
+                     << shard_text(source_depth, source_shard.bitmask, source_shard.value);
     } else {
         Log::debug() << "HashTree: " << store_root_ << ": the source " << src_root << " names no "
                         "shard (" << why << "), so it is taken as the whole tree";
@@ -3307,18 +3314,18 @@ HashTree::import_store(const std::string& src_root)
     // been assembled by hand or half-split, and merging part of it quietly is
     // what this refusal prevents.
     if (source_named) {
-        const dqvn::HashTree::ShardMask source_shard{source_mask, source_value};
         for (uint16_t bucket : buckets) {
             if (source_shard.contains(bucket))
                 continue;
             Log::error() << "HashTree: " << store_root_ << ": refusing to import from " << src_root
                          << ": its bucket " << bucket_hex(bucket)
                          << " is outside the shard its checkpoint names ("
-                         << shard_text(source_depth, source_mask, source_value) << ")";
+                         << shard_text(source_depth, source_shard.bitmask, source_shard.value)
+                         << ")";
             throw std::runtime_error(
                 "HashTree::import_store: the source " + src_root + " holds bucket " +
                 bucket_hex(bucket) + ", which is outside the shard its checkpoint names (" +
-                shard_text(source_depth, source_mask, source_value) +
+                shard_text(source_depth, source_shard.bitmask, source_shard.value) +
                 "); the root is not the store its checkpoint describes, so neither its records "
                 "nor its shard can be merged from it");
         }
@@ -3332,16 +3339,17 @@ HashTree::import_store(const std::string& src_root)
     // parent shard first.
     const TreeStats before = stats();
     if (source_named && before.records == 0 && serves_whole_tree() &&
-        (source_depth != root_depth_ || source_value != shard_value_)) {
+        (source_depth != root_depth_ || source_shard.value != shard_value_)) {
         Log::info() << "HashTree: " << store_root_ << ": the store is empty, so it adopts the "
                     << "shard of " << src_root << " ("
-                    << shard_text(source_depth, source_mask, source_value) << ")";
-        refit_table(source_depth, source_value, "import_store");
+                    << shard_text(source_depth, source_shard.bitmask, source_shard.value) << ")";
+        refit_table(source_depth, source_shard.value, "import_store");
         checkpoint(true);
     } else if (source_named &&
-               (source_depth != root_depth_ || source_value != shard_value_)) {
+               (source_depth != root_depth_ || source_shard.value != shard_value_)) {
         Log::warn() << "HashTree: " << store_root_ << ": the source " << src_root << " serves "
-                    << shard_text(source_depth, source_mask, source_value) << " and this store "
+                    << shard_text(source_depth, source_shard.bitmask, source_shard.value)
+                    << " and this store "
                     << "serves " << shard_text(root_depth_, shard_bitmask_, shard_value_)
                     << "; this store keeps its own shard";
     }
@@ -3969,13 +3977,13 @@ HashTree::checkpoint_bytes_for(unsigned root_depth, uint16_t shard_value) const
 
     // One layout, whatever the shard: the whole tree is named as the shard at
     // depth 0, so a reader never has to tell one shape of header from another
-    // (8.2).
+    // (8.2).  The shard is named by its mask and value, and the mask states the
+    // depth of its root, so no depth is written.
     std::vector<uint8_t> out;
     out.reserve(kCheckpointHeaderSize + static_cast<std::size_t>(node_count) * Hash256::kSize + 8 + 4);
     append_literal(out, kCheckpointMagic);
     append_be32(out, kCheckpointVersion);
     append_be32(out, kDepth);
-    append_be32(out, root_depth);
     append_be16(out, shard_mask_of(root_depth));
     append_be16(out, shard_value);
     append_be64(out, epoch_);

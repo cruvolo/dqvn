@@ -320,9 +320,16 @@ crc32c(const std::string& text)
     return static_cast<std::uint32_t>(crc.checksum());
 }
 
+// The offset-checked setters of a field in a checkpoint the test assembles: an
+// offset past the text is a mismatch between the test's arithmetic and the
+// layout of 8.2, so it fails here rather than writing past the string.
 void
 put_be16(std::string& text, std::size_t offset, std::uint16_t value)
 {
+    if (offset + 2 > text.size()) {
+        throw std::out_of_range("put_be16: offset " + std::to_string(offset) + " is past the " +
+                                std::to_string(text.size()) + "-byte text");
+    }
     text[offset] = static_cast<char>((value >> 8) & 0xff);
     text[offset + 1] = static_cast<char>(value & 0xff);
 }
@@ -330,6 +337,10 @@ put_be16(std::string& text, std::size_t offset, std::uint16_t value)
 void
 put_be32(std::string& text, std::size_t offset, std::uint32_t value)
 {
+    if (offset + 4 > text.size()) {
+        throw std::out_of_range("put_be32: offset " + std::to_string(offset) + " is past the " +
+                                std::to_string(text.size()) + "-byte text");
+    }
     for (std::size_t i = 0; i < 4; ++i)
         text[offset + i] = static_cast<char>((value >> (8 * (3 - i))) & 0xff);
 }
@@ -894,18 +905,18 @@ HashTreeShardSuite::testExportedCheckpointNamesTheShard()
 
     const std::string text = dqvn::read_file((root("low") / "nodes.dqvn").string());
     CPPUNIT_ASSERT_EQUAL(std::string("DQVNTREE"), text.substr(0, 8));
-    CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), get_be32(text, 8));   // the one layout
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(3), get_be32(text, 8));   // the one layout
     CPPUNIT_ASSERT_EQUAL(std::uint32_t(16), get_be32(text, 12));  // tree depth
-    CPPUNIT_ASSERT_EQUAL(std::uint32_t(1), get_be32(text, 16));   // root depth
-    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x8000), get_be16(text, 20));  // shard bitmask
-    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 22));  // shard value
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x8000), get_be16(text, 16));  // shard bitmask
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 18));  // shard value
 
     // The table of a shard at depth 1 is levels 1..15: 2^15 - 1 interior nodes
     // whose first is the shard root and whose next two are the level below it
-    // (6.5, 8.1).
-    const std::uint64_t node_count = get_be64(text, 32);
+    // (6.5, 8.1).  The depth is the popcount of the mask, so it is not in the
+    // header, and the node count the header states is what sizes the table.
+    const std::uint64_t node_count = get_be64(text, 28);
     CPPUNIT_ASSERT_EQUAL(std::uint64_t((1u << 15) - 1), node_count);
-    const std::size_t nodes_offset = 40;
+    const std::size_t nodes_offset = 36;
     CPPUNIT_ASSERT(get_hash(text, nodes_offset) == parent->value(1, 0));
     CPPUNIT_ASSERT(get_hash(text, nodes_offset + 32) == parent->value(2, 0));
     CPPUNIT_ASSERT(get_hash(text, nodes_offset + 64) == parent->value(2, 1));
@@ -1229,11 +1240,11 @@ HashTreeShardSuite::testTheDeepestShardIsOneBucket()
     // Its checkpoint holds no interior node, which is the smallest table the
     // format has (8.2).
     const std::string text = dqvn::read_file((root("bucket") / "nodes.dqvn").string());
-    CPPUNIT_ASSERT_EQUAL(std::uint32_t(16), get_be32(text, 16));
-    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0xffff), get_be16(text, 20));
-    CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), get_be64(text, 32));
-    CPPUNIT_ASSERT_EQUAL(std::uint64_t(1), get_be64(text, 40));
-    CPPUNIT_ASSERT_EQUAL(std::uint16_t(kLowBuckets[0]), get_be16(text, 48));
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(3), get_be32(text, 8));        // the one layout
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0xffff), get_be16(text, 16));  // shard bitmask
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), get_be64(text, 28));       // no interior node
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(1), get_be64(text, 36));       // one bucket row
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(kLowBuckets[0]), get_be16(text, 44));
 
     // A store that holds one bucket may move to it in place: nothing is outside
     // the shard it takes.
@@ -1350,12 +1361,12 @@ HashTreeShardSuite::testShardSurvivesARestart()
     // naming the whole tree as the shard at depth 0 with an empty mask and an
     // empty value (8.2).
     const std::string text = dqvn::read_file((root("parent") / "nodes.dqvn").string());
-    CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), get_be32(text, 8));
-    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), get_be32(text, 16));
-    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 20));
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(3), get_be32(text, 8));        // the one layout
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 16));  // shard bitmask
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 18));  // shard value
     CPPUNIT_ASSERT_EQUAL(std::uint64_t(dqvn::HashTree::kValueCount -
                                        dqvn::HashTree::kBucketCount),
-                         get_be64(text, 32));
+                         get_be64(text, 28));
     std::unique_ptr<dqvn::HashTree> parent_again = open_store_at(root("parent"));
     CPPUNIT_ASSERT_EQUAL(unsigned(0), parent_again->root_depth());
     CPPUNIT_ASSERT(parent_again->root() == parent_root);
@@ -1813,13 +1824,30 @@ HashTreeShardSuite::testABadShardCheckpointIsRebuilt()
     const fs::path checkpoint_path = root("low") / "nodes.dqvn";
     const std::string good = dqvn::read_file(checkpoint_path.string());
 
-    // A root depth that does not match the mask it is written with: the file
-    // describes a shard the tree does not have, so nothing about its table can
-    // be believed.
+    // A mask that is not a shard of the tree: its bits are not contiguous, so
+    // the file describes a shard the tree does not have and nothing about its
+    // table can be believed.  The header is refused before the CRC is read, so
+    // the edit needs no CRC of its own.
     {
         std::string bad = good;
-        put_be32(bad, 16, 2);
-        CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), get_be32(bad, 16));
+        put_be16(bad, 16, 0x2000);
+        CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x2000), get_be16(bad, 16));
+        write_file(checkpoint_path, bad);
+    }
+    {
+        std::unique_ptr<dqvn::HashTree> rebuilt = open_store_at(root("low"));
+        CPPUNIT_ASSERT_EQUAL(unsigned(0), rebuilt->root_depth());
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(3), rebuilt->stats().records);
+        CPPUNIT_ASSERT(rebuilt->root() != shard_root);
+    }
+
+    // A mask that is a shard of the tree but not the one whose table the file
+    // holds: the depth follows from the mask now, so what refuses this is the
+    // node count, which is the only remaining statement of how deep the table
+    // is (8.2).
+    {
+        std::string bad = good;
+        put_be16(bad, 16, 0xe000);   // depth 3, over a table of depth 1
         write_file(checkpoint_path, bad);
     }
     {
@@ -1834,10 +1862,13 @@ HashTreeShardSuite::testABadShardCheckpointIsRebuilt()
     // store's.  The CRC is rewritten so the row check is what refuses it.
     {
         std::string bad = good;
-        const std::uint64_t node_count = get_be64(bad, 32);
-        const std::size_t rows_offset = 40 + static_cast<std::size_t>(node_count) * 32;
+        const std::uint64_t node_count = get_be64(bad, 28);
+        const std::size_t rows_offset =
+            36 + static_cast<std::size_t>(node_count) * dqvn::Hash256::kSize;
         put_be16(bad, rows_offset + 8, 0x9000);
+        CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x9000), get_be16(bad, rows_offset + 8));
         put_be32(bad, bad.size() - 4, crc32c(bad.substr(0, bad.size() - 4)));
+        write_file(checkpoint_path, bad);
     }
     {
         std::unique_ptr<dqvn::HashTree> rebuilt = open_store_at(root("low"));
@@ -1871,17 +1902,17 @@ HashTreeShardSuite::testWholeTreeIsWrittenInTheOneLayout()
     const fs::path checkpoint_path = root("parent") / "nodes.dqvn";
     const std::string text = dqvn::read_file(checkpoint_path.string());
     CPPUNIT_ASSERT_EQUAL(std::string("DQVNTREE"), text.substr(0, 8));
-    CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), get_be32(text, 8));   // the one layout
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(3), get_be32(text, 8));   // the one layout
     CPPUNIT_ASSERT_EQUAL(std::uint32_t(16), get_be32(text, 12));  // tree depth
-    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), get_be32(text, 16));   // root depth
-    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 20));  // shard bitmask
-    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 22));  // shard value
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 16));  // shard bitmask
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(text, 18));  // shard value
     CPPUNIT_ASSERT_EQUAL(std::uint64_t(dqvn::HashTree::kValueCount -
                                        dqvn::HashTree::kBucketCount),
-                         get_be64(text, 32));
-    // The header is 40 bytes, so the table of the whole tree starts there and
-    // the root is its first value (8.1).
-    CPPUNIT_ASSERT(get_hash(text, 40) == root_before);
+                         get_be64(text, 28));
+    // The header is 36 bytes, so the table of the whole tree starts there and
+    // the root is its first value (8.1).  There is no root depth field: the mask
+    // 0x0000 is the whole tree, whose depth is its popcount of 0.
+    CPPUNIT_ASSERT(get_hash(text, 36) == root_before);
 
     std::unique_ptr<dqvn::HashTree> reopened = open_store_at(root("parent"));
     CPPUNIT_ASSERT_EQUAL(unsigned(0), reopened->root_depth());
@@ -1907,13 +1938,15 @@ HashTreeShardSuite::testACheckpointOfAnotherVersionIsRebuilt()
     const fs::path checkpoint_path = root("parent") / "nodes.dqvn";
     const std::string current = dqvn::read_file(checkpoint_path.string());
 
-    // An older file: the shard fields and the version byte removed, so the table
-    // it carries is the same and only the header is the older shape.
+    // An older file: the root depth field the version-2 layout carried, put back
+    // in front of the mask and value, so the table it holds is the same and only
+    // the header is the older shape.
     std::string older = current.substr(0, 16);
-    older += current.substr(24);
-    put_be32(older, 8, 1);
+    older.append(4, '\0');
+    older += current.substr(16);
+    put_be32(older, 8, 2);
     put_be32(older, older.size() - 4, crc32c(older.substr(0, older.size() - 4)));
-    CPPUNIT_ASSERT_EQUAL(std::size_t(current.size() - 8), older.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(current.size() + 4), older.size());
     write_file(checkpoint_path, older);
 
     std::unique_ptr<dqvn::HashTree> upgraded = open_store_at(root("parent"));
@@ -1925,8 +1958,8 @@ HashTreeShardSuite::testACheckpointOfAnotherVersionIsRebuilt()
     // came from the files, and the checkpoint the open took names the whole tree
     // in the one layout (8.3).
     const std::string after = dqvn::read_file(checkpoint_path.string());
-    CPPUNIT_ASSERT_EQUAL(std::uint32_t(2), get_be32(after, 8));
-    CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), get_be32(after, 16));
+    CPPUNIT_ASSERT_EQUAL(std::uint32_t(3), get_be32(after, 8));
+    CPPUNIT_ASSERT_EQUAL(std::uint16_t(0x0000), get_be16(after, 16));
     CPPUNIT_ASSERT_EQUAL(current.size(), after.size());
     upgraded.reset();
 

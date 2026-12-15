@@ -455,7 +455,7 @@ HashTreeSpaceSuite::testRefusesToOpenPastTheSizeCap()
     // and `meta.dqvn` are all the store holds: the header, every interior node, no
     // bucket row and the CRC (8.2).  A store that held records too would be the
     // case above rather than this one.
-    CPPUNIT_ASSERT_EQUAL(std::uint64_t(8 + 4 + 4 + 4 + 2 + 2 + 8 + 8 +
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(8 + 4 + 4 + 2 + 2 + 8 + 8 +
                                        (dqvn::HashTree::kValueCount - dqvn::HashTree::kBucketCount) *
                                            dqvn::Hash256::kSize +
                                        8 + 4),

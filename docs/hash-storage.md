@@ -641,7 +641,7 @@ pointer cast -- because that is the one way this could become host-dependent.
 
 ```
 nodes.dqvn:
-  char[8] magic "DQVNTREE" | u32 version=2 | u32 depth | u32 rootDepth
+  char[8] magic "DQVNTREE" | u32 version=3 | u32 depth
   | u16 shardBitmask | u16 shardValue | u64 epoch | u64 nodeCount
   nodeCount * 32 bytes of node values, level order   // interior nodes, levels rootDepth..15
   u64 bucketCount                                    // non-empty buckets of the shard only
@@ -661,27 +661,30 @@ journal.dqvn:
     u32 crc32c over the length field and the body
 ```
 
-There is **one checkpoint layout, version 2**, and a store writes it whatever shard it serves: the
+There is **one checkpoint layout, version 3**, and a store writes it whatever shard it serves: the
 shard is always named, and a store that serves the whole tree names it as the shard at depth 0
 with an empty mask and an empty value. A reader therefore never has to tell one shape of header
-from another, and `rootDepth` is the depth the node table in the file starts at, so a restart
-comes back as the shard the last checkpoint named (6.5, 14) and `move_to_root_depth()` (T16f) is
-durable exactly when its checkpoint lands.
+from another, and the shard is named by its mask and value alone: the depth of its root,
+`rootDepth`, is `popcount(shardBitmask)`, which the mask already determines, so the header does not
+carry a second copy of it that could disagree. The depth a restart comes back as is therefore the
+one the last checkpoint's mask names (6.5, 14), and `move_to_root_depth()` (T16f) is durable
+exactly when its checkpoint lands.
 
 The `version` and `depth` of the checkpoint are the checkpoint's own version and the tree depth
-(2 and 16), and they are deliberately separate from the store's format version in `meta.dqvn`:
+(3 and 16), and they are deliberately separate from the store's format version in `meta.dqvn`:
 the bucket files, the journal and `meta.dqvn` are unchanged by sharding, so it is the checkpoint's
 layout alone that the number marks. A checkpoint of any other version, of another depth, or whose
-`nodeCount` is not the table of the shard it names (`2^(depth - rootDepth) - 1`), is not read: it
-is discarded in favour of a rebuild from the bucket files, as any unreadable checkpoint is (8.3).
-That is also how a store written by an older build is upgraded: the file is refused, the table is
-rebuilt from the files, which are the authority on which entries exist, and the next checkpoint
-writes this layout, so the store is rebuilt once rather than reinterpreted. A checkpoint must
-also satisfy `rootDepth = popcount(shardBitmask)`, a bitmask whose set bits are contiguous from
-bit 15 down, and a value that sets no bit the mask does not; a row for a bucket outside the shard
-is refused with the rest of the file, because installing it would put a bucket the store does not
-serve into its table. `nodeCount` covers the interior nodes only; a leaf lives in its bucket's
-row, and a bucket with no row is the empty bucket, whose value is the constant of 6.3. That is
+`nodeCount` is not the table of the shard it names
+(`2^(depth - popcount(shardBitmask)) - 1`), is not read: it is discarded in favour of a rebuild
+from the bucket files, as any unreadable checkpoint is (8.3). That is also how a store written by
+an older build is upgraded: the file is refused, the table is rebuilt from the files, which are
+the authority on which entries exist, and the next checkpoint writes this layout, so the store is
+rebuilt once rather than reinterpreted. The shard a checkpoint names must be one of the tree's: a
+mask whose set bits are not contiguous from bit 15 down, or a value that sets a bit the mask does
+not, is refused with the rest of the file, and so is a row for a bucket outside the shard,
+because installing it would put a bucket the store does not serve into its table. `nodeCount`
+covers the interior nodes only; a leaf lives in its bucket's row, and a bucket with no row is the
+empty bucket, whose value is the constant of 6.3. That is
 what keeps the file proportional to the records rather than to the 65,536 buckets, and it is why a
 sharded node's checkpoint holds a smaller table (23, item 7). The `flags` word is written with
 `dirty` cleared, because a bucket the checkpoint names is one whose file the checkpoint has just
