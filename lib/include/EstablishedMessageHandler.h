@@ -41,9 +41,11 @@ namespace dqvn
 //
 //   1. empty frame -> framing violation (task 11)
 //   2. deserialize; a decode failure -> framing/decode policy
-//   3. the src rules: the frame must come from the peer, except that a
-//      node-to-node link also carries relayed broadcast/source-routed messages
-//      whose src is a third party; a relayed frame may not name the local id
+//   3. the src rules: the frame must come from the peer, except that a message
+//      from a node peer may be a broadcast or source-routed message relayed
+//      from a third party, whose src is that originator's -- a relay never
+//      rewrites src, since the key that verifies the signature is the one src
+//      names; a relayed frame may not name the local id
 //   4. resolve the key to verify with (the peer's, or the originator's for a
 //      relayed frame) and validate the frame
 //   5. routing-loop check (task 8: before the history record, so a frame
@@ -80,9 +82,10 @@ namespace dqvn
 //
 // Everything else is application logic -- state the component above the
 // connection owns rather than the connection itself -- and is delivered to an
-// application message handler when one is installed: qsoSubmissionAck_v1,
-// error_v1, subscribeReq_v1, subscribeResp_v1, qsoSubmission_v1, qsl_v1,
-// callsignSigningKey_v1, submissionsSyncReq_v1 and submissionsSyncResp_v1.
+// application message handler when one is installed, subject to the by-kind
+// rules below: qsoSubmissionAck_v1, error_v1, subscribeReq_v1, subscribeResp_v1,
+// qsoSubmission_v1, qsl_v1, callsignSigningKey_v1, submissionsSyncReq_v1 and
+// submissionsSyncResp_v1.
 // The handler runs after the connection has done whatever it owes the message
 // (an error_v1 is logged, a broadcast is relayed), so it sees the validated
 // original, not the relayed copy.  With none installed, qsoSubmissionAck_v1,
@@ -90,13 +93,43 @@ namespace dqvn
 // ERR_UNEXPECTED_MSG_TYPE, and the broadcasts keep their relay-only behavior.
 // That split is the decision recorded in gh issue #36 (T43).
 //
-// The subscribe pair is client-to-node only (protocol.md, "Message types by
-// connection kind"): a subscribeReq_v1 from a node peer and a
-// subscribeResp_v1 at a node are refused with ERR_UNEXPECTED_MSG_TYPE before
-// any handler sees them.  That rule is a property of the two connection kinds
-// rather than of either handler, so it is enforced here.  The check is
-// deliberately minimal -- two types, using the peer kind and the local id --
-// and gh issue #48 (T46) turns it into the full by-kind table.
+// Some message types are valid on only one kind of connection (protocol.md,
+// "Message types by connection kind"): the subscribe pair is client-to-node
+// only and the submissionsSync pair is node-to-node only, and within a
+// client-to-node connection each half of the subscribe pair is sent by one end
+// alone.  A frame of such a type that arrives on the other kind of connection,
+// or from the end that does not send it, is refused with
+// ERR_UNEXPECTED_MSG_TYPE (206) before any handler sees it, and the link is
+// kept.  That rule is a property of the two connection kinds rather than of
+// either handler, so it is enforced here, from the ConnectionKind the
+// constructor was given, by the per-type table in dispatch() (gh issue #48,
+// T46).
+
+// The kind of an established connection, in the terms protocol.md's "Message
+// types by connection kind" list uses: node-to-node when both ends are nodes,
+// client-to-node when an end is a client.  The kind is a property of the pair,
+// not of one end, so it does not say which end this component is; each handler
+// answers that from its own identity (see the class comment of
+// EstablishedMessageHandler).
+enum class ConnectionKind
+{
+    node_to_node,
+    client_to_node
+};
+
+// The kind of the connection between a local component of kind `local` and a
+// peer of kind `peer`.  A connection is node-to-node only when both ends are
+// positively nodes: a client at either end, or a kind the caller has not
+// established (ConnectionType::unknown), makes it client-to-node, which is the
+// strict reading of what the node-to-node types require.  An unestablished kind
+// therefore cannot buy a component the node-to-node behavior.  A caller
+// computes this once the peer's kind is known, which for both production
+// callers is the hello exchange.
+ConnectionKind connection_kind(ConnectionType local, ConnectionType peer);
+
+// The protocol.md spelling of a connection kind, "node-to-node" or
+// "client-to-node", for a log line or an error detail.
+const char* connection_kind_name(ConnectionKind kind);
 
 // What the caller's read loop should do after handle_frame() has processed one
 // frame.
@@ -173,15 +206,18 @@ public:
     // and `peer_key` are the identity the connection's hello established: the
     // key is already parsed by the caller (normally from dqvn::KeyCache), so
     // the handler does no PEM parse per frame.  A null key is the existing
-    // ERR_INTERNAL "no peer public key" path.  `peer_is_node` is true for a
-    // node at the other end, which (with this component being a node) is what
-    // allows relayed third-party messages.  `keepalive` is notified of every
-    // valid received message.  A callback left unset is a no-op.
+    // ERR_INTERNAL "no peer public key" path.  `kind` is the kind of this
+    // connection (see ConnectionKind and connection_kind()): with the local
+    // identity it fixes what the peer is, which is what the by-kind rules in
+    // dispatch() are applied against and what admits a message relayed from a
+    // third party (a node peer may relay one, a client peer may not).
+    // `keepalive` is notified of every valid received message.  A callback left
+    // unset is a no-op.
     EstablishedMessageHandler(ComponentState& state,
                               std::string context,
                               std::string peer_id,
                               std::shared_ptr<const crypto::KeyPair> peer_key,
-                              bool peer_is_node,
+                              ConnectionKind kind,
                               int max_clock_skew,
                               int max_ttl,
                               KeepaliveController& keepalive,
@@ -260,8 +296,8 @@ private:
     // Refuse a validated message whose type is not valid on this kind of
     // connection: report it as ERR_UNEXPECTED_MSG_TYPE and keep the link, so
     // the peer learns the diagnosis without losing the connection for a
-    // per-message fault.  See the class comment for the by-kind rules this
-    // covers.
+    // per-message fault.  Called from the by-kind check at the top of
+    // dispatch(), once per restricted type, with that type's detail string.
     FrameDisposition refuse_unexpected_type(const Message& msg,
                                             const std::string& detail);
 
@@ -285,11 +321,16 @@ private:
     std::string context_;
     std::string peer_id_;
     std::shared_ptr<const crypto::KeyPair> peer_key_;
-    bool peer_is_node_;
-    // Whether this component is a node, derived once from the local id.  With
-    // peer_is_node_ it is what the minimal subscribe by-kind rule in dispatch()
-    // reads; gh issue #48 (T46) replaces both with an explicit ConnectionKind.
+    ConnectionKind kind_;
+    // Whether this component is a node, derived once from the local id.  A
+    // node-to-node connection needs no derivation; the two ends of a
+    // client-to-node connection differ only here.
     bool local_is_node_;
+    // The kind of the peer end, derived from the two above: a node-to-node
+    // connection has a node at both ends, and on a client-to-node connection
+    // the peer is the end this component is not.  What the by-kind rules in
+    // dispatch() compare against the sender their type requires.
+    ConnectionType peer_kind_;
     int max_clock_skew_;
     int max_ttl_;
     KeepaliveController& keepalive_;

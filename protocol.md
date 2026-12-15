@@ -289,12 +289,17 @@ payload -- is not a repeat and is legal.
 
 A message type may be valid on only one kind of connection, because the two kinds
 carry different traffic.  A frame of such a type that arrives on the other kind is
-refused with `ERR_UNEXPECTED_MSG_TYPE` (206) and is not acted on.
+refused with `ERR_UNEXPECTED_MSG_TYPE` (206) and is not acted on.  Within the one
+kind, a type that only one end sends is refused the same way when it arrives from
+the other end.
 
 * **Node to node only** (`submissionsSyncReq_v1`, `submissionsSyncResp_v1`): sync is a
-  node-to-node session, so a client connection neither sends nor receives them.
+  node-to-node session, so a client connection neither sends nor receives them.  Either
+  node of the connection may send them.
 * **Client to node only** (`subscribeReq_v1`, `subscribeResp_v1`): a subscription belongs to
-  a client, and a node does not subscribe to QSL notices.
+  a client, and a node does not subscribe to QSL notices.  Each half is one-way: the
+  client sends `subscribeReq_v1` and the node sends `subscribeResp_v1`, so a request
+  arriving at a client end or a response arriving at a node end is refused.
 
 Every other type is valid on either connection, subject to its routing semantics.
 The two hellos are not classified here: a listening node sends `nodeHello_v1` on
@@ -520,17 +525,17 @@ depends only on the class of failure, never on which end happened to dial:
   `goodbye_v1` that does not invite a reconnect, then close.  See "Framing".
 * **A failure that means the peer is not who it claims to be**: a message the
   peer signed that fails its own signature (`ERR_SIGNATURE_MISMATCH`), or a
-  message whose `src` is not the peer (or is the local id) when the connection
-  is not a relay path (`ERR_SRC_MISMATCH`).  Send an `error_v1`, then a
-  `goodbye_v1`, then close.
+  message whose `src` is not the peer (or is the local id) and is not one a node
+  peer relayed (`ERR_SRC_MISMATCH`).  Send an `error_v1`, then a `goodbye_v1`,
+  then close.
 * **Any other validation failure on a well-formed message from the peer** (clock
   skew, expiry, nonce, `seenBy`, `dest`/route, payload semantics, a duplicate
   msgId/nonce): send an `error_v1` and keep the connection.  The link is still
   useful, and a transient or per-message fault is no reason to drop it.
-* **A validation failure on a message relayed from a third party** (a
-  node-to-node link carrying a broadcast whose `src` is another node): do not
-  relay the message onward, keep the connection, and send no frame back to the
-  relaying peer -- the relay is not at fault.  (Telling the originator, by
+* **A validation failure on a message relayed from a third party** (a node peer
+  handing over a broadcast or source-routed message whose `src` is another
+  component): do not relay the message onward, keep the connection, and send no
+  frame back to the relaying peer -- the relay is not at fault.  (Telling the originator, by
   sending an `error_v1` to it along a `sourceRoute` reversed from `seenBy`, is
   future work; until then the failure is logged and the frame is dropped.)
 * **An internal error while handling** (a key that cannot be loaded, an

@@ -96,6 +96,7 @@ class ClientCacheSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSubscribeAndDisconnectCleansSubscriptions);
     CPPUNIT_TEST(testTwoConnectionsSameClientIdKeepSeparateState);
     CPPUNIT_TEST(testNodeConnectionSubscribeReqRefused);
+    CPPUNIT_TEST(testClientConnectionSyncRequestRefused);
     CPPUNIT_TEST(testClientHelloCannotClaimANodeId);
     CPPUNIT_TEST_SUITE_END();
 
@@ -432,6 +433,70 @@ public:
             !contains(proc.err(), "subscribed to"));
 
         node.close();
+        proc.stop(2000);
+    }
+
+    // The mirror of the rule above: the sync pair is node-to-node only, so a
+    // client connection neither sends nor receives it.  Before the by-kind
+    // table (gh issue #48, T46) nothing refused a sync frame on a client
+    // connection: it reached the node's application handler, which answers the
+    // same 206 for a different reason ("not handled by this node yet").  Both
+    // refusals are 206, so the test tells them apart by the diagnosis: the
+    // connection's names the connection kind the type requires, and the log
+    // line records the kind this connection is.
+    void testClientConnectionSyncRequestRefused()
+    {
+        TempConfigHome home;
+        NodeProcess proc = spawn_test_node(home);
+
+        TcpClient client(AF_INET, kTestPort);
+        const ::std::string node_id =
+            ::nlohmann::json::parse(client.recv_line()).at("src").get<::std::string>();
+        client.send_line(make_hello_frame("clientHello_v1"));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established (clientHello_v1", 3000));
+
+        // A sync probe, addressed one hop to the node, signed by the client
+        // this connection established.
+        ::dqvn::ComponentState state(kTestClientId);
+        state.set_keypair(test_keypair());
+        auto req = std::make_unique<::dqvn::SubmissionsSyncReqPayload>();
+        req->syncType = "probe";
+        req->shardBitmask = 0;
+        req->shardValue = 0;
+        req->rootEpoch = 1;
+        req->rootHash = ::dqvn::Base64::encode_urlsafe(::std::vector<uint8_t>(32, 0));
+        req->treeSizeRecords = 0;
+        ::dqvn::Message msg(::std::move(req), state, node_id);
+        client.send_all(msg.serialize());
+
+        // The connection refuses it, naming the rule the type is held to.
+        const ::nlohmann::json err = recv_and_decode_payload(client);
+        CPPUNIT_ASSERT_EQUAL(206, err.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(msg.header().msgId,
+                             err.at("inResponseTo").get<::std::string>());
+        CPPUNIT_ASSERT_MESSAGE(
+            "a sync frame on a client connection must be refused by the "
+            "connection's by-kind rule, naming the kind the type requires",
+            err.at("errorMsg").get<::std::string>().find("node-to-node")
+                != ::std::string::npos);
+
+        // The refusal is logged with the kind this connection actually is.
+        CPPUNIT_ASSERT(proc.wait_for_output("refusing submissionsSyncReq_v1", 2000));
+        CPPUNIT_ASSERT(contains(proc.err(), "client-to-node connection"));
+
+        // The refusal kept the connection: a ping sent on it afterwards is
+        // answered with a pong, which a connection that the refusal had closed
+        // could not be.
+        auto ping = std::make_unique<::dqvn::PingPayload>();
+        ping->id = 7;
+        ::dqvn::Message ping_msg(::std::move(ping), state, node_id);
+        client.send_all(ping_msg.serialize());
+        const ::nlohmann::json pong = recv_and_decode_payload(client);
+        CPPUNIT_ASSERT_EQUAL(static_cast<::std::uint64_t>(7),
+                             pong.at("id").get<::std::uint64_t>());
+
+        client.close();
         proc.stop(2000);
     }
 

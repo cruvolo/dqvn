@@ -369,10 +369,13 @@ public:
         // (T32/T33) implements its half of it, a submissionsSyncReq_v1 from a
         // node peer is answered exactly as the unhandled path answered it
         // before: error_v1 with ERR_UNEXPECTED_MSG_TYPE (206).  That stand-in is
-        // removed by the task that lands the real handler; gh issue #48 (T46)
-        // owns the by-kind rules it sits beside.  This also drives the node
-        // handler's error reply path (TcpServer::ConnectionReply::send_error),
-        // which no other test reaches.
+        // removed by the task that lands the real handler.  The by-kind rules
+        // (gh issue #48, T46) do not reach this frame: they admit a sync frame
+        // on a node-to-node connection, which is what this is, so the refusal
+        // here is the node handler's own.  The by-kind half is
+        // test_node_client_cache.cpp::testClientConnectionSyncRequestRefused.
+        // This also drives the node handler's error reply path
+        // (TcpServer::ConnectionReply::send_error), which no other test reaches.
         auto kp = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(

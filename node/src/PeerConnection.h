@@ -131,7 +131,9 @@ namespace dqvn::node
         // types delivered are the ones EstablishedMessageHandler lists as
         // application logic: qsoSubmissionAck_v1, error_v1, subscribeReq_v1,
         // subscribeResp_v1, qsoSubmission_v1, qsl_v1, callsignSigningKey_v1,
-        // submissionsSyncReq_v1 and submissionsSyncResp_v1.  What each one
+        // submissionsSyncReq_v1 and submissionsSyncResp_v1, less whatever the
+        // by-kind rules refuse for this peer: a node peer is refused the
+        // subscribe pair, and a client peer the sync pair.  What each one
         // means is the node's business, not the connection's: the connection
         // carries the message, and the component above it decides (gh issue
         // #36, T43).  The message is borrowed for the duration of the call and

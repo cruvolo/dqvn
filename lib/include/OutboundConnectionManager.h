@@ -141,8 +141,10 @@ public:
     // qsoSubmissionAck_v1, error_v1, subscribeResp_v1, qsoSubmission_v1, qsl_v1,
     // callsignSigningKey_v1, submissionsSyncReq_v1 and
     // submissionsSyncResp_v1 (see EstablishedMessageHandler); a message that
-    // failed validation never reaches it, and neither does a subscribeReq_v1,
-    // which is refused at the wire level as a message a node does not send.
+    // failed validation never reaches it, and nor does one the by-kind rules
+    // refuse for this connection: the manager dialing as a client is refused a
+    // subscribeReq_v1, which no node sends, and the sync pair, which no client
+    // connection carries.
     // The message is borrowed for the duration of the call.
     //
     // What the message means is the owner's business, not the connection's: a

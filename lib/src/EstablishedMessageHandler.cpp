@@ -20,11 +20,89 @@
 namespace dqvn
 {
 
+namespace
+{
+    // One entry of the by-kind table (protocol.md, "Message types by connection
+    // kind"): a message type restricted to one kind of connection, and the end
+    // of such a connection that may send it.  A receiver holds an arriving
+    // frame of the type to both facts, so a type that only one end sends is
+    // refused when it arrives from the other, whatever the connection kind
+    // (gh issue #48, T46).  All four restricted types are one hop, so the
+    // sender of a frame of one is the peer on this connection rather than a
+    // third party relaying it, and `sender` is read against the peer's kind.
+    struct ByKindRule
+    {
+        // The value of the msgType header field.
+        const char* msg_type;
+        // The only kind of connection that may carry the type.
+        ConnectionKind kind;
+        // The kind of component that may send it.  Both ends of a node-to-node
+        // connection are nodes, so this separates only the two ends of a
+        // client-to-node connection.
+        ConnectionType sender;
+        // The rule as the refusal states it: what the type is sent by and what
+        // it is valid on.  One detail string per type, so a peer always reads
+        // the same diagnosis for the same mistake (task 12).
+        const char* detail;
+    };
+
+    // The four restricted types, in the order protocol.md lists them.  Every
+    // other type is valid on either kind of connection, so it has no entry and
+    // no refusal on this account.
+    const ByKindRule kByKindRules[] = {
+        {"subscribeReq_v1", ConnectionKind::client_to_node, ConnectionType::client,
+         "a subscribeReq_v1 is sent by a client on a client-to-node connection"},
+        {"subscribeResp_v1", ConnectionKind::client_to_node, ConnectionType::node,
+         "a subscribeResp_v1 is sent by a node on a client-to-node connection"},
+        {"submissionsSyncReq_v1", ConnectionKind::node_to_node, ConnectionType::node,
+         "a submissionsSyncReq_v1 is sent by a node on a node-to-node connection"},
+        {"submissionsSyncResp_v1", ConnectionKind::node_to_node, ConnectionType::node,
+         "a submissionsSyncResp_v1 is sent by a node on a node-to-node connection"},
+    };
+
+    // The rule for `msg_type`, or nullptr when the type is valid on either kind
+    // of connection.
+    const ByKindRule*
+    by_kind_rule(const std::string& msg_type)
+    {
+        for (const ByKindRule& rule : kByKindRules) {
+            if (msg_type == rule.msg_type)
+                return &rule;
+        }
+        return nullptr;
+    }
+
+    // The kind of the peer end, from the kind of the connection and which end
+    // this component is: a node-to-node connection has a node at both ends, and
+    // on a client-to-node connection the peer is the end this component is not.
+    ConnectionType
+    peer_connection_type(ConnectionKind kind, bool local_is_node)
+    {
+        if (kind == ConnectionKind::node_to_node)
+            return ConnectionType::node;
+        return local_is_node ? ConnectionType::client : ConnectionType::node;
+    }
+} // namespace
+
+ConnectionKind
+connection_kind(ConnectionType local, ConnectionType peer)
+{
+    if (local == ConnectionType::node && peer == ConnectionType::node)
+        return ConnectionKind::node_to_node;
+    return ConnectionKind::client_to_node;
+}
+
+const char*
+connection_kind_name(ConnectionKind kind)
+{
+    return kind == ConnectionKind::node_to_node ? "node-to-node" : "client-to-node";
+}
+
 EstablishedMessageHandler::EstablishedMessageHandler(ComponentState& state,
                                                      std::string context,
                                                      std::string peer_id,
                                                      std::shared_ptr<const crypto::KeyPair> peer_key,
-                                                     bool peer_is_node,
+                                                     ConnectionKind kind,
                                                      int max_clock_skew,
                                                      int max_ttl,
                                                      KeepaliveController& keepalive,
@@ -33,16 +111,27 @@ EstablishedMessageHandler::EstablishedMessageHandler(ComponentState& state,
       context_(std::move(context)),
       peer_id_(std::move(peer_id)),
       peer_key_(std::move(peer_key)),
-      peer_is_node_(peer_is_node),
+      kind_(kind),
       // A malformed local id cannot occur for an identity this component
-      // loaded, and treating one as a node keeps the minimal subscribe rule
-      // below on the refusing side rather than the permissive one.
+      // loaded, and treating one as a node keeps the by-kind rules below on the
+      // refusing side rather than the permissive one.
       local_is_node_(dqvn::identity_type(state_.id()) != ConnectionType::client),
+      peer_kind_(peer_connection_type(kind, local_is_node_)),
       max_clock_skew_(max_clock_skew),
       max_ttl_(max_ttl),
       keepalive_(keepalive),
       callbacks_(std::move(callbacks))
 {
+    // A node-to-node connection has a node at its local end as well as its
+    // peer's, so a caller that says node-to-node for a connection whose local
+    // id names a client has the kind wrong.  Nothing else can check it -- the
+    // peer's kind came from the caller too -- and a wrong kind would enforce the
+    // wrong half of the table, so it is reported rather than left to be worked
+    // out from the refusals it causes.
+    if (kind_ == ConnectionKind::node_to_node && !local_is_node_) {
+        Log::error() << context_ << ": connection kind is node-to-node, but the local id \""
+                     << state_.id() << "\" names a client";
+    }
 }
 
 void
@@ -205,17 +294,30 @@ EstablishedMessageHandler::handle_frame(const std::string& frame)
     }
 
     // The src rules.  A message must come from the peer on this connection,
-    // with one exception: a node-to-node link carries broadcast and
-    // source-routed messages relayed from a third party, whose src names that
-    // originator rather than the relaying node.  Being relayable is a property
-    // of the message's semantics -- only a one-hop message is addressed to this
-    // peer alone -- so a link with a client at either end is never a relay path
-    // and stays strict for every message.
+    // with one exception: a message from a node peer may be a broadcast or
+    // source-routed message relayed from a third party, whose src names that
+    // originator rather than the relaying node.
+    //
+    // A relay never rewrites src, because the receiver selects the key that
+    // verifies the signature by src: the originator's, resolved from the id the
+    // frame carries.  A relay that substituted its own id would hand the
+    // receiver a key that cannot match the signature, so the originator's id is
+    // the only one that can travel, and accepting it is what lets a node pass a
+    // broadcast on to the further hops -- and to its subscribed clients, whose
+    // connection has a client at the near end and a node at the far one.
+    //
+    // Being relayed is possible for any semantic but one hop: a one-hop message
+    // is addressed to this peer alone, so it names the peer by definition.  And
+    // it takes a node peer: a node has the other connections a relay comes
+    // from and goes to, whereas a client peer has no further hops, so a
+    // third-party src from one is a claim rather than a relay, and a node would
+    // flood it onward on the client's word.
     const bool from_peer = msg->header().src == peer_id_;
     const bool one_hop = msg->payload().semantics() == MessageSemantics::one_hop;
-    const bool relayable = peer_is_node_ && !one_hop;
+    const bool relayed_from_third_party =
+        peer_kind_ == ConnectionType::node && !one_hop;
 
-    if (!from_peer && !relayable) {
+    if (!from_peer && !relayed_from_third_party) {
         return identity_failure(
             msg_type, msg_id, ERR_SRC_MISMATCH,
             "message src \"" + msg->header().src
@@ -248,10 +350,11 @@ EstablishedMessageHandler::handle_frame(const std::string& frame)
                     + " key; Ed25519 is the only identity algorithm");
             msg->validate_incoming(*peer_key_, state_.id(), max_clock_skew_, peer_id_);
         } else {
-            // Relayed through a node-to-node link: the signature is the
-            // originator's, so verify it with the originator's own key.  The
-            // resolver returns a parsed key (normally through dqvn::KeyCache),
-            // so no PEM is parsed on this per-frame path.
+            // Relayed by a node peer: the signature is the originator's, so
+            // verify it with the originator's own key -- the one src names,
+            // which is why a relay never rewrites src.  The resolver returns a
+            // parsed key (normally through dqvn::KeyCache), so no PEM is parsed
+            // on this per-frame path.
             const std::shared_ptr<const crypto::KeyPair> originator_key =
                 callbacks_.key_resolver
                     ? callbacks_.key_resolver(msg->header().src)
@@ -340,6 +443,16 @@ EstablishedMessageHandler::dispatch(const Message& msg, const std::string& /*fra
 {
     const std::string& msg_type = msg.header().msgType;
 
+    // The by-kind rules (protocol.md, "Message types by connection kind") are
+    // applied first, whatever handler the type has: a frame of a type this kind
+    // of connection does not carry, or one that arrived from the end that does
+    // not send it, is refused rather than delivered, so the type's owner never
+    // repeats the rule and no path can act on the frame instead.  The refusal
+    // keeps the link (task 12).
+    const ByKindRule* rule = by_kind_rule(msg_type);
+    if (rule && (kind_ != rule->kind || peer_kind_ != rule->sender))
+        return refuse_unexpected_type(msg, rule->detail);
+
     if (msg_type == "ping_v1")
         return handle_ping(msg);
     if (msg_type == "pong_v1")
@@ -357,28 +470,15 @@ EstablishedMessageHandler::dispatch(const Message& msg, const std::string& /*fra
     if (msg_type == "nodeDiscoveryResp_v1")
         return run_typed(node_discovery_resp_handler_, msg, msg_type);
 
-    // The subscribe pair is client-to-node only (protocol.md, "Message types
-    // by connection kind"): a subscription belongs to a client, so a
-    // subscribeReq_v1 can only come from a client peer, and a subscribeResp_v1
-    // can only be received by a client.  The rule is a property of the
-    // connection kinds rather than of the owner's handler, so it is applied
-    // here, before the handler, and it is refused rather than delivered.  This
-    // is the minimal form of the rule -- two types, using the peer kind and the
-    // local id -- and gh issue #48 (T46) replaces it with the full table.
-    if (msg_type == "subscribeReq_v1") {
-        if (peer_is_node_)
-            return refuse_unexpected_type(
-                msg, "a subscribeReq_v1 is sent by a client, and this peer is a node");
-        return run_typed(application_message_handler_, msg, msg_type);
-    }
-    if (msg_type == "subscribeResp_v1") {
-        if (local_is_node_)
-            return refuse_unexpected_type(
-                msg, "a subscribeResp_v1 is sent to a client, and this component is a node");
-        return run_typed(application_message_handler_, msg, msg_type);
-    }
-
-    if (msg_type == "qsoSubmissionAck_v1"
+    // The application types the connection carries but does not interpret (see
+    // the class comment).  The subscribe pair is here because a subscription is
+    // client application state; its by-kind rule was applied above, so what
+    // reaches this line is a subscribeReq_v1 from a client and a
+    // subscribeResp_v1 at a client, the two frames that are valid at all.  With
+    // no handler installed the type is reported as ERR_UNEXPECTED_MSG_TYPE, as
+    // it is for any type this connection cannot deliver.
+    if (msg_type == "subscribeReq_v1" || msg_type == "subscribeResp_v1"
+        || msg_type == "qsoSubmissionAck_v1"
         || msg_type == "submissionsSyncReq_v1"
         || msg_type == "submissionsSyncResp_v1")
         return run_typed(application_message_handler_, msg, msg_type);
@@ -395,8 +495,12 @@ FrameDisposition
 EstablishedMessageHandler::refuse_unexpected_type(const Message& msg,
                                                   const std::string& detail)
 {
+    // The connection kind goes in the log line rather than in the reply: the
+    // detail states the rule the type is held to, and the kind this connection
+    // actually is says which half of it the peer's frame failed.
     Log::warn() << context_ << ": refusing " << msg.header().msgType << " "
-                << msg.header().msgId << ": " << sanitize_utf8(detail);
+                << msg.header().msgId << " (" << connection_kind_name(kind_)
+                << " connection): " << sanitize_utf8(detail);
     return validation_failure(msg.header().msgType, msg.header().msgId,
                               ERR_UNEXPECTED_MSG_TYPE, detail);
 }

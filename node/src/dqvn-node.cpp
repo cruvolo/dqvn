@@ -291,8 +291,13 @@ dump_diagnostics(const dqvn::node::NodeState& state,
 // which for the sync pair is a stand-in for "not implemented here yet", since
 // they are valid on a node-to-node connection), and a broadcast, which the
 // connection has already relayed, and an error_v1, which the connection logs,
-// are left alone.  Each of those tasks removes its own types from the refusal;
-// gh issue #48 (T46) takes the by-kind rules over from the connection.
+// are left alone.  Each of those tasks removes its own types from the refusal.
+// What the connection refuses on its own account -- the by-kind rules of
+// protocol.md, "Message types by connection kind", enforced in
+// EstablishedMessageHandler (gh issue #48, T46) -- never reaches this handler:
+// a sync frame on a client connection is refused out there, so what arrives
+// here as a sync frame is a node peer's, refused only because no sync session
+// answers it yet.
 void
 handle_inbound_application_message(dqvn::node::NodeState& node,
                                    uint64_t conn_id,

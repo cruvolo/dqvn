@@ -1047,12 +1047,15 @@ PeerConnection::create_established_handler()
                   std::placeholders::_1, std::placeholders::_2,
                   std::placeholders::_3);
 
+    // The listening side of a node is always the node end of the connection,
+    // so the kind turns on what the peer's hello established.  A peer kind this
+    // connection did not record is not a node, which is the strict reading.
     established_handler_ = std::make_unique<dqvn::EstablishedMessageHandler>(
         node_,
         "connection " + origin_,
         remote_id_,
         remote_key_,
-        peer_type() == ConnectionType::node,
+        dqvn::connection_kind(ConnectionType::node, peer_type()),
         max_clock_skew_,
         max_ttl_,
         keepalive_,

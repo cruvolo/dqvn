@@ -19,7 +19,10 @@
 //   ValidationPolicySuite   which validation failures keep the link
 //   ReplayPolicySuite       loop-before-history (task 8) and duplicates (task 7)
 //   DispatchPolicySuite     per-type dispatch, 206, and the unexpected pong
+//   ByKindPolicySuite       the by-kind table of protocol.md, both ends of both
+//                           connection kinds (gh issue #48, T46)
 
+#include <Base64.h>
 #include <EstablishedMessageHandler.h>
 #include <Identity.h>
 #include <Message.h>
@@ -31,6 +34,7 @@
 
 #include <cppunit/extensions/HelperMacros.h>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
@@ -40,9 +44,22 @@
 
 namespace
 {
+    using dqvn::ConnectionKind;
     using dqvn::EstablishedMessageHandler;
     using dqvn::FrameDisposition;
     using dqvn::Message;
+
+    // The kind of component an id names, for a FakeHost computing a connection
+    // kind from the two ids a test named it with.  An id that names nothing --
+    // which no test uses -- is not a node, the strict reading
+    // dqvn::connection_kind() applies.
+    dqvn::ConnectionType identity_kind(const std::string& id)
+    {
+        const std::optional<dqvn::ConnectionType> type = dqvn::identity_type(id);
+        if (type)
+            return *type;
+        return dqvn::ConnectionType::unknown;
+    }
 
     // One recorded outgoing frame.
     struct SentError
@@ -63,13 +80,16 @@ namespace
     // callbacks the handler invokes, recorded rather than sent.  One instance
     // is one connection, so a test can rebuild the handler to check that state
     // (the message history) really is per component rather than per connection.
+    //
+    // The two ids are the whole of the connection's identity: which kind of
+    // connection it is, and which end this component is, both follow from them
+    // (see kind()).
     class FakeHost
     {
     public:
-        FakeHost(std::string local_id, std::string peer_id, bool peer_is_node)
+        FakeHost(std::string local_id, std::string peer_id)
             : state_(std::move(local_id)),
-              peer_id_(std::move(peer_id)),
-              peer_is_node_(peer_is_node)
+              peer_id_(std::move(peer_id))
         {
             state_.set_keypair(std::make_shared<dqvn::crypto::Ed25519KeyPair>(
                 dqvn::crypto::Ed25519KeyPair::generate()));
@@ -78,6 +98,16 @@ namespace
 
         const dqvn::ComponentState& state() const { return state_; }
         const std::string& peer_id() const { return peer_id_; }
+
+        // The kind of this connection, computed from the two ids with the same
+        // function the production callers use on the kinds their hellos
+        // established, so a test states the connection once and cannot
+        // contradict it.
+        dqvn::ConnectionKind kind() const
+        {
+            return dqvn::connection_kind(identity_kind(state_.id()),
+                                         identity_kind(peer_id_));
+        }
 
         // The handler for this connection, wired to the recorders below.  The peer
         // key is passed already parsed, as the production callers do (task 34),
@@ -111,7 +141,7 @@ namespace
 
             auto handler = std::make_unique<EstablishedMessageHandler>(
                 state_, "test connection", peer_id_, std::move(peer_key),
-                peer_is_node_, 60, 30, keepalive_, std::move(callbacks));
+                kind(), 60, 30, keepalive_, std::move(callbacks));
             return handler;
         }
 
@@ -177,7 +207,6 @@ namespace
 
         dqvn::ComponentState state_;
         std::string peer_id_;
-        bool peer_is_node_;
         dqvn::KeepaliveController keepalive_{0, 0, 0};
         std::unique_ptr<EstablishedMessageHandler> handler_;
     };
@@ -256,6 +285,52 @@ namespace
         return wire(m);
     }
 
+    // A subscribeReq_v1 from `peer` to `dest`, requesting one callsign.
+    std::string subscribe_req_frame(const Peer& peer, const std::string& dest)
+    {
+        auto sub = std::make_unique<dqvn::SubscribeReqPayload>();
+        sub->callsigns.push_back("K2CR");
+        sub->after = 0;
+        return wire(Message(std::move(sub), peer.state, dest));
+    }
+
+    // A subscribeResp_v1 from `peer` to `dest`, confirming one pattern.
+    std::string subscribe_resp_frame(const Peer& peer, const std::string& dest)
+    {
+        auto resp = std::make_unique<dqvn::SubscribeRespPayload>();
+        resp->callsigns.push_back("K2CR/*");
+        return wire(Message(std::move(resp), peer.state, dest));
+    }
+
+    // A submissionsSyncReq_v1 from `peer` to `dest`: the minimal probe for the
+    // all-nodes shard, whose payload every other required field is optional
+    // for.
+    std::string sync_req_frame(const Peer& peer, const std::string& dest)
+    {
+        auto req = std::make_unique<dqvn::SubmissionsSyncReqPayload>();
+        req->syncType = "probe";
+        req->shardBitmask = 0;
+        req->shardValue = 0;
+        req->rootEpoch = 1;
+        req->rootHash = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0));
+        req->treeSizeRecords = 0;
+        return wire(Message(std::move(req), peer.state, dest));
+    }
+
+    // A submissionsSyncResp_v1 from `peer` to `dest`: the probe answer for the
+    // same shard and root as sync_req_frame().
+    std::string sync_resp_frame(const Peer& peer, const std::string& dest)
+    {
+        auto resp = std::make_unique<dqvn::SubmissionsSyncRespPayload>();
+        resp->syncType = "probe";
+        resp->inSync = true;
+        resp->shardBitmask = 0;
+        resp->shardValue = 0;
+        resp->rootEpoch = 1;
+        resp->rootHash = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0));
+        return wire(Message(std::move(resp), peer.state, dest));
+    }
+
     const std::string kLocalNodeId = "N_localtestnode";
     const std::string kPeerNodeId = "N_peertestnode";
     const std::string kLocalClientId = "C_localtestclient";
@@ -295,7 +370,7 @@ FramingPolicySuite::testEmptyFrameIsFramingViolation()
     // gets ERR_BAD_FRAME with an empty inResponseTo, a goodbye that does not
     // invite a reconnect, and the connection closes.  Nothing else is sent.
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     CPPUNIT_ASSERT_EQUAL(FrameDisposition::closing, host.feed(""));
@@ -312,7 +387,7 @@ void
 FramingPolicySuite::testUnparseableFrameIsFramingViolation()
 {
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     CPPUNIT_ASSERT_EQUAL(FrameDisposition::closing,
@@ -332,7 +407,7 @@ FramingPolicySuite::testUnparseableErrorV1IsNotAnswered()
     // reply" rule does not apply.  Contrast testInvalidErrorV1IsNotAnswered,
     // where the frame parses and its msgType is known.
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     const std::string broken = error_frame(peer, kLocalNodeId) + " trailing garbage";
@@ -352,7 +427,7 @@ FramingPolicySuite::testInvalidErrorV1IsNotAnswered()
     // who it claims to be), but no error_v1 is sent back (task 7).
     Peer peer(kPeerClientId);
     Peer signer("C_othersigner");
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     const std::string frame = error_frame(signer, kLocalNodeId);
@@ -375,7 +450,7 @@ FramingPolicySuite::testUnknownTypeIsDecodeFailureWithReconnect()
     // factory, which is a decode failure (not ERR_BAD_FRAME), so the goodbye
     // invites a reconnect: the peer's mistake is fixable.
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     const std::string frame = with_header(ping_frame(peer, kLocalNodeId),
@@ -391,7 +466,7 @@ void
 FramingPolicySuite::testNonObjectFrameIsFramingViolation()
 {
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     CPPUNIT_ASSERT_EQUAL(FrameDisposition::closing, host.feed("[1, 2, 3]"));
@@ -409,7 +484,8 @@ class IdentityPolicySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testOneHopFromAnotherSrcClosesLink);
     CPPUNIT_TEST(testSignatureMismatchClosesLink);
     CPPUNIT_TEST(testRelayedSrcOnNodeToNodeLinkIsAllowed);
-    CPPUNIT_TEST(testRelayedSrcOnClientLinkIsRefused);
+    CPPUNIT_TEST(testRelayedSrcFromAClientPeerIsRefused);
+    CPPUNIT_TEST(testRelayedSrcReachesAClientFromItsNodePeer);
     CPPUNIT_TEST(testRelayedFrameClaimingLocalIdIsRefused);
     CPPUNIT_TEST(testMissingPeerKeyKeepsLink);
     CPPUNIT_TEST_SUITE_END();
@@ -418,7 +494,8 @@ public:
     void testOneHopFromAnotherSrcClosesLink();
     void testSignatureMismatchClosesLink();
     void testRelayedSrcOnNodeToNodeLinkIsAllowed();
-    void testRelayedSrcOnClientLinkIsRefused();
+    void testRelayedSrcFromAClientPeerIsRefused();
+    void testRelayedSrcReachesAClientFromItsNodePeer();
     void testRelayedFrameClaimingLocalIdIsRefused();
     void testMissingPeerKeyKeepsLink();
 };
@@ -432,7 +509,7 @@ IdentityPolicySuite::testOneHopFromAnotherSrcClosesLink()
     // failure means the peer is not who it claims to be, so the link closes.
     Peer peer(kPeerClientId);
     Peer impostor("C_impostorclient");
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     CPPUNIT_ASSERT_EQUAL(FrameDisposition::closing,
@@ -450,7 +527,7 @@ IdentityPolicySuite::testSignatureMismatchClosesLink()
     // signature check fails with ERR_SIGNATURE_MISMATCH, which closes the link.
     Peer peer(kPeerClientId);
     Peer signer("C_othersigner");
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     auto ping = std::make_unique<dqvn::PingPayload>();
@@ -477,7 +554,7 @@ IdentityPolicySuite::testRelayedSrcOnNodeToNodeLinkIsAllowed()
     // and is accepted (unverified when the originator key is unknown).
     Peer peer(kPeerNodeId);
     Peer originator("N_originatornode");
-    FakeHost host(kLocalNodeId, kPeerNodeId, true);
+    FakeHost host(kLocalNodeId, kPeerNodeId);
     host.start(peer.pem());
 
     CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open,
@@ -489,17 +566,54 @@ IdentityPolicySuite::testRelayedSrcOnNodeToNodeLinkIsAllowed()
 }
 
 void
-IdentityPolicySuite::testRelayedSrcOnClientLinkIsRefused()
+IdentityPolicySuite::testRelayedSrcFromAClientPeerIsRefused()
 {
-    // The same frame on a link with a client is not a relay path: it is held
-    // to the peer's identity and refused.
+    // The same frame from a client peer is not a relay: a client has no further
+    // hops, so a third-party src from one is a claim rather than a message the
+    // peer is handing on, and a node would flood it onward on the client's
+    // word.  It is held to the peer's identity and refused.
     Peer peer(kPeerClientId);
     Peer originator("C_originatorclient");
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     CPPUNIT_ASSERT_EQUAL(FrameDisposition::closing,
                          host.feed(relayed_qso_frame(originator, kPeerClientId)));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.errors.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_SRC_MISMATCH), host.errors[0].error_num);
+}
+
+void
+IdentityPolicySuite::testRelayedSrcReachesAClientFromItsNodePeer()
+{
+    // A node hands a broadcast on to its subscribed clients over their
+    // connection, and the source stays the originator's: a relay never rewrites
+    // src, because src is what selects the key the signature is verified with,
+    // and the relaying node's key would not match the originator's signature.
+    // So a client's connection carries a third-party src, the frame is verified
+    // against the originator's key, and it is delivered.
+    Peer peer(kPeerNodeId);
+    Peer originator("N_originatornode");
+    FakeHost host(kLocalClientId, kPeerNodeId);
+    CPPUNIT_ASSERT(host.kind() == ConnectionKind::client_to_node);
+    host.start(peer.pem());
+    host.install_application_handler();
+    host.originator_key = originator.pem();
+
+    const std::string frame = relayed_qso_frame(originator, kPeerNodeId);
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT(host.errors.empty());
+    CPPUNIT_ASSERT(host.goodbyes.empty());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("qsoSubmission_v1"), host.delivered_types[0]);
+    CPPUNIT_ASSERT_EQUAL(originator.state.id(), host.delivered[0].header().src);
+    CPPUNIT_ASSERT_EQUAL(nlohmann::json::parse(frame).at("signature").get<std::string>(),
+                         host.delivered[0].header().signature);
+
+    // One hop is the exception the other way: it is addressed to this peer
+    // alone, so a node peer may not hand over one naming a third party either.
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::closing,
+                         host.feed(ping_frame(originator, kLocalClientId)));
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.errors.size());
     CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_SRC_MISMATCH), host.errors[0].error_num);
 }
@@ -510,7 +624,7 @@ IdentityPolicySuite::testRelayedFrameClaimingLocalIdIsRefused()
     // A relayed message may name a third party, but not this component.
     Peer peer(kPeerNodeId);
     Peer attacker("N_someothernode");
-    FakeHost host(kLocalNodeId, kPeerNodeId, true);
+    FakeHost host(kLocalNodeId, kPeerNodeId);
     host.start(peer.pem());
 
     // Build the frame from the local id, then relay it through the peer so its
@@ -541,7 +655,7 @@ IdentityPolicySuite::testMissingPeerKeyKeepsLink()
     // an internal fault: report ERR_INTERNAL and keep the link (its state may
     // still be recovered).
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start("");
 
     CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open,
@@ -581,7 +695,7 @@ ValidationPolicySuite::testTtlZeroKeepsLink()
     // A well-formed message from the peer that fails validation (here ttl 0)
     // is reported and the link is kept.
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     const std::string frame =
@@ -596,7 +710,7 @@ void
 ValidationPolicySuite::testExpiredMessageKeepsLink()
 {
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     // issuedAt far in the past: the clock-skew check (104) fires.
@@ -618,7 +732,7 @@ ValidationPolicySuite::testRelayedValidationFailureIsDroppedQuietly()
     Peer peer(kPeerNodeId);
     Peer originator("N_originatornode");
     Peer impostor("N_impostornode");
-    FakeHost host(kLocalNodeId, kPeerNodeId, true);
+    FakeHost host(kLocalNodeId, kPeerNodeId);
     host.start(peer.pem());
     host.originator_key = impostor.pem();
 
@@ -644,7 +758,7 @@ ValidationPolicySuite::testHandlerExceptionIsReportedAsInternal()
     // A per-type handler that throws anything but a ProtocolException is an
     // internal fault, reported as ERR_INTERNAL and keeping the link.
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     auto handler = host.make_handler(
         std::shared_ptr<const dqvn::crypto::KeyPair>(
             dqvn::crypto::KeyPair::load_public_key_pem(peer.pem())));
@@ -667,7 +781,7 @@ ValidationPolicySuite::testHandlerProtocolExceptionKeepsItsCode()
     // A handler that proves the payload is bad names the code itself and it is
     // preserved (task 23).
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     auto handler = host.make_handler(
         std::shared_ptr<const dqvn::crypto::KeyPair>(
             dqvn::crypto::KeyPair::load_public_key_pem(peer.pem())));
@@ -716,7 +830,7 @@ ReplayPolicySuite::testLoopDropDoesNotConsumeHistory()
     // refuse the genuine copy that arrives later by another path.
     Peer peer(kPeerNodeId);
     Peer originator("N_originatornode");
-    FakeHost host(kLocalNodeId, kPeerNodeId, true);
+    FakeHost host(kLocalNodeId, kPeerNodeId);
     host.start(peer.pem());
 
     const std::string genuine = relayed_qso_frame(originator, kPeerNodeId);
@@ -746,7 +860,7 @@ ReplayPolicySuite::testDuplicateIsRefused()
     // A repeated msgId/nonce is a replay: refused with the history's code and
     // the link is kept.
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     const std::string frame = ping_frame(peer, kLocalNodeId);
@@ -767,7 +881,7 @@ ReplayPolicySuite::testDuplicateErrorV1IsNotAnswered()
     // A repeated error_v1 is dropped quietly: an error is never answered with
     // an error (task 7).
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     const std::string frame = error_frame(peer, kLocalNodeId);
@@ -794,7 +908,6 @@ class DispatchPolicySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testGoodbyeClosesWithoutReply);
     CPPUNIT_TEST(testErrorIsLoggedNotAnswered);
     CPPUNIT_TEST(testSubscribeReqReachesApplicationHandler);
-    CPPUNIT_TEST(testSubscribePairIsRefusedOnTheWrongConnectionKind);
     CPPUNIT_TEST(testSubscribeRespReachesClientApplicationHandler);
     CPPUNIT_TEST(testQsoSubmissionIsRelayedAndDelivered);
     CPPUNIT_TEST_SUITE_END();
@@ -808,7 +921,6 @@ public:
     void testGoodbyeClosesWithoutReply();
     void testErrorIsLoggedNotAnswered();
     void testSubscribeReqReachesApplicationHandler();
-    void testSubscribePairIsRefusedOnTheWrongConnectionKind();
     void testSubscribeRespReachesClientApplicationHandler();
     void testQsoSubmissionIsRelayedAndDelivered();
 };
@@ -819,7 +931,7 @@ void
 DispatchPolicySuite::testPingIsAnsweredWithPong()
 {
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open,
@@ -837,7 +949,7 @@ DispatchPolicySuite::testKnownTypeInWrongContextIsUnexpected()
     // a component with no handler for it) is ERR_UNEXPECTED_MSG_TYPE (206),
     // and the link is kept (task 12).
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     auto resp = std::make_unique<dqvn::NodeDiscoveryRespPayload>();
@@ -855,7 +967,7 @@ void
 DispatchPolicySuite::testSecondHelloIsUnexpected()
 {
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     auto hello = std::make_unique<dqvn::ClientHelloPayload>();
@@ -877,7 +989,7 @@ DispatchPolicySuite::testUnexpectedPongSendsGoodbyeAndCloses()
     // A pong whose id matches no outstanding ping: goodbye plus close, and no
     // error_v1 (task 5/13).
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     auto pong = std::make_unique<dqvn::PongPayload>();
@@ -898,7 +1010,7 @@ DispatchPolicySuite::testRelayPreparationLeavesMessageIntact()
     // dest, payload, signature, msgId) is preserved.
     Peer peer(kPeerNodeId);
     Peer originator("N_originatornode");
-    FakeHost host(kLocalNodeId, kPeerNodeId, true);
+    FakeHost host(kLocalNodeId, kPeerNodeId);
     host.start(peer.pem());
 
     const std::string frame = relayed_qso_frame(originator, kPeerNodeId);
@@ -929,7 +1041,7 @@ void
 DispatchPolicySuite::testGoodbyeClosesWithoutReply()
 {
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     auto gb = std::make_unique<dqvn::GoodbyePayload>();
@@ -948,7 +1060,7 @@ void
 DispatchPolicySuite::testErrorIsLoggedNotAnswered()
 {
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
 
     CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open,
@@ -963,18 +1075,15 @@ DispatchPolicySuite::testSubscribeReqReachesApplicationHandler()
     // A subscription is client application state: the connection carries the
     // request, and the owner's handler decides what it means (gh issue #36,
     // T43).  It is delivered, and nothing is answered on the connection's own
-    // behalf.
+    // behalf.  The peer is a client, so the by-kind rule admits the frame
+    // (ByKindPolicySuite pins the refusal).
     Peer peer(kPeerClientId);
-    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
     host.install_application_handler();
 
-    auto sub = std::make_unique<dqvn::SubscribeReqPayload>();
-    sub->callsigns.push_back("K2CR");
-    sub->after = 0;
-    const std::string frame = wire(Message(std::move(sub), peer.state, kLocalNodeId));
-
-    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open,
+                         host.feed(subscribe_req_frame(peer, kLocalNodeId)));
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
     CPPUNIT_ASSERT_EQUAL(std::string("subscribeReq_v1"), host.delivered_types[0]);
     CPPUNIT_ASSERT(host.errors.empty());
@@ -982,82 +1091,19 @@ DispatchPolicySuite::testSubscribeReqReachesApplicationHandler()
 }
 
 void
-DispatchPolicySuite::testSubscribePairIsRefusedOnTheWrongConnectionKind()
-{
-    // The subscribe pair is client-to-node only (protocol.md, "Message types by
-    // connection kind"): a node does not subscribe and a node is not
-    // subscribed, so a subscribeReq_v1 from a node peer and a subscribeResp_v1
-    // at a node are refused with 206 and the link is kept.  This is the minimal
-    // form of the by-kind table that gh issue #48 (T46) completes.
-    {
-        Peer peer(kPeerNodeId);
-        FakeHost host(kLocalNodeId, kPeerNodeId, true);
-        host.start(peer.pem());
-        host.install_application_handler();
-
-        auto sub = std::make_unique<dqvn::SubscribeReqPayload>();
-        sub->callsigns.push_back("K2CR");
-        sub->after = 0;
-        const std::string frame = wire(Message(std::move(sub), peer.state, kLocalNodeId));
-
-        CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
-        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.errors.size());
-        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_UNEXPECTED_MSG_TYPE),
-                             host.errors[0].error_num);
-        CPPUNIT_ASSERT(host.delivered_types.empty());
-        CPPUNIT_ASSERT(host.goodbyes.empty());
-    }
-    {
-        Peer peer(kPeerClientId);
-        FakeHost host(kLocalNodeId, kPeerClientId, false);
-        host.start(peer.pem());
-        host.install_application_handler();
-
-        auto resp = std::make_unique<dqvn::SubscribeRespPayload>();
-        resp->callsigns.push_back("K2CR/*");
-        const std::string frame = wire(Message(std::move(resp), peer.state, kLocalNodeId));
-
-        CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
-        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.errors.size());
-        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_UNEXPECTED_MSG_TYPE),
-                             host.errors[0].error_num);
-        CPPUNIT_ASSERT(host.delivered_types.empty());
-    }
-    {
-        // With no handler installed the request has nowhere to go, and the
-        // connection reports that as it does for any type it cannot deliver.
-        Peer peer(kPeerClientId);
-        FakeHost host(kLocalNodeId, kPeerClientId, false);
-        host.start(peer.pem());
-
-        auto sub = std::make_unique<dqvn::SubscribeReqPayload>();
-        sub->callsigns.push_back("K2CR");
-        sub->after = 0;
-        const std::string frame = wire(Message(std::move(sub), peer.state, kLocalNodeId));
-
-        CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
-        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.errors.size());
-        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_UNEXPECTED_MSG_TYPE),
-                             host.errors[0].error_num);
-    }
-}
-
-void
 DispatchPolicySuite::testSubscribeRespReachesClientApplicationHandler()
 {
-    // The other half of the same rule: on a client's connection the response is
-    // valid, and it goes to the client's handler, which compares it against the
-    // request it sent (gh issue #36, T43).
+    // The other half of the by-kind rule: on a client's connection the response
+    // is valid, and it goes to the client's handler, which compares it against
+    // the request it sent (gh issue #36, T43; the rule itself is
+    // ByKindPolicySuite).
     Peer peer(kPeerNodeId);
-    FakeHost host(kLocalClientId, kPeerNodeId, true);
+    FakeHost host(kLocalClientId, kPeerNodeId);
     host.start(peer.pem());
     host.install_application_handler();
 
-    auto resp = std::make_unique<dqvn::SubscribeRespPayload>();
-    resp->callsigns.push_back("K2CR/*");
-    const std::string frame = wire(Message(std::move(resp), peer.state, kLocalClientId));
-
-    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open,
+                         host.feed(subscribe_resp_frame(peer, kLocalClientId)));
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
     CPPUNIT_ASSERT_EQUAL(std::string("subscribeResp_v1"), host.delivered_types[0]);
     CPPUNIT_ASSERT(host.errors.empty());
@@ -1071,7 +1117,7 @@ DispatchPolicySuite::testQsoSubmissionIsRelayedAndDelivered()
     // validated original after the connection has relayed its copy, exactly as
     // the other two broadcasts do (gh issue #36, T43).
     Peer peer(kPeerNodeId);
-    FakeHost host(kLocalNodeId, kPeerNodeId, true);
+    FakeHost host(kLocalNodeId, kPeerNodeId);
     host.start(peer.pem());
     host.install_application_handler();
 
@@ -1093,4 +1139,259 @@ DispatchPolicySuite::testQsoSubmissionIsRelayedAndDelivered()
     CPPUNIT_ASSERT_EQUAL(nlohmann::json::parse(frame).at("ttl").get<int>(),
                          host.delivered[0].header().ttl);
     CPPUNIT_ASSERT(host.errors.empty());
+}
+
+// ---------------------------------------------------------------------------
+// The by-kind table (protocol.md, "Message types by connection kind")
+// ---------------------------------------------------------------------------
+
+namespace
+{
+// The detail each restricted type is refused with: what the type is sent by and
+// what it is valid on.  These are the wire-visible errorMsg strings, so a peer
+// reads the same diagnosis for the same mistake however it made it (gh issue
+// #48, T46).
+const char* const kSubscribeReqRule =
+    "a subscribeReq_v1 is sent by a client on a client-to-node connection";
+const char* const kSubscribeRespRule =
+    "a subscribeResp_v1 is sent by a node on a client-to-node connection";
+const char* const kSyncReqRule =
+    "a submissionsSyncReq_v1 is sent by a node on a node-to-node connection";
+const char* const kSyncRespRule =
+    "a submissionsSyncResp_v1 is sent by a node on a node-to-node connection";
+
+// The refusal the by-kind rule owes a frame: one more error_v1, carrying
+// ERR_UNEXPECTED_MSG_TYPE and the type's detail, the link kept rather than
+// closed, and the frame acted on in no other way -- not delivered to the
+// application handler, not relayed.  `rule` is the detail the table states for
+// the type, which is what makes this a check of the table rather than of the
+// handler's construction of the string.  Each count is read against what the
+// connection had already recorded, so a test can put several frames, valid and
+// refused, through one connection and see each one's effect on its own: that a
+// refusal keeps the link is exactly what lets the next frame arrive at all.
+void
+assert_by_kind_refusal(FakeHost& host, const std::string& frame,
+                       const std::string& rule)
+{
+    const std::size_t errors_before = host.errors.size();
+    const std::size_t goodbyes_before = host.goodbyes.size();
+    const std::size_t delivered_before = host.delivered_types.size();
+    const std::size_t relayed_before = host.relayed.size();
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+
+    CPPUNIT_ASSERT_EQUAL(errors_before + 1, host.errors.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_UNEXPECTED_MSG_TYPE),
+                         host.errors[errors_before].error_num);
+    CPPUNIT_ASSERT_EQUAL(rule, host.errors[errors_before].error_msg);
+    CPPUNIT_ASSERT_EQUAL(goodbyes_before, host.goodbyes.size());
+    CPPUNIT_ASSERT_EQUAL(delivered_before, host.delivered_types.size());
+    CPPUNIT_ASSERT_EQUAL(relayed_before, host.relayed.size());
+}
+
+// The delivery a restricted frame gets on a connection kind that carries it:
+// the application handler is given the type and nothing is answered on the
+// connection's own behalf.  Counted the same way, for the same reason.
+void
+assert_by_kind_delivery(FakeHost& host, const std::string& frame,
+                        const std::string& msg_type)
+{
+    const std::size_t errors_before = host.errors.size();
+    const std::size_t goodbyes_before = host.goodbyes.size();
+    const std::size_t delivered_before = host.delivered_types.size();
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+
+    CPPUNIT_ASSERT_EQUAL(delivered_before + 1, host.delivered_types.size());
+    CPPUNIT_ASSERT_EQUAL(msg_type, host.delivered_types[delivered_before]);
+    CPPUNIT_ASSERT_EQUAL(errors_before, host.errors.size());
+    CPPUNIT_ASSERT_EQUAL(goodbyes_before, host.goodbyes.size());
+}
+} // namespace
+
+class ByKindPolicySuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(ByKindPolicySuite);
+    CPPUNIT_TEST(testNodeToNodeCarriesTheSyncPair);
+    CPPUNIT_TEST(testNodeToNodeRefusesTheSubscribePair);
+    CPPUNIT_TEST(testANodeCarriesSubscribeReqAndRefusesSubscribeResp);
+    CPPUNIT_TEST(testAClientCarriesSubscribeRespAndRefusesSubscribeReq);
+    CPPUNIT_TEST(testANodeRefusesTheSyncPair);
+    CPPUNIT_TEST(testAClientRefusesTheSyncPair);
+    CPPUNIT_TEST(testAValidTypeWithoutAnApplicationHandlerIsReported);
+    CPPUNIT_TEST(testConnectionKindIsNodeToNodeOnlyWhenBothEndsAreNodes);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testNodeToNodeCarriesTheSyncPair();
+    void testNodeToNodeRefusesTheSubscribePair();
+    void testANodeCarriesSubscribeReqAndRefusesSubscribeResp();
+    void testAClientCarriesSubscribeRespAndRefusesSubscribeReq();
+    void testANodeRefusesTheSyncPair();
+    void testAClientRefusesTheSyncPair();
+    void testAValidTypeWithoutAnApplicationHandlerIsReported();
+    void testConnectionKindIsNodeToNodeOnlyWhenBothEndsAreNodes();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(ByKindPolicySuite);
+
+void
+ByKindPolicySuite::testNodeToNodeCarriesTheSyncPair()
+{
+    // The sync pair is node-to-node only, and a node-to-node link carries it in
+    // both directions: the peer here is a node, so both frames reach the node's
+    // handler (T32/T33 own what it does with them; until then the node answers
+    // 206 from its own handler, which is not this connection's refusal).
+    Peer peer(kPeerNodeId);
+    FakeHost host(kLocalNodeId, kPeerNodeId);
+    CPPUNIT_ASSERT(host.kind() == ConnectionKind::node_to_node);
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    assert_by_kind_delivery(host, sync_req_frame(peer, kLocalNodeId),
+                            "submissionsSyncReq_v1");
+    assert_by_kind_delivery(host, sync_resp_frame(peer, kLocalNodeId),
+                            "submissionsSyncResp_v1");
+}
+
+void
+ByKindPolicySuite::testNodeToNodeRefusesTheSubscribePair()
+{
+    // A subscription belongs to a client, so neither half of the pair is valid
+    // on a node-to-node link, whichever end sends it: a node does not
+    // subscribe, and a node is not subscribed.
+    Peer peer(kPeerNodeId);
+    FakeHost host(kLocalNodeId, kPeerNodeId);
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    assert_by_kind_refusal(host, subscribe_req_frame(peer, kLocalNodeId),
+                           kSubscribeReqRule);
+    assert_by_kind_refusal(host, subscribe_resp_frame(peer, kLocalNodeId),
+                           kSubscribeRespRule);
+}
+
+void
+ByKindPolicySuite::testANodeCarriesSubscribeReqAndRefusesSubscribeResp()
+{
+    // The node end of a client-to-node connection: the client's request is the
+    // frame this end exists to receive, and the response is the frame the other
+    // end receives, so a subscribeResp_v1 arriving here is refused.
+    Peer peer(kPeerClientId);
+    FakeHost host(kLocalNodeId, kPeerClientId);
+    CPPUNIT_ASSERT(host.kind() == ConnectionKind::client_to_node);
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    assert_by_kind_delivery(host, subscribe_req_frame(peer, kLocalNodeId),
+                            "subscribeReq_v1");
+    assert_by_kind_refusal(host, subscribe_resp_frame(peer, kLocalNodeId),
+                           kSubscribeRespRule);
+}
+
+void
+ByKindPolicySuite::testAClientCarriesSubscribeRespAndRefusesSubscribeReq()
+{
+    // The client end of a client-to-node connection: the response is this end's
+    // half of the pair, and the request is the node's other end's, so a
+    // subscribeReq_v1 arriving here is refused.  This is the direction the
+    // per-kind list alone does not state, and the half a by-kind check that
+    // looked only at the connection kind would let through.
+    Peer peer(kPeerNodeId);
+    FakeHost host(kLocalClientId, kPeerNodeId);
+    CPPUNIT_ASSERT(host.kind() == ConnectionKind::client_to_node);
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    assert_by_kind_delivery(host, subscribe_resp_frame(peer, kLocalClientId),
+                            "subscribeResp_v1");
+    assert_by_kind_refusal(host, subscribe_req_frame(peer, kLocalClientId),
+                           kSubscribeReqRule);
+}
+
+void
+ByKindPolicySuite::testANodeRefusesTheSyncPair()
+{
+    // A client connection is not a sync session: a node refuses both sync types
+    // arriving from a client, so a client cannot drive a sync and a node does
+    // not answer one.
+    Peer peer(kPeerClientId);
+    FakeHost host(kLocalNodeId, kPeerClientId);
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    assert_by_kind_refusal(host, sync_req_frame(peer, kLocalNodeId), kSyncReqRule);
+    assert_by_kind_refusal(host, sync_resp_frame(peer, kLocalNodeId), kSyncRespRule);
+}
+
+void
+ByKindPolicySuite::testAClientRefusesTheSyncPair()
+{
+    // The other end of a client-to-node connection, and the case that had no
+    // enforcement before this table: a client used to drop a sync frame quietly
+    // in its own application handler, and now the connection answers 206 on the
+    // node's behalf, so the node learns its frame was wrong for the connection.
+    Peer peer(kPeerNodeId);
+    FakeHost host(kLocalClientId, kPeerNodeId);
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    assert_by_kind_refusal(host, sync_req_frame(peer, kLocalClientId), kSyncReqRule);
+    assert_by_kind_refusal(host, sync_resp_frame(peer, kLocalClientId), kSyncRespRule);
+}
+
+void
+ByKindPolicySuite::testAValidTypeWithoutAnApplicationHandlerIsReported()
+{
+    // A type the by-kind table admits is still reported when this connection
+    // has no handler to deliver it to, and the report is the generic one rather
+    // than the by-kind rule's detail: the frame was valid for the connection,
+    // and the connection had nowhere to put it.
+    Peer peer(kPeerClientId);
+    FakeHost host(kLocalNodeId, kPeerClientId);
+    host.start(peer.pem());
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open,
+                         host.feed(subscribe_req_frame(peer, kLocalNodeId)));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.errors.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_UNEXPECTED_MSG_TYPE),
+                         host.errors[0].error_num);
+    CPPUNIT_ASSERT(host.errors[0].error_msg != kSubscribeReqRule);
+    CPPUNIT_ASSERT(host.errors[0].error_msg.find("subscribeReq_v1") != std::string::npos);
+}
+
+void
+ByKindPolicySuite::testConnectionKindIsNodeToNodeOnlyWhenBothEndsAreNodes()
+{
+    // The rule the production callers feed the handler: only a node at both
+    // ends is node-to-node.  A client at either end, and a kind a caller has not
+    // established, all read as client-to-node, so an unknown peer kind cannot
+    // buy a component the node-to-node behavior (the sync session, the
+    // node-only traffic of the by-kind table).
+    CPPUNIT_ASSERT(dqvn::connection_kind(dqvn::ConnectionType::node,
+                                         dqvn::ConnectionType::node)
+                   == ConnectionKind::node_to_node);
+    CPPUNIT_ASSERT(dqvn::connection_kind(dqvn::ConnectionType::node,
+                                         dqvn::ConnectionType::client)
+                   == ConnectionKind::client_to_node);
+    CPPUNIT_ASSERT(dqvn::connection_kind(dqvn::ConnectionType::client,
+                                         dqvn::ConnectionType::node)
+                   == ConnectionKind::client_to_node);
+    CPPUNIT_ASSERT(dqvn::connection_kind(dqvn::ConnectionType::client,
+                                         dqvn::ConnectionType::client)
+                   == ConnectionKind::client_to_node);
+    CPPUNIT_ASSERT(dqvn::connection_kind(dqvn::ConnectionType::node,
+                                         dqvn::ConnectionType::unknown)
+                   == ConnectionKind::client_to_node);
+    CPPUNIT_ASSERT(dqvn::connection_kind(dqvn::ConnectionType::unknown,
+                                         dqvn::ConnectionType::unknown)
+                   == ConnectionKind::client_to_node);
+
+    // The spellings a log line or an error detail can carry.
+    CPPUNIT_ASSERT_EQUAL(std::string("node-to-node"),
+                         std::string(dqvn::connection_kind_name(
+                             ConnectionKind::node_to_node)));
+    CPPUNIT_ASSERT_EQUAL(std::string("client-to-node"),
+                         std::string(dqvn::connection_kind_name(
+                             ConnectionKind::client_to_node)));
 }

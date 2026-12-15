@@ -1283,15 +1283,15 @@ OutboundConnectionManager::create_established_handler()
                   std::placeholders::_1, std::placeholders::_2,
                   std::placeholders::_3);
 
-    const bool node_to_node = (type_ == ConnectionType::node)
-                              && (remote_type_ == ConnectionType::node);
-
+    // This manager is the dialing end of type_, and remote_type_ is what the
+    // peer's hello established: together they are the kind of this connection,
+    // which is node-to-node only when both ends are nodes.
     established_handler_ = std::make_unique<EstablishedMessageHandler>(
         *state_,
         "outbound connection manager",
         remote_id_,
         remote_key_,
-        node_to_node,
+        connection_kind(type_, remote_type_),
         maxClockSkew_,
         max_ttl_,
         keepalive_,
