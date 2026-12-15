@@ -331,6 +331,16 @@ namespace dqvn::config
         int node_quiesce_timeout_sec() const;
         void set_node_quiesce_timeout_sec(int seconds);
 
+        // --- node: callsign signing keys (M5) ---
+
+        // The number of callsign signing keys the node keeps in memory, keyed by
+        // fingerprint (CallsignPubKeyStore).  The keys themselves are kept on
+        // disk, so this bounds memory and not the store; 0 turns the in-memory
+        // cache off, which leaves every lookup to the files.  Must be
+        // non-negative.
+        int node_callsign_pub_key_cache_size() const;
+        void set_node_callsign_pub_key_cache_size(int count);
+
         // Node comment, with %%CALLSIGN%% not yet expanded.
         std::string node_comment_raw() const;
         // Node comment with %%CALLSIGN%% replaced by the configured callsign,

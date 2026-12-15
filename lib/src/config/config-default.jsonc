@@ -131,7 +131,13 @@
     // How long a node that paused its store for an export waits for the resume
     // before it writes again.  The reply is the handshake; this is the safety
     // net for a command that never comes back.
-    "quiesceTimeoutSec": 600
+    "quiesceTimeoutSec": 600,
+
+    // --- Callsign signing keys ---
+
+    // How many callsign signing keys the node keeps in memory (not disk)
+    // 0 disables the cache
+    "callsignPubKeyCacheSize": 128
   },
 
   "client": {

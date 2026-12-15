@@ -948,7 +948,7 @@ handlers, using T22's hook.  Depends: T22.  Detail: gh issue #36.
 | T26 | Ack the submitting client; reject with `error_v1` | DQ2, T19, T20, T25 | M |
 | T27 | Wire the store into the node: startup, config, permissions, diagnostics | T16, T17, T21 | M |
 | T28 | Node tests: accept, ack, store, restart, duplicate, reject, rate limit | T25, T26, T27 | L |
-| T45 | Node callsign signing key store fed by `callsignSigningKey_v1` | DQ8 | S |
+| T45 | Node callsign signing key store fed by `callsignSigningKey_v1` | DQ8 | S -- DONE |
 | T44 | Queue a submission naming an unknown callsign signing key until the key arrives | T22, T43, T45 | M |
 
 T25 -- in `node/src/PeerConnection.cpp` the `qsoSubmission_v1` branch grows a
@@ -1011,10 +1011,71 @@ is relayed, not stored, not acked; a submission that trips the rate limit gets
 replaces the stored copy (one line remains); a node killed and restarted still
 has the record.
 
-T45 -- the node's callsign signing key store: fingerprint to public key PEM,
-filled from the `callsignSigningKey_v1` messages the node receives and
-validated on insert (DQ8), with the lookup `validate_qso_submission_payload()`'s
-`key_known` predicate takes.  Detail: gh issue #38.
+T45 -- DONE.  The store is `dqvn::CallsignPubKeyStore`
+(`lib/include/CallsignPubKeyStore.h`, `lib/src/CallsignPubKeyStore.cpp`) and the
+node's handler for the message type is `handle_callsign_signing_key()` in
+`node/src/dqvn-node.cpp`, reached through the application-message hook T43 added.
+
+The store holds a fingerprint (the URL-safe base64 of the 32-byte digest, the
+wire form) mapped to the public-key PEM published under it, in memory and on
+disk.  The memory is a `dqvn::LruMap` bound by the new
+`node.callsignPubKeyCacheSize` (default 128, and
+`CallsignPubKeyStore::kDefaultCapacity` is the same value, which a test pins), so
+a peer that publishes unbounded distinct keys cannot grow the node's memory
+without limit.  The disk is one file per key, `<fingerprint>.pem`, under
+`node-callsignPubKeys` in the platform configuration directory: the fingerprint
+is the file name because its alphabet (A-Z, a-z, 0-9, `-`, `_`) is path-safe with
+no transform, so the value a message names is the value that names the file, and a
+value that is not a fingerprint -- or one in another spelling of the same digest,
+which the decoder also accepts -- is refused rather than turned into a name, since
+a `/` in one would name a path outside the store directory.  A
+lookup misses in memory, reads the file, holds it to the same checks, caches it and
+returns it; a file that cannot be read, or that holds a key other than the one its
+name claims, is logged and treated as absent rather than thrown, since the lookup
+path is driven by network input (and the check is what makes the store safe on a
+case-insensitive filesystem).  The keys are public material -- they travel in the
+clear on the network -- so the directory is the ordinary 0755 and each key file is
+made readable by others (0644, `Platform::make_file_public()`; read for Everyone on
+Windows, which is the same policy the hash store's bucket files carry, and a new
+Platform method that mirrors `make_file_private()`).  A key file found owner-only
+when it is loaded is widened then, as the client's private-key store tightens one
+it finds readable by others.
+
+Validation on insert is the DQ8 check for this type: the PEM parses as a public
+key, its algorithm is `crypto::kIdentityAlgorithm` (the algorithm-agnostic loader
+also accepts RSA, which is an LoTW certificate and never a callsign signing key),
+and the fingerprint computed from the key equals the fingerprint it is stored
+under.  A key that fails is not stored, and the caller is told through
+`ProtocolException(ERR_PAYLOAD_INVALID)`; the node's handler answers such a frame
+with `error_v1` and drops it.  In practice that branch is defense in depth --
+`CallsignSigningKeyPayload::validate()` applies the same checks to the frame
+before the handler runs, so an invalid key is refused a layer earlier and never
+reaches the store.  The PEM written is the one libcrypto re-renders, so the file
+holds one fixed rendering of a key rather than whatever spelling a peer sent.
+
+`CallsignPubKeyStore::key_known_predicate()` supplies the `key_known` predicate
+`validate_qso_submission_payload()` takes (T25's use), and
+`set_key_added_callback()` is the change notification T44 waits on: it fires for a
+key the store did not already hold, after the key is in memory and on disk.
+
+Two limits are known and left to their owners.  Nothing bounds the number of key
+files a node may keep: how long a key is kept and what an operator may evict are
+the deletion policy of `docs/hash-storage.md` 16.5 (M8/M14).  And only accepted
+connections feed the store: `NodeNodeConnectionManager` installs no
+application-message handler yet, so a key that arrives over a connection the node
+dialed is relayed but not stored, which is T33's (#29) dialed-side hook.  The
+storage path is T45's own; the connection plumbing was T43's and is T33's.
+
+Tests: `lib/tests/test_callsign_pub_key_store.cpp` (the store itself: the naming
+rule, insert validation and each way a key can fail it, the disk fallback behind
+the memory, the bound and its LRU order, the notification, the predicate, and what
+a lookup does with a file that is not the key its name claims) and
+`node/tests/test_node_callsign_key.cpp` (the wiring over the wire: a published key
+lands on disk holding the key that fingerprint names, the message is not answered,
+the frame is relayed to a node peer, a invalid key is refused with
+`ERR_PAYLOAD_INVALID`, and a key already on disk after a restart is reported as
+held rather than stored again).  `lib/tests/test_config.cpp` covers the new
+configuration key.
 
 T44 -- queue a `qsoSubmission_v1` whose `publicKeyFingerprint` is not yet known,
 rather than refusing it, and hold it until the key arrives; then validate and
@@ -1286,7 +1347,10 @@ New test files:
 | `lib/tests/test_hash_tree_evict.cpp` | T16d eviction, M8/M14 |
 | `lib/tests/test_message_ack_sync.cpp` | T19 |
 | `lib/tests/test_qso_submission_validation.cpp` | T18 |
-| `node/tests/test_node_submission.cpp` | T25, T26, T27, T28, T44, T45 |
+| `lib/tests/test_callsign_key_store.cpp` | T29 (the client's per-callsign private key store) |
+| `lib/tests/test_callsign_pub_key_store.cpp` | T45 |
+| `node/tests/test_node_submission.cpp` | T25, T26, T27, T28, T44 |
+| `node/tests/test_node_callsign_key.cpp` | T45 |
 | `node/tests/test_node_sync.cpp` | T32, T33, T34 |
 | `node/tests/test_node_store_cli.cpp` | T17, T42 |
 | `client/tests/test_client_submit.cpp` | T29, T30, T31, T40 |

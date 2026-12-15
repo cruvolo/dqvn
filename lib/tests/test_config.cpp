@@ -66,6 +66,9 @@ assert_store_defaults(const dqvn::config::Config& cfg)
     CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(972800), cfg.node_sync_max_bytes());
     CPPUNIT_ASSERT_EQUAL(512, cfg.node_sync_max_buckets());
     CPPUNIT_ASSERT_EQUAL(600, cfg.node_quiesce_timeout_sec());
+    // The callsign signing key cache: 128 keys, the bound the store's own
+    // default agrees with (CallsignPubKeyStore::kDefaultCapacity).
+    CPPUNIT_ASSERT_EQUAL(128, cfg.node_callsign_pub_key_cache_size());
     CPPUNIT_ASSERT_EQUAL(30, cfg.client_submit_ack_timeout());
 }
 
@@ -93,6 +96,7 @@ assert_store_overrides(const dqvn::config::Config& cfg)
     CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(4294967295), cfg.node_sync_max_bytes());
     CPPUNIT_ASSERT_EQUAL(8, cfg.node_sync_max_buckets());
     CPPUNIT_ASSERT_EQUAL(30, cfg.node_quiesce_timeout_sec());
+    CPPUNIT_ASSERT_EQUAL(64, cfg.node_callsign_pub_key_cache_size());
     CPPUNIT_ASSERT_EQUAL(std::string("/home/op/keys"), cfg.client_callsign_key_dir());
     CPPUNIT_ASSERT_EQUAL(90, cfg.client_submit_ack_timeout());
 }
@@ -1883,6 +1887,7 @@ ConfigSuite::testStoreSettingsRoundTrip()
     cfg.set_node_sync_max_bytes(static_cast<int64_t>(4294967295));
     cfg.set_node_sync_max_buckets(8);
     cfg.set_node_quiesce_timeout_sec(30);
+    cfg.set_node_callsign_pub_key_cache_size(64);
     cfg.set_client_callsign_key_dir("/home/op/keys");
     cfg.set_client_submit_ack_timeout(90);
 
@@ -1923,13 +1928,15 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
     write_text(path,
         "{ \"network\": \"test\","
         "  \"node\": { \"treeCacheMiB\": null, \"syncMaxBuckets\": null,"
-        "              \"compactionThreshold\": null, \"maxBucketBytes\": null },"
+        "              \"compactionThreshold\": null, \"maxBucketBytes\": null,"
+        "              \"callsignPubKeyCacheSize\": null },"
         "  \"client\": { \"submitAckTimeout\": null } }");
     dqvn::config::Config cleared(path.string());
     CPPUNIT_ASSERT_EQUAL(8, cleared.node_tree_cache_mib());
     CPPUNIT_ASSERT_EQUAL(512, cleared.node_sync_max_buckets());
     CPPUNIT_ASSERT_EQUAL(20, cleared.node_compaction_threshold());
     CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(67108864), cleared.node_max_bucket_bytes());
+    CPPUNIT_ASSERT_EQUAL(128, cleared.node_callsign_pub_key_cache_size());
     CPPUNIT_ASSERT_EQUAL(30, cleared.client_submit_ack_timeout());
 }
 
@@ -1984,6 +1991,10 @@ ConfigSuite::testStoreSettingsInvalid()
           "{ \"network\": \"test\", \"node\": { \"syncMaxBuckets\": 0 } }" },
         { "bad-quiesce-timeout.jsonc",
           "{ \"network\": \"test\", \"node\": { \"quiesceTimeoutSec\": 0 } }" },
+        { "bad-callsign-key-cache-negative.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"callsignPubKeyCacheSize\": -1 } }" },
+        { "bad-callsign-key-cache-string.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"callsignPubKeyCacheSize\": \"128\" } }" },
         { "bad-submit-ack-timeout.jsonc",
           "{ \"network\": \"test\", \"client\": { \"submitAckTimeout\": 0 } }" },
         { "bad-submissions-dir-type.jsonc",
@@ -2010,7 +2021,8 @@ ConfigSuite::testStoreSettingsInvalid()
         "              \"checkpointIntervalSec\": 1, \"storeMinFreeMiB\": 0,"
         "              \"storeMaxMiB\": 1, \"syncInterval\": 1,"
         "              \"syncMaxRecords\": 1, \"syncMaxBytes\": 1,"
-        "              \"syncMaxBuckets\": 1, \"quiesceTimeoutSec\": 1 },"
+        "              \"syncMaxBuckets\": 1, \"quiesceTimeoutSec\": 1,"
+        "              \"callsignPubKeyCacheSize\": 0 },"
         "  \"client\": { \"submitAckTimeout\": 1 } }");
     const dqvn::config::Config minimal(path.string());
     CPPUNIT_ASSERT_EQUAL(1, minimal.node_tree_cache_mib());
@@ -2018,5 +2030,8 @@ ConfigSuite::testStoreSettingsInvalid()
     CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1), minimal.node_max_bucket_bytes());
     CPPUNIT_ASSERT_EQUAL(0, minimal.node_store_min_free_mib());
     CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1), minimal.node_sync_max_bytes());
+    // 0 is legal for the key cache: it turns the in-memory cache off and leaves
+    // every lookup to the files.
+    CPPUNIT_ASSERT_EQUAL(0, minimal.node_callsign_pub_key_cache_size());
     CPPUNIT_ASSERT_EQUAL(1, minimal.client_submit_ack_timeout());
 }

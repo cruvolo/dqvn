@@ -21,6 +21,7 @@
 #include <sstream>
 #include <vector>
 
+#include <CallsignPubKeyStore.h>
 #include <ClientCache.h>
 #include <Config.h>
 #include <HashTree.h>
@@ -276,6 +277,72 @@ dump_diagnostics(const dqvn::node::NodeState& state,
                 << " clients";
 }
 
+// The node's handling of a callsignSigningKey_v1: the key a station signs its
+// QSO submissions with, which it publishes ahead of the batch that references it
+// (T45, gh issue #38).
+//
+// The connection has already validated the frame and relayed it to the node's
+// peers -- CallsignSigningKeyPayload::validate() refuses a PEM and a fingerprint
+// that disagree, and a broadcast is flooded before the node's handler runs -- so
+// what is left is the store's own turn.  The key is checked against the DQ8 rules
+// again and, when it passes, kept in memory and written to one file per
+// fingerprint; a key the store refuses is answered with error_v1 and not stored.
+// That refusal is defense in depth: the checks are the same ones the payload
+// validator applies a layer earlier, so a frame that reaches this handler has
+// normally passed them already, and the answer is what keeps the store's
+// contract true for any other caller that feeds it.
+//
+// Nothing else is done with the key.  Whether a QSO's callsign signature is valid
+// cannot be known until a match decrypts the payload (DQ8, M6), and any trust or
+// reputation weight for a key is M8: a node that stores a key asserts nothing
+// about the station behind it beyond "this is the key that fingerprint names".
+void
+handle_callsign_signing_key(dqvn::CallsignPubKeyStore& store,
+                            uint64_t conn_id,
+                            const dqvn::Message& msg,
+                            const dqvn::node::TcpServer::ConnectionReply& reply)
+{
+    const auto& key_payload =
+        static_cast<const dqvn::CallsignSigningKeyPayload&>(msg.payload());
+    const std::string& fingerprint = key_payload.publicKeyFingerprint;
+
+    bool stored = false;
+    try {
+        stored = store.add(fingerprint, key_payload.publicKey);
+    } catch (const dqvn::ProtocolException& e) {
+        // The key itself is wrong: the peer's frame is refused the way any other
+        // payload that fails its validation is, and nothing is stored.
+        Log::warn() << "connection " << conn_id << ": refused callsignSigningKey_v1 "
+                    << msg.header().msgId << " from " << msg.header().src
+                    << ": " << dqvn::sanitize_log_text(e.what());
+        reply.send_error(msg.header().msgId, e.error_num(), e.what());
+        return;
+    } catch (const std::exception& e) {
+        // The key is valid and could not be kept: an internal fault rather than
+        // the peer's, so the detail goes to the local log and the peer is told
+        // the code and a fixed sentence.  The key is not in memory either, so
+        // answering the peer the same way twice is honest.
+        Log::error() << "connection " << conn_id
+                     << ": cannot store the callsign signing key from "
+                     << msg.header().src << ": " << dqvn::sanitize_log_text(e.what());
+        reply.send_error(msg.header().msgId, dqvn::ERR_INTERNAL,
+                         "the callsign signing key could not be stored");
+        return;
+    }
+
+    // A key the store already held is not news -- a client publishes its key
+    // before every batch of submissions -- so it is logged below info: it
+    // changes nothing, and a peer that repeats a key must not be able to fill
+    // the node's log with it.
+    if (stored) {
+        Log::info() << "connection " << conn_id << ": callsign signing key " << fingerprint
+                    << " from " << msg.header().src << " stored";
+    } else {
+        Log::debug() << "connection " << conn_id << ": callsign signing key " << fingerprint
+                     << " from " << msg.header().src << " already held";
+    }
+}
+
 // The node's application-message handler for a connection it accepted: the
 // messages whose meaning belongs to the node rather than to the connection
 // (gh issue #36, T43).  The connection has already validated the frame, applied
@@ -283,28 +350,33 @@ dump_diagnostics(const dqvn::node::NodeState& state,
 // the node's own turn, and `reply` answers over the connection the message
 // arrived on.
 //
-// Only the subscription request is implemented here.  The rest belong to the
-// tasks that own them -- the submission store and its ack (T25/T26), the sync
-// session (T32/T33), the callsign signing key store (T45), QSL accumulation
-// (M6) -- and until one of those lands, its message is treated as it was before
-// this handler existed: the types the node refused are still refused (with 206,
-// which for the sync pair is a stand-in for "not implemented here yet", since
-// they are valid on a node-to-node connection), and a broadcast, which the
-// connection has already relayed, and an error_v1, which the connection logs,
-// are left alone.  Each of those tasks removes its own types from the refusal.
-// What the connection refuses on its own account -- the by-kind rules of
-// protocol.md, "Message types by connection kind", enforced in
-// EstablishedMessageHandler (gh issue #48, T46) -- never reaches this handler:
-// a sync frame on a client connection is refused out there, so what arrives
-// here as a sync frame is a node peer's, refused only because no sync session
-// answers it yet.
+// The subscription request and the callsign signing key are implemented here.
+// The rest belong to the tasks that own them -- the submission store and its
+// ack (T25/T26), the sync session (T32/T33), QSL accumulation (M6) -- and until
+// one of those lands, its message is treated as it was before this handler
+// existed: the types the node refused are still refused (with 206, which for the
+// sync pair is a stand-in for "not implemented here yet", since they are valid on
+// a node-to-node connection), and a broadcast, which the connection has already
+// relayed, and an error_v1, which the connection logs, are left alone.  Each of
+// those tasks removes its own types from the refusal.  What the connection
+// refuses on its own account -- the by-kind rules of protocol.md, "Message types
+// by connection kind", enforced in EstablishedMessageHandler (gh issue #48,
+// T46) -- never reaches this handler: a sync frame on a client connection is
+// refused out there, so what arrives here as a sync frame is a node peer's,
+// refused only because no sync session answers it yet.
 void
 handle_inbound_application_message(dqvn::node::NodeState& node,
+                                   dqvn::CallsignPubKeyStore& callsign_keys,
                                    uint64_t conn_id,
                                    const dqvn::Message& msg,
                                    const dqvn::node::TcpServer::ConnectionReply& reply)
 {
     const std::string& msg_type = msg.header().msgType;
+
+    if (msg_type == "callsignSigningKey_v1") {
+        handle_callsign_signing_key(callsign_keys, conn_id, msg, reply);
+        return;
+    }
 
     if (msg_type == "subscribeReq_v1") {
         // A subscription belongs to the client that asked for it, on the
@@ -889,6 +961,20 @@ main(int argc, char* argv[])
         Log::debug() << "store-backed commands: verify is served by the store; info, compact and "
                         "the submission path are T27's and T42's, so they report ERR_INTERNAL";
 
+        // The store of callsign signing keys (T45, gh issue #38): the keys a
+        // station publishes in a callsignSigningKey_v1 broadcast, kept in memory
+        // and on disk as one PEM file per fingerprint.  Constructed here, before
+        // the listener and before the handler that fills it, so the node is never
+        // serving without it; the directory is created when the first key is
+        // stored, so a node that is only asked questions for keys leaves nothing
+        // behind.  The bound is the configuration's, and the keys it evicts are
+        // read back from their files.
+        dqvn::CallsignPubKeyStore callsign_keys(
+            dqvn::CallsignPubKeyStore::default_directory(),
+            static_cast<std::size_t>(cfg.node_callsign_pub_key_cache_size()));
+        Log::info() << "callsign signing key store " << callsign_keys.directory()
+                    << " (node.callsignPubKeyCacheSize = " << callsign_keys.capacity() << ")";
+
         // The listen port comes from the active network profile's default node
         // port, unless node.listenPort in the configuration overrides it, and
         // the --listenPort option overrides both.  The active profile was
@@ -1097,8 +1183,8 @@ main(int argc, char* argv[])
         // accepted connection is created without it.
         server.set_message_handler(
             std::bind(handle_inbound_application_message, std::ref(*node_state),
-                      std::placeholders::_1, std::placeholders::_2,
-                      std::placeholders::_3));
+                      std::ref(callsign_keys), std::placeholders::_1,
+                      std::placeholders::_2, std::placeholders::_3));
 
         // Started after the relay callbacks are in place, so even the first
         // connections can relay what they receive.

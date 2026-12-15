@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "Base64.h"
+#include "CallsignPubKeyStore.h"
 #include "DefaultConfig.h"
 #include "Identity.h"
 #include "Log.h"
@@ -1434,6 +1435,25 @@ Config::set_node_quiesce_timeout_sec(int seconds)
     document_["node"]["quiesceTimeoutSec"] = seconds;
 }
 
+int
+Config::node_callsign_pub_key_cache_size() const
+{
+    // The default lives in config-default.jsonc, not here; the fallback is the
+    // store's own default, so a configuration that omits the key and one that
+    // names it agree (CallsignPubKeyStore::kDefaultCapacity).
+    return document_["node"].value(
+        "callsignPubKeyCacheSize",
+        default_document()["node"].value(
+            "callsignPubKeyCacheSize",
+            static_cast<int>(CallsignPubKeyStore::kDefaultCapacity)));
+}
+
+void
+Config::set_node_callsign_pub_key_cache_size(int count)
+{
+    document_["node"]["callsignPubKeyCacheSize"] = count;
+}
+
 std::string
 Config::node_comment_raw() const
 {
@@ -2295,6 +2315,13 @@ Config::validate() const
     require_integer_at_least(node, "quiesceTimeoutSec", 1,
                              "node.quiesceTimeoutSec",
                              "must be a positive number of seconds");
+
+    // The callsign signing key cache is a bound on memory, not on the store:
+    // the keys are kept on disk, and 0 is legal and means "read every key from
+    // its file", as node.lruIdCacheSize's 0 does for the identity key cache.
+    require_integer_at_least(node, "callsignPubKeyCacheSize", 0,
+                             "node.callsignPubKeyCacheSize",
+                             "must be a non-negative integer");
 
     const nlohmann::json& client = document_["client"];
     if (client.contains("assumePort") && !client["assumePort"].is_number_integer())

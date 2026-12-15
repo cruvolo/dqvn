@@ -689,6 +689,13 @@ messages.
 }
 ```
 
+The key and the fingerprint must agree. See `fingerprint_wire()` for how `publicKeyFingerprint` is generated.
+`publicKey` must be a public-key type PEM of the only identity algorithm (Ed25519).  This is validated by the
+receiving node before accepting or relaying the message.
+
+A node keeps the keys it accepts, so a later `qsoSubmission_v1` naming a fingerprint can be resolved to the
+correct key.
+
 ## QSO Submission `qsoSubmission_v1` payload
 
 Semantics: sent by client, broadcast to all nodes.  Nodes will accumulate QSOs
