@@ -650,8 +650,8 @@ sent.  This allows the client to synchronize QSL state.
 
 ## Subscription response `subscribeResp_v1` payload
 
-Semantics: sent by node to client, multi hop source routed.  Indicates
-callsigns that the node believes the client is currently subscribed to.
+Semantics: sent by node to client, one hop only.  Indicates callsigns that the
+node believes the client is currently subscribed to.
 
 ```json
 {
