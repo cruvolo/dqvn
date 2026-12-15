@@ -66,6 +66,9 @@ run_client(const std::string& home, const std::vector<std::string>& args)
     std::vector<std::string> argv;
     argv.push_back(DQVN_CLIENT_BIN);
     argv.push_back("test-submission");
+    // Every run here is offline: these tests are about which key the command
+    // selects, not about publishing it, which needs a node.
+    argv.push_back("--dry-run");
     argv.push_back("--no-discovery");
     argv.push_back("--quiet");
     argv.insert(argv.end(), args.begin(), args.end());

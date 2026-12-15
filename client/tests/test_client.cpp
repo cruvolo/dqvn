@@ -36,6 +36,7 @@
 #include <thread>
 #include <vector>
 
+#include "test_client_common.h"
 #include "test_support.h"
 
 #include <Base64.h>
@@ -66,156 +67,11 @@ void harness_print_diagnostics();
 namespace
 {
 
-// The result of running a command (exit code plus captured stdout/stderr)
-// from the shared test-support library.
-using dqvn_test::CommandResult;
-
-// Run the client binary with DQVN_CONFIG_HOME isolated to a throwaway
-// directory, so a test can observe what the client writes (or does not write)
-// to its config home without touching the real one.
-CommandResult
-run_client_in_config_home(const std::string& config_home,
-                          const std::vector<std::string>& args)
-{
-    std::vector<std::string> argv;
-    argv.push_back(DQVN_CLIENT_BIN);
-    argv.insert(argv.end(), args.begin(), args.end());
-    const std::map<std::string, std::string> env = {
-        {"DQVN_CONFIG_HOME", config_home}};
-    return dqvn_test::run_command(argv, 30000, env);
-}
-
-bool
-contains(const std::string& haystack, const std::string& needle)
-{
-    return haystack.find(needle) != std::string::npos;
-}
-
-// Read the whole of `path`, or "" if it does not exist.
-std::string
-read_file(const std::string& path)
-{
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
-        return "";
-    std::ostringstream contents;
-    contents << in.rdbuf();
-    return contents.str();
-}
-
-// The callsign key store directory inside a config home: what the client
-// resolves client.callsignKeyDir to ("%%CONFIGDIR%%/callsignKeys") when it runs
-// with DQVN_CONFIG_HOME set to `home`.
-std::filesystem::path
-key_store_dir(const std::string& home)
-{
-    return std::filesystem::path(home) / "dqvn" / "callsignKeys";
-}
-
-// Store `keypair` as the callsign signing key for `callsign` in `home`'s key
-// store, written the way the store itself writes one: a PKCS#8 private key PEM,
-// owner-only through the platform's atomic write.  A test that needs the
-// command to sign with a fixed key -- a golden value, a two-sided match, two
-// runs compared with each other -- seeds the key this way, which is what the
-// client's key store replaced the removed --keyfile option with.
-void
-seed_callsign_key(const std::string& home, const std::string& callsign,
-                  const dqvn::crypto::Ed25519KeyPair& keypair)
-{
-    const std::string name = dqvn::CallsignKeyStore::key_file_name(callsign);
-    dqvn::Platform::instance().write_file_atomic(
-        (key_store_dir(home) / name).string(), keypair.private_key_pem());
-}
-
-// A throwaway config home that already holds a callsign signing key for
-// `callsign`, so a run of the client in it signs with that key rather than
-// generating one: the deterministic counterpart of the removed --keyfile
-// option, and the directory the test can then inspect for what the client
-// wrote.
-class TempKeyHome
-{
-public:
-    TempKeyHome(const std::string& callsign,
-                const dqvn::crypto::Ed25519KeyPair& keypair)
-        : dir_("dqvn-client-test-home-")
-    {
-        seed_callsign_key(path(), callsign, keypair);
-    }
-
-    TempKeyHome(const TempKeyHome&) = delete;
-    TempKeyHome& operator=(const TempKeyHome&) = delete;
-
-    std::string path() const { return dir_.path().string(); }
-
-private:
-    dqvn_test::TempDir dir_;
-};
-
-// A throwaway configuration file with the given contents; removed on
-// destruction.  Every test runs the client against its own config home (see
-// TempConfigHome), so this is the file a --config option points at, not a
-// stand-in for a real one.
-class TempConfigFile
-{
-public:
-    explicit TempConfigFile(const std::string& contents)
-    {
-        static unsigned int counter = 0;
-        path_ = std::filesystem::temp_directory_path() /
-                ("dqvn-client-test-config-" + std::to_string(dqvn_test::process_id()) + "-" +
-                 std::to_string(counter++) + ".json");
-        std::ofstream out(path_);
-        if (!out)
-            throw std::runtime_error("TempConfigFile: cannot open " + path_.string());
-        out << contents;
-        out.close();
-    }
-
-    ~TempConfigFile()
-    {
-        std::error_code ec;
-        std::filesystem::remove(path_, ec);
-    }
-
-    TempConfigFile(const TempConfigFile&) = delete;
-    TempConfigFile& operator=(const TempConfigFile&) = delete;
-
-    std::string path() const { return path_.string(); }
-
-private:
-    std::filesystem::path path_;
-};
-
-// A throwaway config home directory: the client under test resolves its
-// config home here instead of the real one.  TempDir gives a unique directory
-// and removes it on destruction.
-class TempConfigHome
-{
-public:
-    TempConfigHome()
-        : dir_("dqvn-client-test-home-")
-    {
-    }
-
-    TempConfigHome(const TempConfigHome&) = delete;
-    TempConfigHome& operator=(const TempConfigHome&) = delete;
-
-    std::string path() const { return dir_.path().string(); }
-
-private:
-    dqvn_test::TempDir dir_;
-};
-
-// Run the client binary (DQVN_CLIENT_BIN) with the given arguments in a
-// private config home, so a test never reads or writes the operator's real
-// configuration directory.  A fresh home per call also lets two users run the
-// suite on one host without stepping on each other.
-CommandResult
-run_client(const std::vector<std::string>& args)
-{
-    const TempConfigHome home;
-    return run_client_in_config_home(home.path(), args);
-}
+// The client harness: the temp config homes and config files, the run
+// helpers, the callsign key store's layout in a config home, the test network's
+// configuration and the fake node, all shared with the other client test
+// sources (see test_client_common.h).
+using namespace dqvn_client_test;
 
 // URL-safe base64 (no padding) uses only the standard alphabet plus '-' and
 // '_'; the client never emits padding.
@@ -232,6 +88,29 @@ is_base64url(const std::string& s)
             return false;
     }
     return true;
+}
+
+// The submission frames of a --dry-run document.  The array the command prints
+// under --dry-run holds every frame it would send, in send order: the
+// callsignSigningKey_v1 message first (it carries publicKey and
+// publicKeyFingerprint and no matchHash), then one qsoSubmission_v1 frame per
+// timestamp bucket.  A test that is about the submissions takes them from here,
+// so the key frame's presence is asserted rather than assumed.
+nlohmann::json
+submissions_of(const nlohmann::json& printed)
+{
+    CPPUNIT_ASSERT(printed.is_array());
+    CPPUNIT_ASSERT(!printed.empty());
+    CPPUNIT_ASSERT_MESSAGE("the first frame is not the callsignSigningKey_v1 message",
+                           printed[0].contains("publicKey"));
+    CPPUNIT_ASSERT(!printed[0].contains("matchHash"));
+
+    nlohmann::json submissions = nlohmann::json::array();
+    for (std::size_t i = 1; i < printed.size(); ++i) {
+        CPPUNIT_ASSERT(printed[i].contains("matchHash"));
+        submissions.push_back(printed[i]);
+    }
+    return submissions;
 }
 
 // A valid submission document parsed from the client's stdout: a JSON array of
@@ -291,6 +170,7 @@ run_canonical_submissions(const std::string& home, CommandResult& result)
 {
     result = run_client_in_config_home(home, {
         "test-submission",
+        "--dry-run",
         "--no-discovery",
         "--quiet",
         "--mycall", "K1ABC",
@@ -300,39 +180,6 @@ run_canonical_submissions(const std::string& home, CommandResult& result)
         "--mode", "SSB",
         "--awards", R"({"state":"CT"})",
     });
-}
-
-// The standard 2026 ratchet salt, the one the shipped default config's "test"
-// network carries, so a config file using it and the build's own default
-// config (the one a run without --config uses, written into its fresh config
-// home on first run) produce the same hashes for the same bucket geometry.
-const char* const kStandardSalt2026 = "SALT_LTE_2026_OsF28YVFuHHpraRI";
-
-// A minimal configuration file whose "test" network entry has the given
-// bucket geometry and 2026 profile salt.  The RFC 7396 merge in Config keeps
-// every other default (logDir, IRC, client keys); only the "networks" array
-// is replaced wholesale, so the entry must carry its own defaultNodePort.
-std::string
-network_config(int bucket_size_min, int num_buckets, const std::string& salt2026)
-{
-    std::string s;
-    s += "{\n";
-    s += "  \"network\": \"test\",\n";
-    s += "  \"networks\": [\n";
-    s += "    {\n";
-    s += "      \"name\": \"test\",\n";
-    s += "      \"defaultNodePort\": 16230,\n";
-    s += "      \"bucketSize_min\": " + std::to_string(bucket_size_min) + ",\n";
-    s += "      \"numBuckets\": " + std::to_string(num_buckets) + ",\n";
-    s += "      \"hashProfiles\": [\n";
-    s += "        { \"first_year\": 0, \"last_year\": 2026, \"algorithm\": \"argon2id\",\n";
-    s += "          \"params\": { \"version\": \"1.3\", \"iterations\": 2, \"memory_mib\": 512,\n";
-    s += "                       \"parallelism\": 4, \"salt\": \"" + salt2026 + "\" } }\n";
-    s += "      ]\n";
-    s += "    }\n";
-    s += "  ]\n";
-    s += "}\n";
-    return s;
 }
 
 } // namespace
@@ -453,7 +300,7 @@ public:
         // key store is not consulted before the fields are checked, so no key
         // is needed for this failure.
         const CommandResult r = run_client({
-            "test-submission",
+            "test-submission", "--dry-run",
             "--no-discovery",
             "--mycall", "K1ABC",
             "--utctime", "2026-04-10T12:01:00Z",
@@ -476,7 +323,7 @@ public:
 
     void testUnknownOption()
     {
-        const CommandResult r = run_client({"test-submission", "--frobnicate", "x"});
+        const CommandResult r = run_client({"test-submission", "--dry-run", "--frobnicate", "x"});
         CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
         CPPUNIT_ASSERT(contains(r.err, "--frobnicate"));
     }
@@ -487,7 +334,7 @@ public:
         // store for --mycall, and naming a key file is now an unknown option
         // rather than a silently ignored one.
         const CommandResult r = run_client({
-            "test-submission",
+            "test-submission", "--dry-run",
             "--no-discovery",
             "--mycall", "K1ABC",
             "--theircall", "W2DEF",
@@ -503,7 +350,7 @@ public:
     void testBadAwardsJson()
     {
         const CommandResult r = run_client({
-            "test-submission",
+            "test-submission", "--dry-run",
             "--no-discovery",
             "--mycall", "K1ABC",
             "--theircall", "W2DEF",
@@ -527,7 +374,7 @@ public:
         dqvn::Platform::instance().write_file_atomic(store.key_path("K1ABC"),
                                                      "this is not a key\n");
         const CommandResult r = run_client_in_config_home(home.path(), {
-            "test-submission",
+            "test-submission", "--dry-run",
             "--no-discovery",
             "--mycall", "K1ABC",
             "--theircall", "W2DEF",
@@ -551,7 +398,7 @@ public:
         dqvn::Platform::instance().write_file_atomic(store.key_path("K1ABC"),
                                                      std::string(32, '\x42'));
         const CommandResult r = run_client_in_config_home(home.path(), {
-            "test-submission",
+            "test-submission", "--dry-run",
             "--no-discovery",
             "--mycall", "K1ABC",
             "--theircall", "W2DEF",
@@ -570,7 +417,7 @@ public:
         // could be stored under; the command says which option is at fault
         // rather than failing later with a submission for a nameless callsign.
         const CommandResult r = run_client({
-            "test-submission",
+            "test-submission", "--dry-run",
             "--no-discovery",
             "--mycall", "!!!",
             "--theircall", "W2DEF",
@@ -599,7 +446,7 @@ public:
     {
         const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
         const CommandResult r = run_client_in_config_home(home.path(), {
-            "test-submission",
+            "test-submission", "--dry-run",
             "--no-discovery",
             "--quiet",
             "--mycall", "K1ABC",
@@ -611,7 +458,7 @@ public:
         });
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(r.err.empty());
-        const nlohmann::json sub = nlohmann::json::parse(r.out);
+        const nlohmann::json sub = submissions_of(nlohmann::json::parse(r.out));
         check_submission_shape(sub);
     }
 
@@ -628,8 +475,8 @@ public:
         CPPUNIT_ASSERT_EQUAL(0, r1.exit_code);
         CPPUNIT_ASSERT_EQUAL(0, r2.exit_code);
 
-        const nlohmann::json a = nlohmann::json::parse(r1.out);
-        const nlohmann::json b = nlohmann::json::parse(r2.out);
+        const nlohmann::json a = submissions_of(nlohmann::json::parse(r1.out));
+        const nlohmann::json b = submissions_of(nlohmann::json::parse(r2.out));
         CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), a.size());
         CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), b.size());
 
@@ -663,7 +510,7 @@ public:
         const TempKeyHome home_b("W2DEF", dqvn::crypto::Ed25519KeyPair::generate());
 
         const CommandResult side_a = run_client_in_config_home(home_a.path(), {
-            "test-submission",
+            "test-submission", "--dry-run",
             "--no-discovery",
             "--quiet",
             "--mycall", "K1ABC",
@@ -674,7 +521,7 @@ public:
             "--awards", R"({"state":"CT"})",
         });
         const CommandResult side_b = run_client_in_config_home(home_b.path(), {
-            "test-submission",
+            "test-submission", "--dry-run",
             "--no-discovery",
             "--quiet",
             "--mycall", "W2DEF",
@@ -689,8 +536,8 @@ public:
         CPPUNIT_ASSERT_MESSAGE(side_a.err, side_a.err.empty());
         CPPUNIT_ASSERT_MESSAGE(side_b.err, side_b.err.empty());
 
-        const nlohmann::json sub_a = nlohmann::json::parse(side_a.out);
-        const nlohmann::json sub_b = nlohmann::json::parse(side_b.out);
+        const nlohmann::json sub_a = submissions_of(nlohmann::json::parse(side_a.out));
+        const nlohmann::json sub_b = submissions_of(nlohmann::json::parse(side_b.out));
 
         std::set<std::string> hashes_a;
         std::set<std::string> hashes_b;
@@ -726,7 +573,7 @@ public:
         run_canonical_submissions(home.path(), r);
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT_MESSAGE(r.err, r.err.empty());
-        const nlohmann::json subs = nlohmann::json::parse(r.out);
+        const nlohmann::json subs = submissions_of(nlohmann::json::parse(r.out));
         CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(3), subs.size());
         const nlohmann::json& sub = subs[0];
 
@@ -899,7 +746,7 @@ ConfigSuite::testConfigOptionAccepted()
     const TempConfigFile cfg("{}");
     const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
     const CommandResult r = run_client_in_config_home(home.path(), {
-        "test-submission",
+        "test-submission", "--dry-run",
         "--config", cfg.path(),
         "--no-discovery",
         "--mycall", "K1ABC",
@@ -921,7 +768,7 @@ ConfigSuite::testBadConfigRejected()
     // while loading the configuration, before the command runs, so no QSO
     // fields are needed.
     const TempConfigFile cfg("{ \"network\": ");
-    const CommandResult r = run_client({"test-submission", "--config", cfg.path()});
+    const CommandResult r = run_client({"test-submission", "--dry-run", "--config", cfg.path()});
     CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
     CPPUNIT_ASSERT(contains(r.err, "Config"));
     CPPUNIT_ASSERT(r.out.empty());
@@ -975,13 +822,13 @@ ConfigSubmissionSuite::testNumBucketsControlsVariants()
     const TempConfigFile cfg(network_config(5, 1, kStandardSalt2026));
     const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
     const CommandResult r = run_client_in_config_home(key_home.path(), {
-        "test-submission", "--no-discovery", "--quiet",
+        "test-submission", "--dry-run", "--no-discovery", "--quiet",
         "--config", cfg.path(),
         "--mycall", "K1ABC", "--theircall", "W2DEF",
         "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB",
     });
     CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
-    const nlohmann::json sub = nlohmann::json::parse(r.out);
+    const nlohmann::json sub = submissions_of(nlohmann::json::parse(r.out));
     CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), sub.size());
 }
 
@@ -995,17 +842,17 @@ ConfigSubmissionSuite::testBucketSizeChangesHashes()
     CommandResult def;
     run_canonical_submissions(key_home.path(), def);
     CPPUNIT_ASSERT_EQUAL(0, def.exit_code);
-    const nlohmann::json sub_default = nlohmann::json::parse(def.out);
+    const nlohmann::json sub_default = submissions_of(nlohmann::json::parse(def.out));
 
     const TempConfigFile cfg(network_config(10, 3, kStandardSalt2026));
     const CommandResult r = run_client_in_config_home(key_home.path(), {
-        "test-submission", "--no-discovery", "--quiet",
+        "test-submission", "--dry-run", "--no-discovery", "--quiet",
         "--config", cfg.path(),
         "--mycall", "K1ABC", "--theircall", "W2DEF",
         "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB",
     });
     CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
-    const nlohmann::json sub_10 = nlohmann::json::parse(r.out);
+    const nlohmann::json sub_10 = submissions_of(nlohmann::json::parse(r.out));
 
     CPPUNIT_ASSERT(sub_default[0]["matchHash"] != sub_10[0]["matchHash"]);
 }
@@ -1020,17 +867,17 @@ ConfigSubmissionSuite::testDifferentSaltChangesHashes()
     CommandResult def;
     run_canonical_submissions(key_home.path(), def);
     CPPUNIT_ASSERT_EQUAL(0, def.exit_code);
-    const nlohmann::json sub_default = nlohmann::json::parse(def.out);
+    const nlohmann::json sub_default = submissions_of(nlohmann::json::parse(def.out));
 
     const TempConfigFile cfg(network_config(5, 3, "SALT_LTE_2026_AAAAAAAAAAAAAAAAAA"));
     const CommandResult r = run_client_in_config_home(key_home.path(), {
-        "test-submission", "--no-discovery", "--quiet",
+        "test-submission", "--dry-run", "--no-discovery", "--quiet",
         "--config", cfg.path(),
         "--mycall", "K1ABC", "--theircall", "W2DEF",
         "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB",
     });
     CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
-    const nlohmann::json sub_altered = nlohmann::json::parse(r.out);
+    const nlohmann::json sub_altered = submissions_of(nlohmann::json::parse(r.out));
 
     CPPUNIT_ASSERT(sub_default[0]["matchHash"] != sub_altered[0]["matchHash"]);
 }
@@ -1050,7 +897,7 @@ ConfigSubmissionSuite::testEmptyHashProfilesFatal()
         "}\n");
     const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
     const CommandResult r = run_client_in_config_home(key_home.path(), {
-        "test-submission", "--no-discovery", "--quiet",
+        "test-submission", "--dry-run", "--no-discovery", "--quiet",
         "--config", cfg.path(),
         "--mycall", "K1ABC", "--theircall", "W2DEF",
         "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB",
@@ -1070,7 +917,7 @@ ConfigSubmissionSuite::testMissingNetworkProfileFatal()
     const TempConfigFile cfg("{\"network\":\"nosuch\",\"networks\":[]}");
     const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
     const CommandResult r = run_client_in_config_home(key_home.path(), {
-        "test-submission", "--no-discovery", "--quiet",
+        "test-submission", "--dry-run", "--no-discovery", "--quiet",
         "--config", cfg.path(),
         "--mycall", "K1ABC", "--theircall", "W2DEF",
         "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB",
@@ -1110,7 +957,7 @@ IdentitySuite::testClientIdentityAutoGenerated()
     const TempConfigHome home;
     const CommandResult r = run_client_in_config_home(
         home.path(),
-        {"test-submission", "--no-discovery", "--quiet",
+        {"test-submission", "--dry-run", "--no-discovery", "--quiet",
          "--mycall", "K1ABC", "--theircall", "W2DEF",
          "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB"});
     CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
@@ -1147,7 +994,7 @@ IdentitySuite::testClientIdentityPersistsAcrossRuns()
     {
         const CommandResult r = run_client_in_config_home(
             home.path(),
-            {"test-submission", "--no-discovery", "--quiet",
+            {"test-submission", "--dry-run", "--no-discovery", "--quiet",
              "--mycall", "K1ABC", "--theircall", "W2DEF",
              "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
@@ -1161,7 +1008,7 @@ IdentitySuite::testClientIdentityPersistsAcrossRuns()
     {
         const CommandResult r = run_client_in_config_home(
             home.path(),
-            {"test-submission", "--no-discovery", "--quiet",
+            {"test-submission", "--dry-run", "--no-discovery", "--quiet",
              "--mycall", "K1ABC", "--theircall", "W2DEF",
              "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
@@ -1196,13 +1043,13 @@ CPPUNIT_TEST_SUITE_REGISTRATION(SubscribeSuite);
 namespace
 {
 
-// The fake node's side of the SubscribeSuite handshake: greet the client with
-// a nodeHello_v1 whose network parameters match the ones the client's
-// configuration advertises, then read frames until the subscribeReq_v1 arrives
-// (the client sends its clientHello and a discovery request first), capturing
-// the request's destination and decoded payload.  When `confirm` is not empty
-// the node then answers with a subscribeResp_v1 carrying exactly those
-// patterns, so a test can drive the client's own handling of the response.
+// The fake node's side of the SubscribeSuite handshake: greet the client (the
+// shared harness's greet_client(), which sends the nodeHello_v1 the client's
+// configuration expects), then read frames until the subscribeReq_v1 arrives
+// (the client sends its clientHello first), capturing the request's destination
+// and decoded payload.  When `confirm` is not empty the node then answers with a
+// subscribeResp_v1 carrying exactly those patterns, so a test can drive the
+// client's own handling of the response.
 void
 serve_subscribe_request(dqvn_test::TcpListener& listener,
                         const std::string& fake_node_id,
@@ -1215,83 +1062,33 @@ serve_subscribe_request(dqvn_test::TcpListener& listener,
 {
     using namespace dqvn;
 
-    if (!listener.accept_one(10000))
+    ComponentState server_state(fake_node_id);
+    if (greet_client(listener, server_state, fake_port, kp).empty())
         return;
 
-    ComponentState server_state(fake_node_id);
-    server_state.set_keypair(
-        std::make_shared<crypto::Ed25519KeyPair>(kp));
-    auto nh = std::make_unique<NodeHelloPayload>();
-    nh->id = fake_node_id;
-    nh->userAgent = "fake-node";
-    nh->publicKey = kp.public_key_pem();
-    nh->publicKeyFingerprint = kp.fingerprint_wire();
-    nh->listeningOn.push_back("127.0.0.1:" + std::to_string(fake_port));
-    nh->networkParams = nlohmann::json::object();
-    nh->networkParams["name"] = "test";
-    nh->networkParams["bucketSize_min"] = 5;
-    nh->networkParams["numBuckets"] = 3;
-    // A nodeHello_v1 must carry at least one hash profile, and the client
-    // compares it with its own network, so this is network_config()'s 2026
-    // profile: a peer with an empty set is refused as a bad payload.
-    nlohmann::json profile;
-    profile["first_year"] = 0;
-    profile["last_year"] = 2026;
-    profile["algorithm"] = "argon2id";
-    profile["params"] = {{"version", "1.3"},
-                         {"iterations", 2},
-                         {"memory_mib", 512},
-                         {"parallelism", 4},
-                         {"salt", kStandardSalt2026}};
-    nh->networkParams["hashProfiles"] = nlohmann::json::array({profile});
+    const std::string frame = read_until_frame(listener, "subscribeReq_v1");
+    if (!frame.empty()) {
+        const Message m = Message::deserialize(frame);
+        subscribe_dest = m.header().dest;
+        const std::vector<uint8_t> raw = Base64::decode(m.header().payload);
+        subscribe_payload_json = Bytes::to_string(raw);
+        subscribe_seen.store(true);
 
-    Message msg(std::move(nh), server_state, "*", dqvn::now() + 30);
-    listener.send_all(msg.serialize());
-
-    for (int i = 0; i < 8; ++i) {
-        const std::optional<std::string> line = listener.try_recv_line(5000);
-        if (!line)
-            break;
-        try {
-            const Message m = Message::deserialize(*line);
-            if (m.header().msgType == "subscribeReq_v1") {
-                subscribe_dest = m.header().dest;
-                const std::vector<uint8_t> raw =
-                    Base64::decode(m.header().payload);
-                subscribe_payload_json = Bytes::to_string(raw);
-                subscribe_seen.store(true);
-
-                // Answer, when the test asks for it.  The response names no
-                // request it answers, so the client can only judge it against
-                // what it asked for, which is the comparison under test.
-                if (!confirm.empty()) {
-                    auto resp = std::make_unique<SubscribeRespPayload>();
-                    resp->callsigns = confirm;
-                    Message response(std::move(resp), server_state,
-                                     m.header().src, dqvn::now() + 30);
-                    listener.send_all(response.serialize());
-                }
-                break;
-            }
-        } catch (...) {
-            // Ignore a frame that does not parse.
+        // Answer, when the test asks for it.  The response names no request it
+        // answers, so the client can only judge it against what it asked for,
+        // which is the comparison under test.
+        if (!confirm.empty()) {
+            auto resp = std::make_unique<SubscribeRespPayload>();
+            resp->callsigns = confirm;
+            Message response(std::move(resp), server_state,
+                             m.header().src, dqvn::now() + 30);
+            listener.send_all(response.serialize());
         }
     }
     listener.close_connection();
 }
 
 } // namespace
-
-// Point a client's peer cache at a fake node listening on `port`, so
-// test-connection reaches it instead of the network's real seeds.
-void
-seed_loopback_peer(const TempConfigHome& home, uint16_t port)
-{
-    std::filesystem::create_directories(home.path() + "/dqvn");
-    std::ofstream cache(home.path() + "/dqvn/peer-cache.json");
-    cache << "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
-          << port << " } ] }\n";
-}
 
 void
 SubscribeSuite::testSubscribeReqAddressedToConnectedNode()
@@ -1324,7 +1121,7 @@ SubscribeSuite::testSubscribeReqAddressedToConnectedNode()
 
     // --- Point the client at the fake node and run it ---
     const TempConfigHome home;
-    seed_loopback_peer(home, fake_port);
+    seed_loopback_peer(home.path(), fake_port);
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
 
     const CommandResult r = run_client_in_config_home(
@@ -1387,7 +1184,7 @@ SubscribeSuite::testSubscribeRespOutcomeReportedByClient()
                        std::cref(confirm));
 
     const TempConfigHome home;
-    seed_loopback_peer(home, fake_port);
+    seed_loopback_peer(home.path(), fake_port);
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
 
     const CommandResult r = run_client_in_config_home(

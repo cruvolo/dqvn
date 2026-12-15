@@ -114,10 +114,11 @@ version_command()
     return EXIT_SUCCESS;
 }
 
-// The options accepted by the "test-submission" command: the QSO fields and the
-// optional awards JSON.  Every option takes a value.  The signing key is not an
-// option: it is the key the client's callsign key store holds for --mycall, and
-// is generated on first use when the store holds none.
+// The options accepted by the "test-submission" command: the QSO fields, the
+// optional awards JSON, and the dry-run switch.  Every option takes a value
+// except --dry-run.  The signing key is not an option: it is the key the
+// client's callsign key store holds for --mycall, and is generated on first use
+// when the store holds none.
 po::options_description
 test_submission_options()
 {
@@ -128,7 +129,8 @@ test_submission_options()
         ("utctime", po::value<std::string>(), "QSO time in ISO 8601 format (T and Z optional)")
         ("mode", po::value<std::string>(), "radio mode (e.g. CW, FT8, SSB)")
         ("band", po::value<std::string>(), "band (e.g. 20m, 40m)")
-        ("awards", po::value<std::string>(), "JSON object with awards data for the QSO (default {})");
+        ("awards", po::value<std::string>(), "JSON object with awards data for the QSO (default {})")
+        ("dry-run", "print every frame the client would send and contact no node");
     return desc;
 }
 
@@ -137,14 +139,30 @@ print_test_submission_usage(std::ostream& os)
 {
     os << "Usage: dqvn-client test-submission [options]\n"
           "\n"
-          "Build one QSO submission per timestamp bucket and print them to\n"
-          "standard output as a JSON array.\n"
+          "Build one QSO submission per timestamp bucket, publish the callsign\n"
+          "signing key they are signed under to a node, and print the\n"
+          "submissions to standard output as a JSON array.\n"
           "\n"
           "The submission is signed with the callsign signing key held for\n"
           "--mycall in the client's key store (client.callsignKeyDir, by\n"
           "default callsignKeys in the configuration directory): a key is\n"
           "generated and stored the first time a callsign is used, and reused\n"
           "for every submission afterwards, so one callsign keeps one key.\n"
+          "The key itself is published to a node in a callsignSigningKey_v1\n"
+          "message before any submission that names it: a submission carries\n"
+          "only the key's fingerprint, so a node must already hold the key.\n"
+          "\n"
+          "The submissions are printed unsent: sending them is the next step\n"
+          "of the milestone and is not implemented yet.  Sending the key needs\n"
+          "a node, so the command runs peer discovery and dials one unless\n"
+          "--no-discovery is given; a run that cannot reach a node fails.\n"
+          "\n"
+          "With --dry-run no node is contacted and every frame the client\n"
+          "would send is printed instead, the callsignSigningKey_v1 message\n"
+          "first and the submissions after it.\n"
+          "\n"
+          "--trace logs every message sent and received in full, which is how\n"
+          "the published key message is seen without --dry-run.\n"
           "\n"
        << test_submission_options()
        << "  --help               print this help message and exit\n";
@@ -172,10 +190,23 @@ test_submission_option_names()
 // into the shared variables_map.  The active network profile from the loaded
 // configuration supplies the hashing context (bucket geometry and hash
 // profiles) that create_submissions requires, and the client's callsign key
-// store supplies the signing key for --mycall.
+// store supplies the signing key for --mycall.  The peer cache and network
+// profile are the connection the callsign signing key is published on, which
+// --dry-run skips.
+//
+// publish_callsign_key() is defined with the other commands that dial a node,
+// below the peer-discovery helpers it uses.
+bool publish_callsign_key(const po::variables_map& vm,
+                          dqvn::PeerCache& peer_cache,
+                          const dqvn::config::Config& cfg,
+                          const dqvn::config::Network& network,
+                          const dqvn::crypto::KeyPair& keypair);
+
 int
 test_submission_command(const po::variables_map& vm,
-                        const dqvn::config::Config& cfg)
+                        dqvn::PeerCache& peer_cache,
+                        const dqvn::config::Config& cfg,
+                        const std::optional<dqvn::config::Network>& active)
 {
     // The QSO fields are all required; only --awards may be omitted, in which
     // case it defaults to an empty JSON object.
@@ -230,8 +261,6 @@ test_submission_command(const po::variables_map& vm,
         // that matches no profile is a configuration error, not a best-effort
         // warning: unlike peer discovery, the hashing parameters are not
         // optional, and both sides of a QSO must hash identically.
-        const std::optional<dqvn::config::Network> active =
-            cfg.network_by_name(cfg.network());
         if (!active)
             throw std::runtime_error(
                 "network profile \"" + cfg.network() + "\" not found in configuration");
@@ -242,7 +271,38 @@ test_submission_command(const po::variables_map& vm,
         const std::vector<nlohmann::json> submissions = qso.create_submissions(
             *keypair, static_cast<unsigned>(active->num_buckets),
             static_cast<unsigned>(active->bucket_size_min), active->hash_profiles);
+
+        // The callsignSigningKey_v1 payload that publishes the key these
+        // submissions are signed under: the public key and its fingerprint, and
+        // nothing else.  Neither the callsign nor its holder appears in the
+        // message (protocol.md, "Callsign signing key distribution").
+        const dqvn::CallsignSigningKeyPayload key_payload =
+            dqvn::CallsignSigningKeyPayload::from_keypair(*keypair);
+
+        if (vm.count("dry-run")) {
+            // Every frame the client would send, in the order it would send
+            // them: the key message first, then one submission per bucket.  The
+            // key message is not a submission and has no matchHash, so a reader
+            // tells the two apart by their fields.
+            nlohmann::json frames = nlohmann::json::array();
+            frames.push_back(key_payload.to_json());
+            for (const nlohmann::json& submission : submissions)
+                frames.push_back(submission);
+            std::cout << frames.dump(2) << "\n";
+            Log::info() << "test-submission: --dry-run: " << frames.size()
+                        << " frame(s) printed, no node contacted";
+            return EXIT_SUCCESS;
+        }
+
+        // The submissions themselves are printed unsent: sending them is the
+        // next step of the milestone.  Printing before the key is published
+        // keeps them on standard output even when no node can be reached.
         std::cout << nlohmann::json(submissions).dump(2) << "\n";
+
+        // The key must reach the network before any submission that names it
+        // does (protocol.md): a submission carries the key's fingerprint only.
+        if (!publish_callsign_key(vm, peer_cache, cfg, *active, *keypair))
+            return EXIT_FAILURE;
         return EXIT_SUCCESS;
     } catch (const std::exception& e) {
         Log::fatal() << "error: " << e.what();
@@ -605,6 +665,146 @@ handle_inbound_message(const dqvn::Message& msg)
         Log::debug() << "client: unhandled inbound message type " << type
                      << " " << msg.header().msgId;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Publishing the callsign signing key (gh issue #53)
+// ---------------------------------------------------------------------------
+
+// Publish `keypair` -- the client's callsign signing key -- to a node, in a
+// callsignSigningKey_v1 message (protocol.md, "Callsign signing key
+// distribution").  This is the "test-submission" caller of
+// test_submission_command(): a submission names its callsign signing key by
+// fingerprint alone, so the node that receives one must already hold the key,
+// and protocol.md requires the key message to precede the submissions that
+// reference it.
+//
+// The message is a broadcast, so reaching one node is enough: that node keeps
+// the key and relays the frame to its peers, exactly as it relays the
+// submissions that follow.  The run is test-connection's: run peer discovery
+// unless --no-discovery says otherwise (and unless a peer has already been
+// reached, in which case the cache is enough), dial a node, and on the
+// established connection send the message and close with a goodbye.
+//
+// Returns true once the frame has been written, false when no node could be
+// reached or the write failed, in which case the reason is logged.  The key is
+// not published twice in one run: the caller publishes once, whatever the
+// number of submissions that follow.
+bool
+publish_callsign_key(const po::variables_map& vm,
+                     dqvn::PeerCache& peer_cache,
+                     const dqvn::config::Config& cfg,
+                     const dqvn::config::Network& network,
+                     const dqvn::crypto::KeyPair& keypair)
+{
+    // -----------------------------------------------------------------------
+    // 1. Peer discovery (if needed)
+    // -----------------------------------------------------------------------
+    const bool discovery_disabled = vm.count("no-discovery") > 0;
+    bool has_success = false;
+    for (const auto& entry : peer_cache.peers_with_info(network.name)) {
+        if (entry.second.connectSuccessCount > 0) {
+            has_success = true;
+            break;
+        }
+    }
+
+    if (!discovery_disabled && !has_success) {
+        Log::info() << "test-submission: no successful connections found, running peer discovery";
+        run_peer_discovery(peer_cache, network);
+    }
+
+    if (peer_cache.peers_with_info(network.name).empty()) {
+        Log::error() << "test-submission: no peer in the cache for network \""
+                     << network.name << "\" to publish the callsign signing key to";
+        return false;
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. Dial a node and publish the key
+    // -----------------------------------------------------------------------
+    dqvn::ComponentState client_state(cfg.client_id());
+    if (!build_client_state(client_state, cfg, network, "test-submission"))
+        return false;
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<dqvn::OutboundConnectionManager>(
+        io, peer_cache, network.name);
+    mgr->set_write_limits(
+        static_cast<std::size_t>(cfg.client_write_queue_max_bytes()),
+        static_cast<std::size_t>(cfg.client_write_queue_max_frames()));
+
+    // Inbound application messages are the client's to act on (an error_v1
+    // refusing the key, say); the manager delivers them on the io thread.
+    mgr->set_message_handler(handle_inbound_message);
+
+    bool published = false;
+    std::string failure;
+
+    mgr->start(client_state,
+               dqvn::ConnectionType::client,
+               "dqvn-client-test-submission",
+               network.to_json(),
+               static_cast<uint32_t>(cfg.client_max_retries()),
+               cfg.client_tcp_timeout(),
+               cfg.client_max_clock_skew(),
+               cfg.client_hello_timeout(),
+               // No periodic discovery: this run sends the one frame it has to
+               // send and closes, so exactly one exchange happens on the
+               // connection.
+               0,
+               cfg.client_idle_ping_timeout(),
+               cfg.client_pong_timeout(),
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+                   std::string remote_id,
+                   std::string error_msg) {
+                   if (!error_msg.empty()) {
+                       failure = error_msg;
+                       return;
+                   }
+                   Log::info() << "test-submission: connected to " << remote_id;
+
+                   // The key message: dest "*" because the payload's semantics
+                   // are broadcast, so the node this client is connected to
+                   // keeps the key and relays the frame onward.  The ttl is the
+                   // broadcast default the Message constructor applies, which
+                   // the shipped client.initialTtlMultihop also sets to 30;
+                   // carrying the configured value here needs a way to set an
+                   // outgoing ttl, which T30 adds for the submissions.
+                   dqvn::Message msg(
+                       std::make_unique<dqvn::CallsignSigningKeyPayload>(
+                           dqvn::CallsignSigningKeyPayload::from_keypair(keypair)),
+                       client_state,
+                       "*",
+                       dqvn::now() + 30);
+
+                   // The write completion runs after this handler has returned,
+                   // so the node's id is captured by value: the parameter it
+                   // came from is gone by then.
+                   mgr->send_message(msg, [&, remote_id](const boost::system::error_code& ec,
+                                                         std::size_t /*written*/) {
+                       if (ec) {
+                           failure = "the callsign signing key could not be written: "
+                                     + ec.message();
+                           return;
+                       }
+                       published = true;
+                       Log::info() << "test-submission: published the callsign signing key ("
+                                   << keypair.fingerprint_wire() << ") to " << remote_id;
+                       mgr->close_with_goodbye("callsign signing key published", false);
+                   });
+               });
+
+    // Run until the write completes and the goodbye drains, or until the
+    // manager gives up on reaching a node.
+    io.run();
+
+    if (!published) {
+        Log::fatal() << "test-submission: the callsign signing key was not published: "
+                     << (failure.empty() ? std::string("no node could be reached") : failure);
+        return false;
+    }
+    return true;
 }
 
 // The "test-connection" command: check the peer cache for a successful
@@ -1649,5 +1849,5 @@ main(int argc, char* argv[])
     if (command == "show-peers")
         return show_peers_command(vm, peer_cache, *cfg, active);
 
-    return test_submission_command(vm, *cfg);
+    return test_submission_command(vm, peer_cache, *cfg, active);
 }
