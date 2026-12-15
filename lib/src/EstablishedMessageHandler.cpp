@@ -4,6 +4,7 @@
 
 #include "EstablishedMessageHandler.h"
 
+#include "Identity.h"
 #include "Log.h"
 #include "Util.h"
 
@@ -33,6 +34,10 @@ EstablishedMessageHandler::EstablishedMessageHandler(ComponentState& state,
       peer_id_(std::move(peer_id)),
       peer_key_(std::move(peer_key)),
       peer_is_node_(peer_is_node),
+      // A malformed local id cannot occur for an identity this component
+      // loaded, and treating one as a node keeps the minimal subscribe rule
+      // below on the refusing side rather than the permissive one.
+      local_is_node_(dqvn::identity_type(state_.id()) != ConnectionType::client),
       max_clock_skew_(max_clock_skew),
       max_ttl_(max_ttl),
       keepalive_(keepalive),
@@ -50,18 +55,6 @@ void
 EstablishedMessageHandler::set_node_discovery_resp_handler(TypedHandler handler)
 {
     node_discovery_resp_handler_ = std::move(handler);
-}
-
-void
-EstablishedMessageHandler::set_subscribe_req_handler(TypedHandler handler)
-{
-    subscribe_req_handler_ = std::move(handler);
-}
-
-void
-EstablishedMessageHandler::set_subscribe_resp_handler(TypedHandler handler)
-{
-    subscribe_resp_handler_ = std::move(handler);
 }
 
 void
@@ -356,24 +349,35 @@ EstablishedMessageHandler::dispatch(const Message& msg, const std::string& /*fra
     if (msg_type == "error_v1")
         return deliver_application(msg, handle_error(msg));
     if (msg_type == "qsoSubmission_v1")
-        return handle_relayable(msg);
+        return deliver_application(msg, handle_relayable(msg));
     if (msg_type == "qsl_v1" || msg_type == "callsignSigningKey_v1")
         return deliver_application(msg, handle_relayable(msg));
     if (msg_type == "nodeDiscoveryReq_v1")
         return run_typed(node_discovery_req_handler_, msg, msg_type);
     if (msg_type == "nodeDiscoveryResp_v1")
         return run_typed(node_discovery_resp_handler_, msg, msg_type);
-    if (msg_type == "subscribeReq_v1")
-        return run_typed(subscribe_req_handler_, msg, msg_type);
-    if (msg_type == "subscribeResp_v1") {
-        // With no role handler installed the response has no connection-level
-        // meaning, so it is an application message outright; otherwise the
-        // connection's comparison runs first and the owner sees it after.
-        if (!subscribe_resp_handler_)
-            return run_typed(application_message_handler_, msg, msg_type);
-        return deliver_application(
-            msg, run_typed(subscribe_resp_handler_, msg, msg_type));
+
+    // The subscribe pair is client-to-node only (protocol.md, "Message types
+    // by connection kind"): a subscription belongs to a client, so a
+    // subscribeReq_v1 can only come from a client peer, and a subscribeResp_v1
+    // can only be received by a client.  The rule is a property of the
+    // connection kinds rather than of the owner's handler, so it is applied
+    // here, before the handler, and it is refused rather than delivered.  This
+    // is the minimal form of the rule -- two types, using the peer kind and the
+    // local id -- and gh issue #48 (T46) replaces it with the full table.
+    if (msg_type == "subscribeReq_v1") {
+        if (peer_is_node_)
+            return refuse_unexpected_type(
+                msg, "a subscribeReq_v1 is sent by a client, and this peer is a node");
+        return run_typed(application_message_handler_, msg, msg_type);
     }
+    if (msg_type == "subscribeResp_v1") {
+        if (local_is_node_)
+            return refuse_unexpected_type(
+                msg, "a subscribeResp_v1 is sent to a client, and this component is a node");
+        return run_typed(application_message_handler_, msg, msg_type);
+    }
+
     if (msg_type == "qsoSubmissionAck_v1"
         || msg_type == "submissionsSyncReq_v1"
         || msg_type == "submissionsSyncResp_v1")
@@ -385,6 +389,16 @@ EstablishedMessageHandler::dispatch(const Message& msg, const std::string& /*fra
     // deserialize().  ERR_UNEXPECTED_MSG_TYPE says "valid type, wrong kind of
     // connection", which is the honest diagnosis (task 12).
     return run_typed(TypedHandler(), msg, msg_type);
+}
+
+FrameDisposition
+EstablishedMessageHandler::refuse_unexpected_type(const Message& msg,
+                                                  const std::string& detail)
+{
+    Log::warn() << context_ << ": refusing " << msg.header().msgType << " "
+                << msg.header().msgId << ": " << sanitize_utf8(detail);
+    return validation_failure(msg.header().msgType, msg.header().msgId,
+                              ERR_UNEXPECTED_MSG_TYPE, detail);
 }
 
 FrameDisposition

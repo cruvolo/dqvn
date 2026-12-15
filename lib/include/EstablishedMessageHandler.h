@@ -72,22 +72,31 @@ namespace dqvn
 //
 // The per-type handlers for the messages that appear on an established link
 // are split in two.  The common ones (ping/pong/goodbye/error and the
-// broadcast relay) are implemented here.  The role-specific ones -- discovery
-// and subscription, which are answered by the listening side and whose
-// responses are consumed by the dialing side -- are installed as callbacks;
-// a type with no handler installed is reported as ERR_UNEXPECTED_MSG_TYPE
-// (206), which is what "valid type, wrong kind of connection" means (task 12).
+// broadcast relay) are implemented here.  Discovery -- the request, answered
+// by the listening side, and the response, consumed by the dialing side -- is
+// installed as a callback; a type with no handler installed is reported as
+// ERR_UNEXPECTED_MSG_TYPE (206), which is what "valid type, wrong kind of
+// connection" means (task 12).
 //
-// Application messages -- the ones the owner above the connection must act on
-// rather than the connection itself -- are delivered to an application message
-// handler when one is installed: qsoSubmissionAck_v1, error_v1,
-// subscribeResp_v1, qsl_v1, callsignSigningKey_v1, submissionsSyncReq_v1 and
-// submissionsSyncResp_v1.  The handler runs after the connection has done
-// whatever it owes the message (an error_v1 and a subscribeResp_v1 are logged
-// or compared, a broadcast is relayed), so it sees the validated original, not
-// the relayed copy.  With none installed, qsoSubmissionAck_v1 and the sync
-// messages are reported as ERR_UNEXPECTED_MSG_TYPE and the others keep their
-// existing behavior.
+// Everything else is application logic -- state the component above the
+// connection owns rather than the connection itself -- and is delivered to an
+// application message handler when one is installed: qsoSubmissionAck_v1,
+// error_v1, subscribeReq_v1, subscribeResp_v1, qsoSubmission_v1, qsl_v1,
+// callsignSigningKey_v1, submissionsSyncReq_v1 and submissionsSyncResp_v1.
+// The handler runs after the connection has done whatever it owes the message
+// (an error_v1 is logged, a broadcast is relayed), so it sees the validated
+// original, not the relayed copy.  With none installed, qsoSubmissionAck_v1,
+// the subscribe pair and the sync pair are reported as
+// ERR_UNEXPECTED_MSG_TYPE, and the broadcasts keep their relay-only behavior.
+// That split is the decision recorded in gh issue #36 (T43).
+//
+// The subscribe pair is client-to-node only (protocol.md, "Message types by
+// connection kind"): a subscribeReq_v1 from a node peer and a
+// subscribeResp_v1 at a node are refused with ERR_UNEXPECTED_MSG_TYPE before
+// any handler sees them.  That rule is a property of the two connection kinds
+// rather than of either handler, so it is enforced here.  The check is
+// deliberately minimal -- two types, using the peer kind and the local id --
+// and gh issue #48 (T46) turns it into the full by-kind table.
 
 // What the caller's read loop should do after handle_frame() has processed one
 // frame.
@@ -181,18 +190,16 @@ public:
     EstablishedMessageHandler(const EstablishedMessageHandler&) = delete;
     EstablishedMessageHandler& operator=(const EstablishedMessageHandler&) = delete;
 
-    // Install the handler for one role-specific message type.  With none
-    // installed the type is reported as ERR_UNEXPECTED_MSG_TYPE.
+    // Install the handler for one discovery message type.  With none installed
+    // the type is reported as ERR_UNEXPECTED_MSG_TYPE.
     void set_node_discovery_req_handler(TypedHandler handler);
     void set_node_discovery_resp_handler(TypedHandler handler);
-    void set_subscribe_req_handler(TypedHandler handler);
-    void set_subscribe_resp_handler(TypedHandler handler);
 
     // Install the handler for the application messages the owner consumes (see
     // the class comment).  It runs once the frame has been validated, recorded
     // and the connection's own handling for it has finished.  For
-    // qsoSubmissionAck_v1 and the submissionsSync messages it is the only
-    // handler: with none installed those types are reported as
+    // qsoSubmissionAck_v1, the subscribe pair and the submissionsSync messages
+    // it is the only handler: with none installed those types are reported as
     // ERR_UNEXPECTED_MSG_TYPE.  An exception it throws is classified by
     // run_message_handler, like every other TypedHandler.
     void set_application_message_handler(TypedHandler handler);
@@ -250,6 +257,14 @@ private:
                                const Message& msg,
                                const std::string& msg_type);
 
+    // Refuse a validated message whose type is not valid on this kind of
+    // connection: report it as ERR_UNEXPECTED_MSG_TYPE and keep the link, so
+    // the peer learns the diagnosis without losing the connection for a
+    // per-message fault.  See the class comment for the by-kind rules this
+    // covers.
+    FrameDisposition refuse_unexpected_type(const Message& msg,
+                                            const std::string& detail);
+
     // --- helpers ---
 
     // Hand a goodbye_v1 to the goodbye callback and report that the connection
@@ -271,6 +286,10 @@ private:
     std::string peer_id_;
     std::shared_ptr<const crypto::KeyPair> peer_key_;
     bool peer_is_node_;
+    // Whether this component is a node, derived once from the local id.  With
+    // peer_is_node_ it is what the minimal subscribe by-kind rule in dispatch()
+    // reads; gh issue #48 (T46) replaces both with an explicit ConnectionKind.
+    bool local_is_node_;
     int max_clock_skew_;
     int max_ttl_;
     KeepaliveController& keepalive_;
@@ -278,8 +297,6 @@ private:
 
     TypedHandler node_discovery_req_handler_;
     TypedHandler node_discovery_resp_handler_;
-    TypedHandler subscribe_req_handler_;
-    TypedHandler subscribe_resp_handler_;
     TypedHandler application_message_handler_;
 };
 

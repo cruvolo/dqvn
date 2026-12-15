@@ -1121,10 +1121,12 @@ class SubscribeSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(SubscribeSuite);
     CPPUNIT_TEST(testSubscribeReqAddressedToConnectedNode);
+    CPPUNIT_TEST(testSubscribeRespOutcomeReportedByClient);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testSubscribeReqAddressedToConnectedNode();
+    void testSubscribeRespOutcomeReportedByClient();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(SubscribeSuite);
@@ -1136,7 +1138,9 @@ namespace
 // a nodeHello_v1 whose network parameters match the ones the client's
 // configuration advertises, then read frames until the subscribeReq_v1 arrives
 // (the client sends its clientHello and a discovery request first), capturing
-// the request's destination and decoded payload.
+// the request's destination and decoded payload.  When `confirm` is not empty
+// the node then answers with a subscribeResp_v1 carrying exactly those
+// patterns, so a test can drive the client's own handling of the response.
 void
 serve_subscribe_request(dqvn_test::TcpListener& listener,
                         const std::string& fake_node_id,
@@ -1144,7 +1148,8 @@ serve_subscribe_request(dqvn_test::TcpListener& listener,
                         const dqvn::crypto::Ed25519KeyPair& kp,
                         std::atomic<bool>& subscribe_seen,
                         std::string& subscribe_dest,
-                        std::string& subscribe_payload_json)
+                        std::string& subscribe_payload_json,
+                        const std::vector<std::string>& confirm)
 {
     using namespace dqvn;
 
@@ -1193,6 +1198,17 @@ serve_subscribe_request(dqvn_test::TcpListener& listener,
                     Base64::decode(m.header().payload);
                 subscribe_payload_json = Bytes::to_string(raw);
                 subscribe_seen.store(true);
+
+                // Answer, when the test asks for it.  The response names no
+                // request it answers, so the client can only judge it against
+                // what it asked for, which is the comparison under test.
+                if (!confirm.empty()) {
+                    auto resp = std::make_unique<SubscribeRespPayload>();
+                    resp->callsigns = confirm;
+                    Message response(std::move(resp), server_state,
+                                     m.header().src, dqvn::now() + 30);
+                    listener.send_all(response.serialize());
+                }
                 break;
             }
         } catch (...) {
@@ -1203,6 +1219,17 @@ serve_subscribe_request(dqvn_test::TcpListener& listener,
 }
 
 } // namespace
+
+// Point a client's peer cache at a fake node listening on `port`, so
+// test-connection reaches it instead of the network's real seeds.
+void
+seed_loopback_peer(const TempConfigHome& home, uint16_t port)
+{
+    std::filesystem::create_directories(home.path() + "/dqvn");
+    std::ofstream cache(home.path() + "/dqvn/peer-cache.json");
+    cache << "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
+          << port << " } ] }\n";
+}
 
 void
 SubscribeSuite::testSubscribeReqAddressedToConnectedNode()
@@ -1220,6 +1247,9 @@ SubscribeSuite::testSubscribeReqAddressedToConnectedNode()
     std::string subscribe_dest;
     std::string subscribe_payload_json;
 
+    // No response: this test is about the request.
+    const std::vector<std::string> confirm;
+
     std::thread server(serve_subscribe_request,
                        std::ref(listener),
                        std::cref(fake_node_id),
@@ -1227,16 +1257,12 @@ SubscribeSuite::testSubscribeReqAddressedToConnectedNode()
                        std::cref(kp),
                        std::ref(subscribe_seen),
                        std::ref(subscribe_dest),
-                       std::ref(subscribe_payload_json));
+                       std::ref(subscribe_payload_json),
+                       std::cref(confirm));
 
     // --- Point the client at the fake node and run it ---
     const TempConfigHome home;
-    std::filesystem::create_directories(home.path() + "/dqvn");
-    {
-        std::ofstream cache(home.path() + "/dqvn/peer-cache.json");
-        cache << "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
-              << fake_port << " } ] }\n";
-    }
+    seed_loopback_peer(home, fake_port);
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
 
     const CommandResult r = run_client_in_config_home(
@@ -1264,6 +1290,61 @@ SubscribeSuite::testSubscribeReqAddressedToConnectedNode()
     CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
     CPPUNIT_ASSERT(contains(r.out,
                             "subscribeReq_v1 sent to " + fake_node_id));
+}
+
+void
+SubscribeSuite::testSubscribeRespOutcomeReportedByClient()
+{
+    using namespace dqvn;
+
+    // The response half of the exchange is the client's own state rather than
+    // the connection's (gh issue #36, T43): the client remembers what its
+    // request asked for, compares the response against it, and reports what the
+    // node did not confirm.  The node here confirms only the callsign itself,
+    // not its three glob variants.
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
+
+    const std::string fake_node_id = "N_fakenode";
+    auto kp = dqvn::crypto::Ed25519KeyPair::generate();
+
+    std::atomic<bool> subscribe_seen(false);
+    std::string subscribe_dest;
+    std::string subscribe_payload_json;
+
+    const std::vector<std::string> confirm{"K2CR"};
+
+    std::thread server(serve_subscribe_request,
+                       std::ref(listener),
+                       std::cref(fake_node_id),
+                       fake_port,
+                       std::cref(kp),
+                       std::ref(subscribe_seen),
+                       std::ref(subscribe_dest),
+                       std::ref(subscribe_payload_json),
+                       std::cref(confirm));
+
+    const TempConfigHome home;
+    seed_loopback_peer(home, fake_port);
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+
+    const CommandResult r = run_client_in_config_home(
+        home.path(),
+        {"test-connection", "--config", cfg.path(), "--no-discovery",
+         "--subscribe", "K2CR"});
+
+    server.join();
+
+    CPPUNIT_ASSERT_MESSAGE("the client did not connect and subscribe",
+                           subscribe_seen.load());
+    CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
+
+    // The client's own handling of the response, not the manager's: the
+    // response is reported, and the three unconfirmed patterns are named.
+    CPPUNIT_ASSERT_MESSAGE("the client must report the response it received",
+                           contains(r.out, "inbound subscribeResp_v1"));
+    CPPUNIT_ASSERT_MESSAGE("the unconfirmed patterns must be reported",
+                           contains(r.out, "did not confirm 3 requested pattern(s)"));
 }
 
 // Suite for the client's required signing keypair.  Every DQVN client message

@@ -56,6 +56,7 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testMalformedJsonSendsErrorV1);
     CPPUNIT_TEST(testMissingHeaderSendsErrorV1);
     CPPUNIT_TEST(testSubscribeReqResp);
+    CPPUNIT_TEST(testSyncRequestIsRefusedUntilTheSyncSessionLands);
     CPPUNIT_TEST(testBadPayloadEncodingSendsErrorV1);
     CPPUNIT_TEST(testUnknownMsgTypeInDeserializeSendsErrorV1);
     CPPUNIT_TEST(testSrcDestLoopbackSendsErrorV1);
@@ -358,6 +359,73 @@ public:
                              payload.at("callsigns").at(0).get<std::string>());
 
         client.close();
+        proc.stop(2000);
+    }
+
+    void testSyncRequestIsRefusedUntilTheSyncSessionLands()
+    {
+        // The node now installs an application-message handler for the
+        // connections it accepts (gh issue #36, T43), and until the sync session
+        // (T32/T33) implements its half of it, a submissionsSyncReq_v1 from a
+        // node peer is answered exactly as the unhandled path answered it
+        // before: error_v1 with ERR_UNEXPECTED_MSG_TYPE (206).  That stand-in is
+        // removed by the task that lands the real handler; gh issue #48 (T46)
+        // owns the by-kind rules it sits beside.  This also drives the node
+        // handler's error reply path (TcpServer::ConnectionReply::send_error),
+        // which no other test reaches.
+        auto kp = test_keypair();
+        TempConfigHome home;
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery", "--listenPort",
+             std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        TcpClient node(AF_INET, kTestPort);
+        CPPUNIT_ASSERT(proc.wait_for_output(": accepted", 3000));
+
+        std::string hello = node.recv_line();
+        CPPUNIT_ASSERT(contains(hello, "nodeHello_v1"));
+        const ::std::string node_id =
+            ::nlohmann::json::parse(hello).at("src").get<::std::string>();
+
+        // A node peer: the sync pair is valid on a node-to-node connection, so
+        // the connection does not refuse it and it reaches the node's handler.
+        node.send_line(make_node_hello_as("N_syncpeer", kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+
+        dqvn::ComponentState peer("N_syncpeer");
+        peer.set_keypair(kp);
+
+        // A probe for the all-nodes shard: an empty bitmask, so the root depth
+        // is 0, with a 32-byte root hash.
+        auto req = std::make_unique<dqvn::SubmissionsSyncReqPayload>();
+        req->syncType = "probe";
+        req->rootDepth = 0;
+        req->shardBitmask = 0;
+        req->shardValue = 0;
+        req->rootEpoch = 1;
+        req->rootHash = dqvn::Base64::encode_urlsafe(
+            std::vector<uint8_t>(32, 0));
+        req->treeSizeRecords = 0;
+
+        // One hop, addressed to the node: a sync request is never relayed.
+        dqvn::Message msg(std::move(req), peer, node_id);
+        node.send_all(msg.serialize());
+
+        const ::nlohmann::json hdr = ::nlohmann::json::parse(node.recv_line());
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const ::nlohmann::json payload =
+            ::nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT_EQUAL(206, payload.at("errorNum").get<int>());
+        CPPUNIT_ASSERT_EQUAL(msg.header().msgId,
+                             payload.at("inResponseTo").get<::std::string>());
+
+        node.close();
         proc.stop(2000);
     }
 

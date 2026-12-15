@@ -10,6 +10,7 @@
 #include <boost/asio/steady_timer.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
@@ -119,8 +120,64 @@ public:
     // callback is passed through to each new PeerConnection.
     void set_relay_callback(RelayCallback cb);
 
+    // The reply surface handed to an application-message handler: it answers
+    // over the connection the message arrived on, which is the only connection
+    // a one-hop reply may use.  Both calls do nothing once that connection has
+    // ended, so a handler that keeps one past the call (a queued submission's
+    // ack, say) can call it without checking first.
+    struct ConnectionReply
+    {
+        // Send `msg` to the peer on that connection.
+        std::function<void(const dqvn::Message& msg)> send;
+
+        // Send an error_v1 for the message being handled.  `in_response_to` is
+        // the msgId of the offending frame, and is left out of the payload when
+        // it is not a valid message id, as everywhere else.
+        std::function<void(const std::string& in_response_to,
+                           int error_num,
+                           const std::string& error_msg)> send_error;
+    };
+
+    // Callback invoked for a validated application message received on a
+    // connection this node accepted, with the stable connection id that keys
+    // its per-connection state (the subscription index, the tracked Connection
+    // slot) and the reply surface above.  See PeerConnection::set_message_handler
+    // for the types delivered: what each message means is the node's business
+    // rather than the connection's (gh issue #36, T43).
+    //
+    // Must be set before the io_context runs, so no accepted connection is
+    // created without it (the relay callback is installed the same way).  With
+    // none installed, the types with no connection-level handling are reported
+    // to the peer as ERR_UNEXPECTED_MSG_TYPE.
+    using MessageHandler = std::function<void(uint64_t conn_id,
+                                              const dqvn::Message& msg,
+                                              const ConnectionReply& reply)>;
+
+    // Set the callback invoked for the application messages arriving on
+    // accepted connections (see MessageHandler).
+    void set_message_handler(MessageHandler cb);
+
 private:
     void do_accept();
+
+    // Forward one connection's application message to the installed handler,
+    // with a reply surface bound to that connection.  Used as the
+    // PeerConnection message callback; PeerConnection contains whatever the
+    // handler throws, so nothing escapes into the event loop.
+    void on_application_message(uint64_t conn_id,
+                                std::weak_ptr<PeerConnection> conn,
+                                const dqvn::Message& msg);
+
+    // Send `msg` over `conn`, or do nothing when the connection has ended.
+    void reply_to_connection(std::weak_ptr<PeerConnection> conn,
+                             const dqvn::Message& msg);
+
+    // Send an error_v1 over `conn`, or do nothing when the connection has
+    // ended.
+    void send_error_to_connection(std::weak_ptr<PeerConnection> conn,
+                                  const std::string& in_response_to,
+                                  int error_num,
+                                  const std::string& error_msg);
 
     boost::asio::ip::tcp::acceptor acceptor_;
     // Delays the re-arm of an accept that failed for want of a resource, so a
@@ -147,6 +204,7 @@ private:
     std::string family_note_;   // e.g. "ipv6 dual-stack" or "ipv4 only"
 
     RelayCallback relay_callback_;
+    MessageHandler message_handler_;
 
     // Weak references to all active PeerConnection objects.  Each entry is
     // registered when the connection is accepted and removed (via

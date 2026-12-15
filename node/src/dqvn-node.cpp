@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -273,6 +274,88 @@ dump_diagnostics(const dqvn::node::NodeState& state,
                 << " for network \"" << state.network() << "\"";
     Log::info() << "diag: client cache " << client_cache.size()
                 << " clients";
+}
+
+// The node's application-message handler for a connection it accepted: the
+// messages whose meaning belongs to the node rather than to the connection
+// (gh issue #36, T43).  The connection has already validated the frame, applied
+// the by-kind rules, recorded it and relayed it when it is a broadcast; this is
+// the node's own turn, and `reply` answers over the connection the message
+// arrived on.
+//
+// Only the subscription request is implemented here.  The rest belong to the
+// tasks that own them -- the submission store and its ack (T25/T26), the sync
+// session (T32/T33), the callsign signing key store (T45), QSL accumulation
+// (M6) -- and until one of those lands, its message is treated as it was before
+// this handler existed: the types the node refused are still refused (with 206,
+// which for the sync pair is a stand-in for "not implemented here yet", since
+// they are valid on a node-to-node connection), and a broadcast, which the
+// connection has already relayed, and an error_v1, which the connection logs,
+// are left alone.  Each of those tasks removes its own types from the refusal;
+// gh issue #48 (T46) takes the by-kind rules over from the connection.
+void
+handle_inbound_application_message(dqvn::node::NodeState& node,
+                                   uint64_t conn_id,
+                                   const dqvn::Message& msg,
+                                   const dqvn::node::TcpServer::ConnectionReply& reply)
+{
+    const std::string& msg_type = msg.header().msgType;
+
+    if (msg_type == "subscribeReq_v1") {
+        // A subscription belongs to the client that asked for it, on the
+        // connection the request arrived on: the node's subscription index is
+        // keyed by the connection id, so a second connection presenting the
+        // same client id keeps its own set, and this connection's teardown
+        // removes this one's.  The connection layer has already refused a
+        // subscribeReq_v1 from a node peer, so the peer here is a client.
+        const auto& sub_req = static_cast<const dqvn::SubscribeReqPayload&>(msg.payload());
+        const std::string& subscriber = msg.header().src;
+
+        // Replace this connection's subscription set: clear the old globs
+        // first, then add each new pattern.
+        node.remove_all_client_subscriptions(conn_id);
+        for (const std::string& glob : sub_req.callsigns)
+            node.add_client_subscription(conn_id, glob);
+
+        // Refresh the runtime state of the connected client.  This cannot
+        // normally fail: a message is only handled when its src is the identity
+        // this connection established at hello, so the branch is defense in
+        // depth, and the subscription is recorded in the index above either way.
+        if (!node.set_client_subscriptions(conn_id, sub_req.callsigns)) {
+            Log::warn() << "connection " << conn_id << ": subscribeReq_v1 src \""
+                        << subscriber << "\" is not the connected client";
+        }
+
+        // Confirm to the client over the connection the request arrived on.
+        // subscribeResp_v1 is one hop, node to client (gh issue #50, T48).
+        try {
+            auto resp = std::make_unique<dqvn::SubscribeRespPayload>();
+            resp->callsigns = sub_req.callsigns;
+            dqvn::Message response(std::move(resp), node, subscriber, dqvn::now() + 30);
+            reply.send(response);
+        } catch (const std::exception& e) {
+            Log::error() << "connection " << conn_id
+                         << ": failed to answer subscribeReq_v1 " << msg.header().msgId
+                         << ": " << dqvn::sanitize_log_text(e.what());
+        }
+
+        Log::info() << "connection " << conn_id << ": client " << subscriber
+                    << " subscribed to " << sub_req.callsigns.size() << " patterns";
+        return;
+    }
+
+    if (msg_type == "submissionsSyncReq_v1" || msg_type == "submissionsSyncResp_v1"
+        || msg_type == "qsoSubmissionAck_v1") {
+        // Refused until the task that owns the type implements it, exactly as
+        // this node answered such a frame before it had an application handler.
+        reply.send_error(msg.header().msgId,
+                         dqvn::ERR_UNEXPECTED_MSG_TYPE,
+                         "message type " + msg_type + " is not handled by this node yet");
+        return;
+    }
+
+    Log::debug() << "connection " << conn_id << ": application message " << msg_type
+                 << " " << msg.header().msgId << " has no node handler yet";
 }
 
 } // namespace
@@ -1001,6 +1084,16 @@ main(int argc, char* argv[])
 
         server.set_relay_callback(relay_handler);
         outbound_mgr.set_relay_callback(relay_handler);
+
+        // Install the node's application-message handler for the connections it
+        // accepts.  The connection carries such a message and relays it when it
+        // is a broadcast; what it means is the node's business (gh issue #36,
+        // T43).  Set before the io_context runs, like the relay callback, so no
+        // accepted connection is created without it.
+        server.set_message_handler(
+            std::bind(handle_inbound_application_message, std::ref(*node_state),
+                      std::placeholders::_1, std::placeholders::_2,
+                      std::placeholders::_3));
 
         // Started after the relay callbacks are in place, so even the first
         // connections can relay what they receive.

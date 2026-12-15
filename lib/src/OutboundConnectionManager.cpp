@@ -33,7 +33,6 @@
 #include <ctime>
 #include <istream>
 #include <memory>
-#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -45,25 +44,6 @@ namespace dqvn
 {
 
 namespace {
-
-// Render a list of callsign patterns as a comma-separated string, for the log
-// lines that report what a subscribeResp_v1 did or did not confirm.  The
-// containers passed here are std::set and std::vector of std::string, both
-// small (a handful of patterns at most).
-template <typename Container>
-std::string
-join_patterns(const Container& patterns)
-{
-    std::ostringstream oss;
-    bool first = true;
-    for (const std::string& pattern : patterns) {
-        if (!first)
-            oss << ", ";
-        oss << pattern;
-        first = false;
-    }
-    return oss.str();
-}
 
 // Load the public key a hello presents.  A PEM that does not parse, or that
 // holds another algorithm, is the payload's fault and is reported as
@@ -265,7 +245,6 @@ OutboundConnectionManager::start(ComponentState& state,
     remote_pubkey_pem_.clear();
     remote_key_.reset();
     remote_type_ = ConnectionType::unknown;
-    requested_subscribe_patterns_.clear();
 
     state_ = &state;
     type_ = type;
@@ -1318,15 +1297,15 @@ OutboundConnectionManager::create_established_handler()
         keepalive_,
         std::move(callbacks));
 
-    // The manager is the dialing side: it consumes the responses to the
-    // discovery and subscription requests it sends.  The requests themselves
-    // arrive at the listening side, so they have no handler here and are
-    // reported as ERR_UNEXPECTED_MSG_TYPE.
+    // The manager is the dialing side: it consumes the response to the
+    // discovery request it sends.  The request itself arrives at the listening
+    // side, so it has no handler here and is reported as
+    // ERR_UNEXPECTED_MSG_TYPE.  The subscribe pair is the owner's business
+    // end to end (see MessageHandler), so neither half has a handler here: the
+    // manager carries the request and the response and does not interpret
+    // either.  See gh issue #36 (T43).
     established_handler_->set_node_discovery_resp_handler(
         std::bind(&OutboundConnectionManager::handle_nodeDiscoveryResp, this,
-                  std::placeholders::_1));
-    established_handler_->set_subscribe_resp_handler(
-        std::bind(&OutboundConnectionManager::handle_subscribe_resp, this,
                   std::placeholders::_1));
     // With no owner callback there is nothing to deliver the application
     // messages to, and the shared handler must keep reporting the types it has
@@ -1447,70 +1426,6 @@ OutboundConnectionManager::handle_nodeDiscoveryResp(const Message& msg)
             Log::error() << "outbound connection manager: the owner's "
                             "nodeDiscoveryResp handler threw: " << e.what();
         }
-    }
-}
-
-void
-OutboundConnectionManager::handle_subscribe_resp(const Message& msg)
-{
-    const auto& resp = static_cast<const SubscribeRespPayload&>(msg.payload());
-
-    // The request a subscribeResp_v1 confirms is the most recent subscribeReq_v1
-    // sent over this connection, whose pattern list send_message() recorded.
-    // A response can arrive with no request on record -- nothing in the protocol
-    // obliges the peer to have answered one -- and every pattern it confirms
-    // then counts as unrequested.  Deduplicate both sides: the protocol carries
-    // lists, and a repeated pattern says nothing more than one occurrence does.
-    const std::set<std::string> requested(requested_subscribe_patterns_.begin(),
-                                          requested_subscribe_patterns_.end());
-    const std::set<std::string> confirmed(resp.callsigns.begin(),
-                                          resp.callsigns.end());
-
-    // Patterns the peer confirms that this component never asked for.
-    std::vector<std::string> extra;
-    for (const std::string& pattern : confirmed) {
-        if (requested.find(pattern) == requested.end())
-            extra.push_back(pattern);
-    }
-
-    // Patterns this component asked for that the peer did not confirm.
-    std::vector<std::string> missing;
-    for (const std::string& pattern : requested) {
-        if (confirmed.find(pattern) == confirmed.end())
-            missing.push_back(pattern);
-    }
-
-    if (requested.empty()) {
-        // No request to compare against: the peer confirmed a subscription set
-        // this component never asked for.  Reported once with that context
-        // rather than as a list of unrequested patterns.
-        Log::warn() << "outbound connection manager: subscribeResp_v1 from "
-                    << remote_id_ << " confirms " << confirmed.size()
-                    << " pattern(s) with no subscribeReq_v1 on record on this "
-                    << "connection: " << join_patterns(extra);
-        return;
-    }
-
-    if (extra.empty() && missing.empty()) {
-        // Every requested pattern is confirmed: the subscribe request as a
-        // whole succeeded.
-        Log::info() << "outbound connection manager: " << remote_id_
-                    << " confirmed the subscription to " << requested.size()
-                    << " pattern(s): " << join_patterns(requested);
-        return;
-    }
-
-    if (!extra.empty()) {
-        Log::warn() << "outbound connection manager: subscribeResp_v1 from "
-                    << remote_id_ << " confirmed " << extra.size()
-                    << " pattern(s) that were not requested: "
-                    << join_patterns(extra);
-    }
-
-    if (!missing.empty()) {
-        Log::error() << "outbound connection manager: subscribeResp_v1 from "
-                     << remote_id_ << " did not confirm " << missing.size()
-                     << " requested pattern(s): " << join_patterns(missing);
     }
 }
 
@@ -1821,15 +1736,6 @@ OutboundConnectionManager::send_message(const Message& msg,
         }
 
         dqvn::trace_outgoing(peer_str + " (" + remote_id_ + ")", msg);
-
-        // A subscribeReq_v1 sent over this connection defines what a later
-        // subscribeResp_v1 is compared against (see handle_subscribe_resp): the
-        // response names no request, so the pattern list is remembered here and
-        // replaced by each new request.
-        if (msg_type == "subscribeReq_v1") {
-            const auto& sub = static_cast<const SubscribeReqPayload&>(msg.payload());
-            requested_subscribe_patterns_ = sub.callsigns;
-        }
 
         // Frames go through the write queue: it writes one at a time, in order,
         // and holds each frame until its write completes.  The manager sends from

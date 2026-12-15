@@ -31,6 +31,7 @@
 #include <Platform.h>
 #include <PublicIpAddress.h>
 #include <Qso.h>
+#include <Subscription.h>
 #include <Util.h>
 #include <crypto/Ed25519KeyPair.h>
 #include <libdqvn.h>
@@ -498,15 +499,54 @@ handle_error(const dqvn::Message& msg)
                 << " errorMsg=\"" << dqvn::sanitize_utf8(err.errorMsg) << "\"";
 }
 
-// TODO: compare the callsigns the node confirms with what the client asked for
-// (the connection manager logs its own comparison) and report the subscription
-// outcome for the subscribe command.
+// The callsign patterns the most recent subscribeReq_v1 asked for, so a
+// subscribeResp_v1 can be checked against them.  A response names no request it
+// answers, so remembering the request is the only way to tell a fully honored
+// subscription from a partial one, and that correlation belongs to the client
+// rather than to the connection that carried the pair (gh issue #36, T43).  A
+// client runs one command per process and connects to one node at a time, so
+// one list is the whole of the state; set where the request is sent, read by
+// handle_subscribe_resp().
+std::vector<std::string> requested_subscribe_patterns;
+
+// Report the outcome of a subscribeResp_v1 against the request this client made
+// on the connection.  A response that arrives with no request on record is
+// reported as such rather than as a list of unrequested patterns.
 void
 handle_subscribe_resp(const dqvn::Message& msg)
 {
     const auto& resp = static_cast<const dqvn::SubscribeRespPayload&>(msg.payload());
+    const dqvn::SubscriptionComparison result =
+        dqvn::compare_subscriptions(requested_subscribe_patterns, resp.callsigns);
+
+    if (result.requested.empty()) {
+        Log::warn() << "inbound subscribeResp_v1 " << msg.header().msgId << ": "
+                    << result.confirmed.size()
+                    << " pattern(s) confirmed with no subscribeReq_v1 on record: "
+                    << dqvn::join_patterns(result.confirmed);
+        return;
+    }
+
+    if (result.extra.empty() && result.missing.empty()) {
+        Log::info() << "inbound subscribeResp_v1 " << msg.header().msgId << ": "
+                    << "subscription to " << result.requested.size()
+                    << " pattern(s) confirmed: " << dqvn::join_patterns(result.requested);
+        return;
+    }
+
     Log::info() << "inbound subscribeResp_v1 " << msg.header().msgId << ": "
-                << resp.callsigns.size() << " pattern(s) confirmed";
+                << result.requested.size() << " pattern(s) requested, "
+                << result.confirmed.size() << " confirmed";
+
+    if (!result.extra.empty()) {
+        Log::warn() << "subscribeResp_v1 confirmed " << result.extra.size()
+                    << " pattern(s) that were not requested: "
+                    << dqvn::join_patterns(result.extra);
+    }
+    if (!result.missing.empty()) {
+        Log::error() << "subscribeResp_v1 did not confirm " << result.missing.size()
+                     << " requested pattern(s): " << dqvn::join_patterns(result.missing);
+    }
 }
 
 // TODO: a qsl_v1 is the match notice the subscription exists for.  Decode it,
@@ -681,6 +721,13 @@ test_connection_command(const po::variables_map& vm,
                                    client_state,
                                    remote_id,
                                    now + 30);
+
+                               // Remember what was asked for, so the response
+                               // this elicits can be checked against it (see
+                               // handle_subscribe_resp).  Recorded before the
+                               // send: the response can arrive as soon as the
+                               // frame is on the wire.
+                               requested_subscribe_patterns = subscribe_patterns;
 
                                mgr->send_message(msg);
                                Log::info() << "test-connection: subscribeReq_v1 sent to "

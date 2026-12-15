@@ -1058,15 +1058,23 @@ PeerConnection::create_established_handler()
         keepalive_,
         std::move(callbacks));
 
-    // The node is the listening side: it answers discovery and subscription
-    // requests.  The responses to those requests arrive at the dialing side, so
-    // they have no handler here and are reported as ERR_UNEXPECTED_MSG_TYPE.
+    // The node is the listening side: it answers discovery requests and
+    // consumes the application messages the node's own handlers own (see
+    // set_message_handler).  The responses to a discovery request arrive at the
+    // dialing side, so they have no handler here and are reported as
+    // ERR_UNEXPECTED_MSG_TYPE.
     established_handler_->set_node_discovery_req_handler(
         std::bind(&PeerConnection::handle_discovery_req, this,
                   std::placeholders::_1));
-    established_handler_->set_subscribe_req_handler(
-        std::bind(&PeerConnection::handle_subscribe_req, this,
-                  std::placeholders::_1));
+    // With no owner handler there is nothing to deliver the application
+    // messages to, and the shared handler must keep reporting the types it has
+    // no handler for as ERR_UNEXPECTED_MSG_TYPE.  TcpServer installs the
+    // handler as it creates the connection, so this decision is final for it.
+    if (message_handler_) {
+        established_handler_->set_application_message_handler(
+            std::bind(&PeerConnection::deliver_application_message, this,
+                      std::placeholders::_1));
+    }
 }
 
 void
@@ -1208,6 +1216,12 @@ PeerConnection::set_relay_callback(RelayCallback cb)
 }
 
 void
+PeerConnection::set_message_handler(MessageHandler cb)
+{
+    message_handler_ = std::move(cb);
+}
+
+void
 PeerConnection::relay_prepared(const Message& msg)
 {
     // The shared handler has already prepared the message for the next hop
@@ -1217,6 +1231,47 @@ PeerConnection::relay_prepared(const Message& msg)
     // inside the read handler; the handler contains whatever it throws.
     if (relay_callback_)
         relay_callback_(msg);
+}
+
+void
+PeerConnection::deliver_application_message(const Message& msg)
+{
+    // The shared handler has validated and recorded the message and done
+    // whatever the connection owes it (a broadcast is relayed), so this is the
+    // owner's turn.  It runs inside the read handler: an owner callback that
+    // throws must not reach the event loop, and the connection is kept either
+    // way (the frame is not the peer's fault, and it has already been acted on).
+    if (!message_handler_)
+        return;
+    try {
+        message_handler_(msg);
+    } catch (const std::exception& e) {
+        Log::error() << "connection " << origin_ << ": the node's message "
+                        "handler threw handling " << msg.header().msgType << " "
+                     << msg.header().msgId << ": " << sanitize_utf8(e.what());
+    } catch (...) {
+        Log::error() << "connection " << origin_ << ": the node's message "
+                        "handler threw an unknown exception handling "
+                     << msg.header().msgType << " " << msg.header().msgId;
+    }
+}
+
+void
+PeerConnection::send_app_message(const Message& msg)
+{
+    // The owner's reply travels over this connection, exactly as a frame the
+    // connection sends itself does: send_message() validates it against this
+    // node's identity and against the peer this connection reached, and queues
+    // it on the write queue.
+    send_message(msg);
+}
+
+void
+PeerConnection::send_app_error(const std::string& in_response_to,
+                               int error_num,
+                               const std::string& error_msg)
+{
+    send_error_v1(in_response_to, error_num, error_msg);
 }
 
 void
@@ -1359,73 +1414,6 @@ PeerConnection::reject_over_capacity(const std::string& msg_id,
         kind + " connection limit reached",
         "over capacity: too many " + kind + " connections",
         false);
-}
-
-void
-PeerConnection::handle_subscribe_req(const Message& msg)
-{
-    // A subscription belongs to a client, and a client is the only peer that
-    // sends subscribeReq_v1.  A node-to-node link never carries one: nodes do
-    // not subscribe, and a node that relayed a client's request would be
-    // asking this node to deliver that client's notices to the relaying node.
-    // Refuse it rather than record a subscription that no client connection
-    // owns -- such an entry would never be cleaned up, since teardown only
-    // removes the state of a client connection.
-    //
-    // TODO: other message types are likewise only valid from one kind of
-    // peer.  Apply the same ERR_UNEXPECTED_MSG_TYPE refusal to them once each
-    // is reviewed.
-    if (peer_type() == ConnectionType::node) {
-        Log::warn() << "connection " << origin_
-                    << ": subscribeReq_v1 from node " << remote_id_
-                    << " is not valid on a node-to-node connection; refusing";
-        send_error_v1(msg.header().msgId,
-                      ERR_UNEXPECTED_MSG_TYPE,
-                      "subscribeReq_v1 is not valid on a node-to-node connection");
-        return;
-    }
-
-    // The subscription belongs to the message's originator.  A subscribeReq
-    // is one-hop: the client addresses it to the node it is connected to, so
-    // src is the client on this connection.
-    const std::string& subscriber = msg.header().src;
-
-    Log::debug() << "connection " << origin_
-                 << ": handling subscribeReq_v1 from " << subscriber;
-
-    const auto& sub_req =
-        static_cast<const SubscribeReqPayload&>(msg.payload());
-    const int64_t now = dqvn::now();
-
-    // Replace this connection's subscription set in the node's index: clear the old globs first, then add each new
-    // pattern.  The index is keyed by conn_id, so a second connection presenting the same client id is unaffected.
-    node_.remove_all_client_subscriptions(conn_id_);
-    for (const std::string& glob : sub_req.callsigns)
-        node_.add_client_subscription(conn_id_, glob);
-
-    // Refresh the runtime state of the connected client (created at
-    // clientHello).  This cannot normally fail: a message is only handled
-    // when its src is the identity this connection established at hello, so a
-    // one-hop request always comes from the client whose runtime state
-    // exists.  The branch is kept as a defense in depth, and the subscription
-    // is recorded in the index above either way.
-    if (!node_.set_client_subscriptions(conn_id_, sub_req.callsigns)) {
-        Log::warn() << "connection " << origin_
-                    << ": subscribeReq_v1 src \"" << subscriber
-                    << "\" is not the connected client \""
-                    << remote_id_ << "\"";
-    }
-
-    // Confirm to the client over this connection.
-    auto resp = std::make_unique<SubscribeRespPayload>();
-    resp->callsigns = sub_req.callsigns;
-    Message response(std::move(resp), node_, subscriber, now + 30);
-    send_message(response);
-
-    Log::info() << "connection " << origin_
-                << ": client " << subscriber
-                << " subscribed to " << sub_req.callsigns.size()
-                << " patterns";
 }
 
 bool

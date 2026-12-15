@@ -1101,10 +1101,12 @@ OutboundValidationSuite::testDestPolicyRejectedOnReceive()
 
 // A validated application message the connection has no further use for is
 // handed to the owner's message handler, and only then: the manager's own
-// handling for a type (an error_v1 is logged, a subscribeResp_v1 is compared)
-// runs first, but the owner still receives the message.  Nothing is answered on
-// the wire.  Without a handler the application-only types would be refused as
-// ERR_UNEXPECTED_MSG_TYPE, which is what this callback exists to avoid.
+// handling for a type (an error_v1 is logged) runs first, but the owner still
+// receives the message.  Nothing is answered on the wire.  Without a handler
+// the application-only types would be refused as ERR_UNEXPECTED_MSG_TYPE, which
+// is what this callback exists to avoid.  The subscribe pair has no
+// connection-level handling at all: the client compares a subscribeResp_v1
+// against the request it sent, in its own handler (gh issue #36, T43).
 void
 OutboundValidationSuite::testApplicationMessageReachesHandler()
 {

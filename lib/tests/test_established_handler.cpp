@@ -134,6 +134,20 @@ namespace
             return handler_->handle_frame(frame);
         }
 
+        // Install an application-message handler on the handler under test that
+        // records what it receives, so a test can assert delivery as well as the
+        // connection's own handling.  The types delivered are the application
+        // ones (see EstablishedMessageHandler); with none installed those types
+        // are reported as ERR_UNEXPECTED_MSG_TYPE instead.
+        void install_application_handler()
+        {
+            handler_->set_application_message_handler(
+                [this](const Message& msg) {
+                    delivered_types.push_back(msg.header().msgType);
+                    delivered.push_back(msg);
+                });
+        }
+
         // The public key returned for a relayed message's originator.  Empty
         // (set with set_originator_key) means the key is not known, which is
         // the "accept on the relaying peer's word" path.
@@ -144,6 +158,8 @@ namespace
         std::vector<SentError> errors;
         std::vector<SentGoodbye> goodbyes;
         std::vector<Message> relayed;
+        std::vector<std::string> delivered_types;
+        std::vector<Message> delivered;
 
         dqvn::KeepaliveController& keepalive() { return keepalive_; }
 
@@ -655,7 +671,7 @@ ValidationPolicySuite::testHandlerProtocolExceptionKeepsItsCode()
     auto handler = host.make_handler(
         std::shared_ptr<const dqvn::crypto::KeyPair>(
             dqvn::crypto::KeyPair::load_public_key_pem(peer.pem())));
-    handler->set_subscribe_req_handler(
+    handler->set_application_message_handler(
         [](const Message&) {
             throw dqvn::ProtocolException(dqvn::ERR_PAYLOAD_INVALID, "bad list");
         });
@@ -777,6 +793,10 @@ class DispatchPolicySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testRelayPreparationLeavesMessageIntact);
     CPPUNIT_TEST(testGoodbyeClosesWithoutReply);
     CPPUNIT_TEST(testErrorIsLoggedNotAnswered);
+    CPPUNIT_TEST(testSubscribeReqReachesApplicationHandler);
+    CPPUNIT_TEST(testSubscribePairIsRefusedOnTheWrongConnectionKind);
+    CPPUNIT_TEST(testSubscribeRespReachesClientApplicationHandler);
+    CPPUNIT_TEST(testQsoSubmissionIsRelayedAndDelivered);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -787,6 +807,10 @@ public:
     void testRelayPreparationLeavesMessageIntact();
     void testGoodbyeClosesWithoutReply();
     void testErrorIsLoggedNotAnswered();
+    void testSubscribeReqReachesApplicationHandler();
+    void testSubscribePairIsRefusedOnTheWrongConnectionKind();
+    void testSubscribeRespReachesClientApplicationHandler();
+    void testQsoSubmissionIsRelayedAndDelivered();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(DispatchPolicySuite);
@@ -931,4 +955,142 @@ DispatchPolicySuite::testErrorIsLoggedNotAnswered()
                          host.feed(error_frame(peer, kLocalNodeId)));
     CPPUNIT_ASSERT(host.errors.empty());
     CPPUNIT_ASSERT(host.goodbyes.empty());
+}
+
+void
+DispatchPolicySuite::testSubscribeReqReachesApplicationHandler()
+{
+    // A subscription is client application state: the connection carries the
+    // request, and the owner's handler decides what it means (gh issue #36,
+    // T43).  It is delivered, and nothing is answered on the connection's own
+    // behalf.
+    Peer peer(kPeerClientId);
+    FakeHost host(kLocalNodeId, kPeerClientId, false);
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    auto sub = std::make_unique<dqvn::SubscribeReqPayload>();
+    sub->callsigns.push_back("K2CR");
+    sub->after = 0;
+    const std::string frame = wire(Message(std::move(sub), peer.state, kLocalNodeId));
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("subscribeReq_v1"), host.delivered_types[0]);
+    CPPUNIT_ASSERT(host.errors.empty());
+    CPPUNIT_ASSERT(host.goodbyes.empty());
+}
+
+void
+DispatchPolicySuite::testSubscribePairIsRefusedOnTheWrongConnectionKind()
+{
+    // The subscribe pair is client-to-node only (protocol.md, "Message types by
+    // connection kind"): a node does not subscribe and a node is not
+    // subscribed, so a subscribeReq_v1 from a node peer and a subscribeResp_v1
+    // at a node are refused with 206 and the link is kept.  This is the minimal
+    // form of the by-kind table that gh issue #48 (T46) completes.
+    {
+        Peer peer(kPeerNodeId);
+        FakeHost host(kLocalNodeId, kPeerNodeId, true);
+        host.start(peer.pem());
+        host.install_application_handler();
+
+        auto sub = std::make_unique<dqvn::SubscribeReqPayload>();
+        sub->callsigns.push_back("K2CR");
+        sub->after = 0;
+        const std::string frame = wire(Message(std::move(sub), peer.state, kLocalNodeId));
+
+        CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.errors.size());
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_UNEXPECTED_MSG_TYPE),
+                             host.errors[0].error_num);
+        CPPUNIT_ASSERT(host.delivered_types.empty());
+        CPPUNIT_ASSERT(host.goodbyes.empty());
+    }
+    {
+        Peer peer(kPeerClientId);
+        FakeHost host(kLocalNodeId, kPeerClientId, false);
+        host.start(peer.pem());
+        host.install_application_handler();
+
+        auto resp = std::make_unique<dqvn::SubscribeRespPayload>();
+        resp->callsigns.push_back("K2CR/*");
+        const std::string frame = wire(Message(std::move(resp), peer.state, kLocalNodeId));
+
+        CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.errors.size());
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_UNEXPECTED_MSG_TYPE),
+                             host.errors[0].error_num);
+        CPPUNIT_ASSERT(host.delivered_types.empty());
+    }
+    {
+        // With no handler installed the request has nowhere to go, and the
+        // connection reports that as it does for any type it cannot deliver.
+        Peer peer(kPeerClientId);
+        FakeHost host(kLocalNodeId, kPeerClientId, false);
+        host.start(peer.pem());
+
+        auto sub = std::make_unique<dqvn::SubscribeReqPayload>();
+        sub->callsigns.push_back("K2CR");
+        sub->after = 0;
+        const std::string frame = wire(Message(std::move(sub), peer.state, kLocalNodeId));
+
+        CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.errors.size());
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_UNEXPECTED_MSG_TYPE),
+                             host.errors[0].error_num);
+    }
+}
+
+void
+DispatchPolicySuite::testSubscribeRespReachesClientApplicationHandler()
+{
+    // The other half of the same rule: on a client's connection the response is
+    // valid, and it goes to the client's handler, which compares it against the
+    // request it sent (gh issue #36, T43).
+    Peer peer(kPeerNodeId);
+    FakeHost host(kLocalClientId, kPeerNodeId, true);
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    auto resp = std::make_unique<dqvn::SubscribeRespPayload>();
+    resp->callsigns.push_back("K2CR/*");
+    const std::string frame = wire(Message(std::move(resp), peer.state, kLocalClientId));
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("subscribeResp_v1"), host.delivered_types[0]);
+    CPPUNIT_ASSERT(host.errors.empty());
+}
+
+void
+DispatchPolicySuite::testQsoSubmissionIsRelayedAndDelivered()
+{
+    // qsoSubmission_v1 is application logic as well as a broadcast: what it
+    // means belongs to the store (T25), so the owner's handler sees the
+    // validated original after the connection has relayed its copy, exactly as
+    // the other two broadcasts do (gh issue #36, T43).
+    Peer peer(kPeerNodeId);
+    FakeHost host(kLocalNodeId, kPeerNodeId, true);
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    auto qso = std::make_unique<dqvn::QsoSubmissionPayload>();
+    qso->matchHash = "match-hash";
+    qso->revision = 1;
+    qso->payload = "payload";
+    qso->keypart = "keypart";
+    qso->signature = "callsign-signature";
+    qso->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
+    const std::string frame = wire(Message(std::move(qso), peer.state));
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.relayed.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("qsoSubmission_v1"), host.delivered_types[0]);
+    // The delivered message is the original the peer sent, not the copy
+    // prepared for the next hop: the copy has a lower ttl.
+    CPPUNIT_ASSERT_EQUAL(nlohmann::json::parse(frame).at("ttl").get<int>(),
+                         host.delivered[0].header().ttl);
+    CPPUNIT_ASSERT(host.errors.empty());
 }

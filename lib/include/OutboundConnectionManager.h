@@ -138,17 +138,21 @@ public:
     // connection that the connection has no further use for, after the manager
     // has validated it as far as the connection can (signature, timestamps,
     // ttl, nonce, payload, routing) and recorded it.  The types delivered are
-    // qsoSubmissionAck_v1, error_v1, subscribeResp_v1, qsl_v1,
+    // qsoSubmissionAck_v1, error_v1, subscribeResp_v1, qsoSubmission_v1, qsl_v1,
     // callsignSigningKey_v1, submissionsSyncReq_v1 and
     // submissionsSyncResp_v1 (see EstablishedMessageHandler); a message that
-    // failed validation never reaches it.  The message is borrowed for the
-    // duration of the call.
+    // failed validation never reaches it, and neither does a subscribeReq_v1,
+    // which is refused at the wire level as a message a node does not send.
+    // The message is borrowed for the duration of the call.
     //
-    // It runs on the io_context thread inside the read handler, so it must not
-    // block; an exception it throws is caught and logged, and the connection is
-    // kept.  Must be set before start(); the default is no callback, in which
-    // case qsoSubmissionAck_v1 and the sync messages are reported to the peer
-    // as ERR_UNEXPECTED_MSG_TYPE.
+    // What the message means is the owner's business, not the connection's: a
+    // subscribeResp_v1 is compared against what the owner asked for, an ack is
+    // correlated with the submission it names, and a broadcast is stored, all in
+    // the handler.  It runs on the io_context thread inside the read handler, so
+    // it must not block; an exception it throws is caught and logged, and the
+    // connection is kept.  Must be set before start(); the default is no
+    // callback, in which case qsoSubmissionAck_v1, subscribeResp_v1 and the sync
+    // messages are reported to the peer as ERR_UNEXPECTED_MSG_TYPE.
     using MessageHandler = std::function<void(const Message& msg)>;
 
     // Construct a manager that will operate on `io` and read peers from
@@ -428,7 +432,8 @@ private:
     // Build the shared EstablishedMessageHandler for this connection once the
     // handshake has completed.  The handler owns the established-state receive
     // pipeline; this class supplies transport callbacks and its role-specific
-    // handlers (discovery response, subscription response).
+    // handler (the discovery response).  The application messages go to the
+    // owner's message handler (see MessageHandler).
     void create_established_handler();
 
     // send_message() without the optional write callback, for use as an
@@ -455,14 +460,6 @@ private:
     // (see PeerCache::add_with_identity).  An installed
     // NodeDiscoveryRespHandler is invoked once the merge is done.
     void handle_nodeDiscoveryResp(const Message& msg);
-
-    // Handle a subscribeResp_v1 message: compare the callsign patterns the peer
-    // confirms against those requested in the most recent subscribeReq_v1 sent
-    // over this connection (see requested_subscribe_patterns_), and log the
-    // outcome.  Logs at info when every requested pattern is confirmed, at warn
-    // for patterns confirmed but never requested, and at error for requested
-    // patterns the peer did not confirm.  Takes no action beyond logging.
-    void handle_subscribe_resp(const Message& msg);
 
     // Send an error_v1 message to the connected peer.  `in_response_to` is the
     // msgId of the message that triggered the error; it is left out of the
@@ -720,14 +717,6 @@ private:
     // EstablishedMessageHandler).  Built once the handshake completes and
     // destroyed when the connection ends; null before and after.
     std::unique_ptr<EstablishedMessageHandler> established_handler_;
-
-    // Callsign patterns from the most recent subscribeReq_v1 sent over this
-    // connection.  A subscribeResp_v1 confirms what the peer believes this
-    // component is subscribed to; comparing it against these patterns is the
-    // only way to tell a fully honored request from a partial one.  The
-    // response carries no msgId of the request it answers, so the list is
-    // tracked per connection and replaced by each new request.
-    std::vector<std::string> requested_subscribe_patterns_;
 };
 
 } // namespace dqvn

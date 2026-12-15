@@ -126,6 +126,50 @@ namespace dqvn::node
         // should relay (qsoSubmission_v1, qsl_v1, callsignSigningKey_v1).
         void set_relay_callback(RelayCallback cb);
 
+        // Callback invoked for a validated application message this connection
+        // received that the connection itself has no further use for.  The
+        // types delivered are the ones EstablishedMessageHandler lists as
+        // application logic: qsoSubmissionAck_v1, error_v1, subscribeReq_v1,
+        // subscribeResp_v1, qsoSubmission_v1, qsl_v1, callsignSigningKey_v1,
+        // submissionsSyncReq_v1 and submissionsSyncResp_v1.  What each one
+        // means is the node's business, not the connection's: the connection
+        // carries the message, and the component above it decides (gh issue
+        // #36, T43).  The message is borrowed for the duration of the call and
+        // is the validated original, not the copy prepared for the next hop.
+        //
+        // The reply the handler may owe the peer (a subscribeResp_v1, an ack,
+        // an error_v1) goes back over this connection with send_app_message()
+        // and send_app_error(): a reply to a one-hop message may use no other
+        // connection.  TcpServer installs this callback per connection, so the
+        // handler also knows which connection it belongs to.
+        //
+        // It runs inside the read handler, so it must not block; an exception
+        // it throws is caught and logged, and the connection is kept.  Must be
+        // set before the connection is established (TcpServer sets it as each
+        // connection is created); with none installed, EstablishedMessageHandler
+        // keeps reporting the types with no connection-level handling as
+        // ERR_UNEXPECTED_MSG_TYPE.
+        using MessageHandler = std::function<void(const Message& msg)>;
+
+        // Set the callback invoked for the application messages this connection
+        // has no further use for (see MessageHandler).
+        void set_message_handler(MessageHandler cb);
+
+        // Send `msg` to this connection's peer on behalf of the owner's
+        // application-message handler.  The frame is validated as any other
+        // outbound frame is, and the peer must be addressable, so the message
+        // must be addressed (dest) to it.  Used to answer a request over the
+        // connection it arrived on.
+        void send_app_message(const Message& msg);
+
+        // Send an error_v1 to this connection's peer on behalf of the owner's
+        // application-message handler.  `in_response_to` is the msgId of the
+        // message that triggered the error, and is left out of the payload when
+        // it is not a valid message id (see is_valid_msg_id()).
+        void send_app_error(const std::string& in_response_to,
+                            int error_num,
+                            const std::string& error_msg);
+
     private:
         // Maximum accepted frame size.  A single DQVN message is well under
         // 1 MiB; this limit prevents memory exhaustion from a slow-drip peer
@@ -216,8 +260,8 @@ namespace dqvn::node
         // the hello has established the peer identity and the connection is
         // about to enter the established state.  The handler owns the
         // established-state receive pipeline; this class supplies transport
-        // callbacks and its role-specific handlers (discovery request,
-        // subscription request).
+        // callbacks, its role-specific handler (the discovery request), and the
+        // owner's application-message handler (see set_message_handler).
         void create_established_handler();
 
         // Handle an incoming nodeDiscoveryReq_v1: build a nodeDiscoveryResp_v1
@@ -225,10 +269,11 @@ namespace dqvn::node
         // connection (most recent first), excluding the requesting peer.
         void handle_discovery_req(const Message& msg);
 
-        // Handle an incoming subscribeReq_v1: update the client's
-        // subscription patterns in the node's subscription index and send
-        // back a subscribeResp_v1 acknowledging the new subscription set.
-        void handle_subscribe_req(const Message& msg);
+        // Hand an application message the shared handler accepted to the owner's
+        // message handler (see MessageHandler).  Used as the
+        // EstablishedMessageHandler application message callback; contains
+        // whatever the callback throws so it cannot reach the event loop.
+        void deliver_application_message(const Message& msg);
 
         // Start the periodic keepalive timer.  Fires every ~10s to check
         // whether a ping should be sent or a pong has timed out.
@@ -345,6 +390,7 @@ namespace dqvn::node
         dqvn::KeepaliveController keepalive_;
         uint64_t total_bytes_ = 0;
         RelayCallback relay_callback_;
+        MessageHandler message_handler_;
 
         // The shared established-state receive pipeline (see
         // EstablishedMessageHandler).  Created when the connection enters the
