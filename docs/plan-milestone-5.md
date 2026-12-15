@@ -466,7 +466,8 @@ Decision: no, and sync is same-shard only.
   the first successful ack.  Further acks may be received and the client should
   make a record of all acks received.
 - Sync sessions exist only between nodes advertising the same shard
-  (`shardBitmask`, `shardValue`, `rootDepth`).  A request for another shard is
+  (`shardBitmask`, `shardValue`; the depth of the shard root is the popcount of
+  the mask and is not carried).  A request for another shard is
   `ERR_SYNC_UNAVAILABLE`; there is no shard-mismatch error.
 
 State all three rules in `protocol.md` (T23).

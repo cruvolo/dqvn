@@ -190,7 +190,6 @@ dqvn::SubmissionsSyncReqPayload
 probe_request()
 {
     dqvn::SubmissionsSyncReqPayload p;
-    p.rootDepth = 0;
     p.shardBitmask = 0x0000;
     p.shardValue = 0x0000;
     p.syncType = "probe";
@@ -207,7 +206,6 @@ probe_response(bool in_sync)
     dqvn::SubmissionsSyncRespPayload p;
     p.syncType = "probe";
     p.inSync = in_sync;
-    p.rootDepth = 0;
     p.shardBitmask = 0x0000;
     p.shardValue = 0x0000;
     p.rootHash = root_hash();
@@ -221,7 +219,6 @@ dqvn::SubmissionsSyncReqPayload
 compare_request()
 {
     dqvn::SubmissionsSyncReqPayload p;
-    p.rootDepth = 0;
     p.shardBitmask = 0x0000;
     p.shardValue = 0x0000;
     p.syncType = "compare";
@@ -241,7 +238,6 @@ compare_response()
 {
     dqvn::SubmissionsSyncRespPayload p;
     p.syncType = "compare";
-    p.rootDepth = 0;
     p.shardBitmask = 0x0000;
     p.shardValue = 0x0000;
     p.rootHash = root_hash();
@@ -263,7 +259,6 @@ dqvn::SubmissionsSyncReqPayload
 fetch_request()
 {
     dqvn::SubmissionsSyncReqPayload p;
-    p.rootDepth = 0;
     p.shardBitmask = 0x0000;
     p.shardValue = 0x0000;
     p.syncType = "fetch";
@@ -293,7 +288,6 @@ fetch_response()
 {
     dqvn::SubmissionsSyncRespPayload p;
     p.syncType = "fetch";
-    p.rootDepth = 0;
     p.shardBitmask = 0x0000;
     p.shardValue = 0x0000;
     p.rootHash = root_hash();
@@ -309,7 +303,6 @@ dqvn::SubmissionsSyncReqPayload
 summary_request()
 {
     dqvn::SubmissionsSyncReqPayload p;
-    p.rootDepth = 0;
     p.shardBitmask = 0x0000;
     p.shardValue = 0x0000;
     p.syncType = "summary";
@@ -327,7 +320,6 @@ summary_response()
 {
     dqvn::SubmissionsSyncRespPayload p;
     p.syncType = "summary";
-    p.rootDepth = 0;
     p.shardBitmask = 0x0000;
     p.shardValue = 0x0000;
     p.rootHash = root_hash();
@@ -637,7 +629,9 @@ MessageAckSyncSuite::testSyncProbeRoundTrip()
             dqvn_test::test_receiver_id());
         const nlohmann::json sent = sent_payload(msg);
         CPPUNIT_ASSERT_EQUAL(std::string("probe"), sent.at("syncType").get<std::string>());
-        CPPUNIT_ASSERT_EQUAL(0, sent.at("rootDepth").get<int>());
+        // The shard root's depth is popcount(shardBitmask), so it is not
+        // carried: the mask states it.
+        CPPUNIT_ASSERT(!sent.contains("rootDepth"));
         CPPUNIT_ASSERT_EQUAL(std::uint64_t(184467), sent.at("rootEpoch").get<uint64_t>());
         CPPUNIT_ASSERT_EQUAL(std::uint64_t(1000000), sent.at("treeSizeRecords").get<uint64_t>());
         CPPUNIT_ASSERT_EQUAL(root_hash(), sent.at("rootHash").get<std::string>());
@@ -651,7 +645,6 @@ MessageAckSyncSuite::testSyncProbeRoundTrip()
         const Message parsed = Message::deserialize(msg.serialize());
         CPPUNIT_ASSERT_EQUAL(std::string("submissionsSyncReq_v1"), parsed.header().msgType);
         const auto& req = dynamic_cast<const SubmissionsSyncReqPayload&>(parsed.payload());
-        CPPUNIT_ASSERT_EQUAL(uint16_t(0), req.rootDepth);
         CPPUNIT_ASSERT_EQUAL(uint16_t(0x0000), req.shardBitmask);
         CPPUNIT_ASSERT_EQUAL(std::string("probe"), req.syncType);
         CPPUNIT_ASSERT_EQUAL(uint64_t(184467), req.rootEpoch);
@@ -675,6 +668,9 @@ MessageAckSyncSuite::testSyncProbeRoundTrip()
         CPPUNIT_ASSERT_EQUAL(std::string("probe"), sent.at("syncType").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(in_sync, sent.at("inSync").get<bool>());
         CPPUNIT_ASSERT_EQUAL(root_hash(), sent.at("rootHash").get<std::string>());
+        // The responder names its shard with the mask; its root depth is the
+        // mask's popcount and is not a field.
+        CPPUNIT_ASSERT(!sent.contains("rootDepth"));
         CPPUNIT_ASSERT(!sent.contains("records"));
         CPPUNIT_ASSERT(!sent.contains("childHashes"));
         CPPUNIT_ASSERT(!sent.contains("summaries"));
@@ -933,7 +929,7 @@ MessageAckSyncSuite::testSyncRequiredOptionalSplit()
     {
         const SubmissionsSyncReqPayload p = probe_request();
         const nlohmann::json j = p.to_json();
-        for (const char* key : {"rootDepth", "shardBitmask", "shardValue", "syncType",
+        for (const char* key : {"shardBitmask", "shardValue", "syncType",
                                 "rootEpoch", "rootHash", "treeSizeRecords"}) {
             CPPUNIT_ASSERT_MESSAGE(std::string("probe request omits ") + key,
                                    j.contains(key));
@@ -1076,19 +1072,18 @@ MessageAckSyncSuite::testSyncRequestValidation()
         CPPUNIT_ASSERT(p.validate().find("syncType") != std::string::npos);
     }
 
-    // The shard pair of the discovery messages applies here unchanged, and the
-    // root depth must be the popcount of the mask.
+    // The shard pair of the discovery messages applies here unchanged: the mask
+    // must be contiguous high bits and the value inside it.  The depth of the
+    // shard root follows from the mask and is not a field of its own.
     {
         SubmissionsSyncReqPayload p = probe_request();
         p.shardBitmask = 0xC000;
         p.shardValue = 0x4000;
-        p.rootDepth = 1;   // 0xC000 has two bits set
-        CPPUNIT_ASSERT(p.validate().find("rootDepth") != std::string::npos);
-        p.rootDepth = 2;
         CPPUNIT_ASSERT_MESSAGE(p.validate(), p.validate().empty());
 
-        p.shardValue = 0x0000;
-        CPPUNIT_ASSERT(p.validate().find("rootDepth") == std::string::npos);
+        p.shardValue = 0x2000;   // outside the 0xC000 mask
+        CPPUNIT_ASSERT(p.validate().find("shardValue") != std::string::npos);
+
         p = probe_request();
         p.shardBitmask = 0x2000;
         p.shardValue = 0x2000;
@@ -1104,8 +1099,8 @@ MessageAckSyncSuite::testSyncRequestValidation()
         CPPUNIT_ASSERT(p.validate().find("32 bytes") != std::string::npos);
     }
 
-    // The compare body: level within rootDepth..16, span capped at six and by
-    // the levels left below `level`, and child indexes ascending and inside
+    // The compare body: level within the shard's levels, span capped at six and
+    // by the levels left below `level`, and child indexes ascending and inside
     // the span.
     {
         SubmissionsSyncReqPayload p = compare_request();
@@ -1123,7 +1118,7 @@ MessageAckSyncSuite::testSyncRequestValidation()
         CPPUNIT_ASSERT(p.validate().find("span") != std::string::npos);
 
         p = compare_request();
-        p.compare->level = 3;   // rootDepth is 0 here
+        p.compare->level = 3;   // an empty mask is depth 0 here
         p.compare->span = 3;
         p.compare->children = {0, 1, 2};
         CPPUNIT_ASSERT_MESSAGE(p.validate(), p.validate().empty());
@@ -1141,12 +1136,12 @@ MessageAckSyncSuite::testSyncRequestValidation()
         CPPUNIT_ASSERT(p.validate().find("ascending") != std::string::npos);
     }
 
-    // A sharded requester's compare level starts at its own root depth.
+    // A sharded requester's compare level starts at its own root depth, which is
+    // the popcount of its mask: 0xF000 is depth 4, so level 3 is above its root.
     {
         SubmissionsSyncReqPayload p = compare_request();
         p.shardBitmask = 0xF000;
         p.shardValue = 0x4000;
-        p.rootDepth = 4;
         p.compare->level = 3;
         CPPUNIT_ASSERT(p.validate().find("level") != std::string::npos);
         p.compare->level = 4;
@@ -1193,11 +1188,12 @@ MessageAckSyncSuite::testSyncResponseValidation()
         CPPUNIT_ASSERT_MESSAGE(p.validate(), p.validate().empty());
         p.rootHash.clear();
         CPPUNIT_ASSERT(p.validate().find("rootHash") != std::string::npos);
+        // The responder's shard pair is checked the same way as the request's,
+        // so a mask that is not a shard of the tree is refused.
         p = probe_response(true);
-        p.shardBitmask = 0xC000;
-        p.shardValue = 0xC000;
-        p.rootDepth = 0;
-        CPPUNIT_ASSERT(p.validate().find("rootDepth") != std::string::npos);
+        p.shardBitmask = 0x2000;
+        p.shardValue = 0x2000;
+        CPPUNIT_ASSERT(p.validate().find("shardBitmask") != std::string::npos);
     }
 
     // A record's hash is 64 hex digits and its msg is the signed core.
@@ -1298,7 +1294,7 @@ MessageAckSyncSuite::testSyncWire()
 
     // The minimal probe request and its answer travel and validate.
     const std::string probe =
-        R"({"rootDepth":0,"shardBitmask":0,"shardValue":0,"syncType":"probe",)"
+        R"({"shardBitmask":0,"shardValue":0,"syncType":"probe",)"
         R"("rootEpoch":184467,"rootHash":")" + root_hash() + R"(",)"
         R"("treeSizeRecords":1000000})";
     {
@@ -1307,7 +1303,7 @@ MessageAckSyncSuite::testSyncWire()
         CPPUNIT_ASSERT_NO_THROW(parsed.validate_without_signature(receiver, 3600));
     }
     const std::string probe_resp =
-        R"({"syncType":"probe","inSync":true,"rootDepth":0,"shardBitmask":0,)"
+        R"({"syncType":"probe","inSync":true,"shardBitmask":0,)"
         R"("shardValue":0,"rootHash":")" + root_hash() + R"(","rootEpoch":184467})";
     {
         const Message parsed = Message::deserialize(
@@ -1319,34 +1315,34 @@ MessageAckSyncSuite::testSyncWire()
     // A required field the payload type requires and the frame omits.
     {
         const std::string missing =
-            R"({"shardBitmask":0,"shardValue":0,"syncType":"probe",)"
+            R"({"shardBitmask":0,"syncType":"probe",)"
             R"("rootEpoch":1,"rootHash":")" + root_hash() + R"(","treeSizeRecords":0})";
         try {
             Message::deserialize(
                 make_signed_frame(state, "sync-missing", "submissionsSyncReq_v1", missing));
-            CPPUNIT_FAIL("a sync request without rootDepth was accepted");
+            CPPUNIT_FAIL("a sync request without shardValue was accepted");
         } catch (const ProtocolException& e) {
             CPPUNIT_ASSERT_EQUAL(ERR_BAD_PAYLOAD_JSON, e.error());
-            CPPUNIT_ASSERT(std::string(e.what()).find("rootDepth") != std::string::npos);
+            CPPUNIT_ASSERT(std::string(e.what()).find("shardValue") != std::string::npos);
         }
     }
 
     // A float where an integer belongs is refused rather than truncated, in a
     // scalar field and in an array element.
     {
-        const std::string float_depth =
-            R"({"rootDepth":1.5,"shardBitmask":0,"shardValue":0,"syncType":"probe",)"
+        const std::string float_value =
+            R"({"shardBitmask":0,"shardValue":1.5,"syncType":"probe",)"
             R"("rootEpoch":1,"rootHash":")" + root_hash() + R"(","treeSizeRecords":0})";
         try {
             Message::deserialize(make_signed_frame(
-                state, "sync-float-depth", "submissionsSyncReq_v1", float_depth));
-            CPPUNIT_FAIL("a fractional rootDepth was accepted");
+                state, "sync-float-value", "submissionsSyncReq_v1", float_value));
+            CPPUNIT_FAIL("a fractional shardValue was accepted");
         } catch (const ProtocolException& e) {
             CPPUNIT_ASSERT_EQUAL(ERR_BAD_FIELD, e.error());
         }
 
         const std::string float_child =
-            R"({"rootDepth":0,"shardBitmask":0,"shardValue":0,"syncType":"compare",)"
+            R"({"shardBitmask":0,"shardValue":0,"syncType":"compare",)"
             R"("rootEpoch":1,"rootHash":")" + root_hash() + R"(","treeSizeRecords":0,)"
             R"("compare":{"level":4,"span":2,"children":[0,1.5]}})";
         try {
@@ -1358,13 +1354,13 @@ MessageAckSyncSuite::testSyncWire()
         }
 
         // A value past the field's range is the same error.
-        const std::string huge_depth =
-            R"({"rootDepth":70000,"shardBitmask":0,"shardValue":0,"syncType":"probe",)"
+        const std::string huge_mask =
+            R"({"shardBitmask":70000,"shardValue":0,"syncType":"probe",)"
             R"("rootEpoch":1,"rootHash":")" + root_hash() + R"(","treeSizeRecords":0})";
         try {
             Message::deserialize(make_signed_frame(
-                state, "sync-huge-depth", "submissionsSyncReq_v1", huge_depth));
-            CPPUNIT_FAIL("an out-of-range rootDepth was accepted");
+                state, "sync-huge-mask", "submissionsSyncReq_v1", huge_mask));
+            CPPUNIT_FAIL("an out-of-range shardBitmask was accepted");
         } catch (const ProtocolException& e) {
             CPPUNIT_ASSERT_EQUAL(ERR_BAD_FIELD, e.error());
         }
@@ -1373,7 +1369,7 @@ MessageAckSyncSuite::testSyncWire()
     // A body of the wrong JSON type is ERR_BAD_FIELD.
     {
         const std::string bad_body =
-            R"({"rootDepth":0,"shardBitmask":0,"shardValue":0,"syncType":"compare",)"
+            R"({"shardBitmask":0,"shardValue":0,"syncType":"compare",)"
             R"("rootEpoch":1,"rootHash":")" + root_hash() + R"(","treeSizeRecords":0,)"
             R"("compare":"all of them"})";
         try {
@@ -1406,14 +1402,14 @@ MessageAckSyncSuite::testSyncWire()
         }
     }
 
-    // An unsharded request naming a rootDepth of one, and a probe response
-    // whose rootHash is not a hash, are both refused at validation.
+    // A request whose shardBitmask is not one of the tree's shards, and a probe
+    // response whose rootHash is not a hash, are both refused at validation.
     for (const auto& c : std::vector<std::pair<std::string, std::string>>({
              {"submissionsSyncReq_v1",
-              R"({"rootDepth":1,"shardBitmask":0,"shardValue":0,"syncType":"probe",)"
+              R"({"shardBitmask":8192,"shardValue":0,"syncType":"probe",)"
               R"("rootEpoch":1,"rootHash":")" + root_hash() + R"(","treeSizeRecords":0})"},
              {"submissionsSyncResp_v1",
-              R"({"syncType":"probe","inSync":false,"rootDepth":0,"shardBitmask":0,)"
+              R"({"syncType":"probe","inSync":false,"shardBitmask":0,)"
               R"("shardValue":0,"rootHash":"short","rootEpoch":1})"},
          })) {
         const Message parsed = Message::deserialize(

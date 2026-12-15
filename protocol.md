@@ -772,11 +772,12 @@ waits for the first successful ack and keeps a record of every ack it receives.
 ## Submissions sync request `submissionsSyncReq_v1` payload
 
 Semantics: one hop, node to node only, sent only to a node that advertises the
-same shard (same `shardBitmask`, `shardValue` and `rootDepth`) and never relayed.
+same shard (same `shardBitmask` and `shardValue`) and never relayed.
 A request naming a shard the responder does not serve is `ERR_SYNC_UNAVAILABLE`.
 One request and response pair can carry each phase of a sync session -- root
 probe, level comparison, entry fetch and the per-bucket summary -- so a session
-is a stream of small frames.
+is a stream of small frames.  Both messages name the sender's shard with
+`shardBitmask` and `shardValue` alone.
 
 * `syncType` decides which body is present and what the responder does:
   * `probe` is the cheap check: the responder compares `rootHash` and answers
@@ -791,7 +792,6 @@ is a stream of small frames.
 
 ```jsonc
 {
-  "rootDepth": 0,              // required, 0..16: popcount(shardBitmask)
   "shardBitmask": 0,           // required, u16: same encoding as nodeHello/discovery
   "shardValue": 0,             // required, u16: the high bits this node serves
   "syncType": "probe",         // required: probe | compare | fetch | summary
@@ -800,7 +800,7 @@ is a stream of small frames.
   "treeSizeRecords": 1000000,  // required, u64: records in the requester's shard
 
   "compare": {                 // required iff syncType == "compare"
-    "level": 4,                // required, rootDepth..16: node whose children are compared
+    "level": 4,                // required, popcount(shardBitmask)..16: node whose children are compared
     "span": 6,                 // required, 0..min(6, 16-level): children below level
     "children": [ 2, 5, 63 ]   // required: indexes of the requester's non-empty children
   },
@@ -823,14 +823,13 @@ is a stream of small frames.
 
 | Field | Required | Meaning |
 |-------|----------|---------|
-| `rootDepth`       | yes | Depth of the requester's shard root; must equal `popcount(shardBitmask)`. |
-| `shardBitmask`    | yes | The shard the requester serves, in the discovery encoding. |
+| `shardBitmask`    | yes | The shard the requester serves, in the discovery encoding.  Its popcount is its root depth. |
 | `shardValue`      | yes | The value of those bits.  Must match the responder's, or `ERR_SYNC_UNAVAILABLE`. |
 | `syncType`        | yes | Which body is present and what the responder does. |
 | `rootEpoch`       | yes | The requester's checkpoint epoch; used for logs and loop detection, never for correctness. |
 | `rootHash`        | probe/compare | The requester's root over its shard. |
 | `treeSizeRecords` | yes | Used to derive and check `span` and to size limits; not compared for equality. |
-| `compare.level`   | compare | The node whose `2^span` descendants are compared. |
+| `compare.level`   | compare | The node whose `2^span` descendants are compared; `popcount(shardBitmask)..16`. |
 | `compare.span`    | compare | Levels reported at once; capped by the responder at `16 - level`. |
 | `compare.children`| compare | Ascending indexes of the requester's non-empty children under that node. |
 | `fetch.bucketStart` / `bucketEnd` | fetch | Range of bucket ids to stream, inclusive of both ends. |
@@ -864,10 +863,9 @@ to emptiness.
 {
   "syncType": "probe",         // required: echoes the request
   "inSync": false,             // required for probe; absent otherwise
-  "rootDepth": 0,              // required: responder's shard root
   "shardBitmask": 0,           // required
   "shardValue": 0,             // required
-  "rootHash": "<b64 32B>",     // required: responder's root at rootDepth
+  "rootHash": "<b64 32B>",     // required: responder's root over its shard
   "rootEpoch": 184467,         // required: responder's applied epoch
 
   "records": [                 // fetch: full entry lines, exactly as stored
@@ -892,8 +890,8 @@ to emptiness.
 |-------|----------|---------|
 | `syncType`    | yes   | Echoes the request so the requester knows which body is present. |
 | `inSync`      | probe | True only if the roots, cutoffs and policy digests all match. |
-| `rootDepth`, `shardBitmask`, `shardValue` | yes | The responder's shard identity, checked against the request. |
-| `rootHash`    | yes   | The responder's root at `rootDepth`. |
+| `shardBitmask`, `shardValue` | yes | The responder's shard identity, checked against the request. |
+| `rootHash`    | yes   | The responder's root over its shard. |
 | `rootEpoch`   | yes   | The responder's applied epoch at the moment the body was built. |
 | `records`     | fetch | Full stored entries, `msg` stripped to the signed core. |
 | `childHashes` | compare | Ascending indexes and 32-byte node values for the children the requester lacks. |

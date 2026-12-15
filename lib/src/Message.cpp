@@ -1791,7 +1791,6 @@ nlohmann::json
 SubmissionsSyncReqPayload::to_json() const
 {
     nlohmann::json j;
-    j["rootDepth"] = rootDepth;
     j["shardBitmask"] = shardBitmask;
     j["shardValue"] = shardValue;
     j["syncType"] = syncType;
@@ -1820,8 +1819,6 @@ void
 SubmissionsSyncReqPayload::from_json(const nlohmann::json& j)
 {
     try {
-        rootDepth = require_integer<uint16_t>(
-            j, "rootDepth", "submissionsSyncReq_v1 payload \"rootDepth\"", ERR_BAD_PAYLOAD_JSON);
         shardBitmask = require_integer<uint16_t>(
             j,
             "shardBitmask",
@@ -1905,11 +1902,9 @@ SubmissionsSyncReqPayload::validate() const
     const std::string shard_error = check_shard_state(type, shardBitmask, shardValue);
     if (!shard_error.empty())
         return shard_error;
+    // The depth of the requester's shard root is popcount(shardBitmask), which
+    // check_shard_state has just established is one of the tree's shards.
     const unsigned depth = popcount16(shardBitmask);
-    if (rootDepth != depth) {
-        return std::string(type) + ": rootDepth " + std::to_string(rootDepth)
-               + " must equal popcount(shardBitmask) " + std::to_string(depth);
-    }
 
     const bool root_required = syncType == "probe" || syncType == "compare";
     if (root_required) {
@@ -1923,9 +1918,10 @@ SubmissionsSyncReqPayload::validate() const
     if (syncType == "compare") {
         if (!compare)
             return std::string(type) + ": a compare request requires a \"compare\" body";
-        if (compare->level < rootDepth || compare->level > 16) {
+        if (compare->level < depth || compare->level > 16) {
             return std::string(type) + ": compare level " + std::to_string(compare->level)
-                   + " must be in " + std::to_string(rootDepth) + "..16";
+                   + " must be in " + std::to_string(depth) + "..16, the levels at and below "
+                   + "the requester's shard root";
         }
         const unsigned max_span = std::min<unsigned>(6, 16u - compare->level);
         if (compare->span > max_span) {
@@ -2091,7 +2087,6 @@ SubmissionsSyncRespPayload::to_json() const
     j["syncType"] = syncType;
     if (inSync)
         j["inSync"] = *inSync;
-    j["rootDepth"] = rootDepth;
     j["shardBitmask"] = shardBitmask;
     j["shardValue"] = shardValue;
     j["rootHash"] = rootHash;
@@ -2147,8 +2142,6 @@ SubmissionsSyncRespPayload::from_json(const nlohmann::json& j)
                     ERR_BAD_FIELD, "submissionsSyncResp_v1 payload: \"inSync\" must be a boolean");
             inSync = j["inSync"].get<bool>();
         }
-        rootDepth = require_integer<uint16_t>(
-            j, "rootDepth", "submissionsSyncResp_v1 payload \"rootDepth\"", ERR_BAD_PAYLOAD_JSON);
         shardBitmask = require_integer<uint16_t>(
             j,
             "shardBitmask",
@@ -2252,11 +2245,6 @@ SubmissionsSyncRespPayload::validate() const
     const std::string shard_error = check_shard_state(type, shardBitmask, shardValue);
     if (!shard_error.empty())
         return shard_error;
-    const unsigned depth = popcount16(shardBitmask);
-    if (rootDepth != depth) {
-        return std::string(type) + ": rootDepth " + std::to_string(rootDepth)
-               + " must equal popcount(shardBitmask) " + std::to_string(depth);
-    }
     const std::string root_error = invalid_hash_value_detail(type, "rootHash", rootHash);
     if (!root_error.empty())
         return root_error;

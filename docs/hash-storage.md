@@ -400,8 +400,10 @@ shard: `index(level, pos) = pos + (2^(level - rootDepth) - 1)` for
 `rootDepth <= level < D`, so a shard at depth `d` holds `2^(D-d)-1` interior nodes (at most
 65,535 for an unsharded node) and `2^(D-d)` leaf digests. A shard serving one bucket holds no
 interior nodes at all.
-All sync messages carry `rootDepth`, `shardBitmask` and `shardValue`. A sync session is only
-ever opened with a peer that advertises the same trio, because comparing the value at level 4
+All sync messages carry `shardBitmask` and `shardValue`, and the depth of the shard root
+follows from the mask as `popcount(shardBitmask)`; the depth is not carried, because the mask
+determines it and a second copy could only disagree (13). A sync session is only ever opened
+with a peer that advertises the same shard, because comparing the value at level 4
 on one side with the value at level 6 on the other is meaningless; a request that arrives for a
 shard the responder does not serve is `ERR_SYNC_UNAVAILABLE` (13.3), and there is no
 "mismatch" error and no relay of sync messages. Section 8.1 gives the table layout for a
@@ -1194,11 +1196,13 @@ fallback and always correct.
 
 Every sync session between two nodes serving the same shard has the same shape.
 
-**Phase A -- root probe.** Each side sends its shard root hash, `rootDepth`, `shardBitmask`,
-`shardValue`, its root epoch (`rootEpoch`), its record count (`treeSizeRecords`), and (M8/M14)
+**Phase A -- root probe.** Each side sends its shard root hash, `shardBitmask`, `shardValue`,
+its root epoch (`rootEpoch`), its record count (`treeSizeRecords`), and (M8/M14)
 its applied eviction cutoff and a `policyDigest` over its disqualifications and that cutoff
-(16.4). If the roots, the depth, the cutoff and the policy digest all agree, the nodes are in
-sync and the session ends; in M5 the last two are absent and only the roots and depth are
+(16.4). The shard root's depth is `popcount(shardBitmask)`, so naming the mask names the depth:
+the depth is not a field of the message. If the roots, the shard, the cutoff and the policy
+digest all agree, the nodes are in
+sync and the session ends; in M5 the last two are absent and only the roots and shard are
 compared. The root covers the effective entry set; the policy digest covers the rules that
 decide it, and neither implies the other. Counts are not compared, because two different sets
 can have the same count. If the cutoffs differ, the node with the lower one applies the
@@ -1288,7 +1292,8 @@ Two message types, a request and a response, carry every phase of section 12: ro
 comparison, leaf fetch and the per-bucket summary. One pair rather than one per phase keeps a
 session a stream of small frames and keeps the routing and validation rules in one place.
 Both are **one hop**, sent only to a node that advertises the same shard (same
-`shardBitmask`, `shardValue` and `rootDepth`), validated like every other frame, and signed by
+`shardBitmask` and `shardValue`, from which its root depth follows), validated like every other
+frame, and signed by
 the sending node. They are never relayed: a node outside the shard neither receives nor
 forwards them. A request that names a shard the responder does not serve is answered with
 `ERR_SYNC_UNAVAILABLE`, not relayed and not rejected as malformed.
@@ -1310,7 +1315,6 @@ has not negotiated the feature is answered with `ERR_BAD_FIELD`.
 
 ```jsonc
 {
-  "rootDepth": 0,              // required, 0..16: popcount(shardBitmask)
   "shardBitmask": 0,           // required, u16: same encoding as nodeHello/discovery
   "shardValue": 0,             // required, u16: the high bits this node serves
   "syncType": "probe",         // required: probe | compare | fetch | summary
@@ -1321,7 +1325,8 @@ has not negotiated the feature is answered with `ERR_BAD_FIELD`.
   "policyDigest": "<b64 32B>", // optional, M8/M14: over disqualifications + cutoff (16.4)
 
   "compare": {                 // required iff syncType == "compare"
-    "level": 4,                // required, rootDepth..16: node whose children are compared
+    "level": 4,                // required, popcount(shardBitmask)..16: node whose
+                               // children are compared
     "span": 6,                 // required, 0..min(6, 16-level): children below level
     "children": [ 2, 5, 63 ]   // required: indexes of the requester's non-empty children
   },
@@ -1344,8 +1349,7 @@ has not negotiated the feature is answered with `ERR_BAD_FIELD`.
 
 | Field | Required | Meaning |
 |---|---|---|
-| `rootDepth` | yes | Depth of the requester's shard root; must equal `popcount(shardBitmask)`. |
-| `shardBitmask` | yes | The shard the requester serves, in the discovery encoding. |
+| `shardBitmask` | yes | The shard the requester serves, in the discovery encoding; popcount is the root depth. |
 | `shardValue` | yes | The value of those bits. Must match the responder's, or `ERR_SYNC_UNAVAILABLE`. |
 | `syncType` | yes | Which body is present and what the responder does. |
 | `rootEpoch` | yes | The requester's checkpoint epoch; used for logs and loop detection, never for correctness. |
@@ -1353,7 +1357,7 @@ has not negotiated the feature is answered with `ERR_BAD_FIELD`.
 | `treeSizeRecords` | yes | Used to derive and check `span` and to size limits; not compared for equality. |
 | `cutoff` | M8/M14 | The requester's fully applied eviction cutoff. |
 | `policyDigest` | M8/M14 | Digest of the requester's effective policy set. |
-| `compare.level` | compare | The node whose `2^span` descendants are compared. |
+| `compare.level` | compare | The node whose `2^span` descendants are compared; `popcount(shardBitmask)..16`. |
 | `compare.span` | compare | Levels reported at once; capped by the responder at `16 - level`. |
 | `compare.children` | compare | Ascending indexes of the requester's non-empty children under that node. |
 | `fetch.bucketStart` / `bucketEnd` | fetch | Half-open range of bucket ids to stream, inclusive of both ends. |
@@ -1379,10 +1383,9 @@ has not negotiated the feature is answered with `ERR_BAD_FIELD`.
 {
   "syncType": "probe",         // required: echoes the request
   "inSync": false,             // required for probe; absent otherwise
-  "rootDepth": 0,              // required: responder's shard root
   "shardBitmask": 0,           // required
   "shardValue": 0,             // required
-  "rootHash": "<b64 32B>",     // required: responder's root at rootDepth
+  "rootHash": "<b64 32B>",     // required: responder's root over its shard
   "rootEpoch": 184467,         // required: responder's applied epoch
   "cutoff": 1764800000,        // optional, M8/M14
   "policyDigest": "<b64 32B>", // optional, M8/M14
@@ -1409,8 +1412,8 @@ has not negotiated the feature is answered with `ERR_BAD_FIELD`.
 |---|---|---|
 | `syncType` | yes | Echoes the request so the requester knows which body is present. |
 | `inSync` | probe | True only if roots, cutoffs and policy digests all match. |
-| `rootDepth`, `shardBitmask`, `shardValue` | yes | The responder's shard identity, checked against the request. |
-| `rootHash` | yes | The responder's root at `rootDepth`. |
+| `shardBitmask`, `shardValue` | yes | The responder's shard identity, checked against the request. |
+| `rootHash` | yes | The responder's root over its shard. |
 | `rootEpoch` | yes | The responder's applied epoch at the moment the body was built. |
 | `cutoff` | M8/M14 | Responder's applied cutoff; a difference is fixed by certificate exchange |
 | `policyDigest` | M8/M14 | The responder's effective policy digest. |

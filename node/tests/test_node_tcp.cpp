@@ -398,11 +398,10 @@ public:
         dqvn::ComponentState peer("N_syncpeer");
         peer.set_keypair(kp);
 
-        // A probe for the all-nodes shard: an empty bitmask, so the root depth
-        // is 0, with a 32-byte root hash.
+        // A probe for the all-nodes shard: an empty bitmask (depth 0), with a
+        // 32-byte root hash.
         auto req = std::make_unique<dqvn::SubmissionsSyncReqPayload>();
         req->syncType = "probe";
-        req->rootDepth = 0;
         req->shardBitmask = 0;
         req->shardValue = 0;
         req->rootEpoch = 1;

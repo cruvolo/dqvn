@@ -489,7 +489,7 @@ namespace dqvn
     // ascending indexes of the requester's non-empty children at that level.
     struct SyncCompareRequest
     {
-        uint16_t level = 0;   // rootDepth..16: the node whose children are compared
+        uint16_t level = 0;   // popcount(shardBitmask)..16: the node whose children are compared
         uint16_t span = 0;    // 0..min(6, 16-level)
         std::vector<uint16_t> children;
 
@@ -541,9 +541,8 @@ namespace dqvn
         void from_json(const nlohmann::json& j) override;
         std::string validate() const override;
 
-        // Depth of the requester's shard root; popcount(shardBitmask).
-        uint16_t rootDepth = 0;
-        // The shard the requester serves, in the discovery encoding.
+        // The shard the requester serves, in the discovery encoding.  The depth
+        // of its shard root, rootDepth, is popcount(shardBitmask).
         uint16_t shardBitmask = 0;
         uint16_t shardValue = 0;
         // "probe", "compare", "fetch" or "summary".
@@ -635,8 +634,8 @@ namespace dqvn
         // Required for a probe response, absent otherwise.  True only if the
         // roots, cutoffs and policy digests all match.
         std::optional<bool> inSync;
-        // The responder's shard identity and root.
-        uint16_t rootDepth = 0;
+        // The responder's shard identity and root.  As in the request, the
+        // depth of the shard root is popcount(shardBitmask), not a field.
         uint16_t shardBitmask = 0;
         uint16_t shardValue = 0;
         std::string rootHash;
