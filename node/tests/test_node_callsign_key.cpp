@@ -4,9 +4,9 @@
 //
 // The node's callsign signing key store as the wire reaches it (T45, gh issue
 // #38): a callsignSigningKey_v1 that a client publishes is validated, relayed,
-// kept in memory and written to one PEM file per fingerprint under
-// <config dir>/node-callsignPubKeys, and a key the node refuses is answered with
-// error_v1 and stored nowhere.
+// kept in memory and written to one PEM file per fingerprint, nested four
+// directories deep under <config dir>/node-callsignPubKeys, and a key the node
+// refuses is answered with error_v1 and stored nowhere.
 //
 // These are black-box tests: each spawns the built node with a private
 // configuration home, connects a client, publishes a key over the wire and then
@@ -56,10 +56,24 @@ namespace
         return fs::path(home.path()) / "dqvn" / "node-callsignPubKeys";
     }
 
+    // Where the node must keep `fingerprint`'s key file: four directories inside
+    // the store directory, one hexadecimal digit of the fingerprint's top 16 bits
+    // each and most significant nibble first, then the file named for the whole
+    // fingerprint.  Derived here from the fingerprint, so the expectation is not
+    // the node's own answer (see CallsignPubKeyStore::key_relative_path()).
     fs::path
     key_file_path(const TempConfigHome& home, const std::string& fingerprint)
     {
-        return key_store_dir(home) / (fingerprint + ".pem");
+        const std::vector<uint8_t> digest = dqvn::Base64::decode(fingerprint);
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(32), digest.size());
+
+        static const char kHexDigits[] = "0123456789abcdef";
+        fs::path path = key_store_dir(home);
+        for (std::size_t i = 0; i < 2; ++i) {
+            path /= std::string(1, kHexDigits[(digest[i] >> 4) & 0x0f]);
+            path /= std::string(1, kHexDigits[digest[i] & 0x0f]);
+        }
+        return path / (fingerprint + ".pem");
     }
 
     // The configuration for a node whose key store the test drives: the built-in
