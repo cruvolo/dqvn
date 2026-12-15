@@ -213,6 +213,29 @@ namespace dqvn
         }
     }
 
+    // Create `dir` as create_directories() does and then chmod() it to 0700, so
+    // its owner alone may list it, create entries in it, and search it.  The
+    // chmod is not conditional on the directory being new: a directory left
+    // 0755 by an earlier run -- or by the operator -- is tightened here, which
+    // is what makes the mode a property of the store rather than of whichever
+    // code path created it first.  Parents are left at the 0755
+    // create_directories() gives them: they are the shared config directory,
+    // not this store's own.
+    void
+    PosixPlatform::create_private_directory(const std::string& dir) const
+    {
+        if (dir.empty())
+            throw std::runtime_error("PosixPlatform::create_private_directory: empty path");
+
+        create_directories(dir);
+
+        if (::chmod(dir.c_str(), 0700) != 0) {
+            throw std::runtime_error(
+                "PosixPlatform::create_private_directory: chmod " + dir + ": "
+                + std::strerror(errno));
+        }
+    }
+
     // Write `text` to a temporary file in the destination's directory, flush it
     // to disk, close it, and rename() it over `path`.  rename() within one file
     // system is atomic, so a reader sees either the complete old file or the

@@ -102,6 +102,9 @@ class PlatformStorageSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testOpenCreates0644);
     CPPUNIT_TEST(testOpenKeepsExistingMode);
     CPPUNIT_TEST(testOpenDirectoryThrows);
+    CPPUNIT_TEST(testCreatePrivateDirectory);
+    CPPUNIT_TEST(testCreatePrivateDirectoryTightensExisting);
+    CPPUNIT_TEST(testCreatePrivateDirectoryEmptyThrows);
     CPPUNIT_TEST(testOpenRefusesSymlinkToFile);
     CPPUNIT_TEST(testOpenRefusesDanglingSymlink);
     CPPUNIT_TEST(testOpenRefusesSymlinkToDirectory);
@@ -134,6 +137,9 @@ public:
     void testOpenCreates0644();
     void testOpenKeepsExistingMode();
     void testOpenDirectoryThrows();
+    void testCreatePrivateDirectory();
+    void testCreatePrivateDirectoryTightensExisting();
+    void testCreatePrivateDirectoryEmptyThrows();
     void testOpenRefusesSymlinkToFile();
     void testOpenRefusesDanglingSymlink();
     void testOpenRefusesSymlinkToDirectory();
@@ -248,6 +254,59 @@ PlatformStorageSuite::testOpenDirectoryThrows()
     CPPUNIT_ASSERT(fs::create_directory(path));
 
     CPPUNIT_ASSERT_THROW(dqvn::Platform::instance().open_for_append(path.string()),
+                         std::runtime_error);
+}
+
+// create_private_directory() is how the client's callsign key store keeps the
+// directory that holds its private keys to itself: the files inside are
+// written 0600 by write_file_atomic(), but only the directory decides who may
+// list it and create entries in it.  The parents on the way to it are created
+// the ordinary way, and the directory itself is 0700 once it exists.
+void
+PlatformStorageSuite::testCreatePrivateDirectory()
+{
+    dqvn_test::TempDir scratch("dqvn-storage-");
+    const fs::path dir = scratch.path() / "a" / "keys";
+
+    dqvn::Platform::instance().create_private_directory(dir.string());
+    CPPUNIT_ASSERT(fs::is_directory(dir));
+
+    if (!dqvn_test::has_posix_file_modes()) {
+        // Windows has no mode bits; the access control list is what the
+        // implementation sets there, and this test has nothing to assert about
+        // it beyond the directory existing.
+        dqvn_test::skip("no POSIX file modes on this platform");
+        return;
+    }
+    CPPUNIT_ASSERT_EQUAL(0700UL, dqvn_test::file_mode_bits(dir));
+    // The parent was created by the same call and keeps the ordinary 0755.
+    CPPUNIT_ASSERT_EQUAL(0755UL, dqvn_test::file_mode_bits(scratch.path() / "a"));
+}
+
+// A directory that already exists is brought to the private mode rather than
+// assumed to have it: an earlier release, or the operator, may have left it
+// open.
+void
+PlatformStorageSuite::testCreatePrivateDirectoryTightensExisting()
+{
+    dqvn_test::TempDir scratch("dqvn-storage-");
+    const fs::path dir = scratch.path() / "keys";
+    CPPUNIT_ASSERT(fs::create_directory(dir));
+
+    if (!dqvn_test::has_posix_file_modes()) {
+        dqvn::Platform::instance().create_private_directory(dir.string());
+        dqvn_test::skip("no POSIX file modes on this platform");
+        return;
+    }
+    CPPUNIT_ASSERT(dqvn_test::set_file_mode(dir, 0777));
+    dqvn::Platform::instance().create_private_directory(dir.string());
+    CPPUNIT_ASSERT_EQUAL(0700UL, dqvn_test::file_mode_bits(dir));
+}
+
+void
+PlatformStorageSuite::testCreatePrivateDirectoryEmptyThrows()
+{
+    CPPUNIT_ASSERT_THROW(dqvn::Platform::instance().create_private_directory(""),
                          std::runtime_error);
 }
 

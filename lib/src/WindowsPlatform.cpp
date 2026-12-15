@@ -387,6 +387,43 @@ namespace dqvn
         }
     }
 
+    // Create `dir` as create_directories() does, then replace its DACL with one
+    // entry granting the current user full control, in the inheritable form so
+    // entries created inside inherit the same owner-only access.  The DACL is
+    // protected, so the entries the directory inherited from its parent (an
+    // Everyone or Users entry, an Administrators entry) are not added back:
+    // this is the Windows equivalent of POSIX 0700, and it is applied to an
+    // existing directory as well as a new one.
+    void
+    WindowsPlatform::create_private_directory(const std::string& dir) const
+    {
+        if (dir.empty())
+            throw std::runtime_error("WindowsPlatform::create_private_directory: empty path");
+
+        create_directories(dir);
+
+        std::vector<BYTE> sid;
+        try {
+            sid = current_user_sid();
+        } catch (const std::runtime_error& e) {
+            throw std::runtime_error("WindowsPlatform::create_private_directory: "
+                                     + std::string(e.what()));
+        }
+
+        EXPLICIT_ACCESS_A access{};
+        allow_sid(access, sid.data(), FILE_ALL_ACCESS);
+        // Applied to a directory, the same grant has to be inheritable to reach
+        // the files and subdirectories created inside it.
+        access.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+
+        if (!set_file_dacl(dir, &access, 1)) {
+            throw std::runtime_error(
+                "WindowsPlatform::create_private_directory: cannot restrict access to "
+                + dir + ": error "
+                + std::to_string(static_cast<unsigned long>(::GetLastError())));
+        }
+    }
+
     // OPEN_ALWAYS creates the file when it does not exist and opens it when it
     // does.  FILE_SHARE_READ and FILE_SHARE_WRITE let a reader open the file
     // while the store appends (the advisory lock is what serializes writers),

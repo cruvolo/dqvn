@@ -25,6 +25,7 @@ namespace dqvn
         int64_t pid() const override;
         std::string config_directory() const override;
         void create_directories(const std::string& dir) const override;
+        void create_private_directory(const std::string& dir) const override;
         std::unique_ptr<PlatformFile>
         open_for_append(const std::string& path, bool allow_symlinks) const override;
         void rename_file(const std::string& source,

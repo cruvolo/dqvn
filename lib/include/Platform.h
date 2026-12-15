@@ -185,6 +185,25 @@ namespace dqvn
         // created or a path component exists as a non-directory.
         virtual void create_directories(const std::string& dir) const = 0;
 
+        // Create `dir` and any missing parent directories as create_directories()
+        // does, then restrict `dir` itself to its owner alone: mode 0700 on
+        // POSIX (owner read, write, and search; nothing at all for group or
+        // other), and on Windows a DACL naming the current user alone, marked
+        // protected so no inherited entry is added back.  Parents are created
+        // with the mode create_directories() gives them.  A directory that
+        // already exists is restricted too, so a directory left at a wider mode
+        // by an earlier release or by the operator is brought to the private
+        // mode rather than trusted.  Throws std::runtime_error on failure.
+        //
+        // This is how a caller keeps a directory of private material private.
+        // The files inside it are written 0600 by write_file_atomic(), which
+        // protects their contents, but only the directory controls who may list
+        // it and create entries in it: an open directory lets another user read
+        // the names of the keys it holds, and -- worse -- replace a file in it
+        // with one of their own.  The client's callsign key store is the caller
+        // today.
+        virtual void create_private_directory(const std::string& dir) const = 0;
+
         // Write `text` to `path` atomically and with owner-only access.  The
         // text goes to a temporary file in the destination's directory, which
         // is flushed to disk and then renamed over `path`, so a reader sees
