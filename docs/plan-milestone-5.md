@@ -1022,9 +1022,15 @@ disk.  The memory is a `dqvn::LruMap` bound by the new
 `node.callsignPubKeyCacheSize` (default 128, and
 `CallsignPubKeyStore::kDefaultCapacity` is the same value, which a test pins), so
 a peer that publishes unbounded distinct keys cannot grow the node's memory
-without limit.  The disk is one file per key, `<fingerprint>.pem`, under
-`node-callsignPubKeys` in the platform configuration directory: the fingerprint
-is the file name because its alphabet (A-Z, a-z, 0-9, `-`, `_`) is path-safe with
+without limit.  The disk is one file per key, `<fingerprint>.pem`, four
+directories deep under `node-callsignPubKeys` in the platform configuration
+directory: the directories are named one hexadecimal digit per level by the
+fingerprint's top 16 bits, most significant nibble first, so a digest beginning
+0xa1 0xb2 puts its file at `a/1/b/2/<fingerprint>.pem`.  The nesting keeps the
+largest directory at sixteen entries whatever the store holds and makes a subtree
+something an operator can move, back up or delete on its own; it is derived from
+the fingerprint alone, so it costs no index.  The fingerprint is the file name
+because its alphabet (A-Z, a-z, 0-9, `-`, `_`) is path-safe with
 no transform, so the value a message names is the value that names the file, and a
 value that is not a fingerprint -- or one in another spelling of the same digest,
 which the decoder also accepts -- is refused rather than turned into a name, since
