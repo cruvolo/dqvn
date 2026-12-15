@@ -16,6 +16,22 @@
 
 namespace dqvn
 {
+    // Normalize a callsign the way Qso::normalize() does: keep only A-Z, 0-9,
+    // '/' and '-', uppercasing ASCII letters, and drop everything else
+    // (whitespace, punctuation, non-ASCII bytes).  The result is empty when
+    // the input holds no callsign character at all.  Ported from the POC's
+    // normalize_callsign() (dqvn-poc/dqvn_generator.cpp), which is the form the
+    // match string and the payload carry, so it is the callsign the network
+    // sees.
+    //
+    // This is exposed rather than kept inside Qso because a caller that keys
+    // something by callsign has to agree with Qso about what the callsign is:
+    // the client's callsign key store names its key files by this form
+    // (CallsignKeyStore), so every spelling of one callsign -- "w1aw/3",
+    // "W1AW/3", " W1AW/3 " -- finds the one key held for it, which is what
+    // keeps one callsign to one signing key.
+    std::string normalize_callsign(const std::string& callsign);
+
     // A QSO (ham-radio contact) as submitted to the network: the two callsigns,
     // band, mode, and UTC timestamp, plus an arbitrary JSON "awards" object
     // carrying awards data (state, county, DXCC, grid, etc.).

@@ -134,6 +134,19 @@ Private key PEM files get mode 700.
 
 Adjust the client `--keyfile` use to parse PEM files.
 
+Revised 2026-12-15, per gh issue #52: the option is removed rather than changed
+to parse PEM.  `test-submission` takes the key for `--mycall` from the key store
+(`dqvn::CallsignKeyStore`, `client.callsignKeyDir`), generating and storing one on
+first use, so no command names a key file.  The directory is 0700 through
+`Platform::create_private_directory()` and the key files are 0600 (the "700" on
+files above was a slip: 0700 on a file is owner-execute, and the issue asks for
+0600).  A key file is named for the callsign with the `.pem` of the form it holds
+(`W1AW/3` is `W1AW_3.pem`).  A key file that cannot be read, is not a private-key
+PEM, or holds a key of an algorithm that is not an identity algorithm is reported
+rather than replaced: the store names no concrete key type, so the rule is
+checked against `crypto::kIdentityAlgorithm` (the algorithm-agnostic loader also
+accepts RSA, which is an LoTW certificate and never a callsign key).
+
 By default, look for a file named by the callsign.  Need to transform callsign
 into a path-safe format, as many callsigns will have `/` in it as a prefix or
 suffix separator.

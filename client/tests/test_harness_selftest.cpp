@@ -335,8 +335,10 @@ public:
         // A command that writes a fatal log line to stdout: the write that meets
         // the closed pipe in the failure case.  If the client's stdout could not
         // be captured, say so once, here, instead of in a dozen unrelated tests.
+        // The callsign has no callsign characters, so the client stops before it
+        // signs anything and reports why; nothing has to be on disk for it.
         const dqvn_test::CommandResult r = run_client(
-            {"test-submission", "--no-discovery", "--quiet", "--mycall", "K1ABC",
+            {"test-submission", "--no-discovery", "--quiet", "--mycall", "!!!",
              "--theircall", "W2DEF", "--utctime", "2026-04-10T12:01:00Z",
              "--mode", "SSB", "--band", "20m"});
         if (sigpipe_would_kill_the_client()) {
@@ -354,7 +356,7 @@ public:
             " captured (exit " + std::to_string(r.exit_code) + ")",
             1, r.exit_code);
         CPPUNIT_ASSERT_MESSAGE("the client's fatal message did not arrive",
-                               r.out.find("cannot open key file") != std::string::npos);
+                               r.out.find("holds no callsign character") != std::string::npos);
     }
 
     void testCaptureFaultIsLocalised()

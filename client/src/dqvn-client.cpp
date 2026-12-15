@@ -10,10 +10,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -21,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include <CallsignKeyStore.h>
 #include <Config.h>
 #include <ComponentState.h>
 #include <IrcClient.h>
@@ -33,7 +33,7 @@
 #include <Qso.h>
 #include <Subscription.h>
 #include <Util.h>
-#include <crypto/Ed25519KeyPair.h>
+#include <crypto/KeyPair.h>
 #include <libdqvn.h>
 #include <Log.h>
 #include <nlohmann/json.hpp>
@@ -114,14 +114,16 @@ version_command()
     return EXIT_SUCCESS;
 }
 
-// The options accepted by the "test-submission" command: the QSO fields, the
-// optional awards JSON, and the signing key file.  Every option takes a value.
+// The options accepted by the "test-submission" command: the QSO fields and the
+// optional awards JSON.  Every option takes a value.  The signing key is not an
+// option: it is the key the client's callsign key store holds for --mycall, and
+// is generated on first use when the store holds none.
 po::options_description
 test_submission_options()
 {
     po::options_description desc("test-submission options");
     desc.add_options()
-        ("mycall", po::value<std::string>(), "your callsign")
+        ("mycall", po::value<std::string>(), "your callsign (the key store is keyed by it)")
         ("theircall", po::value<std::string>(), "the other station's callsign")
         ("utctime", po::value<std::string>(), "QSO time in ISO 8601 format (T and Z optional)")
         ("mode", po::value<std::string>(), "radio mode (e.g. CW, FT8, SSB)")
@@ -137,6 +139,12 @@ print_test_submission_usage(std::ostream& os)
           "\n"
           "Build one QSO submission per timestamp bucket and print them to\n"
           "standard output as a JSON array.\n"
+          "\n"
+          "The submission is signed with the callsign signing key held for\n"
+          "--mycall in the client's key store (client.callsignKeyDir, by\n"
+          "default callsignKeys in the configuration directory): a key is\n"
+          "generated and stored the first time a callsign is used, and reused\n"
+          "for every submission afterwards, so one callsign keeps one key.\n"
           "\n"
        << test_submission_options()
        << "  --help               print this help message and exit\n";
@@ -163,7 +171,8 @@ test_submission_option_names()
 // standard output as a JSON array.  The options were already parsed by main()
 // into the shared variables_map.  The active network profile from the loaded
 // configuration supplies the hashing context (bucket geometry and hash
-// profiles) that create_submissions requires.
+// profiles) that create_submissions requires, and the client's callsign key
+// store supplies the signing key for --mycall.
 int
 test_submission_command(const po::variables_map& vm,
                         const dqvn::config::Config& cfg)
@@ -181,15 +190,21 @@ test_submission_command(const po::variables_map& vm,
     }
 
     try {
-        // The signing key is a raw 32-byte Ed25519 private key, the same format
-        // the POC writes to dqvn-poc/dqvn_keys/*.bin.
-        std::ifstream in(vm["keyfile"].as<std::string>(), std::ios::binary);
-        if (!in)
-            throw std::runtime_error(
-                "cannot open key file: " + vm["keyfile"].as<std::string>());
-        const std::vector<uint8_t> key_bytes(
-            (std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        const dqvn::crypto::Ed25519KeyPair keypair(key_bytes);
+        const std::string mycall = vm["mycall"].as<std::string>();
+
+        // The signing key is the callsign signing key this client keeps for
+        // --mycall: the key stored from an earlier run, or a new one generated
+        // and stored now, so one callsign always signs with the same key (see
+        // CallsignKeyStore).  The store's directory comes from the
+        // configuration, so a client run against another configuration keeps
+        // its keys beside that configuration.  The key is whatever algorithm an
+        // identity key is today, so it is held as the abstract crypto::KeyPair.
+        dqvn::CallsignKeyStore key_store(cfg.client_callsign_key_dir());
+        const std::shared_ptr<const dqvn::crypto::KeyPair> keypair =
+            key_store.key_for_callsign(mycall);
+        Log::info() << "test-submission: signing as " << dqvn::normalize_callsign(mycall)
+                    << " with the key at " << key_store.key_path(mycall)
+                    << " (" << keypair->fingerprint() << ")";
 
         // Optional awards JSON snippet; an empty object when omitted.
         nlohmann::json awards = nlohmann::json::object();
@@ -225,7 +240,7 @@ test_submission_command(const po::variables_map& vm,
         // (Argon2id), signs, and encrypts it into the wire-format submissions,
         // one per timestamp bucket.
         const std::vector<nlohmann::json> submissions = qso.create_submissions(
-            keypair, static_cast<unsigned>(active->num_buckets),
+            *keypair, static_cast<unsigned>(active->num_buckets),
             static_cast<unsigned>(active->bucket_size_min), active->hash_profiles);
         std::cout << nlohmann::json(submissions).dump(2) << "\n";
         return EXIT_SUCCESS;

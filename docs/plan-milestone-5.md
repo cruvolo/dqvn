@@ -404,11 +404,24 @@ Blocks: `T25`, `T32`, `T33`.
 ### DQ10: Where does a client keep a per-callsign key?
 
 Decision: `~/.config/dqvn/callsignKeys/`, one private key PEM file per callsign,
-serialized and deserialized through `KeyPair`; directory mode 700, files mode 700
-through `Platform::make_file_private()`.  `--keyfile` is changed to parse PEM
-instead of the raw 32 bytes.  The key is selected automatically from `--mycall`,
-and generated on first use if it does not exist.  A callsign must be transformed
-to a path-safe name because many contain `/` as a prefix or suffix separator.
+serialized and deserialized through `KeyPair`; directory mode 0700 through
+`Platform::create_private_directory()`, key files mode 0600 through
+`Platform::write_file_atomic()` (revised 2026-12-15, gh issue #52; the earlier
+"files mode 700" was a slip -- 0700 on a file is owner-execute, and 0600 is what
+the issue asks for and what the platform's own private-file helper sets).
+`--keyfile` is removed in the same revision: `test-submission` takes the signing
+key for `--mycall` from the store, and generates and stores one on first use if
+it does not exist.  A callsign must be transformed to a path-safe name because
+many contain `/` as a prefix or suffix separator, and the file is given the
+`.pem` of the form it holds (`W1AW/3` is `W1AW_3.pem`).
+
+The store's API names no concrete key type: a key is loaded through the
+algorithm-agnostic `KeyPair::load_private_key_pem()` and handed out as a
+`std::shared_ptr<const crypto::KeyPair>`, and the one concrete site left is the
+file-local generator that produces a fresh key (the counterpart of Config's
+`generate_identity_keypair()`).  A loaded key whose `algorithm()` is not
+`crypto::kIdentityAlgorithm` is refused: the dispatcher accepts RSA, which is an
+LoTW certificate and never a callsign signing key.
 
 The directory name `callsignKeys` (not `callsigns`) matches the decision; the
 path is overridable by `client.callsignKeyDir`.  M7's LoTW-imported keys use the
@@ -1015,11 +1028,15 @@ carries the key), T43, T45.  Detail: gh issue #37.
 
 T29 -- `dqvn-client callsign-key --generate --callsign K2CR`, `--list`,
 `--show`, and directory handling, writing a PEM private key per DQ10 (not raw
-bytes) and reporting the path.  `--keyfile` changes to parse PEM.  The key is
-selected automatically from `--mycall` and generated on first use.  Reuse
-`Platform::make_file_private()`/`file_is_private()` for the 700 directory and
-files (`Config` already uses those for the config file), and map `/` in a
-callsign to a path-safe character.
+bytes) and reporting the path.  `--keyfile` is gone (gh issue #52): the key is
+selected automatically from `--mycall` and generated on first use.  The store
+itself is `dqvn::CallsignKeyStore` (`lib/include/CallsignKeyStore.h`), which
+uses `Platform::create_private_directory()` for the 0700 directory and
+`Platform::write_file_atomic()` for the 0600 key files, names a key file for the
+callsign with the `.pem` extension, and maps `/` in a callsign to a path-safe
+character.  What T29 adds is the command over it: `--list` walks the directory's
+`.pem` files, `--show` reports a key's path and fingerprint, and `--generate`
+calls `key_for_callsign()`.
 
 T40 -- the client input surface for DQ15's fields.  Add optional `--their-band`,
 `--their-mode` and `--sat` options to `test-submission` in

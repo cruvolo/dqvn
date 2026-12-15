@@ -22,26 +22,28 @@ using dqvn::Log;
 
 namespace dqvn
 {
+    // Port of normalize_callsign() from dqvn-poc/dqvn_generator.cpp: keep only
+    // A-Z, 0-9, '/' and '-', uppercasing letters.  Everything else is dropped
+    // (including whitespace and punctuation).  Declared in Qso.h, because the
+    // callsign key store has to name its files by the same form.
+    std::string
+    normalize_callsign(const std::string& call)
+    {
+        std::string result;
+        result.reserve(call.size());
+        for (char c : call) {
+            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                c == '/' || c == '-') {
+                result.push_back(c);
+            } else if (c >= 'a' && c <= 'z') {
+                result.push_back(static_cast<char>(c - ('a' - 'A')));
+            }
+        }
+        return result;
+    }
+
     namespace
     {
-        // Port of normalize_callsign() from dqvn-poc/dqvn_generator.cpp: keep
-        // only A-Z, 0-9, '/' and '-', uppercasing letters.  Everything else is
-        // dropped (including whitespace and punctuation).
-        std::string
-        normalize_callsign(const std::string& call)
-        {
-            std::string result;
-            result.reserve(call.size());
-            for (char c : call) {
-                if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                    c == '/' || c == '-') {
-                    result.push_back(c);
-                } else if (c >= 'a' && c <= 'z') {
-                    result.push_back(static_cast<char>(c - ('a' - 'A')));
-                }
-            }
-            return result;
-        }
 
         // Port of to_upper() from dqvn-poc/dqvn_generator.cpp: uppercase ASCII,
         // dropping non-ASCII bytes.  Used for mode.

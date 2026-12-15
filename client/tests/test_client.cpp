@@ -13,10 +13,11 @@
 // protocol depends on).
 //
 // Signing keys are generated with the library (Ed25519KeyPair::generate) and
-// written to throwaway files in the system temp directory, so a run needs no
-// checked-in fixtures.  The child client is expected to find libdqvn.so through
-// the LD_LIBRARY_PATH the build framework sets for the test process; the
-// spawned child inherits it.
+// planted in a throwaway config home's callsign key store, which is the key
+// store the client reads and writes (see TempKeyHome), so a run needs no
+// checked-in fixtures and signs with a known key.  The child client is expected
+// to find libdqvn.so through the LD_LIBRARY_PATH the build framework sets for
+// the test process; the spawned child inherits it.
 
 #include <atomic>
 #include <chrono>
@@ -38,6 +39,7 @@
 #include "test_support.h"
 
 #include <Base64.h>
+#include <CallsignKeyStore.h>
 #include <Identity.h>
 #include <Message.h>
 #include <Platform.h>
@@ -101,38 +103,52 @@ read_file(const std::string& path)
     return contents.str();
 }
 
-// A raw Ed25519 private key written to a throwaway temp file; the file is
-// removed when the object goes out of scope.
-class TempKeyFile
+// The callsign key store directory inside a config home: what the client
+// resolves client.callsignKeyDir to ("%%CONFIGDIR%%/callsignKeys") when it runs
+// with DQVN_CONFIG_HOME set to `home`.
+std::filesystem::path
+key_store_dir(const std::string& home)
+{
+    return std::filesystem::path(home) / "dqvn" / "callsignKeys";
+}
+
+// Store `keypair` as the callsign signing key for `callsign` in `home`'s key
+// store, written the way the store itself writes one: a PKCS#8 private key PEM,
+// owner-only through the platform's atomic write.  A test that needs the
+// command to sign with a fixed key -- a golden value, a two-sided match, two
+// runs compared with each other -- seeds the key this way, which is what the
+// client's key store replaced the removed --keyfile option with.
+void
+seed_callsign_key(const std::string& home, const std::string& callsign,
+                  const dqvn::crypto::Ed25519KeyPair& keypair)
+{
+    const std::string name = dqvn::CallsignKeyStore::key_file_name(callsign);
+    dqvn::Platform::instance().write_file_atomic(
+        (key_store_dir(home) / name).string(), keypair.private_key_pem());
+}
+
+// A throwaway config home that already holds a callsign signing key for
+// `callsign`, so a run of the client in it signs with that key rather than
+// generating one: the deterministic counterpart of the removed --keyfile
+// option, and the directory the test can then inspect for what the client
+// wrote.
+class TempKeyHome
 {
 public:
-    explicit TempKeyFile(const std::vector<uint8_t>& key_bytes)
+    TempKeyHome(const std::string& callsign,
+                const dqvn::crypto::Ed25519KeyPair& keypair)
+        : dir_("dqvn-client-test-home-")
     {
-        static unsigned int counter = 0;
-        path_ = std::filesystem::temp_directory_path() /
-                ("dqvn-client-test-key-" + std::to_string(dqvn_test::process_id()) + "-" +
-                 std::to_string(counter++) + ".bin");
-        std::ofstream out(path_, std::ios::binary);
-        if (!out)
-            throw std::runtime_error("TempKeyFile: cannot open " + path_.string());
-        out.write(reinterpret_cast<const char*>(key_bytes.data()),
-                  static_cast<std::streamsize>(key_bytes.size()));
-        out.close();
+        seed_callsign_key(path(), callsign, keypair);
     }
 
-    ~TempKeyFile()
-    {
-        std::error_code ec;
-        std::filesystem::remove(path_, ec);
-    }
+    TempKeyHome(const TempKeyHome&) = delete;
+    TempKeyHome& operator=(const TempKeyHome&) = delete;
 
-    TempKeyFile(const TempKeyFile&) = delete;
-    TempKeyFile& operator=(const TempKeyFile&) = delete;
-
-    std::string path() const { return path_.string(); }
+    std::string path() const { return dir_.path().string(); }
 
 private:
-    std::filesystem::path path_;
+    dqvn_test::TempDir dir_;
 };
 
 // A throwaway configuration file with the given contents; removed on
@@ -268,11 +284,12 @@ check_submission_shape(const nlohmann::json& subs)
 // The canonical QSO used by the golden-values test: a fixed key, fixed
 // callsigns, band, mode, time, and awards.  matchHash, keypart, signature, and
 // publicKey are all deterministic for a given QSO and key, so the exact bytes
-// can be checked against captured values.
+// can be checked against captured values.  The client signs with the key the
+// config home holds for --mycall, so the caller is a TempKeyHome.
 void
-run_canonical_submissions(const std::string& keyfile, CommandResult& result)
+run_canonical_submissions(const std::string& home, CommandResult& result)
 {
-    result = run_client({
+    result = run_client_in_config_home(home, {
         "test-submission",
         "--no-discovery",
         "--quiet",
@@ -356,6 +373,10 @@ public:
             CPPUNIT_ASSERT_MESSAGE(std::string("help omits ") + opt,
                                    contains(r.out, opt));
         }
+        // The signing key is no longer an option: it comes from the client's
+        // callsign key store for --mycall, and the help says so.
+        CPPUNIT_ASSERT(!contains(r.out, "--keyfile"));
+        CPPUNIT_ASSERT(contains(r.out, "callsignKeys"));
         CPPUNIT_ASSERT(contains(r.out, "--help"));
         CPPUNIT_ASSERT(r.err.empty());
     }
@@ -403,9 +424,11 @@ class ErrorSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testMissingRequiredOption);
     CPPUNIT_TEST(testWrongCommandOption);
     CPPUNIT_TEST(testUnknownOption);
+    CPPUNIT_TEST(testKeyFileIsNotAnOption);
     CPPUNIT_TEST(testBadAwardsJson);
-    CPPUNIT_TEST(testMissingKeyFile);
-    CPPUNIT_TEST(testWrongSizeKeyFile);
+    CPPUNIT_TEST(testKeyFileThatIsNotAKey);
+    CPPUNIT_TEST(testRawKeyBytesAreNotAKey);
+    CPPUNIT_TEST(testCallsignWithoutCallsignCharacters);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -426,7 +449,9 @@ public:
 
     void testMissingRequiredOption()
     {
-        // Omit --theircall; every QSO field except --awards is required.
+        // Omit --theircall; every QSO field except --awards is required.  The
+        // key store is not consulted before the fields are checked, so no key
+        // is needed for this failure.
         const CommandResult r = run_client({
             "test-submission",
             "--no-discovery",
@@ -456,6 +481,25 @@ public:
         CPPUNIT_ASSERT(contains(r.err, "--frobnicate"));
     }
 
+    void testKeyFileIsNotAnOption()
+    {
+        // The --keyfile option is gone: the key comes from the callsign key
+        // store for --mycall, and naming a key file is now an unknown option
+        // rather than a silently ignored one.
+        const CommandResult r = run_client({
+            "test-submission",
+            "--no-discovery",
+            "--mycall", "K1ABC",
+            "--theircall", "W2DEF",
+            "--utctime", "2026-04-10T12:01:00Z",
+            "--mode", "SSB",
+            "--band", "20m",
+            "--keyfile", "/nonexistent/key.bin",
+        });
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.err, "--keyfile"));
+    }
+
     void testBadAwardsJson()
     {
         const CommandResult r = run_client({
@@ -473,9 +517,16 @@ public:
         CPPUNIT_ASSERT(contains(r.out, "not valid JSON"));
     }
 
-    void testMissingKeyFile()
+    void testKeyFileThatIsNotAKey()
     {
-        const CommandResult r = run_client({
+        // A file at the callsign's key path that is not a key is reported, never
+        // quietly replaced by a freshly generated key: replacing it would
+        // abandon the key already published for that callsign.
+        const TempConfigHome home;
+        const dqvn::CallsignKeyStore store(key_store_dir(home.path()).string());
+        dqvn::Platform::instance().write_file_atomic(store.key_path("K1ABC"),
+                                                     "this is not a key\n");
+        const CommandResult r = run_client_in_config_home(home.path(), {
             "test-submission",
             "--no-discovery",
             "--mycall", "K1ABC",
@@ -483,18 +534,23 @@ public:
             "--utctime", "2026-04-10T12:01:00Z",
             "--mode", "SSB",
             "--band", "20m",
-            "--keyfile", "/nonexistent/key.bin",
         });
         CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
         CPPUNIT_ASSERT(contains(r.out, "[fatal] error:"));
-        CPPUNIT_ASSERT(contains(r.out, "cannot open key file"));
+        CPPUNIT_ASSERT(contains(r.out, "cannot load the callsign signing key"));
     }
 
-    void testWrongSizeKeyFile()
+    void testRawKeyBytesAreNotAKey()
     {
-        // A 16-byte key is not a valid Ed25519 private key.
-        const TempKeyFile key(std::vector<uint8_t>(16, 0x42));
-        const CommandResult r = run_client({
+        // The removed --keyfile option took the raw 32 bytes the POC writes;
+        // the key store holds PEM.  A file in the old form is refused rather
+        // than signed with, so a key carried over by hand is rewritten as PEM
+        // by the operator instead of being read as if it were one.
+        const TempConfigHome home;
+        const dqvn::CallsignKeyStore store(key_store_dir(home.path()).string());
+        dqvn::Platform::instance().write_file_atomic(store.key_path("K1ABC"),
+                                                     std::string(32, '\x42'));
+        const CommandResult r = run_client_in_config_home(home.path(), {
             "test-submission",
             "--no-discovery",
             "--mycall", "K1ABC",
@@ -505,7 +561,26 @@ public:
         });
         CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
         CPPUNIT_ASSERT(contains(r.out, "[fatal] error:"));
-        CPPUNIT_ASSERT(contains(r.out, "must be 32 bytes"));
+        CPPUNIT_ASSERT(contains(r.out, "cannot load the callsign signing key"));
+    }
+
+    void testCallsignWithoutCallsignCharacters()
+    {
+        // "--mycall !!!" names no callsign at all, so there is no name a key
+        // could be stored under; the command says which option is at fault
+        // rather than failing later with a submission for a nameless callsign.
+        const CommandResult r = run_client({
+            "test-submission",
+            "--no-discovery",
+            "--mycall", "!!!",
+            "--theircall", "W2DEF",
+            "--utctime", "2026-04-10T12:01:00Z",
+            "--mode", "SSB",
+            "--band", "20m",
+        });
+        CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
+        CPPUNIT_ASSERT(contains(r.out, "[fatal] error:"));
+        CPPUNIT_ASSERT(contains(r.out, "holds no callsign character"));
     }
 };
 
@@ -522,8 +597,8 @@ class SubmissionSuite : public CppUnit::TestFixture
 public:
     void testValidSubmissionShape()
     {
-        const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
-        const CommandResult r = run_client({
+        const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+        const CommandResult r = run_client_in_config_home(home.path(), {
             "test-submission",
             "--no-discovery",
             "--quiet",
@@ -542,11 +617,14 @@ public:
 
     void testDeterministicHashesRotatingPayload()
     {
-        const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+        // Both runs use one config home, so both sign with the key stored in
+        // it: the same key across runs is what makes the deterministic fields
+        // comparable at all.
+        const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
         CommandResult r1;
         CommandResult r2;
-        run_canonical_submissions(key.path(), r1);
-        run_canonical_submissions(key.path(), r2);
+        run_canonical_submissions(home.path(), r1);
+        run_canonical_submissions(home.path(), r2);
         CPPUNIT_ASSERT_EQUAL(0, r1.exit_code);
         CPPUNIT_ASSERT_EQUAL(0, r2.exit_code);
 
@@ -578,11 +656,13 @@ public:
         // Two stations report the same QSO from opposite sides, five minutes
         // apart (clock skew), with band/mode written differently and differing
         // awards.  After normalization and 5-minute bucketing, the two
-        // submissions must share a matchHash: that collision is the match.
-        const TempKeyFile key_a(dqvn::crypto::Ed25519KeyPair::generate().private_key());
-        const TempKeyFile key_b(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+        // submissions must share a matchHash: that collision is the match.  Each
+        // station runs in its own config home, so each signs with the key its
+        // own store holds.
+        const TempKeyHome home_a("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+        const TempKeyHome home_b("W2DEF", dqvn::crypto::Ed25519KeyPair::generate());
 
-        const CommandResult side_a = run_client({
+        const CommandResult side_a = run_client_in_config_home(home_a.path(), {
             "test-submission",
             "--no-discovery",
             "--quiet",
@@ -592,9 +672,8 @@ public:
             "--band", "20M",
             "--mode", "SSB",
             "--awards", R"({"state":"CT"})",
-            "--keyfile", key_a.path(),
         });
-        const CommandResult side_b = run_client({
+        const CommandResult side_b = run_client_in_config_home(home_b.path(), {
             "test-submission",
             "--no-discovery",
             "--quiet",
@@ -639,11 +718,12 @@ public:
         // A fixed key (bytes 0..31) makes the deterministic fields checkable
         // against captured values; change any of the inputs above and these
         // asserts fail, which is exactly what the golden test is for.
-        const TempKeyFile key(dqvn::Bytes::from_hex(
-            "000102030405060708090a0b0c0d0e0f"
-            "101112131415161718191a1b1c1d1e1f"));
+        const TempKeyHome home("K1ABC",
+            dqvn::crypto::Ed25519KeyPair(dqvn::Bytes::from_hex(
+                "000102030405060708090a0b0c0d0e0f"
+                "101112131415161718191a1b1c1d1e1f")));
         CommandResult r;
-        run_canonical_submissions(key.path(), r);
+        run_canonical_submissions(home.path(), r);
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT_MESSAGE(r.err, r.err.empty());
         const nlohmann::json subs = nlohmann::json::parse(r.out);
@@ -817,8 +897,8 @@ ConfigSuite::testConfigOptionAccepted()
     // runs the command.  The configuration's pre-init diagnostics appear on
     // stderr.
     const TempConfigFile cfg("{}");
-    const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
-    const CommandResult r = run_client({
+    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const CommandResult r = run_client_in_config_home(home.path(), {
         "test-submission",
         "--config", cfg.path(),
         "--no-discovery",
@@ -893,8 +973,8 @@ ConfigSubmissionSuite::testNumBucketsControlsVariants()
     // numBuckets in the active network drives the number of submissions: one
     // bucket (no clock-skew tolerance) yields exactly one submission.
     const TempConfigFile cfg(network_config(5, 1, kStandardSalt2026));
-    const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
-    const CommandResult r = run_client({
+    const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const CommandResult r = run_client_in_config_home(key_home.path(), {
         "test-submission", "--no-discovery", "--quiet",
         "--config", cfg.path(),
         "--mycall", "K1ABC", "--theircall", "W2DEF",
@@ -911,14 +991,14 @@ ConfigSubmissionSuite::testBucketSizeChangesHashes()
     // The active network's bucketSize_min changes the bucket timestamps, so
     // the same QSO hashes to different match hashes than the default 5-minute
     // run.
-    const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+    const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
     CommandResult def;
-    run_canonical_submissions(key.path(), def);
+    run_canonical_submissions(key_home.path(), def);
     CPPUNIT_ASSERT_EQUAL(0, def.exit_code);
     const nlohmann::json sub_default = nlohmann::json::parse(def.out);
 
     const TempConfigFile cfg(network_config(10, 3, kStandardSalt2026));
-    const CommandResult r = run_client({
+    const CommandResult r = run_client_in_config_home(key_home.path(), {
         "test-submission", "--no-discovery", "--quiet",
         "--config", cfg.path(),
         "--mycall", "K1ABC", "--theircall", "W2DEF",
@@ -936,14 +1016,14 @@ ConfigSubmissionSuite::testDifferentSaltChangesHashes()
     // The active network's hashProfiles ratchet is what actually hashes each
     // bucket: a different 2026 salt must produce a different match hash for
     // the same QSO.
-    const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
+    const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
     CommandResult def;
-    run_canonical_submissions(key.path(), def);
+    run_canonical_submissions(key_home.path(), def);
     CPPUNIT_ASSERT_EQUAL(0, def.exit_code);
     const nlohmann::json sub_default = nlohmann::json::parse(def.out);
 
     const TempConfigFile cfg(network_config(5, 3, "SALT_LTE_2026_AAAAAAAAAAAAAAAAAA"));
-    const CommandResult r = run_client({
+    const CommandResult r = run_client_in_config_home(key_home.path(), {
         "test-submission", "--no-discovery", "--quiet",
         "--config", cfg.path(),
         "--mycall", "K1ABC", "--theircall", "W2DEF",
@@ -968,8 +1048,8 @@ ConfigSubmissionSuite::testEmptyHashProfilesFatal()
         "      \"bucketSize_min\": 5, \"numBuckets\": 3 }\n"
         "  ]\n"
         "}\n");
-    const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
-    const CommandResult r = run_client({
+    const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const CommandResult r = run_client_in_config_home(key_home.path(), {
         "test-submission", "--no-discovery", "--quiet",
         "--config", cfg.path(),
         "--mycall", "K1ABC", "--theircall", "W2DEF",
@@ -988,8 +1068,8 @@ ConfigSubmissionSuite::testMissingNetworkProfileFatal()
     // configuration error: the submission command fails on stderr rather than
     // hashing with unspecified parameters.
     const TempConfigFile cfg("{\"network\":\"nosuch\",\"networks\":[]}");
-    const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
-    const CommandResult r = run_client({
+    const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const CommandResult r = run_client_in_config_home(key_home.path(), {
         "test-submission", "--no-discovery", "--quiet",
         "--config", cfg.path(),
         "--mycall", "K1ABC", "--theircall", "W2DEF",
@@ -1060,7 +1140,6 @@ IdentitySuite::testClientIdentityPersistsAcrossRuns()
 {
     // After the first run generates and persists the identity, a second run
     // with the same config home must reuse it (no new identity generated).
-    const TempKeyFile key(dqvn::crypto::Ed25519KeyPair::generate().private_key());
     const TempConfigHome home;
     const std::string config_path = home.path() + "/dqvn/config.jsonc";
 

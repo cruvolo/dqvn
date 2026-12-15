@@ -39,7 +39,7 @@ because they are easy to mistake for blockers.
 | `lib/src/crypto/Ed25519KeyPair.cpp:87` | "raw public key must be 32 bytes" length check |
 | `lib/src/crypto/Ed25519KeyPair.cpp:145` | `bits()` returns the literal `256` |
 | `lib/include/crypto/Ed25519KeyPair.h` | ~5 comments asserting the 32-byte raw form |
-| `client/src/dqvn-client.cpp:128,183-191` | `--keyfile` is a raw 32-byte key; constructs `Ed25519KeyPair` |
+| `lib/src/CallsignKeyStore.cpp` | `generate_callsign_keypair()` constructs `Ed25519KeyPair` for the client's callsign signing keys |
 
 That is **~6 code sites**, and all but the two client-CLI sites live *inside the Ed25519 subclass*.
 A new subclass does not touch any of them.
@@ -104,7 +104,10 @@ The remainder of task 33's sweep:
 
 - `lib/src/config/Config.cpp:47-50` - `generate_identity_keypair()` hardcodes
   `Ed25519KeyPair::generate()`.
-- `client/src/dqvn-client.cpp:191` - constructs `Ed25519KeyPair` from a raw key file.
+- `lib/src/CallsignKeyStore.cpp` - `generate_callsign_keypair()`, the store's only
+  concrete site: it loads keys through the algorithm-agnostic
+  `KeyPair::load_private_key_pem()` and holds them as `crypto::KeyPair`, so a new
+  algorithm reaches the store through the dispatcher and this one generator.
 
 ## 4. What a `P384KeyPair` subclass looks like
 
@@ -184,11 +187,16 @@ no `keyAlgorithm` field is strictly required (adding one would be tidier and sel
 works unchanged, though a key-algorithm change on an existing id would look like a TOFU violation -
 the same caveat `docs/post-quantum-crypto.md` section 6.5 raises.
 
-### 5.5 `client --keyfile`
+### 5.5 Client callsign signing keys
 
-A documented POC-compatible raw-32-byte format (`client/src/dqvn-client.cpp:128,183`).  P-384 has no
-such form, so this path needs a PEM input or a new option, and `dqvn-client.cpp:191` must stop
-constructing `Ed25519KeyPair` concretely.
+`client/src/dqvn-client.cpp` no longer names a key at all: `test-submission` takes the
+key for `--mycall` from the callsign key store (`dqvn::CallsignKeyStore`,
+`lib/src/CallsignKeyStore.cpp`), which reads and writes PEM and hands the key out
+as `std::shared_ptr<const crypto::KeyPair>`.  The raw-32-byte `--keyfile` option
+is gone (gh issue #52).  The load already dispatches on the PEM's algorithm; what
+a `P384KeyPair` needs is a case in the dispatcher, a case in the store's
+`generate_callsign_keypair()`, and `crypto::kIdentityAlgorithm` widened (the
+store refuses any key that is not an identity key).
 
 ### 5.6 Unaffected
 
@@ -271,13 +279,13 @@ that signatures are variable-length and that a verifier must accept any valid le
 | `P384KeyPair` subclass + dispatcher cases | ~250-300 lines | Modeled on `RsaKeyPair`; pin the curve (3.2) |
 | Identity gate: `kIdentityAlgorithm` to predicate | ~60 lines | 7 sites + 7 strings; half-done by task 33 |
 | `evp_sign`/`evp_verify` gain a pctx | ~20 lines | Required only for `nonce-type` (6.1) |
-| Config generation + client `--keyfile` | ~40 lines | The last concrete Ed25519 sites |
+| Config generation + the callsign key store's generator | ~40 lines | The last concrete Ed25519 sites |
 | `protocol.md`: allow P-384 | doc | Pin the fingerprint encoding above all (5.1) |
 | Cache parsed key per connection (task 34) | pre-existing | Dominates P-384's ~1-3 ms verify anyway |
 
 Files touched: `lib/src/crypto/P384KeyPair.{h,cpp}` (new), `lib/src/crypto/Makefile`,
 `lib/src/crypto/KeyPair.{h,cpp}`, `lib/src/Message.cpp`, `lib/src/config/Config.cpp`,
-`client/src/dqvn-client.cpp`, `lib/src/EstablishedMessageHandler.cpp`,
+`lib/src/CallsignKeyStore.cpp`, `lib/src/EstablishedMessageHandler.cpp`,
 `lib/src/OutboundConnectionManager.cpp`, `node/src/PeerConnection.cpp`, `protocol.md`.
 
 ## 8. Recommendation
