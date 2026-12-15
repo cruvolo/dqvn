@@ -80,6 +80,44 @@ namespace dqvn
             return "";
         }
 
+        // The four hexadecimal digits that name the directories a key file is
+        // nested under: the top 16 bits of the fingerprint's digest, most
+        // significant nibble first, so a digest beginning 0xa1, 0xb2 gives
+        // "a1b2" and a file under "a/1/b/2".  Lowercase, as every hexadecimal
+        // rendering in this codebase is.  `fingerprint` must already have passed
+        // fingerprint_shape_detail(), which is what makes the decode here
+        // succeed; the digest is 32 bytes by that check, so there are always four
+        // digits and the shift below never reads past the end.
+        std::string
+        fingerprint_nesting_hex(const std::string& fingerprint)
+        {
+            const std::vector<uint8_t> bytes =
+                crypto::KeyPair::fingerprint_bytes_from_wire(fingerprint);
+            static const char kHexDigits[] = "0123456789abcdef";
+
+            std::string hex;
+            hex.reserve(4);
+            for (std::size_t i = 0; i < 2; ++i) {
+                hex += kHexDigits[(bytes[i] >> 4) & 0x0f];
+                hex += kHexDigits[bytes[i] & 0x0f];
+            }
+            return hex;
+        }
+
+        // Throw std::invalid_argument when `fingerprint` is not a fingerprint a
+        // key can be stored under, naming why.  This is the one place that check
+        // is applied on the path-building side, so the file name and the
+        // directories above it are held to the same rule.
+        void
+        require_fingerprint(const std::string& fingerprint)
+        {
+            const std::string detail = fingerprint_shape_detail(fingerprint);
+            if (!detail.empty()) {
+                throw std::invalid_argument("CallsignPubKeyStore: " + detail
+                                            + ", so there is no name to store a key under");
+            }
+        }
+
         // The key `pem` holds, when it is a callsign signing key whose computed
         // fingerprint is `fingerprint`.  That is the DQ8 check as it applies to
         // this message type: the PEM parses as a public key, its algorithm is an
@@ -186,12 +224,7 @@ namespace dqvn
     std::string
     CallsignPubKeyStore::key_file_name(const std::string& fingerprint)
     {
-        const std::string detail = fingerprint_shape_detail(fingerprint);
-        if (!detail.empty()) {
-            throw std::invalid_argument(
-                "CallsignPubKeyStore: " + detail
-                + ", so there is no name to store a key under");
-        }
+        require_fingerprint(fingerprint);
 
         // The fingerprint is the name, with the form the file holds as its
         // extension (see the class comment on why it is used as it is).
@@ -199,9 +232,26 @@ namespace dqvn
     }
 
     std::string
+    CallsignPubKeyStore::key_relative_path(const std::string& fingerprint)
+    {
+        // key_file_name() is what validates the fingerprint, so the rejection of
+        // a value that is not one comes from there, once, for the file and for
+        // the directories above it.
+        const std::string name = key_file_name(fingerprint);
+
+        // One directory per hexadecimal digit of the fingerprint's top 16 bits,
+        // then the file named for the whole fingerprint.  std::filesystem::path
+        // is what puts the right separator between them on each platform.
+        std::filesystem::path relative;
+        for (const char digit : fingerprint_nesting_hex(fingerprint))
+            relative /= std::string(1, digit);
+        return (relative / name).string();
+    }
+
+    std::string
     CallsignPubKeyStore::key_path(const std::string& fingerprint) const
     {
-        return (std::filesystem::path(dir_) / key_file_name(fingerprint)).string();
+        return (std::filesystem::path(dir_) / key_relative_path(fingerprint)).string();
     }
 
     std::optional<std::string>
@@ -320,21 +370,28 @@ namespace dqvn
         // wire PEM and this one are byte-identical for the keys the client
         // publishes, and equal as keys in every other case).
         const std::string pem = key->public_key_pem();
+        const std::string path = key_path(fingerprint);
+        const std::string parent =
+            std::filesystem::path(path).parent_path().string();
 
         const Platform& platform = Platform::instance();
         try {
-            // 0755: a callsign signing key is public material, so the directory
-            // needs no more than the ordinary mode.
-            platform.create_directories(dir_);
+            // 0755: a callsign signing key is public material, so neither the
+            // store directory nor the four directories the file is nested under
+            // needs more than the ordinary mode.  The atomic write below creates
+            // the chain itself; creating it here names the policy for the whole
+            // path and reports a directory that cannot be made as itself rather
+            // than as a write failure.
+            platform.create_directories(parent);
         } catch (const std::exception& e) {
             throw std::runtime_error("CallsignPubKeyStore: cannot create the key directory "
-                                     + dir_ + ": " + e.what());
+                                     + parent + ": " + e.what());
         }
         try {
-            platform.write_file_atomic(key_path(fingerprint), pem);
+            platform.write_file_atomic(path, pem);
         } catch (const std::exception& e) {
             throw std::runtime_error("CallsignPubKeyStore: cannot write the callsign signing "
-                                     "key " + key_path(fingerprint) + ": " + e.what());
+                                     "key " + path + ": " + e.what());
         }
 
         // The atomic write creates the file owner-only (0600; on Windows, a
@@ -348,8 +405,8 @@ namespace dqvn
         // is what the hash store's bucket files carry as well.  A failure here
         // leaves a key the node holds and can use, only one the operator has to
         // chmod to read, so it is reported rather than made fatal.
-        if (!platform.make_file_public(key_path(fingerprint))) {
-            Log::warn() << "CallsignPubKeyStore: cannot make " << key_path(fingerprint)
+        if (!platform.make_file_public(path)) {
+            Log::warn() << "CallsignPubKeyStore: cannot make " << path
                         << " readable by others (a callsign signing key is public material)";
         }
 

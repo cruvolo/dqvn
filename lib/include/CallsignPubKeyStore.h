@@ -16,9 +16,10 @@ namespace dqvn
 {
     // The node's store of callsign signing keys: a key's fingerprint maps to the
     // public-key PEM published under it.  It is held in memory, bounded, and kept
-    // on disk as one PEM file per fingerprint, under "node-callsignPubKeys" in
-    // the platform configuration directory (so ~/.config/dqvn/node-callsignPubKeys
-    // on Linux).
+    // on disk as one PEM file per fingerprint, in directories nested under
+    // "node-callsignPubKeys" in the platform configuration directory (so
+    // ~/.config/dqvn/node-callsignPubKeys on Linux), four levels deep and named
+    // by the fingerprint's leading bits.
     //
     // A callsign signing key is not an identity key: it is the key a station
     // signs its QSO submissions with, and a qsoSubmission_v1 names it only by its
@@ -54,6 +55,23 @@ namespace dqvn
     // is refused rather than transformed, since it has no file it could be stored
     // in.
     //
+    // Key files are not kept in one flat directory, because a public network's
+    // keys are numbered in the millions and a directory that large is slow to
+    // read, slow to back up, and hard on some filesystems.  Each file is four
+    // directories deep instead, one hexadecimal digit of the fingerprint per
+    // level: the top 16 bits of the digest, most significant nibble first, so a
+    // digest whose first two bytes are 0xa1 0xb2 puts the file at
+    // "a/1/b/2/<fingerprint>.pem" under the store directory.  Sixteen entries
+    // share the deepest directory and at most sixteen subdirectories share each
+    // one above it, so a lookup is four directory steps whatever the store holds,
+    // and a subtree is a unit an operator can move, back up or delete on its own.
+    // The nesting is derived from the fingerprint alone, so it costs no index and
+    // no state: anyone holding a key file can recompute where it belongs from the
+    // key inside it.  The level names come from the fingerprint's leading 16
+    // bits, but the file is named for the whole fingerprint, so the naming is
+    // unambiguous within a directory and each file is still identified by the one
+    // value a message names.
+    //
     // A key is validated on insert, which is the DQ8 check as it applies to this
     // message type: the PEM must parse as a public key, its algorithm must be an
     // identity algorithm (crypto::kIdentityAlgorithm; the algorithm-agnostic
@@ -63,7 +81,8 @@ namespace dqvn
     // of those is not stored, in memory or on disk, and the failure is reported
     // to the caller.  The PEM written to disk is the key re-rendered by
     // crypto::KeyPair::public_key_pem(), so the store holds one fixed rendering of
-    // a key rather than whatever spelling a peer happened to send.
+    // a key rather than whatever spelling a peer happened to send, and the
+    // directories the file belongs in are created with it.
     //
     // A lookup that misses in memory reads the file, and loads it through the same
     // checks.  A file that cannot be read, or that holds something other than the
@@ -104,7 +123,7 @@ namespace dqvn
         // also the value node.callsignPubKeyCacheSize takes in the shipped
         // config-default.jsonc; a test pins the two together.  An entry is the
         // fingerprint, the PEM and the map overhead, on the order of 300 bytes,
-        // so the default bound is a little over a megabyte of memory.
+        // so the default bound is a few tens of kilobytes of memory.
         static constexpr std::size_t kDefaultCapacity = 128;
 
         // The store directory a default configuration uses: "node-callsignPubKeys"
@@ -135,15 +154,23 @@ namespace dqvn
         // entries at once; the keys themselves stay on disk, so nothing is lost.
         void set_capacity(std::size_t capacity);
 
-        // The name of `fingerprint`'s key file in the store directory: the
+        // The name of `fingerprint`'s key file in the store: the whole
         // fingerprint with the ".pem" extension of the form it holds.  Throws
-        // std::invalid_argument when `fingerprint` is not the URL-safe base64 of a
-        // 32-byte digest, since there is no name such a value could be stored
+        // std::invalid_argument when `fingerprint` is not the URL-safe base64 of
+        // a 32-byte digest, since there is no name such a value could be stored
         // under (and a name built from it could escape the store directory).
         static std::string key_file_name(const std::string& fingerprint);
 
-        // The full path of `fingerprint`'s key file.  Throws as key_file_name()
-        // does.
+        // The path of `fingerprint`'s key file relative to the store directory:
+        // the four directories the fingerprint's top 16 bits name, one
+        // hexadecimal digit each and most significant first, then the file
+        // named for the whole fingerprint.  A digest whose first two bytes are
+        // 0xa1 0xb2 gives "a/1/b/2/<fingerprint>.pem".  Throws as
+        // key_file_name() does.
+        static std::string key_relative_path(const std::string& fingerprint);
+
+        // The full path of `fingerprint`'s key file: directory() with the
+        // relative path above under it.  Throws as key_file_name() does.
         std::string key_path(const std::string& fingerprint) const;
 
         // The public-key PEM held for `fingerprint`, or an empty optional when the

@@ -50,12 +50,38 @@ namespace
         std::string pem;
         std::string fingerprint;
 
-        // The path the store must hold this key at, given a store directory.
-        fs::path path_in(const fs::path& dir) const
-        {
-            return dir / (fingerprint + ".pem");
-        }
+        // The path the store must hold this key at, given a store directory
+        // (see nested_key_path()).
+        fs::path path_in(const fs::path& dir) const;
     };
+
+    fs::path nested_key_path(const fs::path& dir, const std::string& fingerprint);
+
+    fs::path
+    GeneratedKey::path_in(const fs::path& dir) const
+    {
+        return nested_key_path(dir, fingerprint);
+    }
+
+    // Where a key file belongs, derived here from the fingerprint by the rule the
+    // class comment states -- the top 16 bits of the digest, one hexadecimal
+    // digit per directory, most significant nibble first, then the file named
+    // for the whole fingerprint -- so that a test's expectation is not the code
+    // under test's own answer.
+    fs::path
+    nested_key_path(const fs::path& dir, const std::string& fingerprint)
+    {
+        const std::vector<uint8_t> digest = dqvn::Base64::decode(fingerprint);
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(32), digest.size());
+
+        static const char kHexDigits[] = "0123456789abcdef";
+        fs::path path = dir;
+        for (std::size_t i = 0; i < 2; ++i) {
+            path /= std::string(1, kHexDigits[(digest[i] >> 4) & 0x0f]);
+            path /= std::string(1, kHexDigits[digest[i] & 0x0f]);
+        }
+        return path / (fingerprint + ".pem");
+    }
 
     GeneratedKey
     generated_key()
@@ -131,6 +157,10 @@ namespace
     void
     write_text(const fs::path& path, const std::string& text)
     {
+        // Key files are nested, so a test that plants one has to create the
+        // directories its path runs through first.
+        if (!path.parent_path().empty())
+            fs::create_directories(path.parent_path());
         std::ofstream out(path);
         out << text;
     }
@@ -149,6 +179,7 @@ class CallsignPubKeyStoreSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(CallsignPubKeyStoreSuite);
     CPPUNIT_TEST(testKeyFileNameIsTheFingerprintWithAPemExtension);
     CPPUNIT_TEST(testKeyFileNameRejectsANonFingerprint);
+    CPPUNIT_TEST(testKeyPathNestsByTheTopSixteenBits);
     CPPUNIT_TEST(testKeyPathUsesTheStoreDirectory);
     CPPUNIT_TEST(testEmptyDirectoryRejected);
     CPPUNIT_TEST(testDefaultDirectoryIsNodeCallsignPubKeys);
@@ -178,6 +209,7 @@ class CallsignPubKeyStoreSuite : public CppUnit::TestFixture
 public:
     void testKeyFileNameIsTheFingerprintWithAPemExtension();
     void testKeyFileNameRejectsANonFingerprint();
+    void testKeyPathNestsByTheTopSixteenBits();
     void testKeyPathUsesTheStoreDirectory();
     void testEmptyDirectoryRejected();
     void testDefaultDirectoryIsNodeCallsignPubKeys();
@@ -274,9 +306,90 @@ CallsignPubKeyStoreSuite::testKeyPathUsesTheStoreDirectory()
     const GeneratedKey key = generated_key();
     const dqvn::CallsignPubKeyStore store("/srv/keys");
     CPPUNIT_ASSERT_EQUAL(std::string("/srv/keys"), store.directory());
-    CPPUNIT_ASSERT_EQUAL((fs::path("/srv/keys") / (key.fingerprint + ".pem")).string(),
+    // The store directory is the root of the nested path, and the path under it
+    // is the one the layout rule gives.
+    CPPUNIT_ASSERT_EQUAL(nested_key_path("/srv/keys", key.fingerprint).string(),
                          store.key_path(key.fingerprint));
+    CPPUNIT_ASSERT_EQUAL(
+        (fs::path("/srv/keys") / dqvn::CallsignPubKeyStore::key_relative_path(
+             key.fingerprint)).string(),
+        store.key_path(key.fingerprint));
     CPPUNIT_ASSERT_THROW(store.key_path("not-a-fingerprint"), std::invalid_argument);
+}
+
+// The layout itself: four directories named by the top 16 bits of the
+// fingerprint's digest, one hexadecimal digit per level and most significant
+// nibble first, with the file named for the whole fingerprint inside the last
+// one.  The expectations here are written out rather than derived, so a change
+// to the order of the nibbles, to which end of the digest they come from, or to
+// the number of levels fails here instead of quietly moving every file.
+void
+CallsignPubKeyStoreSuite::testKeyPathNestsByTheTopSixteenBits()
+{
+    // A digest whose first two bytes are 0xa1 0xb2 and whose last two are 0xc3
+    // 0xd4: the first pair must name the directories and the second must not.
+    std::vector<uint8_t> digest(32, 0x00);
+    digest[0] = 0xa1;
+    digest[1] = 0xb2;
+    digest[30] = 0xc3;
+    digest[31] = 0xd4;
+    const std::string fingerprint = dqvn::Base64::encode_urlsafe(digest);
+    const fs::path expected = fs::path("a") / "1" / "b" / "2" / (fingerprint + ".pem");
+
+    CPPUNIT_ASSERT_EQUAL(expected.string(),
+                         dqvn::CallsignPubKeyStore::key_relative_path(fingerprint));
+    CPPUNIT_ASSERT_EQUAL(fingerprint + ".pem",
+                         dqvn::CallsignPubKeyStore::key_file_name(fingerprint));
+    CPPUNIT_ASSERT_EQUAL((fs::path("/srv/keys") / expected).string(),
+                         dqvn::CallsignPubKeyStore("/srv/keys").key_path(fingerprint));
+    // Relative: naming no directory above the store.
+    CPPUNIT_ASSERT(fs::path(dqvn::CallsignPubKeyStore::key_relative_path(fingerprint))
+                       .is_relative());
+
+    // A leading zero nibble is a directory name and not something to drop: the
+    // four digits are always there.
+    std::vector<uint8_t> leading_zero(32, 0x00);
+    leading_zero[0] = 0x0a;
+    leading_zero[1] = 0xbc;
+    const std::string zero_fp = dqvn::Base64::encode_urlsafe(leading_zero);
+    CPPUNIT_ASSERT_EQUAL(
+        (fs::path("0") / "a" / "b" / "c" / (zero_fp + ".pem")).string(),
+        dqvn::CallsignPubKeyStore::key_relative_path(zero_fp));
+
+    // The extremes, where every digit is the same and the nesting is the widest
+    // and the narrowest a level can be.
+    const std::string ones_fp =
+        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0xff));
+    CPPUNIT_ASSERT_EQUAL(
+        (fs::path("f") / "f" / "f" / "f" / (ones_fp + ".pem")).string(),
+        dqvn::CallsignPubKeyStore::key_relative_path(ones_fp));
+    const std::string zeros_fp =
+        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0x00));
+    CPPUNIT_ASSERT_EQUAL(
+        (fs::path("0") / "0" / "0" / "0" / (zeros_fp + ".pem")).string(),
+        dqvn::CallsignPubKeyStore::key_relative_path(zeros_fp));
+
+    CPPUNIT_ASSERT_THROW(dqvn::CallsignPubKeyStore::key_relative_path("not-a-fingerprint"),
+                         std::invalid_argument);
+
+    // And on disk: a stored key is created inside that chain, and the store
+    // directory itself holds directories rather than any key file.
+    dqvn_test::TempDir scratch("dqvn-pubkeys-");
+    const fs::path dir = scratch.path() / "keys";
+    const GeneratedKey key = generated_key();
+    dqvn::CallsignPubKeyStore store(dir.string());
+    CPPUNIT_ASSERT(store.add(key.fingerprint, key.pem));
+    CPPUNIT_ASSERT(fs::exists(nested_key_path(dir, key.fingerprint)));
+    CPPUNIT_ASSERT(fs::is_regular_file(nested_key_path(dir, key.fingerprint)));
+
+    std::size_t top_level = 0;
+    for (const fs::directory_entry& entry : fs::directory_iterator(dir)) {
+        CPPUNIT_ASSERT(entry.is_directory());
+        ++top_level;
+    }
+    // One key contributes exactly one top-level directory: the first nibble of
+    // its digest.
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), top_level);
 }
 
 void
@@ -734,13 +847,15 @@ CallsignPubKeyStoreSuite::testStoredPemIsTheCanonicalRendering()
     CPPUNIT_ASSERT(store.add(key.fingerprint, crlf));
 
     // One file, holding the canonical rendering of the key: the CRLF spelling
-    // parsed to the same key and was not written verbatim.
+    // parsed to the same key and was not written verbatim, and the second
+    // spelling did not become a second file under another nesting.
     CPPUNIT_ASSERT_EQUAL(key.pem, read_text(key.path_in(dir)));
     CPPUNIT_ASSERT_EQUAL(key.pem, *store.find(key.fingerprint));
     std::size_t files = 0;
-    for (const fs::directory_entry& entry : fs::directory_iterator(dir)) {
-        CPPUNIT_ASSERT(entry.is_regular_file());
-        ++files;
+    for (const fs::directory_entry& entry :
+         fs::recursive_directory_iterator(dir)) {
+        if (entry.is_regular_file())
+            ++files;
     }
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), files);
 }
@@ -816,10 +931,22 @@ CallsignPubKeyStoreSuite::testKeyFileIsReadableByOthers()
     if (dqvn_test::has_posix_file_modes())
         CPPUNIT_ASSERT_EQUAL(0644UL, dqvn_test::file_mode_bits(key.path_in(dir)));
 
-    // The store's directory is the ordinary 0755, so the name of the key can be
-    // listed by whoever may read it.
-    if (dqvn_test::has_posix_file_modes())
-        CPPUNIT_ASSERT_EQUAL(0755UL, dqvn_test::file_mode_bits(dir));
+    // The directory the file is in, and the four above it up to the store
+    // directory, are the ordinary 0755: the chain can be traversed and listed by
+    // whoever may read the key.
+    if (dqvn_test::has_posix_file_modes()) {
+        fs::path level = key.path_in(dir).parent_path();
+        std::size_t levels = 0;
+        while (!level.empty()) {
+            CPPUNIT_ASSERT_EQUAL(0755UL, dqvn_test::file_mode_bits(level));
+            ++levels;
+            if (level == dir)
+                break;
+            level = level.parent_path();
+        }
+        // Four directories named by the fingerprint and the store directory.
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(5), levels);
+    }
 }
 
 // A key file narrowed after it was written -- by an operator, or by an earlier
