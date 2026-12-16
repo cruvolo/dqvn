@@ -314,6 +314,11 @@ namespace dqvn
     class HashTree
     {
     public:
+        // The storage format this build implements, as `meta.dqvn` carries it
+        // (7).  It is reported by the `info` control command and refused by
+        // open() when a store names another one.
+        static constexpr uint32_t kFormatVersion = 1;
+
         // Geometry (5.1, 5.2).  The depth is fixed for storage format version
         // 1: the tree has one leaf per 16-bit bucket, and 2^17 - 1 values in
         // all (levels 0 to 15 are interior nodes and level 16 is the leaves).
@@ -371,12 +376,12 @@ namespace dqvn
         // process holds `writer.lock` (19.1), or a file of the store cannot be
         // read or written.
         //
-        // The store takes the single-writer lock for as long as it is open and
-        // keeps it until it is destroyed; releasing it while the node is
-        // quiesced for an export is the control channel's work (22.1, T17), and
-        // `cfg` supplies the settings the store reads: `node.maxEntriesPerBucket`
-        // (11), `node.checkpointJournalMiB` and `node.checkpointIntervalSec`
-        // (8.2, DQ18), `node.compactionThreshold` and `node.maxBucketBytes`
+        // The store takes the single-writer lock when it is opened and keeps it
+        // until it is quiesced for an export or destroyed; quiesce() releases it
+        // and resume() takes it again (22.1).  `cfg` supplies the settings the
+        // store reads: `node.maxEntriesPerBucket` (11),
+        // `node.checkpointJournalMiB` and `node.checkpointIntervalSec` (8.2,
+        // DQ18), `node.compactionThreshold` and `node.maxBucketBytes`
         // (16.5), and the two space bounds `node.storeMinFreeMiB` and
         // `node.storeMaxMiB` (7.3, 16.6).
         //
@@ -1066,6 +1071,30 @@ namespace dqvn
         // batch; the checkpoint cadence is expressed in it.
         uint64_t journal_bytes() const { return journal_bytes_; }
 
+        // Stop writing for an export (22.1, T27): flush the staged batch, take
+        // a checkpoint, close the journal and release `writer.lock`, so the
+        // operator's copy sees one consistent snapshot and a second process can
+        // take the lock.  Every mutating operation is refused with
+        // ProtocolException(ERR_STORE_PAUSED) until resume(); the read paths
+        // keep working.  A throw from the checkpoint or the unlock leaves the
+        // store active and still holding the lock, so a failed quiesce is not
+        // reported as one.
+        void quiesce();
+
+        // Start writing again after quiesce(): reacquire `writer.lock`, reopen
+        // the journal, and accept mutations.  Throws std::runtime_error and
+        // stays quiesced when the lock is held by another process (the export
+        // tool has not finished) or when the journal is not empty (another
+        // process wrote to the store while it was stopped); the operator's
+        // tool reports the former, and the latter is the case the released
+        // lock is meant to make impossible.
+        void resume();
+
+        // Whether the store is stopped for an export (22.1).  StoreControl keeps
+        // the node's own view of the same handshake, and the info command
+        // reports this one.
+        bool is_quiesced() const { return quiesced_; }
+
         // What an operator command reports about the store (17, T27's
         // diagnostics).  It is built from the metadata array and never reads a
         // bucket file, so it is cheap; `records` counts entries, which is three
@@ -1193,6 +1222,12 @@ namespace dqvn
             kPastByteCap,     // the store's own on-disk size is at or past node.storeMaxMiB
         };
 
+        // The stable token a control command or a diagnostic line reports for
+        // a space state: "ok", "belowFreeFloor" or "pastByteCap".  It is not
+        // prose, because a script reads the info result and a log line must
+        // not change its spelling when someone edits a sentence.
+        static const char* space_state_token(SpaceState state);
+
         // What the last check measured, and what it compared against.  Kept so
         // that the refusal text, the log lines and an operator command all
         // report one set of numbers rather than each taking its own measurement.
@@ -1257,6 +1292,12 @@ namespace dqvn
 
     private:
         explicit HashTree(const std::string& store_root);
+
+        // Refuse a mutating operation while the store is quiesced for an
+        // export (22.1): a caller that did not go through the control channel
+        // still cannot write a store whose lock is released and whose journal
+        // is closed.  `operation` names the call in the refusal text.
+        void require_active(const char* operation) const;
 
         // Read a bucket file into memory: its header, its entries, and the two
         // lengths the baseline check needs (the committed length through the
@@ -1639,14 +1680,19 @@ namespace dqvn
         std::vector<BucketMeta> meta_; // kBucketCount rows (8.1), indexed by bucket id
 
         // The single-writer lock of 19.1, held from open() until the store is
-        // destroyed, so a second process fails to open the store rather than
-        // writing to it.
+        // quiesced for an export or destroyed, so a second process fails to
+        // open the store rather than writing to it.
         std::unique_ptr<PlatformFile> writer_lock_;
 
-        // The journal (8.2), open for the life of the store: one handle that
+        // The journal (8.2), open while the store is active: one handle that
         // appends the committed batches, truncates at a checkpoint and is read
-        // back at a start.
+        // back at a start.  quiesce() closes it after the checkpoint, and
+        // resume() opens it again.
         std::unique_ptr<PlatformFile> journal_;
+
+        // True between quiesce() and resume(): the store is stopped for an
+        // export, the journal handle is closed and writer.lock is released.
+        bool quiesced_ = false;
 
         // A committed batch's journal records, as the bytes flush() writes in
         // one append, and the epoch they carry.  Records are staged as each

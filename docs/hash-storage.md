@@ -1871,6 +1871,19 @@ public:
     uint64_t epoch() const;              // the last committed batch's counter (8.2)
     uint64_t journal_bytes() const;      // what a restart would replay (8.2)
 
+    // The export handshake of 22.1. quiesce() flushes, checkpoints, closes the
+    // journal and releases writer.lock; every mutating call then throws
+    // ProtocolException(ERR_STORE_PAUSED) and the read paths keep answering.
+    // resume() takes the lock back and reopens the journal, and throws while
+    // staying quiesced if the lock is held or the journal is not empty.
+    void quiesce();
+    void resume();
+    bool is_quiesced() const;
+
+    static constexpr uint32_t kFormatVersion = 1;   // what meta.dqvn carries (7)
+    static constexpr unsigned kDepth = 16;          // the geometry of 5.1
+    static constexpr uint32_t kBucketCount = 1u << kDepth;
+
     // 1-5: the requested minimum.
     LookupResult lookup(const Hash256& matchHash);
     bool contains(const Hash256& matchHash);
@@ -1925,6 +1938,8 @@ public:
     SpaceState check_space();             // measure both bounds, log a transition, answer
     const SpaceReport& space_report() const;   // what the last check measured
     uint64_t store_bytes() const;         // the store's own on-disk size, what the cap bounds
+    static const char* space_state_token(SpaceState state);
+                                          // "ok", "belowFreeFloor" or "pastByteCap"
 };
 
 // The periodic re-check of those bounds, on the node's io_context (lib/include/StoreSpaceGuard.h):

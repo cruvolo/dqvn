@@ -575,7 +575,6 @@ namespace
     // takes a shard (8.2).
     constexpr char kMetaMagic[] = "DQVNMETA";
     constexpr std::size_t kMetaMagicLength = 8;
-    constexpr uint32_t kFormatVersion = 1;
     constexpr std::size_t kMetaSize = kMetaMagicLength + 4 + 4 + 8;
 
     uint32_t
@@ -1006,7 +1005,7 @@ namespace
         const std::uint64_t created = static_cast<std::uint64_t>(dqvn::now());
         std::vector<uint8_t> bytes;
         bytes.insert(bytes.end(), kMetaMagic, kMetaMagic + kMetaMagicLength);
-        append_be32(bytes, kFormatVersion);
+        append_be32(bytes, dqvn::HashTree::kFormatVersion);
         append_be32(bytes, dqvn::HashTree::kDepth);
         append_be64(bytes, created);
 
@@ -1030,7 +1029,7 @@ namespace
         dqvn::Log::debug() << "HashTree: wrote " << text.size() << " bytes to "
                            << temp.string() << " and renamed it over " << path.string();
         dqvn::Log::info() << "HashTree: created " << path.string() << " (format "
-                          << kFormatVersion << ", depth " << dqvn::HashTree::kDepth
+                          << dqvn::HashTree::kFormatVersion << ", depth " << dqvn::HashTree::kDepth
                           << ", created " << created << ")";
     }
 
@@ -1079,11 +1078,11 @@ namespace
         }
 
         const uint32_t version = read_be32(text, kMetaMagicLength);
-        if (version != kFormatVersion) {
+        if (version != dqvn::HashTree::kFormatVersion) {
             throw std::runtime_error(
                 "HashTree: " + path.string() + " is storage format version " +
                 std::to_string(version) + ", this build implements version " +
-                std::to_string(kFormatVersion));
+                std::to_string(dqvn::HashTree::kFormatVersion));
         }
 
         const uint32_t depth = read_be32(text, kMetaMagicLength + 4);
@@ -2270,6 +2269,17 @@ HashTree::scan(const Hash256& match_hash, const char* operation, bool collect) c
 }
 
 void
+HashTree::require_active(const char* operation) const
+{
+    if (!quiesced_)
+        return;
+    throw ProtocolException(
+        ERR_STORE_PAUSED,
+        std::string("HashTree::") + operation + ": the store at " + store_root_ +
+            " is quiesced for an export and refuses writes until it is resumed");
+}
+
+void
 HashTree::insert(const Entry& entry, InsertOutcome& outcome)
 {
     insert_or_append(entry, outcome);
@@ -2299,6 +2309,8 @@ HashTree::is_storable(const Entry& entry)
 void
 HashTree::insert_or_append(const Entry& entry, InsertOutcome& outcome)
 {
+    require_active("insert_or_append");
+
     // A submission for another shard is the node's to relay, not this store's to
     // hold (14.3, DQ17), so the single-entry path refuses it rather than storing
     // it in a root that does not serve it.  The batch path reports the same
@@ -2360,6 +2372,8 @@ void
 HashTree::insert_batch(const std::vector<Entry>& entries,
                        std::vector<InsertOutcome>& outcomes)
 {
+    require_active("insert_batch");
+
     // The store's own bounds (7.3, 16.6) come first, because they are the one
     // condition that is about the store rather than about any entry in it, and
     // before the outcomes are sized: a refused batch has no outcome per entry
@@ -3005,6 +3019,7 @@ HashTree::refit_table(unsigned root_depth, uint16_t shard_value, const char* ope
 void
 HashTree::move_to_root_depth(uint8_t new_root_depth, uint16_t new_shard_value)
 {
+    require_active("move_to_root_depth");
     check_shard_mask(new_root_depth, shard_mask_of(new_root_depth), new_shard_value,
                      "move_to_root_depth");
 
@@ -3233,6 +3248,7 @@ HashTree::export_shard(const std::string& dest_root, const ShardMask& shard)
 void
 HashTree::import_store(const std::string& src_root)
 {
+    require_active("import_store");
     if (src_root.empty())
         throw std::invalid_argument("HashTree::import_store: the source root is empty");
     const std::filesystem::path src(src_root);
@@ -3445,6 +3461,7 @@ HashTree::erase(const Hash256& match_hash,
                 const std::vector<Hash256>* entry_ids,
                 EvictReason reason)
 {
+    require_active("erase");
     const uint16_t bucket = bucket_of(match_hash);
     if (!in_shard(bucket)) {
         // A store removes only what it holds: a bucket outside its shard is not
@@ -3569,6 +3586,7 @@ HashTree::erase(const Hash256& match_hash,
 void
 HashTree::compact(const std::vector<uint16_t>& buckets)
 {
+    require_active("compact");
     for (uint16_t bucket : buckets) {
         if (!in_shard(bucket)) {
             Log::error() << "HashTree: " << store_root_ << ": refusing to compact bucket "
@@ -3868,6 +3886,14 @@ HashTree::stage_journal_record(uint16_t bucket,
 void
 HashTree::flush()
 {
+    if (quiesced_) {
+        // quiesce() flushed and checkpointed before it stopped the store, and
+        // every mutating entry point refuses while it is stopped, so there is
+        // no staged batch to write.
+        Log::debug() << "HashTree: " << store_root_
+                     << ": flush while quiesced: nothing to commit";
+        return;
+    }
     if (pending_journal_.empty()) {
         Log::trace() << "HashTree: " << store_root_ << ": nothing staged to commit";
     } else {
@@ -3913,6 +3939,13 @@ HashTree::checkpoint_if_due()
 void
 HashTree::checkpoint(bool force)
 {
+    if (quiesced_) {
+        // The checkpoint an export needs was taken by quiesce(), before the
+        // lock was released; a second one would write a file nobody asked for.
+        Log::debug() << "HashTree: " << store_root_
+                     << ": checkpoint while quiesced: the export's checkpoint stands";
+        return;
+    }
     if (!force) {
         // An empty journal and no dirty bucket mean there is nothing a
         // checkpoint would record, and writing one is a 2 MiB write for
@@ -3925,6 +3958,84 @@ HashTree::checkpoint(bool force)
         }
     }
     write_checkpoint();
+}
+
+void
+HashTree::quiesce()
+{
+    if (quiesced_) {
+        Log::debug() << "HashTree: " << store_root_ << ": already quiesced for an export";
+        return;
+    }
+
+    // The snapshot has to be complete before the lock is released, so the
+    // staged batch is committed and the table checkpointed first: the
+    // checkpoint fsyncs every dirty bucket, writes nodes.dqvn, and truncates
+    // the journal, which is what the operator's copy reads (22.1).
+    flush();
+    checkpoint();
+
+    // Only now may a second process touch the files.  The unlock comes before
+    // the journal handle is closed, so a failure here leaves the store active
+    // with a usable journal rather than half stopped.
+    writer_lock_->unlock();
+    journal_.reset();
+    quiesced_ = true;
+    Log::info() << "HashTree: " << store_root_ << ": quiesced for export at epoch " << epoch_
+                << ": checkpointed and released writer.lock";
+}
+
+void
+HashTree::resume()
+{
+    if (!quiesced_) {
+        Log::debug() << "HashTree: " << store_root_ << ": not quiesced, so nothing to resume";
+        return;
+    }
+
+    const std::filesystem::path lock_path =
+        std::filesystem::path(store_root_) / "writer.lock";
+    if (!writer_lock_->try_lock()) {
+        Log::error() << "HashTree: " << store_root_ << ": cannot resume: " << lock_path.string()
+                     << " is held by another process, so the export is still in progress";
+        throw std::runtime_error("HashTree: cannot resume the store at " + store_root_ +
+                                 ": another process holds " + lock_path.string() +
+                                 "; the store stays quiesced until the export finishes");
+    }
+
+    // The journal is opened after the lock, and a failure leaves the store
+    // quiesced with the lock held; a later resume takes the lock again (a
+    // second try_lock on this handle succeeds) and retries the open.
+    std::unique_ptr<PlatformFile> journal;
+    try {
+        journal = Platform::instance().open_for_append(
+            (std::filesystem::path(store_root_) / "journal.dqvn").string());
+    } catch (const std::exception& e) {
+        Log::error() << "HashTree: " << store_root_
+                     << ": cannot reopen journal.dqvn on resume: " << e.what();
+        writer_lock_->unlock();
+        throw;
+    }
+
+    // quiesce() truncated the journal after the checkpoint, so a non-empty one
+    // means another process wrote to the store while the lock was released.
+    // The in-memory table cannot describe that write, so the store stays
+    // stopped rather than resuming with a journal it would replay incorrectly.
+    const uint64_t length = journal->size();
+    if (length != 0) {
+        writer_lock_->unlock();
+        Log::error() << "HashTree: " << store_root_ << ": refusing to resume: journal.dqvn holds "
+                     << length << " bytes after the export, so another process wrote to the store";
+        throw std::runtime_error("HashTree: the journal of the store at " + store_root_ +
+                                 " holds " + std::to_string(length) +
+                                 " bytes after the export; another process wrote to it, so the "
+                                 "store stays quiesced");
+    }
+
+    journal_ = std::move(journal);
+    quiesced_ = false;
+    Log::info() << "HashTree: " << store_root_
+                << ": resumed: reacquired writer.lock and reopened the journal";
 }
 
 void
@@ -4750,6 +4861,20 @@ HashTree::check_space()
                  << report.min_free_bytes << " bytes, cap " << report.max_store_bytes
                  << " bytes: " << space_state_name(report.state);
     return report.state;
+}
+
+const char*
+HashTree::space_state_token(SpaceState state)
+{
+    switch (state) {
+    case SpaceState::kOk:
+        return "ok";
+    case SpaceState::kBelowFreeFloor:
+        return "belowFreeFloor";
+    case SpaceState::kPastByteCap:
+        return "pastByteCap";
+    }
+    return "unknown";
 }
 
 } // namespace dqvn

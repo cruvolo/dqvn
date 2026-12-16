@@ -175,10 +175,7 @@ namespace dqvn::node
             service_->quiesce();
 
         quiesced_ = true;
-        quiesce_deadline_.expires_after(quiesce_timeout_);
-        quiesce_deadline_.async_wait([this](const boost::system::error_code& error) {
-            on_quiesce_timeout(error);
-        });
+        arm_quiesce_deadline();
         Log::info() << "control channel: store quiesced for export; resumes "
                        "automatically in " << quiesce_timeout_.count()
                     << "s unless a resume arrives";
@@ -190,20 +187,25 @@ namespace dqvn::node
         if (!quiesced_)
             return;
 
+        // The store starts first.  A resume that cannot take writer.lock back
+        // or reopen the journal leaves the store stopped, and the operator is
+        // told the command failed rather than told the store is active; the
+        // quiesce deadline stays armed, so the safety net tries again.
+        if (service_)
+            service_->resume();
+
         quiesced_ = false;
         quiesce_deadline_.cancel();
-        try {
-            if (service_)
-                service_->resume();
-        } catch (const std::exception& e) {
-            // The store could not start writing again.  The node is not
-            // quiesced either way -- the export is over, or the operator asked
-            // for it -- so the failure is logged here rather than turned into
-            // a state the whole node has to carry.  Commands that reach the
-            // store report the fault themselves.
-            Log::error() << "control channel: resuming the store failed: " << e.what();
-        }
         Log::info() << "control channel: store resumed (" << reason << ")";
+    }
+
+    void
+    StoreControl::arm_quiesce_deadline()
+    {
+        quiesce_deadline_.expires_after(quiesce_timeout_);
+        quiesce_deadline_.async_wait([this](const boost::system::error_code& error) {
+            on_quiesce_timeout(error);
+        });
     }
 
     void
@@ -219,10 +221,25 @@ namespace dqvn::node
 
         // The safety net: the operator's tool died, or its copy failed, and no
         // resume is coming.  The store starts again rather than staying
-        // stopped until someone notices.
+        // stopped until someone notices.  A resume that fails -- the export
+        // tool is still holding writer.lock -- leaves the store quiesced and
+        // re-arms the deadline, so the retry is the safety net rather than a
+        // single attempt.
         Log::warn() << "control channel: no resume within "
                     << quiesce_timeout_.count()
                     << "s; resuming the store (the export did not complete)";
-        resume_store("quiesce timeout");
+        try {
+            resume_store("quiesce timeout");
+        } catch (const std::exception& e) {
+            Log::error() << "control channel: resuming the store after the quiesce "
+                            "timeout failed: " << e.what() << "; it stays quiesced and the "
+                            "resume will be retried in " << quiesce_timeout_.count() << "s";
+            arm_quiesce_deadline();
+        } catch (...) {
+            Log::error() << "control channel: resuming the store after the quiesce "
+                            "timeout failed (unknown exception type); it stays quiesced and "
+                            "the resume will be retried in " << quiesce_timeout_.count() << "s";
+            arm_quiesce_deadline();
+        }
     }
 }

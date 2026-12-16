@@ -985,18 +985,30 @@ connections), checkpoints on shutdown (including the signal path), and extends
 `dump_diagnostics()` with record count, bucket count/bytes, largest bucket,
 journal size, repaired tails, epoch and the store's space state
 (`HashTree::space_report()` and `store_bytes()`, so an operator sees the numbers
-the refusal cites).  What is already in place from T16b (gh issues #41 and #42)
-is the store itself: the node opens it before the control channel and the
-listener, arms the `StoreSpaceGuard` beside it -- the periodic re-check of the
-space bounds -- and logs its record count, size, free space and bounds at
-startup.  A store directory that cannot be opened is a fatal, legible startup
-failure, and the bounds make it so in two more cases: a store below
-`node.storeMinFreeMiB`, one at or past `node.storeMaxMiB`, and one another
-node already holds (`writer.lock`) each stop the node with the key, the
-shortfall and the log line rather than running without writing.  What T27 still
-owes is the rest: the `StoreService` that connects the store to the control
-channel's commands, the checkpoint on shutdown, and the `dump_diagnostics()`
-fields.
+the refusal cites).  -- DONE.  The store itself, its startup checks, the
+`StoreSpaceGuard` and the startup log landed with T16b (gh issues #41 and #42):
+the node opens it before the control channel and the listener, and a store
+directory that cannot be opened, one below `node.storeMinFreeMiB`, one at or
+past `node.storeMaxMiB`, and one another node already holds (`writer.lock`)
+each stop the node with the key, the shortfall and the log line rather than
+running without writing.
+
+T27 closed the rest.  `NodeStoreService::info` reports the store's format,
+geometry, record and bucket counts, largest bucket, journal bytes, epoch,
+repair counters and the last space check, reading no bucket file and omitting
+the shard depth (it is `ShardMask::depth()` from the mask).  `HashTree` gained
+`quiesce()`, `resume()` and `is_quiesced()`: quiesce flushes, checkpoints,
+closes the journal and releases `writer.lock`, every mutating entry point then
+refuses with `ERR_STORE_PAUSED`, and resume takes the lock back and reopens the
+journal, staying quiesced when the lock is held or the journal is not empty.
+`StoreControl` clears its state only on a successful resume and re-arms the
+timeout when one fails.  The node checkpoints after `io.run()` returns on
+every clean stop, the signal path included, and skips it for a store that is
+quiesced.  `dump_diagnostics()` gained the record, bucket, largest-bucket,
+journal, epoch, repair and space lines.  The submission handler stays with
+T25, through the generic application hook T43 added; the outbound half is
+T25/T32/T44 work.  The operator-facing write-up of `info` and the export
+handoff is T35's.
 
 T28 -- `node/tests/test_node_submission.cpp`, following the existing node test
 harness (`test_node_common.h`), with randomized ports and temp directories.

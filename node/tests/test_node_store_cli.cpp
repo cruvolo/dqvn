@@ -15,14 +15,14 @@
 // the node installs (its permission and its removal at shutdown), and the
 // tool's exit codes and output.
 //
-// The store's part of the channel is wired today for `verify` (T16c, 8.4):
-// the read-only consistency check reaches HashTree::verify() through the
-// channel, so these tests assert what it reports -- a clean store at both
-// depths, and a bucket file the node's table does not describe -- while the
-// commands that belong to T27 and T42 (info, compact) are still refused with
-// ERR_INTERNAL, which is the "not wired yet" case.  The quiesce commands belong
-// to the node, and the tests use them to check the state a later submission path
-// reads.
+// The store's part of the channel is wired for `info` and `verify` (T27, T16c):
+// `info` reports the store's format, geometry, counts and space state, and
+// `verify` is the read-only consistency check of 8.4.  The export/resume pair
+// stops the store, releasing writer.lock, and starts it again, so the tests
+// probe the lock itself as well as the reply; the submission path that reads
+// that state is T25's.  `compact` and the rest of the `store-*` vocabulary are
+// T42's and are still refused with ERR_INTERNAL, which is the "not wired yet"
+// case covered below.
 
 #include "test_node_common.h"
 
@@ -35,6 +35,9 @@
 #include <vector>
 
 #include <Base64.h>
+#include <Config.h>
+#include <HashTree.h>
+#include <Platform.h>
 
 #include <cppunit/extensions/HelperMacros.h>
 
@@ -142,6 +145,146 @@ namespace
         write_file((dir / (std::string(1, hex[3]) + ".dqvn")).string(),
                    header.dump() + "\n");
     }
+
+    // Whether the store's writer.lock is available to another process.  The
+    // node takes it for as long as its store is active and releases it while
+    // quiesced for an export (docs/hash-storage.md 19.1, 22.1), so this probes
+    // the state the export handshake produces rather than trusting a reply.
+    bool
+    writer_lock_is_free(const std::string& root)
+    {
+        std::unique_ptr<dqvn::PlatformFile> lock =
+            dqvn::Platform::instance().open_for_append(root + "/writer.lock");
+        const bool free = lock->try_lock();
+        if (free)
+            lock->unlock();
+        return free;
+    }
+
+    // The synthetic entry helpers below are the ones the store's own tests use
+    // (lib/tests/test_hash_tree_ops.cpp): a submission payload with the same
+    // base64 fields a real one carries, wrapped in a signed core with the same
+    // field set.  The store never verifies a signature, so the callsign
+    // signature and the ciphertext are opaque bytes here.
+    dqvn::Hash256
+    hash_in_bucket(std::uint16_t bucket, std::uint8_t tag)
+    {
+        std::vector<std::uint8_t> bytes(dqvn::Hash256::kSize, 0);
+        bytes[0] = static_cast<std::uint8_t>(bucket >> 8);
+        bytes[1] = static_cast<std::uint8_t>(bucket & 0xff);
+        bytes[2] = tag;
+        return dqvn::Hash256::from_bytes(bytes);
+    }
+
+    dqvn::Hash256
+    value_with_tag(std::uint8_t first, std::uint8_t tag)
+    {
+        std::vector<std::uint8_t> bytes(dqvn::Hash256::kSize, 0);
+        bytes[0] = first;
+        bytes[1] = tag;
+        return dqvn::Hash256::from_bytes(bytes);
+    }
+
+    dqvn::PayloadSignature
+    signature_with_tag(std::uint8_t tag)
+    {
+        dqvn::PayloadSignature signature{};
+        for (std::size_t i = 0; i < signature.size(); ++i)
+            signature[i] = static_cast<std::uint8_t>(tag + i);
+        return signature;
+    }
+
+    nlohmann::json
+    signed_core_of(const nlohmann::json& payload,
+                   std::uint64_t issued_at,
+                   const std::string& msg_id)
+    {
+        const std::string text = payload.dump();
+        nlohmann::json core;
+        core["msgId"] = msg_id;
+        core["msgType"] = "qsoSubmission_v1";
+        core["src"] = "C_testsender";
+        core["dest"] = "*";
+        core["issuedAt"] = static_cast<std::int64_t>(issued_at);
+        core["nonce"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(16, 0x5a));
+        core["payload"] = dqvn::Base64::encode_std_padded(
+            std::vector<std::uint8_t>(text.begin(), text.end()));
+        core["signature"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(64, 0x11));
+        return core;
+    }
+
+    nlohmann::json
+    submission_payload(const dqvn::Hash256& match_hash,
+                       const dqvn::Hash256& keypart,
+                       const dqvn::Hash256& fingerprint,
+                       const dqvn::PayloadSignature& signature,
+                       std::uint64_t revision)
+    {
+        nlohmann::json payload;
+        payload["matchHash"] = match_hash.to_base64();
+        payload["revision"] = static_cast<std::int64_t>(revision);
+        payload["payload"] = "AAAAAAAAAAAAAAAA:BBBBBBBB:CCCCCCCCCCCCCCCC";
+        payload["keypart"] = keypart.to_base64();
+        payload["signature"] = dqvn::Base64::encode_urlsafe(
+            std::vector<std::uint8_t>(signature.begin(), signature.end()));
+        payload["publicKeyFingerprint"] = fingerprint.to_base64();
+        return payload;
+    }
+
+    dqvn::Entry
+    make_entry(const dqvn::Hash256& match_hash,
+               const dqvn::Hash256& keypart,
+               const dqvn::Hash256& fingerprint,
+               const dqvn::PayloadSignature& signature,
+               std::uint64_t revision,
+               std::uint64_t issued_at,
+               const std::string& msg_id)
+    {
+        dqvn::Entry entry;
+        entry.match_hash = match_hash;
+        entry.revision = revision;
+        entry.keypart = keypart;
+        entry.key_fingerprint = fingerprint;
+        entry.signature = signature;
+        entry.signed_core = signed_core_of(
+            submission_payload(match_hash, keypart, fingerprint, signature, revision),
+            issued_at, msg_id);
+        entry.entry_id = dqvn::HashTree::entry_id(
+            match_hash, revision, fingerprint, keypart, signature);
+        return entry;
+    }
+
+    // Put one entry in the store at `root` and return its match hash.  The
+    // store is opened with the node's own configuration and closed without a
+    // checkpoint, so the entry is staged in journal.dqvn: that is the state a
+    // clean shutdown has to turn into a checkpoint.
+    dqvn::Hash256
+    seed_store(const std::string& root, const std::string& config_path)
+    {
+        const dqvn::config::Config cfg(config_path);
+        std::unique_ptr<dqvn::HashTree> store = dqvn::HashTree::open(root, cfg);
+        const dqvn::Hash256 hash = hash_in_bucket(0xa12f, 0x41);
+        const dqvn::Entry entry = make_entry(hash,
+                                             value_with_tag(0x40, 0x42),
+                                             value_with_tag(0x20, 0x43),
+                                             signature_with_tag(0x44),
+                                             0,
+                                             1765000000,
+                                             "msg-seed-1");
+        dqvn::HashTree::InsertOutcome outcome;
+        store->insert_or_append(entry, outcome);
+        if (outcome.kind != dqvn::HashTree::InsertOutcome::kNewHash)
+            throw std::runtime_error("test: the seeded entry was not stored");
+        return hash;
+    }
+
+    std::uint64_t
+    file_size_bytes(const std::string& path)
+    {
+        std::error_code ec;
+        const std::uintmax_t size = std::filesystem::file_size(path, ec);
+        return ec ? 0 : static_cast<std::uint64_t>(size);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -151,6 +294,10 @@ class StoreControlSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(StoreControlSuite);
     CPPUNIT_TEST(testExportResumeRoundTrip);
+    CPPUNIT_TEST(testExportReleasesAndResumeReacquiresTheLock);
+    CPPUNIT_TEST(testResumeRefusedWhileTheLockIsHeld);
+    CPPUNIT_TEST(testInfoReportsTheStore);
+    CPPUNIT_TEST(testDiagnosticsReportTheStore);
     CPPUNIT_TEST(testVerifyIsServedByTheStore);
     CPPUNIT_TEST(testUnwiredStoreCommandsRefused);
     CPPUNIT_TEST(testQuiesceRefusesMutatingCommands);
@@ -194,6 +341,153 @@ public:
         const nlohmann::json resumed_again =
             control_request(home.path(), request_line("resume"));
         CPPUNIT_ASSERT_EQUAL(true, resumed_again.at("ok").get<bool>());
+
+        proc.stop();
+    }
+
+    // 22.1: the export releases writer.lock and the resume takes it back.  The
+    // probe is the lock itself rather than the reply, so a store that reported
+    // "quiesced" without stopping would fail here.
+    void testExportReleasesAndResumeReacquiresTheLock()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        NodeProcess proc = start_node(home, config_path);
+
+        CPPUNIT_ASSERT_MESSAGE("the node's store holds writer.lock while it is active",
+                               !writer_lock_is_free(home.path()));
+
+        const nlohmann::json exported =
+            control_request(home.path(), request_line("export"));
+        CPPUNIT_ASSERT_EQUAL(true, exported.at("ok").get<bool>());
+        CPPUNIT_ASSERT_MESSAGE("an export must release writer.lock for the copy",
+                               writer_lock_is_free(home.path()));
+        const nlohmann::json stopped_info =
+            control_request(home.path(), request_line("info"));
+        CPPUNIT_ASSERT_EQUAL(true, stopped_info.at("result").at("quiesced").get<bool>());
+
+        const nlohmann::json resumed =
+            control_request(home.path(), request_line("resume"));
+        CPPUNIT_ASSERT_EQUAL(true, resumed.at("ok").get<bool>());
+        CPPUNIT_ASSERT_MESSAGE("a resume must take writer.lock back",
+                               !writer_lock_is_free(home.path()));
+        const nlohmann::json active_info =
+            control_request(home.path(), request_line("info"));
+        CPPUNIT_ASSERT_EQUAL(false, active_info.at("result").at("quiesced").get<bool>());
+
+        proc.stop();
+    }
+
+    // 22.1: a resume that cannot take writer.lock leaves the store quiesced
+    // and tells the operator why, rather than reporting an active store that
+    // cannot write.
+    void testResumeRefusedWhileTheLockIsHeld()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        NodeProcess proc = start_node(home, config_path);
+
+        const nlohmann::json exported =
+            control_request(home.path(), request_line("export"));
+        CPPUNIT_ASSERT_EQUAL(true, exported.at("ok").get<bool>());
+
+        std::unique_ptr<dqvn::PlatformFile> held =
+            dqvn::Platform::instance().open_for_append(home.path() + "/writer.lock");
+        CPPUNIT_ASSERT(held->try_lock());
+
+        const nlohmann::json refused =
+            control_request(home.path(), request_line("resume"));
+        CPPUNIT_ASSERT_MESSAGE("a resume without the lock must be refused",
+                               !refused.at("ok").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_INTERNAL),
+                             refused.at("errorNum").get<int>());
+        const nlohmann::json still_stopped =
+            control_request(home.path(), request_line("info"));
+        CPPUNIT_ASSERT_MESSAGE("the store must stay quiesced after a failed resume",
+                               still_stopped.at("result").at("quiesced").get<bool>());
+
+        held->unlock();
+        held.reset();
+        const nlohmann::json resumed =
+            control_request(home.path(), request_line("resume"));
+        CPPUNIT_ASSERT_EQUAL(true, resumed.at("ok").get<bool>());
+        const nlohmann::json active_info =
+            control_request(home.path(), request_line("info"));
+        CPPUNIT_ASSERT_EQUAL(false, active_info.at("result").at("quiesced").get<bool>());
+
+        proc.stop();
+    }
+
+    // `info` reports the store's format, geometry, counts and space state from
+    // the in-memory table (T27).  The shard depth is derivable from the mask,
+    // so it is not repeated as a field.
+    void testInfoReportsTheStore()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        NodeProcess proc = start_node(home, config_path);
+
+        const nlohmann::json reply =
+            control_request(home.path(), request_line("info"));
+        CPPUNIT_ASSERT_EQUAL(true, reply.at("ok").get<bool>());
+        const nlohmann::json& info = reply.at("result");
+
+        CPPUNIT_ASSERT(!info.at("root").get<std::string>().empty());
+        CPPUNIT_ASSERT_EQUAL(0, info.at("shardBitmask").get<int>());
+        CPPUNIT_ASSERT_EQUAL(0, info.at("shardValue").get<int>());
+        CPPUNIT_ASSERT_EQUAL(static_cast<unsigned>(dqvn::HashTree::kFormatVersion),
+                             info.at("formatVersion").get<unsigned>());
+        CPPUNIT_ASSERT_EQUAL(static_cast<unsigned>(dqvn::HashTree::kDepth),
+                             info.at("depth").get<unsigned>());
+        CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::kBucketCount,
+                             info.at("bucketCount").get<std::uint32_t>());
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), info.at("records").get<std::uint64_t>());
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(0),
+                             info.at("bucketsWithRecords").get<std::uint64_t>());
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), info.at("bucketBytes").get<std::uint64_t>());
+        CPPUNIT_ASSERT_EQUAL(std::uint32_t(0),
+                             info.at("maxBucketEntries").get<std::uint32_t>());
+        CPPUNIT_ASSERT_EQUAL(std::uint32_t(0),
+                             info.at("maxBucketBytes").get<std::uint32_t>());
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), info.at("journalBytes").get<std::uint64_t>());
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), info.at("epoch").get<std::uint64_t>());
+        CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), info.at("repairedTails").get<std::uint32_t>());
+        CPPUNIT_ASSERT_EQUAL(std::uint32_t(0),
+                             info.at("repairedJournals").get<std::uint32_t>());
+        CPPUNIT_ASSERT_EQUAL(std::uint32_t(0), info.at("damagedBuckets").get<std::uint32_t>());
+        CPPUNIT_ASSERT_EQUAL(std::string("ok"),
+                             info.at("spaceState").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(false, info.at("quiesced").get<bool>());
+        CPPUNIT_ASSERT_MESSAGE("rootDepth is derivable from shardBitmask and is not reported",
+                               !info.contains("rootDepth"));
+        // The sizes are the last space check's, and even an empty store has a
+        // metadata file and a checkpoint on disk.
+        CPPUNIT_ASSERT(info.at("storeBytes").get<std::uint64_t>() > 0);
+        CPPUNIT_ASSERT(info.contains("freeBytes"));
+        CPPUNIT_ASSERT(info.contains("minFreeBytes"));
+        CPPUNIT_ASSERT(info.contains("maxStoreBytes"));
+
+        proc.stop();
+    }
+
+    // 17: the operator's diagnostic dump carries the store's numbers, which is
+    // what T27 adds to it.  The dump is requested through the platform, so the
+    // same test works for the POSIX signal and the Windows named event.
+    void testDiagnosticsReportTheStore()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        NodeProcess proc = start_node(home, config_path);
+
+        CPPUNIT_ASSERT(dqvn::Platform::instance().request_diagnostic_dump(proc.pid()));
+        CPPUNIT_ASSERT(proc.wait_for_output("diag: store ", 5000));
+        CPPUNIT_ASSERT_MESSAGE("the dump must report the record and bucket counts",
+                               proc.output_contains("diag: store ") &&
+                                   proc.output_contains("0 records in 0 buckets"));
+        CPPUNIT_ASSERT_MESSAGE("the dump must report the journal and epoch",
+                               proc.output_contains("diag: store journal 0 bytes, epoch 0"));
+        CPPUNIT_ASSERT_MESSAGE("the dump must report the space state",
+                               proc.output_contains("diag: store space ok:"));
 
         proc.stop();
     }
@@ -243,8 +537,9 @@ public:
     }
 
     // The commands the store does not serve yet are refused by the service with
-    // ERR_INTERNAL and a message naming the task that owns them; the channel
-    // answers them rather than leaving the operator with no reply.
+    // ERR_INTERNAL and a message naming the task that owns them: `compact` is
+    // T42's, and `evict` is M8/M14.  The channel answers them rather than
+    // leaving the operator with no reply.
     void testUnwiredStoreCommandsRefused()
     {
         TempConfigHome home;
@@ -252,7 +547,6 @@ public:
         NodeProcess proc = start_node(home, config_path);
 
         const std::vector<std::pair<std::string, nlohmann::json>> commands{
-            {"info", nlohmann::json::object()},
             {"compact", {{"buckets", {0, 65535}}}},
             {"evict", {{"olderThanDays", 30}}},
         };
@@ -674,23 +968,26 @@ CPPUNIT_TEST_SUITE_REGISTRATION(RemoteToolSuite);
 // docs/hash-storage.md 7.3; gh issues #41 and #42)
 // ---------------------------------------------------------------------------
 //
-// The node opens the store (T16, wired in here ahead of the rest of T27) before
-// it installs its control channel or binds its listener, so a store it cannot
-// use is a startup failure with the reason in the log rather than a node that
-// comes up and then cannot hold what it is sent.  These cases are the two ways
-// that happens, plus the ordinary start that shows the store is there.
+// The node opens the store (T16, wired in here by T27) before it installs its
+// control channel or binds its listener, so a store it cannot use is a startup
+// failure with the reason in the log rather than a node that comes up and then
+// cannot hold what it is sent.  These cases are the two ways that happens, plus
+// the ordinary start that shows the store is there, and the clean stop that
+// turns a staged journal into a checkpoint (8.2).
 class StoreStartupSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(StoreStartupSuite);
     CPPUNIT_TEST(testNodeOpensTheStoreAndReportsIt);
     CPPUNIT_TEST(testRefusesToStartBelowTheFreeFloor);
     CPPUNIT_TEST(testRefusesToStartOnAStoreAnotherNodeHolds);
+    CPPUNIT_TEST(testShutdownCheckpointsTheStore);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testNodeOpensTheStoreAndReportsIt();
     void testRefusesToStartBelowTheFreeFloor();
     void testRefusesToStartOnAStoreAnotherNodeHolds();
+    void testShutdownCheckpointsTheStore();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(StoreStartupSuite);
@@ -767,4 +1064,36 @@ StoreStartupSuite::testRefusesToStartOnAStoreAnotherNodeHolds()
     const nlohmann::json reply = control_request(home.path(), request_line("resume"));
     CPPUNIT_ASSERT_EQUAL(true, reply.at("ok").get<bool>());
     first.stop(2000);
+}
+
+// T27, 8.2: a clean stop commits the table.  The store is seeded with one
+// entry and closed without a checkpoint, so the journal is the only record of
+// it; the node replays that journal at open, and its shutdown must turn the
+// replay into a checkpoint and truncate the journal.  The stop goes through
+// request_shutdown(), which is the signal path an operator or a supervisor
+// uses on both platforms, so this is the path T27 has to cover.
+void
+StoreStartupSuite::testShutdownCheckpointsTheStore()
+{
+    TempConfigHome home;
+    const std::string config_path = write_control_config(home, 600);
+    const dqvn::Hash256 seeded = seed_store(home.path(), config_path);
+
+    const std::string journal = home.path() + "/journal.dqvn";
+    CPPUNIT_ASSERT_MESSAGE("the seeded entry must be staged in the journal",
+                           file_size_bytes(journal) > 0);
+
+    NodeProcess proc = start_node(home, config_path);
+    proc.stop(4000);
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("a clean stop must checkpoint and truncate the journal",
+                                 std::uint64_t(0), file_size_bytes(journal));
+
+    // The record survived the handoff: the checkpoint the node wrote names the
+    // bucket and the file that holds the entry.
+    const dqvn::config::Config cfg(config_path);
+    std::unique_ptr<dqvn::HashTree> store = dqvn::HashTree::open(home.path(), cfg);
+    const dqvn::HashTree::LookupResult found = store->lookup(seeded);
+    CPPUNIT_ASSERT(found.found);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), found.entries.size());
 }

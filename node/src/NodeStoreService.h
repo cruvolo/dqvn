@@ -6,15 +6,16 @@
 // T42): the object StoreControl dispatches the store-backed commands to, over
 // the HashTree the node opens at startup.
 //
-// What is wired here today is `verify`, the read-only consistency check of 8.4:
-// `dqvn-node-remote verify [--deep]` reaches HashTree::verify() through the
-// control channel and the node's io_context thread, which is the store's single
-// mutator (19.1, DQ5), so a verify neither races an append nor takes
-// writer.lock.  The remaining commands belong to other tasks and are refused
-// with a message naming the one that owns them: `info` and the store's
-// connection to the submission path are T27's, and `compact` and the rest of
-// the `store-*` vocabulary are T42's.  `evict` is M8/M14 and StoreControl
-// refuses it before dispatch.
+// What is wired here is `info`, `verify` and the `export`/`resume` handshake
+// (T27).  `info` reports the store's format, geometry, counts and space state
+// from the in-memory table and the last space check, reading no bucket file;
+// `verify` is the consistency check of 8.4; and `quiesce()`/`resume()` stop the
+// store for an export and start it again (22.1).  All three run on the node's
+// io_context thread, which is the store's single mutator (19.1, DQ5), so they
+// neither race an append nor take writer.lock themselves.  `compact` and the
+// rest of the `store-*` vocabulary are T42's and are refused with a message
+// naming that task; `evict` is M8/M14 and StoreControl refuses it before
+// dispatch.
 //
 // Threading: every method runs on the node's io_context thread, which is what
 // the control channel's handler and the store's mutator share, so no lock is
@@ -45,9 +46,9 @@ namespace dqvn::node
         NodeStoreService& operator=(const NodeStoreService&) = delete;
 
         // See StoreService in StoreControl.h for the contract of each command.
-        // verify() reports what the store found, as the JSON the control channel
-        // carries back to the tool; the commands this release does not wire
-        // throw ProtocolException(ERR_INTERNAL) naming the task that owns them.
+        // info() and verify() answer with the JSON the control channel carries
+        // back to the tool; the commands this release does not wire throw
+        // ProtocolException(ERR_INTERNAL) naming the task that owns them.
         nlohmann::json info() override;
         nlohmann::json verify(bool deep) override;
         nlohmann::json compact(const std::vector<std::uint16_t>& buckets) override;

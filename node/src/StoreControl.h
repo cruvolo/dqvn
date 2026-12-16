@@ -9,14 +9,13 @@
 //
 // The store itself is a separate object: StoreService below is the seam it
 // plugs into, and the node attaches NodeStoreService over the store it opens.
-// That service serves `verify`, the read-only consistency check of
-// docs/hash-storage.md 8.4 (T16c), through the store's mutator thread; the
-// commands whose store side is still to come -- `info` and the submission path
-// (T27), `compact` (T42) -- refuse themselves with ERR_INTERNAL and a message
+// That service serves `info`, `verify` and the export/resume handshake through
+// the store's mutator thread (T16c, T27); `compact` and the rest of the
+// `store-*` vocabulary (T42) refuse themselves with ERR_INTERNAL and a message
 // naming the task.  What is complete here is the channel, the command
-// vocabulary and its validation, the two-step export handshake, the timeout
-// that is its safety net, and the ERR_STORE_PAUSED answer a submission gets
-// while the store is stopped.
+// vocabulary and its validation, the two-step export handshake with the store
+// stopped behind it, the timeout that is its safety net, and the
+// ERR_STORE_PAUSED answer a submission gets while the store is stopped.
 //
 // Threading: every method runs on the node's io_context thread (the handler
 // Platform calls runs there, and so does the quiesce timer), so the state
@@ -69,7 +68,8 @@ namespace dqvn::node
         // Stop writing for an export: let the in-flight batch finish, take a
         // checkpoint, and release writer.lock; and its counterpart, which
         // reacquires the lock and reopens the journal.  A failure throws, and
-        // the operator sees it as a refused command.
+        // the operator sees it as a refused command; a failed resume leaves
+        // the store quiesced and the deadline armed to try again.
         virtual void quiesce() = 0;
         virtual void resume() = 0;
     };
@@ -121,6 +121,7 @@ namespace dqvn::node
         // start it again (from the resume command or from the timeout).
         void quiesce_store();
         void resume_store(const char* reason);
+        void arm_quiesce_deadline();
         void on_quiesce_timeout(const boost::system::error_code& error);
 
         StoreService* service_ = nullptr;

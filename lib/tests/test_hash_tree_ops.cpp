@@ -35,6 +35,7 @@
 #include "HashProfile.h"
 #include "HashTree.h"
 #include "Message.h"
+#include "Platform.h"
 #include "ProtocolErrors.h"
 #include "Qso.h"
 #include "Util.h"
@@ -153,6 +154,20 @@ make_entry(const dqvn::Hash256& match_hash,
     return entry;
 }
 
+// One entry in `bucket`, distinguished by `tag`, for the tests that need a
+// stored record but not a particular one.
+dqvn::Entry
+entry_in_bucket(std::uint16_t bucket, std::uint8_t tag, const std::string& msg_id)
+{
+    return make_entry(hash_in_bucket(bucket, tag),
+                      value_with_tag(0x40, tag),
+                      value_with_tag(0x20, tag),
+                      signature_with_tag(tag),
+                      0,
+                      1765000000,
+                      msg_id);
+}
+
 // The lines of a bucket file, the header first, from the file itself: an
 // assertion about what is on disk rather than about what the store remembers.
 std::vector<std::string>
@@ -230,6 +245,10 @@ class HashTreeOpsSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testLookupOrderIsArrivalOrder);
     CPPUNIT_TEST(testReopenRebuildsTheTable);
     CPPUNIT_TEST(testSecondStoreRefusedUntilTheFirstIsClosed);
+    CPPUNIT_TEST(testQuiesceReleasesTheLockAndCheckpoints);
+    CPPUNIT_TEST(testWritesRefusedWhileQuiesced);
+    CPPUNIT_TEST(testResumeReacquiresTheLock);
+    CPPUNIT_TEST(testResumeRefusesAChangedJournal);
     CPPUNIT_TEST(testTornTailRepair);
     CPPUNIT_TEST(testDamagedBucket);
     CPPUNIT_TEST(testInsertRefusesAnEntryWithoutATimeRegister);
@@ -259,6 +278,10 @@ public:
     void testLookupOrderIsArrivalOrder();
     void testReopenRebuildsTheTable();
     void testSecondStoreRefusedUntilTheFirstIsClosed();
+    void testQuiesceReleasesTheLockAndCheckpoints();
+    void testWritesRefusedWhileQuiesced();
+    void testResumeReacquiresTheLock();
+    void testResumeRefusesAChangedJournal();
     void testTornTailRepair();
     void testDamagedBucket();
     void testInsertRefusesAnEntryWithoutATimeRegister();
@@ -789,6 +812,166 @@ HashTreeOpsSuite::testSecondStoreRefusedUntilTheFirstIsClosed()
     first.reset();
     std::unique_ptr<dqvn::HashTree> second = open_store();
     CPPUNIT_ASSERT(second != nullptr);
+}
+
+// 22.1: the export handshake.  Quiescing flushes, checkpoints and releases
+// writer.lock, so the journal is empty, another handle can take the lock, and
+// a second store can open the root while the first is stopped.
+void
+HashTreeOpsSuite::testQuiesceReleasesTheLockAndCheckpoints()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Entry entry = entry_in_bucket(0xa12f, 0x31, "msg-q1");
+    dqvn::HashTree::InsertOutcome outcome;
+    tree->insert_or_append(entry, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kNewHash, outcome.kind);
+    CPPUNIT_ASSERT(tree->journal_bytes() > 0);
+    CPPUNIT_ASSERT(!tree->is_quiesced());
+
+    tree->quiesce();
+    CPPUNIT_ASSERT(tree->is_quiesced());
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), tree->journal_bytes());
+    {
+        // The checkpoint truncated the file the export copies.
+        std::unique_ptr<dqvn::PlatformFile> journal =
+            dqvn::Platform::instance().open_for_append(
+                (store_root() / "journal.dqvn").string());
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(0),
+                             static_cast<std::uint64_t>(journal->size()));
+    }
+
+    // writer.lock is released: another handle takes it, and a second store can
+    // open the root while the first one is stopped for the export.
+    {
+        std::unique_ptr<dqvn::PlatformFile> lock =
+            dqvn::Platform::instance().open_for_append(
+                (store_root() / "writer.lock").string());
+        CPPUNIT_ASSERT(lock->try_lock());
+        lock->unlock();
+    }
+    {
+        std::unique_ptr<dqvn::HashTree> second = open_store();
+        CPPUNIT_ASSERT(second != nullptr);
+    }
+
+    tree->resume();
+    CPPUNIT_ASSERT(!tree->is_quiesced());
+    const dqvn::Entry later = entry_in_bucket(0xb234, 0x32, "msg-q2");
+    tree->insert_or_append(later, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kNewHash, outcome.kind);
+    CPPUNIT_ASSERT(tree->lookup(entry.match_hash).found);
+}
+
+// 22.1: while the store is stopped, every mutating entry point refuses with
+// ERR_STORE_PAUSED while the read paths keep answering.  A caller that did not
+// go through the control channel cannot write a store whose lock is released.
+void
+HashTreeOpsSuite::testWritesRefusedWhileQuiesced()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    const dqvn::Entry entry = entry_in_bucket(0xc345, 0x33, "msg-q3");
+    dqvn::HashTree::InsertOutcome outcome;
+    tree->insert_or_append(entry, outcome);
+    tree->quiesce();
+
+    // Reads are still served.
+    CPPUNIT_ASSERT(tree->lookup(entry.match_hash).found);
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(1), tree->stats().records);
+
+    struct Refusal
+    {
+        const char* what;
+        bool refused;
+    };
+    Refusal refusals[] = {
+        {"insert", false},
+        {"erase", false},
+        {"compact", false},
+    };
+    try {
+        tree->insert_or_append(entry_in_bucket(0xc346, 0x34, "msg-q4"), outcome);
+    } catch (const dqvn::ProtocolException& e) {
+        refusals[0].refused = true;
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_STORE_PAUSED), e.error_num());
+    }
+    try {
+        tree->erase(entry.match_hash, nullptr, dqvn::HashTree::EvictReason::kAge);
+    } catch (const dqvn::ProtocolException& e) {
+        refusals[1].refused = true;
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_STORE_PAUSED), e.error_num());
+    }
+    try {
+        tree->compact({0});
+    } catch (const dqvn::ProtocolException& e) {
+        refusals[2].refused = true;
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_STORE_PAUSED), e.error_num());
+    }
+    for (const Refusal& refusal : refusals)
+        CPPUNIT_ASSERT_MESSAGE(std::string(refusal.what) + " must be refused while quiesced",
+                               refusal.refused);
+
+    // The committing calls are harmless while stopped: quiesce already did
+    // both, and there is no journal handle to write through.
+    tree->flush();
+    tree->checkpoint(true);
+    CPPUNIT_ASSERT_EQUAL(std::uint64_t(0), tree->journal_bytes());
+}
+
+// 22.1: resume reacquires writer.lock, and a resume that cannot have it leaves
+// the store stopped rather than running without the lock.
+void
+HashTreeOpsSuite::testResumeReacquiresTheLock()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    tree->quiesce();
+
+    std::unique_ptr<dqvn::PlatformFile> held =
+        dqvn::Platform::instance().open_for_append(
+            (store_root() / "writer.lock").string());
+    CPPUNIT_ASSERT(held->try_lock());
+    CPPUNIT_ASSERT_THROW(tree->resume(), std::runtime_error);
+    CPPUNIT_ASSERT_MESSAGE("a resume that cannot take the lock must leave the store quiesced",
+                           tree->is_quiesced());
+
+    held->unlock();
+    held.reset();
+    tree->resume();
+    CPPUNIT_ASSERT(!tree->is_quiesced());
+
+    // The store holds the lock again.
+    std::unique_ptr<dqvn::PlatformFile> probe =
+        dqvn::Platform::instance().open_for_append(
+            (store_root() / "writer.lock").string());
+    CPPUNIT_ASSERT(!probe->try_lock());
+}
+
+// 22.1: a journal that grew while the lock was released means another process
+// wrote to the store.  The in-memory table cannot describe that write, so the
+// store stays stopped rather than resuming on a snapshot it no longer matches.
+void
+HashTreeOpsSuite::testResumeRefusesAChangedJournal()
+{
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    tree->quiesce();
+
+    {
+        std::unique_ptr<dqvn::PlatformFile> journal =
+            dqvn::Platform::instance().open_for_append(
+                (store_root() / "journal.dqvn").string());
+        journal->append("x");
+    }
+    CPPUNIT_ASSERT_THROW(tree->resume(), std::runtime_error);
+    CPPUNIT_ASSERT(tree->is_quiesced());
+
+    // Once the store is back as the export left it, the resume works.
+    {
+        std::unique_ptr<dqvn::PlatformFile> journal =
+            dqvn::Platform::instance().open_for_append(
+                (store_root() / "journal.dqvn").string());
+        journal->truncate(0);
+    }
+    tree->resume();
+    CPPUNIT_ASSERT(!tree->is_quiesced());
 }
 
 // 9.4 step 5 and 19.2: a torn tail is ignored by a reader and cut back by the

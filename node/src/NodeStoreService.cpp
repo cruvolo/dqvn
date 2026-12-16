@@ -54,11 +54,57 @@ namespace dqvn::node
     nlohmann::json
     NodeStoreService::info()
     {
-        // T27 owns store-info: it reads meta.dqvn, the checkpoint and the
-        // directory stats, and the store does not hand those back yet.  Until
-        // then the command is refused rather than answered with a partial
-        // picture an operator might act on.
-        throw not_wired("info", "T27");
+        // Everything here comes from the in-memory table and the last space
+        // check: no bucket file is read, so the command is cheap enough to
+        // answer on the io_context thread.  The space numbers are the ones the
+        // last check measured, which the operator documentation allows to be
+        // seconds stale (22); the store itself re-measures before it accepts an
+        // entry.
+        const dqvn::HashTree::TreeStats stats = store_.stats();
+        const dqvn::HashTree::SpaceReport& space = store_.space_report();
+        const dqvn::HashTree::ShardMask shard = store_.shard();
+
+        nlohmann::json out{
+            {"root", store_.root().to_hex()},
+            // The shard the store serves.  The depth is derivable from the
+            // mask and is deliberately not repeated here (ShardMask::depth()).
+            {"shardBitmask", shard.bitmask},
+            {"shardValue", shard.value},
+            // The store's format and the geometry this build implements (7, 5.1).
+            {"formatVersion", dqvn::HashTree::kFormatVersion},
+            {"depth", dqvn::HashTree::kDepth},
+            {"bucketCount", dqvn::HashTree::kBucketCount},
+            // The counts and counters of section 17, from the metadata array.
+            {"records", stats.records},
+            {"bucketsWithRecords", stats.buckets_with_records},
+            {"bucketBytes", stats.bytes},
+            {"maxBucketEntries", stats.max_bucket_entries},
+            {"maxBucketBytes", stats.max_bucket_bytes},
+            // What a restart would replay, and the epoch that names the table.
+            {"journalBytes", store_.journal_bytes()},
+            {"epoch", stats.epoch},
+            // What the store repaired or found damaged since it was opened.
+            {"repairedTails", stats.repaired_tails},
+            {"repairedJournals", stats.repaired_journals},
+            {"damagedBuckets", stats.damaged_buckets},
+            // The space bounds of 7.3 as the last check measured them, so an
+            // operator sees the numbers a refusal would cite.
+            {"storeBytes", space.store_bytes},
+            {"freeBytes", space.free_bytes},
+            {"minFreeBytes", space.min_free_bytes},
+            {"maxStoreBytes", space.max_store_bytes},
+            {"spaceState", dqvn::HashTree::space_state_token(space.state)},
+            // Whether the store is stopped for an export (22.1).
+            {"quiesced", store_.is_quiesced()},
+        };
+
+        Log::info() << "control channel: info of the store at " << store_.store_root() << ": "
+                    << stats.records << " records, " << stats.buckets_with_records
+                    << " buckets, " << stats.bytes << " bucket bytes, journal "
+                    << store_.journal_bytes() << " bytes, epoch " << stats.epoch << ", "
+                    << dqvn::HashTree::space_state_token(space.state)
+                    << (store_.is_quiesced() ? ", quiesced" : "");
+        return out;
     }
 
     nlohmann::json
@@ -149,28 +195,20 @@ namespace dqvn::node
     void
     NodeStoreService::quiesce()
     {
-        // The export handshake of 22.1 is meant to stop the store's writing and
-        // release writer.lock.  The store cannot do either yet: it holds the
-        // lock from open() until it is destroyed (19.1), and it exposes no way
-        // to stop and restart.  The node's half of the handshake -- the state
-        // its own commands read -- is all there is, so a copy taken while the
-        // store is "quiesced" is not protected by the lock, and this says so
-        // rather than letting the tool report a quiesce it did not get.  The
-        // store's half is T27's.
-        Log::warn() << "control channel: the store at " << store_.store_root()
-                    << " is not stopped: quiescing a live store for an export (22.1) is T27's "
-                       "work, and writer.lock is still held";
+        // The export handshake of 22.1: the store checkpoints, closes its
+        // journal and releases writer.lock, and from then until resume() every
+        // mutating call is refused with ERR_STORE_PAUSED.  A throw leaves the
+        // store running and StoreControl says the export could not start.
+        store_.quiesce();
     }
 
     void
     NodeStoreService::resume()
     {
-        // The counterpart of quiesce(): nothing was stopped, so there is nothing
-        // to restart.  This is at info rather than warn, because the fact an
-        // operator needs -- that the store was never stopped -- is what quiesce()
-        // already said; repeating it here would turn every ordinary
-        // export/resume pair into two warnings.
-        Log::info() << "control channel: the store at " << store_.store_root()
-                    << " was never stopped, so there is nothing to resume";
+        // The counterpart of quiesce(): reacquire writer.lock, reopen the
+        // journal, and accept writes again.  A throw -- the export tool still
+        // holds the lock, or another process wrote to the store -- leaves it
+        // quiesced, and the operator sees the reason.
+        store_.resume();
     }
 }

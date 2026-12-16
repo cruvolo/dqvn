@@ -216,13 +216,67 @@ connection_type_name(dqvn::ConnectionType type)
     return "unknown";
 }
 
-// Log the diagnostic snapshot.  `state` is the live node state, and the caches
-// are the process's peer and client caches.  Every line carries the
-// "diag" prefix so an operator can pull the snapshot out of a busy log.
+// Commit the store when the node stops.
+//
+// Every clean stop -- the event loop returning after an operator's SIGINT or
+// SIGTERM, the loop returning for any other reason, and an exception escaping
+// io.run() -- leaves the store's table staged in the journal.  This writes the
+// checkpoint, so the next start loads a table instead of replaying records and
+// scanning for the difference (docs/hash-storage.md 8.2).  It runs after the
+// io_context has stopped, so no handler is touching the store, and before the
+// store itself is destroyed, because it is declared after the store.
+//
+// A store stopped for an export has already checkpointed and released
+// writer.lock, so there is nothing to do and nothing it may write.  The fatal
+// error path calls std::_Exit() and bypasses this on purpose: the store is
+// crash-consistent, and a stop for manual intervention is reported by the
+// journal replay on the next start.
+class StoreCheckpointOnExit
+{
+public:
+    explicit StoreCheckpointOnExit(dqvn::HashTree& store)
+        : store_(store)
+    {
+    }
+
+    StoreCheckpointOnExit(const StoreCheckpointOnExit&) = delete;
+    StoreCheckpointOnExit& operator=(const StoreCheckpointOnExit&) = delete;
+
+    ~StoreCheckpointOnExit()
+    {
+        // A destructor must not throw (it would terminate during unwinding),
+        // and a failed checkpoint is not a reason to hide the shutdown: the
+        // journal still describes the table, and the next start replays it.
+        if (store_.is_quiesced())
+            return;
+        try {
+            store_.flush();
+            store_.checkpoint();
+            Log::info() << "submission store " << store_.store_root()
+                        << ": checkpointed at shutdown, epoch " << store_.epoch();
+        } catch (const std::exception& e) {
+            Log::error() << "submission store " << store_.store_root()
+                         << ": checkpoint at shutdown failed: "
+                         << dqvn::sanitize_log_text(e.what());
+        } catch (...) {
+            Log::error() << "submission store " << store_.store_root()
+                         << ": checkpoint at shutdown failed (unknown exception type)";
+        }
+    }
+
+private:
+    dqvn::HashTree& store_;
+};
+
+// Log the diagnostic snapshot.  `state` is the live node state, the caches are
+// the process's peer and client caches, and `store` is the submission store,
+// or nullptr before it has been opened.  Every line carries the "diag" prefix
+// so an operator can pull the snapshot out of a busy log.
 void
 dump_diagnostics(const dqvn::node::NodeState& state,
                  const dqvn::PeerCache& peer_cache,
-                 const dqvn::ClientCache& client_cache)
+                 const dqvn::ClientCache& client_cache,
+                 const dqvn::HashTree* store)
 {
     Log::info() << "diag: os " << dqvn::Platform::instance().os_name()
                 << ", pid " << dqvn::Platform::instance().pid()
@@ -275,6 +329,30 @@ dump_diagnostics(const dqvn::node::NodeState& state,
                 << " for network \"" << state.network() << "\"";
     Log::info() << "diag: client cache " << client_cache.size()
                 << " clients";
+
+    // The submission store: the numbers an operator would otherwise have to
+    // reconstruct from the startup line and the control channel.  The counts
+    // come from the in-memory table and read no bucket file; the space numbers
+    // are the last check's, which is what a refusal would cite.
+    if (store == nullptr) {
+        Log::info() << "diag: store (not open yet)";
+        return;
+    }
+    const dqvn::HashTree::TreeStats stats = store->stats();
+    const dqvn::HashTree::SpaceReport& space = store->space_report();
+    Log::info() << "diag: store " << store->store_root() << ": " << stats.records
+                << " records in " << stats.buckets_with_records << " buckets, "
+                << stats.bytes << " bucket bytes, largest bucket "
+                << stats.max_bucket_entries << " entries, " << stats.max_bucket_bytes
+                << " bytes";
+    Log::info() << "diag: store journal " << store->journal_bytes() << " bytes, epoch "
+                << store->epoch() << ", repaired tails " << stats.repaired_tails
+                << ", repaired journals " << stats.repaired_journals
+                << ", damaged buckets " << stats.damaged_buckets;
+    Log::info() << "diag: store space " << dqvn::HashTree::space_state_token(space.state)
+                << ": " << space.store_bytes << " of " << space.max_store_bytes
+                << " bytes, " << space.free_bytes << " free of " << space.min_free_bytes
+                << (store->is_quiesced() ? ", quiesced for export" : "");
 }
 
 // The node's handling of a callsignSigningKey_v1: the key a station signs its
@@ -849,11 +927,17 @@ main(int argc, char* argv[])
         // shows warnings).  The handler swallows exceptions of its own: one
         // escaping it would propagate out of io.run() and end the node.
         std::unique_ptr<dqvn::TriggerHandle> diagnostic_trigger;
+        // The trigger is installed before the store is opened, and a dump may
+        // arrive during startup: the pointer is set once the store exists, and
+        // the dump reports that it is not open until then.  Declared before the
+        // handle so it outlives the handler that captures it.
+        dqvn::HashTree* submission_store_ptr = nullptr;
         try {
             const auto on_dump =
-                [node_state, &peer_cache, &client_cache] {
+                [node_state, &peer_cache, &client_cache, &submission_store_ptr] {
                     try {
-                        dump_diagnostics(*node_state, peer_cache, client_cache);
+                        dump_diagnostics(*node_state, peer_cache, client_cache,
+                                         submission_store_ptr);
                     } catch (const std::exception& e) {
                         Log::error() << "diagnostic dump failed: " << e.what();
                     }
@@ -895,11 +979,10 @@ main(int argc, char* argv[])
         // at the end of main() reports it as "node failed to start" and exits.
         //
         // The submission handler that stores what arrives is T25's, and the
-        // rest of the control channel's store-backed commands are T27's and
-        // T42's; the store's read-only verify (8.4, T16c) is wired to the
-        // channel today, so this store is otherwise written to by nothing but
-        // the space guard below and by a sync or an operator command once those
-        // land.
+        // remaining store-backed control commands are T42's; `info`, `verify`
+        // and the export/resume handshake are wired through the service below,
+        // so this store is otherwise written to by nothing but the space guard,
+        // T42's commands once they land, and a sync once T32/T33 do.
         std::unique_ptr<dqvn::HashTree> submission_store;
         try {
             submission_store = dqvn::HashTree::open(submissions_dir, cfg);
@@ -907,6 +990,14 @@ main(int argc, char* argv[])
             throw std::runtime_error("cannot open the submission store at \""
                                      + submissions_dir + "\": " + e.what());
         }
+        submission_store_ptr = submission_store.get();
+
+        // Commit the table at every clean stop, including the signal path
+        // (docs/hash-storage.md 8.2): declared after the store, so it runs
+        // before the store is destroyed, and after io.run() returns, so no
+        // handler is using the store when it writes.
+        StoreCheckpointOnExit checkpoint_on_exit(*submission_store);
+
         // The periodic re-check of those bounds (StoreSpaceGuard): the store
         // refuses new entries itself, and this is what notices a paused store
         // clearing while nothing is being submitted to it.  Declared after the
@@ -958,8 +1049,9 @@ main(int argc, char* argv[])
         }
         Log::info() << "control channel listening at "
                     << dqvn::Platform::instance().control_channel_name(submissions_dir);
-        Log::debug() << "store-backed commands: verify is served by the store; info, compact and "
-                        "the submission path are T27's and T42's, so they report ERR_INTERNAL";
+        Log::debug() << "store-backed commands: info, verify and export/resume are served by the "
+                        "store; compact and the submission path are T42's and T25's, so they "
+                        "report ERR_INTERNAL";
 
         // The store of callsign signing keys (T45, gh issue #38): the keys a
         // station publishes in a callsignSigningKey_v1 broadcast, kept in memory
