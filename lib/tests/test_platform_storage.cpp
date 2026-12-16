@@ -17,6 +17,7 @@
 // tests assert POSIX permission bits and skip on Windows, where access is an
 // ACL.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -91,6 +92,52 @@ namespace
         CPPUNIT_ASSERT_MESSAGE("a symbolic link must be refused", threw);
         CPPUNIT_ASSERT_MESSAGE("the refusal must leave the link in place", fs::is_symlink(path));
         return message;
+    }
+
+    // Asserts that the free space `path` reports is the filesystem's own
+    // figure, and not `override_text`, which is what `name` is set to for the
+    // call under test; std::nullopt means the variable is left unset.
+    //
+    // The figure is compared against a reference read of the volume, and a
+    // reference is only live while no override is in effect.  So the call under
+    // test is bracketed: the variable is unset for a reading immediately before
+    // it and immediately after it, and the value the call returned must lie
+    // between the two.  Comparing against a single reference taken earlier
+    // instead is a race, because the volume is shared with everything else on
+    // the machine -- on macOS CI the figure had moved 8 KiB (two blocks) by the
+    // time a later call was compared with it.  This leaves only the one call
+    // inside the window, and a change even there is tolerated, either way.
+    //
+    // Leaves the variable unset; the caller restores the environment.
+    void
+    assert_live_free_space_reported(const char* name,
+                                    const std::string& path,
+                                    const std::optional<std::string>& override_text)
+    {
+        CPPUNIT_ASSERT(dqvn_test::env_unset(name));
+        const uint64_t before = dqvn::Platform::instance().free_space_bytes(path);
+
+        if (override_text)
+            CPPUNIT_ASSERT(dqvn_test::env_set(name, *override_text));
+        const uint64_t reported = dqvn::Platform::instance().free_space_bytes(path);
+
+        CPPUNIT_ASSERT(dqvn_test::env_unset(name));
+        const uint64_t after = dqvn::Platform::instance().free_space_bytes(path);
+
+        std::string context = "no override";
+        if (override_text)
+            context = "override \"" + *override_text + "\"";
+
+        // Zero would satisfy the containment below vacuously, and a zero
+        // reading is itself the failure that matters to the store: told it has
+        // no room, it refuses every entry.
+        CPPUNIT_ASSERT_MESSAGE(context + ": free space must be reported",
+                               before > 0 && after > 0);
+
+        const uint64_t low = std::min(before, after);
+        const uint64_t high = std::max(before, after);
+        CPPUNIT_ASSERT_MESSAGE(context + ": the filesystem's own figure must be reported",
+                               reported >= low && reported <= high);
     }
 }
 
@@ -768,9 +815,6 @@ PlatformStorageSuite::testFreeSpaceBytesOverride()
     dqvn_test::TempDir scratch("dqvn-storage-");
     const std::string path = scratch.path().string();
 
-    const uint64_t real = dqvn::Platform::instance().free_space_bytes(path);
-    CPPUNIT_ASSERT(real > 0);
-
     CPPUNIT_ASSERT(dqvn_test::env_set(name, "1048576"));
     CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(1048576),
                          dqvn::Platform::instance().free_space_bytes(path));
@@ -780,15 +824,14 @@ PlatformStorageSuite::testFreeSpaceBytesOverride()
     CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(0),
                          dqvn::Platform::instance().free_space_bytes(path));
 
-    // These are not numbers, so they must not be reported as one.
+    // These are not numbers, so they must not be reported as one: the override
+    // is ignored and the filesystem's own figure comes back.
     for (const char* const text : {"", "-1", "1 MiB", "12abc", " 12"}) {
-        CPPUNIT_ASSERT(dqvn_test::env_set(name, text));
-        CPPUNIT_ASSERT_EQUAL_MESSAGE(std::string("override \"") + text + "\"",
-                                     real, dqvn::Platform::instance().free_space_bytes(path));
+        assert_live_free_space_reported(name, path, std::string(text));
     }
 
-    CPPUNIT_ASSERT(dqvn_test::env_unset(name));
-    CPPUNIT_ASSERT_EQUAL(real, dqvn::Platform::instance().free_space_bytes(path));
+    // Unsetting the variable reports the live figure as well.
+    assert_live_free_space_reported(name, path, std::nullopt);
 
     // Restore the variable as the test found it before asserting, so a failure
     // here cannot leak the seam into the next case.
