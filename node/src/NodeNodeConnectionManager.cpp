@@ -24,6 +24,23 @@
 namespace dqvn::node
 {
 
+namespace
+{
+
+// Send `msg` on the dialed connection a resolved ConnectionHandle names.  The
+// manager may have ended since the handle was built, in which case the weak
+// reference no longer locks and the frame is dropped.
+void
+send_on_outbound_connection(
+    const std::weak_ptr<OutboundConnectionManager>& ocm,
+    const Message& msg)
+{
+    if (const std::shared_ptr<OutboundConnectionManager> locked = ocm.lock())
+        locked->send_message(msg);
+}
+
+} // namespace
+
 NodeNodeConnectionManager::NodeNodeConnectionManager(
     boost::asio::io_context& io,
     NodeState& node,
@@ -142,6 +159,7 @@ NodeNodeConnectionManager::stop()
         Log::debug() << "node-to-node connection manager: "
                      << "stopping outbound connection to "
                      << h.remote_id;
+        drop_indexed_connection(h.conn_id);
         h.ocm->stop();
         const uint64_t conn_id = node_.find_open_connection_id(h.peer);
         if (conn_id != 0)
@@ -551,6 +569,18 @@ NodeNodeConnectionManager::on_connection_result(
     info.id = remote_id;
     slot->peer_info = std::move(info);
 
+    // Index the connection by the id its hello established, so a source-routed
+    // frame can be sent to this peer alone (T47a, gh issue #59).  The handle
+    // keeps a weak reference to the outbound manager, so the index never
+    // extends a connection's lifetime.
+    handle_it->conn_id = conn_id;
+    index_.insert(remote_id, conn_id,
+                  std::bind(&send_on_outbound_connection,
+                            std::weak_ptr<OutboundConnectionManager>(ocm),
+                            std::placeholders::_1));
+    Log::debug() << "connection lookup: indexed " << remote_id << " (conn "
+                 << conn_id << ")";
+
     node_.set_connection_closer(
         conn_id,
         [this, ocm, effective_peer](const std::string& reason) {
@@ -574,7 +604,23 @@ NodeNodeConnectionManager::close_outbound(
                 << dqvn::format_address_port(peer.address.to_string(), peer.port)
                 << " (" << reason << ")";
 
-    // Drop the handle first: relay_to_all_outbound_nodes() must never reach a
+    // Find the handle before dropping it: the connection id it recorded is what
+    // the id index was keyed by, and the slot lookup may no longer resolve once
+    // the socket has been closed.
+    uint64_t conn_id = 0;
+    const auto handle = std::find_if(
+        outbound_.begin(), outbound_.end(),
+        [&ocm](const OutboundHandle& h) { return h.ocm == ocm; });
+    if (handle != outbound_.end())
+        conn_id = handle->conn_id;
+    if (conn_id == 0)
+        conn_id = node_.find_open_connection_id(peer);
+
+    // Drop the id index entry first: nothing may forward to a closing
+    // connection.
+    drop_indexed_connection(conn_id);
+
+    // Drop the handle: relay_to_all_outbound_nodes() must never reach a
     // closing OCM.
     outbound_.erase(
         std::remove_if(outbound_.begin(), outbound_.end(),
@@ -587,7 +633,6 @@ NodeNodeConnectionManager::close_outbound(
 
     // Drive the tracked connection to `closed` (remove_connection also clears
     // the teardown callback registration for it).
-    const uint64_t conn_id = node_.find_open_connection_id(peer);
     if (conn_id != 0)
         node_.remove_connection(conn_id);
 }
@@ -661,7 +706,12 @@ NodeNodeConnectionManager::on_outbound_disconnected(
 
     const dqvn::Peer peer = it->peer;
     const std::string remote_id = it->remote_id;
+    const uint64_t conn_id =
+        it->conn_id != 0 ? it->conn_id
+                         : node_.find_open_connection_id(peer);
     outbound_.erase(it);
+
+    drop_indexed_connection(conn_id);
 
     Log::info() << "node-to-node connection manager: "
                 << "outbound connection to "
@@ -671,7 +721,6 @@ NodeNodeConnectionManager::on_outbound_disconnected(
     // Mark the tracked connection closed: the connection is gone, so the
     // capacity it held counts as free again (count_established ignores a closed
     // connection).
-    const uint64_t conn_id = node_.find_open_connection_id(peer);
     if (conn_id != 0)
         node_.remove_connection(conn_id);
 
@@ -714,6 +763,22 @@ NodeNodeConnectionManager::relay_to_all_outbound_nodes(
             Log::error() << "relay to outbound node " << h.remote_id
                          << ": " << e.what();
         }
+    }
+}
+
+ConnectionHandle
+NodeNodeConnectionManager::connection_for_id(const std::string& id) const
+{
+    return index_.find(id);
+}
+
+void
+NodeNodeConnectionManager::drop_indexed_connection(uint64_t conn_id)
+{
+    const std::string dropped = index_.erase(conn_id);
+    if (!dropped.empty()) {
+        Log::debug() << "connection lookup: dropped " << dropped << " (conn "
+                     << conn_id << ")";
     }
 }
 

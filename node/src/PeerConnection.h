@@ -157,6 +157,26 @@ namespace dqvn::node
         // has no further use for (see MessageHandler).
         void set_message_handler(MessageHandler cb);
 
+        // Callback invoked once, when the peer's hello has been accepted and
+        // the connection enters `established`, with the component id the hello
+        // established.  TcpServer installs it to index the connection by id for
+        // source-route forwarding (T47a, gh issue #59).  It runs inside the
+        // hello handler, so it must not block; whatever it throws is logged and
+        // the connection is kept.
+        using IdentifiedHandler = std::function<void(const std::string& id)>;
+
+        // Callback invoked when an established connection stops being usable:
+        // it enters `closing` (a goodbye is on its way) or `closed`.  Installed
+        // beside IdentifiedHandler so the id index drops the connection at the
+        // first moment it can no longer forward, rather than only when the
+        // object is destroyed.
+        using ClosedHandler = std::function<void()>;
+
+        // Set the callbacks declared above.  Both must be set before the hello
+        // is processed (TcpServer sets them as each connection is created).
+        void set_identified_handler(IdentifiedHandler cb);
+        void set_closed_handler(ClosedHandler cb);
+
         // Send `msg` to this connection's peer on behalf of the owner's
         // application-message handler.  The frame is validated as any other
         // outbound frame is, and the peer must be addressable, so the message
@@ -393,6 +413,10 @@ namespace dqvn::node
         uint64_t total_bytes_ = 0;
         RelayCallback relay_callback_;
         MessageHandler message_handler_;
+        // Identity and close notifications for the owner's id index; see
+        // IdentifiedHandler and ClosedHandler.
+        IdentifiedHandler identified_handler_;
+        ClosedHandler closed_handler_;
 
         // The shared established-state receive pipeline (see
         // EstablishedMessageHandler).  Created when the connection enters the

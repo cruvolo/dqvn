@@ -20,6 +20,7 @@
 #include <Message.h>
 #include <PeerCache.h>
 
+#include "ConnectionIndex.h"
 #include "NodeState.h"
 
 namespace dqvn
@@ -109,6 +110,19 @@ public:
     // EstablishedMessageHandler::handle_relayable().
     void relay_to_all_inbound_nodes(const Message& msg,
                                     const std::set<std::string>& exclude_ids);
+
+    // The handle that sends on the established connection this node accepted
+    // from the component `id`, or an empty handle when no such connection
+    // exists.  This is the directed counterpart of the relay above: a
+    // source-routed frame goes to one next hop (T47c), and the final hop of a
+    // route reaches the client it names (T47e).  Node and client connections
+    // are both indexed, unlike the relay, which excludes clients.
+    //
+    // The lookup runs on the read path, so absence is an ordinary result rather
+    // than an error or an exception.  The index holds only connections that are
+    // currently established, so a returned handle never names a dead
+    // connection; it is dropped as soon as the connection leaves `established`.
+    ConnectionHandle connection_for_id(const std::string& id) const;
 
     // Type for relaying broadcast messages to other peers.  The callback is
     // invoked from PeerConnection's established dispatch for messages that
@@ -211,6 +225,13 @@ private:
     // prune_stale_connections_) when the connection closes and its shared_ptr
     // is destroyed.
     std::vector<std::weak_ptr<PeerConnection>> connections_;
+
+    // id -> the established connection this node accepted that reaches it, for
+    // source-route forwarding and delivery (see connection_for_id).  Shared
+    // with each connection's identity and close notifications, which capture it
+    // so they keep working even if they run after this server is destroyed.
+    std::shared_ptr<ConnectionIndex> index_ =
+        std::make_shared<ConnectionIndex>();
 };
 
 } // namespace node

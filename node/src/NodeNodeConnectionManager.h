@@ -20,6 +20,7 @@
 #include <OutboundConnectionManager.h>
 #include <PeerCache.h>
 
+#include "ConnectionIndex.h"
 #include "NodeState.h"
 
 namespace dqvn::node
@@ -130,13 +131,35 @@ namespace dqvn::node
             const Message& msg,
             const std::set<std::string>& exclude_ids);
 
+        // The handle that sends on the established connection this node dialed
+        // to the component `id`, or an empty handle when no such connection
+        // exists.  The directed counterpart of the relay above, used to forward
+        // a source-routed frame to its next hop (T47c) and to deliver one to
+        // the component that is `dest` (T47e).
+        //
+        // The lookup runs on the read path, so absence is an ordinary result
+        // rather than an error or an exception.  Only a connection whose hello
+        // established an id is indexed, so a dial still in flight is never a
+        // forwarding target, and the entry is dropped when the connection ends.
+        ConnectionHandle connection_for_id(const std::string& id) const;
+
     private:
         // One tracked outbound connection handle.
         struct OutboundHandle {
             std::shared_ptr<OutboundConnectionManager> ocm;
             std::string remote_id;
             dqvn::Peer peer;
+            // The tracked connection id once the hello has established the
+            // peer, and 0 while the dial is still in flight.  Kept here so the
+            // id index can be dropped by the connection that owns the entry,
+            // not by an address lookup that may no longer resolve after the
+            // socket ends.
+            uint64_t conn_id = 0;
         };
+
+        // Drop the id index entry owned by the connection `conn_id`, logging
+        // the id it was indexed under (if any) at debug level.
+        void drop_indexed_connection(uint64_t conn_id);
 
         // Pick peers from the cache and start OCM instances for each
         // available slot, then arm the selection timer for the next wake-up.
@@ -232,6 +255,10 @@ namespace dqvn::node
         MessageHandler message_handler_;
 
         std::vector<OutboundHandle> outbound_;
+
+        // id -> the established outbound connection that reaches it, for
+        // source-route forwarding and delivery (see connection_for_id).
+        ConnectionIndex index_;
 
         boost::asio::steady_timer selection_timer_;
         bool running_ = false;

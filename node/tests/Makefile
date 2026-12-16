@@ -14,6 +14,9 @@ TESTEXES=dqvn-node-test$E
 
 INCPATH += $(LIB_DQVN_INC)
 INCPATH += $(LIB_DQVN_TESTSUPPORT_INC)
+# ConnectionIndex.h is a node-internal header with no compiled half; the
+# lookup unit tests include it directly.
+INCPATH += $(TOPDIR)/node/src
 INCFLAGS += $(INC_CPPUNIT)
 
 # The tests are black-box: they spawn the sibling node binary and check its
@@ -29,7 +32,7 @@ dqvn-node-test$E_CXXFILES = test_node_main.cpp test_node_common.cpp test_node_cl
 	test_node_hello_replay.cpp test_node_framing.cpp test_node_capacity.cpp \
 	test_node_msg_id.cpp test_node_client_cache.cpp test_node_process.cpp \
 	test_node_header_type.cpp test_node_hello_network_params.cpp test_node_store_cli.cpp \
-	test_node_callsign_key.cpp
+	test_node_callsign_key.cpp test_node_connection_lookup.cpp
 dqvn-node-test$E_OBJS = $(dqvn-node-test$E_CXXFILES:.cpp=$O)
 # $(LIB_DQVN_TESTSUPPORT) comes before $(LIB_DQVN): the support archive depends
 # on libdqvn, and GNU ld scans an archive only once (see the note in

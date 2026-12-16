@@ -120,6 +120,48 @@ make_bind_exclusive(boost::asio::ip::tcp::acceptor& acceptor,
 #endif
 }
 
+// Send `msg` on the accepted connection a resolved ConnectionHandle names.
+// The connection may have ended since the handle was built; relay_message()
+// also ignores a connection that is no longer established.
+void
+send_on_peer_connection(const std::weak_ptr<PeerConnection>& conn,
+                        const Message& msg)
+{
+    if (const std::shared_ptr<PeerConnection> locked = conn.lock())
+        locked->relay_message(msg);
+}
+
+// Index an accepted connection once its hello has established the peer's
+// component id (T47a, gh issue #59).  The handle keeps a weak reference, so
+// the index never extends a connection's lifetime.
+void
+index_peer_connection(const std::shared_ptr<ConnectionIndex>& index,
+                      uint64_t conn_id,
+                      const std::weak_ptr<PeerConnection>& conn,
+                      const std::string& id)
+{
+    if (id.empty())
+        return;
+    index->insert(id, conn_id,
+                  std::bind(&send_on_peer_connection, conn,
+                            std::placeholders::_1));
+    Log::debug() << "connection lookup: indexed " << id << " (conn " << conn_id
+                 << ")";
+}
+
+// Drop an accepted connection from the id index when it leaves `established`,
+// so a lookup never resolves an id to a connection that cannot forward.
+void
+unindex_peer_connection(const std::shared_ptr<ConnectionIndex>& index,
+                        uint64_t conn_id)
+{
+    const std::string dropped = index->erase(conn_id);
+    if (!dropped.empty()) {
+        Log::debug() << "connection lookup: dropped " << dropped << " (conn "
+                     << conn_id << ")";
+    }
+}
+
 } // namespace
 
 TcpServer::TcpServer(boost::asio::io_context& io,
@@ -285,6 +327,12 @@ TcpServer::relay_to_all_inbound_nodes(
             continue;
         conn->relay_message(msg);
     }
+}
+
+ConnectionHandle
+TcpServer::connection_for_id(const std::string& id) const
+{
+    return index_->find(id);
 }
 
 void
@@ -511,6 +559,18 @@ TcpServer::do_accept()
                         std::bind(&TcpServer::on_application_message, this,
                                   conn_id, weak_conn, std::placeholders::_1));
                 }
+
+                // Index the connection by the id its hello establishes, so a
+                // source-routed frame can be sent to this peer alone (T47a),
+                // and drop it again when the connection leaves `established`.
+                // Both callbacks capture the index rather than this server, so
+                // a connection that outlives the server cannot reach it.
+                const std::shared_ptr<ConnectionIndex> index = index_;
+                conn->set_identified_handler(
+                    std::bind(&index_peer_connection, index, conn_id, weak_conn,
+                              std::placeholders::_1));
+                conn->set_closed_handler(
+                    std::bind(&unindex_peer_connection, index, conn_id));
 
                 // Register the connection for graceful shutdown.  Expired
                 // weak_ptrs from previous closed connections are pruned inline.

@@ -160,6 +160,18 @@ PeerConnection::~PeerConnection()
     if (state_ != ConnectionState::closed)
         node_.remove_connection(conn_id_);
 
+    // close() normally drops the connection from the owner's id index when it
+    // leaves `established`, but a connection destroyed without close() must not
+    // leave an id resolving to it.  The callback is contained: a destructor
+    // must not throw.
+    if (state_ == ConnectionState::established) {
+        try {
+            if (closed_handler_)
+                closed_handler_();
+        } catch (...) {
+        }
+    }
+
     // If the connection is still open when destroyed, close the socket
     // (e.g. the object was owned by a local that went out of scope).  Queued
     // frames are dropped with it.
@@ -171,8 +183,26 @@ PeerConnection::~PeerConnection()
 void
 PeerConnection::set_state(ConnectionState s)
 {
+    const bool was_established = state_ == ConnectionState::established;
     state_ = s;
     node_.update_connection_state(conn_id_, s);
+
+    // Tell the owner's id index when the connection becomes a forwarding target
+    // and when it stops being one.  The notifications run inside connection
+    // handlers, so a throw from one is contained here rather than allowed to
+    // unwind into the event loop.
+    try {
+        if (s == ConnectionState::established && !was_established) {
+            if (identified_handler_)
+                identified_handler_(remote_id_);
+        } else if (s != ConnectionState::established && was_established) {
+            if (closed_handler_)
+                closed_handler_();
+        }
+    } catch (const std::exception& e) {
+        Log::error() << "connection " << origin_
+                     << ": id index update failed: " << e.what();
+    }
 }
 
 void
@@ -1222,6 +1252,18 @@ void
 PeerConnection::set_message_handler(MessageHandler cb)
 {
     message_handler_ = std::move(cb);
+}
+
+void
+PeerConnection::set_identified_handler(IdentifiedHandler cb)
+{
+    identified_handler_ = std::move(cb);
+}
+
+void
+PeerConnection::set_closed_handler(ClosedHandler cb)
+{
+    closed_handler_ = std::move(cb);
 }
 
 void
