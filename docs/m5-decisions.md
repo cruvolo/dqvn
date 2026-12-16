@@ -186,6 +186,15 @@ already exist for that callsign, one should be generated.
 
 Add `their_band` and `sat` fields.
 
+Revised 2026-12-16, per gh issue #56: the command is named `submission` (the
+earlier `test-submission` notes above are that command), and it submits rather
+than prints.  It builds the three records, publishes the callsign signing key
+they name, and sends the `qsoSubmission_v1` frames on the same connection, in
+that order, each a broadcast whose ttl is `client.initialTtlMultihop`.  The
+printing moved under `--dry-run`, which contacts no node.  Waiting for the
+`qsoSubmissionAck_v1` frames (DQ2) and keeping the local submission record
+(DQ11) are the rest of the task and need the node's ack handler to exist.
+
 ## DQ15: How do crossband and satellite placeholders enter the match string?
 
 Currently the match string is:

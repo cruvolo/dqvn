@@ -200,12 +200,19 @@ namespace dqvn_client_test
     // bucket geometry and 2026 profile salt.  The RFC 7396 merge in Config keeps
     // every other default (logDir, IRC, client keys); only the "networks" array
     // is replaced wholesale, so the entry must carry its own defaultNodePort.
+    //
+    // `client_json` is the value of the "client" member, merged in the same way,
+    // for a test that needs a client setting to differ from its default ("" for
+    // none).
     inline std::string
-    network_config(int bucket_size_min, int num_buckets, const std::string& salt2026)
+    network_config(int bucket_size_min, int num_buckets, const std::string& salt2026,
+                   const std::string& client_json = "")
     {
         std::string s;
         s += "{\n";
         s += "  \"network\": \"test\",\n";
+        if (!client_json.empty())
+            s += "  \"client\": " + client_json + ",\n";
         s += "  \"networks\": [\n";
         s += "    {\n";
         s += "      \"name\": \"test\",\n";
@@ -262,6 +269,45 @@ namespace dqvn_client_test
             }
         }
         return "";
+    }
+
+    // Read every frame the client sends until it closes the connection (or
+    // `max_frames` have arrived, or the read times out), in arrival order.  A
+    // client that ends a run with a goodbye and a close hands over the whole of
+    // what it sent, which is what a test wants to assert on: the frames, their
+    // order, and what came after them.  A short result means the client sent
+    // less than the caller expected.
+    inline std::vector<std::string>
+    read_frames_until_close(dqvn_test::TcpListener& listener,
+                            std::size_t max_frames = 16,
+                            int timeout_ms = 5000)
+    {
+        std::vector<std::string> frames;
+        while (frames.size() < max_frames) {
+            const std::optional<std::string> line = listener.try_recv_line(timeout_ms);
+            if (!line)
+                break;
+            frames.push_back(*line);
+        }
+        return frames;
+    }
+
+    // The frames of one message type, in arrival order.  A frame that does not
+    // parse is skipped: the point is the frames under test, not the ones before
+    // them.
+    inline std::vector<std::string>
+    frames_of_type(const std::vector<std::string>& frames, const std::string& msg_type)
+    {
+        std::vector<std::string> matching;
+        for (const std::string& frame : frames) {
+            try {
+                if (dqvn::Message::deserialize(frame).header().msgType == msg_type)
+                    matching.push_back(frame);
+            } catch (...) {
+                // Ignore a frame that does not parse.
+            }
+        }
+        return matching;
     }
 
     // The node side of a client handshake.  `state` is the fake node's

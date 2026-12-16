@@ -169,7 +169,7 @@ void
 run_canonical_submissions(const std::string& home, CommandResult& result)
 {
     result = run_client_in_config_home(home, {
-        "test-submission",
+        "submission",
         "--dry-run",
         "--no-discovery",
         "--quiet",
@@ -202,7 +202,7 @@ public:
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(contains(r.out, "Usage:"));
         CPPUNIT_ASSERT(contains(r.out, "version"));
-        CPPUNIT_ASSERT(contains(r.out, "test-submission"));
+        CPPUNIT_ASSERT(contains(r.out, "submission"));
         CPPUNIT_ASSERT(contains(r.out, "--no-discovery"));
         CPPUNIT_ASSERT(contains(r.out, "--config"));
         CPPUNIT_ASSERT(contains(r.out, "--version"));
@@ -211,10 +211,10 @@ public:
 
     void testSubcommandHelpListsOptions()
     {
-        const CommandResult r = run_client({"test-submission", "--help"});
+        const CommandResult r = run_client({"submission", "--help"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
         CPPUNIT_ASSERT(contains(r.out, "Usage:"));
-        CPPUNIT_ASSERT(contains(r.out, "test-submission"));
+        CPPUNIT_ASSERT(contains(r.out, "submission"));
         for (const char* opt : {"--mycall", "--theircall", "--utctime",
                                 "--mode", "--band", "--awards"}) {
             CPPUNIT_ASSERT_MESSAGE(std::string("help omits ") + opt,
@@ -300,7 +300,7 @@ public:
         // key store is not consulted before the fields are checked, so no key
         // is needed for this failure.
         const CommandResult r = run_client({
-            "test-submission", "--dry-run",
+            "submission", "--dry-run",
             "--no-discovery",
             "--mycall", "K1ABC",
             "--utctime", "2026-04-10T12:01:00Z",
@@ -314,7 +314,7 @@ public:
 
     void testWrongCommandOption()
     {
-        // version takes no options; a test-submission option is rejected.
+        // version takes no options; a submission option is rejected.
         const CommandResult r = run_client({"version", "--mycall", "K1ABC"});
         CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
         CPPUNIT_ASSERT(contains(r.err, "not valid for the"));
@@ -323,7 +323,7 @@ public:
 
     void testUnknownOption()
     {
-        const CommandResult r = run_client({"test-submission", "--dry-run", "--frobnicate", "x"});
+        const CommandResult r = run_client({"submission", "--dry-run", "--frobnicate", "x"});
         CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
         CPPUNIT_ASSERT(contains(r.err, "--frobnicate"));
     }
@@ -334,7 +334,7 @@ public:
         // store for --mycall, and naming a key file is now an unknown option
         // rather than a silently ignored one.
         const CommandResult r = run_client({
-            "test-submission", "--dry-run",
+            "submission", "--dry-run",
             "--no-discovery",
             "--mycall", "K1ABC",
             "--theircall", "W2DEF",
@@ -350,7 +350,7 @@ public:
     void testBadAwardsJson()
     {
         const CommandResult r = run_client({
-            "test-submission", "--dry-run",
+            "submission", "--dry-run",
             "--no-discovery",
             "--mycall", "K1ABC",
             "--theircall", "W2DEF",
@@ -374,7 +374,7 @@ public:
         dqvn::Platform::instance().write_file_atomic(store.key_path("K1ABC"),
                                                      "this is not a key\n");
         const CommandResult r = run_client_in_config_home(home.path(), {
-            "test-submission", "--dry-run",
+            "submission", "--dry-run",
             "--no-discovery",
             "--mycall", "K1ABC",
             "--theircall", "W2DEF",
@@ -398,7 +398,7 @@ public:
         dqvn::Platform::instance().write_file_atomic(store.key_path("K1ABC"),
                                                      std::string(32, '\x42'));
         const CommandResult r = run_client_in_config_home(home.path(), {
-            "test-submission", "--dry-run",
+            "submission", "--dry-run",
             "--no-discovery",
             "--mycall", "K1ABC",
             "--theircall", "W2DEF",
@@ -417,7 +417,7 @@ public:
         // could be stored under; the command says which option is at fault
         // rather than failing later with a submission for a nameless callsign.
         const CommandResult r = run_client({
-            "test-submission", "--dry-run",
+            "submission", "--dry-run",
             "--no-discovery",
             "--mycall", "!!!",
             "--theircall", "W2DEF",
@@ -431,7 +431,7 @@ public:
     }
 };
 
-// Suite for the submission document the test-submission command produces.
+// Suite for the submission document the submission command produces.
 class SubmissionSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(SubmissionSuite);
@@ -446,7 +446,7 @@ public:
     {
         const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
         const CommandResult r = run_client_in_config_home(home.path(), {
-            "test-submission", "--dry-run",
+            "submission", "--dry-run",
             "--no-discovery",
             "--quiet",
             "--mycall", "K1ABC",
@@ -510,7 +510,7 @@ public:
         const TempKeyHome home_b("W2DEF", dqvn::crypto::Ed25519KeyPair::generate());
 
         const CommandResult side_a = run_client_in_config_home(home_a.path(), {
-            "test-submission", "--dry-run",
+            "submission", "--dry-run",
             "--no-discovery",
             "--quiet",
             "--mycall", "K1ABC",
@@ -521,7 +521,7 @@ public:
             "--awards", R"({"state":"CT"})",
         });
         const CommandResult side_b = run_client_in_config_home(home_b.path(), {
-            "test-submission", "--dry-run",
+            "submission", "--dry-run",
             "--no-discovery",
             "--quiet",
             "--mycall", "W2DEF",
@@ -722,7 +722,7 @@ public:
 // config home the client was given (exercised implicitly by every run without
 // --config, each of which gets its own throwaway home).  The version command
 // is network-free and ignores the configuration entirely, so these tests run
-// through test-submission, which does load it.
+// through submission, which does load it.
 class ConfigSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(ConfigSuite);
@@ -746,7 +746,7 @@ ConfigSuite::testConfigOptionAccepted()
     const TempConfigFile cfg("{}");
     const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
     const CommandResult r = run_client_in_config_home(home.path(), {
-        "test-submission", "--dry-run",
+        "submission", "--dry-run",
         "--config", cfg.path(),
         "--no-discovery",
         "--mycall", "K1ABC",
@@ -768,7 +768,7 @@ ConfigSuite::testBadConfigRejected()
     // while loading the configuration, before the command runs, so no QSO
     // fields are needed.
     const TempConfigFile cfg("{ \"network\": ");
-    const CommandResult r = run_client({"test-submission", "--dry-run", "--config", cfg.path()});
+    const CommandResult r = run_client({"submission", "--dry-run", "--config", cfg.path()});
     CPPUNIT_ASSERT_EQUAL(1, r.exit_code);
     CPPUNIT_ASSERT(contains(r.err, "Config"));
     CPPUNIT_ASSERT(r.out.empty());
@@ -791,7 +791,7 @@ ConfigSuite::testVersionDoesNotCreateConfig()
 }
 
 // Suite: the active network profile from the configuration drives the
-// submission's hashing.  Each test runs test-submission with a --config file
+// submission's hashing.  Each test runs submission with a --config file
 // whose "test" network entry varies the bucket geometry or hash profiles, and
 // compares the result against a run with no --config (which uses the default
 // configuration the client writes into its own config home: 5-minute,
@@ -822,7 +822,7 @@ ConfigSubmissionSuite::testNumBucketsControlsVariants()
     const TempConfigFile cfg(network_config(5, 1, kStandardSalt2026));
     const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
     const CommandResult r = run_client_in_config_home(key_home.path(), {
-        "test-submission", "--dry-run", "--no-discovery", "--quiet",
+        "submission", "--dry-run", "--no-discovery", "--quiet",
         "--config", cfg.path(),
         "--mycall", "K1ABC", "--theircall", "W2DEF",
         "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB",
@@ -846,7 +846,7 @@ ConfigSubmissionSuite::testBucketSizeChangesHashes()
 
     const TempConfigFile cfg(network_config(10, 3, kStandardSalt2026));
     const CommandResult r = run_client_in_config_home(key_home.path(), {
-        "test-submission", "--dry-run", "--no-discovery", "--quiet",
+        "submission", "--dry-run", "--no-discovery", "--quiet",
         "--config", cfg.path(),
         "--mycall", "K1ABC", "--theircall", "W2DEF",
         "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB",
@@ -871,7 +871,7 @@ ConfigSubmissionSuite::testDifferentSaltChangesHashes()
 
     const TempConfigFile cfg(network_config(5, 3, "SALT_LTE_2026_AAAAAAAAAAAAAAAAAA"));
     const CommandResult r = run_client_in_config_home(key_home.path(), {
-        "test-submission", "--dry-run", "--no-discovery", "--quiet",
+        "submission", "--dry-run", "--no-discovery", "--quiet",
         "--config", cfg.path(),
         "--mycall", "K1ABC", "--theircall", "W2DEF",
         "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB",
@@ -897,7 +897,7 @@ ConfigSubmissionSuite::testEmptyHashProfilesFatal()
         "}\n");
     const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
     const CommandResult r = run_client_in_config_home(key_home.path(), {
-        "test-submission", "--dry-run", "--no-discovery", "--quiet",
+        "submission", "--dry-run", "--no-discovery", "--quiet",
         "--config", cfg.path(),
         "--mycall", "K1ABC", "--theircall", "W2DEF",
         "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB",
@@ -917,7 +917,7 @@ ConfigSubmissionSuite::testMissingNetworkProfileFatal()
     const TempConfigFile cfg("{\"network\":\"nosuch\",\"networks\":[]}");
     const TempKeyHome key_home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
     const CommandResult r = run_client_in_config_home(key_home.path(), {
-        "test-submission", "--dry-run", "--no-discovery", "--quiet",
+        "submission", "--dry-run", "--no-discovery", "--quiet",
         "--config", cfg.path(),
         "--mycall", "K1ABC", "--theircall", "W2DEF",
         "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB",
@@ -957,7 +957,7 @@ IdentitySuite::testClientIdentityAutoGenerated()
     const TempConfigHome home;
     const CommandResult r = run_client_in_config_home(
         home.path(),
-        {"test-submission", "--dry-run", "--no-discovery", "--quiet",
+        {"submission", "--dry-run", "--no-discovery", "--quiet",
          "--mycall", "K1ABC", "--theircall", "W2DEF",
          "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB"});
     CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
@@ -994,7 +994,7 @@ IdentitySuite::testClientIdentityPersistsAcrossRuns()
     {
         const CommandResult r = run_client_in_config_home(
             home.path(),
-            {"test-submission", "--dry-run", "--no-discovery", "--quiet",
+            {"submission", "--dry-run", "--no-discovery", "--quiet",
              "--mycall", "K1ABC", "--theircall", "W2DEF",
              "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);
@@ -1008,7 +1008,7 @@ IdentitySuite::testClientIdentityPersistsAcrossRuns()
     {
         const CommandResult r = run_client_in_config_home(
             home.path(),
-            {"test-submission", "--dry-run", "--no-discovery", "--quiet",
+            {"submission", "--dry-run", "--no-discovery", "--quiet",
              "--mycall", "K1ABC", "--theircall", "W2DEF",
              "--utctime", "2026-04-10T12:01:00Z", "--band", "20M", "--mode", "SSB"});
         CPPUNIT_ASSERT_EQUAL(0, r.exit_code);

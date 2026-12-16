@@ -28,7 +28,7 @@ immediately.
 
 ## 2. What M5 Delivers (definition of done)
 
-1. A client can take a QSO from its command line (`test-submission`, DQ14),
+1. A client can take a QSO from its command line (`submission`, DQ14),
    build the wire-format submissions (three per QSO, one per timestamp bucket),
    and send them to a node.  A batch input file and a full `submit` command are
    deferred.
@@ -57,7 +57,7 @@ immediately.
 - Match-hash collision detection, decryption, QSL generation and QSL notices
   (Milestone 6).  M5 stores and moves submissions; it never matches them.
 - ADIF and LoTW import (Milestone 7).  M5 submits one QSO at a time from
-  `test-submission`; a batch QSO file is deferred, and ADIF is not M5.
+  `submission`; a batch QSO file is deferred, and ADIF is not M5.
 - Trust scoring, web of trust, banning (Milestone 8).
 - Award data handling beyond carrying the opaque `awards` object through
   (Milestone 9).
@@ -109,11 +109,14 @@ immediately.
   tree over the top 16 bits of the match hash: bucket leaf files under
   `<configdir>/submissions/buckets/`, a 5 MiB in-memory node table, a checkpoint
   plus journal, and Merkle-based sync).  No storage code exists.
-- Client scaffolding: `test-submission` builds a QSO, selects the callsign key
+- Client submission: `submission` builds a QSO, selects the callsign key
   from the key store (DQ10, gh issue #52), publishes it to a node in a
-  `callsignSigningKey_v1` message, and prints the submissions it built
-  (`--dry-run` prints every frame and contacts no node); sending the submissions
-  is T30.  `test-connection` runs peer discovery, dials a node, sends
+  `callsignSigningKey_v1` message, and sends one `qsoSubmission_v1` frame per
+  timestamp bucket after it, every frame a broadcast carrying
+  `client.initialTtlMultihop` as its ttl (gh issue #56).  `--dry-run` prints
+  every frame and contacts no node.  Waiting for the acknowledgements, and the
+  local submission record, are the rest of T30 (gh issue #26).
+  `test-connection` runs peer discovery, dials a node, sends
   `subscribeReq_v1`.
 - Config: `client.initialTtlMultihop`, network `bucketSize_min`, `numBuckets`,
   `hashProfiles`, node/client identity keys, write-queue limits.
@@ -136,8 +139,10 @@ immediately.
   `store-export`, `store-import` or `store-restore`.
 - Any of the M8/M14 deletion policy: the `dqnv/` files, eviction certificates,
   disqualifications, or the retention cutoff.
-- Client submission path: no per-callsign key storage, no way to read a batch of
-  QSOs, no send-and-confirm flow.
+- Client submission path: the send half is in place (gh issue #56), but nothing
+  waits for an acknowledgement, so a run reports only that its frames were
+  written; there is no local submission record (DQ11) and no way to read a batch
+  of QSOs.
 - Any way for a client to see an inbound message other than the ones the
   connection manager consumes internally: `OutboundConnectionManager` has
   connect/disconnect/relay/originator-key callbacks only, so an ack has nowhere
@@ -413,7 +418,7 @@ serialized and deserialized through `KeyPair`; directory mode 0700 through
 `Platform::write_file_atomic()` (revised 2026-12-15, gh issue #52; the earlier
 "files mode 700" was a slip -- 0700 on a file is owner-execute, and 0600 is what
 the issue asks for and what the platform's own private-file helper sets).
-`--keyfile` is removed in the same revision: `test-submission` takes the signing
+`--keyfile` is removed in the same revision: `submission` takes the signing
 key for `--mycall` from the store, and generates and stores one on first use if
 it does not exist.  A callsign must be transformed to a path-safe name because
 many contain `/` as a prefix or suffix separator, and the file is given the
@@ -505,7 +510,7 @@ Blocks: `T22`, `T30`; through T22, `T43`, `T44`.
 
 ### DQ14: What does the client's local QSO input look like?
 
-Decision: for M5, the client uses the `test-submission` command line to submit a
+Decision: for M5, the client uses the `submission` command line to submit a
 single QSO (three records).  There is no batch QSO file and no `submit` command
 in M5; the format below is recorded for the batch form that follows, because
 `create_submissions()` already takes the same fields.
@@ -1107,7 +1112,7 @@ carries the key), T43, T45.  Detail: gh issue #37.
 |----|------|---------|------|
 | T29 | Per-callsign key management command | DQ10, T21 | M |
 | T40 | Client input for crossband, cross-mode and satellite fields | DQ14, DQ15, T39 | S |
-| T30 | `test-submission` send path: auto key, send, acks, local record | DQ11, DQ14, T19, T22, T29, T40 | L |
+| T30 | `submission` send path: auto key, send, acks, local record | DQ11, DQ14, T19, T22, T29, T40 | L |
 | T31 | Client tests for keys, submission, ack wait, resume, local record | T29, T30 | L |
 
 T29 -- `dqvn-client callsign-key --generate --callsign K2CR`, `--list`,
@@ -1123,7 +1128,7 @@ character.  What T29 adds is the command over it: `--list` walks the directory's
 calls `key_for_callsign()`.
 
 T40 -- the client input surface for DQ15's fields.  Add optional `--their-band`,
-`--their-mode` and `--sat` options to `test-submission` in
+`--their-mode` and `--sat` options to `submission` in
 `client/src/dqvn-client.cpp` and pass them to `Qso`.  A missing other band or
 mode means the QSO is same-band/same-mode (DQ15).  `--sat` accepts any spelling
 and the library strips it to the M5 canonical form; the LoTW list and warning
@@ -1133,7 +1138,7 @@ crossband/satellite operator workflow (ADIF `BAND_RX`/`SAT_NAME`, awards, QSL
 display); that is Release 2.0 and M7.  This is enough to create, print and test
 submissions that use the slots.
 
-T30 -- M5 uses `test-submission` for a single QSO, per
+T30 -- M5 uses `submission` for a single QSO, per
 `docs/m5-decisions.md` DQ14: the command selects or generates the callsign key
 from `--mycall`, builds the three submissions, sends them, waits for ACKs for
 30 seconds (`client.submitAckTimeout`), and reports the result.  Reuse the
@@ -1152,6 +1157,19 @@ under `--dry-run`, which prints every frame the client would send today.  T30
 also carries `client.initialTtlMultihop` onto both frames: the Message
 constructor's broadcast default is 30, the shipped value of that setting, and
 nothing yet sets an outgoing ttl, so the key message uses the default.
+
+The send half is done (gh issue #56, 2026-12-16): the command was renamed
+`submission`, and it sends the key message and then one `qsoSubmission_v1` frame
+per bucket on the same connection, in that order, each a broadcast whose ttl is
+the configured `client.initialTtlMultihop` (a configured value below 1 is
+refused up front, since a frame with ttl 0 is one every node must reject).  One
+frame is queued at a time, so a failed write stops the run rather than being
+followed by frames the node cannot use; the connection closes with a goodbye
+once the last frame is written, and the run reports how many frames it sent.
+The printing moved under `--dry-run`, which still contacts no node.  What
+remains of T30 is the acknowledgement wait (`client.submitAckTimeout`) and the
+DQ11 local submission record, both of which need the node's ack (T26) to have
+something to wait for; they stay with gh issue #26.
 
 T31 -- `client/tests/test_client_submit.cpp` with a fake node socket, in the
 style the existing client tests use (`test_client.cpp` already stands up a fake
@@ -1396,7 +1414,7 @@ easy to miss:
 
 The end-to-end case that must exist somewhere before the milestone closes: two
 nodes, one client submitting an ordinary, a crossband, a cross-mode and a
-satellite QSO (one at a time via `test-submission`, per DQ14), a full sync with
+satellite QSO (one at a time via `submission`, per DQ14), a full sync with
 equal roots, an export and import, and a restart of every process with the state
 intact.
 
@@ -1429,7 +1447,7 @@ intact.
    tests and T36 a CI run; expect a fix round.
 5. **Client throughput.**  Hashing dominates a large batch (about 250 ms per hash,
    750 ms per QSO, so 12.5 minutes for a thousand QSOs).  M5 submits one QSO from
-   `test-submission` (DQ14), so this does not bite yet, but it is the reason the
+   `submission` (DQ14), so this does not bite yet, but it is the reason the
    local submission record and the ack-wait path land in M5: a future batch
    `submit` command needs them, and retrofitting them later is worse.  Mitigation:
    keep hashing and the wire path separable, and record the throughput figure in
@@ -1481,7 +1499,7 @@ intact.
 - [ ] `protocol.md`, `ProtocolErrors.cpp` and the error table agree, with no
       `ERR_SHARD_MISMATCH` and the sync types in the one-hop list.
 - [ ] `docs/hash-storage.md` has no FIXME left.
-- [ ] A client submits a QSO with `test-submission`; every frame is acknowledged.
+- [ ] A client submits a QSO with `submission`; every frame is acknowledged.
 - [ ] The records are on disk under `submissions/buckets/` at the nibble path,
       in the documented line format, with 0755/0644 permissions.
 - [ ] A restarted node still has them.

@@ -98,7 +98,7 @@ print_usage(std::ostream& os)
           "Commands:\n"
           "  version          print version information\n"
           "  test-connection  connect to a peer from the cache\n"
-          "  test-submission  build QSO submissions and print them as JSON\n"
+          "  submission       build a QSO submission and send it to a node\n"
           "  show-peers       report the known peers and where each was learned\n";
 }
 
@@ -114,15 +114,15 @@ version_command()
     return EXIT_SUCCESS;
 }
 
-// The options accepted by the "test-submission" command: the QSO fields, the
+// The options accepted by the "submission" command: the QSO fields, the
 // optional awards JSON, and the dry-run switch.  Every option takes a value
 // except --dry-run.  The signing key is not an option: it is the key the
 // client's callsign key store holds for --mycall, and is generated on first use
 // when the store holds none.
 po::options_description
-test_submission_options()
+submission_options()
 {
-    po::options_description desc("test-submission options");
+    po::options_description desc("submission options");
     desc.add_options()
         ("mycall", po::value<std::string>(), "your callsign (the key store is keyed by it)")
         ("theircall", po::value<std::string>(), "the other station's callsign")
@@ -135,13 +135,13 @@ test_submission_options()
 }
 
 void
-print_test_submission_usage(std::ostream& os)
+print_submission_usage(std::ostream& os)
 {
-    os << "Usage: dqvn-client test-submission [options]\n"
+    os << "Usage: dqvn-client submission [options]\n"
           "\n"
           "Build one QSO submission per timestamp bucket, publish the callsign\n"
-          "signing key they are signed under to a node, and print the\n"
-          "submissions to standard output as a JSON array.\n"
+          "signing key they are signed under to a node, and send the\n"
+          "submissions to that node after it.\n"
           "\n"
           "The submission is signed with the callsign signing key held for\n"
           "--mycall in the client's key store (client.callsignKeyDir, by\n"
@@ -152,61 +152,66 @@ print_test_submission_usage(std::ostream& os)
           "message before any submission that names it: a submission carries\n"
           "only the key's fingerprint, so a node must already hold the key.\n"
           "\n"
-          "The submissions are printed unsent: sending them is the next step\n"
-          "of the milestone and is not implemented yet.  Sending the key needs\n"
-          "a node, so the command runs peer discovery and dials one unless\n"
-          "--no-discovery is given; a run that cannot reach a node fails.\n"
+          "Sending needs a node, so the command runs peer discovery and dials\n"
+          "one unless --no-discovery is given; a run that cannot reach a node\n"
+          "fails.  Every frame is a broadcast (dest \"*\"), so the node this\n"
+          "client is connected to keeps it and relays it to its peers.  The\n"
+          "ttl is client.initialTtlMultihop.\n"
           "\n"
           "With --dry-run no node is contacted and every frame the client\n"
           "would send is printed instead, the callsignSigningKey_v1 message\n"
           "first and the submissions after it.\n"
           "\n"
           "--trace logs every message sent and received in full, which is how\n"
-          "the published key message is seen without --dry-run.\n"
+          "the frames are seen as they go on the wire.\n"
           "\n"
-       << test_submission_options()
+       << submission_options()
        << "  --help               print this help message and exit\n";
 }
 
-// The option keys the "test-submission" command accepts, so main can reject an
+// The option keys the "submission" command accepts, so main can reject an
 // option that belongs to a different command (e.g. "version --mycall").
 std::set<std::string>
-test_submission_option_names()
+submission_option_names()
 {
     std::set<std::string> names;
     // Bind the description to a named local: options() returns a reference to a
     // member of the description, which would dangle past the full-expression
     // if iterated on a temporary.
-    const po::options_description desc = test_submission_options();
+    const po::options_description desc = submission_options();
     for (const auto& opt : desc.options())
         names.insert(opt->long_name());
     return names;
 }
 
-// The "test-submission" command: build a QSO from the command-line fields,
-// sign and encrypt it into one submission per timestamp bucket
-// (Qso::create_submissions), and print the resulting JSON documents to
-// standard output as a JSON array.  The options were already parsed by main()
-// into the shared variables_map.  The active network profile from the loaded
-// configuration supplies the hashing context (bucket geometry and hash
-// profiles) that create_submissions requires, and the client's callsign key
-// store supplies the signing key for --mycall.  The peer cache and network
-// profile are the connection the callsign signing key is published on, which
-// --dry-run skips.
+// The "submission" command: build a QSO from the command-line fields, sign and
+// encrypt it into one submission per timestamp bucket
+// (Qso::create_submissions), and send the resulting frames to a node: the
+// callsignSigningKey_v1 message that publishes the signing key first, then the
+// submissions.  --dry-run prints the frames instead and contacts no node.
 //
-// publish_callsign_key() is defined with the other commands that dial a node,
-// below the peer-discovery helpers it uses.
-bool publish_callsign_key(const po::variables_map& vm,
-                          dqvn::PeerCache& peer_cache,
-                          const dqvn::config::Config& cfg,
-                          const dqvn::config::Network& network,
-                          const dqvn::crypto::KeyPair& keypair);
+// The options were already parsed by main() into the shared variables_map.  The
+// active network profile from the loaded configuration supplies the hashing
+// context (bucket geometry and hash profiles) that create_submissions requires,
+// and the client's callsign key store supplies the signing key for --mycall.
+// The peer cache and network profile are the connection the frames are sent on,
+// which --dry-run skips.
+//
+// send_submissions() is defined with the other commands that dial a node, below
+// the peer-discovery helpers it uses.
+bool send_submissions(const po::variables_map& vm,
+                      dqvn::PeerCache& peer_cache,
+                      const dqvn::config::Config& cfg,
+                      const dqvn::config::Network& network,
+                      const dqvn::crypto::KeyPair& keypair,
+                      const std::vector<nlohmann::json>& submissions,
+                      int ttl);
 
 int
-test_submission_command(const po::variables_map& vm,
-                        dqvn::PeerCache& peer_cache,
-                        const dqvn::config::Config& cfg,
-                        const std::optional<dqvn::config::Network>& active)
+submission_command(const po::variables_map& vm,
+                   dqvn::PeerCache& peer_cache,
+                   const dqvn::config::Config& cfg,
+                   const std::optional<dqvn::config::Network>& active)
 {
     // The QSO fields are all required; only --awards may be omitted, in which
     // case it defaults to an empty JSON object.
@@ -233,7 +238,7 @@ test_submission_command(const po::variables_map& vm,
         dqvn::CallsignKeyStore key_store(cfg.client_callsign_key_dir());
         const std::shared_ptr<const dqvn::crypto::KeyPair> keypair =
             key_store.key_for_callsign(mycall);
-        Log::info() << "test-submission: signing as " << dqvn::normalize_callsign(mycall)
+        Log::info() << "submission: signing as " << dqvn::normalize_callsign(mycall)
                     << " with the key at " << key_store.key_path(mycall)
                     << " (" << keypair->fingerprint() << ")";
 
@@ -289,19 +294,25 @@ test_submission_command(const po::variables_map& vm,
             for (const nlohmann::json& submission : submissions)
                 frames.push_back(submission);
             std::cout << frames.dump(2) << "\n";
-            Log::info() << "test-submission: --dry-run: " << frames.size()
+            Log::info() << "submission: --dry-run: " << frames.size()
                         << " frame(s) printed, no node contacted";
             return EXIT_SUCCESS;
         }
 
-        // The submissions themselves are printed unsent: sending them is the
-        // next step of the milestone.  Printing before the key is published
-        // keeps them on standard output even when no node can be reached.
-        std::cout << nlohmann::json(submissions).dump(2) << "\n";
+        // The ttl every frame of this run carries, from
+        // client.initialTtlMultihop (proposal.md M5).  A ttl must be positive
+        // for a frame to be valid on the wire, so a configured 0 is a
+        // configuration error reported here rather than a frame every node
+        // must refuse.
+        const int ttl = cfg.client_initial_ttl_multihop();
+        if (ttl < 1)
+            throw std::invalid_argument(
+                "client.initialTtlMultihop must be at least 1 to send a submission");
 
-        // The key must reach the network before any submission that names it
-        // does (protocol.md): a submission carries the key's fingerprint only.
-        if (!publish_callsign_key(vm, peer_cache, cfg, *active, *keypair))
+        // The frames go to a node: the key message first, then the submissions
+        // that name it by fingerprint (protocol.md, "Callsign signing key
+        // distribution").
+        if (!send_submissions(vm, peer_cache, cfg, *active, *keypair, submissions, ttl))
             return EXIT_FAILURE;
         return EXIT_SUCCESS;
     } catch (const std::exception& e) {
@@ -542,14 +553,17 @@ test_connection_option_names()
 // type the client expects to receive lives here, and handle_inbound_message()
 // is the dispatcher installed on the manager.
 //
-// The bodies are stubs for M5: qsoSubmissionAck_v1 is filled in by T30 (the
-// send-and-wait path, DQ2/DQ11), and the rest wait for the milestone that
+// The bodies are stubs for M5: the submission command sends its frames and
+// closes, so the acknowledgement the node answers with arrives (if at all) after
+// the client has gone; waiting for it is the rest of T30 (gh issue #26), as is
+// the local submission record of DQ11.  The rest wait for the milestone that
 // consumes them.  Each already logs what arrived, so a run shows the message
 // reached its handler.
 
-// TODO(T30): correlate a qsoSubmissionAck_v1 with the qsoSubmission_v1 frame it
-// answers (inResponseTo), collect one result per QSO, and record it locally per
-// DQ11.
+// TODO(T30, gh issue #26): correlate a qsoSubmissionAck_v1 with the
+// qsoSubmission_v1 frame it answers (inResponseTo), collect one result per QSO,
+// record it locally per DQ11, and hold the connection open until the acks
+// arrive or client.submitAckTimeout expires.
 void
 handle_qso_submission_ack(const dqvn::Message& msg)
 {
@@ -668,34 +682,202 @@ handle_inbound_message(const dqvn::Message& msg)
 }
 
 // ---------------------------------------------------------------------------
-// Publishing the callsign signing key (gh issue #53)
+// Sending a submission run to a node (gh issues #53, #56)
 // ---------------------------------------------------------------------------
 
-// Publish `keypair` -- the client's callsign signing key -- to a node, in a
-// callsignSigningKey_v1 message (protocol.md, "Callsign signing key
-// distribution").  This is the "test-submission" caller of
-// test_submission_command(): a submission names its callsign signing key by
-// fingerprint alone, so the node that receives one must already hold the key,
-// and protocol.md requires the key message to precede the submissions that
-// reference it.
+// The frames one submission run sends, in order: the callsignSigningKey_v1
+// message that publishes the signing key, and then one qsoSubmission_v1 frame
+// per timestamp bucket.
 //
-// The message is a broadcast, so reaching one node is enough: that node keeps
-// the key and relays the frame to its peers, exactly as it relays the
-// submissions that follow.  The run is test-connection's: run peer discovery
-// unless --no-discovery says otherwise (and unless a peer has already been
-// reached, in which case the cache is enough), dial a node, and on the
-// established connection send the message and close with a goodbye.
+// The key message must come first (protocol.md, "Callsign signing key
+// distribution"): a submission names its callsign signing key by fingerprint
+// alone, so a node that receives one must already hold the key.  Every frame is
+// a broadcast (dest "*"), so the node this client is connected to keeps it and
+// relays it to its peers.
 //
-// Returns true once the frame has been written, false when no node could be
-// reached or the write failed, in which case the reason is logged.  The key is
-// not published twice in one run: the caller publishes once, whatever the
-// number of submissions that follow.
+// `submissions` is the JSON payload of each frame, as
+// Qso::create_submissions() produced it; the payload is decoded back into a
+// QsoSubmissionPayload so the frame carries exactly the fields that were
+// signed and encrypted, and the frame's signature then covers those bytes.
+//
+// The ttl is `ttl` on every frame: the Message constructor's own default for a
+// broadcast is the same value the shipped client.initialTtlMultihop carries,
+// but a configured value must reach the wire as the operator set it.
+std::vector<dqvn::Message>
+build_submission_frames(const dqvn::ComponentState& state,
+                        const dqvn::crypto::KeyPair& keypair,
+                        const std::vector<nlohmann::json>& submissions,
+                        int ttl)
+{
+    const int64_t expires_at = dqvn::now() + 30;
+
+    std::vector<dqvn::Message> frames;
+    frames.reserve(submissions.size() + 1);
+
+    frames.emplace_back(
+        std::make_unique<dqvn::CallsignSigningKeyPayload>(
+            dqvn::CallsignSigningKeyPayload::from_keypair(keypair)),
+        state,
+        "*",
+        expires_at);
+
+    for (const nlohmann::json& submission : submissions) {
+        auto payload = std::make_unique<dqvn::QsoSubmissionPayload>();
+        payload->from_json(submission);
+        frames.emplace_back(std::move(payload), state, "*", expires_at);
+    }
+
+    for (dqvn::Message& frame : frames)
+        frame.header_mutable().ttl = ttl;
+
+    return frames;
+}
+
+// Sends the frames of one submission run over an established connection, in
+// order, and closes the connection once the last of them is written.
+//
+// One frame is queued at a time: each write completion queues the next, so a
+// frame that fails to write stops the run instead of being followed by frames
+// the node cannot use.  A submission whose key message never arrived is one a
+// node must refuse, and a submission that was never written is not a submission
+// at all, so stopping is the honest outcome; the frames already written stay
+// written, and the node answers each of them on its own.
+//
+// OutboundConnectionManager writes queued frames in order, and the goodbye the
+// close queues is written after them.
+class SubmissionSender
+{
+public:
+    SubmissionSender(dqvn::OutboundConnectionManager& manager,
+                     std::vector<dqvn::Message> frames,
+                     std::string remote_id)
+        : manager_(manager),
+          frames_(std::move(frames)),
+          remote_id_(std::move(remote_id))
+    {
+    }
+
+    SubmissionSender(const SubmissionSender&) = delete;
+    SubmissionSender& operator=(const SubmissionSender&) = delete;
+
+    // Send the first frame.  The rest follow from the write completions, so the
+    // caller runs the io_context until they have all run.
+    void start();
+
+    // How many frames have been written.
+    std::size_t sent() const { return sent_; }
+
+    // True when every frame has been written.
+    bool complete() const { return sent_ == frames_.size(); }
+
+    // Why the run stopped early, or "" when it did not.
+    const std::string& failure() const { return failure_; }
+
+private:
+    void send_next();
+    void on_written(const boost::system::error_code& ec);
+    void log_sent(const dqvn::Message& frame) const;
+
+    dqvn::OutboundConnectionManager& manager_;
+    std::vector<dqvn::Message> frames_;
+    std::string remote_id_;
+    std::size_t sent_ = 0;
+    std::string failure_;
+};
+
+void
+SubmissionSender::start()
+{
+    send_next();
+}
+
+void
+SubmissionSender::send_next()
+{
+    if (sent_ >= frames_.size()) {
+        // Every frame is written, so the run is done: close the connection,
+        // which queues its goodbye behind them.
+        manager_.close_with_goodbye("submissions sent", false);
+        return;
+    }
+
+    const dqvn::Message& frame = frames_[sent_];
+    manager_.send_message(frame,
+                          [this](const boost::system::error_code& ec,
+                                 std::size_t /*written*/) {
+                              on_written(ec);
+                          });
+}
+
+void
+SubmissionSender::on_written(const boost::system::error_code& ec)
+{
+    if (ec) {
+        failure_ = frames_[sent_].header().msgType + " "
+                   + frames_[sent_].header().msgId + " could not be written: "
+                   + ec.message();
+        Log::error() << "submission: " << failure_ << "; stopped after " << sent_
+                     << " frame(s)";
+        return;
+    }
+
+    log_sent(frames_[sent_]);
+    ++sent_;
+    send_next();
+}
+
+// Report one written frame.  The key message and a submission are reported
+// differently because the operator is looking for different things in each: the
+// key's fingerprint, which every submission of the run names, and a
+// submission's match hash, which is what a node's acknowledgement will carry.
+void
+SubmissionSender::log_sent(const dqvn::Message& frame) const
+{
+    const std::string& type = frame.header().msgType;
+
+    if (type == "callsignSigningKey_v1") {
+        const auto& key =
+            static_cast<const dqvn::CallsignSigningKeyPayload&>(frame.payload());
+        Log::info() << "submission: published the callsign signing key ("
+                    << key.publicKeyFingerprint << ") to " << remote_id_;
+        return;
+    }
+
+    if (type == "qsoSubmission_v1") {
+        const auto& sub =
+            static_cast<const dqvn::QsoSubmissionPayload&>(frame.payload());
+        Log::info() << "submission: sent qsoSubmission_v1 " << frame.header().msgId
+                    << " matchHash=" << sub.matchHash << " to " << remote_id_;
+        return;
+    }
+
+    Log::info() << "submission: sent " << type << " " << frame.header().msgId
+                << " to " << remote_id_;
+}
+
+// Send `submissions` -- the qsoSubmission_v1 payloads for one QSO, one per
+// timestamp bucket -- to a node, after publishing the callsign signing key they
+// are signed under.  This is the "submission" command's caller of
+// submission_command().
+//
+// Every frame is a broadcast, so reaching one node is enough: that node keeps
+// the key and the submissions and relays them to its peers.  The run is
+// test-connection's: run peer discovery unless --no-discovery says otherwise
+// (and unless a peer has already been reached, in which case the cache is
+// enough), dial a node, send the frames on the established connection, and
+// close with a goodbye once the last one is written.  `ttl` is the ttl every
+// frame carries; the caller has already held it to the value a frame may carry.
+//
+// Returns true once every frame has been written, false when no node could be
+// reached or a write failed, in which case the reason is logged.
 bool
-publish_callsign_key(const po::variables_map& vm,
-                     dqvn::PeerCache& peer_cache,
-                     const dqvn::config::Config& cfg,
-                     const dqvn::config::Network& network,
-                     const dqvn::crypto::KeyPair& keypair)
+send_submissions(const po::variables_map& vm,
+                 dqvn::PeerCache& peer_cache,
+                 const dqvn::config::Config& cfg,
+                 const dqvn::config::Network& network,
+                 const dqvn::crypto::KeyPair& keypair,
+                 const std::vector<nlohmann::json>& submissions,
+                 int ttl)
 {
     // -----------------------------------------------------------------------
     // 1. Peer discovery (if needed)
@@ -710,21 +892,21 @@ publish_callsign_key(const po::variables_map& vm,
     }
 
     if (!discovery_disabled && !has_success) {
-        Log::info() << "test-submission: no successful connections found, running peer discovery";
+        Log::info() << "submission: no successful connections found, running peer discovery";
         run_peer_discovery(peer_cache, network);
     }
 
     if (peer_cache.peers_with_info(network.name).empty()) {
-        Log::error() << "test-submission: no peer in the cache for network \""
-                     << network.name << "\" to publish the callsign signing key to";
+        Log::error() << "submission: no peer in the cache for network \""
+                     << network.name << "\" to send the submissions to";
         return false;
     }
 
     // -----------------------------------------------------------------------
-    // 2. Dial a node and publish the key
+    // 2. Dial a node and send the frames
     // -----------------------------------------------------------------------
     dqvn::ComponentState client_state(cfg.client_id());
-    if (!build_client_state(client_state, cfg, network, "test-submission"))
+    if (!build_client_state(client_state, cfg, network, "submission"))
         return false;
 
     boost::asio::io_context io;
@@ -735,75 +917,72 @@ publish_callsign_key(const po::variables_map& vm,
         static_cast<std::size_t>(cfg.client_write_queue_max_frames()));
 
     // Inbound application messages are the client's to act on (an error_v1
-    // refusing the key, say); the manager delivers them on the io thread.
+    // refusing a submission, say); the manager delivers them on the io thread.
     mgr->set_message_handler(handle_inbound_message);
 
-    bool published = false;
+    // Built inside the connection handler, where the client identity is the one
+    // the handshake established and the peer's id is known: the sender logs the
+    // node it sent to, and closes the connection when the last frame is
+    // written.  The manager's write callbacks run before io.run() returns, so
+    // the sender outlives every one of them.
+    std::unique_ptr<SubmissionSender> sender;
+    std::string remote_id;
     std::string failure;
 
     mgr->start(client_state,
                dqvn::ConnectionType::client,
-               "dqvn-client-test-submission",
+               "dqvn-client-submission",
                network.to_json(),
                static_cast<uint32_t>(cfg.client_max_retries()),
                cfg.client_tcp_timeout(),
                cfg.client_max_clock_skew(),
                cfg.client_hello_timeout(),
-               // No periodic discovery: this run sends the one frame it has to
-               // send and closes, so exactly one exchange happens on the
-               // connection.
+               // No periodic discovery: this run sends the frames it has to send
+               // and closes, so exactly one exchange happens on the connection.
                0,
                cfg.client_idle_ping_timeout(),
                cfg.client_pong_timeout(),
                [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
-                   std::string remote_id,
+                   std::string peer_id,
                    std::string error_msg) {
                    if (!error_msg.empty()) {
                        failure = error_msg;
                        return;
                    }
-                   Log::info() << "test-submission: connected to " << remote_id;
 
-                   // The key message: dest "*" because the payload's semantics
-                   // are broadcast, so the node this client is connected to
-                   // keeps the key and relays the frame onward.  The ttl is the
-                   // broadcast default the Message constructor applies, which
-                   // the shipped client.initialTtlMultihop also sets to 30;
-                   // carrying the configured value here needs a way to set an
-                   // outgoing ttl, which T30 adds for the submissions.
-                   dqvn::Message msg(
-                       std::make_unique<dqvn::CallsignSigningKeyPayload>(
-                           dqvn::CallsignSigningKeyPayload::from_keypair(keypair)),
-                       client_state,
-                       "*",
-                       dqvn::now() + 30);
+                   remote_id = peer_id;
+                   Log::info() << "submission: connected to " << peer_id;
 
-                   // The write completion runs after this handler has returned,
-                   // so the node's id is captured by value: the parameter it
-                   // came from is gone by then.
-                   mgr->send_message(msg, [&, remote_id](const boost::system::error_code& ec,
-                                                         std::size_t /*written*/) {
-                       if (ec) {
-                           failure = "the callsign signing key could not be written: "
-                                     + ec.message();
-                           return;
-                       }
-                       published = true;
-                       Log::info() << "test-submission: published the callsign signing key ("
-                                   << keypair.fingerprint_wire() << ") to " << remote_id;
-                       mgr->close_with_goodbye("callsign signing key published", false);
-                   });
+                   try {
+                       sender = std::make_unique<SubmissionSender>(
+                           *mgr,
+                           build_submission_frames(client_state, keypair, submissions, ttl),
+                           peer_id);
+                   } catch (const std::exception& e) {
+                       failure = std::string("the frames could not be built: ") + e.what();
+                       return;
+                   }
+
+                   sender->start();
                });
 
-    // Run until the write completes and the goodbye drains, or until the
+    // Run until every frame is written and the goodbye drains, or until the
     // manager gives up on reaching a node.
     io.run();
 
-    if (!published) {
-        Log::fatal() << "test-submission: the callsign signing key was not published: "
-                     << (failure.empty() ? std::string("no node could be reached") : failure);
+    if (!sender || !sender->complete()) {
+        std::string reason;
+        if (sender && !sender->failure().empty())
+            reason = sender->failure();
+        else if (!failure.empty())
+            reason = failure;
+        else
+            reason = "no node could be reached";
+        Log::fatal() << "submission: the submissions were not sent: " << reason;
         return false;
     }
+
+    Log::info() << "submission: " << sender->sent() << " frame(s) sent to " << remote_id;
     return true;
 }
 
@@ -1589,7 +1768,7 @@ main(int argc, char* argv[])
     // command word is the only positional.  main() rejects an option that
     // belongs to a different command after dispatch.
     po::options_description opts = command_line_options();
-    opts.add(test_submission_options());
+    opts.add(submission_options());
     opts.add(test_connection_options());
     opts.add(show_peers_options());
 
@@ -1636,8 +1815,8 @@ main(int argc, char* argv[])
     if (vm.count("help")) {
         if (command == "test-connection")
             print_test_connection_usage(std::cout);
-        else if (command == "test-submission")
-            print_test_submission_usage(std::cout);
+        else if (command == "submission")
+            print_submission_usage(std::cout);
         else if (command == "show-peers")
             print_show_peers_usage(std::cout);
         else
@@ -1646,9 +1825,9 @@ main(int argc, char* argv[])
     }
 
     // Reject an option that belongs to a different command: version accepts no
-    // options, and a test-submission option passed to another command is a
-    // mistake rather than something to silently ignore.
-    const std::set<std::string> allowed_ts = test_submission_option_names();
+    // options, and a submission option passed to another command is a mistake
+    // rather than something to silently ignore.
+    const std::set<std::string> allowed_sub = submission_option_names();
     const std::set<std::string> allowed_tc = test_connection_option_names();
     const std::set<std::string> allowed_sp = show_peers_option_names();
     for (const auto& entry : vm) {
@@ -1659,7 +1838,7 @@ main(int argc, char* argv[])
             || key == "subscribe-strict" || key == "config")
             continue;
         const bool valid =
-            (command == "test-submission" && allowed_ts.count(key)) ||
+            (command == "submission" && allowed_sub.count(key)) ||
             (command == "test-connection" && allowed_tc.count(key)) ||
             (command == "show-peers" && allowed_sp.count(key));
         if (!valid) {
@@ -1672,7 +1851,7 @@ main(int argc, char* argv[])
     // Reject an unknown command before peer discovery runs, so a typo fails
     // fast instead of first spending up to the discovery timeout on the
     // network.
-    if (command != "version" && command != "test-submission"
+    if (command != "version" && command != "submission"
         && command != "test-connection" && command != "show-peers") {
         Log::fatal() << "error: unknown command \"" << command << "\"";
         print_usage(std::cerr);
@@ -1849,5 +2028,5 @@ main(int argc, char* argv[])
     if (command == "show-peers")
         return show_peers_command(vm, peer_cache, *cfg, active);
 
-    return test_submission_command(vm, peer_cache, *cfg, active);
+    return submission_command(vm, peer_cache, *cfg, active);
 }

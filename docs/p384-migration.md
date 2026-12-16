@@ -189,7 +189,7 @@ the same caveat `docs/post-quantum-crypto.md` section 6.5 raises.
 
 ### 5.5 Client callsign signing keys
 
-`client/src/dqvn-client.cpp` no longer names a key at all: `test-submission` takes the
+`client/src/dqvn-client.cpp` no longer names a key at all: `submission` takes the
 key for `--mycall` from the callsign key store (`dqvn::CallsignKeyStore`,
 `lib/src/CallsignKeyStore.cpp`), which reads and writes PEM and hands the key out
 as `std::shared_ptr<const crypto::KeyPair>`.  The raw-32-byte `--keyfile` option

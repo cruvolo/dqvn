@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //
 // Black-box tests for the client's callsign signing key store as the
-// test-submission command uses it (gh issue #52): the key for --mycall is read
+// submission command uses it (gh issue #52): the key for --mycall is read
 // from the store, generated and stored on first use, and the same key is used
 // every time after that.  The store itself is unit-tested in
 // lib/tests/test_callsign_key_store.cpp; what is checked here is the client
@@ -59,13 +59,13 @@ private:
 };
 
 // Run the client with the given arguments, in `home` as its config home and
-// with discovery off: test-submission never needs the network.
+// with discovery off: submission --dry-run never needs the network.
 CommandResult
 run_client(const std::string& home, const std::vector<std::string>& args)
 {
     std::vector<std::string> argv;
     argv.push_back(DQVN_CLIENT_BIN);
-    argv.push_back("test-submission");
+    argv.push_back("submission");
     // Every run here is offline: these tests are about which key the command
     // selects, not about publishing it, which needs a node.
     argv.push_back("--dry-run");
@@ -76,7 +76,7 @@ run_client(const std::string& home, const std::vector<std::string>& args)
                                   {{"DQVN_CONFIG_HOME", home}});
 }
 
-// Run test-submission for one callsign against one other station, and return
+// Run the submission command for one callsign against one other station, and return
 // the result.  --mycall is what selects the key; nothing else about the QSO
 // matters to these tests, except that the two callsigns must differ (a QSO
 // against oneself is refused before the key is used).

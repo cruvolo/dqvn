@@ -3,21 +3,22 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //
 // Black-box tests for the client's submission path: the callsign signing key
-// it publishes to a node, and the frames it prints instead of sending (gh issue
-// #53).  The command under test is `test-submission`, run against a fake node
-// that completes the handshake, so the frame the client sends can be read and
-// checked field by field.
+// it publishes to a node, and the qsoSubmission_v1 frames it sends after it (gh
+// issues #53, #56).  The command under test is `submission`, run against a fake
+// node that completes the handshake, so the frames the client sends can be read
+// and checked field by field.
 //
 // The client's own key store, and which key the command selects for --mycall,
-// are covered in test_client_keys.cpp; what is checked here is the message
-// built from that key: its type, destination, ttl, signature, and that it
-// carries neither the callsign nor its holder (protocol.md requires the key
-// publish to be anonymous).  Sending the submissions themselves is the next
-// step of the milestone and is not implemented yet, so what the command prints
-// is asserted to be exactly the submissions, unsent.
+// are covered in test_client_keys.cpp; what is checked here is the frames built
+// from that key: the key message's type, destination, ttl, signature and
+// anonymity, the submissions that follow it, and that --dry-run prints every
+// frame and contacts no node.
 
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -38,26 +39,40 @@ namespace
 
 using namespace dqvn_client_test;
 
-// The fake node serves one client: greet it, capture the clientHello_v1 frame
-// (which carries the client's identity key), and then read frames until the
-// callsignSigningKey_v1 arrives.  Results are written through pointers the
-// caller holds, so the caller can assert on what did and did not arrive.
+// What one run of the command sent, as the fake node read it.
+struct RunFrames
+{
+    std::atomic<bool> greeted{false};
+    // The clientHello_v1 frame, which carries the client's identity key.
+    std::string hello;
+    // Every frame the client sent, in arrival order.
+    std::vector<std::string> frames;
+
+    // The frames of one message type, in arrival order.
+    std::vector<std::string> of_type(const std::string& msg_type) const
+    {
+        return frames_of_type(frames, msg_type);
+    }
+};
+
+// The fake node's side of one run: greet the client, capture the clientHello_v1
+// frame, and read every frame the client sends until it closes the connection.
+// A run that sends nothing leaves `frames` empty rather than failing here, so a
+// test asserts on what did and did not arrive.
 void
-serve_key_publish(dqvn_test::TcpListener& listener,
-                  const std::string& fake_node_id,
-                  uint16_t fake_port,
-                  const dqvn::crypto::Ed25519KeyPair& node_key,
-                  std::atomic<bool>& greeted,
-                  std::string* hello_frame,
-                  std::string* key_frame)
+serve_submission_run(dqvn_test::TcpListener& listener,
+                     const std::string& fake_node_id,
+                     uint16_t fake_port,
+                     const dqvn::crypto::Ed25519KeyPair& node_key,
+                     RunFrames& run)
 {
     dqvn::ComponentState server_state(fake_node_id);
     const std::string hello = greet_client(listener, server_state, fake_port, node_key);
     if (hello.empty())
         return;
-    greeted.store(true);
-    *hello_frame = hello;
-    *key_frame = read_until_frame(listener, "callsignSigningKey_v1");
+    run.greeted.store(true);
+    run.hello = hello;
+    run.frames = read_frames_until_close(listener);
     listener.close_connection();
 }
 
@@ -80,23 +95,89 @@ key_payload_of(const std::string& frame)
     return static_cast<const dqvn::CallsignSigningKeyPayload&>(msg.payload());
 }
 
+// The message types of a run's frames, in arrival order, as one string: what a
+// test asserts the whole run against, and what a failure prints.
+std::string
+type_list(const std::vector<std::string>& frames)
+{
+    std::string joined;
+    for (const std::string& frame : frames) {
+        if (!joined.empty())
+            joined += ", ";
+        joined += dqvn::Message::deserialize(frame).header().msgType;
+    }
+    return joined;
+}
+
+// The decoded qsoSubmission_v1 payload of a frame.
+dqvn::QsoSubmissionPayload
+submission_payload_of(const std::string& frame)
+{
+    const dqvn::Message msg = dqvn::Message::deserialize(frame);
+    return static_cast<const dqvn::QsoSubmissionPayload&>(msg.payload());
+}
+
+// The key lookup the node applies to a submission (validate_qso_submission_
+// payload's `key_known`): true for the fingerprint the run published, false for
+// any other, which is what makes an unknown key a rejection.
+class KnownKeyLookup
+{
+public:
+    explicit KnownKeyLookup(std::string fingerprint)
+        : fingerprint_(std::move(fingerprint))
+    {
+    }
+
+    bool operator()(const std::string& fingerprint) const
+    {
+        return fingerprint == fingerprint_;
+    }
+
+private:
+    std::string fingerprint_;
+};
+
+// The arguments every run in this file uses, minus the config file: one QSO on
+// 20m SSB, submitted as `mycall` against W2DEF, at `verbosity`.  The default
+// verbosity is --quiet, so standard output carries the run's own result and not
+// the log (--dry-run shares that stream with the log otherwise); the test that
+// inspects the log asks for --trace instead.
+std::vector<std::string> submission_args(const std::string& mycall = "K1ABC",
+                                         const std::string& verbosity = "--quiet")
+{
+    return {
+        "submission",
+        "--no-discovery",
+        verbosity,
+        "--mycall", mycall,
+        "--theircall", "W2DEF",
+        "--utctime", "2026-04-10T12:01:00Z",
+        "--band", "20M",
+        "--mode", "SSB",
+    };
+}
+
 } // namespace
 
-// Suite for the frame the client publishes before it submits anything.
+// Suite for the frames the client sends when it submits a QSO.
 class ClientSubmitSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(ClientSubmitSuite);
     CPPUNIT_TEST(testPublishesTheCallsignSigningKey);
+    CPPUNIT_TEST(testSendsOneSubmissionPerBucketAfterTheKey);
+    CPPUNIT_TEST(testSubmissionsPassTheNodeStructuralCheck);
     CPPUNIT_TEST(testPublishedKeySignatureAndAnonymity);
-    CPPUNIT_TEST(testPrintsTheSubmissionsUnsent);
+    CPPUNIT_TEST(testConfiguredTtlReachesTheWire);
     CPPUNIT_TEST(testDryRunPrintsEveryFrameAndContactsNoNode);
     CPPUNIT_TEST(testTraceLogsThePublishedKey);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testPublishesTheCallsignSigningKey();
+    void testSendsOneSubmissionPerBucketAfterTheKey();
+    void testSubmissionsPassTheNodeStructuralCheck();
     void testPublishedKeySignatureAndAnonymity();
-    void testPrintsTheSubmissionsUnsent();
+    void testConfiguredTtlReachesTheWire();
     void testDryRunPrintsEveryFrameAndContactsNoNode();
     void testTraceLogsThePublishedKey();
 };
@@ -116,17 +197,13 @@ ClientSubmitSuite::testPublishesTheCallsignSigningKey()
     const dqvn::crypto::Ed25519KeyPair node_key =
         dqvn::crypto::Ed25519KeyPair::generate();
 
-    std::atomic<bool> greeted(false);
-    std::string hello_frame;
-    std::string key_frame;
-    std::thread server(serve_key_publish,
+    RunFrames run;
+    std::thread server(serve_submission_run,
                        std::ref(listener),
                        std::cref(fake_node_id),
                        fake_port,
                        std::cref(node_key),
-                       std::ref(greeted),
-                       &hello_frame,
-                       &key_frame);
+                       std::ref(run));
 
     const dqvn::crypto::Ed25519KeyPair callsign_key =
         dqvn::crypto::Ed25519KeyPair::generate();
@@ -134,39 +211,32 @@ ClientSubmitSuite::testPublishesTheCallsignSigningKey()
     const TempKeyHome home("K1ABC", callsign_key);
     seed_loopback_peer(home.path(), fake_port);
 
-    const CommandResult r = run_client_in_config_home(home.path(), {
-        "test-submission",
-        "--config", cfg.path(),
-        "--no-discovery",
-        // Quiet, so standard output is the submission document alone and the
-        // test can parse it: the log shares that stream by default.
-        "--quiet",
-        "--mycall", "K1ABC",
-        "--theircall", "W2DEF",
-        "--utctime", "2026-04-10T12:01:00Z",
-        "--band", "20M",
-        "--mode", "SSB",
-    });
+    std::vector<std::string> args = submission_args();
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
     server.join();
 
     CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
-    CPPUNIT_ASSERT_MESSAGE("the client did not greet the fake node", greeted.load());
-    CPPUNIT_ASSERT_MESSAGE("the callsignSigningKey_v1 frame never arrived",
-                           !key_frame.empty());
+    CPPUNIT_ASSERT_MESSAGE("the client did not greet the fake node", run.greeted.load());
 
-    const dqvn::Message msg = dqvn::Message::deserialize(key_frame);
+    const std::vector<std::string> key_frames = run.of_type("callsignSigningKey_v1");
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the callsignSigningKey_v1 frame never arrived",
+                                 static_cast<std::size_t>(1), key_frames.size());
+
+    const dqvn::Message msg = dqvn::Message::deserialize(key_frames[0]);
     CPPUNIT_ASSERT_EQUAL(std::string("callsignSigningKey_v1"), msg.header().msgType);
     // A broadcast: the node keeps the key and relays the frame onward, so one
     // node is enough to publish it.
     CPPUNIT_ASSERT_EQUAL(std::string("*"), msg.header().dest);
-    // The client's own id originates the frame, and the broadcast default ttl
-    // (also the shipped client.initialTtlMultihop) gives it the full budget.
+    // The client's own id originates the frame, and the shipped
+    // client.initialTtlMultihop gives it the full budget.
     CPPUNIT_ASSERT_EQUAL(std::string("C_"), msg.header().src.substr(0, 2));
     CPPUNIT_ASSERT_EQUAL(30, msg.header().ttl);
 
     // The payload names the callsign key the store holds, by PEM and by
     // fingerprint, and nothing else.
-    const dqvn::CallsignSigningKeyPayload payload = key_payload_of(key_frame);
+    const dqvn::CallsignSigningKeyPayload payload = key_payload_of(key_frames[0]);
     CPPUNIT_ASSERT_EQUAL(callsign_key.public_key_pem(), payload.publicKey);
     CPPUNIT_ASSERT_EQUAL(callsign_key.fingerprint_wire(),
                          payload.publicKeyFingerprint);
@@ -174,11 +244,125 @@ ClientSubmitSuite::testPublishesTheCallsignSigningKey()
 
     // The published key is the one the submissions name, which is what makes
     // the pair usable: a node holds the key the submissions reference.
-    const nlohmann::json submissions = nlohmann::json::parse(r.out);
+    const std::vector<std::string> submissions = run.of_type("qsoSubmission_v1");
     CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(3), submissions.size());
-    for (const nlohmann::json& submission : submissions) {
+    for (const std::string& frame : submissions) {
         CPPUNIT_ASSERT_EQUAL(callsign_key.fingerprint_wire(),
-                             submission["publicKeyFingerprint"].get<std::string>());
+                             submission_payload_of(frame).publicKeyFingerprint);
+    }
+}
+
+// One submission per timestamp bucket, sent after the key and before the
+// goodbye, each a broadcast the node keeps: the frames the command used to
+// print, now on the wire, in the order protocol.md requires.
+void
+ClientSubmitSuite::testSendsOneSubmissionPerBucketAfterTheKey()
+{
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
+    const std::string fake_node_id = "N_fakenode";
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+
+    RunFrames run;
+    std::thread server(serve_submission_run,
+                       std::ref(listener),
+                       std::cref(fake_node_id),
+                       fake_port,
+                       std::cref(node_key),
+                       std::ref(run));
+
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    seed_loopback_peer(home.path(), fake_port);
+
+    std::vector<std::string> args = submission_args();
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
+    server.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+    CPPUNIT_ASSERT_MESSAGE("the client did not greet the fake node", run.greeted.load());
+
+    // The whole run: the key message, one submission per bucket (three, for
+    // this network's numBuckets), and the goodbye that ends it.  The key has to
+    // be first: a submission names it by fingerprint alone.
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the run sent other frames, or sent them out of order",
+                                 std::string("callsignSigningKey_v1, qsoSubmission_v1, "
+                                             "qsoSubmission_v1, qsoSubmission_v1, "
+                                             "goodbye_v1"),
+                                 type_list(run.frames));
+
+    // Every submission is a broadcast with the configured ttl, and its match
+    // hash is the one for its own bucket: three buckets are three hashes, which
+    // is what tolerates the clock skew between the two stations.
+    std::vector<std::string> match_hashes;
+    for (const std::string& frame : run.of_type("qsoSubmission_v1")) {
+        const dqvn::Message msg = dqvn::Message::deserialize(frame);
+        CPPUNIT_ASSERT_EQUAL(std::string("*"), msg.header().dest);
+        CPPUNIT_ASSERT_EQUAL(30, msg.header().ttl);
+        match_hashes.push_back(submission_payload_of(frame).matchHash);
+    }
+    std::vector<std::string> sorted = match_hashes;
+    std::sort(sorted.begin(), sorted.end());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(3),
+                         static_cast<std::size_t>(std::unique(sorted.begin(), sorted.end())
+                                                  - sorted.begin()));
+
+    // The frames are sent, not printed: standard output carries no submission
+    // document.  --dry-run is the mode that prints them.
+    CPPUNIT_ASSERT_MESSAGE("the run printed a submission document: " + r.out,
+                           !contains(r.out, "matchHash"));
+}
+
+// The frames a node has to accept: each submission passes the structural check
+// the node applies before storing one (DQ8, T18), with the key the run
+// published as the key it names.
+void
+ClientSubmitSuite::testSubmissionsPassTheNodeStructuralCheck()
+{
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
+    const std::string fake_node_id = "N_fakenode";
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+
+    RunFrames run;
+    std::thread server(serve_submission_run,
+                       std::ref(listener),
+                       std::cref(fake_node_id),
+                       fake_port,
+                       std::cref(node_key),
+                       std::ref(run));
+
+    const dqvn::crypto::Ed25519KeyPair callsign_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempKeyHome home("K1ABC", callsign_key);
+    seed_loopback_peer(home.path(), fake_port);
+
+    std::vector<std::string> args = submission_args();
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
+    server.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+
+    const std::vector<std::string> submissions = run.of_type("qsoSubmission_v1");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(3), submissions.size());
+
+    for (const std::string& frame : submissions) {
+        const dqvn::QsoSubmissionPayload payload = submission_payload_of(frame);
+        // The key the run published is the key the submission names, so the
+        // lookup a node resolves it with succeeds.  A submission naming a key
+        // no node holds is one a node must refuse.
+        const std::string reason = dqvn::validate_qso_submission_payload(
+            payload, KnownKeyLookup(callsign_key.fingerprint_wire()));
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("the node must refuse a submission this run sent: "
+                                         + reason,
+                                     std::string(), reason);
     }
 }
 
@@ -196,59 +380,50 @@ ClientSubmitSuite::testPublishedKeySignatureAndAnonymity()
     const dqvn::crypto::Ed25519KeyPair node_key =
         dqvn::crypto::Ed25519KeyPair::generate();
 
-    std::atomic<bool> greeted(false);
-    std::string hello_frame;
-    std::string key_frame;
-    std::thread server(serve_key_publish,
+    RunFrames run;
+    std::thread server(serve_submission_run,
                        std::ref(listener),
                        std::cref(fake_node_id),
                        fake_port,
                        std::cref(node_key),
-                       std::ref(greeted),
-                       &hello_frame,
-                       &key_frame);
+                       std::ref(run));
 
     const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
     const TempKeyHome home("W1AW/3", dqvn::crypto::Ed25519KeyPair::generate());
     seed_loopback_peer(home.path(), fake_port);
 
-    const CommandResult r = run_client_in_config_home(home.path(), {
-        "test-submission",
-        "--config", cfg.path(),
-        "--no-discovery",
-        "--quiet",
-        "--mycall", "W1AW/3",
-        "--theircall", "W2DEF",
-        "--utctime", "2026-04-10T12:01:00Z",
-        "--band", "20M",
-        "--mode", "SSB",
-    });
+    std::vector<std::string> args = submission_args("W1AW/3");
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
     server.join();
 
     CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err, 0, r.exit_code);
-    CPPUNIT_ASSERT_MESSAGE("the client did not greet the fake node", greeted.load());
-    CPPUNIT_ASSERT_MESSAGE("the callsignSigningKey_v1 frame never arrived",
-                           !key_frame.empty());
+    CPPUNIT_ASSERT_MESSAGE("the client did not greet the fake node", run.greeted.load());
+
+    const std::vector<std::string> key_frames = run.of_type("callsignSigningKey_v1");
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the callsignSigningKey_v1 frame never arrived",
+                                 static_cast<std::size_t>(1), key_frames.size());
 
     // The signature is the client's own identity signature, over the payload
     // bytes as they travel: the same two checks a node applies to the frame.
-    const dqvn::Message msg = dqvn::Message::deserialize(key_frame);
-    CPPUNIT_ASSERT(msg.verify(*client_identity_key(hello_frame)));
+    const dqvn::Message msg = dqvn::Message::deserialize(key_frames[0]);
+    CPPUNIT_ASSERT(msg.verify(*client_identity_key(run.hello)));
 
     // Neither spelling of the callsign, nor the file the key is stored in,
     // appears anywhere in the frame -- and neither does the client's own id in
     // the payload, which carries only the key and its fingerprint.
     for (const char* secret : {"W1AW", "w1aw", "W1AW/3", "W1AW_3"}) {
         CPPUNIT_ASSERT_MESSAGE(std::string("the frame leaks \"") + secret + "\"",
-                               !contains(key_frame, secret));
+                               !contains(key_frames[0], secret));
     }
 }
 
-// A plain run prints the submissions it built, and only those: sending them is
-// the next step of the milestone, so the operator gets the frames the run did
-// not send.
+// The ttl every frame carries is the operator's client.initialTtlMultihop, not
+// a value baked into the client: a network with a smaller hop budget gets
+// frames that fit it, which is what makes the setting meaningful.
 void
-ClientSubmitSuite::testPrintsTheSubmissionsUnsent()
+ClientSubmitSuite::testConfiguredTtlReachesTheWire()
 {
     dqvn_test::TcpListener listener(AF_INET);
     const uint16_t fake_port = listener.port();
@@ -256,47 +431,40 @@ ClientSubmitSuite::testPrintsTheSubmissionsUnsent()
     const dqvn::crypto::Ed25519KeyPair node_key =
         dqvn::crypto::Ed25519KeyPair::generate();
 
-    std::atomic<bool> greeted(false);
-    std::string hello_frame;
-    std::string key_frame;
-    std::thread server(serve_key_publish,
+    RunFrames run;
+    std::thread server(serve_submission_run,
                        std::ref(listener),
                        std::cref(fake_node_id),
                        fake_port,
                        std::cref(node_key),
-                       std::ref(greeted),
-                       &hello_frame,
-                       &key_frame);
+                       std::ref(run));
 
-    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026,
+                                            R"({ "initialTtlMultihop": 7 })"));
     const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
     seed_loopback_peer(home.path(), fake_port);
 
-    const CommandResult r = run_client_in_config_home(home.path(), {
-        "test-submission",
-        "--config", cfg.path(),
-        "--no-discovery",
-        "--quiet",
-        "--mycall", "K1ABC",
-        "--theircall", "W2DEF",
-        "--utctime", "2026-04-10T12:01:00Z",
-        "--band", "20M",
-        "--mode", "SSB",
-    });
+    std::vector<std::string> args = submission_args();
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
     server.join();
 
-    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err, 0, r.exit_code);
-    const nlohmann::json printed = nlohmann::json::parse(r.out);
-    CPPUNIT_ASSERT(printed.is_array());
-    // Three submissions, one per timestamp bucket, and no key frame: the key
-    // frame is what the run published, not something it prints.  --dry-run
-    // prints every frame instead.
-    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(3), printed.size());
-    for (const nlohmann::json& submission : printed) {
-        CPPUNIT_ASSERT(submission.contains("matchHash"));
-        CPPUNIT_ASSERT(submission.contains("publicKeyFingerprint"));
-        CPPUNIT_ASSERT(!submission.contains("publicKey"));
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+
+    // Every frame the run sends carries it, the key message included: the
+    // submissions are the frames a node relays, and the key message is relayed
+    // with them.
+    std::size_t counted = 0;
+    for (const std::string& frame : run.frames) {
+        const dqvn::Message msg = dqvn::Message::deserialize(frame);
+        if (msg.header().msgType == "goodbye_v1")
+            continue;
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(msg.header().msgType + " carries another ttl",
+                                     7, msg.header().ttl);
+        ++counted;
     }
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(4), counted);
 }
 
 // --dry-run is the offline mode: every frame the client would send is printed,
@@ -316,18 +484,11 @@ ClientSubmitSuite::testDryRunPrintsEveryFrameAndContactsNoNode()
     // and this test would see the connection.
     seed_loopback_peer(home.path(), fake_port);
 
-    const CommandResult r = run_client_in_config_home(home.path(), {
-        "test-submission",
-        "--dry-run",
-        "--config", cfg.path(),
-        "--no-discovery",
-        "--quiet",
-        "--mycall", "K1ABC",
-        "--theircall", "W2DEF",
-        "--utctime", "2026-04-10T12:01:00Z",
-        "--band", "20M",
-        "--mode", "SSB",
-    });
+    std::vector<std::string> args = submission_args();
+    args.push_back("--dry-run");
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
 
     // The client has exited by now, so an accepted connection would have had to
     // happen before this call.  A run that dialed leaves one waiting.
@@ -348,9 +509,9 @@ ClientSubmitSuite::testDryRunPrintsEveryFrameAndContactsNoNode()
     }
 }
 
-// --trace shows every message with the existing logging: the frame the client
-// sent is printed in full by the connection layer, which is how the published
-// key is inspected on a real run, where the command prints only the submissions.
+// --trace shows every message with the existing logging: the frames the client
+// sent are printed in full by the connection layer, which is how a run is
+// inspected on the wire.
 void
 ClientSubmitSuite::testTraceLogsThePublishedKey()
 {
@@ -360,17 +521,13 @@ ClientSubmitSuite::testTraceLogsThePublishedKey()
     const dqvn::crypto::Ed25519KeyPair node_key =
         dqvn::crypto::Ed25519KeyPair::generate();
 
-    std::atomic<bool> greeted(false);
-    std::string hello_frame;
-    std::string key_frame;
-    std::thread server(serve_key_publish,
+    RunFrames run;
+    std::thread server(serve_submission_run,
                        std::ref(listener),
                        std::cref(fake_node_id),
                        fake_port,
                        std::cref(node_key),
-                       std::ref(greeted),
-                       &hello_frame,
-                       &key_frame);
+                       std::ref(run));
 
     const dqvn::crypto::Ed25519KeyPair callsign_key =
         dqvn::crypto::Ed25519KeyPair::generate();
@@ -378,32 +535,27 @@ ClientSubmitSuite::testTraceLogsThePublishedKey()
     const TempKeyHome home("K1ABC", callsign_key);
     seed_loopback_peer(home.path(), fake_port);
 
-    const CommandResult r = run_client_in_config_home(home.path(), {
-        "test-submission",
-        "--trace",
-        "--config", cfg.path(),
-        "--no-discovery",
-        "--mycall", "K1ABC",
-        "--theircall", "W2DEF",
-        "--utctime", "2026-04-10T12:01:00Z",
-        "--band", "20M",
-        "--mode", "SSB",
-    });
+    // --trace instead of --quiet: this test is about the log.
+    std::vector<std::string> args = submission_args("K1ABC", "--trace");
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
     server.join();
 
     CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err, 0, r.exit_code);
-    CPPUNIT_ASSERT_MESSAGE("the client did not greet the fake node", greeted.load());
-    // The trace of the outgoing frame: the message type, and the key it carries.
+    CPPUNIT_ASSERT_MESSAGE("the client did not greet the fake node", run.greeted.load());
+    // The trace of the outgoing frames: the message types, and the key the
+    // published one carries.
     CPPUNIT_ASSERT_MESSAGE("--trace did not log the outgoing key message",
                            contains(r.out, "Outgoing message to"));
     CPPUNIT_ASSERT(contains(r.out, "callsignSigningKey_v1"));
+    CPPUNIT_ASSERT(contains(r.out, "qsoSubmission_v1"));
     CPPUNIT_ASSERT(contains(r.out, callsign_key.fingerprint_wire()));
 
-    // The run's own report of what it published, naming the node it published
-    // to.  (This is a report check, not a guard on how the id reaches the
-    // completion: a capture that outlives its parameter reads freed memory,
-    // which a black-box test cannot force.)
+    // The run's own report of what it published and sent, naming the node it
+    // sent to.
     CPPUNIT_ASSERT(contains(r.out, "published the callsign signing key"));
     CPPUNIT_ASSERT_MESSAGE("the publish line names no node: " + r.out,
                            contains(r.out, "to N_fakenode"));
+    CPPUNIT_ASSERT(contains(r.out, "4 frame(s) sent to N_fakenode"));
 }

@@ -12,7 +12,7 @@ include $(TOPDIR)/makefiles/lib/boost_asio.mk
 
 INCPATH += $(LIB_DQVN_INC)
 # The submission JSON (and the awards option) are built with nlohmann::json;
-# the test-submission command includes <nlohmann/json.hpp> directly.
+# the submission command includes <nlohmann/json.hpp> directly.
 INCFLAGS += $(INC_NLJSON)
 
 # Program_options is a shared library; BOOST_PROGRAM_OPTIONS_DYN_LINK (from

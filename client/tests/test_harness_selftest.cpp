@@ -338,7 +338,7 @@ public:
         // The callsign has no callsign characters, so the client stops before it
         // signs anything and reports why; nothing has to be on disk for it.
         const dqvn_test::CommandResult r = run_client(
-            {"test-submission", "--no-discovery", "--quiet", "--mycall", "!!!",
+            {"submission", "--no-discovery", "--quiet", "--mycall", "!!!",
              "--theircall", "W2DEF", "--utctime", "2026-04-10T12:01:00Z",
              "--mode", "SSB", "--band", "20m"});
         if (sigpipe_would_kill_the_client()) {
