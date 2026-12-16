@@ -529,9 +529,10 @@ depends only on the class of failure, never on which end happened to dial:
   peer relayed (`ERR_SRC_MISMATCH`).  Send an `error_v1`, then a `goodbye_v1`,
   then close.
 * **Any other validation failure on a well-formed message from the peer** (clock
-  skew, expiry, nonce, `seenBy`, `dest`/route, payload semantics, a duplicate
-  msgId/nonce): send an `error_v1` and keep the connection.  The link is still
-  useful, and a transient or per-message fault is no reason to drop it.
+  skew, expiry, nonce, `seenBy`, `dest`/route, payload semantics, a repeat of a
+  one-hop or source-routed `msgId`/nonce): send an `error_v1` and keep the
+  connection.  The link is still useful, and a transient or per-message fault
+  is no reason to drop it.
 * **A validation failure on a message relayed from a third party** (a node peer
   handing over a broadcast or source-routed message whose `src` is another
   component): do not relay the message onward, keep the connection, and send no
@@ -551,6 +552,12 @@ A message that has already visited this component (`seenBy` names the local id)
 is a routing loop: it is dropped, and its `msgId`/`nonce` are *not* recorded, so
 a genuine copy arriving later by another path is still accepted.
 
+A broadcast (`dest` `*`: `qsoSubmission_v1`, `qsl_v1`, `callsignSigningKey_v1`)
+is relayed along every node-to-node route the network offers, so a node with
+more than one path to a peer receives several copies of the same message via
+different paths.  A broadcast whose `msgId` or nonce has already been seen is
+therefore dropped quietly without processing.  A debug log naming the message
+is sufficient.
 
 ## Goodbye `goodbye_v1` payload
 

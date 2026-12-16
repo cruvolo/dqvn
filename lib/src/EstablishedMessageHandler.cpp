@@ -425,8 +425,27 @@ EstablishedMessageHandler::handle_frame(const std::string& frame)
     try {
         msg->remember_as_seen(state_.message_history());
     } catch (const ProtocolException& e) {
-        // A repeated error_v1 is dropped quietly: reply_error() suppresses the
-        // reply because the offending frame is a reply (task 7).
+        // A repeated broadcast is dropped quietly, with no error_v1 (gh issue
+        // #57).  A broadcast is flooded along every route the network has, so a
+        // node with more than one path to a peer legitimately receives a copy
+        // of the same frame by each path; the later copies are the flood
+        // working, not a fault of the peer that handed one over, and answering
+        // each with an error_v1 sends an error back down a path that did
+        // nothing wrong.  The message is already handled, so the copy is
+        // neither processed nor relayed.
+        //
+        // The other semantics are unchanged: a one-hop or source-routed msgId
+        // or nonce that repeats is a replay by the peer that sent it, or by the
+        // node peer that relayed it, and is refused with the history's code.  A
+        // repeated error_v1 is dropped quietly either way: reply_error()
+        // suppresses the reply because the offending frame is a reply (task 7).
+        if (msg->payload().semantics() == MessageSemantics::broadcast) {
+            Log::debug() << context_ << ": duplicate " << msg_type << " " << msg_id
+                         << " from " << msg->header().src
+                         << " already handled; dropped without an error reply: "
+                         << sanitize_utf8(e.what());
+            return FrameDisposition::keep_open;
+        }
         Log::warn() << context_ << ": duplicate " << msg_type << " " << msg_id
                     << ": " << sanitize_utf8(e.what());
         return validation_failure(msg_type, msg_id, e.error_num(), e.what());

@@ -17,7 +17,9 @@
 //   FramingPolicySuite      framing and decode failures (task 6/11/22)
 //   IdentityPolicySuite     the src rules and the close-on-identity policy
 //   ValidationPolicySuite   which validation failures keep the link
-//   ReplayPolicySuite       loop-before-history (task 8) and duplicates (task 7)
+//   ReplayPolicySuite       loop-before-history (task 8), duplicates (task 7),
+//                           and the quiet drop of a repeated broadcast
+//                           (gh issue #57)
 //   DispatchPolicySuite     per-type dispatch, 206, and the unexpected pong
 //   ByKindPolicySuite       the by-kind table of protocol.md, both ends of both
 //                           connection kinds (gh issue #48, T46)
@@ -283,6 +285,29 @@ namespace
         Message m(std::move(qso), originator.state);
         m.prepare_for_relay(relay_id);
         return wire(m);
+    }
+
+    // A callsignSigningKey_v1 broadcast from `peer`: a broadcast a client sends
+    // directly, on its own connection, with no relay involved.
+    std::string callsign_key_frame(const Peer& peer)
+    {
+        auto key = std::make_unique<dqvn::CallsignSigningKeyPayload>(
+            dqvn::CallsignSigningKeyPayload::from_keypair(
+                dqvn_test::test_identity_key()));
+        return wire(Message(std::move(key), peer.state));
+    }
+
+    // A qsoSubmissionAck_v1 from `peer` to `dest`: a source-routed message with
+    // an empty route, so it has reached its final recipient.
+    std::string ack_frame(const Peer& peer, const std::string& dest)
+    {
+        auto ack = std::make_unique<dqvn::QsoSubmissionAckPayload>();
+        ack->inResponseTo = "submission-frame-1";
+        ack->matchHash = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0));
+        ack->state = "ACK";
+        ack->status = "Success";
+        ack->storedAt = dqvn::now();
+        return wire(Message(std::move(ack), peer.state, dest));
     }
 
     // A subscribeReq_v1 from `peer` to `dest`, requesting one callsign.
@@ -810,12 +835,20 @@ class ReplayPolicySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testLoopDropDoesNotConsumeHistory);
     CPPUNIT_TEST(testDuplicateIsRefused);
     CPPUNIT_TEST(testDuplicateErrorV1IsNotAnswered);
+    CPPUNIT_TEST(testDuplicateRelayedBroadcastIsDroppedQuietly);
+    CPPUNIT_TEST(testDuplicateBroadcastNonceIsDroppedQuietly);
+    CPPUNIT_TEST(testDuplicateBroadcastFromTheOriginatorIsDroppedQuietly);
+    CPPUNIT_TEST(testDuplicateSourceRoutedIsStillRefused);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testLoopDropDoesNotConsumeHistory();
     void testDuplicateIsRefused();
     void testDuplicateErrorV1IsNotAnswered();
+    void testDuplicateRelayedBroadcastIsDroppedQuietly();
+    void testDuplicateBroadcastNonceIsDroppedQuietly();
+    void testDuplicateBroadcastFromTheOriginatorIsDroppedQuietly();
+    void testDuplicateSourceRoutedIsStillRefused();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ReplayPolicySuite);
@@ -891,6 +924,127 @@ ReplayPolicySuite::testDuplicateErrorV1IsNotAnswered()
     CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
     CPPUNIT_ASSERT(host.errors.empty());
     CPPUNIT_ASSERT(host.goodbyes.empty());
+}
+
+void
+ReplayPolicySuite::testDuplicateRelayedBroadcastIsDroppedQuietly()
+{
+    // A broadcast is flooded along every route the network offers, so a node
+    // with more than one path to a peer legitimately receives a second copy of
+    // the same frame as the copies taken by different routes converge on it
+    // (gh issue #57).  The later copy is dropped -- not processed, not relayed
+    // -- and, unlike a repeated one-hop or source-routed message, draws no
+    // error_v1: the node peer that handed it over did nothing wrong.
+    Peer peer(kPeerNodeId);
+    Peer originator("N_originatornode");
+    FakeHost host(kLocalNodeId, kPeerNodeId);
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    const std::string frame = relayed_qso_frame(originator, kPeerNodeId);
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.relayed.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
+    CPPUNIT_ASSERT(host.errors.empty());
+
+    // The second copy: the msgId and the nonce are both already in the
+    // component's history, so the history refuses it.
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT(host.errors.empty());
+    CPPUNIT_ASSERT(host.goodbyes.empty());
+    // The copy was acted on in no other way: not relayed again, and not handed
+    // to the store a second time.
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.relayed.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
+}
+
+void
+ReplayPolicySuite::testDuplicateBroadcastNonceIsDroppedQuietly()
+{
+    // The exemption covers both halves of the history.  A later copy of a
+    // broadcast that reuses the nonce under a fresh msgId is the same frame
+    // arriving again, and is dropped just as quietly as a repeated msgId.
+    // Both frames are signed correctly over their own fields, so the copy is
+    // refused for its nonce rather than for its signature.
+    Peer peer(kPeerClientId);
+    FakeHost host(kLocalNodeId, kPeerClientId);
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    const std::string payload_json =
+        dqvn::CallsignSigningKeyPayload::from_keypair(
+            dqvn_test::test_identity_key()).to_json().dump();
+    // make_signed_frame() reuses one fixed nonce, which is what makes the
+    // second frame a replay of the first despite its fresh msgId.
+    const std::string first = dqvn_test::make_signed_frame(
+        peer.state, "C_peertestclient_1_firstcopy", "callsignSigningKey_v1",
+        payload_json, "*");
+    const std::string second = dqvn_test::make_signed_frame(
+        peer.state, "C_peertestclient_2_secondcopy", "callsignSigningKey_v1",
+        payload_json, "*");
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(first));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
+    CPPUNIT_ASSERT(host.errors.empty());
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(second));
+    CPPUNIT_ASSERT(host.errors.empty());
+    CPPUNIT_ASSERT(host.goodbyes.empty());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
+}
+
+void
+ReplayPolicySuite::testDuplicateBroadcastFromTheOriginatorIsDroppedQuietly()
+{
+    // The exemption follows the message's semantics, not the path it arrived
+    // by: a broadcast repeated by the very component that originated it, on its
+    // own connection, is dropped quietly too.  Nothing else is done with it,
+    // and the link stays up.
+    Peer client(kPeerClientId);
+    FakeHost host(kLocalNodeId, kPeerClientId);
+    host.start(client.pem());
+    host.install_application_handler();
+
+    const std::string frame = callsign_key_frame(client);
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.relayed.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT(host.errors.empty());
+    CPPUNIT_ASSERT(host.goodbyes.empty());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.relayed.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
+}
+
+void
+ReplayPolicySuite::testDuplicateSourceRoutedIsStillRefused()
+{
+    // The exemption is for broadcasts alone (gh issue #57).  A source-routed
+    // message cannot arrive by two routes: it follows the one route its
+    // originator chose, so a repeated msgId or nonce is a replay by the peer
+    // that sent or relayed it, and is refused with the history's code while the
+    // link is kept.
+    Peer peer(kPeerNodeId);
+    FakeHost host(kLocalNodeId, kPeerNodeId);
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    const std::string frame = ack_frame(peer, kLocalNodeId);
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT(host.errors.empty());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.errors.size());
+    CPPUNIT_ASSERT(host.errors[0].error_num == dqvn::ERR_MESSAGEID_INVALID
+                     || host.errors[0].error_num == dqvn::ERR_NONCE_INVALID);
+    CPPUNIT_ASSERT(host.goodbyes.empty());
+    // Still only one delivery: the replay was not acted on.
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
 }
 
 // ---------------------------------------------------------------------------

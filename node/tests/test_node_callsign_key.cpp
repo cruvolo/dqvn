@@ -5,8 +5,10 @@
 // The node's callsign signing key store as the wire reaches it (T45, gh issue
 // #38): a callsignSigningKey_v1 that a client publishes is validated, relayed,
 // kept in memory and written to one PEM file per fingerprint, nested four
-// directories deep under <config dir>/node-callsignPubKeys, and a key the node
-// refuses is answered with error_v1 and stored nowhere.
+// directories deep under <config dir>/node-callsignPubKeys, a key the node
+// refuses is answered with error_v1 and stored nowhere, and a key message that
+// arrives a second time (a broadcast reaching the node by another route) is
+// dropped in silence (gh issue #57).
 //
 // These are black-box tests: each spawns the built node with a private
 // configuration home, connects a client, publishes a key over the wire and then
@@ -154,6 +156,7 @@ class CallsignSigningKeySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPublishesAKeyAndStoresItOnDisk);
     CPPUNIT_TEST(testKeyMessageIsNotAnswered);
     CPPUNIT_TEST(testKeyIsRelayedToAnotherNodeConnection);
+    CPPUNIT_TEST(testDuplicatedKeyMessageIsNotAnswered);
     CPPUNIT_TEST(testFingerprintMismatchRefusedWithAnError);
     CPPUNIT_TEST(testUnparseableKeyRefusedWithAnError);
     CPPUNIT_TEST(testKeyAlreadyOnDiskIsNotANewArrival);
@@ -163,6 +166,7 @@ public:
     void testPublishesAKeyAndStoresItOnDisk();
     void testKeyMessageIsNotAnswered();
     void testKeyIsRelayedToAnotherNodeConnection();
+    void testDuplicatedKeyMessageIsNotAnswered();
     void testFingerprintMismatchRefusedWithAnError();
     void testUnparseableKeyRefusedWithAnError();
     void testKeyAlreadyOnDiskIsNotANewArrival();
@@ -296,6 +300,59 @@ CallsignSigningKeySuite::testKeyIsRelayedToAnotherNodeConnection()
     // The node also kept the key it relayed.
     CPPUNIT_ASSERT(proc.wait_for_output(
         "callsign signing key " + key.fingerprint_wire() + " from", 3000));
+
+    client.close();
+    other_node.close();
+    proc.stop(2000);
+}
+
+// A broadcast can reach a node twice when the network has more than one route
+// to a peer: the copies travel by different routes and converge on the node
+// (gh issue #57).  The later copy must be dropped in silence -- no error_v1
+// back to the peer that handed it over, which did nothing wrong, and no second
+// relay, which would double the flood at every node it passed through.  The
+// same frame sent twice on one connection is the simplest such duplicate: the
+// second copy repeats the msgId and the nonce the component's history holds.
+void
+CallsignSigningKeySuite::testDuplicatedKeyMessageIsNotAnswered()
+{
+    TempConfigHome home;
+    const std::string config_path = write_key_store_config(home, 4);
+    NodeProcess proc = start_node(home, config_path);
+
+    // A client to publish the key, and a node peer the node relays it to.
+    TcpClient client(AF_INET, kTestPort);
+    answer_hello(client, "clientHello_v1");
+    TcpClient other_node(AF_INET, kTestPort);
+    CPPUNIT_ASSERT_EQUAL(std::string("nodeHello_v1"),
+                         nlohmann::json::parse(other_node.recv_line())
+                             .at("msgType").get<std::string>());
+    other_node.send_line(make_node_hello_as("N_node2", test_keypair()));
+    CPPUNIT_ASSERT(wait_for_output_count(proc, "hello_wait -> established", 2, 3000));
+
+    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const std::string frame = make_callsign_key_frame(key.public_key_pem(),
+                                                      key.fingerprint_wire());
+
+    client.send_all(frame);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "callsign signing key " + key.fingerprint_wire() + " from", 3000));
+    const std::string relayed = other_node.recv_line();
+    CPPUNIT_ASSERT_EQUAL(std::string("callsignSigningKey_v1"),
+                         nlohmann::json::parse(relayed).at("msgType").get<std::string>());
+
+    // The same frame again: the copy the other route would have delivered.
+    client.send_all(frame);
+
+    // The node handles the duplicate -- it logs the drop -- and neither answers
+    // the client nor relays the copy onward.  Both waits are what make the
+    // negative assertions facts about a point the node has passed rather than
+    // about a moment it may not have reached.
+    CPPUNIT_ASSERT(proc.wait_for_output("already handled; dropped without an error reply", 3000));
+    CPPUNIT_ASSERT_MESSAGE("the node answered a duplicate broadcast with a frame",
+                           !client.try_recv_line(500));
+    CPPUNIT_ASSERT_MESSAGE("the node relayed a duplicate broadcast onward",
+                           !other_node.try_recv_line(500));
 
     client.close();
     other_node.close();
