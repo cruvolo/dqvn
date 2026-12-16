@@ -10,6 +10,7 @@
 #include <Log.h>
 #include <ProtocolErrors.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -113,8 +114,14 @@ namespace dqvn::node
         // The store's own consistency check (8.4): invariant 2 at both depths,
         // and with `deep` invariant 1 and invariant 4 for every bucket file.  It
         // reads the table and the files as a backup would, takes no lock, and
-        // changes nothing (17).
+        // changes nothing (17).  A deep check reads every bucket of the shard,
+        // so it is timed: the command runs on the io_context thread, and an
+        // operator reading a log where an export or a resume waited needs to
+        // see how long this held it (22.1).
+        const auto started = std::chrono::steady_clock::now();
         const dqvn::HashTree::VerifyResult result = store_.verify(deep);
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started).count();
 
         const dqvn::HashTree::ShardMask shard = store_.shard();
         nlohmann::json damaged = nlohmann::json::array();
@@ -167,7 +174,8 @@ namespace dqvn::node
                     << ") of the store at " << store_.store_root() << ": "
                     << (result.clean() ? "clean" : "inconsistent") << ", "
                     << result.stats.records << " records, "
-                    << result.damaged_buckets.size() << " damaged buckets found";
+                    << result.damaged_buckets.size() << " damaged buckets found, took "
+                    << elapsed_ms << " ms";
         return out;
     }
 

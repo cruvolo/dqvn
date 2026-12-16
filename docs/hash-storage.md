@@ -2480,6 +2480,21 @@ Quiescing for `store-export` uses the same channel:
   safety net, the reply is the handshake. The copy itself must not be interrupted by a resume,
   so the node ignores a `resume` for a live export until the CLI reports completion.
 
+**Commands are serialized on the node's io thread.** Every control command is dispatched on
+the same `io_context` thread that owns the store, so one runs at a time and a long one holds
+everything else: peer I/O, keepalives, other control requests, the `node.quiesceTimeoutSec`
+deadline and the `StoreSpaceGuard` re-check all wait behind it. `verify --deep` is the case to
+watch, because it reads every bucket of the shard; on a large store it can outlast the client's
+`--timeout` (30 seconds by default), and the tool then reports a failure while the node still
+carries the queued command out. Do not run a deep verify against the same root as an export,
+and raise `--timeout` for commands against a large store.
+
+The deadline is deferred by a running command rather than dropped: the store stays quiesced
+until the thread is free, then resumes, and a resume that cannot take `writer.lock` back (the
+export tool is still copying) leaves the store stopped and the deadline armed to try again.
+The read-only commands are still served while quiesced, against the stopped store's consistent
+snapshot; each is logged when that happens, and `verify` reports how long it took.
+
 **How a command asks permission.** It does not send a signal at all: it opens the control
 channel and names the command. The channel is the permission check (0600 socket or current-user
 ACL), the parameter transport, and the completion signal. Signals remain for the two actions

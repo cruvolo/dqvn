@@ -117,6 +117,11 @@ namespace dqvn::node
         // is stopped for an export.
         void refuse_if_quiesced(ControlCommand command);
 
+        // Note, at info, that a read-only command is being served while the
+        // store is stopped: it reads a consistent snapshot, but every other
+        // handler, the quiesce deadline included, waits behind it.
+        void note_read_only_while_quiesced(ControlCommand command);
+
         // The export handshake: stop the store and arm the safety net, or
         // start it again (from the resume command or from the timeout).
         void quiesce_store();

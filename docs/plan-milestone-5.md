@@ -1007,8 +1007,9 @@ every clean stop, the signal path included, and skips it for a store that is
 quiesced.  `dump_diagnostics()` gained the record, bucket, largest-bucket,
 journal, epoch, repair and space lines.  The submission handler stays with
 T25, through the generic application hook T43 added; the outbound half is
-T25/T32/T44 work.  The operator-facing write-up of `info` and the export
-handoff is T35's.
+T25/T32/T44 work.  Section 22.1 notes the serialization of commands on the io
+thread and its effect on the quiesce deadline; the remaining operator-facing
+write-up of `info` and the export handoff is T35's.
 
 T28 -- `node/tests/test_node_submission.cpp`, following the existing node test
 harness (`test_node_common.h`), with randomized ports and temp directories.

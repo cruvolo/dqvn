@@ -365,6 +365,10 @@ public:
         const nlohmann::json stopped_info =
             control_request(home.path(), request_line("info"));
         CPPUNIT_ASSERT_EQUAL(true, stopped_info.at("result").at("quiesced").get<bool>());
+        // A read-only command served while stopped says so in the log, which is
+        // what explains a deadline that was late behind a long command (22.1).
+        CPPUNIT_ASSERT_MESSAGE("serving a command while quiesced must be visible in the log",
+                               proc.wait_for_output("while the store is quiesced", 3000));
 
         const nlohmann::json resumed =
             control_request(home.path(), request_line("resume"));
@@ -532,6 +536,11 @@ public:
                              deep_result.at("bucketsRead").get<std::uint64_t>());
         CPPUNIT_ASSERT_EQUAL(std::uint64_t(0),
                              deep_result.at("tornTails").get<std::uint64_t>());
+
+        // A verify reports how long it held the io thread, which is what says
+        // how long the quiesce deadline and every other handler waited (22.1).
+        CPPUNIT_ASSERT_MESSAGE("a verify must log how long it took",
+                               proc.wait_for_output("damaged buckets found, took ", 3000));
 
         proc.stop();
     }

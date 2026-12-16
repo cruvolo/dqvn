@@ -80,11 +80,16 @@ namespace dqvn::node
 
         switch (request.command) {
         case ControlCommand::info:
+            note_read_only_while_quiesced(request.command);
             response.ok = true;
             response.body = nlohmann::json{{"result", require_service().info()}};
             return response;
 
         case ControlCommand::verify:
+            // The read-only commands are the ones that run while the store is
+            // stopped; the note says so before the command reads, so a log that
+            // shows a verify outlasting an export explains itself.
+            note_read_only_while_quiesced(request.command);
             response.ok = true;
             response.body = nlohmann::json{
                 {"result", require_service().verify(request.params.value("deep", false))}};
@@ -145,6 +150,20 @@ namespace dqvn::node
                 "no submission store is attached to this node");
         }
         return *service_;
+    }
+
+    void
+    StoreControl::note_read_only_while_quiesced(ControlCommand command)
+    {
+        if (!quiesced_)
+            return;
+        // Every command runs on the io_context thread, and a long one holds it:
+        // this is the line that explains why a resume or a space re-check was
+        // late, and it is at info because it is operator-visible state rather
+        // than a fault (22.1).
+        Log::info() << "control channel: serving " << control_command_word(command)
+                    << " while the store is quiesced for an export; the command reads a "
+                       "consistent snapshot, and every other handler waits behind it";
     }
 
     void
