@@ -129,10 +129,11 @@ immediately.
   `request_control`) for operator commands.  These should use the C++ standard
   library where it suffices instead of the Platform class; Platform
   implementations handle the differing behavior among Linux, macOS and Windows.
-- Any acknowledgement of a submission; no `qsoSubmissionAck_v1` type.
-- Node-side handling of a `qsoSubmission_v1` it receives: today it is relayed and not
-  stored, not validated beyond the generic message checks, and not acknowledged
-  (`PeerConnection::handle_frame`, the `qsoSubmission_v1` branch is explicit about this).
+- The answer to a submission: the `qsoSubmissionAck_v1` type exists (T19) but
+  nothing sends one, and a refused submission is logged and not answered (T26).
+- Node-side handling of a `qsoSubmission_v1` it receives: it is validated (T18),
+  routed by shard (DQ17) and stored (T25), on a connection the node accepted or
+  one it dialed.
 - Node-to-node submission sync: no `submissionsSyncReq_v1` /
   `submissionsSyncResp_v1`, no Merkle comparison, no cursor, no gap detection.
 - Any operator tooling: `store-info`, `store-verify`, `store-compact`,
@@ -949,37 +950,69 @@ handlers, using T22's hook.  Depends: T22.  Detail: gh issue #36.
 
 | Id | Task | Depends | Size |
 |----|------|---------|------|
-| T25 | Accept, validate, store and flood an inbound `qsoSubmission_v1` | DQ8, DQ9, DQ12, DQ17, T16, T18 | L |
+| T25 | Accept, validate, store and flood an inbound `qsoSubmission_v1` | DQ8, DQ9, DQ12, DQ17, T16, T18 | L -- DONE |
 | T26 | Ack the submitting client; reject with `error_v1` | DQ2, T19, T20, T25 | M |
 | T27 | Wire the store into the node: startup, config, permissions, diagnostics | T16, T17, T21 | M |
-| T28 | Node tests: accept, ack, store, restart, duplicate, reject, rate limit | T25, T26, T27 | L |
+| T28 | Node tests: accept, ack, store, restart, duplicate, reject | T25, T26, T27 | L |
 | T45 | Node callsign signing key store fed by `callsignSigningKey_v1` | DQ8 | S -- DONE |
 | T44 | Queue a submission naming an unknown callsign signing key until the key arrives | T22, T43, T45 | M |
 
-T25 -- in `node/src/PeerConnection.cpp` the `qsoSubmission_v1` branch grows a
-local handler alongside the existing relay.  Order: structural validation (T18),
-rate-limit check (DQ9), the DQ2 duplicate NACK against the local record,
-`insert_batch()` on the store (`docs/hash-storage.md` 9.5), then flood to node
-peers, and never flood a record the store rejected.  The handler needs a
-callback supplied by the node, in the same shape as `relay_callback_`: a
-`std::function` that takes the message and returns the insertion outcomes; the
-store is synchronous on the io thread (DQ5), so there is no completion future to
-wait for.
+T25 -- DONE.  A submission is handled by `handle_qso_submission()` in
+`node/src/dqvn-node.cpp`, reached from the node's application-message handler
+`handle_application_message()` (T43's hook, gh issue #36), and one method serves
+every arrival path: a client on a connection the node accepted, a node on a
+connection it accepted, and a node on a connection it dialed.  The third is what
+`NodeNodeConnectionManager::set_message_handler()` was added for, installed on
+every outbound connection beside the relay callback; a message that arrives on a
+connection the node dialed has no reply surface, which is the protocol (nothing
+is answered on one), and every use of the reply surface goes through one guarded
+pair of helpers so the empty case is a no-op rather than an exception.
 
-Two routing rules: a submission whose `matchHash` is outside this node's shard
-(the first 16 bits, in the clear) is relayed and neither stored nor acked
-(DQ17); a submission that arrived over a node connection is stored but never
-acked, whereas one over a client connection is acked by T26.  Client connections
-are never relay targets (already true).
+The order is structural validation (T18, in the two halves protocol.md names
+separately: `ERR_SUBMISSION_BAD_FORMAT` and `ERR_SUBMISSION_UNKNOWN_KEY`), the
+DQ17 shard rule, the DQ2 duplicate rule against the node's own record, then the
+store insert.  Three things about the shape of it are deliberate:
 
-T26 -- the ack frame built from the insertion outcomes and sent on the connection
-the submission arrived on, one ack per frame, `NACK`/`duplicate` for a repeat of
-`(matchHash, revision, fingerprint)` per DQ2.  Guard the case where the
-submission arrived over a node connection (`src` is a node, no ack) and the case
-where the client disconnects before the ack is sent (drop it, log it).  A
-rejection uses `send_error_v1` with `inResponseTo` set to the submission's
-`msgId`, as other handlers already do.  While the store is quiesced
-(`ERR_STORE_PAUSED`), the ack is the error, not a success.
+- **The flood is not the handler's.**  The connection relays a broadcast before
+  the node's turn (T43), and that order is the right one: a node that cannot
+  validate a submission it is handing on -- because the callsign signing key has
+  not reached it yet (T44) -- must still relay it, and every node validates the
+  frame for itself.  "Never flood a record that is not validated" is therefore
+  the connection's frame-level validation, which runs before any flood, and not
+  the node's structural check, which runs after it.
+- **The DQ2 rule is not the store's duplicate key.**  The store dedupes on the
+  entry id of 6.1, which carries the keypart and the callsign signature, so a
+  client that re-frames a revision it has already used with *different* award
+  data would be stored as a second record.  The handler refuses that instead
+  (the client's signal to bump the revision, DQ2/DQ11); a re-send of the record
+  itself is left to the store's time register, so a later reframing replaces the
+  stored copy and an equal or older one is a duplicate (9.4, 9.5).
+- **The store call is `insert_or_append()`**, one frame being one record (one
+  timestamp bucket of one side of a QSO): it is 9.5's documented
+  submission-handler entry point, the batch of one with the full-bucket refusal
+  raised as `ERR_BUCKET_FULL`.
+
+The rate-limit step the earlier text of this task carried is not here: DQ9's
+revised decision implements no submission rate limiter, and rate limiting is
+buglist item 20, future work (T28's test list drops its case accordingly).
+
+The handler returns a verdict -- stored, updated, duplicate, refused with the
+error number, or another shard -- and sends no frame of its own.  The answer to
+the submitting client is T26's, built from that verdict; a submission that
+arrived over a node connection is never acked.  Until T26 lands, a submission
+this node refuses is logged and not answered.  Client connections are never
+relay targets (already true).
+
+T26 -- the ack frame built from the verdict `handle_qso_submission()` returns
+(T25) and sent on the connection the submission arrived on, one ack per frame,
+`NACK`/`duplicate` for a repeat of `(matchHash, revision, fingerprint)` per DQ2,
+carrying the verdict's `highest_revision` and `stored_at`.  Guard the case where
+the submission did not arrive from a client (the verdict's `from_client`, and the
+reply surface is empty on a connection the node dialed) and the case where the
+client disconnects before the ack is sent (drop it, log it).  A rejection uses
+`send_error_v1` with `inResponseTo` set to the submission's `msgId` and the
+verdict's `error_num` and `detail`, as other handlers already do.  While the
+store is quiesced (`ERR_STORE_PAUSED`), the ack is the error, not a success.
 
 T27 -- `node/src/dqvn-node.cpp` constructs the `HashTree`, sets
 `node.submissionsDir` from config, creates the directory tree with the
@@ -1022,12 +1055,17 @@ Cases: a client submits one QSO (three frames) and gets three acks; the record i
 on disk at the nibble path with the documented `hash`/`submitted`/`msg` line and
 the `msg` has no mutable relay fields; the same batch re-sent is acked as
 duplicate and adds no lines; a malformed submission (bad hash length, bad
-ciphertext) gets the right `error_v1` and is not stored; a relayed
-`qsoSubmission_v1` for this shard is stored and not acked; one for another shard
-is relayed, not stored, not acked; a submission that trips the rate limit gets
-`ERR_RATE_LIMITED`; a second framing of the same award with a later `issuedAt`
-replaces the stored copy (one line remains); a node killed and restarted still
-has the record.
+ciphertext) gets the right `error_v1` and is not stored; a submission naming a
+callsign signing key the node has not seen is refused with
+`ERR_SUBMISSION_UNKNOWN_KEY` and is not stored; a re-framing of a revision
+already used with different award data is answered `NACK`/`Duplicate` with
+`highestRevision` and is not stored; a relayed `qsoSubmission_v1` for this shard
+is stored and not acked; one for another shard is relayed, not stored, not
+acked, and one that arrives on a connection the node dialed is stored the same
+way; a second framing of the same award with a later `issuedAt` replaces the
+stored copy (one line remains); a node killed and restarted still has the
+record.  (No rate-limit case: DQ9's revised decision implements no submission
+rate limiter, and rate limiting is buglist item 20.)
 
 T45 -- DONE.  The store is `dqvn::CallsignPubKeyStore`
 (`lib/include/CallsignPubKeyStore.h`, `lib/src/CallsignPubKeyStore.cpp`) and the
@@ -1082,13 +1120,17 @@ holds one fixed rendering of a key rather than whatever spelling a peer sent.
 `set_key_added_callback()` is the change notification T44 waits on: it fires for a
 key the store did not already hold, after the key is in memory and on disk.
 
-Two limits are known and left to their owners.  Nothing bounds the number of key
+One limit is known and left to its owner.  Nothing bounds the number of key
 files a node may keep: how long a key is kept and what an operator may evict are
-the deletion policy of `docs/hash-storage.md` 16.5 (M8/M14).  And only accepted
-connections feed the store: `NodeNodeConnectionManager` installs no
-application-message handler yet, so a key that arrives over a connection the node
-dialed is relayed but not stored, which is T33's (#29) dialed-side hook.  The
-storage path is T45's own; the connection plumbing was T43's and is T33's.
+the deletion policy of `docs/hash-storage.md` 16.5 (M8/M14).
+
+The other limit this note used to record is closed by T25: only accepted
+connections fed the store, because `NodeNodeConnectionManager` installed no
+application-message handler, so a key that arrived over a connection the node
+dialed was relayed but not stored.  T25 added that hook (gh issue #20), and the
+node's one application-message handler now serves both halves of its
+connections, so a key is stored however the link was made.  The storage path is
+T45's own; the connection plumbing was T43's and is T25's on the dialed side.
 
 Tests: `lib/tests/test_callsign_pub_key_store.cpp` (the store itself: the naming
 rule, insert validation and each way a key can fail it, the disk fallback behind

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <ctime>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -372,6 +373,18 @@ NodeNodeConnectionManager::select_and_connect_pass()
         // received on an accepted connection.
         ocm->set_relay_callback(relay_callback_);
 
+        // Hand the application messages this connection receives to the node's
+        // handler, exactly as a connection this node accepted does, so a
+        // submission a node peer hands over is stored whichever way the link
+        // was made (T25, gh issue #20).  The peer is the one this manager chose
+        // and told the outbound manager to dial, so it is the key of the
+        // tracked connection the message belongs to.
+        if (message_handler_) {
+            ocm->set_message_handler(
+                std::bind(&NodeNodeConnectionManager::forward_application_message,
+                          this, peer, std::placeholders::_1));
+        }
+
         // Bound what may be buffered for a peer that stops reading.
         ocm->set_write_limits(write_queue_max_bytes_,
                               write_queue_max_frames_);
@@ -583,6 +596,26 @@ void
 NodeNodeConnectionManager::set_relay_callback(RelayCallback cb)
 {
     relay_callback_ = std::move(cb);
+}
+
+void
+NodeNodeConnectionManager::set_message_handler(MessageHandler cb)
+{
+    message_handler_ = std::move(cb);
+}
+
+void
+NodeNodeConnectionManager::forward_application_message(const dqvn::Peer& peer,
+                                                       const dqvn::Message& msg)
+{
+    if (!message_handler_)
+        return;
+
+    // The tracked slot is keyed by the peer this manager dialed, which is the
+    // peer the outbound manager was told to reach (set_target_peer), so the id
+    // is the connection the message arrived on.  Zero when the connection has
+    // already gone, which the handler reads as "no per-connection state".
+    message_handler_(node_.find_open_connection_id(peer), msg);
 }
 
 std::optional<std::string>

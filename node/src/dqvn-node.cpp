@@ -14,11 +14,13 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
+#include <string>
 #include <vector>
 
 #include <CallsignPubKeyStore.h>
@@ -355,6 +357,30 @@ dump_diagnostics(const dqvn::node::NodeState& state,
                 << (store->is_quiesced() ? ", quiesced for export" : "");
 }
 
+// Answer over the connection a message arrived on.  The reply surface is the
+// one TcpServer::ConnectionReply builds for an accepted connection; it is
+// empty for a message that arrived on a connection this node dialed, where
+// nothing is answered (see NodeNodeConnectionManager::MessageHandler), so every
+// use of it goes through these two and the empty case is a no-op rather than an
+// exception out of the read handler.
+void
+reply_send(const dqvn::node::TcpServer::ConnectionReply& reply,
+           const dqvn::Message& msg)
+{
+    if (reply.send)
+        reply.send(msg);
+}
+
+void
+reply_error(const dqvn::node::TcpServer::ConnectionReply& reply,
+            const std::string& in_response_to,
+            int error_num,
+            const std::string& error_msg)
+{
+    if (reply.send_error)
+        reply.send_error(in_response_to, error_num, error_msg);
+}
+
 // The node's handling of a callsignSigningKey_v1: the key a station signs its
 // QSO submissions with, which it publishes ahead of the batch that references it
 // (T45, gh issue #38).
@@ -393,7 +419,7 @@ handle_callsign_signing_key(dqvn::CallsignPubKeyStore& store,
         Log::warn() << "connection " << conn_id << ": refused callsignSigningKey_v1 "
                     << msg.header().msgId << " from " << msg.header().src
                     << ": " << dqvn::sanitize_log_text(e.what());
-        reply.send_error(msg.header().msgId, e.error_num(), e.what());
+        reply_error(reply, msg.header().msgId, e.error_num(), e.what());
         return;
     } catch (const std::exception& e) {
         // The key is valid and could not be kept: an internal fault rather than
@@ -403,8 +429,8 @@ handle_callsign_signing_key(dqvn::CallsignPubKeyStore& store,
         Log::error() << "connection " << conn_id
                      << ": cannot store the callsign signing key from "
                      << msg.header().src << ": " << dqvn::sanitize_log_text(e.what());
-        reply.send_error(msg.header().msgId, dqvn::ERR_INTERNAL,
-                         "the callsign signing key could not be stored");
+        reply_error(reply, msg.header().msgId, dqvn::ERR_INTERNAL,
+                    "the callsign signing key could not be stored");
         return;
     }
 
@@ -421,38 +447,416 @@ handle_callsign_signing_key(dqvn::CallsignPubKeyStore& store,
     }
 }
 
-// The node's application-message handler for a connection it accepted: the
-// messages whose meaning belongs to the node rather than to the connection
-// (gh issue #36, T43).  The connection has already validated the frame, applied
-// the by-kind rules, recorded it and relayed it when it is a broadcast; this is
-// the node's own turn, and `reply` answers over the connection the message
-// arrived on.
+// A bucket id as a log line spells it, matching the store's own lines: the four
+// hex digits the bucket's path is built from (docs/hash-storage.md 7).
+std::string
+bucket_text(uint16_t bucket)
+{
+    std::ostringstream oss;
+    oss << std::hex << std::setw(4) << std::setfill('0') << bucket;
+    return oss.str();
+}
+
+// A shard as a log line names it, matching the store's own wording: the depth
+// the mask implies, the mask and the value.
+std::string
+shard_text(const dqvn::HashTree::ShardMask& shard)
+{
+    return "depth " + std::to_string(shard.depth()) + ", mask "
+        + bucket_text(shard.bitmask) + ", value " + bucket_text(shard.value);
+}
+
+// A `key_known` predicate that answers "known" for every fingerprint.  The
+// structural check of T18 (validate_qso_submission_payload) asks two kinds of
+// question: whether the payload is shaped as protocol.md requires, and whether
+// the callsign signing key it names has been published.  Only the second needs
+// the node's key store, so the check is run with this predicate for the shape
+// rules and the store is asked separately, which is what lets each refusal
+// carry the error number protocol.md gives it (ERR_SUBMISSION_BAD_FORMAT and
+// ERR_SUBMISSION_UNKNOWN_KEY).
+bool
+every_key_known(const std::string& /*fingerprint*/)
+{
+    return true;
+}
+
+// What the node did with one qsoSubmission_v1 frame, and what the ack path
+// (T26) answers the submitting client with.  Three of these are DQ2's
+// acknowledgement cases -- an ack for a record this node now holds, and a NACK
+// carrying `highest_revision` for a repeat of a record already stored -- and
+// the other two are answered by nobody: a refusal is an error_v1, and a
+// submission for another shard is relayed without an answer (DQ17).
+struct SubmissionVerdict
+{
+    enum class Result
+    {
+        kStored,       // the record was handed to the store
+        kUpdated,      // the same entry id was stored with an older time register
+        kDuplicate,    // a record for this (matchHash, revision, fingerprint) is held
+        kRefused,      // this node refused the frame: see error_num and detail
+        kOtherShard,   // outside this node's shard: relayed, not stored, not acked
+    };
+
+    Result result = Result::kRefused;
+
+    // When kRefused: the protocol error the submitting client is told, and the
+    // reason.  The detail is the peer-facing text, so an internal failure is
+    // logged in full and reported as a fixed sentence, as elsewhere.
+    int error_num = 0;
+    std::string detail;
+
+    // When kDuplicate: the highest revision already stored for the submission's
+    // (matchHash, publicKeyFingerprint) pair, which is the revision a further
+    // submission must exceed to be accepted (DQ2).
+    int highest_revision = 0;
+
+    // When kStored, kUpdated or kDuplicate: this node's own receipt time for
+    // the record, which is the ack's `storedAt` -- never the submission's
+    // issuedAt (protocol.md, "QSO Submission Ack").
+    int64_t stored_at = 0;
+
+    // Whether the frame arrived from a client.  It is the one fact about the
+    // arrival the answer depends on: a client is answered on the connection it
+    // used, and a submission that arrived over a node connection is stored and
+    // never acked (T25's second routing rule, answered by T26).
+    bool from_client = false;
+};
+
+// The name a log line gives a verdict, so the line says what happened rather
+// than a number.
+const char*
+submission_result_name(SubmissionVerdict::Result result)
+{
+    switch (result) {
+    case SubmissionVerdict::Result::kStored:
+        return "stored";
+    case SubmissionVerdict::Result::kUpdated:
+        return "stored, replacing an older copy";
+    case SubmissionVerdict::Result::kDuplicate:
+        return "already held";
+    case SubmissionVerdict::Result::kRefused:
+        return "refused";
+    case SubmissionVerdict::Result::kOtherShard:
+        return "relayed, not this node's shard";
+    }
+    return "unknown";
+}
+
+// The node's handling of one qsoSubmission_v1 (T25, gh issue #20): the single
+// method every submission this node receives passes through, whether it arrived
+// from a client on a connection the node accepted, from a node on a connection
+// it accepted, or from a node on a connection it dialed.
 //
-// The subscription request and the callsign signing key are implemented here.
-// The rest belong to the tasks that own them -- the submission store and its
-// ack (T25/T26), the sync session (T32/T33), QSL accumulation (M6) -- and until
-// one of those lands, its message is treated as it was before this handler
-// existed: the types the node refused are still refused (with 206, which for the
-// sync pair is a stand-in for "not implemented here yet", since they are valid on
-// a node-to-node connection), and a broadcast, which the connection has already
-// relayed, and an error_v1, which the connection logs, are left alone.  Each of
-// those tasks removes its own types from the refusal.  What the connection
-// refuses on its own account -- the by-kind rules of protocol.md, "Message types
-// by connection kind", enforced in EstablishedMessageHandler (gh issue #48,
-// T46) -- never reaches this handler: a sync frame on a client connection is
-// refused out there, so what arrives here as a sync frame is a node peer's,
-// refused only because no sync session answers it yet.
+// What a node can check at submission time is exactly DQ8's list, and the
+// structural check is the T18 helper.  The callsign signature cannot be verified
+// before a match decrypts the payload, the Argon2id ratchet is a client contract
+// rather than a node-enforced rule, and the callsigns are inside the ciphertext,
+// so a node that stores a submission has stored opacity, not trust: M6 decides
+// the rest at match time.
+//
+// The flood is deliberately not this method's work.  The connection relays a
+// broadcast before the node's turn (T43), and that order is the right one: a
+// node that cannot validate a submission it is handing on -- because the
+// callsign signing key has not reached it yet (T44) -- must still relay it, and
+// every node validates the frame for itself.  What is decided here is whether
+// *this* node stores the record.
+//
+// Routing is DQ17.  A submission whose match hash is outside this node's shard
+// is relayed by the connection that received it and neither stored nor acked, so
+// it returns without touching the store; the nodes of the shard it names hold
+// it.
+//
+// The answer to the submitting client is T26's, built from the verdict this
+// returns.  A submission that arrived over a node connection is never acked,
+// however it is answered: only a client is owed a reply, which the verdict's
+// from_client records.
+SubmissionVerdict
+handle_qso_submission(dqvn::HashTree& store,
+                      dqvn::CallsignPubKeyStore& callsign_keys,
+                      uint64_t conn_id,
+                      bool from_client,
+                      const dqvn::Message& msg)
+{
+    SubmissionVerdict verdict;
+    verdict.from_client = from_client;
+
+    const auto& payload =
+        static_cast<const dqvn::QsoSubmissionPayload&>(msg.payload());
+
+    // Structural validation (T18, DQ8), in the two halves protocol.md names
+    // separately.  The helper reports the shape rules and the key check
+    // together, so it is run with a predicate that answers "known" and the key
+    // store is asked on its own after it; a payload that is both malformed and
+    // names an unknown key is reported as malformed, which is the order the
+    // helper itself checks in.
+    const std::string shape_error =
+        dqvn::validate_qso_submission_payload(payload, every_key_known);
+    if (!shape_error.empty()) {
+        verdict.error_num = dqvn::ERR_SUBMISSION_BAD_FORMAT;
+        verdict.detail = shape_error;
+        Log::warn() << "connection " << conn_id << ": refused qsoSubmission_v1 "
+                    << msg.header().msgId << " from " << msg.header().src << ": "
+                    << dqvn::sanitize_log_text(shape_error);
+        return verdict;
+    }
+
+    // The key's presence is the one check only the receiver can make, and the
+    // only rule left once the shape is right: a fingerprint that is not a
+    // fingerprint has already been refused above, so the store is only ever
+    // asked about a well-formed one.  The refusal wording is the helper's,
+    // repeated because the check is asked on its own.
+    if (!callsign_keys.has(payload.publicKeyFingerprint)) {
+        verdict.error_num = dqvn::ERR_SUBMISSION_UNKNOWN_KEY;
+        verdict.detail = "qsoSubmission_v1: publicKeyFingerprint \""
+            + payload.publicKeyFingerprint
+            + "\" names no callsign signing key known to this node";
+        Log::warn() << "connection " << conn_id << ": refused qsoSubmission_v1 "
+                    << msg.header().msgId << " from " << msg.header().src << ": "
+                    << dqvn::sanitize_log_text(verdict.detail);
+        return verdict;
+    }
+
+    // The record the frame carries, in the form the store hashes (6.1).  The
+    // structural check above decodes every field this is built from, so a
+    // failure here is a defect rather than peer input; it is contained rather
+    // than allowed to reach the read handler.
+    dqvn::Entry entry;
+    try {
+        entry = dqvn::Entry::from_submission(msg, payload);
+    } catch (const std::exception& e) {
+        verdict.error_num = dqvn::ERR_INTERNAL;
+        verdict.detail = "the submission could not be read";
+        Log::error() << "connection " << conn_id << ": qsoSubmission_v1 "
+                     << msg.header().msgId << " from " << msg.header().src
+                     << " cannot be turned into a store entry: "
+                     << dqvn::sanitize_log_text(e.what());
+        return verdict;
+    }
+
+    // Routing (DQ17): the bucket is the first 16 bits of the match hash, which
+    // is in the clear, so this is a 16-bit comparison rather than a hidden-field
+    // problem.  A submission this node does not serve is relayed by the
+    // connection that received it, before this handler ran, and is neither
+    // stored nor acked here.
+    const uint16_t bucket = dqvn::HashTree::bucket_of(entry.match_hash);
+    const dqvn::HashTree::ShardMask shard = store.shard();
+    if (!shard.contains(bucket)) {
+        verdict.result = SubmissionVerdict::Result::kOtherShard;
+        Log::debug() << "connection " << conn_id << ": qsoSubmission_v1 "
+                     << msg.header().msgId << " from " << msg.header().src
+                     << " is in bucket " << bucket_text(bucket)
+                     << ", outside the shard this node serves (" << shard_text(shard)
+                     << "); relayed, not stored";
+        return verdict;
+    }
+
+    // The DQ2 duplicate rule, against this node's own record.  It is not the
+    // store's duplicate key: the store dedupes on the entry id of 6.1, which
+    // carries the keypart and the callsign signature as well, so a client that
+    // re-frames a revision it has already used with different award data would
+    // be stored as a second record.  The local submission path refuses that
+    // instead, which is the client's signal to bump the revision (DQ2, DQ11).
+    // A re-send of the record itself is not refused here: the store's time
+    // register decides it, so a later reframing replaces the stored copy and an
+    // equal or older one is the duplicate the ack reports (9.4, 9.5).
+    const dqvn::HashTree::LookupResult held = store.lookup(entry.match_hash);
+    if (held.damaged_bucket) {
+        // The bucket cannot be trusted, so this node cannot tell whether it
+        // already holds the record, and the store refuses to write a damaged
+        // bucket (9.4).  Damage is repaired by a sync with a peer (8.3), not by
+        // a submission, so the frame is refused and the operator is told.
+        verdict.error_num = dqvn::ERR_INTERNAL;
+        verdict.detail = "the submission could not be stored";
+        Log::error() << "connection " << conn_id << ": qsoSubmission_v1 "
+                     << msg.header().msgId << " cannot be checked against bucket "
+                     << bucket_text(bucket) << ", which is damaged; the bucket must be "
+                        "repaired from a peer (8.3)";
+        return verdict;
+    }
+
+    int highest_revision = -1;
+    int64_t first_receipt = 0;
+    bool same_revision_and_key = false;
+    bool same_entry = false;
+    for (const dqvn::Entry& stored : held.entries) {
+        if (stored.key_fingerprint != entry.key_fingerprint)
+            continue;
+        // A revision is the non-negative int a submission carries (T18 refuses
+        // a negative one), and an entry can only have come from a submission, so
+        // narrowing it back to that int is exact and the two are comparable.
+        const int stored_revision = static_cast<int>(stored.revision);
+        if (stored_revision > highest_revision)
+            highest_revision = stored_revision;
+        if (stored_revision != static_cast<int>(entry.revision))
+            continue;
+        same_revision_and_key = true;
+        if (stored.entry_id == entry.entry_id) {
+            same_entry = true;
+            // The store keeps the receipt time it first recorded for an id it
+            // later replaces, so this is the time the record was first held
+            // (9.4), which is what the ack reports.
+            first_receipt = static_cast<int64_t>(stored.submitted);
+        }
+    }
+    if (same_revision_and_key && !same_entry) {
+        verdict.result = SubmissionVerdict::Result::kDuplicate;
+        verdict.highest_revision = highest_revision;
+        Log::info() << "connection " << conn_id << ": qsoSubmission_v1 "
+                    << msg.header().msgId << " from " << msg.header().src
+                    << " re-frames revision " << entry.revision
+                    << " with different award data; not stored (a further submission "
+                       "must carry a revision greater than " << highest_revision << ")";
+        return verdict;
+    }
+
+    // Store it.  One frame carries one record -- one timestamp bucket of one
+    // side of a QSO -- so the single-entry call is the store's, and it is the
+    // documented submission-handler entry point (9.5): it is the batch of one
+    // with the full-bucket refusal raised as ERR_BUCKET_FULL.
+    dqvn::HashTree::InsertOutcome outcome;
+    try {
+        store.insert_or_append(entry, outcome);
+    } catch (const dqvn::ProtocolException& e) {
+        // The store refused the record itself: a bucket at its entry cap
+        // (ERR_BUCKET_FULL, 11), or a store paused under its space bounds
+        // (ERR_STORE_PAUSED, 7.3).  Both are answers for the submitting client
+        // (T26), which is told to retry a paused store later (DQ2).
+        verdict.error_num = e.error_num();
+        verdict.detail = e.what();
+        Log::warn() << "connection " << conn_id << ": refused qsoSubmission_v1 "
+                    << msg.header().msgId << " from " << msg.header().src << ": "
+                    << dqvn::sanitize_log_text(e.what());
+        return verdict;
+    } catch (const std::exception& e) {
+        // A store that cannot write: a damaged bucket (9.4), or a write that
+        // failed.  An internal fault rather than the peer's, so the detail goes
+        // to the local log and the peer is told the code and a fixed sentence.
+        verdict.error_num = dqvn::ERR_INTERNAL;
+        verdict.detail = "the submission could not be stored";
+        Log::error() << "connection " << conn_id << ": cannot store qsoSubmission_v1 "
+                     << msg.header().msgId << " from " << msg.header().src << ": "
+                     << dqvn::sanitize_log_text(e.what());
+        return verdict;
+    }
+
+    switch (outcome.kind) {
+    case dqvn::HashTree::InsertOutcome::kNewHash:
+    case dqvn::HashTree::InsertOutcome::kAppendedHash:
+        verdict.result = SubmissionVerdict::Result::kStored;
+        verdict.stored_at = dqvn::now();
+        break;
+    case dqvn::HashTree::InsertOutcome::kUpdated:
+        // The same award, framed later: the stored copy became this one, and
+        // the store kept the receipt time it first recorded for the id (9.4).
+        verdict.result = SubmissionVerdict::Result::kUpdated;
+        verdict.stored_at = first_receipt != 0 ? first_receipt : dqvn::now();
+        break;
+    case dqvn::HashTree::InsertOutcome::kDuplicate:
+        // A copy of a record this node already holds, with an equal or older
+        // time register (9.4): the client is told the record is already here,
+        // and with which revision it may make progress (DQ2).
+        verdict.result = SubmissionVerdict::Result::kDuplicate;
+        // The lookup above found this entry id stored, so it found the
+        // fingerprint too and the revision is known; the fallback is defense in
+        // depth.
+        verdict.highest_revision = highest_revision >= 0
+            ? highest_revision
+            : static_cast<int>(entry.revision);
+        if (first_receipt != 0)
+            verdict.stored_at = first_receipt;
+        else if (!outcome.duplicates.empty())
+            verdict.stored_at = static_cast<int64_t>(outcome.duplicates.front().submitted);
+        else
+            verdict.stored_at = dqvn::now();
+        break;
+    case dqvn::HashTree::InsertOutcome::kRejected:
+        // The store refuses an entry it will not hold without an exception
+        // (9.5).  The shard rule above has already been applied and the
+        // single-entry call raises a full bucket as ERR_BUCKET_FULL, so this is
+        // a refusal for a reason this handler does not know: reported as an
+        // internal fault rather than guessed at.
+        verdict.error_num = dqvn::ERR_INTERNAL;
+        verdict.detail = "the submission could not be stored";
+        Log::error() << "connection " << conn_id << ": the store refused qsoSubmission_v1 "
+                     << msg.header().msgId << " from " << msg.header().src
+                     << " without a reason this node understands";
+        return verdict;
+    }
+
+    Log::info() << "connection " << conn_id << ": qsoSubmission_v1 "
+                << msg.header().msgId << " from " << msg.header().src
+                << (from_client ? " (client)" : " (node peer)") << " in bucket "
+                << bucket_text(bucket) << " (revision " << entry.revision << ") "
+                << submission_result_name(verdict.result);
+    return verdict;
+}
+
+// The node's application-message handler: the messages whose meaning belongs to
+// the node rather than to the connection (gh issue #36, T43).  The connection
+// has already validated the frame, applied the by-kind rules, recorded it and
+// relayed it when it is a broadcast; this is the node's own turn, and `reply`
+// answers over the connection the message arrived on.
+//
+// One handler serves every arrival.  A connection this node accepted reaches it
+// through TcpServer, a connection it dialed through NodeNodeConnectionManager,
+// and the reply surface is empty for the latter, where nothing is answered (see
+// NodeNodeConnectionManager::MessageHandler); every use of it goes through
+// reply_send()/reply_error() so that case is a no-op.  That is what makes a
+// qsoSubmission_v1 from a client, from a node on an accepted connection and
+// from a node on a dialed connection one code path (T25, gh issue #20).
+//
+// `conn_id` keys the node's per-connection state (the subscription index) and
+// is 0 when the connection is no longer tracked; the tracked connection's
+// recorded peer type is where the handler reads whether the peer on it is a
+// client, which for a submission is what decides who is owed an answer (T25's
+// second routing rule).
+//
+// The subscription request, the callsign signing key and the submission are
+// implemented here.  The rest belong to the tasks that own them -- the ack for
+// a submission (T26), the sync session (T32/T33), QSL accumulation (M6) -- and
+// until one of those lands, its message is treated as it was before this
+// handler existed: the types the node refused are still refused (with 206,
+// which for the sync pair is a stand-in for "not implemented here yet", since
+// they are valid on a node-to-node connection), and a broadcast, which the
+// connection has already relayed, and an error_v1, which the connection logs,
+// are left alone.  Each of those tasks removes its own types from the refusal.
+// What the connection refuses on its own account -- the by-kind rules of
+// protocol.md, "Message types by connection kind", enforced in
+// EstablishedMessageHandler (gh issue #48, T46) -- never reaches this handler:
+// a sync frame on a client connection is refused out there, so what arrives
+// here as a sync frame is a node peer's, refused only because no sync session
+// answers it yet.
 void
-handle_inbound_application_message(dqvn::node::NodeState& node,
-                                   dqvn::CallsignPubKeyStore& callsign_keys,
-                                   uint64_t conn_id,
-                                   const dqvn::Message& msg,
-                                   const dqvn::node::TcpServer::ConnectionReply& reply)
+handle_application_message(dqvn::node::NodeState& node,
+                           dqvn::CallsignPubKeyStore& callsign_keys,
+                           dqvn::HashTree& store,
+                           uint64_t conn_id,
+                           const dqvn::Message& msg,
+                           const dqvn::node::TcpServer::ConnectionReply& reply)
 {
     const std::string& msg_type = msg.header().msgType;
 
     if (msg_type == "callsignSigningKey_v1") {
         handle_callsign_signing_key(callsign_keys, conn_id, msg, reply);
+        return;
+    }
+
+    if (msg_type == "qsoSubmission_v1") {
+        // The peer's type is read from the tracked connection, which is where
+        // the hello recorded it; a connection that is no longer tracked is not
+        // a client, which is the strict reading and the safe one (nothing is
+        // acked on a guess).
+        const dqvn::Connection* slot = node.connection_by_id(conn_id);
+        const bool from_client =
+            slot != nullptr && slot->type == dqvn::ConnectionType::client;
+
+        // The verdict carries what T26 answers the submitting client with: an
+        // ack for a record this node now holds, or a NACK carrying
+        // highest_revision for a repeat of one already stored.  A refusal and a
+        // submission for another shard are answered by nobody here (see
+        // handle_qso_submission).
+        [[maybe_unused]] const SubmissionVerdict verdict =
+            handle_qso_submission(store, callsign_keys, conn_id, from_client, msg);
         return;
     }
 
@@ -487,7 +891,7 @@ handle_inbound_application_message(dqvn::node::NodeState& node,
             auto resp = std::make_unique<dqvn::SubscribeRespPayload>();
             resp->callsigns = sub_req.callsigns;
             dqvn::Message response(std::move(resp), node, subscriber, dqvn::now() + 30);
-            reply.send(response);
+            reply_send(reply, response);
         } catch (const std::exception& e) {
             Log::error() << "connection " << conn_id
                          << ": failed to answer subscribeReq_v1 " << msg.header().msgId
@@ -503,9 +907,9 @@ handle_inbound_application_message(dqvn::node::NodeState& node,
         || msg_type == "qsoSubmissionAck_v1") {
         // Refused until the task that owns the type implements it, exactly as
         // this node answered such a frame before it had an application handler.
-        reply.send_error(msg.header().msgId,
-                         dqvn::ERR_UNEXPECTED_MSG_TYPE,
-                         "message type " + msg_type + " is not handled by this node yet");
+        reply_error(reply, msg.header().msgId,
+                    dqvn::ERR_UNEXPECTED_MSG_TYPE,
+                    "message type " + msg_type + " is not handled by this node yet");
         return;
     }
 
@@ -1268,15 +1672,30 @@ main(int argc, char* argv[])
         server.set_relay_callback(relay_handler);
         outbound_mgr.set_relay_callback(relay_handler);
 
-        // Install the node's application-message handler for the connections it
-        // accepts.  The connection carries such a message and relays it when it
-        // is a broadcast; what it means is the node's business (gh issue #36,
-        // T43).  Set before the io_context runs, like the relay callback, so no
-        // accepted connection is created without it.
+        // Install the node's application-message handler on both halves of the
+        // node's connections: the connections it accepts and the ones it dials.
+        // The connection carries such a message and relays it when it is a
+        // broadcast; what it means is the node's business (gh issue #36, T43).
+        // One handler serves both, so a qsoSubmission_v1 is handled in one place
+        // whether it came from a client, from a node on an accepted connection,
+        // or from a node on a dialed one (T25, gh issue #20).
+        //
+        // Set before the io_context runs, like the relay callback, so no
+        // accepted connection is created without it; the outbound manager must
+        // have it before start(), so its first connection is dialed with it.
         server.set_message_handler(
-            std::bind(handle_inbound_application_message, std::ref(*node_state),
-                      std::ref(callsign_keys), std::placeholders::_1,
-                      std::placeholders::_2, std::placeholders::_3));
+            std::bind(handle_application_message, std::ref(*node_state),
+                      std::ref(callsign_keys), std::ref(*submission_store),
+                      std::placeholders::_1, std::placeholders::_2,
+                      std::placeholders::_3));
+        // A connection this node dialed has no reply surface -- nothing is
+        // answered on it (see NodeNodeConnectionManager::MessageHandler) -- so
+        // the handler is given an empty one and answers nothing over it.
+        outbound_mgr.set_message_handler(
+            std::bind(handle_application_message, std::ref(*node_state),
+                      std::ref(callsign_keys), std::ref(*submission_store),
+                      std::placeholders::_1, std::placeholders::_2,
+                      dqvn::node::TcpServer::ConnectionReply{}));
 
         // Started after the relay callbacks are in place, so even the first
         // connections can relay what they receive.

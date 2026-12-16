@@ -592,9 +592,9 @@ read from `msg`, local facts are only ever `submitted`, and no record comparison
   as it clears.  The node opens the store before it installs its control channel or binds its
   listener, and arms the guard beside it, so both halves of the rule are live in the node: a
   store it cannot use stops the node before it serves anything, and one that reaches a bound
-  while running pauses and resumes without an operator.  (The node's submission handler and its
-  operator commands are T25/T42; the store is opened and guarded today, and written to by
-  nothing but a sync or an operator command until those land.)  A transition is logged once in
+  while running pauses and resumes without an operator.  (The node's operator commands are
+  T42; the submission handler is T25 and is landed, so a submission the node serves is
+  written through `insert_or_append()`.)  A transition is logged once in
   each direction (entering at
   error, clearing at info); `HashTree::space_report()` carries the numbers. The `degraded` flag a
   peer would see in
@@ -956,9 +956,12 @@ stored copy with a later time, or is a duplicate.
 
 A note on the duplicate key. Two checks exist and they are not the same key. The local
 submission path rejects a record whose `(matchHash, revision, fingerprint)` is already
-present, which is the DQ2 NACK and the client's duplicate signal. The *store* dedupes on the
-entry id of 6.1, which also carries the keypart and the callsign signature, and merges the
-stored copy by the signed `issuedAt`:
+present *with different content* -- a different entry id, so the award data is not the one
+already stored under that revision -- which is the DQ2 NACK and the client's duplicate
+signal. A re-send of the record itself, with the same entry id, is not refused there: the
+store's time register decides it, which is the second bullet below. The *store* dedupes on
+the entry id of 6.1, which also carries the keypart and the callsign signature, and merges
+the stored copy by the signed `issuedAt`:
 
 - two sides of a QSO have different fingerprints and keyparts, so they are two ids;
 - a re-encrypted retransmission of the same award has the same signature and therefore the
