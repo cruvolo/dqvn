@@ -126,6 +126,18 @@ namespace dqvn::node
         // should relay (qsoSubmission_v1, qsl_v1, callsignSigningKey_v1).
         void set_relay_callback(RelayCallback cb);
 
+        // Callback type for sending a prepared source-routed frame to the
+        // connection that reaches `next_hop` (T47c).  Installed by TcpServer
+        // from the node's forward handler, which looks the hop up in the
+        // node's connection index; returns false when no established
+        // connection reaches that id.  The message has already had this
+        // component's hop consumed and is const, borrowed for the call.
+        using ForwardCallback = std::function<bool(const std::string& next_hop,
+                                                   const Message& msg)>;
+
+        // Set the forward callback for this connection.
+        void set_forward_callback(ForwardCallback cb);
+
         // Callback invoked for a validated application message this connection
         // received that the connection itself has no further use for.  The
         // types delivered are the ones EstablishedMessageHandler lists as
@@ -374,6 +386,11 @@ namespace dqvn::node
         // callback.
         void relay_prepared(const Message& msg);
 
+        // Send a prepared source-routed frame to the one connection that
+        // reaches `next_hop`, through the forward callback TcpServer
+        // installed.  Used as the EstablishedMessageHandler forward callback.
+        bool forward_prepared(const std::string& next_hop, const Message& msg);
+
         // Shared so a queued frame can hold the socket it was written to.
         std::shared_ptr<boost::asio::ip::tcp::socket> socket_;
 
@@ -412,6 +429,7 @@ namespace dqvn::node
         dqvn::KeepaliveController keepalive_;
         uint64_t total_bytes_ = 0;
         RelayCallback relay_callback_;
+        ForwardCallback forward_callback_;
         MessageHandler message_handler_;
         // Identity and close notifications for the owner's id index; see
         // IdentifiedHandler and ClosedHandler.

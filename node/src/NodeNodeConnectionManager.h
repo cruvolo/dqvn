@@ -94,6 +94,18 @@ namespace dqvn::node
         // start() so the first connections get it too.
         void set_relay_callback(RelayCallback cb);
 
+        // Callback type for sending a prepared source-routed frame to the one
+        // connection that reaches `next_hop` (T47c), as
+        // TcpServer::ForwardCallback.
+        using ForwardCallback = std::function<bool(const std::string& next_hop,
+                                                   const dqvn::Message& msg)>;
+
+        // Set the forward callback installed on every outbound connection, so a
+        // source-routed frame received on a link this node dialed is forwarded
+        // to its next hop exactly like one received on a link it accepted.
+        // Call before start() so the first connections get it too.
+        void set_forward_callback(ForwardCallback cb);
+
         // Callback invoked for a validated application message received on a
         // connection this node dialed, with the tracked connection id that keys
         // the node's per-connection state (0 when the connection has gone).
@@ -249,6 +261,11 @@ namespace dqvn::node
         // Installed on each outbound connection so it can relay a broadcast
         // message onward; empty when the owner does not relay.
         RelayCallback relay_callback_;
+
+        // Installed on each outbound connection so a source-routed frame it
+        // receives can be forwarded to its one next hop; empty when the owner
+        // does not forward.
+        ForwardCallback forward_callback_;
 
         // Installed on each outbound connection so the application messages it
         // receives reach the node's handler; empty when the owner has none.

@@ -250,6 +250,16 @@ public:
     // callback only fans it out; it is const and must not be retained.
     using RelayCallback = std::function<void(const Message& msg)>;
 
+    // Callback type for sending a prepared source-routed frame to the one
+    // connection that reaches `next_hop` (T47c).  Mirrors the inbound
+    // PeerConnection callback: the node's forward handler looks the hop up in
+    // its connection index and returns false when no established connection
+    // reaches that id, which the handler answers with ERR_ROUTE_UNAVAIL.  The
+    // message has already had this component's hop consumed and is const,
+    // borrowed for the call.
+    using ForwardCallback = std::function<bool(const std::string& next_hop,
+                                               const Message& msg)>;
+
     // Set the bound on what may be queued for this connection's socket while
     // a write is in flight (see WriteQueue).  Frames already queued are
     // unaffected.
@@ -282,6 +292,13 @@ public:
     // callback (a client, which does not relay) such a message is logged and
     // otherwise ignored.
     void set_relay_callback(RelayCallback cb);
+
+    // Set the forward callback.  Invoked from the established dispatch for a
+    // source-routed frame this connection received whose dest is elsewhere,
+    // with the new head of its route and the prepared copy.  Must be set
+    // before start(); with no callback (a client, which does not forward) the
+    // handler treats the next hop as unreachable.
+    void set_forward_callback(ForwardCallback cb);
 
     // Set the ceiling on the ttl of a relayed message (the node's configured
     // node.maxTtl).  The shared established handler reduces an inbound ttl
@@ -448,6 +465,11 @@ private:
     // relay callback.
     void relay_prepared(const Message& msg);
 
+    // Send a prepared source-routed frame to the one connection that reaches
+    // `next_hop`, through the forward callback installed by the owner.  Used
+    // as the EstablishedMessageHandler forward callback.
+    bool forward_prepared(const std::string& next_hop, const Message& msg);
+
     // Hand an application message the shared handler accepted to the owner's
     // message handler (see MessageHandler).  Used as the
     // EstablishedMessageHandler application message callback; contains whatever
@@ -587,6 +609,7 @@ private:
     ConnectHandler handler_;
     DisconnectHandler disconnect_handler_;
     RelayCallback relay_callback_;
+    ForwardCallback forward_callback_;
     MessageHandler message_handler_;
     NodeDiscoveryRespHandler node_discovery_resp_handler_;
     OriginatorKeyLookup originator_key_lookup_;

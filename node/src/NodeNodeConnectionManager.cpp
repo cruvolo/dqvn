@@ -391,6 +391,12 @@ NodeNodeConnectionManager::select_and_connect_pass()
         // received on an accepted connection.
         ocm->set_relay_callback(relay_callback_);
 
+        // Forward a source-routed frame received on this connection to its
+        // next hop through the node's forward handler, like one received on an
+        // accepted connection (T47c).
+        if (forward_callback_)
+            ocm->set_forward_callback(forward_callback_);
+
         // Hand the application messages this connection receives to the node's
         // handler, exactly as a connection this node accepted does, so a
         // submission a node peer hands over is stored whichever way the link
@@ -641,6 +647,12 @@ void
 NodeNodeConnectionManager::set_relay_callback(RelayCallback cb)
 {
     relay_callback_ = std::move(cb);
+}
+
+void
+NodeNodeConnectionManager::set_forward_callback(ForwardCallback cb)
+{
+    forward_callback_ = std::move(cb);
 }
 
 void

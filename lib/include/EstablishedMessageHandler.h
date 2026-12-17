@@ -171,6 +171,18 @@ public:
     // borrowed and must not be retained.
     using SendMessageCallback = std::function<void(const Message& msg)>;
 
+    // Send a prepared source-routed frame to the connection that reaches
+    // `next_hop` (T47c, DQ19).  The message has already had this component's
+    // hop consumed (ttl decremented, this component appended to seenBy, this
+    // component popped from the head of sourceRoute), so the callback only
+    // delivers it to that one connection, never a flood.  Returns true when a
+    // connection was found and the frame handed to it, false when no
+    // established connection reaches `next_hop`; the handler answers false
+    // with ERR_ROUTE_UNAVAIL to the originator along the return route.  The
+    // message is borrowed and must not be retained.
+    using ForwardCallback = std::function<bool(const std::string& next_hop,
+                                               const Message& msg)>;
+
     // Send an error_v1 to the peer.  `in_response_to` is the offending frame's
     // msgId; the implementation drops it when it is not a valid message id,
     // since echoing such a value would make the reply invalid too.
@@ -195,6 +207,7 @@ public:
     {
         KeyResolver key_resolver;
         RelayCallback relay;
+        ForwardCallback forward;
         SendMessageCallback send_message;
         ErrorCallback send_error;
         GoodbyeCallback send_goodbye;
@@ -279,6 +292,20 @@ private:
     FrameDisposition handle_goodbye(const Message& msg);
     FrameDisposition handle_error(const Message& msg);
     FrameDisposition handle_relayable(const Message& msg);
+    // Forward a source-routed frame whose dest is another component to the new
+    // head of its route, or answer the originator with ERR_ROUTE_UNAVAIL when
+    // no connection reaches that hop (T47c).
+    FrameDisposition handle_source_route_forward(const Message& msg);
+
+    // Send an error_v1 to the originator of `prepared` (a frame this component
+    // has already stamped with prepare_for_relay()) along the return route
+    // reversed from its seenBy (T47c/T47d, DQ19).  Returns true when the error
+    // was handed to the send callback; returns false, with the reason logged,
+    // when the triggering frame is itself an error_v1, no return route can be
+    // built, or no send callback is installed.
+    bool send_routed_error(const Message& prepared,
+                           int error_num,
+                           const std::string& error_msg);
 
     // Hand `msg` to the application message handler, if one is installed and
     // `disposition` left the connection usable.  Used where the connection has

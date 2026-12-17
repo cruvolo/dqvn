@@ -1,0 +1,266 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: GPLv3 only
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Source-route forwarding at an intermediate node (T47c, gh issue #61).
+//
+// These are black-box tests of the node over the wire.  A node under test has
+// several established node connections; a source-routed frame arrives on one
+// of them and is addressed through the node under test to a later hop.  The
+// tests assert that the frame leaves on the connection of the new head of its
+// route and on no other connection, carrying the ttl, seenBy and remaining
+// sourceRoute the next hop expects, and that a next hop with no connection
+// answers the originator with error_v1 ERR_ROUTE_UNAVAIL along the return
+// route.
+//
+// Every test uses a randomized port and a scratch configuration home, so two
+// users on one host can run the suite at the same time.
+
+#include "test_node_common.h"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <Base64.h>
+#include <ComponentState.h>
+#include <Message.h>
+#include <ProtocolErrors.h>
+#include <Util.h>
+#include <crypto/Ed25519KeyPair.h>
+
+#include <nlohmann/json.hpp>
+
+#include <cppunit/extensions/HelperMacros.h>
+
+using namespace dqvn_node_test;
+
+namespace
+{
+    using KeyPair = dqvn::crypto::Ed25519KeyPair;
+
+    // Connect `peer` to the node under test, drain the node's greeting and
+    // answer it with a nodeHello_v1 presenting `id` and `kp`.  Returns the node
+    // under test's own id from its greeting, which a route through the node
+    // must name as its head.
+    std::string
+    join_as_node(TcpClient& peer, const std::string& id,
+                 const std::shared_ptr<KeyPair>& kp)
+    {
+        const std::string hello = peer.recv_line();
+        const nlohmann::json header = nlohmann::json::parse(hello);
+        CPPUNIT_ASSERT_EQUAL(std::string("nodeHello_v1"),
+                             header.at("msgType").get<std::string>());
+        const std::string node_id = header.at("src").get<std::string>();
+        peer.send_line(make_node_hello_as(id, kp));
+        return node_id;
+    }
+
+    // Start the node under test on the shared test port, with a private
+    // configuration home and no discovery.
+    NodeProcess
+    start_node(const TempConfigHome& home)
+    {
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--foreground", "--logstderr", "--debug", "--no-discovery",
+             "--listenPort", std::to_string(kTestPort)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(kTestPort), 3000));
+        return proc;
+    }
+
+    // A source-routed qsoSubmissionAck_v1 from `src_id` (signed with `kp`) to
+    // `dest` along `route`.  When `relay_id` is non-empty the frame is stamped
+    // as if relayed by that node: seenBy gains the relay and ttl is decremented.
+    std::string
+    make_routed_ack_frame(const std::string& src_id,
+                          const std::shared_ptr<KeyPair>& kp,
+                          const std::string& dest,
+                          const std::vector<std::string>& route,
+                          const std::string& relay_id = "")
+    {
+        dqvn::ComponentState origin(src_id);
+        origin.set_keypair(kp);
+
+        auto ack = std::make_unique<dqvn::QsoSubmissionAckPayload>();
+        ack->inResponseTo = "submission-frame-1";
+        ack->matchHash =
+            dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0));
+        ack->state = "ACK";
+        ack->status = "Success";
+        ack->storedAt = dqvn::now();
+
+        dqvn::Message msg(std::move(ack), origin, dest, 0, route);
+        if (!relay_id.empty())
+            msg.prepare_for_relay(relay_id);
+        return msg.serialize();
+    }
+
+    // Decode the payload JSON of a wire frame.
+    nlohmann::json
+    decode_payload(const std::string& frame)
+    {
+        const nlohmann::json header = nlohmann::json::parse(frame);
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(header.at("payload").get<std::string>());
+        return nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+    }
+} // namespace
+
+class SourceRouteSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(SourceRouteSuite);
+    CPPUNIT_TEST(testForwardsToNextHopOnly);
+    CPPUNIT_TEST(testUnreachableHopReturnsRouteUnavail);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testForwardsToNextHopOnly();
+    void testUnreachableHopReturnsRouteUnavail();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(SourceRouteSuite);
+
+// An intermediate node forwards a source-routed frame to the connection of the
+// new head of its route and on no other connection.  The next hop receives the
+// frame with the node's hop consumed: ttl decremented, the node appended to
+// seenBy, and the remaining route exactly the originator's minus that hop.
+void
+SourceRouteSuite::testForwardsToNextHopOnly()
+{
+    TempConfigHome home;
+    NodeProcess proc = start_node(home);
+
+    const auto sender_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+    const auto next_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+    const auto bystander_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+
+    TcpClient sender(AF_INET, kTestPort);
+    const std::string node_id =
+        join_as_node(sender, "N_sendernode1", sender_kp);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "connection lookup: indexed N_sendernode1", 3000));
+
+    TcpClient next_hop(AF_INET, kTestPort);
+    join_as_node(next_hop, "N_nextnode1", next_kp);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "connection lookup: indexed N_nextnode1", 3000));
+
+    TcpClient bystander(AF_INET, kTestPort);
+    join_as_node(bystander, "N_bystandernode1", bystander_kp);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "connection lookup: indexed N_bystandernode1", 3000));
+
+    const std::string frame = make_routed_ack_frame(
+        "N_sendernode1", sender_kp, "C_finalclient1",
+        {node_id, "N_nextnode1", "C_finalclient1"});
+    const nlohmann::json before = nlohmann::json::parse(frame);
+    sender.send_all(frame);
+
+    const std::string received = next_hop.recv_line(3000);
+    const nlohmann::json forwarded = nlohmann::json::parse(received);
+    CPPUNIT_ASSERT_EQUAL(std::string("qsoSubmissionAck_v1"),
+                         forwarded.at("msgType").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(before.at("msgId").get<std::string>(),
+                         forwarded.at("msgId").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_sendernode1"),
+                         forwarded.at("src").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("C_finalclient1"),
+                         forwarded.at("dest").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(before.at("ttl").get<int>() - 1,
+                         forwarded.at("ttl").get<int>());
+    const std::vector<std::string> expected_seen = {
+        "N_sendernode1", node_id};
+    CPPUNIT_ASSERT(forwarded.at("seenBy").get<std::vector<std::string>>()
+                   == expected_seen);
+    const std::vector<std::string> expected_route = {
+        "N_nextnode1", "C_finalclient1"};
+    CPPUNIT_ASSERT(forwarded.at("sourceRoute").get<std::vector<std::string>>()
+                   == expected_route);
+
+    // No other connection receives the frame, and the sender gets no reply.
+    const std::optional<std::string> bystander_frame =
+        bystander.try_recv_line(500);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the frame was flooded to another connection: "
+            + (bystander_frame ? *bystander_frame : std::string("(none)")),
+        !bystander_frame);
+    const std::optional<std::string> sender_frame = sender.try_recv_line(500);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the sender received a reply to a forwarded frame: "
+            + (sender_frame ? *sender_frame : std::string("(none)")),
+        !sender_frame);
+
+    sender.close();
+    next_hop.close();
+    bystander.close();
+    proc.stop(2000);
+}
+
+// A next hop with no connection answers the originator with ERR_ROUTE_UNAVAIL
+// along the return route reversed from seenBy.  The originator here is a
+// client behind the relaying node, so the return route has two hops and the
+// node under test sends the error back to the relaying node as the first hop.
+void
+SourceRouteSuite::testUnreachableHopReturnsRouteUnavail()
+{
+    TempConfigHome home;
+    NodeProcess proc = start_node(home);
+
+    const auto sender_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+    const auto origin_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+
+    TcpClient sender(AF_INET, kTestPort);
+    const std::string node_id =
+        join_as_node(sender, "N_sendernode1", sender_kp);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "connection lookup: indexed N_sendernode1", 3000));
+
+    const std::string frame = make_routed_ack_frame(
+        "C_originclient1", origin_kp, "C_finalclient1",
+        {node_id, "N_missingnode1", "C_finalclient1"}, "N_sendernode1");
+    const nlohmann::json before = nlohmann::json::parse(frame);
+    sender.send_all(frame);
+
+    const std::string received = sender.recv_line(3000);
+    const nlohmann::json reply = nlohmann::json::parse(received);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                         reply.at("msgType").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(node_id, reply.at("src").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("C_originclient1"),
+                         reply.at("dest").get<std::string>());
+    const std::vector<std::string> expected_route = {
+        "N_sendernode1", "C_originclient1"};
+    CPPUNIT_ASSERT(reply.at("sourceRoute").get<std::vector<std::string>>()
+                   == expected_route);
+    const std::vector<std::string> expected_seen = {node_id};
+    CPPUNIT_ASSERT(reply.at("seenBy").get<std::vector<std::string>>()
+                   == expected_seen);
+
+    const nlohmann::json payload = decode_payload(received);
+    CPPUNIT_ASSERT_EQUAL(node_id, payload.at("origin").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(before.at("msgId").get<std::string>(),
+                         payload.at("inResponseTo").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_UNAVAIL),
+                         payload.at("errorNum").get<int>());
+    CPPUNIT_ASSERT(payload.at("errorMsg").get<std::string>().find(
+                       "N_missingnode1") != std::string::npos);
+
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "cannot forward qsoSubmissionAck_v1", 3000));
+    const std::optional<std::string> extra = sender.try_recv_line(500);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the node sent more than the one error reply: "
+            + (extra ? *extra : std::string("(none)")),
+        !extra);
+
+    sender.close();
+    proc.stop(2000);
+}

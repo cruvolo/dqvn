@@ -123,9 +123,18 @@ namespace
                 [this](const std::string& id) { return resolve_key(id); };
             callbacks.relay =
                 [this](const Message& m) { relayed.push_back(m); };
+            callbacks.forward =
+                [this](const std::string& next_hop, const Message& m) {
+                    forwarded_hops.push_back(next_hop);
+                    if (!forward_available)
+                        return false;
+                    forwarded.push_back(m);
+                    return true;
+                };
             callbacks.send_message =
                 [this](const Message& m) {
                     sent_types.push_back(m.header().msgType);
+                    sent_messages.push_back(m);
                     if (m.header().msgType == "pong_v1")
                         sent_pongs.push_back(
                             static_cast<const dqvn::PongPayload&>(m.payload()).id);
@@ -185,11 +194,21 @@ namespace
         // the "accept on the relaying peer's word" path.
         std::optional<std::string> originator_key;
 
+        // The forward callback's answer for a next hop: true means the hop is
+        // reachable and the prepared frame is recorded in `forwarded`; false
+        // means no connection reaches it, which the handler answers with
+        // ERR_ROUTE_UNAVAIL.  `forwarded_hops` records every lookup, reachable
+        // or not.
+        bool forward_available = true;
+
         std::vector<std::string> sent_types;
         std::vector<uint64_t> sent_pongs;
+        std::vector<Message> sent_messages;
         std::vector<SentError> errors;
         std::vector<SentGoodbye> goodbyes;
         std::vector<Message> relayed;
+        std::vector<std::string> forwarded_hops;
+        std::vector<Message> forwarded;
         std::vector<std::string> delivered_types;
         std::vector<Message> delivered;
 
@@ -308,6 +327,40 @@ namespace
         ack->status = "Success";
         ack->storedAt = dqvn::now();
         return wire(Message(std::move(ack), peer.state, dest));
+    }
+
+    // A source-routed qsoSubmissionAck_v1 from `origin` addressed to `dest`
+    // along `route` (next hop first, last entry equal to dest).  `seen_by`
+    // replaces the constructor's one-entry seenBy so a test can describe a
+    // frame relayed through an earlier hop; its last entry is the peer the
+    // frame arrives from.
+    std::string routed_ack_frame(const Peer& origin,
+                                 const std::vector<std::string>& seen_by,
+                                 const std::string& dest,
+                                 const std::vector<std::string>& route)
+    {
+        auto ack = std::make_unique<dqvn::QsoSubmissionAckPayload>();
+        ack->inResponseTo = "submission-frame-1";
+        ack->matchHash = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0));
+        ack->state = "ACK";
+        ack->status = "Success";
+        ack->storedAt = dqvn::now();
+        Message m(std::move(ack), origin.state, dest, 0, route);
+        m.header_mutable().seenBy = seen_by;
+        return wire(m);
+    }
+
+    // A source-routed error_v1 from `origin` addressed to `dest` along `route`.
+    std::string routed_error_frame(const Peer& origin,
+                                   const std::string& dest,
+                                   const std::vector<std::string>& route)
+    {
+        auto err = std::make_unique<dqvn::ErrorPayload>();
+        err->origin = origin.state.id();
+        err->inResponseTo = "some-msg-id";
+        err->errorNum = 1;
+        err->errorMsg = "test";
+        return wire(Message(std::move(err), origin.state, dest, 0, route));
     }
 
     // A subscribeReq_v1 from `peer` to `dest`, requesting one callsign.
@@ -1064,6 +1117,11 @@ class DispatchPolicySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSubscribeReqReachesApplicationHandler);
     CPPUNIT_TEST(testSubscribeRespReachesClientApplicationHandler);
     CPPUNIT_TEST(testQsoSubmissionIsRelayedAndDelivered);
+    CPPUNIT_TEST(testSourceRoutedFrameIsForwardedToNextHop);
+    CPPUNIT_TEST(testSourceRoutedUnreachableHopReturnsRouteUnavail);
+    CPPUNIT_TEST(testSourceRoutedNoReturnRouteSendsNothing);
+    CPPUNIT_TEST(testSourceRoutedErrorIsNotAnsweredOnUnreachableHop);
+    CPPUNIT_TEST(testSourceRoutedFrameForLocalIsNotForwarded);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1077,6 +1135,11 @@ public:
     void testSubscribeReqReachesApplicationHandler();
     void testSubscribeRespReachesClientApplicationHandler();
     void testQsoSubmissionIsRelayedAndDelivered();
+    void testSourceRoutedFrameIsForwardedToNextHop();
+    void testSourceRoutedUnreachableHopReturnsRouteUnavail();
+    void testSourceRoutedNoReturnRouteSendsNothing();
+    void testSourceRoutedErrorIsNotAnsweredOnUnreachableHop();
+    void testSourceRoutedFrameForLocalIsNotForwarded();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(DispatchPolicySuite);
@@ -1293,6 +1356,178 @@ DispatchPolicySuite::testQsoSubmissionIsRelayedAndDelivered()
     CPPUNIT_ASSERT_EQUAL(nlohmann::json::parse(frame).at("ttl").get<int>(),
                          host.delivered[0].header().ttl);
     CPPUNIT_ASSERT(host.errors.empty());
+}
+
+void
+DispatchPolicySuite::testSourceRoutedFrameIsForwardedToNextHop()
+{
+    // A source-routed frame whose dest is another component goes to the one
+    // connection that reaches the new head of its route, after the pop
+    // (T47c, DQ19).  The frame the next hop receives carries exactly the route
+    // the originator wrote minus this hop, with this node appended to seenBy
+    // and ttl decremented; it is never flooded and never delivered locally.
+    Peer peer(kPeerNodeId);
+    Peer origin("N_originatornode");
+    FakeHost host(kLocalNodeId, kPeerNodeId);
+    host.originator_key = origin.pem();
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    const std::string frame = routed_ack_frame(
+        origin, {origin.state.id(), kPeerNodeId}, "C_finalclient1",
+        {kLocalNodeId, "N_nexthop1", "C_finalclient1"});
+    const nlohmann::json before = nlohmann::json::parse(frame);
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.forwarded_hops.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_nexthop1"), host.forwarded_hops[0]);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.forwarded.size());
+
+    const Message& forwarded = host.forwarded[0];
+    CPPUNIT_ASSERT_EQUAL(before.at("msgId").get<std::string>(),
+                         forwarded.header().msgId);
+    CPPUNIT_ASSERT_EQUAL(before.at("src").get<std::string>(),
+                         forwarded.header().src);
+    CPPUNIT_ASSERT_EQUAL(before.at("dest").get<std::string>(),
+                         forwarded.header().dest);
+    CPPUNIT_ASSERT_EQUAL(before.at("signature").get<std::string>(),
+                         forwarded.header().signature);
+    CPPUNIT_ASSERT_EQUAL(before.at("ttl").get<int>() - 1,
+                         forwarded.header().ttl);
+    const std::vector<std::string> expected_route = {"N_nexthop1",
+                                                     "C_finalclient1"};
+    CPPUNIT_ASSERT(forwarded.header().sourceRoute == expected_route);
+    const std::vector<std::string> expected_seen = {
+        origin.state.id(), kPeerNodeId, kLocalNodeId};
+    CPPUNIT_ASSERT(forwarded.header().seenBy == expected_seen);
+
+    // Not a broadcast relay, not local delivery, and no error: the frame was
+    // forwarded and nothing else.
+    CPPUNIT_ASSERT(host.relayed.empty());
+    CPPUNIT_ASSERT(host.delivered_types.empty());
+    CPPUNIT_ASSERT(host.errors.empty());
+    CPPUNIT_ASSERT(host.sent_messages.empty());
+    CPPUNIT_ASSERT(host.goodbyes.empty());
+}
+
+void
+DispatchPolicySuite::testSourceRoutedUnreachableHopReturnsRouteUnavail()
+{
+    // No connection for the next hop: the originator is answered with
+    // ERR_ROUTE_UNAVAIL along the return route reversed from seenBy (T47c,
+    // DQ19).  The reply is sent back over the connection the frame arrived on,
+    // which is the first hop of that route.
+    Peer peer(kPeerNodeId);
+    Peer origin("C_originclient1");
+    FakeHost host(kLocalNodeId, kPeerNodeId);
+    host.originator_key = origin.pem();
+    host.start(peer.pem());
+    host.forward_available = false;
+
+    const std::string frame = routed_ack_frame(
+        origin, {origin.state.id(), kPeerNodeId}, "C_finalclient1",
+        {kLocalNodeId, "N_missingnode1", "C_finalclient1"});
+    const nlohmann::json before = nlohmann::json::parse(frame);
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.forwarded_hops.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_missingnode1"), host.forwarded_hops[0]);
+    CPPUNIT_ASSERT(host.forwarded.empty());
+    CPPUNIT_ASSERT(host.relayed.empty());
+    CPPUNIT_ASSERT(host.delivered_types.empty());
+    CPPUNIT_ASSERT(host.errors.empty());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.sent_messages.size());
+
+    const Message& reply = host.sent_messages[0];
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.header().msgType);
+    CPPUNIT_ASSERT_EQUAL(kLocalNodeId, reply.header().src);
+    CPPUNIT_ASSERT_EQUAL(origin.state.id(), reply.header().dest);
+    const std::vector<std::string> expected_route = {kPeerNodeId,
+                                                     origin.state.id()};
+    CPPUNIT_ASSERT(reply.header().sourceRoute == expected_route);
+    const std::vector<std::string> expected_seen = {kLocalNodeId};
+    CPPUNIT_ASSERT(reply.header().seenBy == expected_seen);
+    CPPUNIT_ASSERT_EQUAL(dqvn::Message::kMultihopTtl, reply.header().ttl);
+
+    const auto& err = static_cast<const dqvn::ErrorPayload&>(reply.payload());
+    CPPUNIT_ASSERT_EQUAL(kLocalNodeId, err.origin);
+    CPPUNIT_ASSERT_EQUAL(before.at("msgId").get<std::string>(), err.inResponseTo);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_UNAVAIL),
+                         err.errorNum);
+    CPPUNIT_ASSERT(err.errorMsg.find("N_missingnode1") != std::string::npos);
+    CPPUNIT_ASSERT_NO_THROW(
+        reply.validate_outgoing(kLocalNodeId, host.state().keypair().get()));
+}
+
+void
+DispatchPolicySuite::testSourceRoutedNoReturnRouteSendsNothing()
+{
+    // When no return route can be built from seenBy the failure is logged and
+    // no error_v1 is sent (T47c, DQ19).  A seenBy with a repeated hop passes
+    // receipt validation but reverses into a route with a loop.
+    Peer peer(kPeerNodeId);
+    Peer origin("N_originatornode");
+    FakeHost host(kLocalNodeId, kPeerNodeId);
+    host.originator_key = origin.pem();
+    host.start(peer.pem());
+    host.forward_available = false;
+
+    const std::string frame = routed_ack_frame(
+        origin,
+        {origin.state.id(), kPeerNodeId, origin.state.id(), kPeerNodeId},
+        "C_finalclient1",
+        {kLocalNodeId, "N_missingnode1", "C_finalclient1"});
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.forwarded_hops.size());
+    CPPUNIT_ASSERT(host.forwarded.empty());
+    CPPUNIT_ASSERT(host.sent_messages.empty());
+    CPPUNIT_ASSERT(host.errors.empty());
+    CPPUNIT_ASSERT(host.goodbyes.empty());
+}
+
+void
+DispatchPolicySuite::testSourceRoutedErrorIsNotAnsweredOnUnreachableHop()
+{
+    // An error_v1 is never answered with an error_v1, even when it is the
+    // frame that cannot be forwarded.
+    Peer peer(kPeerNodeId);
+    FakeHost host(kLocalNodeId, kPeerNodeId);
+    host.start(peer.pem());
+    host.forward_available = false;
+
+    const std::string frame = routed_error_frame(
+        peer, "C_finalclient1",
+        {kLocalNodeId, "N_missingnode1", "C_finalclient1"});
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.forwarded_hops.size());
+    CPPUNIT_ASSERT(host.forwarded.empty());
+    CPPUNIT_ASSERT(host.sent_messages.empty());
+    CPPUNIT_ASSERT(host.errors.empty());
+    CPPUNIT_ASSERT(host.goodbyes.empty());
+}
+
+void
+DispatchPolicySuite::testSourceRoutedFrameForLocalIsNotForwarded()
+{
+    // A source-routed frame whose dest is this component is not forwarded; it
+    // goes to the local dispatch path (T47e owns local delivery).
+    Peer peer(kPeerNodeId);
+    FakeHost host(kLocalNodeId, kPeerNodeId);
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    const std::string frame = routed_ack_frame(
+        peer, {peer.state.id()}, kLocalNodeId, {kLocalNodeId});
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT(host.forwarded_hops.empty());
+    CPPUNIT_ASSERT(host.forwarded.empty());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("qsoSubmissionAck_v1"),
+                         host.delivered_types[0]);
+    CPPUNIT_ASSERT(host.sent_messages.empty());
 }
 
 // ---------------------------------------------------------------------------

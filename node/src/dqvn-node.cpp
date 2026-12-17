@@ -1672,6 +1672,42 @@ main(int argc, char* argv[])
         server.set_relay_callback(relay_handler);
         outbound_mgr.set_relay_callback(relay_handler);
 
+        // Resolve a source-routed frame's next hop to the one connection that
+        // reaches it and send the prepared frame there (T47c, DQ19).  The
+        // node's connections are split between the listener (accepted) and the
+        // outbound manager (dialed); a next hop may be on either half, and
+        // client connections are indexed too for the final hop.  This is a
+        // directed send, never the broadcast flood.  Returning false means no
+        // established connection reaches the hop; the connection's shared
+        // handler answers the originator with ERR_ROUTE_UNAVAIL along the
+        // return route.
+        auto forward_handler =
+            [&outbound_mgr, &server]
+            (const std::string& next_hop, const dqvn::Message& msg) -> bool
+            {
+                dqvn::node::ConnectionHandle handle =
+                    server.connection_for_id(next_hop);
+                if (!handle)
+                    handle = outbound_mgr.connection_for_id(next_hop);
+                if (!handle)
+                    return false;
+                try {
+                    handle(msg);
+                } catch (const std::exception& e) {
+                    // A throw while sending must not escape the handler and
+                    // take the event loop with it; the frame is not sent, and
+                    // the connection existed so this is not a missing route.
+                    Log::error() << "forward: error sending "
+                                 << msg.header().msgType << " "
+                                 << msg.header().msgId << " to next hop "
+                                 << next_hop << ": " << e.what();
+                }
+                return true;
+            };
+
+        server.set_forward_callback(forward_handler);
+        outbound_mgr.set_forward_callback(forward_handler);
+
         // Install the node's application-message handler on both halves of the
         // node's connections: the connections it accepts and the ones it dials.
         // The connection carries such a message and relays it when it is a

@@ -342,6 +342,12 @@ TcpServer::set_relay_callback(RelayCallback cb)
 }
 
 void
+TcpServer::set_forward_callback(ForwardCallback cb)
+{
+    forward_callback_ = std::move(cb);
+}
+
+void
 TcpServer::set_message_handler(MessageHandler cb)
 {
     message_handler_ = std::move(cb);
@@ -535,6 +541,11 @@ TcpServer::do_accept()
                 // broadcast messages (qsoSubmission_v1, qsl_v1, callsignSigningKey_v1) to other peers.
                 if (relay_callback_)
                     conn->set_relay_callback(relay_callback_);
+
+                // Pass the directed forward callback so the connection can
+                // forward a source-routed frame to its one next hop (T47c).
+                if (forward_callback_)
+                    conn->set_forward_callback(forward_callback_);
 
                 // Register the teardown callback for this connection so duplicate-id
                 // resolution -- decided in NodeState, possibly for a connection

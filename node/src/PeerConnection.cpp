@@ -1065,6 +1065,9 @@ PeerConnection::create_established_handler()
                   std::placeholders::_1);
     callbacks.relay =
         std::bind(&PeerConnection::relay_prepared, this, std::placeholders::_1);
+    callbacks.forward =
+        std::bind(&PeerConnection::forward_prepared, this,
+                  std::placeholders::_1, std::placeholders::_2);
     callbacks.send_message =
         std::bind(&PeerConnection::send_message_bound, this,
                   std::placeholders::_1);
@@ -1249,6 +1252,12 @@ PeerConnection::set_relay_callback(RelayCallback cb)
 }
 
 void
+PeerConnection::set_forward_callback(ForwardCallback cb)
+{
+    forward_callback_ = std::move(cb);
+}
+
+void
 PeerConnection::set_message_handler(MessageHandler cb)
 {
     message_handler_ = std::move(cb);
@@ -1276,6 +1285,20 @@ PeerConnection::relay_prepared(const Message& msg)
     // inside the read handler; the handler contains whatever it throws.
     if (relay_callback_)
         relay_callback_(msg);
+}
+
+bool
+PeerConnection::forward_prepared(const std::string& next_hop, const Message& msg)
+{
+    // The shared handler has already prepared the source-routed frame for the
+    // next hop (ttl decremented, this node appended to seenBy, this node popped
+    // from the head of sourceRoute) and validated that the route can still be
+    // completed.  The node's forward callback resolves the one connection to
+    // `next_hop` and sends on it; false means no established connection
+    // reaches that id, which the handler answers with ERR_ROUTE_UNAVAIL.
+    if (!forward_callback_)
+        return false;
+    return forward_callback_(next_hop, msg);
 }
 
 void

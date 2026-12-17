@@ -416,6 +416,12 @@ OutboundConnectionManager::set_relay_callback(RelayCallback cb)
 }
 
 void
+OutboundConnectionManager::set_forward_callback(ForwardCallback cb)
+{
+    forward_callback_ = std::move(cb);
+}
+
+void
 OutboundConnectionManager::set_max_ttl(int ttl)
 {
     max_ttl_ = ttl;
@@ -1271,6 +1277,9 @@ OutboundConnectionManager::create_established_handler()
     callbacks.relay =
         std::bind(&OutboundConnectionManager::relay_prepared, this,
                   std::placeholders::_1);
+    callbacks.forward =
+        std::bind(&OutboundConnectionManager::forward_prepared, this,
+                  std::placeholders::_1, std::placeholders::_2);
     callbacks.send_message =
         std::bind(&OutboundConnectionManager::send_message_bound, this,
                   std::placeholders::_1);
@@ -1335,6 +1344,22 @@ OutboundConnectionManager::relay_prepared(const Message& msg)
     // contains whatever it throws.
     if (relay_callback_)
         relay_callback_(msg);
+}
+
+bool
+OutboundConnectionManager::forward_prepared(const std::string& next_hop,
+                                            const Message& msg)
+{
+    // The shared handler has already prepared the source-routed frame for the
+    // next hop (ttl decremented, this component appended to seenBy, this
+    // component popped from the head of sourceRoute) and validated that the
+    // route can still be completed.  The owner's forward callback resolves the
+    // one connection to `next_hop` and sends on it; false means no established
+    // connection reaches that id, which the handler answers with
+    // ERR_ROUTE_UNAVAIL.
+    if (!forward_callback_)
+        return false;
+    return forward_callback_(next_hop, msg);
 }
 
 void

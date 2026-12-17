@@ -134,6 +134,18 @@ public:
     // callback is passed through to each new PeerConnection.
     void set_relay_callback(RelayCallback cb);
 
+    // Callback type for sending a prepared source-routed frame to the one
+    // connection that reaches `next_hop` (T47c).  The node installs one
+    // forward handler that resolves the hop in both halves of its connections
+    // (this server's accepted connections and NodeNodeConnectionManager's
+    // dialed ones); false means no established connection reaches the id.
+    using ForwardCallback = std::function<bool(const std::string& next_hop,
+                                               const dqvn::Message& msg)>;
+
+    // Set the forward callback for source-routed forwarding.  The callback is
+    // passed through to each new PeerConnection.
+    void set_forward_callback(ForwardCallback cb);
+
     // The reply surface handed to an application-message handler: it answers
     // over the connection the message arrived on, which is the only connection
     // a one-hop reply may use.  Both calls do nothing once that connection has
@@ -218,6 +230,7 @@ private:
     std::string family_note_;   // e.g. "ipv6 dual-stack" or "ipv4 only"
 
     RelayCallback relay_callback_;
+    ForwardCallback forward_callback_;
     MessageHandler message_handler_;
 
     // Weak references to all active PeerConnection objects.  Each entry is

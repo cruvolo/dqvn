@@ -472,6 +472,14 @@ EstablishedMessageHandler::dispatch(const Message& msg, const std::string& /*fra
     if (rule && (kind_ != rule->kind || peer_kind_ != rule->sender))
         return refuse_unexpected_type(msg, rule->detail);
 
+    // A source-routed frame whose dest is another component is forwarded to
+    // the next hop its originator named (T47c, DQ19).  Local delivery is only
+    // for dest naming this component (T47e), so a frame addressed elsewhere
+    // never reaches the per-type handlers or the application handler here.
+    if (msg.payload().semantics() == MessageSemantics::source_route
+        && msg.header().dest != state_.id())
+        return handle_source_route_forward(msg);
+
     if (msg_type == "ping_v1")
         return handle_ping(msg);
     if (msg_type == "pong_v1")
@@ -682,6 +690,148 @@ EstablishedMessageHandler::handle_relayable(const Message& msg)
                      << msg.header().msgId << " failed: " << sanitize_utf8(e.what());
     }
     return FrameDisposition::keep_open;
+}
+
+FrameDisposition
+EstablishedMessageHandler::handle_source_route_forward(const Message& msg)
+{
+    // The frame was validated on receipt: the head of sourceRoute names this
+    // component, the last entry names dest, no hop repeats or was already
+    // visited, and the ttl covers the remaining hops.  prepare_for_relay()
+    // consumes this hop -- pop, decrement ttl, append seenBy -- and leaves the
+    // rest of the route exactly as the originator wrote it.  A relay never
+    // adds, extends or replaces a route.
+    Message relayed = msg;
+    try {
+        relayed.prepare_for_relay(state_.id(), max_ttl_);
+    } catch (const std::exception& e) {
+        Log::error() << context_ << ": could not prepare " << msg.header().msgType
+                     << " " << msg.header().msgId << " for forwarding: "
+                     << sanitize_utf8(e.what());
+        return FrameDisposition::keep_open;
+    }
+
+    // ttl exhaustion keeps the broadcast rule: the frame is not forwarded, and
+    // it is not delivered locally either because it is not addressed here.
+    if (relayed.header().ttl <= 0) {
+        Log::debug() << context_ << ": not forwarding " << msg.header().msgType
+                     << " " << msg.header().msgId << ": no ttl remaining";
+        return FrameDisposition::keep_open;
+    }
+
+    if (relayed.header().sourceRoute.empty()) {
+        // Validation requires a route ending at dest, so with dest elsewhere
+        // there is always a hop left after this one is consumed.  Reaching
+        // here means the frame no longer names anywhere to go.
+        Log::error() << context_ << ": not forwarding " << msg.header().msgType
+                     << " " << msg.header().msgId
+                     << ": sourceRoute is empty with dest " << msg.header().dest;
+        return FrameDisposition::keep_open;
+    }
+
+    // A relay clamps an oversized ttl to its configured maximum before the
+    // decrement, which can leave fewer hops than the remaining route needs.
+    // The frame cannot be sent (outgoing validation refuses a route longer
+    // than ttl), so it is dropped here with an error log instead.
+    if (!relayed.route_within_ttl_budget()) {
+        Log::error() << context_ << ": not forwarding " << msg.header().msgType
+                     << " " << msg.header().msgId << ": ttl "
+                     << relayed.header().ttl << " cannot pay for "
+                     << relayed.header().sourceRoute.size()
+                     << " remaining source-route hop(s)";
+        return FrameDisposition::keep_open;
+    }
+
+    const std::string next_hop = relayed.header().sourceRoute.front();
+    bool sent = false;
+    if (callbacks_.forward) {
+        try {
+            sent = callbacks_.forward(next_hop, relayed);
+        } catch (const std::exception& e) {
+            // A connection was found (or the lookup threw), and the failure is
+            // ours rather than an unavailable route, so no ERR_ROUTE_UNAVAIL is
+            // sent; the frame is simply not forwarded.
+            Log::error() << context_ << ": forwarding " << msg.header().msgType
+                         << " " << msg.header().msgId << " to " << next_hop
+                         << " failed: " << sanitize_utf8(e.what());
+            return FrameDisposition::keep_open;
+        }
+    }
+
+    if (!sent) {
+        Log::error() << context_ << ": cannot forward " << msg.header().msgType
+                     << " " << msg.header().msgId << " from " << msg.header().src
+                     << " to " << msg.header().dest
+                     << ": no connection to next hop \"" << next_hop << "\"";
+        send_routed_error(relayed, ERR_ROUTE_UNAVAIL,
+                          "no connection to next hop \"" + next_hop + "\"");
+        return FrameDisposition::keep_open;
+    }
+
+    Log::info() << context_ << ": forwarding " << msg.header().msgType << " "
+                << msg.header().msgId << " from " << msg.header().src << " to "
+                << next_hop << " (dest " << msg.header().dest << ")";
+    return FrameDisposition::keep_open;
+}
+
+bool
+EstablishedMessageHandler::send_routed_error(const Message& prepared,
+                                             int error_num,
+                                             const std::string& error_msg)
+{
+    // An error_v1 is never answered with an error_v1, however it failed
+    // (protocol.md, "Established connection errors").  That applies to an
+    // error_v1 this component cannot forward too: the failure is logged and the
+    // frame dropped.
+    if (is_reply_message_type(prepared.header().msgType)) {
+        Log::warn() << context_ << ": not answering " << prepared.header().msgType
+                    << " " << prepared.header().msgId << " with error " << error_num
+                    << ": an error_v1 is never answered with an error_v1";
+        return false;
+    }
+
+    const Message::ReturnRoute route =
+        Message::build_return_route(prepared, state_.id());
+    if (!route) {
+        Log::error() << context_ << ": cannot return error " << error_num
+                     << " for " << prepared.header().msgType << " "
+                     << prepared.header().msgId << " from " << prepared.header().src
+                     << ": no return route can be built from seenBy";
+        return false;
+    }
+
+    if (!callbacks_.send_message) {
+        Log::error() << context_ << ": cannot return error " << error_num
+                     << " for " << prepared.header().msgType << " "
+                     << prepared.header().msgId << " to " << route.dest
+                     << ": no send callback is installed";
+        return false;
+    }
+
+    try {
+        auto payload = std::make_unique<ErrorPayload>();
+        payload->origin = state_.id();
+        payload->inResponseTo = is_valid_msg_id(prepared.header().msgId)
+                                    ? prepared.header().msgId
+                                    : std::string();
+        payload->errorNum = error_num;
+        payload->errorMsg = sanitize_utf8(error_msg);
+
+        const auto now = dqvn::now();
+        Message reply(std::move(payload), state_, route.dest, now + 30, route.hops);
+        callbacks_.send_message(reply);
+
+        Log::info() << context_ << ": returning error " << error_num << " for "
+                    << prepared.header().msgType << " "
+                    << prepared.header().msgId << " to " << route.dest
+                    << " via " << route.hops.front();
+        return true;
+    } catch (const std::exception& e) {
+        Log::error() << context_ << ": failed to return error " << error_num
+                     << " for " << prepared.header().msgType << " "
+                     << prepared.header().msgId << ": " << sanitize_utf8(e.what());
+        return false;
+    }
 }
 
 } // namespace dqvn
