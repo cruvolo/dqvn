@@ -98,6 +98,36 @@ namespace
         return msg.serialize();
     }
 
+    // A broadcast qsoSubmission_v1 relayed by `relay_id` from `origin_id`,
+    // with the seenBy and ttl the receiving node sees.  Used to drive the
+    // relayed-validation-failure return path (T47d): the frame fails validation
+    // (ttl 0 here), so the node must answer its originator along the return
+    // route rather than the relaying peer.
+    std::string
+    make_relayed_broadcast_frame(const std::string& origin_id,
+                                 const std::shared_ptr<KeyPair>& origin_kp,
+                                 const std::string& relay_id,
+                                 const std::vector<std::string>& seen_by,
+                                 int ttl)
+    {
+        dqvn::ComponentState origin(origin_id);
+        origin.set_keypair(origin_kp);
+
+        auto qso = std::make_unique<dqvn::QsoSubmissionPayload>();
+        qso->matchHash = "match-hash";
+        qso->revision = 1;
+        qso->payload = "payload";
+        qso->keypart = "keypart";
+        qso->signature = "callsign-signature";
+        qso->publicKeyFingerprint = test_public_key_fingerprint();
+
+        dqvn::Message msg(std::move(qso), origin);
+        msg.prepare_for_relay(relay_id);
+        msg.header_mutable().seenBy = seen_by;
+        msg.header_mutable().ttl = ttl;
+        return msg.serialize();
+    }
+
     // Decode the payload JSON of a wire frame.
     nlohmann::json
     decode_payload(const std::string& frame)
@@ -114,11 +144,15 @@ class SourceRouteSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(SourceRouteSuite);
     CPPUNIT_TEST(testForwardsToNextHopOnly);
     CPPUNIT_TEST(testUnreachableHopReturnsRouteUnavail);
+    CPPUNIT_TEST(testRefusedRelayedFrameAnswersOriginator);
+    CPPUNIT_TEST(testNoReturnRouteLogsAndSendsNothing);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testForwardsToNextHopOnly();
     void testUnreachableHopReturnsRouteUnavail();
+    void testRefusedRelayedFrameAnswersOriginator();
+    void testNoReturnRouteLogsAndSendsNothing();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(SourceRouteSuite);
@@ -262,5 +296,110 @@ SourceRouteSuite::testUnreachableHopReturnsRouteUnavail()
         !extra);
 
     sender.close();
+    proc.stop(2000);
+}
+
+// A refused frame relayed two hops answers its originator with error_v1 and
+// the right inResponseTo, along the return route reversed from seenBy.  The
+// relaying peer is on that path as the first hop, but the error is addressed
+// to the originator, not to the relaying peer (T47d).
+void
+SourceRouteSuite::testRefusedRelayedFrameAnswersOriginator()
+{
+    TempConfigHome home;
+    NodeProcess proc = start_node(home);
+
+    const auto relay_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+    const auto origin_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+
+    TcpClient relay(AF_INET, kTestPort);
+    const std::string node_id =
+        join_as_node(relay, "N_relaynode", relay_kp);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "connection lookup: indexed N_relaynode", 3000));
+
+    // ttl 0 fails validation with ERR_TTL_INVALID.  The frame was relayed from
+    // the originator client through N_relaynode, so seenBy names that path.
+    const std::string frame = make_relayed_broadcast_frame(
+        "C_originclient1", origin_kp, "N_relaynode",
+        {"C_originclient1", "N_relaynode"}, 0);
+    const nlohmann::json before = nlohmann::json::parse(frame);
+    relay.send_all(frame);
+
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "dropping relayed qsoSubmission_v1", 3000));
+
+    const std::string received = relay.recv_line(3000);
+    const nlohmann::json reply = nlohmann::json::parse(received);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                         reply.at("msgType").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(node_id, reply.at("src").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("C_originclient1"),
+                         reply.at("dest").get<std::string>());
+    const std::vector<std::string> expected_route = {
+        "N_relaynode", "C_originclient1"};
+    CPPUNIT_ASSERT(reply.at("sourceRoute").get<std::vector<std::string>>()
+                   == expected_route);
+    const std::vector<std::string> expected_seen = {node_id};
+    CPPUNIT_ASSERT(reply.at("seenBy").get<std::vector<std::string>>()
+                   == expected_seen);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::Message::kMultihopTtl),
+                         reply.at("ttl").get<int>());
+
+    const nlohmann::json payload = decode_payload(received);
+    CPPUNIT_ASSERT_EQUAL(node_id, payload.at("origin").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(before.at("msgId").get<std::string>(),
+                         payload.at("inResponseTo").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_TTL_INVALID),
+                         payload.at("errorNum").get<int>());
+    CPPUNIT_ASSERT(!payload.at("errorMsg").get<std::string>().empty());
+
+    // The relaying peer was not addressed with an error: the one frame it
+    // received is the routed error for the originator.
+    CPPUNIT_ASSERT_MESSAGE("the relaying peer received a second frame",
+                           !relay.try_recv_line(500));
+
+    relay.close();
+    proc.stop(2000);
+}
+
+// A refused frame whose seenBy does not reverse into a usable route is logged
+// at error level and nothing is sent: no error to the relaying peer and no
+// error to the originator (T47d).
+void
+SourceRouteSuite::testNoReturnRouteLogsAndSendsNothing()
+{
+    TempConfigHome home;
+    NodeProcess proc = start_node(home);
+
+    const auto relay_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+    const auto origin_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+
+    TcpClient relay(AF_INET, kTestPort);
+    join_as_node(relay, "N_relaynode", relay_kp);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "connection lookup: indexed N_relaynode", 3000));
+
+    // A repeated hop in seenBy reverses into a route with a loop, so no return
+    // route can be built.  ttl 0 still fails validation with ERR_TTL_INVALID.
+    const std::string frame = make_relayed_broadcast_frame(
+        "C_originclient1", origin_kp, "N_relaynode",
+        {"C_originclient1", "N_relaynode", "C_originclient1", "N_relaynode"},
+        0);
+    relay.send_all(frame);
+
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "dropping relayed qsoSubmission_v1", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "no return route can be built from seenBy", 3000));
+    CPPUNIT_ASSERT_MESSAGE(
+        "a refused frame with no return route was answered",
+        !relay.try_recv_line(500));
+
+    relay.close();
     proc.stop(2000);
 }

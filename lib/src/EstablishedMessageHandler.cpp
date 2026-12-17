@@ -380,16 +380,15 @@ EstablishedMessageHandler::handle_frame(const std::string& frame)
         if (!from_peer) {
             // A relayed third-party message that fails validation is not the
             // peer's fault and must not kill the link: log it, do not relay it
-            // onward, and drop it (task 6).
-            //
-            // TODO(task 18c): the originator should be told why its message was
-            // refused, by sending an error_v1 to `msg->header().src` along a
-            // sourceRoute reversed from this frame's seenBy.  Source-route
-            // forwarding and error return routing do not exist yet (task 18 is
-            // validation only), so the failure is logged and the frame dropped.
+            // onward, and tell the originator why its message was refused
+            // along the return route reversed from this frame's seenBy (T47d,
+            // DQ19).  The error is addressed to the originator, never to the
+            // relaying peer.  When no return route can be built the failure is
+            // logged at error level and nothing is sent.
             Log::warn() << context_ << ": dropping relayed " << msg_type << " " << msg_id
                         << " from " << msg->header().src
                         << " that failed validation: " << sanitize_utf8(e.what());
+            send_routed_error_for_received(*msg, e.error_num(), e.what());
             return FrameDisposition::keep_open;
         }
         const int code = e.error_num();
@@ -448,6 +447,13 @@ EstablishedMessageHandler::handle_frame(const std::string& frame)
         }
         Log::warn() << context_ << ": duplicate " << msg_type << " " << msg_id
                     << ": " << sanitize_utf8(e.what());
+        if (!from_peer) {
+            // A repeated source-routed frame relayed from a third party is a
+            // validation failure on that relayed frame: the originator is told
+            // along the return route, and the relaying peer is not answered.
+            send_routed_error_for_received(*msg, e.error_num(), e.what());
+            return FrameDisposition::keep_open;
+        }
         return validation_failure(msg_type, msg_id, e.error_num(), e.what());
     }
 
@@ -641,9 +647,12 @@ EstablishedMessageHandler::handle_error(const Message& msg)
                 << " (inResponseTo=\"" << sanitize_utf8(e.inResponseTo) << "\""
                 << ", errorNum=" << e.errorNum
                 << ", errorMsg=\"" << sanitize_utf8(e.errorMsg) << "\")";
-    // TODO(task 18c): a source-routed error_v1 is delivered to the component it
-    // names in `dest` (the originator of the message being refused) once
-    // forwarding and local delivery exist.  Until then it is only logged.
+    // A source-routed error_v1 whose dest is another component was forwarded
+    // by dispatch() before reaching here; one whose dest is this component has
+    // reached its final recipient.  It is logged here and handed on to the
+    // application message handler by deliver_application(), which owns what a
+    // refusal means to this component.  Nothing is answered: an error_v1 is
+    // never answered with an error_v1.
     return FrameDisposition::keep_open;
 }
 
@@ -711,14 +720,6 @@ EstablishedMessageHandler::handle_source_route_forward(const Message& msg)
         return FrameDisposition::keep_open;
     }
 
-    // ttl exhaustion keeps the broadcast rule: the frame is not forwarded, and
-    // it is not delivered locally either because it is not addressed here.
-    if (relayed.header().ttl <= 0) {
-        Log::debug() << context_ << ": not forwarding " << msg.header().msgType
-                     << " " << msg.header().msgId << ": no ttl remaining";
-        return FrameDisposition::keep_open;
-    }
-
     if (relayed.header().sourceRoute.empty()) {
         // Validation requires a route ending at dest, so with dest elsewhere
         // there is always a hop left after this one is consumed.  Reaching
@@ -729,16 +730,20 @@ EstablishedMessageHandler::handle_source_route_forward(const Message& msg)
         return FrameDisposition::keep_open;
     }
 
-    // A relay clamps an oversized ttl to its configured maximum before the
-    // decrement, which can leave fewer hops than the remaining route needs.
-    // The frame cannot be sent (outgoing validation refuses a route longer
-    // than ttl), so it is dropped here with an error log instead.
+    // The ttl must pay for every remaining hop.  A relay clamps an oversized
+    // ttl to its configured maximum before the decrement, which can leave
+    // fewer hops than the route needs; ttl exhaustion is the same condition.
+    // The frame is not forwarded, and the originator is told why with
+    // ERR_TTL_INVALID along the return route (T47d).
     if (!relayed.route_within_ttl_budget()) {
+        const std::string detail =
+            "ttl " + std::to_string(relayed.header().ttl)
+            + " is not sufficient for a sourceRoute of "
+            + std::to_string(relayed.header().sourceRoute.size())
+            + " remaining hop(s)";
         Log::error() << context_ << ": not forwarding " << msg.header().msgType
-                     << " " << msg.header().msgId << ": ttl "
-                     << relayed.header().ttl << " cannot pay for "
-                     << relayed.header().sourceRoute.size()
-                     << " remaining source-route hop(s)";
+                     << " " << msg.header().msgId << ": " << detail;
+        send_routed_error(relayed, ERR_TTL_INVALID, detail);
         return FrameDisposition::keep_open;
     }
 
@@ -779,6 +784,9 @@ EstablishedMessageHandler::send_routed_error(const Message& prepared,
                                              int error_num,
                                              const std::string& error_msg)
 {
+    // The routed form of send_error_v1(): a source-routed error_v1 addressed
+    // to the originator of the refused frame, with the route reversed from
+    // seenBy and inResponseTo naming the refused msgId.
     // An error_v1 is never answered with an error_v1, however it failed
     // (protocol.md, "Established connection errors").  That applies to an
     // error_v1 this component cannot forward too: the failure is logged and the
@@ -797,6 +805,20 @@ EstablishedMessageHandler::send_routed_error(const Message& prepared,
                      << " for " << prepared.header().msgType << " "
                      << prepared.header().msgId << " from " << prepared.header().src
                      << ": no return route can be built from seenBy";
+        return false;
+    }
+
+    // The route is returned over the connection the refused frame arrived on,
+    // so its first hop must be that connection's peer; otherwise the peer
+    // would reject the route as not naming it (ERR_ROUTE_INVALID).  A frame
+    // whose seenBy was forged or failed validation may reverse into such a
+    // path, and then no route from here can reach the originator.
+    if (route.hops.front() != peer_id_) {
+        Log::error() << context_ << ": cannot return error " << error_num
+                     << " for " << prepared.header().msgType << " "
+                     << prepared.header().msgId << " from " << prepared.header().src
+                     << ": return route starts at \"" << route.hops.front()
+                     << "\", not this connection's peer \"" << peer_id_ << "\"";
         return false;
     }
 
@@ -832,6 +854,22 @@ EstablishedMessageHandler::send_routed_error(const Message& prepared,
                      << prepared.header().msgId << ": " << sanitize_utf8(e.what());
         return false;
     }
+}
+
+bool
+EstablishedMessageHandler::send_routed_error_for_received(
+    const Message& received,
+    int error_num,
+    const std::string& error_msg)
+{
+    // Stamp a copy with this component at the end of seenBy without validating
+    // the frame: the refusal path runs precisely because validation failed, so
+    // the stamp is what lets build_return_route() reverse the path the frame
+    // actually came by.  It also rejects a path that cannot reach the
+    // originator (empty, repeated, malformed, or not ending at src).
+    Message stamped = received;
+    stamped.header_mutable().seenBy.push_back(state_.id());
+    return send_routed_error(stamped, error_num, error_msg);
 }
 
 } // namespace dqvn

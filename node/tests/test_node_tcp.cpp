@@ -8,6 +8,8 @@
 
 #include "test_node_common.h"
 
+#include <ProtocolErrors.h>
+
 #include <cppunit/extensions/HelperMacros.h>
 
 using namespace dqvn_node_test;
@@ -22,7 +24,8 @@ namespace
     std::string make_relayed_qso_frame(
         const std::string& relay_id,
         const std::string& originator_id,
-        const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_kp)
+        const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_kp,
+        std::string* msg_id_out = nullptr)
     {
         dqvn::ComponentState origin(originator_id);
         origin.set_keypair(signing_kp);
@@ -35,7 +38,36 @@ namespace
         qso->publicKeyFingerprint = dqvn_node_test::test_public_key_fingerprint();
         dqvn::Message msg(std::move(qso), origin);
         msg.prepare_for_relay(relay_id);
+        if (msg_id_out)
+            *msg_id_out = msg.header().msgId;
         return msg.serialize();
+    }
+
+    // Read one frame from `peer`, assert it is the routed error_v1 T47d owes
+    // the originator of a refused relayed frame, and return its decoded payload.
+    nlohmann::json
+    recv_routed_error(TcpClient& peer,
+                      const std::string& originator_id,
+                      const std::string& relay_id,
+                      const std::string& expected_msg_id)
+    {
+        const std::string line = peer.recv_line(3000);
+        const nlohmann::json hdr = nlohmann::json::parse(line);
+        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                             hdr.at("msgType").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(originator_id,
+                             hdr.at("dest").get<std::string>());
+        const std::vector<std::string> expected_route = {relay_id,
+                                                         originator_id};
+        CPPUNIT_ASSERT(hdr.at("sourceRoute").get<std::vector<std::string>>()
+                       == expected_route);
+        const std::vector<uint8_t> raw =
+            dqvn::Base64::decode(hdr.at("payload").get<std::string>());
+        const nlohmann::json payload =
+            nlohmann::json::parse(std::string(raw.begin(), raw.end()));
+        CPPUNIT_ASSERT_EQUAL(expected_msg_id,
+                             payload.at("inResponseTo").get<std::string>());
+        return payload;
     }
 }
 
@@ -940,11 +972,11 @@ public:
         // accepted one is relayed on, which the node logs.
         auto relay_qso =
             [&](const std::string& originator_id,
-                const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_kp)
+                const std::shared_ptr<dqvn::crypto::Ed25519KeyPair>& signing_kp,
+                std::string* msg_id_out)
             {
-                relay.send_all(make_relayed_qso_frame("N_relaynode",
-                                                      originator_id,
-                                                      signing_kp));
+                relay.send_all(make_relayed_qso_frame(
+                    "N_relaynode", originator_id, signing_kp, msg_id_out));
             };
 
         auto other_kp = std::make_shared<dqvn::crypto::Ed25519KeyPair>(
@@ -952,7 +984,7 @@ public:
 
         // Signed by the originator whose key the node learned at clientHello:
         // it verifies, and the message is processed (and so relayed on).
-        relay_qso(kTestClientId, client_kp);
+        relay_qso(kTestClientId, client_kp, nullptr);
         CPPUNIT_ASSERT_MESSAGE(
             "a relayed message signed by its known originator should verify",
             proc.wait_for_output(
@@ -960,7 +992,7 @@ public:
 
         // Originator never seen: nothing to verify against, so it is accepted
         // and the condition is logged.
-        relay_qso("C_neverseenclientid", other_kp);
+        relay_qso("C_neverseenclientid", other_kp, nullptr);
         CPPUNIT_ASSERT(proc.wait_for_output(
             "no public key for originator \"C_neverseenclientid\"", 2000));
         CPPUNIT_ASSERT_MESSAGE(
@@ -969,19 +1001,21 @@ public:
                                  2000));
 
         // Claiming a known originator but signed by another key: dropped.  The
-        // relaying peer is not at fault, so the established-connection policy
-        // keeps the link and sends nothing back (task 6); the node logs the
-        // reason instead.
-        relay_qso(kTestClientId, other_kp);
+        // relaying peer is not at fault, so the link is kept and the peer is
+        // not addressed by the error; the originator is told along the return
+        // route reversed from seenBy (T47d).
+        std::string refused_id;
+        relay_qso(kTestClientId, other_kp, &refused_id);
         CPPUNIT_ASSERT_MESSAGE(
             "a relayed message signed by anyone but its originator is dropped",
             proc.wait_for_output("dropping relayed qsoSubmission_v1", 2000));
-        CPPUNIT_ASSERT_MESSAGE(
-            "a dropped relayed message must not be answered",
-            !relay.try_recv_line(500).has_value());
+        const nlohmann::json err =
+            recv_routed_error(relay, kTestClientId, "N_relaynode", refused_id);
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_SIGNATURE_MISMATCH),
+                             err.at("errorNum").get<int>());
 
         // The link survived the drop: another relayable message is processed.
-        relay_qso("C_afterreject", other_kp);
+        relay_qso("C_afterreject", other_kp, nullptr);
         CPPUNIT_ASSERT_MESSAGE(
             "the link must stay usable after a dropped relayed message",
             proc.wait_for_output("relaying qsoSubmission_v1 from C_afterreject", 2000));
@@ -1049,17 +1083,19 @@ public:
             proc.wait_for_output("relaying qsoSubmission_v1 from N_peernodea", 2000));
 
         // A message claiming that node's id but signed by the claimant's key is
-        // dropped: the peer cache's key for the node is still the genuine one,
-        // and the established-connection policy does not answer a relayed
-        // message that fails validation (task 6).
+        // dropped: the peer cache's key for the node is still the genuine one.
+        // The error goes to the originator along the return route, not to the
+        // relaying peer (T47d).
+        std::string refused_id;
         relay.send_all(make_relayed_qso_frame("N_relaynode", "N_peernodea",
-                                              attacker_kp));
+                                              attacker_kp, &refused_id));
         CPPUNIT_ASSERT_MESSAGE(
             "a message forged in the node's name must be dropped",
             proc.wait_for_output("dropping relayed qsoSubmission_v1", 2000));
-        CPPUNIT_ASSERT_MESSAGE(
-            "a dropped relayed message must not be answered",
-            !relay.try_recv_line(500).has_value());
+        const nlohmann::json err =
+            recv_routed_error(relay, "N_peernodea", "N_relaynode", refused_id);
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_SIGNATURE_MISMATCH),
+                             err.at("errorNum").get<int>());
 
         // The link survived: the genuine node's next message still verifies.
         relay.send_all(make_relayed_qso_frame("N_relaynode", "N_peernodea",

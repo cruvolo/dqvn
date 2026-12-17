@@ -152,7 +152,7 @@ namespace
 
             auto handler = std::make_unique<EstablishedMessageHandler>(
                 state_, "test connection", peer_id_, std::move(peer_key),
-                kind(), 60, 30, keepalive_, std::move(callbacks));
+                kind(), 60, max_ttl, keepalive_, std::move(callbacks));
             return handler;
         }
 
@@ -200,6 +200,10 @@ namespace
         // ERR_ROUTE_UNAVAIL.  `forwarded_hops` records every lookup, reachable
         // or not.
         bool forward_available = true;
+
+        // The configured node.maxTtl ceiling passed to the handler; 30 is the
+        // default the handler is built with elsewhere in this suite.
+        int max_ttl = 30;
 
         std::vector<std::string> sent_types;
         std::vector<uint64_t> sent_pongs;
@@ -351,16 +355,23 @@ namespace
     }
 
     // A source-routed error_v1 from `origin` addressed to `dest` along `route`.
-    std::string routed_error_frame(const Peer& origin,
-                                   const std::string& dest,
-                                   const std::vector<std::string>& route)
+    Message routed_error_message(const Peer& origin,
+                                 const std::string& dest,
+                                 const std::vector<std::string>& route = {})
     {
         auto err = std::make_unique<dqvn::ErrorPayload>();
         err->origin = origin.state.id();
         err->inResponseTo = "some-msg-id";
         err->errorNum = 1;
         err->errorMsg = "test";
-        return wire(Message(std::move(err), origin.state, dest, 0, route));
+        return Message(std::move(err), origin.state, dest, 0, route);
+    }
+
+    std::string routed_error_frame(const Peer& origin,
+                                   const std::string& dest,
+                                   const std::vector<std::string>& route)
+    {
+        return wire(routed_error_message(origin, dest, route));
     }
 
     // A subscribeReq_v1 from `peer` to `dest`, requesting one callsign.
@@ -752,7 +763,9 @@ class ValidationPolicySuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(ValidationPolicySuite);
     CPPUNIT_TEST(testTtlZeroKeepsLink);
     CPPUNIT_TEST(testExpiredMessageKeepsLink);
-    CPPUNIT_TEST(testRelayedValidationFailureIsDroppedQuietly);
+    CPPUNIT_TEST(testRelayedValidationFailureReturnsRoutedError);
+    CPPUNIT_TEST(testRelayedValidationFailureWithoutReturnRouteSendsNothing);
+    CPPUNIT_TEST(testRelayedErrorV1ValidationFailureIsNotAnswered);
     CPPUNIT_TEST(testHandlerExceptionIsReportedAsInternal);
     CPPUNIT_TEST(testHandlerProtocolExceptionKeepsItsCode);
     CPPUNIT_TEST_SUITE_END();
@@ -760,7 +773,9 @@ class ValidationPolicySuite : public CppUnit::TestFixture
 public:
     void testTtlZeroKeepsLink();
     void testExpiredMessageKeepsLink();
-    void testRelayedValidationFailureIsDroppedQuietly();
+    void testRelayedValidationFailureReturnsRoutedError();
+    void testRelayedValidationFailureWithoutReturnRouteSendsNothing();
+    void testRelayedErrorV1ValidationFailureIsNotAnswered();
     void testHandlerExceptionIsReportedAsInternal();
     void testHandlerProtocolExceptionKeepsItsCode();
 };
@@ -801,12 +816,13 @@ ValidationPolicySuite::testExpiredMessageKeepsLink()
 }
 
 void
-ValidationPolicySuite::testRelayedValidationFailureIsDroppedQuietly()
+ValidationPolicySuite::testRelayedValidationFailureReturnsRoutedError()
 {
     // A relayed third-party message that fails validation is not the peer's
-    // fault: it is dropped, the link is kept, and no frame is sent back
-    // (task 6).  The originator key is known here and does not match the
-    // signature, so the failure is a real one.
+    // fault: the link is kept and the relaying peer is not answered, but the
+    // originator is told why its message was refused along the return route
+    // reversed from seenBy (T47d, DQ19).  The originator key is known here and
+    // does not match the signature, so the failure is a real one.
     Peer peer(kPeerNodeId);
     Peer originator("N_originatornode");
     Peer impostor("N_impostornode");
@@ -828,6 +844,79 @@ ValidationPolicySuite::testRelayedValidationFailureIsDroppedQuietly()
     CPPUNIT_ASSERT(host.errors.empty());
     CPPUNIT_ASSERT(host.goodbyes.empty());
     CPPUNIT_ASSERT(host.relayed.empty());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.sent_messages.size());
+
+    const Message& reply = host.sent_messages[0];
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.header().msgType);
+    CPPUNIT_ASSERT_EQUAL(kLocalNodeId, reply.header().src);
+    CPPUNIT_ASSERT_EQUAL(originator.state.id(), reply.header().dest);
+    const std::vector<std::string> expected_route = {kPeerNodeId,
+                                                     originator.state.id()};
+    CPPUNIT_ASSERT(reply.header().sourceRoute == expected_route);
+    const std::vector<std::string> expected_seen = {kLocalNodeId};
+    CPPUNIT_ASSERT(reply.header().seenBy == expected_seen);
+
+    const auto& err = static_cast<const dqvn::ErrorPayload&>(reply.payload());
+    CPPUNIT_ASSERT_EQUAL(m.header().msgId, err.inResponseTo);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_SIGNATURE_MISMATCH),
+                         err.errorNum);
+    CPPUNIT_ASSERT(err.errorMsg.find("signature") != std::string::npos);
+    CPPUNIT_ASSERT_NO_THROW(
+        reply.validate_outgoing(kLocalNodeId, host.state().keypair().get()));
+}
+
+void
+ValidationPolicySuite::testRelayedValidationFailureWithoutReturnRouteSendsNothing()
+{
+    // When the refused frame's seenBy does not reverse into a usable route the
+    // failure is logged and nothing is sent: no error to the relaying peer and
+    // no error to the originator (T47d).
+    Peer peer(kPeerNodeId);
+    Peer originator("N_originatornode");
+    Peer impostor("N_impostornode");
+    FakeHost host(kLocalNodeId, kPeerNodeId);
+    host.start(peer.pem());
+    host.originator_key = impostor.pem();
+
+    auto qso = std::make_unique<dqvn::QsoSubmissionPayload>();
+    qso->matchHash = "match-hash";
+    qso->revision = 1;
+    qso->payload = "payload";
+    qso->keypart = "keypart";
+    qso->signature = "callsign-signature";
+    qso->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
+    Message m(std::move(qso), originator.state);
+    m.prepare_for_relay(kPeerNodeId);
+    // A repeated hop reverses into a route with a loop: no route can be built.
+    m.header_mutable().seenBy = {
+        originator.state.id(), kPeerNodeId, originator.state.id(), kPeerNodeId};
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(wire(m)));
+    CPPUNIT_ASSERT(host.errors.empty());
+    CPPUNIT_ASSERT(host.goodbyes.empty());
+    CPPUNIT_ASSERT(host.relayed.empty());
+    CPPUNIT_ASSERT(host.sent_messages.empty());
+}
+
+void
+ValidationPolicySuite::testRelayedErrorV1ValidationFailureIsNotAnswered()
+{
+    // An error_v1 is never answered with an error_v1, including when it is a
+    // relayed third-party error_v1 that fails validation (T47d).
+    Peer peer(kPeerNodeId);
+    Peer originator("N_originatornode");
+    Peer impostor("N_impostornode");
+    FakeHost host(kLocalNodeId, kPeerNodeId);
+    host.start(peer.pem());
+    host.originator_key = impostor.pem();
+
+    Message m = routed_error_message(originator, kLocalNodeId);
+    m.prepare_for_relay(kPeerNodeId);
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(wire(m)));
+    CPPUNIT_ASSERT(host.errors.empty());
+    CPPUNIT_ASSERT(host.goodbyes.empty());
+    CPPUNIT_ASSERT(host.sent_messages.empty());
 }
 
 void
@@ -1122,6 +1211,8 @@ class DispatchPolicySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSourceRoutedNoReturnRouteSendsNothing);
     CPPUNIT_TEST(testSourceRoutedErrorIsNotAnsweredOnUnreachableHop);
     CPPUNIT_TEST(testSourceRoutedFrameForLocalIsNotForwarded);
+    CPPUNIT_TEST(testSourceRoutedTtlInsufficientReturnsTtlInvalid);
+    CPPUNIT_TEST(testSourceRoutedErrorForLocalReachesApplicationHandler);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1140,6 +1231,8 @@ public:
     void testSourceRoutedNoReturnRouteSendsNothing();
     void testSourceRoutedErrorIsNotAnsweredOnUnreachableHop();
     void testSourceRoutedFrameForLocalIsNotForwarded();
+    void testSourceRoutedTtlInsufficientReturnsTtlInvalid();
+    void testSourceRoutedErrorForLocalReachesApplicationHandler();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(DispatchPolicySuite);
@@ -1528,6 +1621,71 @@ DispatchPolicySuite::testSourceRoutedFrameForLocalIsNotForwarded()
     CPPUNIT_ASSERT_EQUAL(std::string("qsoSubmissionAck_v1"),
                          host.delivered_types[0]);
     CPPUNIT_ASSERT(host.sent_messages.empty());
+}
+
+void
+DispatchPolicySuite::testSourceRoutedTtlInsufficientReturnsTtlInvalid()
+{
+    // A relay whose ttl cannot pay for the remaining route does not forward the
+    // frame and answers the originator with ERR_TTL_INVALID along the return
+    // route (T47d, DQ19).  The configured maxTtl clamp is what leaves the ttl
+    // short here; the relaying peer is not answered.
+    Peer peer(kPeerNodeId);
+    Peer origin("C_originclient1");
+    FakeHost host(kLocalNodeId, kPeerNodeId);
+    host.originator_key = origin.pem();
+    host.max_ttl = 1;
+    host.start(peer.pem());
+
+    const std::string frame = routed_ack_frame(
+        origin, {origin.state.id(), kPeerNodeId}, "C_finalclient1",
+        {kLocalNodeId, "N_nexthop1", "C_finalclient1"});
+    const nlohmann::json before = nlohmann::json::parse(frame);
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT(host.forwarded_hops.empty());
+    CPPUNIT_ASSERT(host.forwarded.empty());
+    CPPUNIT_ASSERT(host.relayed.empty());
+    CPPUNIT_ASSERT(host.errors.empty());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.sent_messages.size());
+
+    const Message& reply = host.sent_messages[0];
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.header().msgType);
+    CPPUNIT_ASSERT_EQUAL(kLocalNodeId, reply.header().src);
+    CPPUNIT_ASSERT_EQUAL(origin.state.id(), reply.header().dest);
+    const std::vector<std::string> expected_route = {kPeerNodeId,
+                                                     origin.state.id()};
+    CPPUNIT_ASSERT(reply.header().sourceRoute == expected_route);
+
+    const auto& err = static_cast<const dqvn::ErrorPayload&>(reply.payload());
+    CPPUNIT_ASSERT_EQUAL(before.at("msgId").get<std::string>(), err.inResponseTo);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_TTL_INVALID),
+                         err.errorNum);
+    CPPUNIT_ASSERT(err.errorMsg.find("ttl") != std::string::npos);
+    CPPUNIT_ASSERT_NO_THROW(
+        reply.validate_outgoing(kLocalNodeId, host.state().keypair().get()));
+}
+
+void
+DispatchPolicySuite::testSourceRoutedErrorForLocalReachesApplicationHandler()
+{
+    // A source-routed error_v1 whose dest is this component has reached its
+    // final recipient: it is logged and delivered to the application handler,
+    // and never answered (T47d).
+    Peer peer(kPeerNodeId);
+    FakeHost host(kLocalNodeId, kPeerNodeId);
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    const std::string frame = routed_error_frame(
+        peer, kLocalNodeId, {kLocalNodeId});
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.delivered_types.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), host.delivered_types[0]);
+    CPPUNIT_ASSERT(host.sent_messages.empty());
+    CPPUNIT_ASSERT(host.errors.empty());
+    CPPUNIT_ASSERT(host.goodbyes.empty());
 }
 
 // ---------------------------------------------------------------------------

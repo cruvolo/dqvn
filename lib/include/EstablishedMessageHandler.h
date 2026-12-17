@@ -64,10 +64,12 @@ namespace dqvn
 //     goodbye_v1, and close.
 //   * any other validation failure on a well-formed message from the peer:
 //     error_v1, keep the link.
-//   * a validation failure on a relayed third-party message: log and drop it,
-//     keep the link.  The relay is not the peer's fault, and the message must
-//     not be relayed onward.  (Sending the originator an error_v1 back along
-//     the route it came by is task 18(c); see the TODO in handle_frame.)
+//   * a validation failure on a relayed third-party message: log it, keep the
+//     link, do not relay it onward, and answer the originator with an error_v1
+//     along the return route reversed from the frame's seenBy (T47d).  The
+//     relay is not at fault, so nothing is addressed to it; when no return
+//     route can be built the failure is logged at error level and nothing is
+//     sent.
 //   * an internal error while handling: ERR_INTERNAL, keep the link.
 //   * an error_v1 is never answered with an error_v1, however it failed: the
 //     error is logged and dropped (task 7).
@@ -299,13 +301,26 @@ private:
 
     // Send an error_v1 to the originator of `prepared` (a frame this component
     // has already stamped with prepare_for_relay()) along the return route
-    // reversed from its seenBy (T47c/T47d, DQ19).  Returns true when the error
-    // was handed to the send callback; returns false, with the reason logged,
-    // when the triggering frame is itself an error_v1, no return route can be
-    // built, or no send callback is installed.
+    // reversed from its seenBy (T47c/T47d, DQ19).  This is the routed form of
+    // send_error_v1(): `dest` is the originator, the route starts at the hop
+    // the refused frame arrived from, and inResponseTo is the refused frame's
+    // msgId.  Returns true when the error was handed to the send callback;
+    // returns false, with the reason logged, when the triggering frame is
+    // itself an error_v1, no return route can be built or does not start at
+    // this connection's peer, or no send callback is installed.
     bool send_routed_error(const Message& prepared,
                            int error_num,
                            const std::string& error_msg);
+
+    // Build a return route for a received frame that may not have passed
+    // validation and send `error_num`/`error_msg` to its originator along it.
+    // Stamps a copy with this component at the end of seenBy (without
+    // validating the frame) so build_return_route() can reverse the path, then
+    // calls send_routed_error().  Used by the relayed-validation-failure and
+    // duplicate-replay paths of handle_frame().
+    bool send_routed_error_for_received(const Message& received,
+                                        int error_num,
+                                        const std::string& error_msg);
 
     // Hand `msg` to the application message handler, if one is installed and
     // `disposition` left the connection usable.  Used where the connection has

@@ -363,11 +363,12 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
     // callback, and whether the refused one drew any reply at all.
     std::mutex relayed_mutex;
     std::vector<std::string> relayed_srcs;
-    std::atomic<bool> refusal_reply_received(false);
+    std::string refusal_reply;
+    std::string refused_msg_id;
 
     JoiningThread server_thread(
         [&listener, &relay_state, &originator_state, &impostor_state,
-         &refusal_reply_received]()
+         &refusal_reply, &refused_msg_id]()
         {
             boost::system::error_code ec;
             boost::asio::ip::tcp::socket sock(listener.io());
@@ -398,22 +399,26 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
                 qso->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
                 Message msg(std::move(qso), origin);
                 msg.prepare_for_relay(relay_state.id());
+                const std::string msg_id = msg.header().msgId;
                 boost::asio::write(sock, boost::asio::buffer(msg.serialize()),
                                    ec);
+                return msg_id;
             };
 
-            // The accepted messages are answered with nothing, and the refused
-            // one is too: under the shared policy a relayed third-party message
-            // that fails validation is dropped without a reply.
+            // The accepted messages are answered with nothing.  The refused
+            // one is answered with an error_v1 addressed to its originator
+            // along the return route reversed from seenBy (T47d).
             relay_one("N_neverseennode", impostor_state.keypair());
             relay_one(originator_state.id(), originator_state.keypair());
-            relay_one(originator_state.id(), impostor_state.keypair());
+            refused_msg_id =
+                relay_one(originator_state.id(), impostor_state.keypair());
             if (ec)
                 return;
 
             const std::optional<std::string> line = read_frame_with_deadline(
                 sock, listener.io(), std::chrono::milliseconds(500));
-            refusal_reply_received.store(line.has_value());
+            if (line)
+                refusal_reply = *line;
             // Returning closes the socket, which lets the manager's read loop
             // end and io.run() return.
         });
@@ -477,9 +482,20 @@ OutboundValidationSuite::testRelayedMessageVerifiedAgainstOriginatorKey()
         "a relayed message signed by its known originator verifies",
         std::string("N_originatornode"), accepted[1]);
     CPPUNIT_ASSERT_MESSAGE(
-        "a relayed message that fails validation must be dropped without a "
-        "reply, keeping the link",
-        !refusal_reply_received.load());
+        "a relayed message that fails validation must be answered with a "
+        "routed error_v1 addressed to its originator",
+        !refusal_reply.empty());
+    const dqvn::Message reply = dqvn::Message::deserialize(refusal_reply);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.header().msgType);
+    CPPUNIT_ASSERT_EQUAL(originator_state.id(), reply.header().dest);
+    const std::vector<std::string> expected_route = {
+        relay_state.id(), originator_state.id()};
+    CPPUNIT_ASSERT(reply.header().sourceRoute == expected_route);
+    const auto& err =
+        static_cast<const dqvn::ErrorPayload&>(reply.payload());
+    CPPUNIT_ASSERT_EQUAL(refused_msg_id, err.inResponseTo);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_SIGNATURE_MISMATCH),
+                         err.errorNum);
 
     mgr->stop();
     listener.acceptor().close();
@@ -505,11 +521,12 @@ OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignat
 
     std::mutex relayed_mutex;
     std::vector<std::string> relayed_srcs;
-    std::atomic<bool> refusal_reply_received(false);
+    std::string refusal_reply;
+    std::string refused_msg_id;
 
     JoiningThread server_thread(
         [&listener, &relay_state, &originator_state, &impostor_state,
-         &refusal_reply_received]()
+         &refusal_reply, &refused_msg_id]()
         {
             boost::system::error_code ec;
             boost::asio::ip::tcp::socket sock(listener.io());
@@ -535,21 +552,25 @@ OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignat
                 qso->publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
                 Message msg(std::move(qso), origin);
                 msg.prepare_for_relay(relay_state.id());
+                const std::string msg_id = msg.header().msgId;
                 boost::asio::write(sock, boost::asio::buffer(msg.serialize()),
                                    ec);
+                return msg_id;
             };
 
-            // The valid one first and the bad one last.  Under the shared
-            // policy the bad one is dropped without a reply: the relay is not
-            // the peer's fault, so the link is kept and no frame is sent.
+            // The valid one first and the bad one last.  The bad one draws a
+            // routed error_v1 to its originator, not an error to the relaying
+            // peer; the link is kept.
             relay_one(originator_state.id(), originator_state.keypair());
-            relay_one(originator_state.id(), impostor_state.keypair());
+            refused_msg_id =
+                relay_one(originator_state.id(), impostor_state.keypair());
             if (ec)
                 return;
 
             const std::optional<std::string> line = read_frame_with_deadline(
                 sock, listener.io(), std::chrono::milliseconds(500));
-            refusal_reply_received.store(line.has_value());
+            if (line)
+                refusal_reply = *line;
         });
 
     ScratchPeerCache scratch("dqvn-ocm-relay-lookup-verify-test");
@@ -608,8 +629,19 @@ OutboundValidationSuite::testKnownOriginatorKeyFromLookupRefusesBadRelayedSignat
         std::string("N_originatornode"), accepted[0]);
     CPPUNIT_ASSERT_MESSAGE(
         "a relayed message with a known originator key and a bad signature "
-        "must be dropped without a reply, keeping the link",
-        !refusal_reply_received.load());
+        "must be answered with a routed error_v1 addressed to its originator",
+        !refusal_reply.empty());
+    const dqvn::Message reply = dqvn::Message::deserialize(refusal_reply);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"), reply.header().msgType);
+    CPPUNIT_ASSERT_EQUAL(originator_state.id(), reply.header().dest);
+    const std::vector<std::string> expected_route = {
+        relay_state.id(), originator_state.id()};
+    CPPUNIT_ASSERT(reply.header().sourceRoute == expected_route);
+    const auto& err =
+        static_cast<const dqvn::ErrorPayload&>(reply.payload());
+    CPPUNIT_ASSERT_EQUAL(refused_msg_id, err.inResponseTo);
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_SIGNATURE_MISMATCH),
+                         err.errorNum);
     CPPUNIT_ASSERT_MESSAGE(
         "the known originator key must be used, not skipped as unknown: "
             + logged,
