@@ -157,6 +157,10 @@ CPPUNIT_TEST_SUITE_REGISTRATION(LogSuite);
 void
 LogSuite::setUp()
 {
+    // The test runners raise the pre-init floor to warn so routine info
+    // records stay out of the test output.  The guard-sink tests in this
+    // suite assert on info records, so run the suite at the library default.
+    dqvn::Log::set_preinit_min_severity(dqvn::Severity::info);
     dir_ = std::make_unique<dqvn_test::TempDir>("dqvn-log-test-");
 }
 
@@ -164,6 +168,7 @@ void
 LogSuite::tearDown()
 {
     dir_.reset();
+    dqvn::Log::set_preinit_min_severity(dqvn::Severity::warn);
 }
 
 void

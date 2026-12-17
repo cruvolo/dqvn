@@ -17,8 +17,10 @@
 #include <iostream>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 
+#include "Log.h"
 #include "libdqvn.h"
 #include "Platform.h"
 #include "Util.h"
@@ -395,9 +397,45 @@ private:
     std::chrono::steady_clock::time_point start_;
 };
 
-int
-main(void)
+// Select the test named on the command line.  CppUnit names each leaf
+// "Suite::testName", the same string the progress listener prints, and
+// findTest() accepts that full path (or a suite name to run that suite).
+// Returns nullptr when no test has the name.
+CppUnit::Test *
+find_test_by_name(CppUnit::Test *root, const std::string &name)
 {
+    try {
+        return root->findTest(name);
+    } catch (const std::invalid_argument &) {
+        return nullptr;
+    }
+}
+
+int
+main(int argc, char *argv[])
+{
+    if (argc > 2) {
+        std::cerr << "usage: " << argv[0] << " [testName]" << std::endl;
+        return 2;
+    }
+
+    // Quiet in-process library logging to the warn floor, the same floor node
+    // and client --quiet sets, so routine info records do not dominate test
+    // output.  The LogSuite tests that assert on the pre-init guard sink raise
+    // it back to info for their own runs.
+    dqvn::Log::set_preinit_min_severity(dqvn::Severity::warn);
+
+    CppUnit::Test *suite = CppUnit::TestFactoryRegistry::getRegistry().makeTest();
+    CppUnit::Test *selected = suite;
+    if (argc == 2) {
+        selected = find_test_by_name(suite, argv[1]);
+        if (selected == nullptr) {
+            std::cerr << argv[0] << ": no test named '" << argv[1] << "'" << std::endl;
+            delete suite;
+            return 2;
+        }
+    }
+
     CppUnit::TestResult controller;
     CppUnit::TestResultCollector result;
     controller.addListener(&result);
@@ -405,8 +443,7 @@ main(void)
     VerboseProgressListener progress;
     controller.addListener(&progress);
 
-    CppUnit::Test *suite = CppUnit::TestFactoryRegistry::getRegistry().makeTest();
-    suite->run(&controller);
+    selected->run(&controller);
 
     // Footer from cppunit itself: "OK (n)" on success, or the full
     // "!!!FAILURES!!!" block with file/line/expression details on failure.

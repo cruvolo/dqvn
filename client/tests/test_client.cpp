@@ -42,6 +42,7 @@
 #include <Base64.h>
 #include <CallsignKeyStore.h>
 #include <Identity.h>
+#include <Log.h>
 #include <Message.h>
 #include <Platform.h>
 #include <Util.h>
@@ -1997,11 +1998,44 @@ private:
     std::chrono::steady_clock::time_point start_;
 };
 
-int
-main()
+// Select the test named on the command line.  CppUnit names each leaf
+// "Suite::testName", the same string the progress listener prints, and
+// findTest() accepts that full path (or a suite name to run that suite).
+// Returns nullptr when no test has the name.
+CppUnit::Test*
+find_test_by_name(CppUnit::Test* root, const std::string& name)
 {
+    try {
+        return root->findTest(name);
+    } catch (const std::invalid_argument&) {
+        return nullptr;
+    }
+}
+
+int
+main(int argc, char* argv[])
+{
+    if (argc > 2) {
+        std::cerr << "usage: " << argv[0] << " [testName]" << std::endl;
+        return 2;
+    }
+
+    // Quiet in-process library logging to the warn floor, the same floor the
+    // client's --quiet option sets, so routine info records do not dominate
+    // test output.  Spawned client processes keep their own logging settings.
+    dqvn::Log::set_preinit_min_severity(dqvn::Severity::warn);
+
     CppUnit::Test* suite =
         CppUnit::TestFactoryRegistry::getRegistry().makeTest();
+    CppUnit::Test* selected = suite;
+    if (argc == 2) {
+        selected = find_test_by_name(suite, argv[1]);
+        if (selected == nullptr) {
+            std::cerr << argv[0] << ": no test named '" << argv[1] << "'" << std::endl;
+            delete suite;
+            return 2;
+        }
+    }
 
     CppUnit::TestResult controller;
     CppUnit::TestResultCollector result;
@@ -2014,7 +2048,7 @@ main()
     // facts explain.  Defined in test_harness_selftest.cpp.
     harness_print_diagnostics();
 
-    suite->run(&controller);
+    selected->run(&controller);
 
     CppUnit::CompilerOutputter outputter(&result, std::cerr);
     outputter.write();
