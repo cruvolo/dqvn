@@ -98,6 +98,56 @@ namespace
         return msg.serialize();
     }
 
+    // Connect `peer` to the node under test as a client, draining the node's
+    // greeting and answering it with a clientHello_v1 presenting `id` and
+    // `kp`.  Returns the node under test's own id.
+    std::string
+    join_as_client(TcpClient& peer, const std::string& id,
+                   const std::shared_ptr<KeyPair>& kp)
+    {
+        const std::string hello = peer.recv_line();
+        const nlohmann::json header = nlohmann::json::parse(hello);
+        CPPUNIT_ASSERT_EQUAL(std::string("nodeHello_v1"),
+                             header.at("msgType").get<std::string>());
+        const std::string node_id = header.at("src").get<std::string>();
+        peer.send_line(make_client_hello_as(id, kp));
+        return node_id;
+    }
+
+    // A source-routed error_v1 from `src_id` (signed with `kp`) to `dest`
+    // along `route`.  Used for local delivery at the node itself.
+    std::string
+    make_routed_error_frame(const std::string& src_id,
+                            const std::shared_ptr<KeyPair>& kp,
+                            const std::string& dest,
+                            const std::vector<std::string>& route = {})
+    {
+        dqvn::ComponentState origin(src_id);
+        origin.set_keypair(kp);
+
+        auto err = std::make_unique<dqvn::ErrorPayload>();
+        err->origin = src_id;
+        err->inResponseTo = "some-msg-id";
+        err->errorNum = 1;
+        err->errorMsg = "test";
+
+        dqvn::Message msg(std::move(err), origin, dest, 0, route);
+        return msg.serialize();
+    }
+
+    // The number of non-overlapping occurrences of `needle` in `text`.
+    std::size_t
+    count_occurrences(const std::string& text, const std::string& needle)
+    {
+        std::size_t count = 0;
+        std::size_t pos = 0;
+        while ((pos = text.find(needle, pos)) != std::string::npos) {
+            ++count;
+            pos += needle.size();
+        }
+        return count;
+    }
+
     // A broadcast qsoSubmission_v1 relayed by `relay_id` from `origin_id`,
     // with the seenBy and ttl the receiving node sees.  Used to drive the
     // relayed-validation-failure return path (T47d): the frame fails validation
@@ -146,6 +196,9 @@ class SourceRouteSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testUnreachableHopReturnsRouteUnavail);
     CPPUNIT_TEST(testRefusedRelayedFrameAnswersOriginator);
     CPPUNIT_TEST(testNoReturnRouteLogsAndSendsNothing);
+    CPPUNIT_TEST(testFrameAddressedToNodeIsDeliveredOnce);
+    CPPUNIT_TEST(testFrameDeliveredToClientOnly);
+    CPPUNIT_TEST(testFrameForUnknownClientReturnsRouteUnavail);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -153,6 +206,9 @@ public:
     void testUnreachableHopReturnsRouteUnavail();
     void testRefusedRelayedFrameAnswersOriginator();
     void testNoReturnRouteLogsAndSendsNothing();
+    void testFrameAddressedToNodeIsDeliveredOnce();
+    void testFrameDeliveredToClientOnly();
+    void testFrameForUnknownClientReturnsRouteUnavail();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(SourceRouteSuite);
@@ -401,5 +457,193 @@ SourceRouteSuite::testNoReturnRouteLogsAndSendsNothing()
         !relay.try_recv_line(500));
 
     relay.close();
+    proc.stop(2000);
+}
+
+// A source-routed frame whose dest is this node is delivered locally, once:
+// error handling sees it and the node does not forward it to any peer or
+// answer it (an error_v1 is never answered with an error_v1).  T47e.
+void
+SourceRouteSuite::testFrameAddressedToNodeIsDeliveredOnce()
+{
+    TempConfigHome home;
+    NodeProcess proc = start_node(home);
+
+    const auto sender_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+    const auto bystander_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+
+    TcpClient sender(AF_INET, kTestPort);
+    const std::string node_id =
+        join_as_node(sender, "N_sendernode1", sender_kp);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "connection lookup: indexed N_sendernode1", 3000));
+
+    TcpClient bystander(AF_INET, kTestPort);
+    join_as_node(bystander, "N_bystandernode1", bystander_kp);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "connection lookup: indexed N_bystandernode1", 3000));
+
+    const std::string frame = make_routed_error_frame(
+        "N_sendernode1", sender_kp, node_id);
+    sender.send_all(frame);
+
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "received error_v1 from N_sendernode1", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "application message error_v1", 3000));
+
+    // The frame was delivered once to local handling, not forwarded to the
+    // other node, and not answered.
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1),
+                         count_occurrences(proc.err(),
+                                           "received error_v1 from N_sendernode1"));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1),
+                         count_occurrences(proc.err(),
+                                           "application message error_v1"));
+    CPPUNIT_ASSERT_MESSAGE("the node answered an error_v1",
+                           !sender.try_recv_line(500));
+    CPPUNIT_ASSERT_MESSAGE("the node forwarded a frame addressed to itself",
+                           !bystander.try_recv_line(500));
+
+    sender.close();
+    bystander.close();
+    proc.stop(2000);
+}
+
+// A frame whose dest is a client on an accepted client connection is written
+// to that client's connection with the same relay rule as a node hop (this
+// node's hop consumed, the remaining route intact), and to no other node or
+// client connection (T47e).
+void
+SourceRouteSuite::testFrameDeliveredToClientOnly()
+{
+    TempConfigHome home;
+    NodeProcess proc = start_node(home);
+
+    const auto sender_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+    const auto target_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+    const auto other_client_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+    const auto other_node_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+
+    TcpClient sender(AF_INET, kTestPort);
+    const std::string node_id =
+        join_as_node(sender, "N_sendernode1", sender_kp);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "connection lookup: indexed N_sendernode1", 3000));
+
+    TcpClient target(AF_INET, kTestPort);
+    join_as_client(target, "C_targetclient1", target_kp);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "connection lookup: indexed C_targetclient1", 3000));
+
+    TcpClient other_client(AF_INET, kTestPort);
+    join_as_client(other_client, "C_otherclient1", other_client_kp);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "connection lookup: indexed C_otherclient1", 3000));
+
+    TcpClient other_node(AF_INET, kTestPort);
+    join_as_node(other_node, "N_othernode1", other_node_kp);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "connection lookup: indexed N_othernode1", 3000));
+
+    const std::string frame = make_routed_ack_frame(
+        "N_sendernode1", sender_kp, "C_targetclient1",
+        {node_id, "C_targetclient1"});
+    const nlohmann::json before = nlohmann::json::parse(frame);
+    sender.send_all(frame);
+
+    const std::string received = target.recv_line(3000);
+    const nlohmann::json forwarded = nlohmann::json::parse(received);
+    CPPUNIT_ASSERT_EQUAL(std::string("qsoSubmissionAck_v1"),
+                         forwarded.at("msgType").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_sendernode1"),
+                         forwarded.at("src").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("C_targetclient1"),
+                         forwarded.at("dest").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(before.at("ttl").get<int>() - 1,
+                         forwarded.at("ttl").get<int>());
+    const std::vector<std::string> expected_seen = {
+        "N_sendernode1", node_id};
+    CPPUNIT_ASSERT(forwarded.at("seenBy").get<std::vector<std::string>>()
+                   == expected_seen);
+    // The relay rule is the same for a client next hop as for a node: the
+    // final recipient receives the one remaining hop naming it, with dest
+    // naming it.
+    const std::vector<std::string> expected_route = {"C_targetclient1"};
+    CPPUNIT_ASSERT(forwarded.at("sourceRoute").get<std::vector<std::string>>()
+                   == expected_route);
+
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "to C_targetclient1", 3000));
+    CPPUNIT_ASSERT_MESSAGE("another client received the frame",
+                           !other_client.try_recv_line(500));
+    CPPUNIT_ASSERT_MESSAGE("a node received the frame",
+                           !other_node.try_recv_line(500));
+    CPPUNIT_ASSERT_MESSAGE("the sender received a reply",
+                           !sender.try_recv_line(500));
+
+    sender.close();
+    target.close();
+    other_client.close();
+    other_node.close();
+    proc.stop(2000);
+}
+
+// A frame addressed to a client this node does not hold is not delivered, and
+// the originator is answered with ERR_ROUTE_UNAVAIL along the return route
+// (T47e).
+void
+SourceRouteSuite::testFrameForUnknownClientReturnsRouteUnavail()
+{
+    TempConfigHome home;
+    NodeProcess proc = start_node(home);
+
+    const auto sender_kp =
+        std::make_shared<KeyPair>(KeyPair::generate());
+
+    TcpClient sender(AF_INET, kTestPort);
+    const std::string node_id =
+        join_as_node(sender, "N_sendernode1", sender_kp);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "connection lookup: indexed N_sendernode1", 3000));
+
+    const std::string frame = make_routed_ack_frame(
+        "N_sendernode1", sender_kp, "C_unknownclient1",
+        {node_id, "C_unknownclient1"});
+    const nlohmann::json before = nlohmann::json::parse(frame);
+    sender.send_all(frame);
+
+    const std::string received = sender.recv_line(3000);
+    const nlohmann::json reply = nlohmann::json::parse(received);
+    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+                         reply.at("msgType").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(node_id, reply.at("src").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_sendernode1"),
+                         reply.at("dest").get<std::string>());
+    const std::vector<std::string> expected_route = {"N_sendernode1"};
+    CPPUNIT_ASSERT(reply.at("sourceRoute").get<std::vector<std::string>>()
+                   == expected_route);
+
+    const nlohmann::json payload = decode_payload(received);
+    CPPUNIT_ASSERT_EQUAL(node_id, payload.at("origin").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(before.at("msgId").get<std::string>(),
+                         payload.at("inResponseTo").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_ROUTE_UNAVAIL),
+                         payload.at("errorNum").get<int>());
+    CPPUNIT_ASSERT(payload.at("errorMsg").get<std::string>().find(
+                       "C_unknownclient1") != std::string::npos);
+
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "cannot forward qsoSubmissionAck_v1", 3000));
+    CPPUNIT_ASSERT_MESSAGE("the node sent more than the one error reply",
+                           !sender.try_recv_line(500));
+
+    sender.close();
     proc.stop(2000);
 }

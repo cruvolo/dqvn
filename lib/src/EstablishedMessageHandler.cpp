@@ -478,10 +478,15 @@ EstablishedMessageHandler::dispatch(const Message& msg, const std::string& /*fra
     if (rule && (kind_ != rule->kind || peer_kind_ != rule->sender))
         return refuse_unexpected_type(msg, rule->detail);
 
-    // A source-routed frame whose dest is another component is forwarded to
-    // the next hop its originator named (T47c, DQ19).  Local delivery is only
-    // for dest naming this component (T47e), so a frame addressed elsewhere
-    // never reaches the per-type handlers or the application handler here.
+    // A source-routed frame whose dest is this component has reached its final
+    // recipient and is delivered locally by the per-type handlers below: an
+    // error_v1 to error handling (and the application handler), a
+    // qsoSubmissionAck_v1 to the application handler.  One whose dest is
+    // another component is forwarded to the next hop its originator named,
+    // whether that hop is a node or a client (T47c/T47e, DQ19).  No node
+    // delivers a frame addressed to another component, so a frame addressed
+    // elsewhere never reaches the per-type handlers or the application handler
+    // here.
     if (msg.payload().semantics() == MessageSemantics::source_route
         && msg.header().dest != state_.id())
         return handle_source_route_forward(msg);
@@ -748,6 +753,16 @@ EstablishedMessageHandler::handle_source_route_forward(const Message& msg)
     }
 
     const std::string next_hop = relayed.header().sourceRoute.front();
+
+    // The relay logic is the same whether the next hop is a node or a client:
+    // this node's hop is consumed (the pop, ttl decrement and seenBy append
+    // prepare_for_relay() already did) and the frame goes to the one
+    // connection that reaches `next_hop`, leaving the rest of the route
+    // intact.  A node holding the client's connection therefore hands the
+    // client a route whose single remaining entry is the client itself, with
+    // dest naming it; the client's receipt validation accepts that (the head
+    // is its own id and the last entry is dest), and its local dispatch
+    // delivers the frame.
     bool sent = false;
     if (callbacks_.forward) {
         try {

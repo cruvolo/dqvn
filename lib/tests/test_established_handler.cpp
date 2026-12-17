@@ -1213,6 +1213,7 @@ class DispatchPolicySuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSourceRoutedFrameForLocalIsNotForwarded);
     CPPUNIT_TEST(testSourceRoutedTtlInsufficientReturnsTtlInvalid);
     CPPUNIT_TEST(testSourceRoutedErrorForLocalReachesApplicationHandler);
+    CPPUNIT_TEST(testSourceRoutedFinalHopToClientKeepsClientHop);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -1233,6 +1234,7 @@ public:
     void testSourceRoutedFrameForLocalIsNotForwarded();
     void testSourceRoutedTtlInsufficientReturnsTtlInvalid();
     void testSourceRoutedErrorForLocalReachesApplicationHandler();
+    void testSourceRoutedFinalHopToClientKeepsClientHop();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(DispatchPolicySuite);
@@ -1686,6 +1688,50 @@ DispatchPolicySuite::testSourceRoutedErrorForLocalReachesApplicationHandler()
     CPPUNIT_ASSERT(host.sent_messages.empty());
     CPPUNIT_ASSERT(host.errors.empty());
     CPPUNIT_ASSERT(host.goodbyes.empty());
+}
+
+void
+DispatchPolicySuite::testSourceRoutedFinalHopToClientKeepsClientHop()
+{
+    // A frame whose remaining route head names a client is relayed with the
+    // same rule as one whose next hop is a node: this node's hop is consumed
+    // and the frame leaves with the remaining route intact, so the final hop
+    // to a client leaves the penultimate node with one hop still named (T47e,
+    // DQ19).  The ttl is decremented once for this node's hop.
+    Peer peer(kPeerNodeId);
+    Peer origin("N_originatornode");
+    FakeHost host(kLocalNodeId, kPeerNodeId);
+    host.originator_key = origin.pem();
+    host.start(peer.pem());
+    host.install_application_handler();
+
+    const std::string frame = routed_ack_frame(
+        origin, {origin.state.id(), kPeerNodeId}, "C_targetclient1",
+        {kLocalNodeId, "C_targetclient1"});
+    const nlohmann::json before = nlohmann::json::parse(frame);
+
+    CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.forwarded_hops.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("C_targetclient1"),
+                         host.forwarded_hops[0]);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.forwarded.size());
+
+    const Message& forwarded = host.forwarded[0];
+    CPPUNIT_ASSERT_EQUAL(std::string("C_targetclient1"),
+                         forwarded.header().dest);
+    const std::vector<std::string> expected_route = {"C_targetclient1"};
+    CPPUNIT_ASSERT(forwarded.header().sourceRoute == expected_route);
+    const std::vector<std::string> expected_seen = {
+        origin.state.id(), kPeerNodeId, kLocalNodeId};
+    CPPUNIT_ASSERT(forwarded.header().seenBy == expected_seen);
+    CPPUNIT_ASSERT_EQUAL(before.at("ttl").get<int>() - 1,
+                         forwarded.header().ttl);
+
+    // The frame is not delivered locally at the node: it is for the client.
+    CPPUNIT_ASSERT(host.delivered_types.empty());
+    CPPUNIT_ASSERT(host.relayed.empty());
+    CPPUNIT_ASSERT(host.sent_messages.empty());
+    CPPUNIT_ASSERT(host.errors.empty());
 }
 
 // ---------------------------------------------------------------------------
