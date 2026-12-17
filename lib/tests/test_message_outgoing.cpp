@@ -70,6 +70,21 @@ make_broadcast_message(const dqvn::ComponentState& state)
     return dqvn::Message(make_valid_qso_payload(), state, "*");
 }
 
+// A source-routed error_v1 from `state` addressed to `dest` along `route`.
+// The route is the caller's, so validation sees exactly the shape it built;
+// the payload itself is valid.
+dqvn::Message
+make_source_routed_error(const dqvn::ComponentState& state,
+                         const std::string& dest,
+                         const std::vector<std::string>& route)
+{
+    auto err = std::make_unique<dqvn::ErrorPayload>();
+    err->origin = state.id();
+    err->errorNum = 100;
+    err->errorMsg = "routed test message";
+    return dqvn::Message(std::move(err), state, dest, 0, route);
+}
+
 // A valid node hello from `state`, addressed the way a listening node's
 // greeting is: to the wildcard, because the peer has not identified itself
 // yet.  Used by the peer-dest tests.
@@ -308,6 +323,10 @@ class MessageOutgoingSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testRelayedSignaturePresenceAndVerification);
     CPPUNIT_TEST(testOneHopMessageCannotBeRelayed);
     CPPUNIT_TEST(testOneHopDestMustBeThePeer);
+    CPPUNIT_TEST(testSourceRouteOutgoingAccepted);
+    CPPUNIT_TEST(testSourceRouteShapeRefused);
+    CPPUNIT_TEST(testReturnRouteBuiltFromSeenBy);
+    CPPUNIT_TEST(testReturnRouteUnavailable);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -323,6 +342,10 @@ public:
     void testRelayedSignaturePresenceAndVerification();
     void testOneHopMessageCannotBeRelayed();
     void testOneHopDestMustBeThePeer();
+    void testSourceRouteOutgoingAccepted();
+    void testSourceRouteShapeRefused();
+    void testReturnRouteBuiltFromSeenBy();
+    void testReturnRouteUnavailable();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(MessageOutgoingSuite);
@@ -691,4 +714,178 @@ MessageOutgoingSuite::testOneHopDestMustBeThePeer()
                          {"N_node2", "N_final"});
     CPPUNIT_ASSERT_NO_THROW(routed.validate_dest_to_peer("N_node2"));
     CPPUNIT_ASSERT_NO_THROW(routed.validate_dest_to_peer(""));
+}
+
+// A well-formed source-routed message is a legal outbound frame: dest names the
+// final recipient, the route names the remaining hops next hop first and ends
+// at dest, seenBy is seeded with the originator, and the ttl is the multihop
+// budget.  A route that exactly fills the budget is sendable.  One hop more is
+// not: the ttl is deliberately not raised, because a relay would clamp it back
+// to the budget and the frame would die partway.  Such a frame is refused
+// before it reaches the wire (the sending connection logs a warning and drops
+// it), and validation reports the ttl defect.
+void
+MessageOutgoingSuite::testSourceRouteOutgoingAccepted()
+{
+    const dqvn::ComponentState state = make_test_state("N_node1");
+
+    const dqvn::Message routed =
+        make_source_routed_error(state, "N_final", {"N_hop1", "N_final"});
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1),
+                         routed.header().seenBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::string(state.id()),
+                         routed.header().seenBy.front());
+    CPPUNIT_ASSERT_EQUAL(dqvn::Message::kMultihopTtl, routed.header().ttl);
+    CPPUNIT_ASSERT(routed.route_within_ttl_budget());
+    CPPUNIT_ASSERT_NO_THROW(
+        routed.validate_outgoing(state.id(), state.keypair().get()));
+
+    // A route of exactly kMultihopTtl hops fits the budget.
+    std::vector<std::string> budget_route;
+    for (int i = 0; i < dqvn::Message::kMultihopTtl - 1; ++i)
+        budget_route.push_back("N_hop" + std::to_string(i));
+    budget_route.push_back("N_final");
+    const dqvn::Message at_budget =
+        make_source_routed_error(state, "N_final", budget_route);
+    CPPUNIT_ASSERT_EQUAL(dqvn::Message::kMultihopTtl, at_budget.header().ttl);
+    CPPUNIT_ASSERT(at_budget.route_within_ttl_budget());
+    CPPUNIT_ASSERT_NO_THROW(
+        at_budget.validate_outgoing(state.id(), state.keypair().get()));
+
+    // One hop more cannot be paid for.  The constructor leaves the ttl at the
+    // budget, and the frame is not sendable even if the ttl is raised by hand:
+    // the first relay clamps it back and the frame dies partway.
+    std::vector<std::string> over_budget = budget_route;
+    over_budget.insert(over_budget.begin(), "N_extrahop");
+    const dqvn::Message too_long =
+        make_source_routed_error(state, "N_final", over_budget);
+    CPPUNIT_ASSERT_EQUAL(dqvn::Message::kMultihopTtl, too_long.header().ttl);
+    CPPUNIT_ASSERT(!too_long.route_within_ttl_budget());
+    expect_outgoing_error(dqvn::ERR_TTL_INVALID, too_long, state.id(),
+                          state.keypair().get(),
+                          "route longer than the multihop ttl budget");
+
+    dqvn::Message raised = too_long;
+    raised.header_mutable().ttl = dqvn::Message::kMultihopTtl + 1;
+    CPPUNIT_ASSERT(!raised.route_within_ttl_budget());
+}
+
+// Every malformed route shape is refused with the code protocol.md assigns:
+// a route that does not end at dest, a repeated hop, or a hop already in
+// seenBy is ERR_ROUTE_INVALID, and a route with more hops than the ttl left is
+// ERR_TTL_INVALID.
+void
+MessageOutgoingSuite::testSourceRouteShapeRefused()
+{
+    const dqvn::ComponentState state = make_test_state("N_node1");
+
+    {
+        const dqvn::Message msg =
+            make_source_routed_error(state, "N_final", {"N_hop1", "N_other"});
+        expect_outgoing_error(dqvn::ERR_ROUTE_INVALID, msg, state.id(),
+                              state.keypair().get(),
+                              "last route entry is not dest");
+    }
+    {
+        const dqvn::Message msg = make_source_routed_error(
+            state, "N_final", {"N_hop1", "N_hop1", "N_final"});
+        expect_outgoing_error(dqvn::ERR_ROUTE_INVALID, msg, state.id(),
+                              state.keypair().get(), "repeated route hop");
+    }
+    {
+        // The originator itself is already in seenBy, so routing through it
+        // would be a loop.
+        const dqvn::Message msg = make_source_routed_error(
+            state, "N_final", {"N_node1", "N_final"});
+        expect_outgoing_error(dqvn::ERR_ROUTE_INVALID, msg, state.id(),
+                              state.keypair().get(), "route hop in seenBy");
+    }
+    {
+        dqvn::Message msg =
+            make_source_routed_error(state, "N_final", {"N_hop1", "N_final"});
+        msg.header_mutable().ttl = 1;
+        expect_outgoing_error(dqvn::ERR_TTL_INVALID, msg, state.id(),
+                              state.keypair().get(), "route longer than ttl");
+    }
+}
+
+// The return route is the triggering frame's seenBy reversed, with this
+// component dropped from the head: the hop it arrived from is the next hop and
+// the originator is the final destination.
+void
+MessageOutgoingSuite::testReturnRouteBuiltFromSeenBy()
+{
+    const dqvn::ComponentState origin = make_test_state("N_origin1");
+    dqvn::Message trigger = make_broadcast_message(origin);
+    trigger.header_mutable().seenBy = {"N_origin1", "N_mid1", "N_local1"};
+
+    const dqvn::Message::ReturnRoute route =
+        dqvn::Message::build_return_route(trigger, "N_local1");
+    CPPUNIT_ASSERT(static_cast<bool>(route));
+    CPPUNIT_ASSERT_EQUAL(std::string("N_origin1"), route.dest);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(2), route.hops.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_mid1"), route.hops[0]);
+    CPPUNIT_ASSERT_EQUAL(std::string("N_origin1"), route.hops[1]);
+
+    // A frame that came straight from its originator yields a one-hop return
+    // route: the originator is both the next hop and the destination.
+    trigger.header_mutable().seenBy = {"N_origin1", "N_local1"};
+    const dqvn::Message::ReturnRoute direct =
+        dqvn::Message::build_return_route(trigger, "N_local1");
+    CPPUNIT_ASSERT(static_cast<bool>(direct));
+    CPPUNIT_ASSERT_EQUAL(std::string("N_origin1"), direct.dest);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), direct.hops.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_origin1"), direct.hops[0]);
+}
+
+// When the path back cannot be built the helper reports no route instead of
+// throwing: the component is not the last handler, the originator is the
+// component itself, or the reversed path is not a valid route.
+void
+MessageOutgoingSuite::testReturnRouteUnavailable()
+{
+    const dqvn::ComponentState origin = make_test_state("N_origin1");
+    dqvn::Message trigger = make_broadcast_message(origin);
+
+    // This component is not in seenBy, so the frame did not come through it
+    // and its path back from here is unknown.
+    trigger.header_mutable().seenBy = {"N_origin1", "N_mid1"};
+    CPPUNIT_ASSERT(
+        !dqvn::Message::build_return_route(trigger, "N_local1"));
+
+    // This component appears, but not as the last handler.
+    trigger.header_mutable().seenBy = {"N_local1", "N_origin1"};
+    CPPUNIT_ASSERT(
+        !dqvn::Message::build_return_route(trigger, "N_local1"));
+
+    // This component is the originator: there is nobody to reply to.
+    trigger.header_mutable().seenBy = {"N_local1"};
+    CPPUNIT_ASSERT(
+        !dqvn::Message::build_return_route(trigger, "N_local1"));
+
+    // The reversed path repeats a hop, which is not a valid route.
+    trigger.header_mutable().seenBy = {
+        "N_origin1", "N_mid1", "N_origin1", "N_local1"};
+    CPPUNIT_ASSERT(
+        !dqvn::Message::build_return_route(trigger, "N_local1"));
+
+    // The reversed path ends somewhere other than the frame's src.
+    trigger.header_mutable().seenBy = {"N_other1", "N_local1"};
+    CPPUNIT_ASSERT(
+        !dqvn::Message::build_return_route(trigger, "N_local1"));
+
+    // A hop that is not a valid component id cannot be routed through.
+    trigger.header_mutable().seenBy = {"N_origin1", "bad-id", "N_local1"};
+    CPPUNIT_ASSERT(
+        !dqvn::Message::build_return_route(trigger, "N_local1"));
+
+    // A return route longer than the multihop ttl budget is no route either:
+    // the first relay would clamp the reply's ttl and it would die partway.
+    std::vector<std::string> long_seen = {"N_origin1"};
+    for (int i = 0; i < dqvn::Message::kMultihopTtl; ++i)
+        long_seen.push_back("N_mid" + std::to_string(i));
+    long_seen.push_back("N_local1");
+    trigger.header_mutable().seenBy = long_seen;
+    CPPUNIT_ASSERT(
+        !dqvn::Message::build_return_route(trigger, "N_local1"));
 }

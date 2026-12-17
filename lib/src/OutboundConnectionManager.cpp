@@ -1648,6 +1648,16 @@ OutboundConnectionManager::send_message(const Message& msg,
                                     current_candidate_->first.port)
         : std::string("(unknown)");
 
+    // A frame whose remaining sourceRoute cannot be paid for within the
+    // multihop ttl budget would be clamped by the next hop and die partway, so
+    // it is not sent.  This is not the fatal validation fault below: the frame
+    // is well formed, it just cannot reach the component it names.  Log the
+    // message's details and drop it.
+    if (!msg.route_within_ttl_budget()) {
+        msg.log_ttl_budget_refusal("outbound connection manager to " + peer_str);
+        return;
+    }
+
     // Resolve the key the signature must verify against.  For a locally originated message that is this
     // component's own key; for a relayed one it is the originator's key when this component knows it, and nullptr
     // (signature presence only) when it does not.

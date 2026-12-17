@@ -45,6 +45,7 @@ class OutboundSessionSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSendMessageAfterDisconnectIsSafe);
     CPPUNIT_TEST(testStuffedQueueStillClosesOnPongTimeout);
     CPPUNIT_TEST(testSendMessageValidatesOutgoingFrame);
+    CPPUNIT_TEST(testOverBudgetRouteIsNotSent);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -58,6 +59,7 @@ public:
     void testSendMessageAfterDisconnectIsSafe();
     void testStuffedQueueStillClosesOnPongTimeout();
     void testSendMessageValidatesOutgoingFrame();
+    void testOverBudgetRouteIsNotSent();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(OutboundSessionSuite);
@@ -929,6 +931,155 @@ OutboundSessionSuite::testSendMessageValidatesOutgoingFrame()
     CPPUNIT_ASSERT_EQUAL(std::string("ping_v1"), received.header().msgType);
     const auto& ping = static_cast<const PingPayload&>(received.payload());
     CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(9), ping.id);
+
+    mgr->stop();
+}
+
+// A source-routed frame whose route cannot be paid for within the multihop ttl
+// budget is not sent.  Raising the ttl does not help: the next relay clamps it
+// back to the budget and the frame dies partway.  The manager logs a warning
+// and drops the frame instead of handing it to the fatal outbound validator, so
+// the peer receives nothing and the node keeps running.
+void
+OutboundSessionSuite::testOverBudgetRouteIsNotSent()
+{
+    using namespace dqvn;
+
+    LoopbackListener listener;
+    ComponentState server_state = make_state("N_budgetserver1");
+
+    std::vector<std::string> peer_frames;
+    JoiningThread server_thread(
+        [&listener, &server_state, &peer_frames]() {
+            boost::system::error_code ec;
+            boost::asio::ip::tcp::socket sock(listener.io());
+            listener.acceptor().accept(sock, ec);
+            if (ec)
+                return;
+            if (!serve_hello(sock, server_state))
+                return;
+
+            // Collect whatever arrives during a bounded window.  The peer
+            // sends nothing itself, so every frame read is one the manager
+            // sent; the over-budget frame must leave it empty.
+            sock.non_blocking(true, ec);
+            if (ec)
+                return;
+
+            const auto deadline = std::chrono::steady_clock::now()
+                + std::chrono::milliseconds(500);
+            std::string data;
+            while (std::chrono::steady_clock::now() < deadline) {
+                char buf[4096];
+                const std::size_t n =
+                    sock.read_some(boost::asio::buffer(buf), ec);
+                if (n > 0) {
+                    data.append(buf, n);
+                    ec.clear();
+                    continue;
+                }
+                if (ec == boost::asio::error::would_block
+                    || ec == boost::asio::error::try_again) {
+                    ec.clear();
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(10));
+                    continue;
+                }
+                break;
+            }
+
+            std::istringstream is(data);
+            std::string line;
+            while (std::getline(is, line)) {
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+                if (!line.empty())
+                    peer_frames.push_back(line);
+            }
+        });
+
+    ScratchPeerCache scratch("dqvn-ocm-over-budget-test");
+    scratch.cache().add("test", listener.peer());
+
+    ComponentState state = make_state("C_budgetclient1");
+
+    // Leaked on purpose: Windows IOCP timer teardown can fault; see
+    // io_context_for_test().
+    boost::asio::io_context& io = dqvn_test::io_context_for_test();
+    auto mgr = std::make_shared<OutboundConnectionManager>(
+        io, scratch.cache(), "test");
+
+    ConnectionTestGuard guard;
+    guard.add(*mgr);
+    guard.add(listener.acceptor());
+
+    bool handler_called = false;
+    std::string handler_error;
+    bool fatal_thrown = false;
+    bool send_completed = false;
+
+    mgr->start(state,
+               ConnectionType::client,
+               "dqvn-ocm-over-budget-test",
+               nlohmann::json::object(),
+               0,       // maxRetries
+               1,       // tcpTimeout
+               60,      // maxClockSkew
+               10,      // helloTimeout
+               0,       // peerDiscoveryInterval (disabled)
+               0,       // idlePingTimeout (disabled)
+               0,       // pongTimeout (disabled)
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+                   std::string /*remote_id*/,
+                   std::string error) {
+                   handler_called = true;
+                   handler_error = std::move(error);
+
+                   state.set_fatal_error_handler(
+                       [&](const std::string&) {
+                           fatal_thrown = true;
+                           throw FatalOutboundError{};
+                       });
+
+                   boost::asio::post(io, [&]() {
+                       // One hop more than the budget, with the last entry
+                       // naming dest so the shape is otherwise valid.
+                       std::vector<std::string> route;
+                       for (int i = 0; i < Message::kMultihopTtl; ++i)
+                           route.push_back("N_hop" + std::to_string(i));
+                       route.push_back("N_budgetfinal1");
+
+                       auto err = std::make_unique<ErrorPayload>();
+                       err->origin = state.id();
+                       err->errorNum = 100;
+                       err->errorMsg = "route longer than the ttl budget";
+                       Message msg(std::move(err), state, "N_budgetfinal1", 0,
+                                   route);
+
+                       try {
+                           mgr->send_message(msg);
+                           send_completed = true;
+                       } catch (const FatalOutboundError&) {
+                           fatal_thrown = true;
+                       }
+                   });
+               });
+
+    io.run();
+    listener.acceptor().close();
+    server_thread.join();
+
+    CPPUNIT_ASSERT_MESSAGE("connect handler should have been called",
+                           handler_called);
+    CPPUNIT_ASSERT_MESSAGE("connect handler reported: " + handler_error,
+                           handler_error.empty());
+    CPPUNIT_ASSERT_MESSAGE(
+        "send_message should return without a fatal error", send_completed);
+    CPPUNIT_ASSERT_MESSAGE("an over-budget route was treated as fatal",
+                           !fatal_thrown);
+    CPPUNIT_ASSERT_MESSAGE(
+        "a frame with an over-budget route reached the peer",
+        peer_frames.empty());
 
     mgr->stop();
 }

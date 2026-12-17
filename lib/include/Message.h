@@ -700,11 +700,26 @@ namespace dqvn
     class Message
     {
     public:
+        // The multihop ttl budget: the default ttl of a broadcast or
+        // source-routed message, and the network's default node.maxTtl.  A
+        // relay clamps an inbound ttl above its configured maximum to that
+        // maximum before decrementing, so a frame whose remaining sourceRoute
+        // is longer than this budget cannot be paid for hop by hop even when
+        // the originator set a larger ttl.  Such a frame must not be put on the
+        // wire; the sending connection logs a warning and drops it (see
+        // route_within_ttl_budget()).
+        static constexpr int kMultihopTtl = 30;
+
         // Construct an outgoing message.  The payload is moved in; the
         // ComponentState supplies the originator's id (src, seenBy) and keypair
-        // (signing).  The default dest ("*") means broadcast.  A non-empty
-        // sourceRoute sets the message semantics to source_route; otherwise the
-        // semantics come from the payload.
+        // (signing).  The default dest ("*") means broadcast.  `sourceRoute`,
+        // when given, names the remaining hops next hop first and must end at
+        // `dest`; it is meaningful only for a payload whose semantics are
+        // source_route (error_v1, qsoSubmissionAck_v1), and validation refuses
+        // a route on any other semantics.  The ttl is the multihop budget
+        // (kMultihopTtl); a route longer than that budget cannot be sent, and
+        // the sending connection drops it with a warning rather than putting it
+        // on the wire.
         Message(std::unique_ptr<MsgPayload> payload,
                 const ComponentState& state,
                 std::string dest = "*",
@@ -890,6 +905,51 @@ namespace dqvn
         // message must not be forwarded at all.
         void prepare_for_relay(const std::string& local_node_id,
                                int max_ttl = 0);
+
+        // True when every remaining sourceRoute hop can be paid for: the route
+        // is no longer than the multihop ttl budget (kMultihopTtl) and no
+        // longer than the ttl the frame carries.  A message with no route
+        // always fits.  A relay clamps a larger inbound ttl to its configured
+        // maximum and then decrements, so a route longer than the budget would
+        // die partway however large the originator made the ttl; a sending
+        // connection checks this before validation and drops a message that
+        // fails it with a warning, rather than letting it die in transit.
+        bool route_within_ttl_budget() const;
+
+        // Log at warn level that this message is not being sent because its
+        // route cannot be completed within the ttl budget (see
+        // route_within_ttl_budget()).  `context` names the sending component or
+        // connection.  The record carries the message type, id, src, dest, ttl
+        // and full route, so an operator can identify the frame whose route was
+        // too long.
+        void log_ttl_budget_refusal(const std::string& context) const;
+
+        // The route a reply takes back to the originator of `received` (T47b,
+        // DQ19).  The triggering frame must carry this component at the end of
+        // its seenBy, which it does once this component has stamped the frame
+        // it answers (see prepare_for_relay()); the route is that list
+        // reversed with this component dropped from the head, and `dest` is
+        // the frame's src.
+        //
+        // Returns an empty result rather than throwing when no route can be
+        // built: the frame does not end with this component (its path back
+        // from here is unknown), the originator is this component, or the
+        // reversed path is not a valid route (empty, ending somewhere other
+        // than src, a malformed id, a repeated hop, a hop that is this
+        // component, or more hops than the multihop ttl budget).  The caller
+        // logs the failure and sends nothing; asking peers for a route to an
+        // unknown id is not part of M5.
+        struct ReturnRoute
+        {
+            std::string dest;
+            std::vector<std::string> hops;   // next hop first, last entry == dest
+
+            // True when a route was found; an empty `hops` means no route.
+            explicit operator bool() const { return !hops.empty(); }
+        };
+
+        static ReturnRoute build_return_route(const Message& received,
+                                              const std::string& local_id);
 
     private:
         // Checks shared by the incoming and outgoing validators: the msgId grammar, loopback, id syntax, the

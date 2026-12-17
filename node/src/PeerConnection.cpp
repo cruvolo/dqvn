@@ -1754,6 +1754,16 @@ PeerConnection::send_message(const Message& msg,
 {
     const std::string& msg_type = msg.header().msgType;
 
+    // A frame whose remaining sourceRoute cannot be paid for within the
+    // multihop ttl budget would be clamped by the next hop and die partway, so
+    // it is not sent.  This is not the fatal validation fault below: the frame
+    // is well formed, it just cannot reach the component it names.  Log the
+    // message's details and drop it.
+    if (!msg.route_within_ttl_budget()) {
+        msg.log_ttl_budget_refusal("connection " + origin_);
+        return;
+    }
+
     // Validate before any logging, tracing or write: a message this node cannot
     // stand behind must never reach the wire, and the failure is fatal rather
     // than something the dispatch loop's catch handlers may convert into an

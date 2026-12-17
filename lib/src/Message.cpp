@@ -123,6 +123,20 @@ opt_integer(const nlohmann::json& j, const char* key, const char* what, T dflt)
 // no route is treated as having reached its destination.
 std::vector<std::string> string_array(const nlohmann::json& j, const char* key, bool null_ok);
 
+// Render a hop list for a log line.  Route and seenBy entries are component
+// ids, whose alphabet excludes commas, so comma separation is unambiguous.
+std::string
+join_hops(const std::vector<std::string>& hops)
+{
+    std::string text;
+    for (const std::string& hop : hops) {
+        if (!text.empty())
+            text += ',';
+        text += hop;
+    }
+    return text;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -2530,9 +2544,15 @@ Message::Message(std::unique_ptr<MsgPayload> payload,
     }
 
     // One-hop messages terminate at the next peer; everything else broadcasts
-    // or is source-routed, so it gets the full TTL budget.
+    // or is source-routed, so it gets the multihop ttl budget.  The budget is
+    // deliberately not raised to cover a longer route: a relay clamps an
+    // inbound ttl above its configured maximum (the same budget by default) and
+    // then decrements, so a route longer than the budget would be dropped
+    // partway however large the originator made the ttl.  The sending
+    // connection refuses such a frame with a warning (see
+    // route_within_ttl_budget()).
     const MessageSemantics s = payload_->semantics();
-    header_.ttl = (s == MessageSemantics::one_hop) ? 1 : 30;
+    header_.ttl = (s == MessageSemantics::one_hop) ? 1 : kMultihopTtl;
 
     // The payload is serialized to JSON, base64-encoded into header.payload.
     // These are the exact bytes that travel on the wire, and the signature
@@ -3130,6 +3150,28 @@ Message::has_seen(const std::string& id) const
     return std::find(header_.seenBy.begin(), header_.seenBy.end(), id) != header_.seenBy.end();
 }
 
+bool
+Message::route_within_ttl_budget() const
+{
+    const std::size_t hops = header_.sourceRoute.size();
+    if (hops == 0)
+        return true;
+    if (hops > static_cast<std::size_t>(kMultihopTtl))
+        return false;
+    return header_.ttl > 0 && hops <= static_cast<std::size_t>(header_.ttl);
+}
+
+void
+Message::log_ttl_budget_refusal(const std::string& context) const
+{
+    Log::warn() << context << ": not sending " << header_.msgType << " "
+                << header_.msgId << " from " << header_.src << " to "
+                << header_.dest << ": sourceRoute of "
+                << header_.sourceRoute.size() << " hop(s) cannot be paid for "
+                << "within the " << kMultihopTtl << "-hop ttl budget (ttl "
+                << header_.ttl << "); route=" << join_hops(header_.sourceRoute);
+}
+
 void
 Message::prepare_for_relay(const std::string& local_node_id,
                            int max_ttl)
@@ -3173,6 +3215,55 @@ Message::prepare_for_relay(const std::string& local_node_id,
     // No re-signing needed: ttl and seenBy are NOT part of the signature
     // input per protocol.md (see Message constructor for the canonicalized
     // field list).
+}
+
+Message::ReturnRoute
+Message::build_return_route(const Message& received, const std::string& local_id)
+{
+    ReturnRoute result;
+
+    // The helper answers a frame this component has handled, so the frame's
+    // seenBy must end with this component.  A list that stops at some other
+    // component says nothing about the path from here back to the originator
+    // (this component was not the last handler), so no route can be built.
+    const MsgHeader& header = received.header();
+    if (header.seenBy.empty() || header.seenBy.back() != local_id)
+        return result;
+
+    // Reverse the path: the last handler becomes the next hop and the
+    // originator becomes the last entry.  The head is this component itself,
+    // which the reply leaves out because it starts here.
+    result.hops.assign(header.seenBy.rbegin(), header.seenBy.rend());
+    result.hops.erase(result.hops.begin());
+
+    // The route must reach the component whose frame is being answered, and
+    // every hop must be a usable id; the reply's own seenBy already names this
+    // component, so a route through it would be a loop.
+    result.dest = header.src;
+    if (result.hops.empty() || result.hops.back() != result.dest)
+        return ReturnRoute();
+    if (!is_valid_id(result.dest))
+        return ReturnRoute();
+
+    std::set<std::string> seen;
+    for (const std::string& hop : result.hops) {
+        if (!is_valid_id(hop) || hop == local_id || !seen.insert(hop).second)
+            return ReturnRoute();
+    }
+
+    // A reply whose route is longer than the multihop ttl budget would be
+    // clamped by the first relay and die partway, so it is no route at all.
+    // Say which reply was not originated and why, with the path that was too
+    // long; the caller sends nothing.
+    if (result.hops.size() > static_cast<std::size_t>(kMultihopTtl)) {
+        Log::warn() << "Message: not originating a reply to " << result.dest
+                    << ": return route of " << result.hops.size()
+                    << " hop(s) exceeds the " << kMultihopTtl
+                    << "-hop ttl budget; triggering " << header.msgType << " "
+                    << header.msgId << "; route=" << join_hops(result.hops);
+        return ReturnRoute();
+    }
+    return result;
 }
 
 } // namespace dqvn
