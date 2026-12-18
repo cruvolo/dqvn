@@ -733,8 +733,10 @@ Semantics: sent by client, broadcast to all nodes.  Nodes will accumulate QSOs
 and store them for possible future hash collisions.  One logged contact will
 generate one of these for each timestamp bucket.  So at least three per QSO.
 
-The `publicKeyFingerprint` field references keys that must already have been
-sent by `callsignSigningKey_v1` messages (above).
+The `publicKeyFingerprint` field references keys sent by `callsignSigningKey_v1`
+messages (above).  The key message and the submission can arrive out of order: a
+node that has not yet seen the named key may queue the submission rather than
+refusing it at once.
 
 ```json
 {
