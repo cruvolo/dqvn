@@ -6,7 +6,7 @@
 // frame is acknowledged over the connection the submission arrived on with a
 // source-routed qsoSubmissionAck_v1 addressed to the submitting client, a
 // repeat of a stored record is answered NACK with Refreshed, Duplicate or
-// Revision needed carrying the stored record's highestRevision and storedAt,
+// Revision_needed carrying the stored record's highestRevision and storedAt,
 // and a refused submission is answered
 // with error_v1 carrying the verdict's error number and detail on the link,
 // which stays open.
@@ -489,7 +489,7 @@ SubmissionAckSuite::testRetimedRepeatGetsRefreshedNack()
 
 // A different framing of a revision already stored -- different award data
 // under the same (matchHash, revision, fingerprint) -- is refused
-// NACK/Revision needed with the highestRevision already held, and the stored
+// NACK/Revision_needed with the highestRevision already held, and the stored
 // record stays as it was.
 void
 SubmissionAckSuite::testReframedRevisionGetsRevisionNeededNack()
@@ -530,13 +530,13 @@ SubmissionAckSuite::testReframedRevisionGetsRevisionNeededNack()
                          reply.at("inResponseTo").get<std::string>());
     CPPUNIT_ASSERT_EQUAL(std::string("NACK"),
                          reply.at("state").get<std::string>());
-    CPPUNIT_ASSERT_EQUAL(std::string("Revision needed"),
+    CPPUNIT_ASSERT_EQUAL(std::string("Revision_needed"),
                          reply.at("status").get<std::string>());
     CPPUNIT_ASSERT_EQUAL(0, reply.at("highestRevision").get<int>());
     CPPUNIT_ASSERT_EQUAL(first_stored_at, reply.at("storedAt").get<int64_t>());
     CPPUNIT_ASSERT(proc.wait_for_output(
         "re-frames revision 0 with different award data", 3000));
-    CPPUNIT_ASSERT(proc.wait_for_output("NACK/Revision needed", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output("NACK/Revision_needed", 3000));
 
     CPPUNIT_ASSERT_MESSAGE("the node sent an extra frame after the NACK",
                            !client.try_recv_line(300));

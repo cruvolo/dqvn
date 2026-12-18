@@ -705,7 +705,7 @@ submission_result_name(SubmissionVerdict::Result result)
     case SubmissionVerdict::Result::kDuplicate:
         return "already held (NACK/Duplicate)";
     case SubmissionVerdict::Result::kRevisionNeeded:
-        return "same revision with different award data (NACK/Revision needed)";
+        return "same revision with different award data (NACK/Revision_needed)";
     case SubmissionVerdict::Result::kQueued:
         return "queued, awaiting callsign signing key";
     case SubmissionVerdict::Result::kRefused:
@@ -1051,7 +1051,7 @@ handle_qso_submission(dqvn::HashTree& store,
 //
 // An accepted submission is answered with qsoSubmissionAck_v1: ACK/Success
 // for a newly stored frame, or a NACK with highestRevision (Refreshed,
-// Duplicate or Revision needed) per DQ2.  A refusal is answered with error_v1 carrying the
+// Duplicate or Revision_needed) per DQ2.  A refusal is answered with error_v1 carrying the
 // verdict's error number and detail; while the store is quiesced that error is
 // ERR_STORE_PAUSED rather than a success ack.  A reply the dead connection can
 // no longer carry is dropped and logged.
@@ -1081,7 +1081,7 @@ answer_qso_submission(const SubmissionVerdict& verdict,
 
     // Every outcome but kStored is a NACK naming why the record was not newly
     // accepted (DQ2): Refreshed when a later issuedAt replaced the stored
-    // copy, Duplicate for an equal or older repeat, Revision needed when the
+    // copy, Duplicate for an equal or older repeat, Revision_needed when the
     // same revision carries different award data.
     const char* state = "ACK";
     const char* status = "Success";
@@ -1099,7 +1099,7 @@ answer_qso_submission(const SubmissionVerdict& verdict,
         break;
     case SubmissionVerdict::Result::kRevisionNeeded:
         state = "NACK";
-        status = "Revision needed";
+        status = "Revision_needed";
         nack = true;
         break;
     default:

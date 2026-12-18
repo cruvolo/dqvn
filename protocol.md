@@ -783,7 +783,7 @@ If rejected, an `error_v1` is sent in response.
 
 A record already held, or a revision conflict, is answered with a `NACK` ack:
 `Refreshed` (same record re-framed later, time register advanced), `Duplicate`
-(repeat with an equal or older time), or `Revision needed` (same revision with
+(repeat with an equal or older time), or `Revision_needed` (same revision with
 different award data).
 
 A node outside the submission's shard relays the frame and sends no ack.  A client
@@ -794,7 +794,7 @@ waits for the first successful ack and keeps a record of every ack it receives.
   "inResponseTo": "<msgId of the qsoSubmission_v1 frame>",
   "matchHash": "q9zCHTV9HegMCTI98NkjzJIpG3KQtSA5eq1x8PdrEkQ",  // from the submission
   "state": "ACK",            // ACK | NACK; extensible token, not a boolean
-  "status": "Success",       // Success | Refreshed | Duplicate | Revision needed; extensible
+  "status": "Success",       // Success | Refreshed | Duplicate | Revision_needed; extensible
   "highestRevision": 1,      // on NACK: highest stored revision for this key and hash
   "storedAt": 1745942400
 }
@@ -805,15 +805,15 @@ waits for the first successful ack and keeps a record of every ack it receives.
 | `inResponseTo`    | yes     | The `msgId` of the `qsoSubmission_v1` frame this answers. |
 | `matchHash`       | yes     | Echo of the submission's `matchHash`, so a client awaiting three acks can attribute each one to its frame. |
 | `state`           | yes     | `ACK` for an accepted frame, `NACK` for a refused one. |
-| `status`          | yes     | `Success` for a newly stored frame; for NACK, `Refreshed`, `Duplicate` or `Revision needed`. |
+| `status`          | yes     | `Success` for a newly stored frame; for NACK, `Refreshed`, `Duplicate` or `Revision_needed`. |
 | `highestRevision` | if NACK | The highest revision already stored for the submission's `(matchHash, publicKeyFingerprint)` pair. |
 | `storedAt`        | yes     | Unix time the node stored the record: the receipt time of the record for an ack, the stored record's time for a NACK.  The node's own time, not the submission's `issuedAt`. |
 
 * The pairs this version defines are `ACK`/`Success` and the NACK statuses
-  `Refreshed`, `Duplicate` and `Revision needed`.  An `ACK` with a NACK status,
+  `Refreshed`, `Duplicate` and `Revision_needed`.  An `ACK` with a NACK status,
   or a `NACK` with `Success`, is not valid.  A `state` or `status` a receiver
   does not know must not be read as acceptance.
-* Every NACK must carry `highestRevision`.  `Revision needed` requires a
+* Every NACK must carry `highestRevision`.  `Revision_needed` requires a
   resubmission with a revision greater than it; `Refreshed` and `Duplicate`
   mean the record is already held and need no resubmission.
 

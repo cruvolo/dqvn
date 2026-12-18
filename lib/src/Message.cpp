@@ -448,7 +448,7 @@ is_hex_sha256(const std::string& value)
 // True for the token form qsoSubmissionAck_v1 uses for its extensible `state`
 // and `status` strings: 1 to 64 letters, digits, '_' or '-'.  The values M5
 // defines are "ACK"/"NACK", "Success", and the NACK statuses "Duplicate",
-// "Refreshed" and "Revision needed".  "Revision needed" is a known status
+// "Refreshed" and "Revision_needed".  "Revision_needed" is a known status
 // string with a space, admitted separately; unknown values are still
 // shape-checked as tokens without allowing control bytes or whitespace into a
 // logged field.
@@ -470,7 +470,7 @@ bool
 is_nack_status(const std::string& status)
 {
     return status == "Duplicate" || status == "Refreshed"
-        || status == "Revision needed";
+        || status == "Revision_needed";
 }
 
 // The detail for one submissionsSyncResp_v1 record that is not a well-formed
@@ -1664,13 +1664,13 @@ QsoSubmissionAckPayload::validate() const
         return std::string(type) + ": state \"" + render_untrusted(state)
                + "\" is not a token of 1-64 letters, digits, '_' or '-'";
     }
-    if (!is_ack_token(status) && status != "Revision needed") {
+    if (!is_ack_token(status) && status != "Revision_needed") {
         return std::string(type) + ": status \"" + render_untrusted(status)
                + "\" is not a known status or a token of 1-64 letters, digits, '_' or '-'";
     }
 
     // M5 defines ACK/Success plus the NACK statuses Duplicate, Refreshed and
-    // Revision needed.  A NACK that reports Success, or an ACK that reports a
+    // Revision_needed.  A NACK that reports Success, or an ACK that reports a
     // NACK status, cannot be classified, so it is refused.  A state or status
     // this release does not know is left to the receiver, which must not read
     // an unknown value as acceptance.

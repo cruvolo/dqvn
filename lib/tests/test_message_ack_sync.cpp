@@ -9,7 +9,7 @@
 // The ack is the client's only signal that a submission is safely in the
 // network: one per submitted frame, source routed back to the client, with an
 // extensible state ("ACK"/"NACK") and status ("Success", "Refreshed",
-// "Duplicate", "Revision needed"), and the highest stored revision on a NACK.
+// "Duplicate", "Revision_needed"), and the highest stored revision on a NACK.
 //
 // The sync pair is one-hop, node-to-node, same-shard only.  One request type
 // covers the probe, compare, fetch and summary phases, and exactly one body is
@@ -411,9 +411,9 @@ MessageAckSyncSuite::testAckRoundTrip()
             parsed.validate_incoming(*state.keypair(), client_id(), 3600));
     }
 
-    // Refreshed and Revision needed are NACKs carrying highestRevision too.
+    // Refreshed and Revision_needed are NACKs carrying highestRevision too.
     for (const std::string& status : {std::string("Refreshed"),
-                                      std::string("Revision needed")}) {
+                                      std::string("Revision_needed")}) {
         QsoSubmissionAckPayload payload = ack_duplicate();
         payload.status = status;
         const Message msg(std::make_unique<QsoSubmissionAckPayload>(payload),
@@ -505,7 +505,7 @@ MessageAckSyncSuite::testAckValidation()
     // The defined ACK/NACK pairs cannot be mixed.
     for (const std::string& status : {std::string("Refreshed"),
                                       std::string("Duplicate"),
-                                      std::string("Revision needed")}) {
+                                      std::string("Revision_needed")}) {
         QsoSubmissionAckPayload p = ack_success();
         p.status = status;
         CPPUNIT_ASSERT(p.validate().find(status) != std::string::npos);
@@ -524,7 +524,7 @@ MessageAckSyncSuite::testAckValidation()
     // never negative.
     for (const std::string& status : {std::string("Refreshed"),
                                       std::string("Duplicate"),
-                                      std::string("Revision needed")}) {
+                                      std::string("Revision_needed")}) {
         QsoSubmissionAckPayload p = ack_duplicate();
         p.status = status;
         p.highestRevision.reset();
