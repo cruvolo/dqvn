@@ -175,8 +175,8 @@ Semantics:
   semantics and dest" below
 * `sourceRoute`, if present, must be an array of ids and must be popped as the message traverses hop to hop.  On a
   one-hop or broadcast message it has no meaning and must be absent, null, or an empty array; a null is accepted
-  there as "no route".  On a source-routed message the field must be an array: an empty array means the message
-  has reached its final recipient, and a null is `ERR_ROUTE_INVALID`.
+  there as "no route".  On a source-routed message the field must be an array: an empty array means no hops
+  remain, so the receiving component must be `dest`, and a null is `ERR_ROUTE_INVALID`.
 * `seenBy` must be an array of ids and must never be null.  It must be appended to as the message traverses the
   network.  The originator seeds it with its own id and each hop appends its own, so the first entry must equal
   the header's `src` and the last entry must always name the component that last handled the message -- the peer
@@ -228,8 +228,8 @@ consistent with it.  The rules apply to a frame a component receives and to one 
   `ERR_ID_INVALID`, and one must not be sent with `dest` `*`.  The one exception is a hello: a listening node
   sends its hello on accept before it has read the peer's hello, so it does not know the peer's id yet and
   uses `*`.
-* **Source route** (`error_v1`, `qsoSubmissionAck_v1`; future): `dest` names the final recipient, which may be a node or a client,
-  and must not be `*`.  When `sourceRoute` is non-empty:
+* **Source route** (`error_v1`, `qsoSubmissionAck_v1`): `dest` names the final recipient, which may be a node
+  or a client, and must not be `*`.  When `sourceRoute` is non-empty:
   * the first entry is the current hop, the following entries are the remaining hops in order, and the last
     entry must equal `dest`;
   * no id may appear more than once.  A repeat is a loop;
@@ -241,16 +241,31 @@ consistent with it.  The rules apply to a frame a component receives and to one 
   A violation of a route rule is `ERR_ROUTE_INVALID`, except the `ttl` rule, which is `ERR_TTL_INVALID`.  An
   empty `sourceRoute` means the message has reached its final recipient, so a received source-routed message
   with an empty route must name the receiving component in `dest`, or it is refused with `ERR_ROUTE_INVALID`.
-  The forwarding of a source-routed frame (popping the current hop and sending it to the next) and local
-  delivery are not implemented yet; this section defines only the validation every frame must pass.
 
-A `sourceRoute` on any other routing semantic is `ERR_ROUTE_INVALID`.  A route originates with the sender and
-is never added, extended, or replaced by a relay.
+  A received source-routed message is delivered locally only when `dest` is the receiving component's own id.
+  When `dest` is another component, the receiving node forwards the frame: it pops its own id from the head of
+  `sourceRoute`, appends its own id to `seenBy`, decrements `ttl`, and sends the frame on the single connection
+  that reaches the new head of the route.  This is a directed send, never the broadcast flood; a source-routed
+  frame is never flooded.  The remaining route is passed through unchanged.  The same directed send reaches a
+  client: the node holding the client's connection is the last hop, and after it consumes its own hop the
+  client receives the frame with `sourceRoute` containing only the client's own id, equal to `dest`.  The
+  client then accepts and delivers the frame locally under the rule above.  A frame addressed to a client that
+  the node has no connection for is answered like any other missing next hop.
 
-`sourceRoute` is not part of the signature, so a relay on the path can rewrite it, and a receiver can hold it
-only to the structural rules above.  The authenticity of a message comes from its signature, and what is
-known of where it has been comes from `seenBy`, which each receiver checks against the connection the frame
-arrived on.
+  When the next hop has no connection from this node, the frame is not forwarded.  The originator is sent an
+  `error_v1` with `ERR_ROUTE_UNAVAIL` (116) along the return route described under "Established connection
+  errors".  When the `ttl` cannot pay for the remaining route -- including when a relay clamps an oversized
+  `ttl` to its configured maximum -- the frame is not forwarded, and the originator is sent an `error_v1` with
+  `ERR_TTL_INVALID` (101) the same way.  A refused `error_v1` is never answered with another `error_v1`; when
+  no return route can be built the failure is logged at error level and nothing is sent.
+
+  A `sourceRoute` present on any other routing semantic is `ERR_ROUTE_INVALID`.  A route originates with the
+  sender and is never added, extended, or replaced by a relay.
+
+  `sourceRoute` is not part of the signature, so a relay on the path can rewrite it, and a receiver can hold it
+  only to the structural rules above.  The authenticity of a message comes from its signature, and what is
+  known of where it has been comes from `seenBy`, which each receiver checks against the connection the frame
+  arrived on.
 
 A sender must validate its own outbound frames before putting them on the
 wire.  The frame must carry a `msgId` and well-formed `src`, `dest`, and
@@ -536,9 +551,18 @@ depends only on the class of failure, never on which end happened to dial:
 * **A validation failure on a message relayed from a third party** (a node peer
   handing over a broadcast or source-routed message whose `src` is another
   component): do not relay the message onward, keep the connection, and send no
-  frame back to the relaying peer -- the relay is not at fault.  (Telling the originator, by
-  sending an `error_v1` to it along a `sourceRoute` reversed from `seenBy`, is
-  future work; until then the failure is logged and the frame is dropped.)
+  frame back to the relaying peer -- the relay is not at fault.  Instead, tell
+  the originator with an `error_v1` along the return route: the refused frame's
+  `seenBy` reversed with this component's own id dropped from the head, `dest`
+  the originator (the refused frame's `src`), `inResponseTo` the refused frame's
+  `msgId`, `src` this component, and `seenBy` seeded with this component's id.
+  The error goes back over the connection the refused frame arrived on, so the
+  first hop of the return route must be that connection's peer.  If no return
+  route can be built -- `seenBy` is empty, repeats a hop, does not end at the
+  originator, or the route is longer than the `ttl` budget -- or its first hop is
+  not the connection's peer, the failure is logged at error level and nothing is
+  sent.  The same return route carries `ERR_ROUTE_UNAVAIL` and `ERR_TTL_INVALID`
+  when a relayed source-routed frame cannot be forwarded onward.
 * **An internal error while handling** (a key that cannot be loaded, an
   unexpected exception): send an `error_v1` with `ERR_INTERNAL` and keep the
   connection unless its state is no longer usable.
