@@ -239,6 +239,20 @@ The `payload-encoding` field approach is more flexible and the overhead is
 only incurred on messages that benefit from it, so it is the recommended
 design.
 
+## Interaction with stored decoded payloads
+
+A separate change to bucket entry storage (gh issue #70) stores the decoded payload as a
+JSON string `payloadStr` in place of the base64 `payload` field in a stored entry line.  That
+work is out of scope for this document.
+
+The two changes interact: `payloadStr` relies on the stored string bytes being the exact
+wire payload bytes, so a frame signature (SHA-256 over the raw payload bytes, per
+`protocol.md`) can be re-verified without re-serializing JSON.  If deflate is adopted,
+the raw payload bytes are compressed binary rather than UTF-8 JSON, so they cannot be
+stored in a JSON string `payloadStr`.  If both changes are wanted later, the stored
+representation must carry the payload encoding and preserve the exact binary signed
+bytes, or keep a binary-safe (base64) field for the raw payload.
+
 ## Conclusion
 
 | Aspect | Finding |

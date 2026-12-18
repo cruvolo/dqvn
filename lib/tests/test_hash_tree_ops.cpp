@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "Base64.h"
+#include "Bytes.h"
 #include "Config.h"
 #include "HashProfile.h"
 #include "HashTree.h"
@@ -43,6 +44,7 @@
 #include "test_support.h"
 
 #include "crypto/Ed25519KeyPair.h"
+#include "crypto/Sha256.h"
 
 #include <nlohmann/json.hpp>
 
@@ -99,7 +101,7 @@ signed_core_of(const nlohmann::json& payload, std::uint64_t issued_at, const std
     core["dest"] = "*";
     core["issuedAt"] = static_cast<std::int64_t>(issued_at);
     core["nonce"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(16, 0x5a));
-    core["payload"] = dqvn::Base64::encode_std_padded(
+    core["payload"] = dqvn::Base64::encode_urlsafe(
         std::vector<std::uint8_t>(text.begin(), text.end()));
     core["signature"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(64, 0x11));
     return core;
@@ -208,6 +210,33 @@ parse_line(const std::string& line)
     return nlohmann::json::parse(line);
 }
 
+// Re-verify a frame signature the way a holder of the sender's key does: hash
+// the exact payload bytes, never a parsed or re-serialized payload object, and
+// rebuild the pipe-separated signature input from the signed fields.  `expiresAt`
+// is absent from the core when the frame had none, where the signature input
+// carries 0.
+bool
+verify_frame_signature(const nlohmann::json& core,
+                       const std::vector<uint8_t>& payload_bytes,
+                       const dqvn::crypto::KeyPair& key)
+{
+    const std::string payload_hash_b64 =
+        dqvn::Base64::encode_urlsafe(dqvn::crypto::Sha256::hash(payload_bytes));
+    const std::int64_t expires_at =
+        core.contains("expiresAt") ? core.at("expiresAt").get<std::int64_t>() : 0;
+    const std::string sig_input =
+        core.at("msgId").get<std::string>() + "|" +
+        core.at("msgType").get<std::string>() + "|" +
+        core.at("src").get<std::string>() + "|" +
+        core.at("dest").get<std::string>() + "|" +
+        std::to_string(core.at("issuedAt").get<std::int64_t>()) + "|" +
+        std::to_string(expires_at) + "|" +
+        core.at("nonce").get<std::string>() + "|" + payload_hash_b64;
+    const std::vector<uint8_t> signature =
+        dqvn::Base64::decode(core.at("signature").get<std::string>());
+    return key.verify(signature, dqvn::Bytes::from_string(sig_input));
+}
+
 // The hash profiles the shipped default configuration's active network
 // carries, read through a throwaway config path so no operator's real
 // configuration is touched.  create_submissions takes no defaults, so the one
@@ -259,6 +288,7 @@ class HashTreeOpsSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testFileModes);
     CPPUNIT_TEST(testSymlinkedBucketIsRefused);
     CPPUNIT_TEST(testFromSubmissionRealFrame);
+    CPPUNIT_TEST(testStoredLinePreservesSignedPayloadBytes);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -292,6 +322,7 @@ public:
     void testFileModes();
     void testSymlinkedBucketIsRefused();
     void testFromSubmissionRealFrame();
+    void testStoredLinePreservesSignedPayloadBytes();
 
 private:
     fs::path store_root() const { return dir_->path() / kStoreDirName; }
@@ -403,10 +434,11 @@ HashTreeOpsSuite::testInsertThenLookup()
     CPPUNIT_ASSERT(!msg.contains("ttl"));
     CPPUNIT_ASSERT(!msg.contains("seenBy"));
     CPPUNIT_ASSERT(!msg.contains("sourceRoute"));
-    for (const char* field : {"msgId", "msgType", "src", "dest", "issuedAt", "nonce", "payload",
-                              "signature"}) {
+    for (const char* field : {"msgId", "msgType", "src", "dest", "issuedAt", "nonce",
+                              "payloadStr", "signature"}) {
         CPPUNIT_ASSERT_MESSAGE(field, msg.contains(field));
     }
+    CPPUNIT_ASSERT(!msg.contains("payload"));
     // The line is the authority, so the metadata mirrors it (8.1).
     CPPUNIT_ASSERT_EQUAL(std::uint32_t(1), tree->bucket_meta(0xa12f).entry_count);
     CPPUNIT_ASSERT_EQUAL(std::uint64_t(lines[0].size() + 1 + lines[1].size() + 1),
@@ -1486,6 +1518,13 @@ HashTreeOpsSuite::testFromSubmissionRealFrame()
         // can re-verify the frame from the file.
         CPPUNIT_ASSERT(!found.entries[0].signed_core.contains("ttl"));
         CPPUNIT_ASSERT(!found.entries[0].signed_core.contains("seenBy"));
+        CPPUNIT_ASSERT(found.entries[0].signed_core.contains("payload"));
+        CPPUNIT_ASSERT(!found.entries[0].signed_core.contains("payloadStr"));
+        const std::vector<uint8_t> payload_bytes = dqvn::Base64::decode(
+            found.entries[0].signed_core.at("payload").get<std::string>());
+        CPPUNIT_ASSERT(verify_frame_signature(found.entries[0].signed_core,
+                                              payload_bytes,
+                                              *state.keypair()));
         CPPUNIT_ASSERT_EQUAL(std::string("qsoSubmission_v1"),
                              found.entries[0].signed_core.at("msgType").get<std::string>());
     }
@@ -1494,4 +1533,82 @@ HashTreeOpsSuite::testFromSubmissionRealFrame()
     tree->insert_batch(entries, outcomes);
     for (const dqvn::HashTree::InsertOutcome& outcome : outcomes)
         CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kDuplicate, outcome.kind);
+}
+
+// 7.2: payloadStr holds the exact decoded payload bytes as a JSON string, not a
+// re-serialization of the parsed object, so a sender's frame signature can be
+// re-verified from the stored line.  The payload here is deliberately written
+// with reordered keys, whitespace and escaped Unicode: re-dumping the parsed
+// object would change those bytes and invalidate the signature.  The base64
+// matchHash and fingerprint values are also greppable in the line.
+void
+HashTreeOpsSuite::testStoredLinePreservesSignedPayloadBytes()
+{
+    const dqvn::ComponentState state = dqvn_test::make_test_state("C_testsigner");
+    const dqvn::Hash256 match_hash = hash_in_bucket(0x5a5a, 0x01);
+    const std::string match_hash_b64 = match_hash.to_base64();
+    const dqvn::Hash256 keypart = value_with_tag(0x40, 0x02);
+    const dqvn::Hash256 fingerprint = value_with_tag(0x20, 0x03);
+    const dqvn::PayloadSignature callsign_signature = signature_with_tag(0x60);
+    const std::string signature_b64 = dqvn::Base64::encode_urlsafe(
+        std::vector<uint8_t>(callsign_signature.begin(), callsign_signature.end()));
+
+    const std::string raw_payload =
+        "{ \"payload\": \"caf\\u00e9\\traw\",\n"
+        "  \"publicKeyFingerprint\": \"" + fingerprint.to_base64() + "\",\n"
+        "  \"revision\": 7,\n"
+        "  \"keypart\": \"" + keypart.to_base64() + "\",\n"
+        "  \"matchHash\": \"" + match_hash_b64 + "\",\n"
+        "  \"signature\": \"" + signature_b64 + "\" }";
+    CPPUNIT_ASSERT(nlohmann::json::parse(raw_payload).dump() != raw_payload);
+
+    const std::string frame_text = dqvn_test::make_signed_frame(
+        state, "msg-payload-bytes", "qsoSubmission_v1", raw_payload, "*");
+    const dqvn::Message frame = dqvn::Message::deserialize(frame_text);
+    const auto& payload =
+        static_cast<const dqvn::QsoSubmissionPayload&>(frame.payload());
+    const dqvn::Entry entry = dqvn::Entry::from_submission(frame, payload);
+    CPPUNIT_ASSERT(entry.signed_core.contains("payload"));
+    CPPUNIT_ASSERT(!entry.signed_core.contains("payloadStr"));
+    const std::vector<uint8_t> raw_bytes(raw_payload.begin(), raw_payload.end());
+    CPPUNIT_ASSERT(dqvn::Base64::decode(
+                       entry.signed_core.at("payload").get<std::string>()) == raw_bytes);
+    CPPUNIT_ASSERT(verify_frame_signature(entry.signed_core, raw_bytes, *state.keypair()));
+
+    std::unique_ptr<dqvn::HashTree> tree = open_store();
+    dqvn::HashTree::InsertOutcome outcome;
+    tree->insert_or_append(entry, outcome);
+    CPPUNIT_ASSERT_EQUAL(dqvn::HashTree::InsertOutcome::kNewHash, outcome.kind);
+
+    const dqvn::HashTree::LookupResult found = tree->lookup(match_hash);
+    CPPUNIT_ASSERT(found.found);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), found.entries.size());
+    const nlohmann::json& stored = found.entries[0].signed_core;
+    CPPUNIT_ASSERT(stored.contains("payload"));
+    CPPUNIT_ASSERT(!stored.contains("payloadStr"));
+    CPPUNIT_ASSERT_EQUAL(entry.signed_core.dump(), stored.dump());
+    CPPUNIT_ASSERT(verify_frame_signature(stored, raw_bytes, *state.keypair()));
+
+    const std::string line = bucket_lines(store_root(), 0x5a5a)[1];
+    CPPUNIT_ASSERT(line.find(fingerprint.to_base64()) != std::string::npos);
+    CPPUNIT_ASSERT(line.find(match_hash_b64) != std::string::npos);
+    const nlohmann::json line_msg = parse_line(line).at("msg");
+    CPPUNIT_ASSERT_EQUAL(raw_payload, line_msg.at("payloadStr").get<std::string>());
+    CPPUNIT_ASSERT(!line_msg.contains("payload"));
+    CPPUNIT_ASSERT(verify_frame_signature(line_msg, raw_bytes, *state.keypair()));
+
+    // A line that still carries the base64 wire field, or a payloadStr that is
+    // not a JSON object, is not an entry line.
+    nlohmann::json old_line = parse_line(line);
+    old_line["msg"]["payload"] = old_line["msg"].at("payloadStr");
+    old_line["msg"].erase("payloadStr");
+    CPPUNIT_ASSERT_THROW(dqvn::Entry::from_line(old_line), std::invalid_argument);
+
+    nlohmann::json bad_line = parse_line(line);
+    bad_line["msg"]["payloadStr"] = "not json";
+    CPPUNIT_ASSERT_THROW(dqvn::Entry::from_line(bad_line), std::invalid_argument);
+    bad_line["msg"]["payloadStr"] = "[]";
+    CPPUNIT_ASSERT_THROW(dqvn::Entry::from_line(bad_line), std::invalid_argument);
+    bad_line["msg"].erase("payloadStr");
+    CPPUNIT_ASSERT_THROW(dqvn::Entry::from_line(bad_line), std::invalid_argument);
 }

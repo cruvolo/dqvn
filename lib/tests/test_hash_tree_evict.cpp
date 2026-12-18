@@ -97,7 +97,7 @@ signed_core_of(const nlohmann::json& payload, std::uint64_t issued_at, const std
     core["dest"] = "*";
     core["issuedAt"] = static_cast<std::int64_t>(issued_at);
     core["nonce"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(16, 0x5a));
-    core["payload"] = dqvn::Base64::encode_std_padded(
+    core["payload"] = dqvn::Base64::encode_urlsafe(
         std::vector<std::uint8_t>(text.begin(), text.end()));
     core["signature"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(64, 0x11));
     return core;
@@ -228,7 +228,7 @@ header_seal(const fs::path& path)
 
 // One stored line with the payload's revision changed in place.  The line still
 // parses and is still its old length -- the edit is one digit of one character
-// in the base64 payload -- but the entry id it yields is a different one, since
+// in the payloadStr string -- but the entry id it yields is a different one, since
 // `revision` is one of the id's five inputs (6.1).  A test cannot reach the leaf
 // invariance check of compact() any other way without damaging the file.
 std::string
@@ -236,8 +236,7 @@ line_with_revision(const std::string& line, std::uint64_t from, std::uint64_t to
 {
     nlohmann::json parsed = nlohmann::json::parse(line);
     nlohmann::json& core = parsed.at("msg");
-    const std::vector<std::uint8_t> text = dqvn::Base64::decode(core.at("payload").get<std::string>());
-    std::string payload_text(text.begin(), text.end());
+    std::string payload_text = core.at("payloadStr").get<std::string>();
 
     const std::string before = "\"revision\":" + std::to_string(from);
     const std::string after = "\"revision\":" + std::to_string(to);
@@ -246,8 +245,7 @@ line_with_revision(const std::string& line, std::uint64_t from, std::uint64_t to
         throw std::runtime_error("test: the payload does not carry the revision to change");
     payload_text.replace(at, before.size(), after);
 
-    core["payload"] = dqvn::Base64::encode_std_padded(
-        std::vector<std::uint8_t>(payload_text.begin(), payload_text.end()));
+    core["payloadStr"] = payload_text;
     // The line as bucket_lines() hands it over: without its terminator, because
     // the caller writes the file back a line at a time.
     const std::string edited = parsed.dump();
@@ -582,9 +580,9 @@ HashTreeEvictSuite::testCompactionRefusesEntriesThatDoNotHashToTheLeaf()
     std::vector<std::string> lines = bucket_lines(store_root(), 0x0c0d);
     CPPUNIT_ASSERT_EQUAL(std::size_t(3), lines.size());
     lines[2] = line_with_revision(lines[1], 0, 1);
-    // The edit is inside the base64 payload, so it is invisible in the line's
-    // own text; what shows it happened is that the line changed and kept its
-    // length, which is what makes every one of the store's other checks pass.
+    // The edit is inside the payloadStr string's escaped JSON, so the line's own
+    // text changes in one digit; what shows it happened is that the line kept
+    // its length, which is what makes every one of the store's other checks pass.
     CPPUNIT_ASSERT(lines[2] != lines[1]);
     CPPUNIT_ASSERT_EQUAL(lines[1].size(), lines[2].size());
     write_bucket_lines(store_root(), 0x0c0d, lines);

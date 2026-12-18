@@ -218,10 +218,10 @@ namespace
     }
 
     // Fill an entry's identity fields (6.1) from a decoded submission payload:
-    // the base64 `payload` field of a signed core (7.2), or the JSON of a
-    // QsoSubmissionPayload.  Throws std::invalid_argument naming the field that
-    // did not decode: an entry whose id cannot be computed is one whose line no
-    // other node would compute the same digest for.
+    // the JSON of a QsoSubmissionPayload, or the decoded payload of a stored
+    // bucket line.  Throws std::invalid_argument naming the field that did not
+    // decode: an entry whose id cannot be computed is one whose line no other
+    // node would compute the same digest for.
     void
     decode_identity_fields(const nlohmann::json& payload, dqvn::Entry& entry)
     {
@@ -259,27 +259,66 @@ namespace
         entry.revision = static_cast<uint64_t>(value);
     }
 
-    // The JSON of the submission payload a signed core carries: its `payload`
-    // field base64-decoded.  Throws std::invalid_argument when it does not
-    // decode to a JSON object, which makes the line that holds it unreadable.
+    // The JSON of the submission payload a stored bucket line's msg carries in
+    // its decoded `payloadStr` string: the string's bytes are the exact payload
+    // bytes the frame signature covers, and are parsed here for identity fields
+    // only, never re-serialized into the stored line.  Throws
+    // std::invalid_argument when the string does not parse to a JSON object,
+    // which makes the line that holds it unreadable.
     nlohmann::json
-    decode_signed_core_payload(const nlohmann::json& signed_core)
+    decode_stored_payload(const nlohmann::json& stored_msg)
     {
         const std::string text =
-            required_string(signed_core, "payload", "stored entry's signed core");
+            required_string(stored_msg, "payloadStr", "stored entry's signed core");
+        nlohmann::json payload;
+        try {
+            payload = nlohmann::json::parse(text);
+        } catch (const nlohmann::json::exception& e) {
+            throw std::invalid_argument(std::string("stored entry's signed core: \"payloadStr\" "
+                                                    "does not decode to JSON: ") + e.what());
+        }
+        if (!payload.is_object()) {
+            throw std::invalid_argument(
+                "stored entry's signed core: \"payloadStr\" does not decode to a JSON object");
+        }
+        return payload;
+    }
+
+    // A stored bucket line's msg converted to the in-memory signed core: its
+    // payloadStr string is base64-encoded back into the wire `payload` field,
+    // and payloadStr is removed.  The encoding is canonical URL-safe base64, so
+    // a signature over the decoded bytes verifies unchanged, and the rest of
+    // the library (including sync) sees the same signed core shape as before.
+    nlohmann::json
+    signed_core_from_line(const nlohmann::json& stored_msg)
+    {
+        const std::string text =
+            required_string(stored_msg, "payloadStr", "stored entry's signed core");
+        nlohmann::json core = stored_msg;
+        core.erase("payloadStr");
+        core["payload"] = dqvn::Base64::encode_urlsafe(dqvn::Bytes::from_string(text));
+        return core;
+    }
+
+    // The msg a bucket line carries for an in-memory signed core (7.2): the
+    // wire `payload` field is base64-decoded into the JSON string payloadStr,
+    // preserving the exact payload bytes and leaving no `payload` field.
+    nlohmann::json
+    stored_msg_from_signed_core(const nlohmann::json& signed_core)
+    {
+        const std::string text =
+            required_string(signed_core, "payload", "entry signed core");
         std::vector<uint8_t> bytes;
         try {
             bytes = dqvn::Base64::decode(text);
         } catch (const std::exception& e) {
-            throw std::invalid_argument(std::string("stored entry's signed core: \"payload\" is "
-                                                    "not valid base64: ") + e.what());
+            throw std::invalid_argument(std::string("entry signed core: \"payload\" is not valid "
+                                                    "base64: ") + e.what());
         }
-        try {
-            return nlohmann::json::parse(std::string(bytes.begin(), bytes.end()));
-        } catch (const nlohmann::json::exception& e) {
-            throw std::invalid_argument(std::string("stored entry's signed core: \"payload\" "
-                                                    "does not decode to JSON: ") + e.what());
-        }
+        nlohmann::json stored = signed_core;
+        stored.erase("payload");
+        stored["payloadStr"] = dqvn::Bytes::to_string(bytes);
+        return stored;
     }
 
     // A count and its noun, with the singular used for exactly one, so a log
@@ -1712,12 +1751,15 @@ std::string
 Entry::to_line() const
 {
     // The line of 7.2: the match hash as hex first, this node's receipt time,
-    // and the signed core.  nlohmann's object sorts keys, so `hash` is first
-    // and the text is the same on every node that stores the same entry.
+    // and the signed core with its base64 payload converted to the decoded
+    // payloadStr string.  The conversion is internal to bucket serialization;
+    // Entry::signed_core keeps the `payload` field the rest of the library
+    // uses.  nlohmann's object sorts keys, so `hash` is first and the text is
+    // the same on every node that stores the same entry.
     nlohmann::json line;
     line["hash"] = match_hash.to_hex();
     line["submitted"] = submitted;
-    line["msg"] = signed_core;
+    line["msg"] = stored_msg_from_signed_core(signed_core);
     return line.dump() + "\n";
 }
 
@@ -1736,6 +1778,10 @@ Entry::from_line(const nlohmann::json& line)
     const auto msg = line.find("msg");
     if (msg == line.end() || !msg->is_object())
         throw std::invalid_argument("stored entry line: field \"msg\" is missing or not an object");
+    if (msg->contains("payload")) {
+        throw std::invalid_argument("stored entry line: signed core carries the wire field "
+                                    "\"payload\", not \"payloadStr\"");
+    }
 
     Entry entry;
     try {
@@ -1745,7 +1791,7 @@ Entry::from_line(const nlohmann::json& line)
     }
     const Hash256 hash = entry.match_hash;
     entry.submitted = submitted->get<uint64_t>();
-    entry.signed_core = *msg;
+    entry.signed_core = signed_core_from_line(*msg);
 
     // The record in this store is a QSO submission; anything else is not an
     // entry line, and its payload would not carry the identity fields below.
@@ -1769,7 +1815,7 @@ Entry::from_line(const nlohmann::json& line)
                                     "integer \"issuedAt\"");
     }
 
-    decode_identity_fields(decode_signed_core_payload(*msg), entry);
+    decode_identity_fields(decode_stored_payload(*msg), entry);
     if (entry.match_hash != hash) {
         throw std::invalid_argument("stored entry line: field \"hash\" is " + hash_text +
                                     ", which is not the payload's matchHash");
@@ -1791,7 +1837,8 @@ Entry::from_submission(const Message& frame, const QsoSubmissionPayload& payload
     // The signed core of 7.2: exactly the header fields the frame signature
     // covers, in the frame's own JSON.  The mutable relay fields (ttl, seenBy,
     // sourceRoute) are not signed and are rewritten by every hop, so storing
-    // them would give two nodes different lines for one record.
+    // them would give two nodes different lines for one record.  Bucket
+    // serialization converts the payload to payloadStr internally (to_line).
     Entry entry;
     entry.signed_core["msgId"] = header.msgId;
     entry.signed_core["msgType"] = header.msgType;

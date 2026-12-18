@@ -879,6 +879,13 @@ namespace dqvn
         MsgHeader& header_mutable() { return header_; }
         const MsgPayload& payload() const { return *payload_; }
 
+        // The payload bytes as they travel on the wire: on the way out, the
+        // bytes base64-encoded into header.payload; on the way in, the bytes
+        // base64-decoded from it.  The frame signature covers SHA-256 of
+        // exactly these bytes, never a re-serialization of payload() (see
+        // verify()).
+        const std::vector<uint8_t>& payload_bytes() const { return payload_bytes_; }
+
         // True when `id` appears in the message's seenBy list, which means the component `id` has already handled
         // this message.  A component must not relay a message it has already seen: a repeat is a routing loop, and
         // loops are not allowed (protocol.md "Header").

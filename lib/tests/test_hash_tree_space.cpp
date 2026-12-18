@@ -159,9 +159,10 @@ make_entry(const dqvn::Hash256& match_hash, std::uint8_t tag, std::uint64_t issu
                                                               signature.end()));
     payload["publicKeyFingerprint"] = fingerprint.to_base64();
 
-    // The base64 of the payload JSON, as a frame would carry it, so a reader
-    // that parses the line back for its identity fields (Entry::from_line)
-    // finds the same ones this entry was built with.
+    // The base64 URL-safe payload JSON, as an in-memory signed core and its
+    // bucket line carry it (bucket serialization converts it on disk), so a
+    // reader that parses the line back for its identity fields
+    // (Entry::from_line) finds the same ones this entry was built with.
     const std::string text = payload.dump();
     nlohmann::json core;
     core["msgId"] = "M_test_" + std::to_string(tag);
@@ -170,7 +171,7 @@ make_entry(const dqvn::Hash256& match_hash, std::uint8_t tag, std::uint64_t issu
     core["dest"] = "*";
     core["issuedAt"] = static_cast<std::int64_t>(issued_at);
     core["nonce"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(16, 0x5a));
-    core["payload"] = dqvn::Base64::encode_std_padded(
+    core["payload"] = dqvn::Base64::encode_urlsafe(
         std::vector<std::uint8_t>(text.begin(), text.end()));
     core["signature"] = dqvn::Base64::encode_std_padded(
         std::vector<std::uint8_t>(signature.begin(), signature.end()));

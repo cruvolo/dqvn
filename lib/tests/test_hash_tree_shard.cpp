@@ -121,8 +121,8 @@ signed_core_of(const nlohmann::json& payload, std::uint64_t issued_at, const std
     core["dest"] = "*";
     core["issuedAt"] = static_cast<std::int64_t>(issued_at);
     core["nonce"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(16, 0x5a));
-    core["payload"] =
-        dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(text.begin(), text.end()));
+    core["payload"] = dqvn::Base64::encode_urlsafe(
+        std::vector<std::uint8_t>(text.begin(), text.end()));
     core["signature"] = dqvn::Base64::encode_std_padded(std::vector<std::uint8_t>(64, 0x11));
     return core;
 }

@@ -509,7 +509,9 @@ file, and the file is always the authority on which entries exist.
 ```jsonc
 {"hash":"a12f...","submitted":1765000000,"msg":{
   "msgId":"...","msgType":"qsoSubmission_v1","src":"C_...","dest":"*",
-  "issuedAt":1764999990,"nonce":"...","payload":"...","signature":"..."
+  "issuedAt":1764999990,"nonce":"...",
+  "payloadStr":"{\"matchHash\":\"...\",\"revision\":0,\"payload\":\"...\", ...}",
+  "signature":"..."
 }}
 ```
 
@@ -519,15 +521,24 @@ file, and the file is always the authority on which entries exist.
 | `submitted` | integer | Local receipt time, unsigned. Diagnostic and anti-spam accounting only. |
 | `msg` | object | The invariant, signed core of the frame; see below. |
 
-`msg` is **not** the frame as it arrived. It is exactly the subset the frame signature covers,
-and nothing else: `msgId`, `msgType`, `src`, `dest`, `issuedAt`, `expiresAt` (when present),
-`nonce`, `payload` and `signature`. The mutable relay fields -- `ttl`, `seenBy`, `sourceRoute`
--- are stripped before storing, because every hop rewrites them and they are not signed. With
-this subset the frame signature can be re-verified from the stored line by anyone holding the
-source's public key; with the whole frame it also could, but the line would differ between two
-nodes that received the same record by different paths, which defeats the point of a
-content-addressed store. `expiresAt` is kept when it was present because it is in the signed
-input; omitting it when absent is correct, not a lost field.
+`msg` is **not** the frame as it arrived. It is the subset the frame signature covers, and
+nothing else: `msgId`, `msgType`, `src`, `dest`, `issuedAt`, `expiresAt` (when present),
+`nonce`, `payloadStr` and `signature`. The mutable relay fields -- `ttl`, `seenBy`,
+`sourceRoute` -- are stripped before storing, because every hop rewrites them and they are not
+signed.
+
+`payloadStr` replaces the wire header's base64 `payload` field. It is a JSON string whose value
+is the decoded payload JSON exactly as it travelled, not a re-serialization of the parsed
+object. The frame signature covers SHA-256 of those raw payload bytes, so a holder of the
+source's public key re-verifies the signature from the stored line by hashing the string's
+bytes, never by parsing and re-dumping the JSON; key order, whitespace and escape sequences are
+therefore preserved. JSON string escaping doubles the payload's quotes and backslashes inside
+the line, but payload values such as the base64 `matchHash` and `publicKeyFingerprint` are
+directly searchable in the file. With this subset the frame signature can be re-verified from
+the stored line by anyone holding the source's public key; with the whole frame it also could,
+but the line would differ between two nodes that received the same record by different paths,
+which defeats the point of a content-addressed store. `expiresAt` is kept when it was present
+because it is in the signed input; omitting it when absent is correct, not a lost field.
 
 An entry line is immutable once it is on disk, with one exception defined in 9.4: a later
 reframing of the same id (a greater signed `issuedAt`) replaces the line, because the id's
@@ -2015,19 +2026,20 @@ a re-sent submission is normal operation rather than an error.
 
 ## 18. Sizes and capacity
 
-At about 1 KB per JSON line (a signed 2 KB message minus the base64 expansion of an opaque
-payload, plus the line metadata; the payload is encrypted and incompressible by design). A
-"record" is one entry, so a *completed* QSO occupies six of them: each side submits its own
-message, with its own keypart, fingerprint and signature, and both must be stored for the
-match to decrypt. The QSO column below is therefore records / 6, and a one-sided submission is
-three records (one entry id x three adjacent timestamp buckets).
+At roughly 0.8-1 KB per JSON line (a signed message with the decoded payload stored as
+`payloadStr` instead of base64-expanded, plus the line metadata; the encrypted award payload
+inside it is incompressible by design). A "record" is one entry, so a *completed* QSO occupies
+six of them: each side submits its own message, with its own keypart, fingerprint and
+signature, and both must be stored for the match to decrypt. The QSO column below is therefore
+records / 6, and a one-sided submission is three records (one entry id x three adjacent
+timestamp buckets).
 
 | Records | QSOs | Bucket mean | Max bucket (p99.9) | Store | Node table | Journal |
 |---|---|---|---|---|---|---|
-| 10^5 | ~17k | 1.5 | 7 | 100 MB | 5 MiB | 16 MiB |
-| 10^6 | ~167k | 15 | 29 | 1 GB | 5 MiB | 16 MiB |
-| 10^7 | ~1.7M | 153 | 192 | 10 GB | 5 MiB | 16 MiB |
-| 10^8 | ~16.7M | 1,526 | 1,648 | 100 GB | 5 MiB | 16 MiB |
+| 10^5 | ~17k | 1.5 | 7 | 80 MB | 5 MiB | 16 MiB |
+| 10^6 | ~167k | 15 | 29 | 800 MB | 5 MiB | 16 MiB |
+| 10^7 | ~1.7M | 153 | 192 | 8 GB | 5 MiB | 16 MiB |
+| 10^8 | ~16.7M | 1,526 | 1,648 | 80 GB | 5 MiB | 16 MiB |
 
 The max-bucket column is the exact Poisson p99.9 upper quantile. The per-bucket cap of
 section 11 is several hundred times above it, so the cap does not bind under honest load.
@@ -2035,10 +2047,10 @@ The journal column is the steady-state size between checkpoints, and it is const
 the checkpoint is taken when the journal reaches `node.checkpointJournalMiB` (16). That is
 also the figure to plan disk for: journal plus checkpoint is about 21 MiB of transient space,
 whatever the store holds. The bucket metadata adds 1 MiB to the node table at every size.
-The default cap of 7.3, 10240 MiB (10 GiB), is therefore the 10^7-record row: a node that stores
-more than that stops accepting entries until the operator raises `node.storeMaxMiB` or frees
-space, which is the bound's whole purpose and is why the reclamation of 16.6 belongs beside
-it.
+The default cap of 7.3, 10240 MiB (10 GiB), sits just above the 10^7-record row: a node that
+stores more than that stops accepting entries until the operator raises `node.storeMaxMiB` or
+frees space, which is the bound's whole purpose and is why the reclamation of 16.6 belongs
+beside it.
 
 - **Node table** is 5 MiB at every size (4 MiB of hashes plus 1 MiB of bucket metadata),
   because it is a function of depth, not of record count. This is the property that makes
@@ -2048,13 +2060,13 @@ it.
   at 16 MiB of journal leaves at most that much to replay, and the 5 MiB checkpoint it writes
   is the other transient file. Neither grows with the store.
 - **Lookup** at 10^8 reads a 1.5 MB bucket, a few milliseconds cold, microseconds warm.
-- **A full-store scan** (compaction sweep, `verify --deep`) at 10^8 reads 100 GB, minutes on an
+- **A full-store scan** (compaction sweep, `verify --deep`) at 10^8 reads 80 GB, minutes on an
   SSD, tens of minutes on a spinning disk. It is a maintenance operation.
 
 Sharding is needed when a single node's store is too large for its disk or its scan budget,
 not for tree reasons. At the current per-node budgets (a few hundred GB) that is somewhere
 past 10^8 records, which matches `proposal.md`'s "hundreds of millions" target. A 10^7-record
-store is 10 GB and scans in seconds, so splitting it would add peers and handoff cost for no
+store is 8 GB and scans in seconds, so splitting it would add peers and handoff cost for no
 benefit; section 5.2 says the same.
 
 ## 19. Concurrency and crash safety
@@ -2222,7 +2234,7 @@ indistinguishable.
 | O7 | insert_or_append outcomes | `new_hash`, `appended_hash`, `updated`, `duplicate` each observed once |
 | O8 | Bucket missing | Lookup and contains return `not_found`, never a read error |
 | O9 | Full hash filter | Two hashes sharing 16 bits do not leak into each other's lookup result |
-| O10 | Entry line shape | `hash` is first; `msg` has only the signed core; `jq` round-trips |
+| O10 | Entry line shape | `hash` is first; `msg` has only the signed core with `payloadStr`; `jq` round-trips |
 | O11 | Time register, later | Same id, greater `issuedAt`: line replaced, one line remains, digest changes |
 | O12 | Time register, older | Same id, lower `issuedAt`: ignored; digest unchanged |
 

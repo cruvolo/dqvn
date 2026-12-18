@@ -276,7 +276,8 @@ namespace dqvn
         // `dest`, `issuedAt`, `expiresAt` when present, `nonce`, `payload` and
         // `signature`, with the mutable relay fields stripped.  It is kept as
         // the frame's own JSON so the signature can be re-verified from the
-        // stored line.
+        // stored line; bucket serialization handles the decoded-payload line
+        // field conversion internally (7.2).
         nlohmann::json signed_core;
 
         // The entry id of 6.1, derived from the identity fields above by
@@ -293,16 +294,20 @@ namespace dqvn
         std::string to_line() const;
 
         // Parse a stored line (7.2) back into an entry, recomputing the entry
-        // id from the base64 payload inside the signed core (6.1).  Throws
+        // id from the decoded payload inside the signed core (6.1).  The
+        // bucket line's payload representation is converted back to the
+        // in-memory signed core's base64 payload internally.  Throws
         // std::invalid_argument for anything that is not a well-formed entry
         // line: a missing or mistyped field, a hash that does not decode to 32
         // bytes, a signed core with no non-negative integer `issuedAt` (the time
-        // register the leaf digest commits to, 6.2), or a payload whose identity
-        // fields do not.
+        // register the leaf digest commits to, 6.2), or a decoded payload that
+        // does not parse to a JSON object carrying the identity fields.
         static Entry from_line(const nlohmann::json& line);
 
         // Build the entry for a frame this node has received: `frame` supplies
-        // the signed core and `payload` the identity fields.  Intended for the
+        // the signed core and `payload` the identity fields.  Bucket
+        // serialization stores the payload decoded internally (to_line);
+        // Entry retains the signed core's base64 `payload`.  Intended for the
         // submission handler, which has already validated the payload
         // structurally (T18); a payload field that does not decode throws
         // std::invalid_argument rather than storing an entry whose id would

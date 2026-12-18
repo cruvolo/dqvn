@@ -293,7 +293,9 @@ in `docs/m5-decisions.md` as "DQ4".  The points the implementer needs:
 - **Entry line:** `{"hash","submitted","msg"}`.  `hash` first, `submitted` is the
   storing node's receipt time, and `msg` is the *signed core* of the frame
   (`msgId`, `msgType`, `src`, `dest`, `issuedAt`, `expiresAt`, `nonce`,
-  `payload`, `signature`) with the mutable relay fields stripped.
+  `payloadStr`, `signature`) with the mutable relay fields stripped.  `payloadStr`
+  holds the decoded payload JSON string in place of the wire header's base64
+  `payload` field, with the exact payload bytes the frame signature covers.
 - **Entry id:** SHA-256 over the domain string `"dqvn-entry-v1"`, a `0x00` type
   byte, `match_hash`, the revision as a big-endian u64, `fingerprint`, `keypart`
   and `payload_signature`, in that order; section 6.1 of `docs/hash-storage.md`
@@ -737,7 +739,8 @@ pieces, T16a-T16f; M5 delivers a-e and 2.0 delivers f:
   time, every integer big-endian).  Taking `writer.lock` is T16b, and the
   explicit file modes are T16b and T27.
 - **T16b** bucket files: the header (`bk`, `v`, `n`, `d`, `s`), append one JSON
-  line per entry with `hash` first and `msg` stripped to the signed core, lookup
+  line per entry with `hash` first and `msg` stripped to the signed core with the
+  decoded `payloadStr`, lookup
   returning all entries for a full hash, the same-id merge by greatest
   `issuedAt` (a rewrite), the DQ2 NACK being the handler's job rather than the
   store's, torn-tail repair, and the 0755/0644 permissions.  It also takes the
@@ -1670,7 +1673,7 @@ intact.
    Mitigation: the section 21 crash matrix, the restart case in T28, and a review
    of the baseline and seal rules in DQ4.
 3. **Disk growth.**  One submitting side of a QSO is three records at roughly
-   1 KB each; a completed QSO is six.  With no automatic eviction in M5, the store
+   0.8 KB each; a completed QSO is six.  With no automatic eviction in M5, the store
    only grows, and a re-asserted record can extend its life.  Mitigation:
    `node.storeMaxMiB` and the free-space floor are enforced by the store (T16b,
    gh issues #41 and #42), so a node at a bound stops accepting entries and says
