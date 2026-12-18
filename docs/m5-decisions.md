@@ -294,3 +294,35 @@ Answer: by journal bytes, not record count.  A checkpoint is taken when `journal
 grown by `node.checkpointJournalMiB` (default 16) or every `node.checkpointIntervalSec`
 (default 300).  Replay cost is proportional to journal bytes, so bytes are the quantity to
 bound; the checkpoint itself is about 5 MiB.
+
+## DQ19: How are source-routed frames forwarded, delivered and returned?
+
+Promoted into M5 on 2026-12-16 (gh issue #49, T47) from `docs/buglist-todo.md` item 18, whose user
+decisions stand as the answers to the questions it raised.  `protocol.md` already states the frame rules
+and the validation is implemented (item 18a: `Message::validate_dest_and_route()`,
+`Message::prepare_for_relay()`); what M5 adds is the data plane.
+
+Answer:
+
+- Forwarding: an intermediate node whose id heads `sourceRoute` pops itself, appends itself to `seenBy`,
+  decrements `ttl`, and sends the frame on the connection of the new head.  That is a directed send; a
+  source-routed frame is never flooded.
+- Unreachable hop: no connection for the next head is `ERR_ROUTE_UNAVAIL` (116), returned to the
+  originator along the return route, and logged.
+- Local delivery happens only when `dest` is the local component's id.  A frame whose remaining route
+  heads at a client this node holds a connection for is written to that client connection with this node's
+  hop consumed, so the node holding the client is the last hop and the client is the final recipient.  The
+  client receives `sourceRoute` holding just its own id (the final entry, equal to `dest`), not an empty
+  route.
+- Return routing: the route is the refused frame's `seenBy` reversed with this component's own id dropped
+  from the head, and `dest` is the originator, so an `error_v1` or a `qsoSubmissionAck_v1` reaches the
+  component whose frame was refused or accepted.  With no route known the failure is logged at error
+  level; asking peers for a route to an unknown id stays open (`docs/todo.md`).
+- Bounds: the route may not be longer than `ttl` (`ERR_TTL_INVALID`, already enforced), and the configured
+  maximum caps a relayed frame's `ttl`.  A relay never adds, extends or replaces a route, so the route a
+  frame carries is the originator's own, and a source-routed frame costs at most its `ttl` in hops.
+- New primitive: the node has no index from a component id to the connection that reaches it.  Both relay
+  entry points are floods with an exclude set (`TcpServer::relay_to_all_inbound_nodes()` and
+  `NodeNodeConnectionManager::relay_to_all_outbound_nodes()`), and client connections are excluded from
+  both, so T47a adds the lookup that forwarding and the final hop need.  Client connections stay out of
+  the broadcast flood and are delivery targets for their own client only.
