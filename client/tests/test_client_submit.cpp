@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -55,16 +56,77 @@ struct RunFrames
     }
 };
 
+// How the fake node answers each qsoSubmission_v1 frame it reads.  The default
+// is an ACK/Success from the fake node; the other modes exercise the NACK and
+// error_v1 logging and the wait timing out without an answer.
+enum class FakeReply
+{
+    Ack,
+    NackDuplicate,
+    ErrorBadFormat,
+    None,
+};
+
+struct FakeNodeBehavior
+{
+    FakeReply reply = FakeReply::Ack;
+    int highest_revision = 3;
+    std::string error_detail = "matchHash is not 32 bytes";
+};
+
+// A qsoSubmissionAck_v1 frame the fake node sends back to the client: a
+// source-routed reply addressed to the submitting client, signed with the fake
+// node's identity key, with the one-hop route consisting of the client itself.
+dqvn::Message
+make_ack_frame(const dqvn::ComponentState& node_state,
+               const std::string& client_id,
+               const std::string& in_response_to,
+               const std::string& match_hash,
+               const std::string& state,
+               const std::string& status,
+               const std::optional<int>& highest_revision)
+{
+    auto ack = std::make_unique<dqvn::QsoSubmissionAckPayload>();
+    ack->inResponseTo = in_response_to;
+    ack->matchHash = match_hash;
+    ack->state = state;
+    ack->status = status;
+    if (highest_revision)
+        ack->highestRevision = *highest_revision;
+    ack->storedAt = dqvn::now();
+    return dqvn::Message(std::move(ack), node_state, client_id,
+                         dqvn::now() + 30, {client_id});
+}
+
+// An error_v1 frame the fake node answers a submission with.
+dqvn::Message
+make_error_frame(const dqvn::ComponentState& node_state,
+                 const std::string& client_id,
+                 const std::string& in_response_to,
+                 int error_num,
+                 const std::string& error_msg)
+{
+    auto err = std::make_unique<dqvn::ErrorPayload>();
+    err->origin = node_state.id();
+    err->inResponseTo = in_response_to;
+    err->errorNum = error_num;
+    err->errorMsg = error_msg;
+    return dqvn::Message(std::move(err), node_state, client_id,
+                         dqvn::now() + 30, {client_id});
+}
+
 // The fake node's side of one run: greet the client, capture the clientHello_v1
-// frame, and read every frame the client sends until it closes the connection.
-// A run that sends nothing leaves `frames` empty rather than failing here, so a
-// test asserts on what did and did not arrive.
+// frame, and read every frame the client sends until it closes the connection,
+// answering each qsoSubmission_v1 frame according to `behavior`.  A run that
+// sends nothing leaves `frames` empty rather than failing here, so a test
+// asserts on what did and did not arrive.
 void
-serve_submission_run(dqvn_test::TcpListener& listener,
-                     const std::string& fake_node_id,
-                     uint16_t fake_port,
-                     const dqvn::crypto::Ed25519KeyPair& node_key,
-                     RunFrames& run)
+serve_submission_run_with_behavior(dqvn_test::TcpListener& listener,
+                                   const std::string& fake_node_id,
+                                   uint16_t fake_port,
+                                   const dqvn::crypto::Ed25519KeyPair& node_key,
+                                   RunFrames& run,
+                                   const FakeNodeBehavior& behavior)
 {
     dqvn::ComponentState server_state(fake_node_id);
     const std::string hello = greet_client(listener, server_state, fake_port, node_key);
@@ -72,8 +134,66 @@ serve_submission_run(dqvn_test::TcpListener& listener,
         return;
     run.greeted.store(true);
     run.hello = hello;
-    run.frames = read_frames_until_close(listener);
+    const std::string client_id = dqvn::Message::deserialize(hello).header().src;
+
+    for (int i = 0; i < 16; ++i) {
+        const std::optional<std::string> line = listener.try_recv_line(5000);
+        if (!line)
+            break;
+        run.frames.push_back(*line);
+        try {
+            const dqvn::Message msg = dqvn::Message::deserialize(*line);
+            if (msg.header().msgType != "qsoSubmission_v1")
+                continue;
+            const auto& sub =
+                static_cast<const dqvn::QsoSubmissionPayload&>(msg.payload());
+            if (behavior.reply == FakeReply::Ack) {
+                listener.send_all(make_ack_frame(server_state, client_id,
+                                                 msg.header().msgId, sub.matchHash,
+                                                 "ACK", "Success", std::nullopt)
+                                      .serialize());
+            } else if (behavior.reply == FakeReply::NackDuplicate) {
+                listener.send_all(make_ack_frame(server_state, client_id,
+                                                 msg.header().msgId, sub.matchHash,
+                                                 "NACK", "Duplicate",
+                                                 behavior.highest_revision)
+                                      .serialize());
+            } else if (behavior.reply == FakeReply::ErrorBadFormat) {
+                listener.send_all(make_error_frame(server_state, client_id,
+                                                   msg.header().msgId,
+                                                   dqvn::ERR_SUBMISSION_BAD_FORMAT,
+                                                   behavior.error_detail)
+                                      .serialize());
+            }
+        } catch (...) {
+            // A frame that does not parse is just recorded for the test.
+        }
+    }
     listener.close_connection();
+}
+
+void
+serve_submission_run(dqvn_test::TcpListener& listener,
+                     const std::string& fake_node_id,
+                     uint16_t fake_port,
+                     const dqvn::crypto::Ed25519KeyPair& node_key,
+                     RunFrames& run)
+{
+    serve_submission_run_with_behavior(listener, fake_node_id, fake_port, node_key,
+                                       run, FakeNodeBehavior());
+}
+
+// Serve one run with a behavior other than the default ACK.
+void
+serve_submission_run_reply(dqvn_test::TcpListener& listener,
+                           const std::string& fake_node_id,
+                           uint16_t fake_port,
+                           const dqvn::crypto::Ed25519KeyPair& node_key,
+                           RunFrames& run,
+                           const FakeNodeBehavior& behavior)
+{
+    serve_submission_run_with_behavior(listener, fake_node_id, fake_port, node_key,
+                                       run, behavior);
 }
 
 // The identity key the client greeted with, parsed from its clientHello_v1
@@ -142,10 +262,13 @@ private:
 // verbosity is --quiet, so standard output carries the run's own result and not
 // the log (--dry-run shares that stream with the log otherwise); the test that
 // inspects the log asks for --trace instead.
+// Most runs give --ack-timeout 1 so a test does not wait the 25-second default
+// after the node's answer; `ack_timeout` "" leaves the option off.
 std::vector<std::string> submission_args(const std::string& mycall = "K1ABC",
-                                         const std::string& verbosity = "--quiet")
+                                         const std::string& verbosity = "--quiet",
+                                         const std::string& ack_timeout = "1")
 {
-    return {
+    std::vector<std::string> args = {
         "submission",
         "--no-discovery",
         verbosity,
@@ -155,6 +278,11 @@ std::vector<std::string> submission_args(const std::string& mycall = "K1ABC",
         "--band", "20M",
         "--mode", "SSB",
     };
+    if (!ack_timeout.empty()) {
+        args.push_back("--ack-timeout");
+        args.push_back(ack_timeout);
+    }
+    return args;
 }
 
 } // namespace
@@ -170,6 +298,11 @@ class ClientSubmitSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testConfiguredTtlReachesTheWire);
     CPPUNIT_TEST(testDryRunPrintsEveryFrameAndContactsNoNode);
     CPPUNIT_TEST(testTraceLogsThePublishedKey);
+    CPPUNIT_TEST(testAckLogsTheNodeId);
+    CPPUNIT_TEST(testNackLogsReasonAndHighestRevision);
+    CPPUNIT_TEST(testErrorLogsErrorTypeAndDetail);
+    CPPUNIT_TEST(testWaitTimesOutWithoutAck);
+    CPPUNIT_TEST(testAckTimeoutOptionCanSetWaitAndRejectsZero);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -180,6 +313,11 @@ public:
     void testConfiguredTtlReachesTheWire();
     void testDryRunPrintsEveryFrameAndContactsNoNode();
     void testTraceLogsThePublishedKey();
+    void testAckLogsTheNodeId();
+    void testNackLogsReasonAndHighestRevision();
+    void testErrorLogsErrorTypeAndDetail();
+    void testWaitTimesOutWithoutAck();
+    void testAckTimeoutOptionCanSetWaitAndRejectsZero();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ClientSubmitSuite);
@@ -558,4 +696,188 @@ ClientSubmitSuite::testTraceLogsThePublishedKey()
     CPPUNIT_ASSERT_MESSAGE("the publish line names no node: " + r.out,
                            contains(r.out, "to N_fakenode"));
     CPPUNIT_ASSERT(contains(r.out, "4 frame(s) sent to N_fakenode"));
+}
+
+// Each ACK the client receives is logged with the ID of the node that sent it:
+// the header src of the qsoSubmissionAck_v1 frame, and the frame it answers.
+void
+ClientSubmitSuite::testAckLogsTheNodeId()
+{
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
+    const std::string fake_node_id = "N_fakenode";
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+
+    RunFrames run;
+    std::thread server(serve_submission_run_reply,
+                       std::ref(listener),
+                       std::cref(fake_node_id),
+                       fake_port,
+                       std::cref(node_key),
+                       std::ref(run),
+                       FakeNodeBehavior{FakeReply::Ack, 0, ""});
+
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    seed_loopback_peer(home.path(), fake_port);
+
+    std::vector<std::string> args = submission_args("K1ABC", "--trace");
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
+    server.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+    CPPUNIT_ASSERT_MESSAGE("the ACK was not logged with the node id: " + r.out,
+                           contains(r.out, "submission: ACK from N_fakenode"));
+    CPPUNIT_ASSERT_MESSAGE("the ACK did not name the submission it answers: " + r.out,
+                           contains(r.out, "inResponseTo="));
+    CPPUNIT_ASSERT_MESSAGE("the ACK did not carry the matchHash: " + r.out,
+                           contains(r.out, "matchHash="));
+}
+
+// A NACK is logged with the node that sent it, the reason (status) and the
+// highest revision the node already holds.
+void
+ClientSubmitSuite::testNackLogsReasonAndHighestRevision()
+{
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
+    const std::string fake_node_id = "N_fakenode";
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+
+    RunFrames run;
+    FakeNodeBehavior behavior;
+    behavior.reply = FakeReply::NackDuplicate;
+    behavior.highest_revision = 7;
+    std::thread server(serve_submission_run_reply,
+                       std::ref(listener),
+                       std::cref(fake_node_id),
+                       fake_port,
+                       std::cref(node_key),
+                       std::ref(run),
+                       behavior);
+
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    seed_loopback_peer(home.path(), fake_port);
+
+    std::vector<std::string> args = submission_args();
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
+    server.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+    CPPUNIT_ASSERT_MESSAGE("the NACK was not logged with the node id: " + r.out,
+                           contains(r.out, "submission: NACK from N_fakenode"));
+    CPPUNIT_ASSERT_MESSAGE("the NACK did not show the reason: " + r.out,
+                           contains(r.out, "reason=Duplicate"));
+    CPPUNIT_ASSERT_MESSAGE("the NACK did not show the highest revision: " + r.out,
+                           contains(r.out, "highestRevision=7"));
+}
+
+// An error_v1 answering a submission is logged as an ERROR line with the ERR_*
+// symbolic name and the detailed message from the node.
+void
+ClientSubmitSuite::testErrorLogsErrorTypeAndDetail()
+{
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
+    const std::string fake_node_id = "N_fakenode";
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+
+    RunFrames run;
+    FakeNodeBehavior behavior;
+    behavior.reply = FakeReply::ErrorBadFormat;
+    behavior.error_detail = "matchHash is not 32 bytes";
+    std::thread server(serve_submission_run_reply,
+                       std::ref(listener),
+                       std::cref(fake_node_id),
+                       fake_port,
+                       std::cref(node_key),
+                       std::ref(run),
+                       behavior);
+
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    seed_loopback_peer(home.path(), fake_port);
+
+    std::vector<std::string> args = submission_args();
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
+    server.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+    CPPUNIT_ASSERT_MESSAGE("the error_v1 was not logged as an ERROR line: " + r.out,
+                           contains(r.out, "submission: ERROR from N_fakenode"));
+    CPPUNIT_ASSERT_MESSAGE("the ERROR line did not carry the ERR_* type: " + r.out,
+                           contains(r.out, "ERR_SUBMISSION_BAD_FORMAT"));
+    CPPUNIT_ASSERT_MESSAGE("the ERROR line did not carry the detailed message: " + r.out,
+                           contains(r.out, "matchHash is not 32 bytes"));
+}
+
+// With no answer from the node the wait ends at the ack timeout and reports
+// how many submission frames were answered.
+void
+ClientSubmitSuite::testWaitTimesOutWithoutAck()
+{
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
+    const std::string fake_node_id = "N_fakenode";
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+
+    RunFrames run;
+    FakeNodeBehavior behavior;
+    behavior.reply = FakeReply::None;
+    std::thread server(serve_submission_run_reply,
+                       std::ref(listener),
+                       std::cref(fake_node_id),
+                       fake_port,
+                       std::cref(node_key),
+                       std::ref(run),
+                       behavior);
+
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    seed_loopback_peer(home.path(), fake_port);
+
+    std::vector<std::string> args = submission_args();
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
+    server.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+    CPPUNIT_ASSERT_MESSAGE("the timeout was not logged: " + r.out,
+                           contains(r.out, "timed out after 1s waiting for acknowledgements"));
+    CPPUNIT_ASSERT_MESSAGE("the timeout did not report the unanswered frames: " + r.out,
+                           contains(r.out, "0 of 3 submission frame(s) answered"));
+}
+
+// --ack-timeout sets the wait for one run and must be positive; --dry-run
+// still rejects a bad value without contacting a node.
+void
+ClientSubmitSuite::testAckTimeoutOptionCanSetWaitAndRejectsZero()
+{
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+
+    std::vector<std::string> args = submission_args("K1ABC", "--quiet", "");
+    args.push_back("--dry-run");
+    args.push_back("--ack-timeout");
+    args.push_back("0");
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
+
+    CPPUNIT_ASSERT_MESSAGE("--ack-timeout 0 was accepted", r.exit_code != 0);
+    CPPUNIT_ASSERT_MESSAGE("no diagnostic for --ack-timeout 0: " + r.out + r.err,
+                           contains(r.out + r.err,
+                                    "ack-timeout must be at least 1 second"));
 }

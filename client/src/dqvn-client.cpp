@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/program_options.hpp>
 
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -130,6 +132,8 @@ submission_options()
         ("mode", po::value<std::string>(), "radio mode (e.g. CW, FT8, SSB)")
         ("band", po::value<std::string>(), "band (e.g. 20m, 40m)")
         ("awards", po::value<std::string>(), "JSON object with awards data for the QSO (default {})")
+        ("ack-timeout", po::value<int>(),
+         "seconds to wait for acknowledgements of the submissions (default client.submitAckTimeout)")
         ("dry-run", "print every frame the client would send and contact no node");
     return desc;
 }
@@ -157,6 +161,13 @@ print_submission_usage(std::ostream& os)
           "fails.  Every frame is a broadcast (dest \"*\"), so the node this\n"
           "client is connected to keeps it and relays it to its peers.  The\n"
           "ttl is client.initialTtlMultihop.\n"
+          "\n"
+          "After the frames are sent the client keeps the connection open\n"
+          "until every submission has been answered (an ACK or NACK from a\n"
+          "node, or an error_v1 refusing it), or until the acknowledgement\n"
+          "wait (client.submitAckTimeout, 25 seconds by default; --ack-timeout\n"
+          "overrides it for this run) expires.  Each answer is logged with the\n"
+          "node that sent it.\n"
           "\n"
           "With --dry-run no node is contacted and every frame the client\n"
           "would send is printed instead, the callsignSigningKey_v1 message\n"
@@ -205,7 +216,8 @@ bool send_submissions(const po::variables_map& vm,
                       const dqvn::config::Network& network,
                       const dqvn::crypto::KeyPair& keypair,
                       const std::vector<nlohmann::json>& submissions,
-                      int ttl);
+                      int ttl,
+                      int ack_timeout_seconds);
 
 int
 submission_command(const po::variables_map& vm,
@@ -227,6 +239,16 @@ submission_command(const po::variables_map& vm,
 
     try {
         const std::string mycall = vm["mycall"].as<std::string>();
+
+        // How long to wait for submission acknowledgements after the frames
+        // are sent: the configured client.submitAckTimeout unless --ack-timeout
+        // overrides it for this run.
+        int ack_timeout_seconds = cfg.client_submit_ack_timeout();
+        if (vm.count("ack-timeout")) {
+            ack_timeout_seconds = vm["ack-timeout"].as<int>();
+            if (ack_timeout_seconds < 1)
+                throw std::invalid_argument("--ack-timeout must be at least 1 second");
+        }
 
         // The signing key is the callsign signing key this client keeps for
         // --mycall: the key stored from an earlier run, or a new one generated
@@ -312,7 +334,8 @@ submission_command(const po::variables_map& vm,
         // The frames go to a node: the key message first, then the submissions
         // that name it by fingerprint (protocol.md, "Callsign signing key
         // distribution").
-        if (!send_submissions(vm, peer_cache, cfg, *active, *keypair, submissions, ttl))
+        if (!send_submissions(vm, peer_cache, cfg, *active, *keypair, submissions, ttl,
+                              ack_timeout_seconds))
             return EXIT_FAILURE;
         return EXIT_SUCCESS;
     } catch (const std::exception& e) {
@@ -553,17 +576,13 @@ test_connection_option_names()
 // type the client expects to receive lives here, and handle_inbound_message()
 // is the dispatcher installed on the manager.
 //
-// The bodies are stubs for M5: the submission command sends its frames and
-// closes, so the acknowledgement the node answers with arrives (if at all) after
-// the client has gone; waiting for it is the rest of T30 (gh issue #26), as is
-// the local submission record of DQ11.  The rest wait for the milestone that
-// consumes them.  Each already logs what arrived, so a run shows the message
-// reached its handler.
+// The submission command's own run correlates qsoSubmissionAck_v1 and
+// error_v1 frames with the submissions it sent and logs them per answer (see
+// SubmissionRun); the handlers here are the fallback for anything the
+// connection delivers outside such a run, and log what arrived so a run shows
+// the message reached its handler.  The local submission record of DQ11 is
+// still future work.
 
-// TODO(T30, gh issue #26): correlate a qsoSubmissionAck_v1 with the
-// qsoSubmission_v1 frame it answers (inResponseTo), collect one result per QSO,
-// record it locally per DQ11, and hold the connection open until the acks
-// arrive or client.submitAckTimeout expires.
 void
 handle_qso_submission_ack(const dqvn::Message& msg)
 {
@@ -574,9 +593,10 @@ handle_qso_submission_ack(const dqvn::Message& msg)
                 << " matchHash=" << ack.matchHash;
 }
 
-// TODO: an error_v1 is the node's refusal of a request -- a submission per
-// DQ2, and whatever T23 defines after it.  Report it to the operator and, when
-// it answers a submission, fail that submission's wait.
+// An error_v1 is the node's refusal of a request -- a submission per DQ2, and
+// whatever T23 defines after it.  Report it to the operator; when it answers a
+// submission in a submission run, SubmissionRun logs it with the symbolic
+// ERR_* name and the detail instead of this fallback.
 void
 handle_error(const dqvn::Message& msg)
 {
@@ -734,7 +754,8 @@ build_submission_frames(const dqvn::ComponentState& state,
 }
 
 // Sends the frames of one submission run over an established connection, in
-// order, and closes the connection once the last of them is written.
+// order, then waits for the answers to the submissions and closes the
+// connection once the wait is over.
 //
 // One frame is queued at a time: each write completion queues the next, so a
 // frame that fails to write stops the run instead of being followed by frames
@@ -743,26 +764,53 @@ build_submission_frames(const dqvn::ComponentState& state,
 // at all, so stopping is the honest outcome; the frames already written stay
 // written, and the node answers each of them on its own.
 //
-// OutboundConnectionManager writes queued frames in order, and the goodbye the
-// close queues is written after them.
-class SubmissionSender
+// After the last frame is written the connection stays open for the
+// acknowledgement wait: for `ack_timeout_seconds` every qsoSubmissionAck_v1
+// (ACK or NACK) and error_v1 answering a frame of the run is logged with the
+// node that sent it.  When the wait ends the connection closes with a goodbye,
+// which OutboundConnectionManager writes after the frames.
+class SubmissionRun
 {
 public:
-    SubmissionSender(dqvn::OutboundConnectionManager& manager,
-                     std::vector<dqvn::Message> frames,
-                     std::string remote_id)
+    SubmissionRun(dqvn::OutboundConnectionManager& manager,
+                  boost::asio::io_context& io,
+                  std::vector<dqvn::Message> frames,
+                  int ack_timeout_seconds)
         : manager_(manager),
           frames_(std::move(frames)),
-          remote_id_(std::move(remote_id))
+          ack_timeout_seconds_(ack_timeout_seconds),
+          timer_(io)
     {
+        for (const dqvn::Message& frame : frames_) {
+            sent_ids_.insert(frame.header().msgId);
+            if (frame.header().msgType == "qsoSubmission_v1") {
+                const auto& sub =
+                    static_cast<const dqvn::QsoSubmissionPayload&>(frame.payload());
+                submissions_[frame.header().msgId] = sub.matchHash;
+                pending_.insert(frame.header().msgId);
+            }
+        }
     }
 
-    SubmissionSender(const SubmissionSender&) = delete;
-    SubmissionSender& operator=(const SubmissionSender&) = delete;
+    SubmissionRun(const SubmissionRun&) = delete;
+    SubmissionRun& operator=(const SubmissionRun&) = delete;
 
     // Send the first frame.  The rest follow from the write completions, so the
     // caller runs the io_context until they have all run.
     void start();
+
+    // The id the peer announced in its hello, used in the send logs.
+    void set_remote_id(const std::string& remote_id) { remote_id_ = remote_id; }
+
+    // Handle one validated inbound application message.  Messages that answer a
+    // frame of this run are logged and counted here; the rest go to the usual
+    // client dispatch.
+    void on_message(const dqvn::Message& msg);
+
+    // The connection ended before the run closed it (the peer closed, a read
+    // or keepalive failed, or a protocol error closed it).  Stop the wait so the
+    // io_context can finish.
+    void on_disconnect(const std::string& reason);
 
     // How many frames have been written.
     std::size_t sent() const { return sent_; }
@@ -777,27 +825,45 @@ private:
     void send_next();
     void on_written(const boost::system::error_code& ec);
     void log_sent(const dqvn::Message& frame) const;
+    void start_wait();
+    void on_wait_timeout(const boost::system::error_code& ec);
+    void handle_ack(const dqvn::Message& msg);
+    void handle_error(const dqvn::Message& msg);
+    std::size_t answered() const { return submissions_.size() - pending_.size(); }
 
     dqvn::OutboundConnectionManager& manager_;
     std::vector<dqvn::Message> frames_;
     std::string remote_id_;
     std::size_t sent_ = 0;
     std::string failure_;
+    int ack_timeout_seconds_ = 0;
+    boost::asio::steady_timer timer_;
+    bool waiting_ = false;
+    // Every msgId the run sent (the key message and the submissions), so an
+    // error_v1 answering any of them is recognized as related to the run.
+    std::set<std::string> sent_ids_;
+    // The qsoSubmission_v1 frames by msgId, with the match hash each carries.
+    std::map<std::string, std::string> submissions_;
+    // The submission frames that have not yet been answered by an ack or error.
+    std::set<std::string> pending_;
+    std::size_t acks_received_ = 0;
+    std::size_t nacks_received_ = 0;
+    std::size_t errors_received_ = 0;
 };
 
 void
-SubmissionSender::start()
+SubmissionRun::start()
 {
     send_next();
 }
 
 void
-SubmissionSender::send_next()
+SubmissionRun::send_next()
 {
     if (sent_ >= frames_.size()) {
-        // Every frame is written, so the run is done: close the connection,
-        // which queues its goodbye behind them.
-        manager_.close_with_goodbye("submissions sent", false);
+        // Every frame is written.  Wait for the answers, which arrive on the
+        // read side of the same connection.
+        start_wait();
         return;
     }
 
@@ -810,7 +876,20 @@ SubmissionSender::send_next()
 }
 
 void
-SubmissionSender::on_written(const boost::system::error_code& ec)
+SubmissionRun::start_wait()
+{
+    Log::info() << "submission: sent " << frames_.size()
+                << " frame(s); waiting " << ack_timeout_seconds_
+                << "s for acknowledgements of " << pending_.size()
+                << " submission frame(s)";
+    waiting_ = true;
+    timer_.expires_after(std::chrono::seconds(ack_timeout_seconds_));
+    timer_.async_wait(std::bind(&SubmissionRun::on_wait_timeout, this,
+                                std::placeholders::_1));
+}
+
+void
+SubmissionRun::on_written(const boost::system::error_code& ec)
 {
     if (ec) {
         failure_ = frames_[sent_].header().msgType + " "
@@ -831,7 +910,7 @@ SubmissionSender::on_written(const boost::system::error_code& ec)
 // key's fingerprint, which every submission of the run names, and a
 // submission's match hash, which is what a node's acknowledgement will carry.
 void
-SubmissionSender::log_sent(const dqvn::Message& frame) const
+SubmissionRun::log_sent(const dqvn::Message& frame) const
 {
     const std::string& type = frame.header().msgType;
 
@@ -855,6 +934,117 @@ SubmissionSender::log_sent(const dqvn::Message& frame) const
                 << " to " << remote_id_;
 }
 
+void
+SubmissionRun::on_message(const dqvn::Message& msg)
+{
+    const std::string& type = msg.header().msgType;
+    if (type == "qsoSubmissionAck_v1") {
+        handle_ack(msg);
+        return;
+    }
+    if (type == "error_v1") {
+        handle_error(msg);
+        return;
+    }
+    handle_inbound_message(msg);
+}
+
+void
+SubmissionRun::handle_ack(const dqvn::Message& msg)
+{
+    const auto& ack = static_cast<const dqvn::QsoSubmissionAckPayload&>(msg.payload());
+    if (submissions_.find(ack.inResponseTo) == submissions_.end()) {
+        // Not an answer to a submission of this run; report it the usual way.
+        handle_inbound_message(msg);
+        return;
+    }
+
+    const std::string& node_id = msg.header().src;
+    if (ack.state == "ACK") {
+        ++acks_received_;
+        Log::info() << "submission: ACK from " << node_id
+                    << " inResponseTo=" << ack.inResponseTo
+                    << " matchHash=" << ack.matchHash
+                    << " status=" << ack.status
+                    << " storedAt=" << ack.storedAt;
+    } else if (ack.state == "NACK") {
+        ++nacks_received_;
+        const std::string highest =
+            ack.highestRevision ? std::to_string(*ack.highestRevision) : "none";
+        Log::warn() << "submission: NACK from " << node_id
+                    << " inResponseTo=" << ack.inResponseTo
+                    << " matchHash=" << ack.matchHash
+                    << " reason=" << ack.status
+                    << " highestRevision=" << highest
+                    << " storedAt=" << ack.storedAt;
+    } else {
+        // An unknown state must not be read as acceptance; report it and keep
+        // waiting for a state this client understands.
+        Log::warn() << "submission: unrecognized qsoSubmissionAck_v1 state \""
+                    << ack.state << "\" from " << node_id
+                    << " inResponseTo=" << ack.inResponseTo
+                    << " status=" << ack.status;
+        return;
+    }
+
+    pending_.erase(ack.inResponseTo);
+}
+
+void
+SubmissionRun::handle_error(const dqvn::Message& msg)
+{
+    const auto& err = static_cast<const dqvn::ErrorPayload&>(msg.payload());
+    if (sent_ids_.find(err.inResponseTo) == sent_ids_.end()) {
+        handle_inbound_message(msg);
+        return;
+    }
+
+    ++errors_received_;
+    Log::error() << "submission: ERROR from " << msg.header().src
+                 << " inResponseTo=" << err.inResponseTo
+                 << " " << dqvn::protocol_error_name(err.errorNum)
+                 << " (" << err.errorNum << "): "
+                 << dqvn::sanitize_utf8(err.errorMsg);
+
+    pending_.erase(err.inResponseTo);
+}
+
+void
+SubmissionRun::on_wait_timeout(const boost::system::error_code& ec)
+{
+    if (ec || !waiting_)
+        return;
+    waiting_ = false;
+    if (pending_.empty()) {
+        Log::info() << "submission: wait complete after " << ack_timeout_seconds_
+                    << "s; all " << submissions_.size()
+                    << " submission frame(s) answered (" << acks_received_
+                    << " ACK(s), " << nacks_received_ << " NACK(s), "
+                    << errors_received_ << " error(s))";
+    } else {
+        Log::warn() << "submission: timed out after " << ack_timeout_seconds_
+                    << "s waiting for acknowledgements; " << answered() << " of "
+                    << submissions_.size() << " submission frame(s) answered ("
+                    << acks_received_ << " ACK(s), " << nacks_received_
+                    << " NACK(s), " << errors_received_ << " error(s))";
+    }
+    manager_.close_with_goodbye("submissions sent", false);
+}
+
+void
+SubmissionRun::on_disconnect(const std::string& reason)
+{
+    if (waiting_) {
+        waiting_ = false;
+        timer_.cancel();
+        Log::warn() << "submission: connection ended while waiting for "
+                       "acknowledgements: " << reason;
+        return;
+    }
+    if (!complete() && failure_.empty())
+        failure_ = "connection ended: " + reason;
+}
+
 // Send `submissions` -- the qsoSubmission_v1 payloads for one QSO, one per
 // timestamp bucket -- to a node, after publishing the callsign signing key they
 // are signed under.  This is the "submission" command's caller of
@@ -864,9 +1054,10 @@ SubmissionSender::log_sent(const dqvn::Message& frame) const
 // the key and the submissions and relays them to its peers.  The run is
 // test-connection's: run peer discovery unless --no-discovery says otherwise
 // (and unless a peer has already been reached, in which case the cache is
-// enough), dial a node, send the frames on the established connection, and
-// close with a goodbye once the last one is written.  `ttl` is the ttl every
-// frame carries; the caller has already held it to the value a frame may carry.
+// enough), dial a node, send the frames on the established connection, wait up
+// to `ack_timeout_seconds` for the answers to the submissions, and close with a
+// goodbye.  `ttl` is the ttl every frame carries; the caller has already held
+// it to the value a frame may carry.
 //
 // Returns true once every frame has been written, false when no node could be
 // reached or a write failed, in which case the reason is logged.
@@ -877,7 +1068,8 @@ send_submissions(const po::variables_map& vm,
                  const dqvn::config::Network& network,
                  const dqvn::crypto::KeyPair& keypair,
                  const std::vector<nlohmann::json>& submissions,
-                 int ttl)
+                 int ttl,
+                 int ack_timeout_seconds)
 {
     // -----------------------------------------------------------------------
     // 1. Peer discovery (if needed)
@@ -903,7 +1095,7 @@ send_submissions(const po::variables_map& vm,
     }
 
     // -----------------------------------------------------------------------
-    // 2. Dial a node and send the frames
+    // 2. Dial a node, send the frames and wait for the answers
     // -----------------------------------------------------------------------
     dqvn::ComponentState client_state(cfg.client_id());
     if (!build_client_state(client_state, cfg, network, "submission"))
@@ -916,16 +1108,30 @@ send_submissions(const po::variables_map& vm,
         static_cast<std::size_t>(cfg.client_write_queue_max_bytes()),
         static_cast<std::size_t>(cfg.client_write_queue_max_frames()));
 
-    // Inbound application messages are the client's to act on (an error_v1
-    // refusing a submission, say); the manager delivers them on the io thread.
-    mgr->set_message_handler(handle_inbound_message);
+    // The frames are built from the local identity alone, so the run exists
+    // before the connection is dialed and can receive the node's answers as
+    // soon as they arrive.
+    std::unique_ptr<SubmissionRun> run;
+    try {
+        run = std::make_unique<SubmissionRun>(
+            *mgr,
+            io,
+            build_submission_frames(client_state, keypair, submissions, ttl),
+            ack_timeout_seconds);
+    } catch (const std::exception& e) {
+        Log::fatal() << "submission: the frames could not be built: " << e.what();
+        return false;
+    }
 
-    // Built inside the connection handler, where the client identity is the one
-    // the handshake established and the peer's id is known: the sender logs the
-    // node it sent to, and closes the connection when the last frame is
-    // written.  The manager's write callbacks run before io.run() returns, so
-    // the sender outlives every one of them.
-    std::unique_ptr<SubmissionSender> sender;
+    // Inbound application messages are the client's to act on (an ack or
+    // error_v1 answering a submission, say); the manager delivers them on the
+    // io thread.  The answer is matched to the frame it names and logged there.
+    const dqvn::OutboundConnectionManager::MessageHandler handler =
+        std::bind(&SubmissionRun::on_message, run.get(), std::placeholders::_1);
+    mgr->set_message_handler(handler);
+    mgr->set_disconnect_handler(
+        std::bind(&SubmissionRun::on_disconnect, run.get(), std::placeholders::_1));
+
     std::string remote_id;
     std::string failure;
 
@@ -938,7 +1144,8 @@ send_submissions(const po::variables_map& vm,
                cfg.client_max_clock_skew(),
                cfg.client_hello_timeout(),
                // No periodic discovery: this run sends the frames it has to send
-               // and closes, so exactly one exchange happens on the connection.
+               // and waits for their answers, so exactly one exchange happens on
+               // the connection.
                0,
                cfg.client_idle_ping_timeout(),
                cfg.client_pong_timeout(),
@@ -952,28 +1159,18 @@ send_submissions(const po::variables_map& vm,
 
                    remote_id = peer_id;
                    Log::info() << "submission: connected to " << peer_id;
-
-                   try {
-                       sender = std::make_unique<SubmissionSender>(
-                           *mgr,
-                           build_submission_frames(client_state, keypair, submissions, ttl),
-                           peer_id);
-                   } catch (const std::exception& e) {
-                       failure = std::string("the frames could not be built: ") + e.what();
-                       return;
-                   }
-
-                   sender->start();
+                   run->set_remote_id(peer_id);
+                   run->start();
                });
 
-    // Run until every frame is written and the goodbye drains, or until the
-    // manager gives up on reaching a node.
+    // Run until every frame is written, the acknowledgement wait ends and the
+    // goodbye drains, or until the manager gives up on reaching a node.
     io.run();
 
-    if (!sender || !sender->complete()) {
+    if (!run->complete()) {
         std::string reason;
-        if (sender && !sender->failure().empty())
-            reason = sender->failure();
+        if (!run->failure().empty())
+            reason = run->failure();
         else if (!failure.empty())
             reason = failure;
         else
@@ -982,7 +1179,7 @@ send_submissions(const po::variables_map& vm,
         return false;
     }
 
-    Log::info() << "submission: " << sender->sent() << " frame(s) sent to " << remote_id;
+    Log::info() << "submission: " << run->sent() << " frame(s) sent to " << remote_id;
     return true;
 }
 

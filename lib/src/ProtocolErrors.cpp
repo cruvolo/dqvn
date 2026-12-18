@@ -102,4 +102,68 @@ protocol_error_message(int err)
     return std::string(buf);
 }
 
+std::string
+protocol_error_name(int err)
+{
+    // Map of error numbers to their symbolic ERR_* tokens, kept in step with
+    // the ProtocolError enum and protocol.md's error table.
+    static const std::unordered_map<int, std::string> names = {
+        // Frame / content errors
+        {ERR_UNKNOWN_MSG_TYPE,      "ERR_UNKNOWN_MSG_TYPE"},
+        {ERR_BAD_PAYLOAD_ENCODING,  "ERR_BAD_PAYLOAD_ENCODING"},
+        {ERR_BAD_PAYLOAD_JSON,      "ERR_BAD_PAYLOAD_JSON"},
+        {ERR_MISSING_HEADER_FIELD,  "ERR_MISSING_HEADER_FIELD"},
+        {ERR_BAD_FIELD,             "ERR_BAD_FIELD"},
+        {ERR_DUPE_JSON_KEY,         "ERR_DUPE_JSON_KEY"},
+        {ERR_BAD_FRAME,             "ERR_BAD_FRAME"},
+
+        // Message validation errors
+        {ERR_SRC_DEST_LOOPBACK,     "ERR_SRC_DEST_LOOPBACK"},
+        {ERR_TTL_INVALID,           "ERR_TTL_INVALID"},
+        {ERR_ISSUEDAT_INVALID,      "ERR_ISSUEDAT_INVALID"},
+        {ERR_EXPIRESAT_INVALID,     "ERR_EXPIRESAT_INVALID"},
+        {ERR_CLOCK_SKEW_EXCEEDED,   "ERR_CLOCK_SKEW_EXCEEDED"},
+        {ERR_MESSAGE_EXPIRED,       "ERR_MESSAGE_EXPIRED"},
+        {ERR_NONCE_MISSING,         "ERR_NONCE_MISSING"},
+        {ERR_SIGNATURE_MISMATCH,    "ERR_SIGNATURE_MISMATCH"},
+        {ERR_PAYLOAD_INVALID,       "ERR_PAYLOAD_INVALID"},
+        {ERR_SRC_MISMATCH,          "ERR_SRC_MISMATCH"},
+        {ERR_MESSAGEID_INVALID,     "ERR_MESSAGEID_INVALID"},
+        {ERR_NONCE_INVALID,         "ERR_NONCE_INVALID"},
+        {ERR_SEENBY_INVALID,        "ERR_SEENBY_INVALID"},
+        {ERR_ID_INVALID,            "ERR_ID_INVALID"},
+        {ERR_ID_TYPE_MISMATCH,      "ERR_ID_TYPE_MISMATCH"},
+        {ERR_ROUTE_INVALID,         "ERR_ROUTE_INVALID"},
+        {ERR_ROUTE_UNAVAIL,         "ERR_ROUTE_UNAVAIL"},
+
+        // Protocol-level semantic errors
+        {ERR_NETWORK_MISMATCH,      "ERR_NETWORK_MISMATCH"},
+        {ERR_HELLO_TIMEOUT,         "ERR_HELLO_TIMEOUT"},
+        {ERR_CLIENT_AUTH_FAIL,      "ERR_CLIENT_AUTH_FAIL"},
+        {ERR_NODE_AUTH_FAIL,        "ERR_NODE_AUTH_FAIL"},
+        {ERR_TOO_MANY_NODES,        "ERR_TOO_MANY_NODES"},
+        {ERR_TOO_MANY_CLIENTS,      "ERR_TOO_MANY_CLIENTS"},
+        {ERR_UNEXPECTED_MSG_TYPE,   "ERR_UNEXPECTED_MSG_TYPE"},
+
+        // Submission and sync errors
+        {ERR_SUBMISSION_BAD_FORMAT,  "ERR_SUBMISSION_BAD_FORMAT"},
+        {ERR_SUBMISSION_UNKNOWN_KEY, "ERR_SUBMISSION_UNKNOWN_KEY"},
+        {ERR_SYNC_RANGE_INVALID,     "ERR_SYNC_RANGE_INVALID"},
+        {ERR_SYNC_UNAVAILABLE,       "ERR_SYNC_UNAVAILABLE"},
+
+        // Internal / resource errors
+        {ERR_INTERNAL,              "ERR_INTERNAL"},
+        {ERR_RATE_LIMITED,          "ERR_RATE_LIMITED"},
+        {ERR_SYNC_BUSY,             "ERR_SYNC_BUSY"},
+        {ERR_SYNC_DIVERGED,         "ERR_SYNC_DIVERGED"},
+        {ERR_BUCKET_FULL,           "ERR_BUCKET_FULL"},
+        {ERR_STORE_PAUSED,          "ERR_STORE_PAUSED"},
+    };
+
+    const auto it = names.find(err);
+    if (it != names.end())
+        return it->second;
+    return "ERR_UNKNOWN";
+}
+
 } // namespace dqvn

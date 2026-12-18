@@ -154,6 +154,13 @@ private:
 // which composes the canonical message with a detail string automatically.
 std::string protocol_error_message(int err);
 
+// Return the symbolic ERR_* token for `err` (e.g. "ERR_SUBMISSION_BAD_FORMAT"),
+// matching the constant names in ProtocolErrors.h and the table in protocol.md.
+// Returns "ERR_UNKNOWN" when `err` is not a known protocol error constant.
+// This is the token used in logs, while the numeric errorNum is what travels on
+// the wire.
+std::string protocol_error_name(int err);
+
 // ---------------------------------------------------------------------------
 // Handler failure classification
 // ---------------------------------------------------------------------------

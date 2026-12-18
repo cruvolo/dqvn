@@ -70,7 +70,7 @@ assert_store_defaults(const dqvn::config::Config& cfg)
     // default agrees with (CallsignPubKeyStore::kDefaultCapacity).
     CPPUNIT_ASSERT_EQUAL(128, cfg.node_callsign_pub_key_cache_size());
     CPPUNIT_ASSERT_EQUAL(20, cfg.node_pending_submission_timeout_sec());
-    CPPUNIT_ASSERT_EQUAL(30, cfg.client_submit_ack_timeout());
+    CPPUNIT_ASSERT_EQUAL(25, cfg.client_submit_ack_timeout());
 }
 
 // The same settings with every one overridden, as written by the setters and
@@ -1942,7 +1942,7 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
     CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(67108864), cleared.node_max_bucket_bytes());
     CPPUNIT_ASSERT_EQUAL(128, cleared.node_callsign_pub_key_cache_size());
     CPPUNIT_ASSERT_EQUAL(20, cleared.node_pending_submission_timeout_sec());
-    CPPUNIT_ASSERT_EQUAL(30, cleared.client_submit_ack_timeout());
+    CPPUNIT_ASSERT_EQUAL(25, cleared.client_submit_ack_timeout());
 }
 
 // A non-positive bound, a non-integer, or a wrong-typed directory is refused at

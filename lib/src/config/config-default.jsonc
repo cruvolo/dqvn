@@ -188,9 +188,9 @@
     // node.logDir above.
     "callsignKeyDir": "%%CONFIGDIR%%/callsignKeys",
 
-    // Seconds to wait for the acks to a submitted QSO before the client reports
-    // the submission failed.
-    "submitAckTimeout": 30
+    // Seconds to wait for acknowledgements to a submitted QSO before the
+    // client gives up waiting.
+    "submitAckTimeout": 25
   },
 
   "networks": [

@@ -440,8 +440,8 @@ namespace dqvn::config
         std::string client_callsign_key_dir() const;
         void set_client_callsign_key_dir(const std::string& dir);
 
-        // Seconds to wait for the acks to a submitted QSO before the client
-        // reports the submission failed.  Must be at least 1.
+        // Seconds to wait for acknowledgements to a submitted QSO before the
+        // client gives up waiting.  Must be at least 1.
         int client_submit_ack_timeout() const;
         void set_client_submit_ack_timeout(int seconds);
 

@@ -879,7 +879,7 @@ and the getters/setters follow the existing patterns:
  * `node.syncMaxBuckets` (512)
  * `node.quiesceTimeoutSec` (600)
  * `client.callsignKeyDir` (`%%CONFIGDIR%%/callsignKeys`)
- * `client.submitAckTimeout` (30)
+ * `client.submitAckTimeout` (25)
 
 The two compaction triggers of `docs/hash-storage.md` 16.5 landed with T16d
 rather than here, because only compaction reads them: `node.compactionThreshold`
@@ -1363,7 +1363,8 @@ submissions that use the slots.
 T30 -- M5 uses `submission` for a single QSO, per
 `docs/m5-decisions.md` DQ14: the command selects or generates the callsign key
 from `--mycall`, builds the three submissions, sends them, waits for ACKs for
-30 seconds (`client.submitAckTimeout`), and reports the result.  Reuse the
+25 seconds (`client.submitAckTimeout`; `--ack-timeout` overrides it for one run),
+and reports the result.  Reuse the
 existing client connection path (`test-connection` already discovers a peer,
 dials, and handles disconnects).  `--dry-run` prints the frames.  The local
 submission record and resume flow are per DQ11 and are the groundwork for the

@@ -1743,7 +1743,7 @@ Config::client_submit_ack_timeout() const
 {
     return document_["client"].value(
         "submitAckTimeout",
-        default_document()["client"].value("submitAckTimeout", 30));
+        default_document()["client"].value("submitAckTimeout", 25));
 }
 
 void
