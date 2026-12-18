@@ -490,7 +490,8 @@ SubmissionAckSuite::testRejectedSubmissionGetsErrorV1()
                        .find("matchHash") != std::string::npos);
 
     // The link is still up: a well-shaped submission naming a fingerprint the
-    // node has never seen is refused with ERR_SUBMISSION_UNKNOWN_KEY (208).
+    // node has never seen is queued (T44), not refused at once, and its ack
+    // arrives when the matching callsignSigningKey_v1 is published.
     const Ed25519KeyPair unknown_key = Ed25519KeyPair::generate();
     const SubmissionFrame unknown = make_submission_frame(
         unknown_key.fingerprint_wire(),
@@ -498,21 +499,22 @@ SubmissionAckSuite::testRejectedSubmissionGetsErrorV1()
         0, 0x41);
     client.send_all(unknown.wire);
 
-    const std::string unknown_line = client.recv_line(3000);
-    CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
-                         nlohmann::json::parse(unknown_line)
-                             .at("msgType")
-                             .get<std::string>());
-    const nlohmann::json unknown_error = decode_payload_json(unknown_line);
-    CPPUNIT_ASSERT_EQUAL(unknown.msg_id,
-                         unknown_error.at("inResponseTo").get<std::string>());
-    CPPUNIT_ASSERT_EQUAL(
-        static_cast<int>(dqvn::ERR_SUBMISSION_UNKNOWN_KEY),
-        unknown_error.at("errorNum").get<int>());
-    CPPUNIT_ASSERT(std::string(unknown_error.at("errorMsg").get<std::string>())
-                       .find("publicKeyFingerprint") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("the node refused a submission before its key arrived",
+                           !client.try_recv_line(300));
 
-    CPPUNIT_ASSERT_MESSAGE("the node answered a rejected frame twice",
+    publish_callsign_key(client, proc, unknown_key);
+
+    const std::string unknown_line = client.recv_line(3000);
+    const nlohmann::json unknown_header = nlohmann::json::parse(unknown_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("qsoSubmissionAck_v1"),
+                         unknown_header.at("msgType").get<std::string>());
+    const nlohmann::json unknown_ack = decode_payload_json(unknown_line);
+    CPPUNIT_ASSERT_EQUAL(unknown.msg_id,
+                         unknown_ack.at("inResponseTo").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("ACK"),
+                         unknown_ack.at("state").get<std::string>());
+
+    CPPUNIT_ASSERT_MESSAGE("the node sent an extra frame after the ack",
                            !client.try_recv_line(300));
 
     client.close();

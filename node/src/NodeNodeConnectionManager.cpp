@@ -800,6 +800,12 @@ NodeNodeConnectionManager::connection_for_id(const std::string& id) const
     return index_.find(id);
 }
 
+ConnectionHandle
+NodeNodeConnectionManager::connection_for_conn_id(uint64_t conn_id) const
+{
+    return index_.find_by_conn(conn_id);
+}
+
 void
 NodeNodeConnectionManager::drop_indexed_connection(uint64_t conn_id)
 {

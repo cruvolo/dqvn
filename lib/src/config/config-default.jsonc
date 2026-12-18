@@ -137,7 +137,13 @@
 
     // How many callsign signing keys the node keeps in memory (not disk)
     // 0 disables the cache
-    "callsignPubKeyCacheSize": 128
+    "callsignPubKeyCacheSize": 128,
+
+    // Seconds a qsoSubmission_v1 naming an unknown callsign signing key waits
+    // in the node's pending queue for callsignSigningKey_v1 before the client
+    // is answered ERR_SUBMISSION_UNKNOWN_KEY.  The queue holds at most 128
+    // frames and 4 MiB overall (64 frames and 1 MiB per fingerprint).
+    "pendingSubmissionTimeoutSec": 20
   },
 
   "client": {

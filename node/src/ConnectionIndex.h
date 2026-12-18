@@ -120,6 +120,23 @@ public:
         return it->second.handle;
     }
 
+    // The handle for the connection `conn_id`, or an empty handle when that
+    // connection is not established or was never indexed under an id.  This is
+    // the lookup for a reply that is sent later than the frame it answers (a
+    // queued qsoSubmission_v1 acknowledged after its callsign key arrives, T44):
+    // it resolves only the connection the frame arrived on, never a newer one
+    // that happens to present the same id.
+    ConnectionHandle find_by_conn(uint64_t conn_id) const
+    {
+        const auto conn_it = by_conn_.find(conn_id);
+        if (conn_it == by_conn_.end())
+            return ConnectionHandle();
+        const auto id_it = by_id_.find(conn_it->second);
+        if (id_it == by_id_.end() || id_it->second.conn_id != conn_id)
+            return ConnectionHandle();
+        return id_it->second.handle;
+    }
+
     // The number of indexed connections.
     std::size_t size() const
     {

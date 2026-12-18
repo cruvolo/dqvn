@@ -125,6 +125,14 @@ public:
     // connection; it is dropped as soon as the connection leaves `established`.
     ConnectionHandle connection_for_id(const std::string& id) const;
 
+    // The handle that sends on the established connection this node accepted
+    // with connection id `conn_id`, or an empty handle when that connection is
+    // no longer established or was never indexed under a peer id.  Used for a
+    // reply sent later than the frame it answers (the pending submission queue,
+    // T44), where the original connection -- not whichever connection currently
+    // presents the same id -- is the one the reply must leave by.
+    ConnectionHandle connection_for_conn_id(uint64_t conn_id) const;
+
     // Type for relaying broadcast messages to other peers.  The callback is
     // invoked from PeerConnection's established dispatch for messages that
     // the node should relay (qsoSubmission_v1, qsl_v1, callsignSigningKey_v1); the message has already been

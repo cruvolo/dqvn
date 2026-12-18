@@ -42,6 +42,7 @@
 #include "NodeNodeConnectionManager.h"
 #include "NodeState.h"
 #include "NodeStoreService.h"
+#include "PendingSubmissionQueue.h"
 #include "StoreControl.h"
 #include "TcpServer.h"
 
@@ -381,6 +382,170 @@ reply_error(const dqvn::node::TcpServer::ConnectionReply& reply,
     return reply.send_error(in_response_to, error_num, error_msg);
 }
 
+// Resolve a connection id to the established connection that carried it, on
+// either half of the node's connections.  Used by the pending submission queue
+// (T44) for a reply sent later than the frame it answers: the lookup names the
+// original connection and never a newer one that may present the same peer id.
+struct ConnectionLookup
+{
+    const dqvn::node::TcpServer* server = nullptr;
+    const dqvn::node::NodeNodeConnectionManager* outbound = nullptr;
+
+    dqvn::node::ConnectionHandle operator()(uint64_t conn_id) const
+    {
+        if (conn_id == 0)
+            return dqvn::node::ConnectionHandle();
+        if (server) {
+            dqvn::node::ConnectionHandle handle =
+                server->connection_for_conn_id(conn_id);
+            if (handle)
+                return handle;
+        }
+        if (outbound)
+            return outbound->connection_for_conn_id(conn_id);
+        return dqvn::node::ConnectionHandle();
+    }
+};
+
+// The error detail for ERR_SUBMISSION_UNKNOWN_KEY, the same wording the
+// submission path uses for a key it does not know, with an optional reason
+// appended for a queued frame that expired or was evicted (T44).
+std::string
+unknown_key_detail(const std::string& fingerprint, const char* reason = nullptr)
+{
+    std::string detail = "qsoSubmission_v1: publicKeyFingerprint \""
+        + fingerprint
+        + "\" names no callsign signing key known to this node";
+    if (reason != nullptr)
+        detail += std::string(" (") + reason + ")";
+    return detail;
+}
+
+// A reply surface for a queued submission re-activated after its callsign
+// signing key arrives (T44).  It sends the reply over the same connection the
+// original frame arrived on -- looked up by its connection id -- along the
+// return route reversed from the frame's seenBy, exactly as the connection's
+// EstablishedMessageHandler::Reply would have done while the frame was fresh.
+// When the connection has gone, the lookup is empty and the ack or error is
+// dropped and logged, the same guard T26 applies to a dead connection.
+class QueuedReplySender
+{
+public:
+    QueuedReplySender(const dqvn::node::NodeState& node,
+                      const dqvn::Message& original,
+                      uint64_t conn_id,
+                      const ConnectionLookup& lookup)
+        : node_(node)
+        , original_(original)
+        , conn_id_(conn_id)
+        , lookup_(lookup)
+    {
+    }
+
+    dqvn::node::TcpServer::ConnectionReply reply()
+    {
+        dqvn::node::TcpServer::ConnectionReply surface;
+        surface.send_routed = std::bind(&QueuedReplySender::send_routed_payload,
+                                        this, std::placeholders::_1,
+                                        std::placeholders::_2);
+        surface.send_routed_error =
+            std::bind(&QueuedReplySender::send_routed_error, this,
+                      std::placeholders::_1, std::placeholders::_2,
+                      std::placeholders::_3);
+        return surface;
+    }
+
+    bool send_routed_payload(const dqvn::Message& /*received*/,
+                             std::unique_ptr<dqvn::MsgPayload> payload)
+    {
+        return send_payload(std::move(payload));
+    }
+
+    bool send_routed_error(const dqvn::Message& /*received*/,
+                           int error_num,
+                           const std::string& error_msg)
+    {
+        if (dqvn::is_reply_message_type(original_.header().msgType)) {
+            Log::warn() << "connection " << conn_id_ << ": not answering "
+                        << original_.header().msgType << " "
+                        << original_.header().msgId << " with error "
+                        << error_num
+                        << ": an error_v1 is never answered with an error_v1";
+            return false;
+        }
+        auto payload = std::make_unique<dqvn::ErrorPayload>();
+        payload->origin = node_.id();
+        payload->inResponseTo = dqvn::is_valid_msg_id(original_.header().msgId)
+            ? original_.header().msgId
+            : std::string();
+        payload->errorNum = error_num;
+        payload->errorMsg = dqvn::sanitize_utf8(error_msg);
+        return send_payload(std::move(payload));
+    }
+
+private:
+    bool send_payload(std::unique_ptr<dqvn::MsgPayload> payload)
+    {
+        if (!payload) {
+            Log::error() << "connection " << conn_id_
+                         << ": cannot send a null reply for queued "
+                            "qsoSubmission_v1 "
+                         << original_.header().msgId;
+            return false;
+        }
+        const dqvn::node::ConnectionHandle handle = lookup_(conn_id_);
+        if (!handle) {
+            Log::warn() << "connection " << conn_id_
+                        << ": queued qsoSubmission_v1 "
+                        << original_.header().msgId << " from "
+                        << original_.header().src
+                        << " cannot be answered: the connection is gone";
+            return false;
+        }
+
+        // Same return route the established handler builds: the frame's seenBy
+        // reversed with this node dropped from the head.
+        dqvn::Message stamped = original_;
+        stamped.header_mutable().seenBy.push_back(node_.id());
+        const dqvn::Message::ReturnRoute route =
+            dqvn::Message::build_return_route(stamped, node_.id());
+        if (!route) {
+            Log::error() << "connection " << conn_id_
+                         << ": cannot route a reply for queued qsoSubmission_v1 "
+                         << original_.header().msgId << " from "
+                         << original_.header().src
+                         << ": no return route can be built from seenBy";
+            return false;
+        }
+
+        try {
+            const auto now = dqvn::now();
+            dqvn::Message response(std::move(payload), node_, route.dest,
+                                   now + 30, route.hops);
+            handle(response);
+            Log::info() << "connection " << conn_id_ << ": sending "
+                        << response.header().msgType << " "
+                        << response.header().msgId << " to " << route.dest
+                        << " via " << route.hops.front()
+                        << " for queued qsoSubmission_v1 "
+                        << original_.header().msgId;
+            return true;
+        } catch (const std::exception& e) {
+            Log::error() << "connection " << conn_id_
+                         << ": failed to send a reply for queued "
+                            "qsoSubmission_v1 "
+                         << original_.header().msgId << ": "
+                         << dqvn::sanitize_log_text(e.what());
+            return false;
+        }
+    }
+
+    const dqvn::node::NodeState& node_;
+    const dqvn::Message& original_;
+    uint64_t conn_id_;
+    const ConnectionLookup& lookup_;
+};
+
 // The node's handling of a callsignSigningKey_v1: the key a station signs its
 // QSO submissions with, which it publishes ahead of the batch that references it
 // (T45, gh issue #38).
@@ -493,6 +658,7 @@ struct SubmissionVerdict
         kStored,       // the record was handed to the store
         kUpdated,      // the same entry id was stored with an older time register
         kDuplicate,    // a record for this (matchHash, revision, fingerprint) is held
+        kQueued,       // held pending its unknown callsign signing key (T44)
         kRefused,      // this node refused the frame: see error_num and detail
         kOtherShard,   // outside this node's shard: relayed, not stored, not acked
     };
@@ -535,6 +701,8 @@ submission_result_name(SubmissionVerdict::Result result)
         return "stored, replacing an older copy";
     case SubmissionVerdict::Result::kDuplicate:
         return "already held";
+    case SubmissionVerdict::Result::kQueued:
+        return "queued, awaiting callsign signing key";
     case SubmissionVerdict::Result::kRefused:
         return "refused";
     case SubmissionVerdict::Result::kOtherShard:
@@ -574,6 +742,7 @@ submission_result_name(SubmissionVerdict::Result result)
 SubmissionVerdict
 handle_qso_submission(dqvn::HashTree& store,
                       dqvn::CallsignPubKeyStore& callsign_keys,
+                      dqvn::node::PendingSubmissionQueue* pending,
                       uint64_t conn_id,
                       bool from_client,
                       const dqvn::Message& msg)
@@ -601,22 +770,6 @@ handle_qso_submission(dqvn::HashTree& store,
         return verdict;
     }
 
-    // The key's presence is the one check only the receiver can make, and the
-    // only rule left once the shape is right: a fingerprint that is not a
-    // fingerprint has already been refused above, so the store is only ever
-    // asked about a well-formed one.  The refusal wording is the helper's,
-    // repeated because the check is asked on its own.
-    if (!callsign_keys.has(payload.publicKeyFingerprint)) {
-        verdict.error_num = dqvn::ERR_SUBMISSION_UNKNOWN_KEY;
-        verdict.detail = "qsoSubmission_v1: publicKeyFingerprint \""
-            + payload.publicKeyFingerprint
-            + "\" names no callsign signing key known to this node";
-        Log::warn() << "connection " << conn_id << ": refused qsoSubmission_v1 "
-                    << msg.header().msgId << " from " << msg.header().src << ": "
-                    << dqvn::sanitize_log_text(verdict.detail);
-        return verdict;
-    }
-
     // The record the frame carries, in the form the store hashes (6.1).  The
     // structural check above decodes every field this is built from, so a
     // failure here is a defect rather than peer input; it is contained rather
@@ -638,7 +791,8 @@ handle_qso_submission(dqvn::HashTree& store,
     // is in the clear, so this is a 16-bit comparison rather than a hidden-field
     // problem.  A submission this node does not serve is relayed by the
     // connection that received it, before this handler ran, and is neither
-    // stored nor acked here.
+    // stored nor acked here.  This rule runs before the key check so a node
+    // outside the shard never queues or answers a frame it is only handing on.
     const uint16_t bucket = dqvn::HashTree::bucket_of(entry.match_hash);
     const dqvn::HashTree::ShardMask shard = store.shard();
     if (!shard.contains(bucket)) {
@@ -648,6 +802,73 @@ handle_qso_submission(dqvn::HashTree& store,
                      << " is in bucket " << bucket_text(bucket)
                      << ", outside the shard this node serves (" << shard_text(shard)
                      << "); relayed, not stored";
+        return verdict;
+    }
+
+    // The key's presence is the one check only the receiver can make, and the
+    // only rule left once the shape is right: a fingerprint that is not a
+    // fingerprint has already been refused above, so the store is only ever
+    // asked about a well-formed one.  A key that is not known yet queues the
+    // frame (T44) instead of refusing it at once: the callsignSigningKey_v1
+    // that publishes it may still arrive, perhaps by another path, and the
+    // frame is re-activated when it does.  Only an entry that expires or is
+    // evicted by a queue cap is answered ERR_SUBMISSION_UNKNOWN_KEY.
+    if (!callsign_keys.has(payload.publicKeyFingerprint)) {
+        if (pending == nullptr) {
+            verdict.error_num = dqvn::ERR_SUBMISSION_UNKNOWN_KEY;
+            verdict.detail = unknown_key_detail(payload.publicKeyFingerprint);
+            Log::warn() << "connection " << conn_id << ": refused qsoSubmission_v1 "
+                        << msg.header().msgId << " from " << msg.header().src << ": "
+                        << dqvn::sanitize_log_text(verdict.detail);
+            return verdict;
+        }
+
+        std::size_t frame_bytes = 0;
+        try {
+            frame_bytes = msg.serialize().size();
+        } catch (const std::exception& e) {
+            verdict.error_num = dqvn::ERR_INTERNAL;
+            verdict.detail = "the submission could not be queued";
+            Log::error() << "connection " << conn_id << ": cannot size qsoSubmission_v1 "
+                         << msg.header().msgId << " for the pending queue: "
+                         << dqvn::sanitize_log_text(e.what());
+            return verdict;
+        }
+        const std::string dedup_key =
+            dqvn::node::PendingSubmissionQueue::dedup_key(
+                payload.publicKeyFingerprint, payload.matchHash, payload.revision);
+        dqvn::node::QueuedSubmission queued{
+            msg, conn_id, from_client, payload.publicKeyFingerprint, dedup_key,
+            frame_bytes};
+        const dqvn::node::PendingSubmissionQueue::EnqueueResult queued_result =
+            pending->enqueue(std::move(queued));
+        if (queued_result
+            == dqvn::node::PendingSubmissionQueue::EnqueueResult::kDuplicate) {
+            verdict.result = SubmissionVerdict::Result::kQueued;
+            Log::debug() << "connection " << conn_id << ": qsoSubmission_v1 "
+                         << msg.header().msgId << " from " << msg.header().src
+                         << " repeats a queued (matchHash, revision, fingerprint); "
+                            "not queued twice";
+            return verdict;
+        }
+        if (queued_result
+            == dqvn::node::PendingSubmissionQueue::EnqueueResult::kRejected) {
+            verdict.error_num = dqvn::ERR_SUBMISSION_UNKNOWN_KEY;
+            verdict.detail = unknown_key_detail(payload.publicKeyFingerprint,
+                                                "queued submission exceeds queue bounds");
+            Log::warn() << "connection " << conn_id << ": refused qsoSubmission_v1 "
+                        << msg.header().msgId << " from " << msg.header().src << ": "
+                        << dqvn::sanitize_log_text(verdict.detail);
+            return verdict;
+        }
+        verdict.result = SubmissionVerdict::Result::kQueued;
+        Log::info() << "connection " << conn_id << ": queued qsoSubmission_v1 "
+                    << msg.header().msgId << " from " << msg.header().src
+                    << (from_client ? " (client)" : " (node peer)")
+                    << " naming unknown callsign signing key "
+                    << payload.publicKeyFingerprint << " in bucket "
+                    << bucket_text(bucket) << " (revision " << entry.revision
+                    << "); " << pending->size() << " frame(s) pending";
         return verdict;
     }
 
@@ -829,7 +1050,8 @@ answer_qso_submission(const SubmissionVerdict& verdict,
                       uint64_t conn_id,
                       const dqvn::node::TcpServer::ConnectionReply& reply)
 {
-    if (verdict.result == SubmissionVerdict::Result::kOtherShard)
+    if (verdict.result == SubmissionVerdict::Result::kOtherShard
+        || verdict.result == SubmissionVerdict::Result::kQueued)
         return;
 
     const std::string& client_id = msg.header().src;
@@ -891,6 +1113,79 @@ answer_qso_submission(const SubmissionVerdict& verdict,
     }
 }
 
+// A queued submission whose key never arrived, or that a queue cap pushed out
+// (T44): answer its originator ERR_SUBMISSION_UNKNOWN_KEY over the connection
+// it arrived on, along the return route, or drop the error when that connection
+// has gone.  The detail carries the reason the wait ended, so the client can
+// tell a timeout from a queue bound.
+void
+notify_expired_queued_submission(dqvn::node::NodeState& node,
+                                 const ConnectionLookup& lookup,
+                                 const dqvn::node::QueuedSubmission& entry,
+                                 const std::string& reason)
+{
+    QueuedReplySender sender(node, entry.message, entry.conn_id, lookup);
+    const std::string detail =
+        unknown_key_detail(entry.fingerprint, reason.c_str());
+    Log::warn() << "connection " << entry.conn_id << ": queued qsoSubmission_v1 "
+                << entry.message.header().msgId << " from "
+                << entry.message.header().src << " for callsign signing key "
+                << entry.fingerprint << " " << reason
+                << "; answering error_v1 (err="
+                << dqvn::ERR_SUBMISSION_UNKNOWN_KEY << ")";
+    if (!sender.send_routed_error(entry.message, dqvn::ERR_SUBMISSION_UNKNOWN_KEY,
+                                  detail)) {
+        Log::warn() << "connection " << entry.conn_id << ": could not send "
+                       "error_v1 (err="
+                    << dqvn::ERR_SUBMISSION_UNKNOWN_KEY
+                    << ") for queued qsoSubmission_v1 "
+                    << entry.message.header().msgId << " to "
+                    << entry.message.header().src << "; dropped";
+    }
+}
+
+// A callsign signing key was stored: take every queued submission naming its
+// fingerprint and run it through the normal submission path, as if the frame
+// had just arrived (T44).  The reply is sent over the connection it originally
+// came on when that connection is still there, and dropped otherwise; the
+// record itself is still validated and stored either way.
+void
+drain_pending_submissions(dqvn::node::NodeState& node,
+                          dqvn::CallsignPubKeyStore& callsign_keys,
+                          dqvn::HashTree& store,
+                          dqvn::node::PendingSubmissionQueue& pending,
+                          const ConnectionLookup& lookup,
+                          const std::string& fingerprint)
+{
+    const std::vector<dqvn::node::QueuedSubmission> waiting =
+        pending.take_for_fingerprint(fingerprint);
+    if (waiting.empty())
+        return;
+    Log::info() << "callsign signing key " << fingerprint << " arrived; "
+                << "re-activating " << waiting.size()
+                << " queued qsoSubmission_v1 frame(s)";
+    for (const dqvn::node::QueuedSubmission& entry : waiting) {
+        try {
+            Log::info() << "connection " << entry.conn_id
+                        << ": re-activating queued qsoSubmission_v1 "
+                        << entry.message.header().msgId << " from "
+                        << entry.message.header().src << " for callsign signing key "
+                        << fingerprint;
+            QueuedReplySender sender(node, entry.message, entry.conn_id, lookup);
+            const dqvn::node::TcpServer::ConnectionReply reply = sender.reply();
+            const SubmissionVerdict verdict = handle_qso_submission(
+                store, callsign_keys, &pending, entry.conn_id, entry.from_client,
+                entry.message);
+            answer_qso_submission(verdict, entry.message, entry.conn_id, reply);
+        } catch (const std::exception& e) {
+            Log::error() << "connection " << entry.conn_id
+                         << ": failed to re-activate queued qsoSubmission_v1 "
+                         << entry.message.header().msgId << ": "
+                         << dqvn::sanitize_log_text(e.what());
+        }
+    }
+}
+
 // The node's application-message handler: the messages whose meaning belongs to
 // the node rather than to the connection (gh issue #36, T43).  The connection
 // has already validated the frame, applied the by-kind rules, recorded it and
@@ -928,6 +1223,7 @@ void
 handle_application_message(dqvn::node::NodeState& node,
                            dqvn::CallsignPubKeyStore& callsign_keys,
                            dqvn::HashTree& store,
+                           dqvn::node::PendingSubmissionQueue& pending,
                            uint64_t conn_id,
                            const dqvn::Message& msg,
                            const dqvn::node::TcpServer::ConnectionReply& reply)
@@ -954,7 +1250,8 @@ handle_application_message(dqvn::node::NodeState& node,
         // error_v1, and a submission for another shard is answered by nobody
         // here (DQ17).
         const SubmissionVerdict verdict =
-            handle_qso_submission(store, callsign_keys, conn_id, from_client, msg);
+            handle_qso_submission(store, callsign_keys, &pending, conn_id,
+                                  from_client, msg);
         answer_qso_submission(verdict, msg, conn_id, reply);
         return;
     }
@@ -1807,6 +2104,34 @@ main(int argc, char* argv[])
         server.set_forward_callback(forward_handler);
         outbound_mgr.set_forward_callback(forward_handler);
 
+        // The pending submission queue (T44, gh issue #37): a qsoSubmission_v1
+        // naming a callsign signing key this node does not know waits here for
+        // callsignSigningKey_v1 to publish it, and is then re-activated through
+        // the normal submission path.  The queue is bounded in frames, bytes
+        // and time; its eviction callback answers an entry a cap or timeout
+        // ended with ERR_SUBMISSION_UNKNOWN_KEY over the connection it arrived
+        // on, when that connection is still established.
+        ConnectionLookup connection_lookup;
+        connection_lookup.server = &server;
+        connection_lookup.outbound = &outbound_mgr;
+        dqvn::node::PendingSubmissionQueue pending_submissions(
+            io, std::chrono::seconds(cfg.node_pending_submission_timeout_sec()),
+            std::bind(&notify_expired_queued_submission, std::ref(*node_state),
+                      std::cref(connection_lookup), std::placeholders::_1,
+                      std::placeholders::_2));
+        // The key store's change notification (T45) is what drains the queue:
+        // add() fires it with the key in memory and on disk, so the queued
+        // submissions can validate against it at once.
+        callsign_keys.set_key_added_callback(
+            std::bind(&drain_pending_submissions, std::ref(*node_state),
+                      std::ref(callsign_keys), std::ref(*submission_store),
+                      std::ref(pending_submissions), std::cref(connection_lookup),
+                      std::placeholders::_1));
+        Log::info() << "pending submission queue: up to "
+                    << dqvn::node::PendingSubmissionQueue::kMaxFrames
+                    << " frames, timeout " << pending_submissions.timeout().count()
+                    << "s";
+
         // Install the node's application-message handler on both halves of the
         // node's connections: the connections it accepts and the ones it dials.
         // The connection carries such a message and relays it when it is a
@@ -1821,6 +2146,7 @@ main(int argc, char* argv[])
         server.set_message_handler(
             std::bind(handle_application_message, std::ref(*node_state),
                       std::ref(callsign_keys), std::ref(*submission_store),
+                      std::ref(pending_submissions),
                       std::placeholders::_1, std::placeholders::_2,
                       std::placeholders::_3));
         // A connection this node dialed supplies the same reply surface from
@@ -1830,6 +2156,7 @@ main(int argc, char* argv[])
         outbound_mgr.set_message_handler(
             std::bind(handle_application_message, std::ref(*node_state),
                       std::ref(callsign_keys), std::ref(*submission_store),
+                      std::ref(pending_submissions),
                       std::placeholders::_1, std::placeholders::_2,
                       std::placeholders::_3));
 

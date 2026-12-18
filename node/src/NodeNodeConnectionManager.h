@@ -155,6 +155,13 @@ namespace dqvn::node
         // forwarding target, and the entry is dropped when the connection ends.
         ConnectionHandle connection_for_id(const std::string& id) const;
 
+        // The handle that sends on the established connection this node dialed
+        // with connection id `conn_id`, or an empty handle when that connection
+        // is no longer established or was never indexed under a peer id.  The
+        // dialed half of TcpServer::connection_for_conn_id(), used for a reply
+        // sent later than the frame it answers (T44).
+        ConnectionHandle connection_for_conn_id(uint64_t conn_id) const;
+
     private:
         // One tracked outbound connection handle.
         struct OutboundHandle {

@@ -341,6 +341,12 @@ namespace dqvn::config
         int node_callsign_pub_key_cache_size() const;
         void set_node_callsign_pub_key_cache_size(int count);
 
+        // Seconds a qsoSubmission_v1 naming an unknown callsign signing key is
+        // held in the node's pending queue before the submitting client is
+        // answered ERR_SUBMISSION_UNKNOWN_KEY.  Must be at least 1.
+        int node_pending_submission_timeout_sec() const;
+        void set_node_pending_submission_timeout_sec(int seconds);
+
         // Node comment, with %%CALLSIGN%% not yet expanded.
         std::string node_comment_raw() const;
         // Node comment with %%CALLSIGN%% replaced by the configured callsign,

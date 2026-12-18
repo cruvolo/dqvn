@@ -69,6 +69,7 @@ assert_store_defaults(const dqvn::config::Config& cfg)
     // The callsign signing key cache: 128 keys, the bound the store's own
     // default agrees with (CallsignPubKeyStore::kDefaultCapacity).
     CPPUNIT_ASSERT_EQUAL(128, cfg.node_callsign_pub_key_cache_size());
+    CPPUNIT_ASSERT_EQUAL(20, cfg.node_pending_submission_timeout_sec());
     CPPUNIT_ASSERT_EQUAL(30, cfg.client_submit_ack_timeout());
 }
 
@@ -97,6 +98,7 @@ assert_store_overrides(const dqvn::config::Config& cfg)
     CPPUNIT_ASSERT_EQUAL(8, cfg.node_sync_max_buckets());
     CPPUNIT_ASSERT_EQUAL(30, cfg.node_quiesce_timeout_sec());
     CPPUNIT_ASSERT_EQUAL(64, cfg.node_callsign_pub_key_cache_size());
+    CPPUNIT_ASSERT_EQUAL(45, cfg.node_pending_submission_timeout_sec());
     CPPUNIT_ASSERT_EQUAL(std::string("/home/op/keys"), cfg.client_callsign_key_dir());
     CPPUNIT_ASSERT_EQUAL(90, cfg.client_submit_ack_timeout());
 }
@@ -1888,6 +1890,7 @@ ConfigSuite::testStoreSettingsRoundTrip()
     cfg.set_node_sync_max_buckets(8);
     cfg.set_node_quiesce_timeout_sec(30);
     cfg.set_node_callsign_pub_key_cache_size(64);
+    cfg.set_node_pending_submission_timeout_sec(45);
     cfg.set_client_callsign_key_dir("/home/op/keys");
     cfg.set_client_submit_ack_timeout(90);
 
@@ -1929,7 +1932,8 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
         "{ \"network\": \"test\","
         "  \"node\": { \"treeCacheMiB\": null, \"syncMaxBuckets\": null,"
         "              \"compactionThreshold\": null, \"maxBucketBytes\": null,"
-        "              \"callsignPubKeyCacheSize\": null },"
+        "              \"callsignPubKeyCacheSize\": null,"
+        "              \"pendingSubmissionTimeoutSec\": null },"
         "  \"client\": { \"submitAckTimeout\": null } }");
     dqvn::config::Config cleared(path.string());
     CPPUNIT_ASSERT_EQUAL(8, cleared.node_tree_cache_mib());
@@ -1937,6 +1941,7 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
     CPPUNIT_ASSERT_EQUAL(20, cleared.node_compaction_threshold());
     CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(67108864), cleared.node_max_bucket_bytes());
     CPPUNIT_ASSERT_EQUAL(128, cleared.node_callsign_pub_key_cache_size());
+    CPPUNIT_ASSERT_EQUAL(20, cleared.node_pending_submission_timeout_sec());
     CPPUNIT_ASSERT_EQUAL(30, cleared.client_submit_ack_timeout());
 }
 
@@ -1995,6 +2000,10 @@ ConfigSuite::testStoreSettingsInvalid()
           "{ \"network\": \"test\", \"node\": { \"callsignPubKeyCacheSize\": -1 } }" },
         { "bad-callsign-key-cache-string.jsonc",
           "{ \"network\": \"test\", \"node\": { \"callsignPubKeyCacheSize\": \"128\" } }" },
+        { "bad-pending-submission-timeout-zero.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"pendingSubmissionTimeoutSec\": 0 } }" },
+        { "bad-pending-submission-timeout-string.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"pendingSubmissionTimeoutSec\": \"60\" } }" },
         { "bad-submit-ack-timeout.jsonc",
           "{ \"network\": \"test\", \"client\": { \"submitAckTimeout\": 0 } }" },
         { "bad-submissions-dir-type.jsonc",
@@ -2022,7 +2031,8 @@ ConfigSuite::testStoreSettingsInvalid()
         "              \"storeMaxMiB\": 1, \"syncInterval\": 1,"
         "              \"syncMaxRecords\": 1, \"syncMaxBytes\": 1,"
         "              \"syncMaxBuckets\": 1, \"quiesceTimeoutSec\": 1,"
-        "              \"callsignPubKeyCacheSize\": 0 },"
+        "              \"callsignPubKeyCacheSize\": 0,"
+        "              \"pendingSubmissionTimeoutSec\": 1 },"
         "  \"client\": { \"submitAckTimeout\": 1 } }");
     const dqvn::config::Config minimal(path.string());
     CPPUNIT_ASSERT_EQUAL(1, minimal.node_tree_cache_mib());
@@ -2033,5 +2043,6 @@ ConfigSuite::testStoreSettingsInvalid()
     // 0 is legal for the key cache: it turns the in-memory cache off and leaves
     // every lookup to the files.
     CPPUNIT_ASSERT_EQUAL(0, minimal.node_callsign_pub_key_cache_size());
+    CPPUNIT_ASSERT_EQUAL(1, minimal.node_pending_submission_timeout_sec());
     CPPUNIT_ASSERT_EQUAL(1, minimal.client_submit_ack_timeout());
 }

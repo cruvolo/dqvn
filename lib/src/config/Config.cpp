@@ -1454,6 +1454,20 @@ Config::set_node_callsign_pub_key_cache_size(int count)
     document_["node"]["callsignPubKeyCacheSize"] = count;
 }
 
+int
+Config::node_pending_submission_timeout_sec() const
+{
+    return document_["node"].value(
+        "pendingSubmissionTimeoutSec",
+        default_document()["node"].value("pendingSubmissionTimeoutSec", 20));
+}
+
+void
+Config::set_node_pending_submission_timeout_sec(int seconds)
+{
+    document_["node"]["pendingSubmissionTimeoutSec"] = seconds;
+}
+
 std::string
 Config::node_comment_raw() const
 {
@@ -2322,6 +2336,9 @@ Config::validate() const
     require_integer_at_least(node, "callsignPubKeyCacheSize", 0,
                              "node.callsignPubKeyCacheSize",
                              "must be a non-negative integer");
+    require_integer_at_least(node, "pendingSubmissionTimeoutSec", 1,
+                             "node.pendingSubmissionTimeoutSec",
+                             "must be a positive number of seconds");
 
     const nlohmann::json& client = document_["client"];
     if (client.contains("assumePort") && !client["assumePort"].is_number_integer())

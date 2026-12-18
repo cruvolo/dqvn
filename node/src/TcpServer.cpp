@@ -335,6 +335,12 @@ TcpServer::connection_for_id(const std::string& id) const
     return index_->find(id);
 }
 
+ConnectionHandle
+TcpServer::connection_for_conn_id(uint64_t conn_id) const
+{
+    return index_->find_by_conn(conn_id);
+}
+
 void
 TcpServer::set_relay_callback(RelayCallback cb)
 {
