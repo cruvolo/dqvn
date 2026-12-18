@@ -380,7 +380,15 @@ SubmissionAckSuite::testDuplicateSubmissionGetsDuplicateNack()
     CPPUNIT_ASSERT_EQUAL(0, duplicate_ack.at("highestRevision").get<int>());
     CPPUNIT_ASSERT_EQUAL(first_stored_at,
                          duplicate_ack.at("storedAt").get<int64_t>());
-    CPPUNIT_ASSERT(proc.wait_for_output("already held", 3000));
+    // The node log line depends on whether this second frame fell in the same
+    // second as the first: an equal or older issuedAt is the store's kDuplicate
+    // ("already held"), while crossing a one-second boundary advances the time
+    // register (kUpdated, "stored, replacing an older copy").  Both are
+    // answered NACK/Duplicate; testRetimedRepeatGetsDuplicateNack covers the
+    // latter deterministically.
+    const bool logged = proc.wait_for_output("already held", 1000)
+                        || proc.wait_for_output("stored, replacing an older copy", 3000);
+    CPPUNIT_ASSERT_MESSAGE("the duplicate outcome was not logged", logged);
 
     CPPUNIT_ASSERT_MESSAGE("the node sent an extra frame after the NACK",
                            !client.try_recv_line(300));
