@@ -656,7 +656,7 @@ struct SubmissionVerdict
     enum class Result
     {
         kStored,       // the record was handed to the store
-        kUpdated,      // the same entry id was stored with an older time register
+        kUpdated,      // the same entry id was re-framed with a later time register
         kDuplicate,    // a record for this (matchHash, revision, fingerprint) is held
         kQueued,       // held pending its unknown callsign signing key (T44)
         kRefused,      // this node refused the frame: see error_num and detail
@@ -671,9 +671,12 @@ struct SubmissionVerdict
     int error_num = 0;
     std::string detail;
 
-    // When kDuplicate: the highest revision already stored for the submission's
-    // (matchHash, publicKeyFingerprint) pair, which is the revision a further
-    // submission must exceed to be accepted (DQ2).
+    // When kDuplicate or kUpdated: the highest revision already stored for the
+    // submission's (matchHash, publicKeyFingerprint) pair, which is the revision
+    // a further submission must exceed to be accepted (DQ2).  Both results are
+    // answered with NACK/Duplicate: a re-framing of a record the node already
+    // holds is a repeat for the client, even when the store advanced the time
+    // register to the later signed issuedAt.
     int highest_revision = 0;
 
     // When kStored, kUpdated or kDuplicate: this node's own receipt time for
@@ -879,8 +882,10 @@ handle_qso_submission(dqvn::HashTree& store,
     // be stored as a second record.  The local submission path refuses that
     // instead, which is the client's signal to bump the revision (DQ2, DQ11).
     // A re-send of the record itself is not refused here: the store's time
-    // register decides it, so a later reframing replaces the stored copy and an
-    // equal or older one is the duplicate the ack reports (9.4, 9.5).
+    // register decides whether it replaces the stored copy (a later issuedAt)
+    // or leaves the copy as it is (an equal or older one), and either way the
+    // record was already held, so the ack reports it as NACK/Duplicate (9.4,
+    // 9.5).
     const dqvn::HashTree::LookupResult held = store.lookup(entry.match_hash);
     if (held.damaged_bucket) {
         // The bucket cannot be trusted, so this node cannot tell whether it
@@ -980,7 +985,13 @@ handle_qso_submission(dqvn::HashTree& store,
     case dqvn::HashTree::InsertOutcome::kUpdated:
         // The same award, framed later: the stored copy became this one, and
         // the store kept the receipt time it first recorded for the id (9.4).
+        // The record was already held, so the client is answered NACK/Duplicate
+        // just as for an equal or older repeat (DQ2): a second run with the
+        // same submission parameters must not look like a new acceptance.
         verdict.result = SubmissionVerdict::Result::kUpdated;
+        verdict.highest_revision = highest_revision >= 0
+            ? highest_revision
+            : static_cast<int>(entry.revision);
         if (outcome.stored_at != 0)
             verdict.stored_at = static_cast<int64_t>(outcome.stored_at);
         else
@@ -1068,8 +1079,12 @@ answer_qso_submission(const SubmissionVerdict& verdict,
         return;
     }
 
+    // Both a repeat with an equal or older time register (kDuplicate) and one
+    // whose newer issuedAt advanced the store's time register (kUpdated) name a
+    // record the node already held, so both are NACK/Duplicate (DQ2).
     const bool duplicate =
-        verdict.result == SubmissionVerdict::Result::kDuplicate;
+        verdict.result == SubmissionVerdict::Result::kDuplicate
+        || verdict.result == SubmissionVerdict::Result::kUpdated;
     const char* const state = duplicate ? "NACK" : "ACK";
     const char* const status = duplicate ? "Duplicate" : "Success";
 

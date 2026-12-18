@@ -16,10 +16,12 @@
 
 #include "test_node_common.h"
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <Base64.h>
@@ -254,6 +256,7 @@ class SubmissionAckSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(SubmissionAckSuite);
     CPPUNIT_TEST(testAcceptedSubmissionGetsSuccessAck);
     CPPUNIT_TEST(testDuplicateSubmissionGetsDuplicateNack);
+    CPPUNIT_TEST(testRetimedRepeatGetsDuplicateNack);
     CPPUNIT_TEST(testReframedRevisionGetsDuplicateNack);
     CPPUNIT_TEST(testRejectedSubmissionGetsErrorV1);
     CPPUNIT_TEST(testRelayedSubmissionOverInboundNodeLinkIsAcked);
@@ -263,6 +266,7 @@ class SubmissionAckSuite : public CppUnit::TestFixture
 public:
     void testAcceptedSubmissionGetsSuccessAck();
     void testDuplicateSubmissionGetsDuplicateNack();
+    void testRetimedRepeatGetsDuplicateNack();
     void testReframedRevisionGetsDuplicateNack();
     void testRejectedSubmissionGetsErrorV1();
     void testRelayedSubmissionOverInboundNodeLinkIsAcked();
@@ -377,6 +381,70 @@ SubmissionAckSuite::testDuplicateSubmissionGetsDuplicateNack()
     CPPUNIT_ASSERT_EQUAL(first_stored_at,
                          duplicate_ack.at("storedAt").get<int64_t>());
     CPPUNIT_ASSERT(proc.wait_for_output("already held", 3000));
+
+    CPPUNIT_ASSERT_MESSAGE("the node sent an extra frame after the NACK",
+                           !client.try_recv_line(300));
+
+    client.close();
+    proc.stop(2000);
+}
+
+// A repeat that signs a later issuedAt (the same submission run again in a
+// later second) advances the store's time register for the entry, but the
+// record was already held: the client still gets NACK/Duplicate with the
+// original receipt time, not an ACK/Success that would look like a new
+// acceptance.
+void
+SubmissionAckSuite::testRetimedRepeatGetsDuplicateNack()
+{
+    TempConfigHome home;
+    NodeProcess proc = start_node(home);
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        " port " + std::to_string(kTestPort), 3000));
+
+    TcpClient client(AF_INET, kTestPort);
+    const std::string node_id = join_client(client, proc);
+
+    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    publish_callsign_key(client, proc, signing_key);
+
+    const std::vector<uint8_t> hash = match_hash_for_bucket(0x0342);
+    const SubmissionFrame first = make_submission_frame(
+        signing_key.fingerprint_wire(), hash, 0, 0x40);
+    client.send_all(first.wire);
+    const std::string first_line = client.recv_line(3000);
+    check_ack_header(nlohmann::json::parse(first_line), node_id, kTestClientId);
+    const nlohmann::json first_ack = decode_payload_json(first_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("ACK"),
+                         first_ack.at("state").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("Success"),
+                         first_ack.at("status").get<std::string>());
+    const int64_t first_stored_at = first_ack.at("storedAt").get<int64_t>();
+
+    // Cross a one-second boundary so the second frame's signed issuedAt is
+    // strictly greater than the first's, reaching the store's kUpdated path.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    const SubmissionFrame second = make_submission_frame(
+        signing_key.fingerprint_wire(), hash, 0, 0x40);
+    CPPUNIT_ASSERT(second.msg_id != first.msg_id);
+    client.send_all(second.wire);
+
+    const std::string duplicate_line = client.recv_line(3000);
+    check_ack_header(nlohmann::json::parse(duplicate_line), node_id,
+                     kTestClientId);
+    const nlohmann::json duplicate_ack = decode_payload_json(duplicate_line);
+    CPPUNIT_ASSERT_EQUAL(second.msg_id,
+                         duplicate_ack.at("inResponseTo").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(second.match_hash,
+                         duplicate_ack.at("matchHash").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("NACK"),
+                         duplicate_ack.at("state").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("Duplicate"),
+                         duplicate_ack.at("status").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(0, duplicate_ack.at("highestRevision").get<int>());
+    CPPUNIT_ASSERT_EQUAL(first_stored_at,
+                         duplicate_ack.at("storedAt").get<int64_t>());
+    CPPUNIT_ASSERT(proc.wait_for_output("stored, replacing an older copy", 3000));
 
     CPPUNIT_ASSERT_MESSAGE("the node sent an extra frame after the NACK",
                            !client.try_recv_line(300));
