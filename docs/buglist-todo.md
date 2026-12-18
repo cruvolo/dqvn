@@ -42,7 +42,7 @@ patch.
 | 15 | Medium   | Bug+Design     | nonce is checked only for emptiness, not base64 or 16 bytes        | Fixed      |
 | 16 | Medium   | Bug+Design     | msgId is never validated; signature input separators unguarded     | Fixed      |
 | 17 | Medium   | Design         | dest is not enforced against message semantics or the receiver     | Fixed      |
-| 18 | Medium   | Design         | sourceRoute is unvalidated and source routing is unimplemented     | **partial**|
+| 18 | Medium   | Design         | sourceRoute is unvalidated and source routing is unimplemented     | Fixed      |
 | 19 | Medium   | Bug            | A relayed message may claim the local component id as its src      | Fixed      |
 | 20 | Medium   | Design         | No rate limiting; ERR_RATE_LIMITED is defined but unused           | Future     |
 | 21 | Medium   | Bug+Design     | Subscribe callsign globs and `after` are not validated             | Future     |
@@ -1173,7 +1173,7 @@ User decisions:
      upon receipt should be top of the source route list.
   2. when forwarding, an intermediate node should pop itself off the route list, add itself to the seenBy
      list, decrement ttl, and send the message to the new first entry in the route list.  if there is no
-     connection to that desintation, an error_v1 `ERR_ROUTE_UNAVAIL` should be sent to the originator.
+     connection to that destination, an error_v1 `ERR_ROUTE_UNAVAIL` should be sent to the originator.
   3. node decides to deliver locally for source routed messages only if `dest` is the current node.
   4. `error_v1` should be sent back to the originator by reversing seenBy.  The node should always be able to
      determine route by reversing seenBy.  If a route is unknown, for now, log it as an error.  The
@@ -1191,7 +1191,32 @@ User decisions:
      the route at that point, the message should be considered in error and an `error_v1` with
      `ERR_TTL_INVALID` should be returned to the source.
 
-***Status:*** (a) complete
+***Status:*** (a) complete.  `Message::validate_dest_and_route()` and `Message::prepare_for_relay()`
+enforce and apply every rule of `protocol.md`'s "Routing semantics and `dest`", with the route suites in
+`lib/tests/test_message_header_validation.cpp` (MessageDestRouteSuite), `test_message_outgoing.cpp`,
+`test_established_handler.cpp` and the fuzzer's route cases.
+
+Parts (b) forwarding and (c) error return routing were promoted into M5 on 2026-12-16 as **T47** (gh
+issue #49), split into sub-tasks T47a to T47g, with the decisions recorded in `docs/m5-decisions.md`
+DQ19 and `docs/plan-milestone-5.md` Phase 3, and completed:
+
+* A node whose id heads `sourceRoute` pops itself, appends itself to `seenBy`, decrements `ttl`, and
+  forwards the frame on the one connection that reaches the new head (a directed send, never the
+  flood), node or client.  No connection to the next hop answers the originator `ERR_ROUTE_UNAVAIL`
+  (116) along the return route; a `ttl` that cannot pay for the remaining route answers
+  `ERR_TTL_INVALID` (101) the same way.  A relay never adds, extends or replaces a route.
+* Local delivery happens only when `dest` is the local component's id.  A frame handed to a client
+  arrives with `sourceRoute` holding only the client's own id, equal to `dest`; the client delivers it
+  locally.
+* A validation failure on a relayed frame is returned to the originator along the refused frame's
+  `seenBy` reversed with this node's own id dropped from the head.  When no route can be built the
+  failure is logged at error level and nothing is sent; no peer is asked for a route
+  (`docs/todo.md`).
+* Tests: `node/tests/test_node_source_route.cpp` (single-node and three-node suites, including the
+  unreachable hop, the final client hop, `ttl` exhaustion and a node not in the route),
+  `node/tests/test_node_connection_lookup.cpp` (the id-to-connection index), and the route suites in
+  `lib/tests/test_established_handler.cpp`, `test_connection_manager_session.cpp`,
+  `test_message_outgoing.cpp` and `test_message_header_validation.cpp`.
 
 ---
 
