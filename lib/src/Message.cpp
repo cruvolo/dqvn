@@ -447,9 +447,11 @@ is_hex_sha256(const std::string& value)
 
 // True for the token form qsoSubmissionAck_v1 uses for its extensible `state`
 // and `status` strings: 1 to 64 letters, digits, '_' or '-'.  The values M5
-// defines are "ACK"/"NACK" and "Success"/"Duplicate"; the shape check admits
-// those and any later value without admitting control bytes or whitespace into
-// a logged field.
+// defines are "ACK"/"NACK", "Success", and the NACK statuses "Duplicate",
+// "Refreshed" and "Revision needed".  "Revision needed" is a known status
+// string with a space, admitted separately; unknown values are still
+// shape-checked as tokens without allowing control bytes or whitespace into a
+// logged field.
 bool
 is_ack_token(const std::string& value)
 {
@@ -462,6 +464,13 @@ is_ack_token(const std::string& value)
             return false;
     }
     return true;
+}
+
+bool
+is_nack_status(const std::string& status)
+{
+    return status == "Duplicate" || status == "Refreshed"
+        || status == "Revision needed";
 }
 
 // The detail for one submissionsSyncResp_v1 record that is not a well-formed
@@ -1655,25 +1664,26 @@ QsoSubmissionAckPayload::validate() const
         return std::string(type) + ": state \"" + render_untrusted(state)
                + "\" is not a token of 1-64 letters, digits, '_' or '-'";
     }
-    if (!is_ack_token(status)) {
+    if (!is_ack_token(status) && status != "Revision needed") {
         return std::string(type) + ": status \"" + render_untrusted(status)
-               + "\" is not a token of 1-64 letters, digits, '_' or '-'";
+               + "\" is not a known status or a token of 1-64 letters, digits, '_' or '-'";
     }
 
-    // The two pairs M5 defines are ACK/Success and NACK/Duplicate.  A NACK that
-    // reports Success, or an ACK that reports Duplicate, cannot be classified,
-    // so it is refused.  A state or status this release does not know is left
-    // to the receiver, which must not read an unknown value as acceptance.
-    if (state == "ACK" && status == "Duplicate")
-        return std::string(type) + ": an ACK cannot carry status \"Duplicate\"";
+    // M5 defines ACK/Success plus the NACK statuses Duplicate, Refreshed and
+    // Revision needed.  A NACK that reports Success, or an ACK that reports a
+    // NACK status, cannot be classified, so it is refused.  A state or status
+    // this release does not know is left to the receiver, which must not read
+    // an unknown value as acceptance.
+    if (state == "ACK" && is_nack_status(status))
+        return std::string(type) + ": an ACK cannot carry status \"" + status + "\"";
     if (state == "NACK" && status == "Success")
         return std::string(type) + ": a NACK cannot carry status \"Success\"";
-    if (status == "Duplicate") {
+    if (is_nack_status(status)) {
         if (state != "NACK")
-            return std::string(type) + ": status \"Duplicate\" requires state \"NACK\"";
+            return std::string(type) + ": status \"" + status + "\" requires state \"NACK\"";
         if (!highestRevision) {
-            return std::string(type)
-                + ": a duplicate NACK must carry highestRevision so the client can resubmit";
+            return std::string(type) + ": a NACK with status \"" + status
+                + "\" must carry highestRevision so the client can resubmit";
         }
     }
     if (highestRevision && *highestRevision < 0) {

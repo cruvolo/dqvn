@@ -781,9 +781,10 @@ synchronized from peers as needed.
 
 If rejected, an `error_v1` is sent in response.
 
-The one exception is a repeat of a record already stored, which is answered
-with a `NACK`, `Duplicate` ack, so a client that has nothing to retry knows the
-record is already there.
+A record already held, or a revision conflict, is answered with a `NACK` ack:
+`Refreshed` (same record re-framed later, time register advanced), `Duplicate`
+(repeat with an equal or older time), or `Revision needed` (same revision with
+different award data).
 
 A node outside the submission's shard relays the frame and sends no ack.  A client
 waits for the first successful ack and keeps a record of every ack it receives.
@@ -793,8 +794,8 @@ waits for the first successful ack and keeps a record of every ack it receives.
   "inResponseTo": "<msgId of the qsoSubmission_v1 frame>",
   "matchHash": "q9zCHTV9HegMCTI98NkjzJIpG3KQtSA5eq1x8PdrEkQ",  // from the submission
   "state": "ACK",            // ACK | NACK; extensible token, not a boolean
-  "status": "Success",       // Success | Duplicate; extensible token, not a boolean
-  "highestRevision": 1,      // when NACK Duplicate: need a revision greater than this
+  "status": "Success",       // Success | Refreshed | Duplicate | Revision needed; extensible
+  "highestRevision": 1,      // on NACK: highest stored revision for this key and hash
   "storedAt": 1745942400
 }
 ```
@@ -804,15 +805,17 @@ waits for the first successful ack and keeps a record of every ack it receives.
 | `inResponseTo`    | yes     | The `msgId` of the `qsoSubmission_v1` frame this answers. |
 | `matchHash`       | yes     | Echo of the submission's `matchHash`, so a client awaiting three acks can attribute each one to its frame. |
 | `state`           | yes     | `ACK` for an accepted frame, `NACK` for a refused one. |
-| `status`          | yes     | `Success` for a newly stored frame, `Duplicate` for a repeat of a record already stored. |
-| `highestRevision` | if dupe | The highest revision already stored for the submission's `(matchHash, publicKeyFingerprint)` pair; a further submission must carry a greater revision.  Absent otherwise. |
-| `storedAt`        | yes     | Unix time the node stored the record: the receipt time of the record for an ack, the stored record's time for a duplicate.  The node's own time, not the submission's `issuedAt`. |
+| `status`          | yes     | `Success` for a newly stored frame; for NACK, `Refreshed`, `Duplicate` or `Revision needed`. |
+| `highestRevision` | if NACK | The highest revision already stored for the submission's `(matchHash, publicKeyFingerprint)` pair. |
+| `storedAt`        | yes     | Unix time the node stored the record: the receipt time of the record for an ack, the stored record's time for a NACK.  The node's own time, not the submission's `issuedAt`. |
 
-* The two pairs this version defines are `ACK`/`Success` and `NACK`/`Duplicate`.
-  An `ACK` reporting `Duplicate`, or a `NACK` reporting `Success` is not valid.
-  A `state` or `status` a receiver does not know must not be read as acceptance.
-* A duplicate NACK must carry `highestRevision`, so the client can tell whether a
-  re-send could ever be accepted.
+* The pairs this version defines are `ACK`/`Success` and the NACK statuses
+  `Refreshed`, `Duplicate` and `Revision needed`.  An `ACK` with a NACK status,
+  or a `NACK` with `Success`, is not valid.  A `state` or `status` a receiver
+  does not know must not be read as acceptance.
+* Every NACK must carry `highestRevision`.  `Revision needed` requires a
+  resubmission with a revision greater than it; `Refreshed` and `Duplicate`
+  mean the record is already held and need no resubmission.
 
 ## Submissions sync request `submissionsSyncReq_v1` payload
 

@@ -5,8 +5,9 @@
 // The node's answer to a qsoSubmission_v1 (T26, gh issue #21): an accepted
 // frame is acknowledged over the connection the submission arrived on with a
 // source-routed qsoSubmissionAck_v1 addressed to the submitting client, a
-// repeat of a stored record is answered NACK/Duplicate carrying the stored
-// record's highestRevision and storedAt, and a refused submission is answered
+// repeat of a stored record is answered NACK with Refreshed, Duplicate or
+// Revision needed carrying the stored record's highestRevision and storedAt,
+// and a refused submission is answered
 // with error_v1 carrying the verdict's error number and detail on the link,
 // which stays open.
 //
@@ -25,11 +26,13 @@
 #include <vector>
 
 #include <Base64.h>
+#include <Bytes.h>
 #include <ComponentState.h>
 #include <Message.h>
 #include <ProtocolErrors.h>
 #include <Util.h>
 #include <crypto/Ed25519KeyPair.h>
+#include <crypto/Sha256.h>
 
 #include <nlohmann/json.hpp>
 
@@ -170,6 +173,39 @@ namespace
                                          revision, award_marker);
     }
 
+    int64_t
+    frame_issued_at(const SubmissionFrame& frame)
+    {
+        return nlohmann::json::parse(frame.wire).at("issuedAt").get<int64_t>();
+    }
+
+    // Return `frame` re-signed with its issuedAt replaced by `issued_at`, so
+    // tests can set the time register deterministically without sleeping.
+    std::string
+    reissue_submission_at(const SubmissionFrame& frame, int64_t issued_at)
+    {
+        nlohmann::json header = nlohmann::json::parse(frame.wire);
+        header["issuedAt"] = issued_at;
+        const std::vector<uint8_t> payload_bytes =
+            dqvn::Base64::decode(header.at("payload").get<std::string>());
+        const std::string payload_hash_b64 = dqvn::Base64::encode_urlsafe(
+            dqvn::crypto::Sha256::hash(payload_bytes));
+        const int64_t expires_at =
+            header.value("expiresAt", static_cast<int64_t>(0));
+        const std::string sig_input =
+            header.at("msgId").get<std::string>() + "|"
+            + header.at("msgType").get<std::string>() + "|"
+            + header.at("src").get<std::string>() + "|"
+            + header.at("dest").get<std::string>() + "|"
+            + std::to_string(issued_at) + "|"
+            + std::to_string(expires_at) + "|"
+            + header.at("nonce").get<std::string>() + "|"
+            + payload_hash_b64;
+        header["signature"] = dqvn::Base64::encode_urlsafe(
+            test_keypair()->sign(dqvn::Bytes::from_string(sig_input)));
+        return header.dump() + "\n";
+    }
+
     // A 32-byte match hash whose first two bytes give the bucket so tests can
     // use distinct buckets, and whose remaining bytes keep two frames apart
     // when that is wanted.
@@ -256,8 +292,8 @@ class SubmissionAckSuite : public CppUnit::TestFixture
     CPPUNIT_TEST_SUITE(SubmissionAckSuite);
     CPPUNIT_TEST(testAcceptedSubmissionGetsSuccessAck);
     CPPUNIT_TEST(testDuplicateSubmissionGetsDuplicateNack);
-    CPPUNIT_TEST(testRetimedRepeatGetsDuplicateNack);
-    CPPUNIT_TEST(testReframedRevisionGetsDuplicateNack);
+    CPPUNIT_TEST(testRetimedRepeatGetsRefreshedNack);
+    CPPUNIT_TEST(testReframedRevisionGetsRevisionNeededNack);
     CPPUNIT_TEST(testRejectedSubmissionGetsErrorV1);
     CPPUNIT_TEST(testRelayedSubmissionOverInboundNodeLinkIsAcked);
     CPPUNIT_TEST(testRelayedSubmissionOverOutboundNodeLinkIsAcked);
@@ -266,8 +302,8 @@ class SubmissionAckSuite : public CppUnit::TestFixture
 public:
     void testAcceptedSubmissionGetsSuccessAck();
     void testDuplicateSubmissionGetsDuplicateNack();
-    void testRetimedRepeatGetsDuplicateNack();
-    void testReframedRevisionGetsDuplicateNack();
+    void testRetimedRepeatGetsRefreshedNack();
+    void testReframedRevisionGetsRevisionNeededNack();
     void testRejectedSubmissionGetsErrorV1();
     void testRelayedSubmissionOverInboundNodeLinkIsAcked();
     void testRelayedSubmissionOverOutboundNodeLinkIsAcked();
@@ -328,9 +364,9 @@ SubmissionAckSuite::testAcceptedSubmissionGetsSuccessAck()
     proc.stop(2000);
 }
 
-// The same record re-sent (a lost ack, a resumed batch) is not an error and not
-// a new record: the node answers NACK/Duplicate with the revision a further
-// submission must exceed and the stored record's own time, and adds no line.
+// The same record re-sent with an equal or older issuedAt (a lost ack, a
+// resumed batch) is not an error and not a new record: the node answers
+// NACK/Duplicate with the stored revision and receipt time, and adds no line.
 void
 SubmissionAckSuite::testDuplicateSubmissionGetsDuplicateNack()
 {
@@ -359,11 +395,12 @@ SubmissionAckSuite::testDuplicateSubmissionGetsDuplicateNack()
                          first_ack.at("status").get<std::string>());
     const int64_t first_stored_at = first_ack.at("storedAt").get<int64_t>();
 
-    // A fresh frame (new msgId and nonce) carrying the same record.
+    // A fresh frame (new msgId and nonce) carrying the same record, with an
+    // issuedAt one second older than the stored copy.
     const SubmissionFrame second = make_submission_frame(
         signing_key.fingerprint_wire(), hash, 0, 0x20);
     CPPUNIT_ASSERT(second.msg_id != first.msg_id);
-    client.send_all(second.wire);
+    client.send_all(reissue_submission_at(second, frame_issued_at(first) - 1));
 
     const std::string duplicate_line = client.recv_line(3000);
     check_ack_header(nlohmann::json::parse(duplicate_line), node_id,
@@ -380,15 +417,7 @@ SubmissionAckSuite::testDuplicateSubmissionGetsDuplicateNack()
     CPPUNIT_ASSERT_EQUAL(0, duplicate_ack.at("highestRevision").get<int>());
     CPPUNIT_ASSERT_EQUAL(first_stored_at,
                          duplicate_ack.at("storedAt").get<int64_t>());
-    // The node log line depends on whether this second frame fell in the same
-    // second as the first: an equal or older issuedAt is the store's kDuplicate
-    // ("already held"), while crossing a one-second boundary advances the time
-    // register (kUpdated, "stored, replacing an older copy").  Both are
-    // answered NACK/Duplicate; testRetimedRepeatGetsDuplicateNack covers the
-    // latter deterministically.
-    const bool logged = proc.wait_for_output("already held", 1000)
-                        || proc.wait_for_output("stored, replacing an older copy", 3000);
-    CPPUNIT_ASSERT_MESSAGE("the duplicate outcome was not logged", logged);
+    CPPUNIT_ASSERT(proc.wait_for_output("already held (NACK/Duplicate)", 3000));
 
     CPPUNIT_ASSERT_MESSAGE("the node sent an extra frame after the NACK",
                            !client.try_recv_line(300));
@@ -399,11 +428,10 @@ SubmissionAckSuite::testDuplicateSubmissionGetsDuplicateNack()
 
 // A repeat that signs a later issuedAt (the same submission run again in a
 // later second) advances the store's time register for the entry, but the
-// record was already held: the client still gets NACK/Duplicate with the
-// original receipt time, not an ACK/Success that would look like a new
-// acceptance.
+// record was already held: the client gets NACK/Refreshed with the original
+// receipt time, not an ACK/Success that would look like a new acceptance.
 void
-SubmissionAckSuite::testRetimedRepeatGetsDuplicateNack()
+SubmissionAckSuite::testRetimedRepeatGetsRefreshedNack()
 {
     TempConfigHome home;
     NodeProcess proc = start_node(home);
@@ -429,13 +457,11 @@ SubmissionAckSuite::testRetimedRepeatGetsDuplicateNack()
                          first_ack.at("status").get<std::string>());
     const int64_t first_stored_at = first_ack.at("storedAt").get<int64_t>();
 
-    // Cross a one-second boundary so the second frame's signed issuedAt is
-    // strictly greater than the first's, reaching the store's kUpdated path.
-    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    // A strictly greater signed issuedAt reaches the store's kUpdated path.
     const SubmissionFrame second = make_submission_frame(
         signing_key.fingerprint_wire(), hash, 0, 0x40);
     CPPUNIT_ASSERT(second.msg_id != first.msg_id);
-    client.send_all(second.wire);
+    client.send_all(reissue_submission_at(second, frame_issued_at(first) + 1));
 
     const std::string duplicate_line = client.recv_line(3000);
     check_ack_header(nlohmann::json::parse(duplicate_line), node_id,
@@ -447,12 +473,12 @@ SubmissionAckSuite::testRetimedRepeatGetsDuplicateNack()
                          duplicate_ack.at("matchHash").get<std::string>());
     CPPUNIT_ASSERT_EQUAL(std::string("NACK"),
                          duplicate_ack.at("state").get<std::string>());
-    CPPUNIT_ASSERT_EQUAL(std::string("Duplicate"),
+    CPPUNIT_ASSERT_EQUAL(std::string("Refreshed"),
                          duplicate_ack.at("status").get<std::string>());
     CPPUNIT_ASSERT_EQUAL(0, duplicate_ack.at("highestRevision").get<int>());
     CPPUNIT_ASSERT_EQUAL(first_stored_at,
                          duplicate_ack.at("storedAt").get<int64_t>());
-    CPPUNIT_ASSERT(proc.wait_for_output("stored, replacing an older copy", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output("NACK/Refreshed", 3000));
 
     CPPUNIT_ASSERT_MESSAGE("the node sent an extra frame after the NACK",
                            !client.try_recv_line(300));
@@ -462,10 +488,11 @@ SubmissionAckSuite::testRetimedRepeatGetsDuplicateNack()
 }
 
 // A different framing of a revision already stored -- different award data
-// under the same (matchHash, revision, fingerprint) -- is refused NACK/Duplicate
-// with the highestRevision already held, and the stored record stays as it was.
+// under the same (matchHash, revision, fingerprint) -- is refused
+// NACK/Revision needed with the highestRevision already held, and the stored
+// record stays as it was.
 void
-SubmissionAckSuite::testReframedRevisionGetsDuplicateNack()
+SubmissionAckSuite::testReframedRevisionGetsRevisionNeededNack()
 {
     TempConfigHome home;
     NodeProcess proc = start_node(home);
@@ -503,12 +530,13 @@ SubmissionAckSuite::testReframedRevisionGetsDuplicateNack()
                          reply.at("inResponseTo").get<std::string>());
     CPPUNIT_ASSERT_EQUAL(std::string("NACK"),
                          reply.at("state").get<std::string>());
-    CPPUNIT_ASSERT_EQUAL(std::string("Duplicate"),
+    CPPUNIT_ASSERT_EQUAL(std::string("Revision needed"),
                          reply.at("status").get<std::string>());
     CPPUNIT_ASSERT_EQUAL(0, reply.at("highestRevision").get<int>());
     CPPUNIT_ASSERT_EQUAL(first_stored_at, reply.at("storedAt").get<int64_t>());
     CPPUNIT_ASSERT(proc.wait_for_output(
         "re-frames revision 0 with different award data", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output("NACK/Revision needed", 3000));
 
     CPPUNIT_ASSERT_MESSAGE("the node sent an extra frame after the NACK",
                            !client.try_recv_line(300));

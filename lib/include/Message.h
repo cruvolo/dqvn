@@ -441,9 +441,10 @@ namespace dqvn
     //
     // Each node that accepts a submission sends one ack per frame (one per
     // timestamp bucket), addressed back to the submitting client.  Rejections
-    // other than a duplicate are error_v1 responses; an ack means the frame
-    // was accepted (state "ACK") or was recognized as a record already stored
-    // (state "NACK", status "Duplicate").  The ack confirms that the record
+    // other than a duplicate or revision conflict are error_v1 responses; an
+    // ack means the frame was accepted (state "ACK", status "Success") or was
+    // recognized as a record already held (state "NACK", status "Refreshed",
+    // "Duplicate" or "Revision needed").  The ack confirms that the record
     // was enqueued for storage, not that it reached stable storage: there is no
     // fsync in the submit path, and a node that loses a record repairs it by
     // syncing with a peer.
@@ -470,12 +471,13 @@ namespace dqvn
         // without changing the wire type, and a receiver that does not know
         // one must treat the ack as not understood rather than as success.
         std::string state;
-        // "Success" for a newly stored frame, "Duplicate" for a repeat of a
-        // record already stored.  Extensible exactly as `state` is.
+        // "Success" for a newly stored frame; for a NACK, "Refreshed" (same
+        // entry re-framed with a later issuedAt), "Duplicate" (repeat of an
+        // already-held record), or "Revision needed" (same revision with
+        // different award data).  Extensible exactly as `state` is.
         std::string status;
-        // When status is "Duplicate", the highest revision already stored for
-        // the submission's (matchHash, publicKeyFingerprint) pair; a new
-        // submission must carry a greater revision.  Absent otherwise.
+        // On a NACK, the highest revision already stored for the submission's
+        // (matchHash, publicKeyFingerprint) pair.  Absent on ACK/Success.
         std::optional<int> highestRevision;
         // Unix time at which the node stored the record: the receipt time of
         // the new record for an ACK, the stored record's time for a duplicate

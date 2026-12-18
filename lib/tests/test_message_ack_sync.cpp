@@ -8,8 +8,8 @@
 //
 // The ack is the client's only signal that a submission is safely in the
 // network: one per submitted frame, source routed back to the client, with an
-// extensible state ("ACK"/"NACK") and status ("Success"/"Duplicate"), and the
-// highest stored revision on a duplicate so a resubmitting client can stop.
+// extensible state ("ACK"/"NACK") and status ("Success", "Refreshed",
+// "Duplicate", "Revision needed"), and the highest stored revision on a NACK.
 //
 // The sync pair is one-hop, node-to-node, same-shard only.  One request type
 // covers the probe, compare, fetch and summary phases, and exactly one body is
@@ -411,6 +411,26 @@ MessageAckSyncSuite::testAckRoundTrip()
             parsed.validate_incoming(*state.keypair(), client_id(), 3600));
     }
 
+    // Refreshed and Revision needed are NACKs carrying highestRevision too.
+    for (const std::string& status : {std::string("Refreshed"),
+                                      std::string("Revision needed")}) {
+        QsoSubmissionAckPayload payload = ack_duplicate();
+        payload.status = status;
+        const Message msg(std::make_unique<QsoSubmissionAckPayload>(payload),
+                          state,
+                          client_id());
+        const nlohmann::json sent = sent_payload(msg);
+        CPPUNIT_ASSERT_EQUAL(std::string("NACK"), sent.at("state").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(status, sent.at("status").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(2, sent.at("highestRevision").get<int>());
+
+        const Message parsed = Message::deserialize(msg.serialize());
+        const auto& ack = dynamic_cast<const QsoSubmissionAckPayload&>(parsed.payload());
+        CPPUNIT_ASSERT_EQUAL(status, ack.status);
+        CPPUNIT_ASSERT_EQUAL(2, *ack.highestRevision);
+        CPPUNIT_ASSERT(ack.validate().empty());
+    }
+
     // A missing optional highestRevision survives the wire as absent, and a
     // stored revision of 0 is a value, not the absence sentinel.
     {
@@ -482,21 +502,31 @@ MessageAckSyncSuite::testAckValidation()
         CPPUNIT_ASSERT_MESSAGE(p.validate(), p.validate().empty());
     }
 
-    // The two M5 pairs cannot be mixed.
-    {
+    // The defined ACK/NACK pairs cannot be mixed.
+    for (const std::string& status : {std::string("Refreshed"),
+                                      std::string("Duplicate"),
+                                      std::string("Revision needed")}) {
         QsoSubmissionAckPayload p = ack_success();
-        p.status = "Duplicate";
-        CPPUNIT_ASSERT(p.validate().find("Duplicate") != std::string::npos);
+        p.status = status;
+        CPPUNIT_ASSERT(p.validate().find(status) != std::string::npos);
 
         p = ack_duplicate();
+        p.status = status;
+        CPPUNIT_ASSERT_MESSAGE(p.validate(), p.validate().empty());
+    }
+    {
+        QsoSubmissionAckPayload p = ack_duplicate();
         p.status = "Success";
         CPPUNIT_ASSERT(p.validate().find("NACK") != std::string::npos);
     }
 
-    // A duplicate NACK must carry the stored revision, and a revision is
+    // Every NACK status must carry the stored revision, and a revision is
     // never negative.
-    {
+    for (const std::string& status : {std::string("Refreshed"),
+                                      std::string("Duplicate"),
+                                      std::string("Revision needed")}) {
         QsoSubmissionAckPayload p = ack_duplicate();
+        p.status = status;
         p.highestRevision.reset();
         CPPUNIT_ASSERT(p.validate().find("highestRevision") != std::string::npos);
         p.highestRevision = -1;
