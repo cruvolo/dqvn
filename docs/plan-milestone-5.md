@@ -49,6 +49,11 @@ immediately.
    values for an ordinary QSO.  Ordinary, crossband, cross-mode and satellite
    contacts are all representable, so adding those features later is not a
    match-string change.
+8. A source-routed frame (`error_v1`, `qsoSubmissionAck_v1`) crosses more than one
+   hop: an intermediate node forwards it to the next hop without flooding, the
+   node that is `dest` delivers it, a node holding the client a frame is
+   addressed to hands it to that client, and a next hop with no connection
+   answers the originator with `ERR_ROUTE_UNAVAIL` (DQ19, T47).
 
 ---
 
@@ -72,6 +77,10 @@ immediately.
   mapping, QSL and award handling.  M5 reserves the match-string and payload
   slots (DQ15) and lets the library and tests populate them; the features are
   Release 2.0 and M7.
+- Source-route discovery.  A node forwards a route the originator built, and a
+  relay never adds, extends or replaces one (DQ19).  Asking peers for a route to
+  an unknown id, the way the credential query in `docs/todo.md` would, is not
+  M5: a frame whose return route cannot be built is logged.
 
 ---
 
@@ -105,6 +114,23 @@ immediately.
   `node/src/dqvn-node.cpp` (relay handler), `PeerConnection`, `TcpServer`,
   `OutboundConnectionManager`.  Client connections are deliberately not relay
   targets.
+- Source-route validation, forwarding, local delivery and return routing (T47,
+  DQ19, done): `Message::validate_dest_and_route()` holds `dest` and
+  `sourceRoute` to the message's routing semantics (the last entry equals `dest`,
+  no repeated hop, no hop already in `seenBy`, the route no longer than `ttl`, and
+  the local id at the head of a received route), and `Message::prepare_for_relay()`
+  pops the head when it names this node, decrements `ttl` under the configured
+  clamp and appends to `seenBy`.  `EstablishedMessageHandler` forwards a frame
+  whose `dest` is elsewhere on the single connection to the new head (a directed
+  send, never the flood), answers the originator with `ERR_ROUTE_UNAVAIL` (116)
+  when a hop has no connection and `ERR_TTL_INVALID` (101) when the remaining
+  route cannot be paid for, delivers a frame only when `dest` is the local id, and
+  sends the final hop to a client over the connection of the node that holds it
+  (leaving the client's own id as the sole remaining route entry).  A refusal of
+  a relayed frame is returned along the refused frame's `seenBy` reversed with the
+  refusing component's own id dropped from the head; `Message::build_return_route()`
+  builds that route, and a component with no route logs at error level and sends
+  nothing.  `ERR_ROUTE_INVALID` is 115.
 - Per-hash storage *design*: `docs/hash-storage.md` (a fixed-depth sparse Merkle
   tree over the top 16 bits of the match hash: bucket leaf files under
   `<configdir>/submissions/buckets/`, a 5 MiB in-memory node table, a checkpoint
@@ -224,7 +250,8 @@ Semantics: source routed, multi-hop, `src` the node, `dest` the submitting
 client's id, sent from node to node and ultimately to the client.  Each node
 processing a submission will generate an ack.
 
-Blocks: `T19`, `T20`, `T26`, `T30`.
+Blocks: `T19`, `T20`, `T26`, `T30`, and `T47` for the delivery of an ack generated
+by a node the client is not directly connected to (DQ19).
 
 ### DQ3: Storage durability and the cost of fsync
 
@@ -617,6 +644,19 @@ proportional to journal bytes; the checkpoint is about 5 MiB.
 
 Blocks: `T16`, `T21`.
 
+### DQ19: How are source-routed frames forwarded, delivered and returned?
+
+Answered on 2026-12-16 and promoted into M5 (gh issue #49, T47) from `docs/buglist-todo.md` item 18,
+whose user decisions answer the questions that item raised.  Answer: an intermediate node forwards the
+frame to the new head of its route (a directed send, never the flood) and answers
+`ERR_ROUTE_UNAVAIL` when that hop has no connection; local delivery happens only when `dest` is the
+local id, and the final hop of a route reaches a client through the connection of the node that holds
+it; an `error_v1` (or an ack) is returned to the originator along the route reversed from the refused
+frame's `seenBy`, logged at error level when no route can be built; a relay never adds, extends or
+replaces a route.  The full answer is `docs/m5-decisions.md` DQ19; the sub-tasks are T47a to T47g.
+
+Blocks: `T47a` to `T47g`, and `T30` (gh issue #26).
+
 ---
 
 ## 6. Task Breakdown
@@ -647,6 +687,7 @@ pieces.
 | DQ16 | Decide the operator control channel and quiescing | - | S -- DONE |
 | DQ17 | Decide submission routing in a sharded network | - | S -- DONE |
 | DQ18 | Decide the checkpoint cadence | - | S -- DONE |
+| DQ19 | Decide source-route forwarding, delivery and return routing | - | M -- DONE |
 
 Deliverable for all of Phase 0: `docs/m5-decisions.md` (sections appended, DQ15
 updated in place), plus edits to `protocol.md` and `docs/hash-storage.md` where a
@@ -956,6 +997,7 @@ handlers, using T22's hook.  Depends: T22.  Detail: gh issue #36.
 | T28 | Node tests: accept, ack, store, restart, duplicate, reject | T25, T26, T27 | L |
 | T45 | Node callsign signing key store fed by `callsignSigningKey_v1` | DQ8 | S -- DONE |
 | T44 | Queue a submission naming an unknown callsign signing key until the key arrives | T22, T43, T45 | M |
+| T47 | Source-route forwarding, local delivery and error return routing | DQ19, T25, T43 | L -- DONE |
 
 T25 -- DONE.  A submission is handled by `handle_qso_submission()` in
 `node/src/dqvn-node.cpp`, reached from the node's application-message handler
@@ -1148,6 +1190,86 @@ rather than refusing it, and hold it until the key arrives; then validate and
 continue on the normal store and ack path.  Depends: T22 (the delivery hook that
 carries the key), T43, T45.  Detail: gh issue #37.
 
+T47 -- DONE.  The data plane for a source-routed frame: forwarding, local
+delivery and error return routing (sub-tasks T47a to T47g, gh issue #49,
+promoted into the milestone on 2026-12-16 and completed 2026-12-17).  The
+validation half was done first (buglist item 18a): the frame rules of
+`protocol.md` are enforced in `Message::validate_dest_and_route()`,
+`prepare_for_relay()` pops the head, decrements `ttl` and appends to `seenBy`, and
+the error numbers exist.
+
+T47a -- DONE.  `dqvn::node::ConnectionIndex` maps the component id a hello
+established to a handle for the one connection that reaches it.  The node keeps
+one index on each half of its connections: `TcpServer` indexes the connections it
+accepted (nodes and clients alike) and `NodeNodeConnectionManager` indexes the
+ones it dialed.  A close removes the entry its connection recorded, a second
+connection announcing the same id takes the entry over, and absence is an empty
+handle rather than an exception.  Tests:
+`node/tests/test_node_connection_lookup.cpp` (`ConnectionIndexSuite` and the
+inbound and outbound suites).
+
+T47b -- DONE.  The `Message` constructor builds a source-routed frame from an
+explicit route (next hop first, last entry equal to `dest`, `seenBy` seeded with
+the sender, `ttl` covering the route), and `validate_outgoing()` accepts it.
+`Message::build_return_route()` reverses a received frame's `seenBy` and drops
+this component's own id from the head; it reports "no route" rather than throwing
+when the originator cannot be reached.  Tests: `lib/tests/test_message_outgoing.cpp`
+and `lib/tests/test_connection_manager_session.cpp`.
+
+T47c -- DONE.  `EstablishedMessageHandler::handle_source_route_forward()` takes a
+source-routed frame whose `dest` is elsewhere, has `prepare_for_relay()` pop this
+node's hop, decrement `ttl` and append to `seenBy`, then sends it through the
+`forward` callback on the one connection of the new head -- never the flood.  The
+route is passed through unchanged.  A missing connection calls
+`send_routed_error()` with `ERR_ROUTE_UNAVAIL`; a `ttl` that cannot pay for the
+remaining route sends `ERR_TTL_INVALID`.  A write failure after a connection was
+found is logged and does not send `ERR_ROUTE_UNAVAIL`.  The node wires the
+callback to the `ConnectionIndex` lookup.  Tests:
+`lib/tests/test_established_handler.cpp` and parts of
+`node/tests/test_node_source_route.cpp`.
+
+T47d -- DONE.  `send_routed_error()` and `send_routed_error_for_received()` send
+the routed `error_v1`: the refused frame's `seenBy` reversed with this node's id
+dropped from the head, `dest` the refused frame's `src`, `inResponseTo` its
+`msgId`.  The reply goes back over the connection the refused frame arrived on,
+so its first hop must be that connection's peer.  No route, or a first hop that is
+not the peer, is logged at error level and sends nothing.  `error_v1` is never
+answered with an `error_v1`, and no peer is asked for a route.  The validation
+failure of a relayed frame and the forward-time `ERR_TTL_INVALID` and
+`ERR_ROUTE_UNAVAIL` answers both use it.  Tests:
+`lib/tests/test_established_handler.cpp` and `node/tests/test_node_source_route.cpp`.
+
+T47e -- DONE.  Dispatch delivers a source-routed frame locally when `dest` is the
+local id (`error_v1` to error handling and the application handler, and
+`qsoSubmissionAck_v1` to the application handler), and otherwise forwards it.  The
+final hop to a client is the same directed send over the node's connection to it:
+after the node pops itself, the client receives a frame whose `sourceRoute`
+contains only the client's own id (equal to `dest`), not an empty route, and its
+own dispatch delivers it locally.  The ack's own handler is T26's; this task gets
+the frame to it.
+
+T47f -- DONE.  `node/tests/test_node_source_route.cpp` carries `SourceRouteSuite`
+(single node: forwarding to one hop only, unreachable hop, refused relayed frame
+answering the originator, no return route, local delivery to a node, delivery to
+only the addressed client, unknown client, a node not in the route, and invalid
+route shapes) and `MultiNodeSourceRouteSuite` (three-node path to a client,
+unreachable hop across nodes, intermediate `ttl` exhaustion, malformed route,
+exact `ttl` budget, and broadcast flood across a three-node chain).
+
+T47g -- DONE.  `protocol.md`'s "Routing semantics and `dest`" and "Established
+connection errors" now state forwarding, local delivery, the final client hop and
+return routing as implemented.  `docs/todo.md` records what T47 settles about the
+local return route and keeps route discovery from peers open.  The error table,
+`ProtocolErrors.h` and `ProtocolErrors.cpp` were checked in step, with no wire
+change and no frame documented as arriving at a destination client with an empty
+route.
+
+T47 blocks T30 (gh issue #26): a `submission` run waits for acknowledgements, and
+a client that is not directly connected to the accepting node receives them only
+over a route.  It does not block T26 (gh issue #21), which owns the ack frame and
+its one-hop form; T47b's helper is what a multi-hop ack will use when a topology
+needs one.
+
 ### Phase 4: Client submission path
 
 | Id | Task | Depends | Size |
@@ -1339,7 +1461,7 @@ task in this milestone; M5 ships only `erase()`, and compaction.
 
 ```
 Phase 0 (decisions)
-  DQ1..DQ18   independent; all decided, and they gate the code below
+  DQ1..DQ19   independent; all decided, and they gate the code below
 
 Phase 1 (lib)
   T15 Platform --> T16 HashTree
@@ -1362,10 +1484,16 @@ Phase 3 (node submission)
   T25, T26, T27 --> T28
   T45 key store               (needs DQ8)
   T22, T43, T45 --> T44 unknown-key queue
+  T47a lookup-by-id           (needs DQ19)
+  T47a --> T47c forward       (T47b route construction is independent)
+  T47b, T47c --> T47d return routing
+  T47a, T47b --> T47e local delivery   (the ack's own handler is T26's)
+  T47c, T47d, T47e --> T47f tests, T47g docs
 
 Phase 4 (client submission)
   T21 --> T29 --> T30         (T30 also needs T19, T22, DQ11, DQ14)
   T39, DQ14, DQ15 --> T40 --> T30
+  T47 --> T30                 (an ack reaches a client that is not directly connected)
   T29, T30 --> T31
 
 Phase 5 (sync)
@@ -1396,9 +1524,14 @@ tasks and can all be produced in one pass for a single review.
 3. **Batch C -- documents.** T23 and T41 follow the decisions and the error
    numbers; T24 is done.  T23 can be written while T16 is in progress.
 4. **Batch D -- node submission path.** T25, T26, T27 then T28.  This is the
-   first user-visible slice: a client-less test can already submit by hand.
+   first user-visible slice: a client-less test can already submit by hand.  T47
+   (source-route forwarding and return routing, DQ19) runs beside this batch:
+   T47a first, since forwarding, delivery and the `ERR_ROUTE_UNAVAIL` answer all
+   need the lookup, with T47b (route construction) in parallel, then T47c and
+   T47e, then T47d, T47f and T47g.
 5. **Batch E -- client path.** T29, then T40, then T30, then T31, after T22
-   lands.
+   lands.  T30 also waits for T47: a `submission` run waits for acknowledgements,
+   and a client behind another node receives them only over a route.
 6. **Batch F -- sync.** T32, T33, T34.  The largest remaining piece, and the one
    most likely to turn up design questions; DQ6 should be re-read before T33
    starts.
@@ -1432,6 +1565,7 @@ New test files:
 | `node/tests/test_node_callsign_key.cpp` | T45 |
 | `node/tests/test_node_sync.cpp` | T32, T33, T34 |
 | `node/tests/test_node_store_cli.cpp` | T17, T42 |
+| `node/tests/test_node_source_route.cpp` | T47: forwarding, local delivery, return routing, `ERR_ROUTE_UNAVAIL` |
 | `client/tests/test_client_submit.cpp` | T29, T30, T31, T40 |
 
 Additions to existing files: `lib/tests/test_config.cpp` (T21),
@@ -1497,7 +1631,15 @@ intact.
 6. **Scope creep into M6.**  Once records are stored, collision detection is
    tempting.  Mitigation: `HashTree::lookup()` returning a list is the only
    thing M5 owes M6; the match itself, decryption and QSL generation stay out.
-7. **Match-string asymmetry.**  The new slots are the one change in M5 that can
+7. **Source-route forwarding is a new path beside the flood.**  Every relay in
+   M5 today is a flood to the node's other connections; a directed send adds an
+   index that can be wrong (a closed connection, an id that changed) and a failure
+   mode the flood does not have, a frame that reaches nobody and reports nothing
+   if the unreachable case is not answered.  Mitigation: T47a maintains the index
+   on connect and close, T47c answers the originator `ERR_ROUTE_UNAVAIL` when the
+   hop has no connection, and T47f asserts that no other connection of an
+   intermediate node receives the frame.
+8. **Match-string asymmetry.**  The new slots are the one change in M5 that can
    silently prevent every match: if one station maps its band or mode to the
    wrong slot, normalizes a satellite name differently, or logs a crossband or
    cross-mode contact one-sided, the hashes never collide and nothing reports an
@@ -1514,15 +1656,18 @@ intact.
   `submissionsSyncResp_v1`, their one-hop routing entries, the error-number
   table, ack and re-flood semantics, and the shard-relay rule (T23); the
   `qsoSubmission_v1` payload's `sat` field and the crossband/cross-mode meaning
-  of `band`/`mode` (T41).
+  of `band`/`mode` (T41); source-route forwarding, local delivery and return
+  routing as implemented (T47, DQ19, done).
 - `docs/hash-storage.md`: implementation spec, no FIXMEs, corrected record
   format, entry identity and sync (T24, done), operator notes and control
   channel (T35).
-- `docs/m5-decisions.md`: the final sections for DQ4, DQ6, DQ7, DQ16, DQ17 and
-  DQ18, appended, and DQ15's eight-field match-string decision and
+- `docs/m5-decisions.md`: the final sections for DQ4, DQ6, DQ7, DQ16, DQ17, DQ18
+  and DQ19, appended, and DQ15's eight-field match-string decision and
   clarifications.
 - `docs/todo.md`: close the questions DQ8, DQ9 and DQ12 answer; add the ones they
-  raise, including the satellite-name alias table left to M7 (DQ15).
+  raise, including the satellite-name alias table left to M7 (DQ15) and recording
+  what DQ19 settles about the return route, with route discovery from peers left
+  open.
 - `lib/src/config/config-default.jsonc`: commented defaults for every new key
   (T21), which is also where an operator reads them, including
   `node.submissionsDir`, `node.checkpointJournalMiB` and
@@ -1548,6 +1693,10 @@ intact.
 - [ ] A second node syncs to the same set, reports the same root hash, and
       repairs a deliberately deleted record on the next pass.
 - [ ] A submission for another shard is relayed but not stored or acked.
+- [ ] A source-routed `error_v1` and a source-routed `qsoSubmissionAck_v1` cross a
+      node to a client behind it: each hop pops itself, decrements `ttl` and
+      appends to `seenBy`, no node floods the frame, and a route naming an
+      unreachable hop answers the originator with `ERR_ROUTE_UNAVAIL`.
 - [ ] A duplicate submission is acknowledged as duplicate and adds no records;
       a later reframing of the same award replaces the stored copy (one line).
 - [ ] Malformed submissions are rejected with the documented error numbers.
