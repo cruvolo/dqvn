@@ -1,8 +1,9 @@
 # Design questions To Do
 
 [ ] SIGHUP reload signal handler and corresponding windows named event.
-[ ] command line tool to send events and signals, in node/src/dqvn-node-remote/
-    - need pid file somewhere
+    - also reload mechanism in `dqvn-node-remote`
+[x] command line tool to send events and signals, in node/src/dqvn-node-remote/
+    - [ ] need pid file somewhere
 
 [ ] Config class becomes singleton so that we don't have to pass around config values in function calls all over
     the codebase.  Instead anywhere in the code we can call Config::instance().getMaxNodes() or similar.
@@ -19,9 +20,9 @@
       addresses, and peer text is never written outside Log.  Configuration files take no network
       input.  Console output carrying peer data is JSON (`show-peers --json`) or validated ids and
       canonical addresses (the table).
-    - open: hello `userAgent`/`comment` and discovery `publicKey` have no length bound (up to the frame
-      limit each, persisted and rebroadcast), and subscribe globs are unvalidated (buglist task 21).
-      Neither is an injection risk; both are size/validation items.
+    - open: TODO hello `userAgent`/`comment` and discovery `publicKey` have no length bound (up to the
+      frame limit each, persisted and rebroadcast), and subscribe globs are unvalidated (buglist task
+      21).  Neither is an injection risk; both are size/validation items.
 
 [ ] ask peers about hashProfile years this node has not planned, so a node can
     learn future ratchet steps from the network instead of only warning about
@@ -95,10 +96,18 @@
      replies comes to N2, N3 or N4.  Need to prevent additional requests going
      out, or queue up N messages for processing.
 
+[ ] source-route discovery?  A source-routed frame is forwarded only along the route its originator
+    built (T47): a return route is the refused frame's `seenBy` reversed, and when that reaches nobody
+    the node logs the failure and sends nothing, and a next hop with no connection answers the
+    originator `ERR_ROUTE_UNAVAIL`.  Asking peers for a route to an unknown id, with the per-hop delay
+    and the amplification concerns noted for the credential query above, is the future work.
+
+    I'm not sure this is necessary.
+
 [ ] consider post-quantum cryptography algorithms -- see
     [post-quantum-crypto.md](post-quantum-crypto.md).
 
-[ ] decide whether to key a QSO/QSL entry by a key id instead of an embedded
+[x] decide whether to key a QSO/QSL entry by a key id instead of an embedded
     public key (key by reference) -- see `docs/post-quantum-crypto.md` section
     10, item 3 (`10.3`).  This is the same resolution problem as the unknown-id
     query just above, and the same method should address both: a node asks its
@@ -145,7 +154,7 @@
         frame, hold it, or accept it with the signature unverified (which a node
         does today for a relayed frame whose originator key it does not know)?
 
-        TBD
+        TBD TODO
 
       - Does a QSL entry need its signer's key at all, or can a signer be
         identified by node id and resolved from the peer cache on demand?
@@ -158,7 +167,7 @@
         must not become a path that accepts a changed key silently
         (buglist tasks 33, 34).
 
-        TBD
+        TBD TODO
 
     Not urgent while Ed25519 is the only identity algorithm; worth settling
     before a post-quantum QSO or QSL format is frozen, because the format is
