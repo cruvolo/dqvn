@@ -157,6 +157,12 @@ public:
     // messages are reported to the peer as ERR_UNEXPECTED_MSG_TYPE.
     using MessageHandler = std::function<void(const Message& msg)>;
 
+    // As above, with the same reply surface the listening side supplies from
+    // its shared EstablishedMessageHandler.  A dialed node-to-node connection
+    // answers a submission exactly as an accepted one does.
+    using ReplyMessageHandler = std::function<void(
+        const Message& msg, const EstablishedMessageHandler::Reply& reply)>;
+
     // Construct a manager that will operate on `io` and read peers from
     // `cache` under `network`.  No connection attempts are made until
     // start() is called.
@@ -239,6 +245,7 @@ public:
     // no further use for (see MessageHandler).  Must be set before start(); the
     // default is no callback.
     void set_message_handler(MessageHandler handler);
+    void set_message_handler(ReplyMessageHandler handler);
 
     // Callback type for relaying a broadcast message received on this
     // connection to the node's other connections.  Mirrors the inbound
@@ -474,7 +481,8 @@ private:
     // message handler (see MessageHandler).  Used as the
     // EstablishedMessageHandler application message callback; contains whatever
     // the callback throws so it cannot reach the event loop.
-    void deliver_application_message(const Message& msg);
+    void deliver_application_message(
+        const Message& msg, const EstablishedMessageHandler::Reply& reply);
 
     // Handle a nodeDiscoveryResp_v1 message: decode the payload and merge peer
     // information into the PeerCache (addressable peers and identity-only
@@ -610,7 +618,7 @@ private:
     DisconnectHandler disconnect_handler_;
     RelayCallback relay_callback_;
     ForwardCallback forward_callback_;
-    MessageHandler message_handler_;
+    ReplyMessageHandler message_handler_;
     NodeDiscoveryRespHandler node_discovery_resp_handler_;
     OriginatorKeyLookup originator_key_lookup_;
     OriginatorKeyInvalidHandler originator_key_invalid_handler_;

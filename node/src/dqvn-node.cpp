@@ -358,27 +358,27 @@ dump_diagnostics(const dqvn::node::NodeState& state,
 }
 
 // Answer over the connection a message arrived on.  The reply surface is the
-// one TcpServer::ConnectionReply builds for an accepted connection; it is
-// empty for a message that arrived on a connection this node dialed, where
-// nothing is answered (see NodeNodeConnectionManager::MessageHandler), so every
-// use of it goes through these two and the empty case is a no-op rather than an
-// exception out of the read handler.
-void
+// one EstablishedMessageHandler supplies, identical for an accepted connection
+// and one this node dialed; an unset callback is treated as a failed send so
+// the no-op case cannot throw out of the read handler.
+bool
 reply_send(const dqvn::node::TcpServer::ConnectionReply& reply,
            const dqvn::Message& msg)
 {
-    if (reply.send)
-        reply.send(msg);
+    if (!reply.send)
+        return false;
+    return reply.send(msg);
 }
 
-void
+bool
 reply_error(const dqvn::node::TcpServer::ConnectionReply& reply,
             const std::string& in_response_to,
             int error_num,
             const std::string& error_msg)
 {
-    if (reply.send_error)
-        reply.send_error(in_response_to, error_num, error_msg);
+    if (!reply.send_error)
+        return false;
+    return reply.send_error(in_response_to, error_num, error_msg);
 }
 
 // The node's handling of a callsignSigningKey_v1: the key a station signs its
@@ -515,10 +515,11 @@ struct SubmissionVerdict
     // issuedAt (protocol.md, "QSO Submission Ack").
     int64_t stored_at = 0;
 
-    // Whether the frame arrived from a client.  It is the one fact about the
-    // arrival the answer depends on: a client is answered on the connection it
-    // used, and a submission that arrived over a node connection is stored and
-    // never acked (T25's second routing rule, answered by T26).
+    // Whether the frame arrived from a client, for the handling log line.  It
+    // does not decide whether the frame is answered: every node that accepts a
+    // submission acknowledges it back to the originator over the return route,
+    // whether the frame arrived from the client or from a node peer relaying
+    // the broadcast (T26).
     bool from_client = false;
 };
 
@@ -567,9 +568,9 @@ submission_result_name(SubmissionVerdict::Result result)
 // it.
 //
 // The answer to the submitting client is T26's, built from the verdict this
-// returns.  A submission that arrived over a node connection is never acked,
-// however it is answered: only a client is owed a reply, which the verdict's
-// from_client records.
+// returns.  Every node that accepts a submission on its shard answers the
+// originator, however the frame reached it: directly from the client or
+// relayed by a node peer on an accepted or dialed connection.
 SubmissionVerdict
 handle_qso_submission(dqvn::HashTree& store,
                       dqvn::CallsignPubKeyStore& callsign_keys,
@@ -676,6 +677,7 @@ handle_qso_submission(dqvn::HashTree& store,
 
     int highest_revision = -1;
     int64_t first_receipt = 0;
+    int64_t same_revision_receipt = 0;
     bool same_revision_and_key = false;
     bool same_entry = false;
     for (const dqvn::Entry& stored : held.entries) {
@@ -690,6 +692,11 @@ handle_qso_submission(dqvn::HashTree& store,
         if (stored_revision != static_cast<int>(entry.revision))
             continue;
         same_revision_and_key = true;
+        // The ack's storedAt for a duplicate NACK is the stored record's time;
+        // keep the newest receipt time among the records held for this
+        // revision so a re-framed duplicate reports a real stored time.
+        if (static_cast<int64_t>(stored.submitted) > same_revision_receipt)
+            same_revision_receipt = static_cast<int64_t>(stored.submitted);
         if (stored.entry_id == entry.entry_id) {
             same_entry = true;
             // The store keeps the receipt time it first recorded for an id it
@@ -701,6 +708,8 @@ handle_qso_submission(dqvn::HashTree& store,
     if (same_revision_and_key && !same_entry) {
         verdict.result = SubmissionVerdict::Result::kDuplicate;
         verdict.highest_revision = highest_revision;
+        verdict.stored_at =
+            same_revision_receipt != 0 ? same_revision_receipt : dqvn::now();
         Log::info() << "connection " << conn_id << ": qsoSubmission_v1 "
                     << msg.header().msgId << " from " << msg.header().src
                     << " re-frames revision " << entry.revision
@@ -743,13 +752,18 @@ handle_qso_submission(dqvn::HashTree& store,
     case dqvn::HashTree::InsertOutcome::kNewHash:
     case dqvn::HashTree::InsertOutcome::kAppendedHash:
         verdict.result = SubmissionVerdict::Result::kStored;
-        verdict.stored_at = dqvn::now();
+        verdict.stored_at =
+            outcome.stored_at != 0 ? static_cast<int64_t>(outcome.stored_at)
+                                   : dqvn::now();
         break;
     case dqvn::HashTree::InsertOutcome::kUpdated:
         // The same award, framed later: the stored copy became this one, and
         // the store kept the receipt time it first recorded for the id (9.4).
         verdict.result = SubmissionVerdict::Result::kUpdated;
-        verdict.stored_at = first_receipt != 0 ? first_receipt : dqvn::now();
+        if (outcome.stored_at != 0)
+            verdict.stored_at = static_cast<int64_t>(outcome.stored_at);
+        else
+            verdict.stored_at = first_receipt != 0 ? first_receipt : dqvn::now();
         break;
     case dqvn::HashTree::InsertOutcome::kDuplicate:
         // A copy of a record this node already holds, with an equal or older
@@ -762,7 +776,9 @@ handle_qso_submission(dqvn::HashTree& store,
         verdict.highest_revision = highest_revision >= 0
             ? highest_revision
             : static_cast<int>(entry.revision);
-        if (first_receipt != 0)
+        if (outcome.stored_at != 0)
+            verdict.stored_at = static_cast<int64_t>(outcome.stored_at);
+        else if (first_receipt != 0)
             verdict.stored_at = first_receipt;
         else if (!outcome.duplicates.empty())
             verdict.stored_at = static_cast<int64_t>(outcome.duplicates.front().submitted);
@@ -791,6 +807,90 @@ handle_qso_submission(dqvn::HashTree& store,
     return verdict;
 }
 
+// Answer the submitting client from the verdict handle_qso_submission()
+// returned (T26, gh issue #21).  Every node that accepts a submission on its
+// shard answers the originator, whether the frame arrived directly from the
+// client or was relayed by a node peer on an accepted or dialed connection:
+// the connection's shared EstablishedMessageHandler supplies the reply
+// surface, which builds the return route from the received frame's seenBy and
+// sends it over the connection the frame arrived on (the direct client is the
+// one-hop case, where the route holds just the client id).  A submission
+// outside this node's shard is relayed without an answer (DQ17).
+//
+// An accepted submission is answered with qsoSubmissionAck_v1:
+// ACK/Success for a newly stored frame, NACK/Duplicate with highestRevision
+// for a repeat per DQ2.  A refusal is answered with error_v1 carrying the
+// verdict's error number and detail; while the store is quiesced that error is
+// ERR_STORE_PAUSED rather than a success ack.  A reply the dead connection can
+// no longer carry is dropped and logged.
+void
+answer_qso_submission(const SubmissionVerdict& verdict,
+                      const dqvn::Message& msg,
+                      uint64_t conn_id,
+                      const dqvn::node::TcpServer::ConnectionReply& reply)
+{
+    if (verdict.result == SubmissionVerdict::Result::kOtherShard)
+        return;
+
+    const std::string& client_id = msg.header().src;
+    const std::string& frame_id = msg.header().msgId;
+
+    if (verdict.result == SubmissionVerdict::Result::kRefused) {
+        if (!reply.send_routed_error
+            || !reply.send_routed_error(msg, verdict.error_num, verdict.detail)) {
+            Log::warn() << "connection " << conn_id << ": could not send "
+                           "error_v1 (err="
+                        << verdict.error_num << ") for qsoSubmission_v1 "
+                        << frame_id << " to " << client_id << "; dropped";
+        }
+        return;
+    }
+
+    const bool duplicate =
+        verdict.result == SubmissionVerdict::Result::kDuplicate;
+    const char* const state = duplicate ? "NACK" : "ACK";
+    const char* const status = duplicate ? "Duplicate" : "Success";
+
+    if (!reply.send_routed) {
+        Log::warn() << "connection " << conn_id << ": no reply surface for "
+                    << state << " to qsoSubmission_v1 " << frame_id
+                    << " from " << client_id << "; dropped";
+        return;
+    }
+
+    try {
+        const auto& submission =
+            static_cast<const dqvn::QsoSubmissionPayload&>(msg.payload());
+
+        auto ack = std::make_unique<dqvn::QsoSubmissionAckPayload>();
+        ack->inResponseTo = frame_id;
+        ack->matchHash = submission.matchHash;
+        ack->state = state;
+        ack->status = status;
+        if (duplicate)
+            ack->highestRevision = verdict.highest_revision;
+        ack->storedAt = verdict.stored_at;
+
+        if (!reply.send_routed(msg, std::move(ack))) {
+            Log::warn() << "connection " << conn_id << ": could not send "
+                        << state << "/" << status << " qsoSubmissionAck_v1 for "
+                        << "qsoSubmission_v1 " << frame_id << " to "
+                        << client_id << "; dropped";
+            return;
+        }
+
+        Log::info() << "connection " << conn_id << ": sent qsoSubmissionAck_v1 "
+                    << "(" << state << "/" << status
+                    << ") for qsoSubmission_v1 " << frame_id << " to "
+                    << client_id;
+    } catch (const std::exception& e) {
+        Log::error() << "connection " << conn_id << ": failed to answer "
+                        "qsoSubmission_v1 "
+                     << frame_id << " from " << client_id << ": "
+                     << dqvn::sanitize_log_text(e.what());
+    }
+}
+
 // The node's application-message handler: the messages whose meaning belongs to
 // the node rather than to the connection (gh issue #36, T43).  The connection
 // has already validated the frame, applied the by-kind rules, recorded it and
@@ -798,18 +898,16 @@ handle_qso_submission(dqvn::HashTree& store,
 // answers over the connection the message arrived on.
 //
 // One handler serves every arrival.  A connection this node accepted reaches it
-// through TcpServer, a connection it dialed through NodeNodeConnectionManager,
-// and the reply surface is empty for the latter, where nothing is answered (see
-// NodeNodeConnectionManager::MessageHandler); every use of it goes through
-// reply_send()/reply_error() so that case is a no-op.  That is what makes a
-// qsoSubmission_v1 from a client, from a node on an accepted connection and
-// from a node on a dialed connection one code path (T25, gh issue #20).
+// through TcpServer, a connection it dialed through NodeNodeConnectionManager;
+// both supply the reply surface from the shared EstablishedMessageHandler, so
+// answers (an ack, a routed error_v1) work the same way on each.  That is what
+// makes a qsoSubmission_v1 from a client, from a node on an accepted
+// connection and from a node on a dialed connection one code path (T25, T26).
 //
 // `conn_id` keys the node's per-connection state (the subscription index) and
 // is 0 when the connection is no longer tracked; the tracked connection's
-// recorded peer type is where the handler reads whether the peer on it is a
-// client, which for a submission is what decides who is owed an answer (T25's
-// second routing rule).
+// recorded peer type is used only for logging what kind of peer the frame
+// arrived from.
 //
 // The subscription request, the callsign signing key and the submission are
 // implemented here.  The rest belong to the tasks that own them -- the ack for
@@ -852,11 +950,12 @@ handle_application_message(dqvn::node::NodeState& node,
 
         // The verdict carries what T26 answers the submitting client with: an
         // ack for a record this node now holds, or a NACK carrying
-        // highest_revision for a repeat of one already stored.  A refusal and a
-        // submission for another shard are answered by nobody here (see
-        // handle_qso_submission).
-        [[maybe_unused]] const SubmissionVerdict verdict =
+        // highest_revision for a repeat of one already stored.  A refusal is an
+        // error_v1, and a submission for another shard is answered by nobody
+        // here (DQ17).
+        const SubmissionVerdict verdict =
             handle_qso_submission(store, callsign_keys, conn_id, from_client, msg);
+        answer_qso_submission(verdict, msg, conn_id, reply);
         return;
     }
 
@@ -1724,14 +1823,15 @@ main(int argc, char* argv[])
                       std::ref(callsign_keys), std::ref(*submission_store),
                       std::placeholders::_1, std::placeholders::_2,
                       std::placeholders::_3));
-        // A connection this node dialed has no reply surface -- nothing is
-        // answered on it (see NodeNodeConnectionManager::MessageHandler) -- so
-        // the handler is given an empty one and answers nothing over it.
+        // A connection this node dialed supplies the same reply surface from
+        // its shared EstablishedMessageHandler, so a submission arriving over a
+        // node-to-node link is answered exactly as one arriving on an accepted
+        // connection (T26).
         outbound_mgr.set_message_handler(
             std::bind(handle_application_message, std::ref(*node_state),
                       std::ref(callsign_keys), std::ref(*submission_store),
                       std::placeholders::_1, std::placeholders::_2,
-                      dqvn::node::TcpServer::ConnectionReply{}));
+                      std::placeholders::_3));
 
         // Started after the relay callbacks are in place, so even the first
         // connections can relay what they receive.

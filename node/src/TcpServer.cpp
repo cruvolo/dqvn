@@ -355,42 +355,10 @@ TcpServer::set_message_handler(MessageHandler cb)
 
 void
 TcpServer::on_application_message(uint64_t conn_id,
-                                  std::weak_ptr<PeerConnection> conn,
-                                  const dqvn::Message& msg)
+                                  const dqvn::Message& msg,
+                                  const ConnectionReply& reply)
 {
-    // The weak reference is what makes the reply surface safe to hold: a reply
-    // built for a message on a connection that has since ended is dropped
-    // rather than written to a dead socket.
-    ConnectionReply reply;
-    reply.send = std::bind(&TcpServer::reply_to_connection, this, conn,
-                           std::placeholders::_1);
-    reply.send_error = std::bind(&TcpServer::send_error_to_connection, this, conn,
-                                 std::placeholders::_1, std::placeholders::_2,
-                                 std::placeholders::_3);
-
     message_handler_(conn_id, msg, reply);
-}
-
-void
-TcpServer::reply_to_connection(std::weak_ptr<PeerConnection> conn,
-                               const dqvn::Message& msg)
-{
-    const std::shared_ptr<PeerConnection> locked = conn.lock();
-    if (!locked)
-        return;
-    locked->send_app_message(msg);
-}
-
-void
-TcpServer::send_error_to_connection(std::weak_ptr<PeerConnection> conn,
-                                    const std::string& in_response_to,
-                                    int error_num,
-                                    const std::string& error_msg)
-{
-    const std::shared_ptr<PeerConnection> locked = conn.lock();
-    if (!locked)
-        return;
-    locked->send_app_error(in_response_to, error_num, error_msg);
 }
 
 void
@@ -562,13 +530,14 @@ TcpServer::do_accept()
 
                 // Give the connection the node's application-message handler,
                 // with the connection id its per-connection state is keyed by.
-                // The handler is bound through the same weak_ptr the closer
-                // uses, so its reply surface follows this connection and no
-                // other; see on_application_message().
+                // The reply surface comes from the connection's shared
+                // EstablishedMessageHandler, so it reaches this connection and
+                // no other; see on_application_message().
                 if (message_handler_) {
                     conn->set_message_handler(
                         std::bind(&TcpServer::on_application_message, this,
-                                  conn_id, weak_conn, std::placeholders::_1));
+                                  conn_id, std::placeholders::_1,
+                                  std::placeholders::_2));
                 }
 
                 // Index the connection by the id its hello establishes, so a

@@ -1109,7 +1109,7 @@ PeerConnection::create_established_handler()
     if (message_handler_) {
         established_handler_->set_application_message_handler(
             std::bind(&PeerConnection::deliver_application_message, this,
-                      std::placeholders::_1));
+                      std::placeholders::_1, std::placeholders::_2));
     }
 }
 
@@ -1264,6 +1264,19 @@ PeerConnection::set_message_handler(MessageHandler cb)
 }
 
 void
+PeerConnection::set_message_handler(SimpleMessageHandler cb)
+{
+    if (!cb) {
+        message_handler_ = nullptr;
+        return;
+    }
+    message_handler_ = [cb](const Message& msg,
+                            const dqvn::EstablishedMessageHandler::Reply&) {
+        cb(msg);
+    };
+}
+
+void
 PeerConnection::set_identified_handler(IdentifiedHandler cb)
 {
     identified_handler_ = std::move(cb);
@@ -1302,7 +1315,9 @@ PeerConnection::forward_prepared(const std::string& next_hop, const Message& msg
 }
 
 void
-PeerConnection::deliver_application_message(const Message& msg)
+PeerConnection::deliver_application_message(
+    const Message& msg,
+    const dqvn::EstablishedMessageHandler::Reply& reply)
 {
     // The shared handler has validated and recorded the message and done
     // whatever the connection owes it (a broadcast is relayed), so this is the
@@ -1312,7 +1327,7 @@ PeerConnection::deliver_application_message(const Message& msg)
     if (!message_handler_)
         return;
     try {
-        message_handler_(msg);
+        message_handler_(msg, reply);
     } catch (const std::exception& e) {
         Log::error() << "connection " << origin_ << ": the node's message "
                         "handler threw handling " << msg.header().msgType << " "
@@ -1324,27 +1339,40 @@ PeerConnection::deliver_application_message(const Message& msg)
     }
 }
 
-void
+bool
 PeerConnection::send_app_message(const Message& msg)
 {
     // The owner's reply travels over this connection, exactly as a frame the
     // connection sends itself does: send_message() validates it against this
     // node's identity and against the peer this connection reached, and queues
-    // it on the write queue.
+    // it on the write queue.  A connection that is closing or closed cannot
+    // deliver it, so the reply is dropped and the caller is told.
+    if (state_ != ConnectionState::established)
+        return false;
     send_message(msg);
+    return true;
 }
 
-void
+bool
 PeerConnection::send_app_error(const std::string& in_response_to,
                                int error_num,
                                const std::string& error_msg)
 {
+    if (state_ != ConnectionState::established || !peer_addressable())
+        return false;
     send_error_v1(in_response_to, error_num, error_msg);
+    return true;
 }
 
 void
 PeerConnection::send_message_bound(const Message& msg)
 {
+    if (state_ != ConnectionState::established) {
+        Log::warn() << "connection " << origin_ << ": dropping "
+                    << msg.header().msgType << " " << msg.header().msgId
+                    << ": connection is no longer established";
+        return;
+    }
     send_message(msg);
 }
 

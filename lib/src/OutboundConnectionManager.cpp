@@ -387,6 +387,19 @@ OutboundConnectionManager::set_disconnect_handler(DisconnectHandler handler)
 void
 OutboundConnectionManager::set_message_handler(MessageHandler handler)
 {
+    if (!handler) {
+        message_handler_ = nullptr;
+        return;
+    }
+    message_handler_ = [handler](const Message& msg,
+                                 const EstablishedMessageHandler::Reply&) {
+        handler(msg);
+    };
+}
+
+void
+OutboundConnectionManager::set_message_handler(ReplyMessageHandler handler)
+{
     message_handler_ = std::move(handler);
 }
 
@@ -1323,13 +1336,19 @@ OutboundConnectionManager::create_established_handler()
     if (message_handler_) {
         established_handler_->set_application_message_handler(
             std::bind(&OutboundConnectionManager::deliver_application_message, this,
-                      std::placeholders::_1));
+                      std::placeholders::_1, std::placeholders::_2));
     }
 }
 
 void
 OutboundConnectionManager::send_message_bound(const Message& msg)
 {
+    if (!established_) {
+        Log::warn() << "outbound connection manager: dropping "
+                    << msg.header().msgType << " " << msg.header().msgId
+                    << ": connection is no longer established";
+        return;
+    }
     send_message(msg);
 }
 
@@ -1363,7 +1382,9 @@ OutboundConnectionManager::forward_prepared(const std::string& next_hop,
 }
 
 void
-OutboundConnectionManager::deliver_application_message(const Message& msg)
+OutboundConnectionManager::deliver_application_message(
+    const Message& msg,
+    const EstablishedMessageHandler::Reply& reply)
 {
     // The shared handler has validated and recorded the message, and done the
     // connection's own handling for it, so this is the owner's turn.  It runs
@@ -1373,7 +1394,7 @@ OutboundConnectionManager::deliver_application_message(const Message& msg)
     if (!message_handler_)
         return;
     try {
-        message_handler_(msg);
+        message_handler_(msg, reply);
     } catch (const std::exception& e) {
         Log::error() << "outbound connection manager: the owner's message "
                         "handler threw handling " << msg.header().msgType << " "

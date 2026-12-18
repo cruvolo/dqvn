@@ -2554,6 +2554,7 @@ HashTree::apply_bucket(uint16_t bucket,
             Entry added = incoming;
             // The receipt time is this node's own, never the sender's (7.2).
             added.submitted = static_cast<uint64_t>(now());
+            outcomes[index].stored_at = added.submitted;
             appended.push_back(added.to_line());
             added_ids.push_back(added.entry_id);
             result.push_back(added);
@@ -2570,6 +2571,7 @@ HashTree::apply_bucket(uint16_t bucket,
             // The stored copy already carries this time or a later one, so the
             // incoming one adds nothing (9.4 step 2).
             outcomes[index].kind = InsertOutcome::kDuplicate;
+            outcomes[index].stored_at = previous.submitted;
             outcomes[index].duplicates.push_back(previous);
             Log::trace() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
                          << ": entry " << incoming.entry_id.to_hex()
@@ -2587,6 +2589,7 @@ HashTree::apply_bucket(uint16_t bucket,
         rewrite = true;
         updated_ids.push_back(incoming.entry_id);
         outcomes[index].kind = InsertOutcome::kUpdated;
+        outcomes[index].stored_at = replaced.submitted;
         Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
                      << ": entry " << incoming.entry_id.to_hex()
                      << ": replacing the stored copy, issuedAt " << stored_time << " -> "

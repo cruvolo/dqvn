@@ -152,10 +152,12 @@ namespace dqvn::node
         // is the validated original, not the copy prepared for the next hop.
         //
         // The reply the handler may owe the peer (a subscribeResp_v1, an ack,
-        // an error_v1) goes back over this connection with send_app_message()
-        // and send_app_error(): a reply to a one-hop message may use no other
-        // connection.  TcpServer installs this callback per connection, so the
-        // handler also knows which connection it belongs to.
+        // an error_v1) goes back over this connection through the reply
+        // surface EstablishedMessageHandler supplies: a source-routed reply is
+        // built and sent by the shared handler, identically on this accepted
+        // connection and on one dialed by the node.  TcpServer installs this
+        // callback per connection, so the handler also knows which connection
+        // it belongs to.
         //
         // It runs inside the read handler, so it must not block; an exception
         // it throws is caught and logged, and the connection is kept.  Must be
@@ -163,11 +165,16 @@ namespace dqvn::node
         // connection is created); with none installed, EstablishedMessageHandler
         // keeps reporting the types with no connection-level handling as
         // ERR_UNEXPECTED_MSG_TYPE.
-        using MessageHandler = std::function<void(const Message& msg)>;
+        using MessageHandler = std::function<void(
+            const Message& msg, const dqvn::EstablishedMessageHandler::Reply& reply)>;
+
+        // One-argument compatibility form for handlers that never reply.
+        using SimpleMessageHandler = std::function<void(const Message& msg)>;
 
         // Set the callback invoked for the application messages this connection
         // has no further use for (see MessageHandler).
         void set_message_handler(MessageHandler cb);
+        void set_message_handler(SimpleMessageHandler cb);
 
         // Callback invoked once, when the peer's hello has been accepted and
         // the connection enters `established`, with the component id the hello
@@ -193,14 +200,17 @@ namespace dqvn::node
         // application-message handler.  The frame is validated as any other
         // outbound frame is, and the peer must be addressable, so the message
         // must be addressed (dest) to it.  Used to answer a request over the
-        // connection it arrived on.
-        void send_app_message(const Message& msg);
+        // connection it arrived on.  Returns false, dropping the message, when
+        // the connection is no longer established (the peer disconnected).
+        bool send_app_message(const Message& msg);
 
         // Send an error_v1 to this connection's peer on behalf of the owner's
         // application-message handler.  `in_response_to` is the msgId of the
         // message that triggered the error, and is left out of the payload when
-        // it is not a valid message id (see is_valid_msg_id()).
-        void send_app_error(const std::string& in_response_to,
+        // it is not a valid message id (see is_valid_msg_id()).  Returns false
+        // when the connection is no longer established or the peer is not
+        // addressable.
+        bool send_app_error(const std::string& in_response_to,
                             int error_num,
                             const std::string& error_msg);
 
@@ -307,7 +317,9 @@ namespace dqvn::node
         // message handler (see MessageHandler).  Used as the
         // EstablishedMessageHandler application message callback; contains
         // whatever the callback throws so it cannot reach the event loop.
-        void deliver_application_message(const Message& msg);
+        void deliver_application_message(
+            const Message& msg,
+            const dqvn::EstablishedMessageHandler::Reply& reply);
 
         // Start the periodic keepalive timer.  Fires every ~10s to check
         // whether a ping should be sent or a pong has timed out.

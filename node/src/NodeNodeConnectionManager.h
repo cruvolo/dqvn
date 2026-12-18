@@ -108,30 +108,30 @@ namespace dqvn::node
 
         // Callback invoked for a validated application message received on a
         // connection this node dialed, with the tracked connection id that keys
-        // the node's per-connection state (0 when the connection has gone).
-        // This is the dialed half of TcpServer::MessageHandler, so the node has
-        // one handler for the messages whose meaning is its own however the
-        // connection was made: a qsoSubmission_v1 a node peer hands over is
-        // stored whether it arrived on a connection this node accepted or one
-        // it dialed (T25, gh issue #20).
-        //
-        // There is no reply surface here, and that is the protocol rather than
-        // an omission: nothing is answered on a connection this node dialed.  A
-        // submission that arrives over a node connection is stored and never
-        // acked (T25), and a message a peer relayed from a third party is not
-        // the peer's fault, so no frame is sent back to it (protocol.md,
-        // "Established connection errors").  A handler that owes an answer on
-        // the connection it was given finds none here.
+        // the node's per-connection state (0 when the connection has gone) and
+        // the reply surface the connection's shared EstablishedMessageHandler
+        // supplies.  This is the dialed half of TcpServer::MessageHandler, so
+        // the node has one handler for the messages whose meaning is its own
+        // however the connection was made: a qsoSubmission_v1 a node peer hands
+        // over is stored and acked whether it arrived on a connection this node
+        // accepted or one it dialed (T25, T26).
         //
         // Must be set before start(), so the first connection dialed has it;
         // with none installed, the types the connection has no handler for are
         // reported to the peer as ERR_UNEXPECTED_MSG_TYPE, as before.
-        using MessageHandler = std::function<void(uint64_t conn_id,
-                                                  const dqvn::Message& msg)>;
+        using MessageHandler = std::function<void(
+            uint64_t conn_id,
+            const dqvn::Message& msg,
+            const dqvn::EstablishedMessageHandler::Reply& reply)>;
+
+        // One-argument compatibility form for handlers that never reply.
+        using SimpleMessageHandler = std::function<void(
+            uint64_t conn_id, const dqvn::Message& msg)>;
 
         // Set the callback invoked for the application messages arriving on
         // dialed connections (see MessageHandler).
         void set_message_handler(MessageHandler cb);
+        void set_message_handler(SimpleMessageHandler cb);
 
         // Relay `msg` to every established outbound node connection whose
         // remote_id is not in `exclude_ids`.  Every handle here is a node
@@ -229,8 +229,10 @@ namespace dqvn::node
         // as each outbound manager's message callback; the outbound manager
         // contains whatever the handler throws, so nothing reaches the event
         // loop.
-        void forward_application_message(const dqvn::Peer& peer,
-                                         const dqvn::Message& msg);
+        void forward_application_message(
+            const dqvn::Peer& peer,
+            const dqvn::Message& msg,
+            const dqvn::EstablishedMessageHandler::Reply& reply);
 
         // Selection timer handler.  Re-fires select_and_connect() and re-arms.
         void on_selection_timer(const boost::system::error_code& ec);

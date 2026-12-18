@@ -82,6 +82,41 @@ namespace
             return ConnectionType::node;
         return local_is_node ? ConnectionType::client : ConnectionType::node;
     }
+
+    // Classify an exception thrown by the application handler that now takes
+    // the reply surface, by the same rule run_message_handler() applies to the
+    // TypedHandler forms: a ProtocolException keeps its code, anything else is
+    // ERR_INTERNAL.
+    bool
+    run_application_handler(
+        const std::string& context,
+        const EstablishedMessageHandler::ApplicationMessageHandler& handler,
+        const Message& msg,
+        const EstablishedMessageHandler::Reply& reply,
+        HandlerFailure& failure)
+    {
+        try {
+            handler(msg, reply);
+        } catch (const ProtocolException& e) {
+            Log::warn() << context << ": handler reported a protocol error: "
+                        << e.what();
+            failure.error_num = e.error_num();
+            failure.message = e.what();
+            return true;
+        } catch (const std::exception& e) {
+            Log::error() << context << ": handler failed (internal error): "
+                         << e.what();
+            failure.error_num = ERR_INTERNAL;
+            failure.message = e.what();
+            return true;
+        } catch (...) {
+            Log::error() << context << ": handler failed (unknown exception type)";
+            failure.error_num = ERR_INTERNAL;
+            failure.message = "unknown exception in message handler";
+            return true;
+        }
+        return false;
+    }
 } // namespace
 
 ConnectionKind
@@ -149,7 +184,164 @@ EstablishedMessageHandler::set_node_discovery_resp_handler(TypedHandler handler)
 void
 EstablishedMessageHandler::set_application_message_handler(TypedHandler handler)
 {
+    if (!handler) {
+        application_message_handler_ = nullptr;
+        return;
+    }
+    application_message_handler_ =
+        [handler](const Message& msg, const Reply&) { handler(msg); };
+}
+
+void
+EstablishedMessageHandler::set_application_message_handler(
+    ApplicationMessageHandler handler)
+{
     application_message_handler_ = std::move(handler);
+}
+
+EstablishedMessageHandler::Reply
+EstablishedMessageHandler::make_reply()
+{
+    Reply reply;
+    reply.send = std::bind(&EstablishedMessageHandler::send_application_message,
+                           this, std::placeholders::_1);
+    reply.send_error =
+        std::bind(&EstablishedMessageHandler::send_application_error, this,
+                  std::placeholders::_1, std::placeholders::_2,
+                  std::placeholders::_3);
+    reply.send_routed =
+        std::bind(&EstablishedMessageHandler::send_routed_application_reply,
+                  this, std::placeholders::_1, std::placeholders::_2);
+    reply.send_routed_error =
+        std::bind(&EstablishedMessageHandler::send_routed_application_error,
+                  this, std::placeholders::_1, std::placeholders::_2,
+                  std::placeholders::_3);
+    return reply;
+}
+
+bool
+EstablishedMessageHandler::send_application_message(const Message& msg)
+{
+    if (!callbacks_.send_message)
+        return false;
+    callbacks_.send_message(msg);
+    return true;
+}
+
+bool
+EstablishedMessageHandler::send_application_error(const std::string& in_response_to,
+                                                  int error_num,
+                                                  const std::string& error_msg)
+{
+    if (!callbacks_.send_error)
+        return false;
+    callbacks_.send_error(in_response_to, error_num, error_msg);
+    return true;
+}
+
+bool
+EstablishedMessageHandler::send_routed_application_reply(
+    const Message& received,
+    std::unique_ptr<MsgPayload> payload)
+{
+    if (!payload) {
+        Log::error() << context_ << ": cannot send a routable reply for "
+                     << received.header().msgType << " "
+                     << received.header().msgId << ": payload is null";
+        return false;
+    }
+
+    const std::string reply_type = payload->msg_type();
+    if (payload->semantics() != MessageSemantics::source_route) {
+        Log::error() << context_ << ": cannot send " << reply_type
+                     << " as a source-routed reply to "
+                     << received.header().msgType << " "
+                     << received.header().msgId << ": the reply type is not "
+                        "source-routed";
+        return false;
+    }
+
+    // The return route is the received frame's seenBy reversed with this
+    // component dropped from the head, exactly as the connection-level error
+    // path builds it (T47d, DQ19).  Stamping a copy with this component adds
+    // the head build_return_route() expects; looping and length rules then
+    // apply as everywhere a route is built.
+    Message stamped = received;
+    stamped.header_mutable().seenBy.push_back(state_.id());
+    const Message::ReturnRoute route =
+        Message::build_return_route(stamped, state_.id());
+    if (!route) {
+        Log::error() << context_ << ": cannot route " << reply_type << " reply for "
+                     << received.header().msgType << " "
+                     << received.header().msgId << " from "
+                     << received.header().src
+                     << ": no return route can be built from seenBy";
+        return false;
+    }
+
+    // The reply leaves over the connection the message arrived on, so the
+    // route's first hop must be that connection's peer.
+    if (route.hops.front() != peer_id_) {
+        Log::error() << context_ << ": cannot route " << reply_type << " reply for "
+                     << received.header().msgType << " "
+                     << received.header().msgId << " from "
+                     << received.header().src << ": return route starts at \""
+                     << route.hops.front() << "\", not this connection's peer \""
+                     << peer_id_ << "\"";
+        return false;
+    }
+
+    if (!callbacks_.send_message) {
+        Log::error() << context_ << ": cannot send " << reply_type << " reply for "
+                     << received.header().msgType << " "
+                     << received.header().msgId << " to " << route.dest
+                     << ": no send callback is installed";
+        return false;
+    }
+
+    try {
+        const auto now = dqvn::now();
+        Message reply(std::move(payload), state_, route.dest, now + 30, route.hops);
+        callbacks_.send_message(reply);
+
+        Log::info() << context_ << ": sending " << reply_type << " "
+                    << reply.header().msgId << " to " << route.dest << " via "
+                    << route.hops.front() << " in response to "
+                    << received.header().msgType << " "
+                    << received.header().msgId;
+        return true;
+    } catch (const std::exception& e) {
+        Log::error() << context_ << ": failed to send " << reply_type
+                     << " reply for " << received.header().msgType << " "
+                     << received.header().msgId << ": "
+                     << sanitize_utf8(e.what());
+        return false;
+    }
+}
+
+bool
+EstablishedMessageHandler::send_routed_application_error(
+    const Message& received,
+    int error_num,
+    const std::string& error_msg)
+{
+    // An error_v1 is never answered with an error_v1, however it failed.
+    if (is_reply_message_type(received.header().msgType)) {
+        Log::warn() << context_ << ": not answering "
+                    << received.header().msgType << " "
+                    << received.header().msgId << " with error " << error_num
+                    << ": an error_v1 is never answered with an error_v1";
+        return false;
+    }
+
+    auto payload = std::make_unique<ErrorPayload>();
+    payload->origin = state_.id();
+    payload->inResponseTo = is_valid_msg_id(received.header().msgId)
+        ? received.header().msgId
+        : std::string();
+    payload->errorNum = error_num;
+    payload->errorMsg = sanitize_utf8(error_msg);
+    return send_routed_application_reply(received, std::move(payload));
 }
 
 void
@@ -519,7 +711,7 @@ EstablishedMessageHandler::dispatch(const Message& msg, const std::string& /*fra
         || msg_type == "qsoSubmissionAck_v1"
         || msg_type == "submissionsSyncReq_v1"
         || msg_type == "submissionsSyncResp_v1")
-        return run_typed(application_message_handler_, msg, msg_type);
+        return run_application(msg, msg_type);
 
     // A known type used in the wrong context (a hello on an established link, a
     // discovery response arriving at a listener, and so on).  A genuinely
@@ -580,17 +772,43 @@ EstablishedMessageHandler::deliver_application(const Message& msg,
     if (!application_message_handler_)
         return disposition;
 
+    Reply reply = make_reply();
     HandlerFailure failure;
-    if (run_message_handler(context_ + ": error handling " + msg.header().msgType,
-                            application_message_handler_, msg, failure)) {
+    if (run_application_handler(
+            context_ + ": error handling " + msg.header().msgType,
+            application_message_handler_, msg, reply, failure)) {
         // The owner's callback is not the protocol peer, so a failure in it
-        // says nothing about the frame.  run_message_handler() has logged it;
-        // the message is dropped and the connection is kept, rather than
-        // answering the peer for the owner's fault.
+        // says nothing about the frame.  The helper has logged it; the message
+        // is dropped and the connection is kept, rather than answering the
+        // peer for the owner's fault.
         Log::debug() << context_ << ": application handler failed for "
                      << msg.header().msgType << "; message not delivered";
     }
     return disposition;
+}
+
+FrameDisposition
+EstablishedMessageHandler::run_application(const Message& msg,
+                                           const std::string& msg_type)
+{
+    if (!application_message_handler_) {
+        Log::warn() << context_ << ": message type " << msg_type
+                    << " is not valid on this connection";
+        return validation_failure(
+            msg_type, msg.header().msgId, ERR_UNEXPECTED_MSG_TYPE,
+            "message type is not valid on this kind of connection: " + msg_type);
+    }
+
+    Reply reply = make_reply();
+    HandlerFailure failure;
+    if (run_application_handler(context_ + ": error handling " + msg_type,
+                                application_message_handler_, msg, reply,
+                                failure)) {
+        return validation_failure(
+            msg_type, msg.header().msgId, failure.error_num,
+            "error handling " + msg_type + ": " + failure.message);
+    }
+    return FrameDisposition::keep_open;
 }
 
 FrameDisposition

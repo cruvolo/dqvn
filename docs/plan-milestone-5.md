@@ -992,7 +992,7 @@ handlers, using T22's hook.  Depends: T22.  Detail: gh issue #36.
 | Id | Task | Depends | Size |
 |----|------|---------|------|
 | T25 | Accept, validate, store and flood an inbound `qsoSubmission_v1` | DQ8, DQ9, DQ12, DQ17, T16, T18 | L -- DONE |
-| T26 | Ack the submitting client; reject with `error_v1` | DQ2, T19, T20, T25 | M |
+| T26 | Ack the submitting client; reject with `error_v1` | DQ2, T19, T20, T25 | M -- DONE |
 | T27 | Wire the store into the node: startup, config, permissions, diagnostics | T16, T17, T21 | M |
 | T28 | Node tests: accept, ack, store, restart, duplicate, reject | T25, T26, T27 | L |
 | T45 | Node callsign signing key store fed by `callsignSigningKey_v1` | DQ8 | S -- DONE |
@@ -1005,10 +1005,10 @@ T25 -- DONE.  A submission is handled by `handle_qso_submission()` in
 every arrival path: a client on a connection the node accepted, a node on a
 connection it accepted, and a node on a connection it dialed.  The third is what
 `NodeNodeConnectionManager::set_message_handler()` was added for, installed on
-every outbound connection beside the relay callback; a message that arrives on a
-connection the node dialed has no reply surface, which is the protocol (nothing
-is answered on one), and every use of the reply surface goes through one guarded
-pair of helpers so the empty case is a no-op rather than an exception.
+every outbound connection beside the relay callback.  Both accepted and dialed
+connections supply the same reply surface from the shared
+`EstablishedMessageHandler` (T26), and every use goes through the handler's
+guarded helpers.
 
 The order is structural validation (T18, in the two halves protocol.md names
 separately: `ERR_SUBMISSION_BAD_FORMAT` and `ERR_SUBMISSION_UNKNOWN_KEY`), the
@@ -1040,21 +1040,47 @@ buglist item 20, future work (T28's test list drops its case accordingly).
 
 The handler returns a verdict -- stored, updated, duplicate, refused with the
 error number, or another shard -- and sends no frame of its own.  The answer to
-the submitting client is T26's, built from that verdict; a submission that
-arrived over a node connection is never acked.  Until T26 lands, a submission
-this node refuses is logged and not answered.  Client connections are never
-relay targets (already true).
+the submitting client is T26's, built from that verdict.  Client connections
+are never relay targets (already true).
 
 T26 -- the ack frame built from the verdict `handle_qso_submission()` returns
 (T25) and sent on the connection the submission arrived on, one ack per frame,
 `NACK`/`duplicate` for a repeat of `(matchHash, revision, fingerprint)` per DQ2,
-carrying the verdict's `highest_revision` and `stored_at`.  Guard the case where
-the submission did not arrive from a client (the verdict's `from_client`, and the
-reply surface is empty on a connection the node dialed) and the case where the
-client disconnects before the ack is sent (drop it, log it).  A rejection uses
-`send_error_v1` with `inResponseTo` set to the submission's `msgId` and the
-verdict's `error_num` and `detail`, as other handlers already do.  While the
-store is quiesced (`ERR_STORE_PAUSED`), the ack is the error, not a success.
+carrying the verdict's `highest_revision` and `stored_at`.  Every node that
+accepts a submission on its shard answers the originator, whether the frame
+arrived directly from the client or was relayed by a node peer on an accepted or
+dialed connection (a submission outside the shard is relayed and not acked);
+the shared `EstablishedMessageHandler` supplies the same source-routed reply
+surface on every established connection, building the return route from the
+frame's `seenBy` (the direct client case has `sourceRoute` holding just the
+client id).  Guard the case where the client disconnects before the ack is sent
+(drop it, log it).  A rejection is an `error_v1` to the originator along that
+return route, with `inResponseTo` set to the submission's `msgId` and the
+verdict's `error_num` and `detail`.  While the store is quiesced
+(`ERR_STORE_PAUSED`), the ack is the error, not a success.
+
+T26 -- DONE.  `answer_qso_submission()` in `node/src/dqvn-node.cpp` builds the
+answer from the T25 verdict: `qsoSubmissionAck_v1` with `ACK`/`Success` for a
+stored frame, `NACK`/`Duplicate` with `highestRevision` and the stored record's
+`storedAt` for a repeat, and `error_v1` carrying the verdict's number and detail
+for a refusal.  `EstablishedMessageHandler::Reply` gives the application handler
+the same reply surface on accepted and dialed connections: `send_routed` and
+`send_routed_error` build the return route from the received frame's `seenBy`
+(reversed with this component dropped) and send it over the connection the frame
+arrived on, which is just the client id for a direct submission and the relay
+path for a node-to-node one.  `TcpServer::ConnectionReply`,
+`PeerConnection::MessageHandler`, `OutboundConnectionManager::MessageHandler` and
+`NodeNodeConnectionManager::MessageHandler` carry that shared surface (with
+one-argument compatibility overloads), so a broadcast submission relayed over
+either direction of a node-to-node link is stored and acked exactly as a client's
+is.  Other-shard submissions are relayed and not acked (DQ17); a reply the dead
+connection cannot carry is dropped and logged.  `InsertOutcome::stored_at`
+exposes the store's receipt time so the ack reports the record's own `submitted`
+value.  Tests: `node/tests/test_node_submission_ack.cpp` (ack response, duplicate
+and re-framed duplicate NACKs, error_v1 generation including an open link after a
+refusal, and relayed submissions over both an inbound and an outbound node-to-node
+connection).  `TcpSuite` cases that relay malformed submissions now drain the
+routed `ERR_SUBMISSION_BAD_FORMAT` error each one legitimately produces.
 
 T27 -- `node/src/dqvn-node.cpp` constructs the `HashTree`, sets
 `node.submissionsDir` from config, creates the directory tree with the
@@ -1102,12 +1128,13 @@ callsign signing key the node has not seen is refused with
 `ERR_SUBMISSION_UNKNOWN_KEY` and is not stored; a re-framing of a revision
 already used with different award data is answered `NACK`/`Duplicate` with
 `highestRevision` and is not stored; a relayed `qsoSubmission_v1` for this shard
-is stored and not acked; one for another shard is relayed, not stored, not
-acked, and one that arrives on a connection the node dialed is stored the same
-way; a second framing of the same award with a later `issuedAt` replaces the
-stored copy (one line remains); a node killed and restarted still has the
-record.  (No rate-limit case: DQ9's revised decision implements no submission
-rate limiter, and rate limiting is buglist item 20.)
+is stored and acked to its originator along the return route; one for another
+shard is relayed, not stored, not acked, and one that arrives on a connection
+the node dialed is stored and acked the same way; a second framing of the same
+award with a later `issuedAt` replaces the stored copy (one line remains); a
+node killed and restarted still has the record.  (No rate-limit case: DQ9's
+revised decision implements no submission rate limiter, and rate limiting is
+buglist item 20.)
 
 T45 -- DONE.  The store is `dqvn::CallsignPubKeyStore`
 (`lib/include/CallsignPubKeyStore.h`, `lib/src/CallsignPubKeyStore.cpp`) and the

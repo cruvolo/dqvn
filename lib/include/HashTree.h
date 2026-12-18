@@ -546,6 +546,14 @@ namespace dqvn
 
             Kind kind = kRejected;
 
+            // The receipt time of the stored record for kNewHash, kAppendedHash
+            // and kUpdated (the entry's own `submitted` value, which a later
+            // replacement keeps), and of the stored copy for kDuplicate.  0
+            // when no stored time applies (kRejected, or a repeat within the
+            // same batch whose receipt time is not yet assigned).  The ack
+            // path reports this as qsoSubmissionAck_v1 `storedAt`.
+            uint64_t stored_at = 0;
+
             // For kDuplicate, the stored entry that was already there: the ack path
             // of DQ2 gives the client back what the node holds (9.4 step 2).
             std::vector<Entry> duplicates;

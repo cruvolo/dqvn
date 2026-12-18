@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <ClientCache.h>
+#include <EstablishedMessageHandler.h>
 #include <Message.h>
 #include <PeerCache.h>
 
@@ -146,23 +147,12 @@ public:
     // passed through to each new PeerConnection.
     void set_forward_callback(ForwardCallback cb);
 
-    // The reply surface handed to an application-message handler: it answers
-    // over the connection the message arrived on, which is the only connection
-    // a one-hop reply may use.  Both calls do nothing once that connection has
-    // ended, so a handler that keeps one past the call (a queued submission's
-    // ack, say) can call it without checking first.
-    struct ConnectionReply
-    {
-        // Send `msg` to the peer on that connection.
-        std::function<void(const dqvn::Message& msg)> send;
-
-        // Send an error_v1 for the message being handled.  `in_response_to` is
-        // the msgId of the offending frame, and is left out of the payload when
-        // it is not a valid message id, as everywhere else.
-        std::function<void(const std::string& in_response_to,
-                           int error_num,
-                           const std::string& error_msg)> send_error;
-    };
+    // The reply surface handed to an application-message handler: the same
+    // EstablishedMessageHandler::Reply the dialing side provides, so an
+    // application message is answered identically on accepted and dialed
+    // connections.  A source-routed reply travels over the connection the
+    // message arrived on, along the return route the shared handler builds.
+    using ConnectionReply = dqvn::EstablishedMessageHandler::Reply;
 
     // Callback invoked for a validated application message received on a
     // connection this node accepted, with the stable connection id that keys
@@ -187,23 +177,12 @@ private:
     void do_accept();
 
     // Forward one connection's application message to the installed handler,
-    // with a reply surface bound to that connection.  Used as the
-    // PeerConnection message callback; PeerConnection contains whatever the
-    // handler throws, so nothing escapes into the event loop.
+    // with the reply surface the shared EstablishedMessageHandler supplied.
+    // Used as the PeerConnection message callback; PeerConnection contains
+    // whatever the handler throws, so nothing escapes into the event loop.
     void on_application_message(uint64_t conn_id,
-                                std::weak_ptr<PeerConnection> conn,
-                                const dqvn::Message& msg);
-
-    // Send `msg` over `conn`, or do nothing when the connection has ended.
-    void reply_to_connection(std::weak_ptr<PeerConnection> conn,
-                             const dqvn::Message& msg);
-
-    // Send an error_v1 over `conn`, or do nothing when the connection has
-    // ended.
-    void send_error_to_connection(std::weak_ptr<PeerConnection> conn,
-                                  const std::string& in_response_to,
-                                  int error_num,
-                                  const std::string& error_msg);
+                                const dqvn::Message& msg,
+                                const ConnectionReply& reply);
 
     boost::asio::ip::tcp::acceptor acceptor_;
     // Delays the re-arm of an accept that failed for want of a resource, so a

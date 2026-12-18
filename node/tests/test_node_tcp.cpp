@@ -983,22 +983,42 @@ public:
             dqvn::crypto::Ed25519KeyPair::generate());
 
         // Signed by the originator whose key the node learned at clientHello:
-        // it verifies, and the message is processed (and so relayed on).
-        relay_qso(kTestClientId, client_kp, nullptr);
+        // it verifies, and the message is processed (and so relayed on).  The
+        // test payload is not a valid submission shape, so the node's handler
+        // refuses it and sends error_v1 back to that originator along the
+        // return route.
+        std::string client_qso_id;
+        relay_qso(kTestClientId, client_kp, &client_qso_id);
         CPPUNIT_ASSERT_MESSAGE(
             "a relayed message signed by its known originator should verify",
             proc.wait_for_output(
                 std::string("relaying qsoSubmission_v1 from ") + kTestClientId, 2000));
+        {
+            const nlohmann::json err = recv_routed_error(
+                relay, kTestClientId, "N_relaynode", client_qso_id);
+            CPPUNIT_ASSERT_EQUAL(
+                static_cast<int>(dqvn::ERR_SUBMISSION_BAD_FORMAT),
+                err.at("errorNum").get<int>());
+        }
 
         // Originator never seen: nothing to verify against, so it is accepted
-        // and the condition is logged.
-        relay_qso("C_neverseenclientid", other_kp, nullptr);
+        // and the condition is logged.  Its malformed payload is refused by
+        // the submission handler, again answered to the originator.
+        std::string unseen_qso_id;
+        relay_qso("C_neverseenclientid", other_kp, &unseen_qso_id);
         CPPUNIT_ASSERT(proc.wait_for_output(
             "no public key for originator \"C_neverseenclientid\"", 2000));
         CPPUNIT_ASSERT_MESSAGE(
             "a relayed message from an unknown originator should be accepted",
             proc.wait_for_output("relaying qsoSubmission_v1 from C_neverseenclientid",
                                  2000));
+        {
+            const nlohmann::json err = recv_routed_error(
+                relay, "C_neverseenclientid", "N_relaynode", unseen_qso_id);
+            CPPUNIT_ASSERT_EQUAL(
+                static_cast<int>(dqvn::ERR_SUBMISSION_BAD_FORMAT),
+                err.at("errorNum").get<int>());
+        }
 
         // Claiming a known originator but signed by another key: dropped.  The
         // relaying peer is not at fault, so the link is kept and the peer is
@@ -1075,12 +1095,22 @@ public:
             "hello_wait -> established (nodeHello_v1", 3000));
 
         // The genuine node's message, signed by the key the node has cached
-        // for that node: it verifies and is relayed on.
+        // for that node: it verifies and is relayed on.  Its malformed
+        // submission payload is refused by the handler, which answers the
+        // originator along the return route.
+        std::string genuine_id;
         relay.send_all(make_relayed_qso_frame("N_relaynode", "N_peernodea",
-                                              peer_kp));
+                                              peer_kp, &genuine_id));
         CPPUNIT_ASSERT_MESSAGE(
             "the genuine node's own message should verify and be relayed",
             proc.wait_for_output("relaying qsoSubmission_v1 from N_peernodea", 2000));
+        {
+            const nlohmann::json err = recv_routed_error(
+                relay, "N_peernodea", "N_relaynode", genuine_id);
+            CPPUNIT_ASSERT_EQUAL(
+                static_cast<int>(dqvn::ERR_SUBMISSION_BAD_FORMAT),
+                err.at("errorNum").get<int>());
+        }
 
         // A message claiming that node's id but signed by the claimant's key is
         // dropped: the peer cache's key for the node is still the genuine one.

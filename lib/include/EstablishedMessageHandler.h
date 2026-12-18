@@ -173,6 +173,44 @@ public:
     // borrowed and must not be retained.
     using SendMessageCallback = std::function<void(const Message& msg)>;
 
+    // The reply surface supplied to an application-message handler.  Both
+    // established connection implementations (the listening PeerConnection and
+    // the dialing OutboundConnectionManager) provide the same surface through
+    // this shared handler, so application behavior is the same on every
+    // established connection:
+    //
+    //   send          -- write `msg` over this connection unchanged (a one-hop
+    //                    response such as subscribeResp_v1);
+    //   send_error    -- direct error_v1 to the connection's peer, as other
+    //                    connection-level paths use;
+    //   send_routed   -- send `payload` as a source-routed reply to the
+    //                    originator of `received`, along the return route
+    //                    reversed from `received`'s seenBy, over this
+    //                    connection (qsoSubmissionAck_v1);
+    //   send_routed_error -- send an error_v1 to the originator of `received`
+    //                    along that same return route.
+    //
+    // Each returns false when the reply could not be sent or routed; the
+    // reason is logged by the handler.  The reply is valid only for the
+    // duration of the application-message callback.
+    struct Reply
+    {
+        std::function<bool(const Message& msg)> send;
+        std::function<bool(const std::string& in_response_to,
+                           int error_num,
+                           const std::string& error_msg)> send_error;
+        std::function<bool(const Message& received,
+                           std::unique_ptr<MsgPayload> payload)> send_routed;
+        std::function<bool(const Message& received,
+                           int error_num,
+                           const std::string& error_msg)> send_routed_error;
+    };
+
+    // Application-message handler with the reply surface.  The one-argument
+    // TypedHandler form is kept for handlers that never reply to the message.
+    using ApplicationMessageHandler =
+        std::function<void(const Message& msg, const Reply& reply)>;
+
     // Send a prepared source-routed frame to the connection that reaches
     // `next_hop` (T47c, DQ19).  The message has already had this component's
     // hop consumed (ttl decremented, this component appended to seenBy, this
@@ -255,6 +293,10 @@ public:
     // run_message_handler, like every other TypedHandler.
     void set_application_message_handler(TypedHandler handler);
 
+    // As above, with the reply surface an application handler such as the
+    // node's qsoSubmission_v1 handler uses to answer the originator.
+    void set_application_message_handler(ApplicationMessageHandler handler);
+
     // Process one complete frame (one line, LF already stripped).  Returns what
     // the caller's read loop should do.  Never throws: every failure is turned
     // into the reply/close policy above.
@@ -288,6 +330,27 @@ private:
 
     // Dispatch a validated message to its per-type handler.
     FrameDisposition dispatch(const Message& msg, const std::string& frame);
+
+    // Run the application-message handler for a type that is dispatched
+    // straight to it (qsoSubmissionAck_v1, the subscribe pair and the sync
+    // pair), with the same reply surface deliver_application() supplies.
+    FrameDisposition run_application(const Message& msg,
+                                     const std::string& msg_type);
+
+    // Build the reply surface bound to this connection.  The returned Reply
+    // must not outlive the handler or the callback that receives it.
+    Reply make_reply();
+
+    // Reply implementations used by make_reply().
+    bool send_application_message(const Message& msg);
+    bool send_application_error(const std::string& in_response_to,
+                                int error_num,
+                                const std::string& error_msg);
+    bool send_routed_application_reply(const Message& received,
+                                       std::unique_ptr<MsgPayload> payload);
+    bool send_routed_application_error(const Message& received,
+                                       int error_num,
+                                       const std::string& error_msg);
 
     FrameDisposition handle_ping(const Message& msg);
     FrameDisposition handle_pong(const Message& msg);
@@ -380,7 +443,7 @@ private:
 
     TypedHandler node_discovery_req_handler_;
     TypedHandler node_discovery_resp_handler_;
-    TypedHandler application_message_handler_;
+    ApplicationMessageHandler application_message_handler_;
 };
 
 } // namespace dqvn

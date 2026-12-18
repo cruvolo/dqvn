@@ -406,7 +406,8 @@ NodeNodeConnectionManager::select_and_connect_pass()
         if (message_handler_) {
             ocm->set_message_handler(
                 std::bind(&NodeNodeConnectionManager::forward_application_message,
-                          this, peer, std::placeholders::_1));
+                          this, peer, std::placeholders::_1,
+                          std::placeholders::_2));
         }
 
         // Bound what may be buffered for a peer that stops reading.
@@ -662,8 +663,23 @@ NodeNodeConnectionManager::set_message_handler(MessageHandler cb)
 }
 
 void
-NodeNodeConnectionManager::forward_application_message(const dqvn::Peer& peer,
-                                                       const dqvn::Message& msg)
+NodeNodeConnectionManager::set_message_handler(SimpleMessageHandler cb)
+{
+    if (!cb) {
+        message_handler_ = nullptr;
+        return;
+    }
+    message_handler_ = [cb](uint64_t conn_id, const dqvn::Message& msg,
+                            const dqvn::EstablishedMessageHandler::Reply&) {
+        cb(conn_id, msg);
+    };
+}
+
+void
+NodeNodeConnectionManager::forward_application_message(
+    const dqvn::Peer& peer,
+    const dqvn::Message& msg,
+    const dqvn::EstablishedMessageHandler::Reply& reply)
 {
     if (!message_handler_)
         return;
@@ -672,7 +688,7 @@ NodeNodeConnectionManager::forward_application_message(const dqvn::Peer& peer,
     // peer the outbound manager was told to reach (set_target_peer), so the id
     // is the connection the message arrived on.  Zero when the connection has
     // already gone, which the handler reads as "no per-connection state".
-    message_handler_(node_.find_open_connection_id(peer), msg);
+    message_handler_(node_.find_open_connection_id(peer), msg, reply);
 }
 
 std::optional<std::string>
