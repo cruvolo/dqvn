@@ -996,7 +996,7 @@ handlers, using T22's hook.  Depends: T22.  Detail: gh issue #36.
 | T27 | Wire the store into the node: startup, config, permissions, diagnostics | T16, T17, T21 | M |
 | T28 | Node tests: accept, ack, store, restart, duplicate, reject | T25, T26, T27 | L |
 | T45 | Node callsign signing key store fed by `callsignSigningKey_v1` | DQ8 | S -- DONE |
-| T44 | Queue a submission naming an unknown callsign signing key until the key arrives | T22, T43, T45 | M |
+| T44 | Queue a submission naming an unknown callsign signing key until the key arrives | T22, T43, T45 | M -- DONE |
 | T47 | Source-route forwarding, local delivery and error return routing | DQ19, T25, T43 | L -- DONE |
 
 T25 -- DONE.  A submission is handled by `handle_qso_submission()` in
@@ -1212,10 +1212,41 @@ the frame is relayed to a node peer, a invalid key is refused with
 held rather than stored again).  `lib/tests/test_config.cpp` covers the new
 configuration key.
 
-T44 -- queue a `qsoSubmission_v1` whose `publicKeyFingerprint` is not yet known,
-rather than refusing it, and hold it until the key arrives; then validate and
-continue on the normal store and ack path.  Depends: T22 (the delivery hook that
-carries the key), T43, T45.  Detail: gh issue #37.
+T44 -- DONE.  A `qsoSubmission_v1` naming a `publicKeyFingerprint` the node's
+`CallsignPubKeyStore` does not know is queued instead of refused at once
+(`PendingSubmissionQueue`, `node/src/PendingSubmissionQueue.h/.cpp`).  The
+structural check runs first, and the DQ17 shard rule runs before the key check,
+so an out-of-shard submission is relayed without being queued or answered.  The
+queue is a `dqvn::LruMap` keyed by `(fingerprint, revision, matchHash)`, so a
+repeat of a queued triple is logged and dropped rather than queued twice.  It is
+bounded to 128 frames and 4 MiB overall, and 64 frames and 1 MiB per
+fingerprint; a cap evicts the least recently used entry (or entries) and answers
+each evicted originator `ERR_SUBMISSION_UNKNOWN_KEY` with the eviction reason.
+Each entry's deadline is `node.pendingSubmissionTimeoutSec` (default 20,
+validated at least 1); expiry answers `ERR_SUBMISSION_UNKNOWN_KEY` with the
+timeout reason.  Both eviction and expiry send the `error_v1` along the return
+route over the connection the frame arrived on, using `ConnectionIndex`'s new
+connection-id lookup (`TcpServer::connection_for_conn_id`,
+`NodeNodeConnectionManager::connection_for_conn_id`), never a newer connection
+presenting the same id; when that connection is gone the record is still
+processed and the reply is dropped and logged.
+
+`CallsignPubKeyStore::set_key_added_callback()` is the drain trigger T45
+provided: after the key is in memory and on disk, the callback takes every
+queued entry for its fingerprint (in arrival order) and re-activates each through
+`handle_qso_submission()` and `answer_qso_submission()` with a synthesized
+`Reply` bound to the original connection, so storage, ACK/NACK and error replies
+follow the same path as a fresh frame.  The broadcast relay is untouched; the
+connection floods a broadcast before the node's handler sees it, so a queued
+submission for this node's shard still reaches node peers, as the tests assert.
+
+Tests are `node/tests/test_node_submission.cpp` (`SubmissionQueueSuite`): queued
+submission drained by a later key (with the bucket file checked), duplicate
+while queued, timeout, the 128-frame overall cap, the 64-frame per-fingerprint
+cap, a client that disconnects before the key arrives (record stored, ack
+dropped), and relay to a node peer while queued.  `SubmissionAckSuite`'s
+unknown-key case now expects the queued frame's ack after key publication, and
+`lib/tests/test_config.cpp` covers the new configuration key.
 
 T47 -- DONE.  The data plane for a source-routed frame: forwarding, local
 delivery and error return routing (sub-tasks T47a to T47g, gh issue #49,
