@@ -45,7 +45,7 @@ patch.
 | 18 | Medium   | Design         | sourceRoute is unvalidated and source routing is unimplemented     | Fixed      |
 | 19 | Medium   | Bug            | A relayed message may claim the local component id as its src      | Fixed      |
 | 20 | Medium   | Design         | No rate limiting; ERR_RATE_LIMITED is defined but unused           | Future     |
-| 21 | Medium   | Bug+Design     | Subscribe callsign globs and `after` are not validated             | Future     |
+| 21 | Medium   | Bug+Design     | Subscribe callsign globs and `after` are not validated             | M6 (gh #68)|
 | 22 | Low      | Bug+Design     | Frame parse errors are reported as ERR_BAD_PAYLOAD_JSON            | Fixed      |
 | 23 | Low      | Bug            | Handler failures are reported as ERR_PAYLOAD_INVALID               | Fixed      |
 | 24 | Low      | Bug            | Decoded payload is not required to be a JSON object                | Fixed      |
@@ -1312,15 +1312,28 @@ tests fast and use randomized ports/temp paths per the test rules.
 
 **Severity:** Medium
 **Type:** Bug + Design question
-**Where:** `lib/src/Message.cpp:791-848` (`SubscribeReqPayload`/`SubscribeRespPayload` validation;
-TODO at `:846`), `node/src/PeerConnection.cpp:1191-1260` (`handle_subscribe_req`), `protocol.md:443-475`,
-`lib/src/config/config-default.jsonc:89` (client glob patterns).
+**Where:** `lib/src/Message.cpp:1306-1375` (`SubscribeReqPayload`/`SubscribeRespPayload` validation;
+TODO at `:1373`), `node/src/dqvn-node.cpp:863-905` (`subscribeReq_v1` branch of
+`handle_application_message`, formerly `PeerConnection::handle_subscribe_req`),
+`node/src/NodeState.cpp:202-310` (subscription index stores patterns verbatim), `protocol.md:667-700`
+(subscription payloads; the prose calls the `after` field "since field"),
+`client/src/dqvn-client.cpp:1949-2022` (`--subscribe` and `--subscribe-strict`),
+`lib/src/config/Config.cpp:2431-2441` (`client.subscribe` checked only as an array of strings),
+`lib/src/config/config-default.jsonc:166-169`.
 
 **Problem:** `SubscribeReqPayload::validate()` and `SubscribeRespPayload::validate()` check only that the
-array is non-empty.  Patterns are accepted with any length, any bytes, and any count, and `after` accepts
-negative values.  The node inserts the patterns into its subscription index and echoes them in the
-response.  There is no shared callsign/glob validator, although the protocol defines the pattern forms
-(`CALL`, `CALL/*`, `*/CALL`, `*/CALL/*`).
+`callsigns` array is non-empty.  Patterns are accepted with any length, any bytes, and any count
+(including empty strings), and `after` is parsed as a signed `int64_t` with no lower bound, so negative
+values are accepted.  (`require_integer` already refuses a non-integer or out-of-range `after` with
+`ERR_BAD_FIELD` (5).)  The node clears the connection's subscriptions, inserts each pattern into its
+subscription index and echoes the list in `subscribeResp_v1`; `NodeState::add_client_subscription()`
+skips an empty glob in the index, but `set_client_subscriptions()` and the response still record it.
+The client's `--subscribe` expands each token to the four standard forms and `--subscribe-strict` takes
+tokens as-is; `client.subscribe` from config is only type-checked, so the client can also send an
+unvalidated pattern.  There is no shared callsign/glob validator, although the protocol defines the
+pattern forms (`CALL`, `CALL/*`, `*/CALL`, `*/CALL/*`).  No glob matcher exists yet (QSL delivery is M6);
+the subscription index keys the pattern strings verbatim, so the validator must be reused when the
+matcher is added.
 
 **Design question:** Define the callsign grammar and the glob rules:
 
@@ -1337,16 +1350,21 @@ response.  There is no shared callsign/glob validator, although the protocol def
 
 **Fix:** Add a shared `is_valid_callsign_pattern()`/`is_valid_callsign()` helper (likely in `lib/`,
 next to `Identity`, or a new `Callsign` unit), use it in both payload validators, cap the count, and
-range-check `after`.  Reuse it in the node's subscription matcher if the matching code parses the glob
-separately.  Update `protocol.md`.
+range-check `after`.  Validate `client.subscribe` at config load and `--subscribe`/`--subscribe-strict`
+input with the same helper, and use it in the node's subscription matcher when that lands (M6).  Update
+`protocol.md` with the grammar, limits and `after` rules, and correct the "since field" wording.
 
 **Tests:** New or existing lib message test file: valid forms accepted; empty pattern, middle `*`,
-whitespace, control characters, overlong, too many entries, negative `after`, and non-integer `after`
-refused with the payload-invalid code.  Node integration: a subscribeReq with an invalid pattern is
-refused with `ERR_PAYLOAD_INVALID` and does not reach the subscription index.  Avoid tautologies: test the
-helper directly and test the payload validator through `Message::deserialize` + validation.
+whitespace, control characters, overlong, too many entries, and negative `after` refused with
+`ERR_PAYLOAD_INVALID` (108); a non-integer `after` is already refused with `ERR_BAD_FIELD` (5) and
+should be pinned.  Config/CLI tests: an invalid `client.subscribe` entry and `--subscribe-strict`
+pattern fail legibly.  Node integration: a subscribeReq with an invalid pattern is refused with
+`ERR_PAYLOAD_INVALID` and does not reach the subscription index or response.  Avoid tautologies: test
+the helper directly and test the payload validator through `Message::deserialize` + validation.
 
 **Related:** Task 10 (fuzzer can cover the count/length edges).
+
+***Status:*** Open for M6 (gh issue #68).
 
 ---
 
@@ -2225,7 +2243,8 @@ says the hunks are disjoint.
   new `lib/tests/test_message_*.cpp`.  Tasks 17 and 18 are a design pair; 22 depends on that decision for
   a new code; 26 depends on 9 for the wire code.
 - Lane D (subscriptions): 21.  Files: `lib/src/Message.cpp` (subscribe payloads), a new callsign helper,
-  `node/src/PeerConnection.cpp` (subscription handler).
+  `node/src/dqvn-node.cpp` (subscription handler), `client/src/dqvn-client.cpp` and
+  `lib/src/config/Config.cpp` (client validation), `protocol.md`.
 - Lane E (rate limiting): 20.  Do after task 5.
 - Lane F (fuzzer): 10, 29.  Single file `node/tests/dqvn-fuzzer.cpp`; task 10 was prepared in parallel and
   merged after tasks 1-4; task 29 can run any time after the referenced tasks are settled.
