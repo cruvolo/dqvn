@@ -134,18 +134,18 @@ jobs:
           }
       - name: make test
         run: make test
-      - name: libdqvn upload
-        id: libdqvn-upload-step
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.artifact-name }}
-          path: ${{ matrix.artifact-path }}
-          if-no-files-found: error
-          compression-level: 9
-      - name: Output artifact ID
-        run: echo "Artifact ID:" ${{ steps.libdqvn-upload-step.outputs.artifact-id }}
-      - name: Output artifact URL
-        run: echo "Artifact URL:" ${{ steps.libdqvn-upload-step.outputs.artifact-url }}
+#      - name: libdqvn upload
+#        id: libdqvn-upload-step
+#        uses: actions/upload-artifact@v7
+#        with:
+#          name: ${{ matrix.artifact-name }}
+#          path: ${{ matrix.artifact-path }}
+#          if-no-files-found: error
+#          compression-level: 9
+#      - name: Output artifact ID
+#        run: echo "Artifact ID:" ${{ steps.libdqvn-upload-step.outputs.artifact-id }}
+#      - name: Output artifact URL
+#        run: echo "Artifact URL:" ${{ steps.libdqvn-upload-step.outputs.artifact-url }}
       # A test that crashes the process prints no cppunit failure block, so the
       # log alone does not say where it died.  When the Windows test step fails,
       # re-run each test binary that was built under gdb and print its stack, so
