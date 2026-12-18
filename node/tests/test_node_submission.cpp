@@ -17,6 +17,7 @@
 
 #include "test_node_common.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -24,11 +25,16 @@
 #include <vector>
 
 #include <Base64.h>
+#include <Bytes.h>
 #include <ComponentState.h>
+#include <Config.h>
+#include <HashTree.h>
 #include <Message.h>
+#include <Platform.h>
 #include <ProtocolErrors.h>
 #include <Util.h>
 #include <crypto/Ed25519KeyPair.h>
+#include <crypto/Sha256.h>
 
 #include <nlohmann/json.hpp>
 
@@ -69,6 +75,29 @@ namespace
         return config_path;
     }
 
+    // The configuration for the T28 submission tests: the built-in "test"
+    // network profile, an advertised address so startup does not probe the
+    // host, the pending queue timeout, no free-space floor, and the store root
+    // named explicitly so the test can open the store itself (to prepare a
+    // shard) and compute bucket paths without depending on the host's config
+    // directory.
+    std::string
+    write_t28_config(const TempConfigHome& home, int timeout_sec = 60)
+    {
+        const std::string config_path = home.path() + "/t28-config.jsonc";
+        nlohmann::json config;
+        config["network"] = "test";
+        config["node"] = {
+            {"advertiseAddr", nlohmann::json::array({"203.0.113.9:16230"})},
+            {"pendingSubmissionTimeoutSec", timeout_sec},
+            {"storeMinFreeMiB", 0},
+            {"submissionsDir", home.path() + "/submissions"},
+        };
+        config["networks"] = nlohmann::json::array({test_network_params()});
+        write_file(config_path, config.dump(2) + "\n");
+        return config_path;
+    }
+
     NodeProcess
     start_node(const TempConfigHome& home, const std::string& config_path)
     {
@@ -97,37 +126,56 @@ namespace
     }
 
     std::string
-    make_callsign_key_frame(const Ed25519KeyPair& signing_key)
+    make_callsign_key_frame_for(const std::string& client_id,
+                                const std::shared_ptr<Ed25519KeyPair>& client_kp,
+                                const Ed25519KeyPair& signing_key,
+                                const std::string& relay_id)
     {
-        dqvn::ComponentState client(kTestClientId);
-        client.set_keypair(test_keypair());
+        dqvn::ComponentState client(client_id);
+        client.set_keypair(client_kp);
         auto payload = std::make_unique<dqvn::CallsignSigningKeyPayload>(
             dqvn::CallsignSigningKeyPayload::from_keypair(signing_key));
         dqvn::Message msg(std::move(payload), client);
+        if (!relay_id.empty())
+            msg.prepare_for_relay(relay_id);
         return msg.serialize();
     }
 
+    std::string
+    make_callsign_key_frame(const Ed25519KeyPair& signing_key)
+    {
+        return make_callsign_key_frame_for(
+            kTestClientId, test_keypair(), signing_key, "");
+    }
+
     SubmissionFrame
-    make_submission_frame(const std::string& client_id,
-                          const std::string& fingerprint,
-                          const std::vector<uint8_t>& match_hash_bytes,
-                          int revision,
-                          uint8_t award_marker)
+    make_submission_frame_as(const std::string& client_id,
+                             const std::shared_ptr<Ed25519KeyPair>& client_kp,
+                             const std::string& fingerprint,
+                             const std::vector<uint8_t>& match_hash_bytes,
+                             int revision,
+                             uint8_t award_marker,
+                             const std::string& payload_override,
+                             const std::string& relay_id)
     {
         dqvn::ComponentState client(client_id);
-        client.set_keypair(test_keypair());
+        client.set_keypair(client_kp);
 
         const std::string match_hash =
             dqvn::Base64::encode_urlsafe(match_hash_bytes);
         auto qso = std::make_unique<dqvn::QsoSubmissionPayload>();
         qso->matchHash = match_hash;
         qso->revision = revision;
-        qso->payload =
-            dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(12, 0x01)) + ":"
-            + dqvn::Base64::encode_urlsafe(
-                std::vector<uint8_t>{award_marker, 0x02, 0x03})
-            + ":"
-            + dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(16, 0x04));
+        if (!payload_override.empty()) {
+            qso->payload = payload_override;
+        } else {
+            qso->payload =
+                dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(12, 0x01)) + ":"
+                + dqvn::Base64::encode_urlsafe(
+                    std::vector<uint8_t>{award_marker, 0x02, 0x03})
+                + ":"
+                + dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(16, 0x04));
+        }
         qso->keypart =
             dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0x05));
         std::vector<uint8_t> signature(64, 0x06);
@@ -136,6 +184,8 @@ namespace
         qso->publicKeyFingerprint = fingerprint;
 
         dqvn::Message msg(std::move(qso), client);
+        if (!relay_id.empty())
+            msg.prepare_for_relay(relay_id);
         SubmissionFrame frame;
         frame.wire = msg.serialize();
         frame.msg_id = msg.header().msgId;
@@ -143,6 +193,19 @@ namespace
         frame.fingerprint = fingerprint;
         frame.match_hash_bytes = match_hash_bytes;
         return frame;
+    }
+
+    SubmissionFrame
+    make_submission_frame(const std::string& client_id,
+                          const std::string& fingerprint,
+                          const std::vector<uint8_t>& match_hash_bytes,
+                          int revision,
+                          uint8_t award_marker,
+                          const std::string& payload_override = "")
+    {
+        return make_submission_frame_as(client_id, test_keypair(), fingerprint,
+                                        match_hash_bytes, revision, award_marker,
+                                        payload_override, "");
     }
 
     std::vector<uint8_t>
@@ -202,14 +265,17 @@ namespace
     void
     check_ack_header(const nlohmann::json& header,
                      const std::string& node_id,
-                     const std::string& client_id)
+                     const std::string& client_id,
+                     const std::vector<std::string>& route = {})
     {
         CPPUNIT_ASSERT_EQUAL(std::string("qsoSubmissionAck_v1"),
                              header.at("msgType").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(node_id, header.at("src").get<std::string>());
         CPPUNIT_ASSERT_EQUAL(client_id, header.at("dest").get<std::string>());
+        const std::vector<std::string> expected_route =
+            route.empty() ? std::vector<std::string>{client_id} : route;
         CPPUNIT_ASSERT(header.at("sourceRoute").get<std::vector<std::string>>()
-                       == std::vector<std::string>{client_id});
+                       == expected_route);
         CPPUNIT_ASSERT(header.at("seenBy").get<std::vector<std::string>>()
                        == std::vector<std::string>{node_id});
         CPPUNIT_ASSERT_EQUAL(
@@ -230,21 +296,113 @@ namespace
                        == std::vector<std::string>{client_id});
     }
 
-    // The store path of a bucket: buckets/<n>/<n>/<n>/<n>.dqvn.
+    // The store path of a bucket under `store_root`:
+    // buckets/<n>/<n>/<n>/<n>.dqvn.
     fs::path
-    bucket_file_path(const TempConfigHome& home,
-                     const std::vector<uint8_t>& match_hash_bytes)
+    bucket_path_in(const std::string& store_root,
+                   const std::vector<uint8_t>& match_hash_bytes)
     {
         const uint16_t bucket =
             static_cast<uint16_t>((static_cast<uint16_t>(match_hash_bytes[0]) << 8)
                                   | match_hash_bytes[1]);
         static const char kDigits[] = "0123456789abcdef";
-        fs::path path = fs::path(home.path()) / "dqvn" / "submissions" / "buckets";
+        fs::path path = fs::path(store_root) / "buckets";
         path /= std::string(1, kDigits[(bucket >> 12) & 0x0f]);
         path /= std::string(1, kDigits[(bucket >> 8) & 0x0f]);
         path /= std::string(1, kDigits[(bucket >> 4) & 0x0f]);
         path /= std::string(1, kDigits[bucket & 0x0f]) + ".dqvn";
         return path;
+    }
+
+    // The store path of a bucket for a node using the default configuration
+    // home (submissionsDir defaults to <configdir>/submissions).
+    fs::path
+    bucket_file_path(const TempConfigHome& home,
+                     const std::vector<uint8_t>& match_hash_bytes)
+    {
+        return bucket_path_in((fs::path(home.path()) / "dqvn" / "submissions").string(),
+                              match_hash_bytes);
+    }
+
+    // The lines of a bucket file, or none when it does not exist.  Line zero is
+    // the bucket header; the rest are entry lines.
+    std::vector<std::string>
+    read_bucket_lines(const fs::path& path)
+    {
+        const std::string text = read_file(path.string());
+        std::vector<std::string> lines;
+        std::size_t start = 0;
+        while (start < text.size()) {
+            const std::size_t end = text.find('\n', start);
+            if (end == std::string::npos) {
+                lines.push_back(text.substr(start));
+                break;
+            }
+            lines.push_back(text.substr(start, end - start));
+            start = end + 1;
+        }
+        return lines;
+    }
+
+    // The parsed entry lines of a bucket file, skipping the header line.
+    std::vector<nlohmann::json>
+    read_bucket_entry_lines(const fs::path& path)
+    {
+        const std::vector<std::string> lines = read_bucket_lines(path);
+        std::vector<nlohmann::json> entries;
+        for (std::size_t index = 1; index < lines.size(); ++index)
+            entries.push_back(nlohmann::json::parse(lines[index]));
+        return entries;
+    }
+
+    int64_t
+    frame_issued_at(const SubmissionFrame& frame)
+    {
+        return nlohmann::json::parse(frame.wire).at("issuedAt").get<int64_t>();
+    }
+
+    // Resign `frame` with its issuedAt replaced by `issued_at`, so the time
+    // register can be driven deterministically without sleeping.
+    std::string
+    reissue_submission_at(const SubmissionFrame& frame, int64_t issued_at)
+    {
+        nlohmann::json header = nlohmann::json::parse(frame.wire);
+        header["issuedAt"] = issued_at;
+        const std::vector<uint8_t> payload_bytes =
+            dqvn::Base64::decode(header.at("payload").get<std::string>());
+        const std::string payload_hash_b64 = dqvn::Base64::encode_urlsafe(
+            dqvn::crypto::Sha256::hash(payload_bytes));
+        const int64_t expires_at =
+            header.value("expiresAt", static_cast<int64_t>(0));
+        const std::string sig_input =
+            header.at("msgId").get<std::string>() + "|"
+            + header.at("msgType").get<std::string>() + "|"
+            + header.at("src").get<std::string>() + "|"
+            + header.at("dest").get<std::string>() + "|"
+            + std::to_string(issued_at) + "|"
+            + std::to_string(expires_at) + "|"
+            + header.at("nonce").get<std::string>() + "|"
+            + payload_hash_b64;
+        header["signature"] = dqvn::Base64::encode_urlsafe(
+            test_keypair()->sign(dqvn::Bytes::from_string(sig_input)));
+        return header.dump() + "\n";
+    }
+
+    // Read a node peer's lines until the relayed qsoSubmission_v1 `msg_id`
+    // arrives, skipping the other broadcasts (such as the callsign key frame)
+    // the node may have relayed to the same peer.
+    nlohmann::json
+    recv_relayed_submission(TcpClient& peer, const std::string& msg_id)
+    {
+        for (int attempt = 0; attempt < 12; ++attempt) {
+            const std::string line = peer.recv_line(3000);
+            const nlohmann::json header = nlohmann::json::parse(line);
+            if (header.at("msgType").get<std::string>() == "qsoSubmission_v1"
+                && header.at("msgId").get<std::string>() == msg_id)
+                return header;
+        }
+        CPPUNIT_FAIL("the relayed qsoSubmission_v1 " + msg_id + " did not reach the peer");
+        return nlohmann::json();
     }
 
     std::string
@@ -437,6 +595,8 @@ SubmissionQueueSuite::testTimeoutAnswersUnknownKey()
         "for callsign signing key " + fingerprint + " timed out", 3000));
     CPPUNIT_ASSERT_MESSAGE("the connection was closed instead of kept",
                            !client.try_recv_line(300));
+    CPPUNIT_ASSERT_MESSAGE("a queued submission that timed out must not be stored",
+                           !fs::exists(bucket_file_path(home, hash)));
 
     client.close();
     proc.stop(2000);
@@ -635,4 +795,644 @@ SubmissionQueueSuite::testQueuedSubmissionStillRelayedToNodePeer()
     peer.close();
     client.close();
     proc.stop(2000);
+}
+
+// ---------------------------------------------------------------------------
+// T28 (gh issue #23): accept, ack, store, restart, duplicate, reject.
+// These cover the cases not already carried by SubmissionAckSuite: the exact
+// on-disk entry line and bucket path, a whole re-sent batch leaving the bucket
+// files untouched, malformed submissions leaving nothing stored, a re-framed
+// revision and a later issuedAt against the stored bucket file, a shard
+// refusal, and a hard kill followed by a restart.
+// ---------------------------------------------------------------------------
+class SubmissionStorageSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(SubmissionStorageSuite);
+    CPPUNIT_TEST(testRecordOnDiskHasDocumentedLineFormat);
+    CPPUNIT_TEST(testResentBatchAckedDuplicateAddsNoLines);
+    CPPUNIT_TEST(testMalformedSubmissionsRejectedNotStored);
+    CPPUNIT_TEST(testReframedRevisionNotStored);
+    CPPUNIT_TEST(testLaterIssuedAtReplacesStoredCopy);
+    CPPUNIT_TEST(testOtherShardRelayedNotStoredNotAcked);
+    CPPUNIT_TEST(testRelayedSameShardStoredAndAcked);
+    CPPUNIT_TEST(testKilledNodeRestartKeepsRecord);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testRecordOnDiskHasDocumentedLineFormat();
+    void testResentBatchAckedDuplicateAddsNoLines();
+    void testMalformedSubmissionsRejectedNotStored();
+    void testReframedRevisionNotStored();
+    void testLaterIssuedAtReplacesStoredCopy();
+    void testOtherShardRelayedNotStoredNotAcked();
+    void testRelayedSameShardStoredAndAcked();
+    void testKilledNodeRestartKeepsRecord();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(SubmissionStorageSuite);
+
+// The stored record is at buckets/<n>/<n>/<n>/<n>.dqvn with the header line of
+// docs/hash-storage.md 7.1 and one entry line of 7.2: hash first, submitted an
+// unsigned receipt time, and msg the signed core with the decoded payloadStr
+// and no mutable relay fields (ttl, seenBy, sourceRoute).
+void
+SubmissionStorageSuite::testRecordOnDiskHasDocumentedLineFormat()
+{
+    TempConfigHome home;
+    const std::string config_path = write_t28_config(home);
+    NodeProcess proc = start_node(home, config_path);
+
+    TcpClient client(AF_INET, kTestPort);
+    const std::string node_id = join_client(client, proc);
+
+    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const std::string fingerprint = signing_key.fingerprint_wire();
+    publish_key(client, proc, signing_key);
+
+    const std::string store_root = home.path() + "/submissions";
+    const std::vector<uint8_t> hash = match_hash_for_bucket(0x0a4d, 0x31);
+    const SubmissionFrame frame = make_submission_frame(
+        kTestClientId, fingerprint, hash, 0, 0x32);
+    client.send_all(frame.wire);
+
+    const std::string ack_line = client.recv_line(3000);
+    check_ack_header(nlohmann::json::parse(ack_line), node_id, kTestClientId);
+    const nlohmann::json ack = decode_payload_json(ack_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("ACK"),
+                         ack.at("state").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("Success"),
+                         ack.at("status").get<std::string>());
+
+    const fs::path path = bucket_path_in(store_root, hash);
+    CPPUNIT_ASSERT(wait_for_file_contains(path.string(), hex_of(hash), 3000));
+    CPPUNIT_ASSERT(fs::exists(path));
+
+    const std::vector<std::string> lines = read_bucket_lines(path);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("a bucket holds one header line and one entry line",
+                                 static_cast<std::size_t>(2), lines.size());
+    const nlohmann::json bucket_header = nlohmann::json::parse(lines[0]);
+    CPPUNIT_ASSERT_EQUAL(std::string("0a4d"),
+                         bucket_header.at("bk").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(1, bucket_header.at("v").get<int>());
+    CPPUNIT_ASSERT_EQUAL(1, bucket_header.at("n").get<int>());
+    CPPUNIT_ASSERT(bucket_header.contains("d"));
+    CPPUNIT_ASSERT(bucket_header.contains("s"));
+
+    CPPUNIT_ASSERT_MESSAGE("the entry line must put hash first",
+                           lines[1].rfind("{\"hash\":\"", 0) == 0);
+    const nlohmann::json entry = nlohmann::json::parse(lines[1]);
+    CPPUNIT_ASSERT_EQUAL(hex_of(hash), entry.at("hash").get<std::string>());
+    CPPUNIT_ASSERT(entry.at("submitted").is_number_unsigned());
+    CPPUNIT_ASSERT(entry.at("submitted").get<int64_t>() > 0);
+
+    const nlohmann::json wire_header = nlohmann::json::parse(frame.wire);
+    const nlohmann::json msg = entry.at("msg");
+    CPPUNIT_ASSERT(msg.is_object());
+    CPPUNIT_ASSERT_EQUAL(frame.msg_id, msg.at("msgId").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("qsoSubmission_v1"),
+                         msg.at("msgType").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string(kTestClientId),
+                         msg.at("src").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(wire_header.at("dest").get<std::string>(),
+                         msg.at("dest").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(wire_header.at("issuedAt").get<int64_t>(),
+                         msg.at("issuedAt").get<int64_t>());
+    CPPUNIT_ASSERT_EQUAL(wire_header.at("nonce").get<std::string>(),
+                         msg.at("nonce").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(wire_header.at("signature").get<std::string>(),
+                         msg.at("signature").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(decode_payload(frame.wire),
+                         msg.at("payloadStr").get<std::string>());
+    CPPUNIT_ASSERT_MESSAGE("the stored signed core must not carry base64 payload",
+                           !msg.contains("payload"));
+    CPPUNIT_ASSERT_MESSAGE("ttl is mutable and must be stripped",
+                           !msg.contains("ttl"));
+    CPPUNIT_ASSERT_MESSAGE("seenBy is mutable and must be stripped",
+                           !msg.contains("seenBy"));
+    CPPUNIT_ASSERT_MESSAGE("sourceRoute is mutable and must be stripped",
+                           !msg.contains("sourceRoute"));
+
+    const std::vector<std::string> signed_core_keys = {
+        "msgId", "msgType", "src", "dest", "issuedAt", "expiresAt", "nonce",
+        "payloadStr", "signature"};
+    for (const auto& item : msg.items()) {
+        CPPUNIT_ASSERT_MESSAGE(
+            "unexpected field in the stored signed core: " + item.key(),
+            std::find(signed_core_keys.begin(), signed_core_keys.end(), item.key())
+                != signed_core_keys.end());
+    }
+
+    client.close();
+    proc.stop(2000);
+}
+
+// A re-sent batch of three frames (fresh frames carrying the same records at
+// the same signed issuedAt) is answered NACK/Duplicate for every frame and
+// leaves the three bucket files byte-for-byte unchanged.
+void
+SubmissionStorageSuite::testResentBatchAckedDuplicateAddsNoLines()
+{
+    TempConfigHome home;
+    const std::string config_path = write_t28_config(home);
+    NodeProcess proc = start_node(home, config_path);
+    const std::string store_root = home.path() + "/submissions";
+
+    TcpClient client(AF_INET, kTestPort);
+    const std::string node_id = join_client(client, proc);
+
+    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const std::string fingerprint = signing_key.fingerprint_wire();
+    publish_key(client, proc, signing_key);
+
+    const std::vector<uint16_t> buckets = {0x01a1, 0x02b2, 0x03c3};
+    std::vector<SubmissionFrame> first;
+    first.reserve(buckets.size());
+    for (std::size_t i = 0; i < buckets.size(); ++i) {
+        first.push_back(make_submission_frame(
+            kTestClientId, fingerprint,
+            match_hash_for_bucket(buckets[i], static_cast<uint32_t>(0x50 + i)),
+            0, static_cast<uint8_t>(0x60 + i)));
+        client.send_all(first.back().wire);
+
+        const std::string line = client.recv_line(3000);
+        check_ack_header(nlohmann::json::parse(line), node_id, kTestClientId);
+        const nlohmann::json payload = decode_payload_json(line);
+        CPPUNIT_ASSERT_EQUAL(first.back().msg_id,
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(std::string("ACK"),
+                             payload.at("state").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(std::string("Success"),
+                             payload.at("status").get<std::string>());
+    }
+
+    std::vector<std::string> before;
+    before.reserve(buckets.size());
+    for (std::size_t i = 0; i < buckets.size(); ++i) {
+        const fs::path path = bucket_path_in(
+            store_root,
+            match_hash_for_bucket(buckets[i], static_cast<uint32_t>(0x50 + i)));
+        CPPUNIT_ASSERT(wait_for_file_contains(path.string(), hex_of(match_hash_for_bucket(
+            buckets[i], static_cast<uint32_t>(0x50 + i))), 3000));
+        const std::vector<nlohmann::json> entries = read_bucket_entry_lines(path);
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), entries.size());
+        CPPUNIT_ASSERT_EQUAL(first[i].msg_id,
+                             entries[0].at("msg").at("msgId").get<std::string>());
+        before.push_back(read_file(path.string()));
+    }
+
+    for (std::size_t i = 0; i < buckets.size(); ++i) {
+        const SubmissionFrame again = make_submission_frame(
+            kTestClientId, fingerprint,
+            match_hash_for_bucket(buckets[i], static_cast<uint32_t>(0x50 + i)),
+            0, static_cast<uint8_t>(0x60 + i));
+        CPPUNIT_ASSERT(again.msg_id != first[i].msg_id);
+        client.send_all(reissue_submission_at(again, frame_issued_at(first[i])));
+
+        const std::string line = client.recv_line(3000);
+        check_ack_header(nlohmann::json::parse(line), node_id, kTestClientId);
+        const nlohmann::json payload = decode_payload_json(line);
+        CPPUNIT_ASSERT_EQUAL(again.msg_id,
+                             payload.at("inResponseTo").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(std::string("NACK"),
+                             payload.at("state").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(std::string("Duplicate"),
+                             payload.at("status").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(0, payload.at("highestRevision").get<int>());
+    }
+
+    for (std::size_t i = 0; i < buckets.size(); ++i) {
+        const fs::path path = bucket_path_in(
+            store_root,
+            match_hash_for_bucket(buckets[i], static_cast<uint32_t>(0x50 + i)));
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("a duplicate batch must not add or rewrite a line",
+                                     before[i], read_file(path.string()));
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1),
+                             read_bucket_entry_lines(path).size());
+    }
+    CPPUNIT_ASSERT(proc.wait_for_output("already held (NACK/Duplicate)", 3000));
+
+    client.close();
+    proc.stop(2000);
+}
+
+// A malformed submission is refused with error_v1 carrying
+// ERR_SUBMISSION_BAD_FORMAT and the field detail, and nothing is stored: a bad
+// matchHash length and a malformed (empty) ciphertext each leave their bucket
+// file uncreated.
+void
+SubmissionStorageSuite::testMalformedSubmissionsRejectedNotStored()
+{
+    TempConfigHome home;
+    const std::string config_path = write_t28_config(home);
+    NodeProcess proc = start_node(home, config_path);
+    const std::string store_root = home.path() + "/submissions";
+
+    TcpClient client(AF_INET, kTestPort);
+    const std::string node_id = join_client(client, proc);
+
+    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const std::string fingerprint = signing_key.fingerprint_wire();
+    publish_key(client, proc, signing_key);
+
+    // Bad hash length: eight bytes rather than the 32 DQ8 requires.
+    const std::vector<uint8_t> short_hash(8, 0x11);
+    const SubmissionFrame bad_hash = make_submission_frame(
+        kTestClientId, fingerprint, short_hash, 0, 0x71);
+    client.send_all(bad_hash.wire);
+
+    const std::string hash_line = client.recv_line(3000);
+    const nlohmann::json hash_header = nlohmann::json::parse(hash_line);
+    check_error_header(hash_header, node_id, kTestClientId);
+    const nlohmann::json hash_error = decode_payload_json(hash_line);
+    CPPUNIT_ASSERT_EQUAL(bad_hash.msg_id,
+                         hash_error.at("inResponseTo").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(
+        static_cast<int>(dqvn::ERR_SUBMISSION_BAD_FORMAT),
+        hash_error.at("errorNum").get<int>());
+    CPPUNIT_ASSERT(std::string(hash_error.at("errorMsg").get<std::string>())
+                       .find("matchHash") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("a malformed matchHash must not be stored",
+                           !fs::exists(bucket_path_in(store_root, short_hash)));
+
+    // Bad ciphertext: a valid 32-byte match hash, but the payload field is
+    // iv::tag with an empty ciphertext.
+    const std::vector<uint8_t> hash = match_hash_for_bucket(0x7c3d, 0x72);
+    const std::string empty_ciphertext =
+        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(12, 0x01)) + "::"
+        + dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(16, 0x04));
+    const SubmissionFrame bad_ciphertext = make_submission_frame(
+        kTestClientId, fingerprint, hash, 0, 0x73, empty_ciphertext);
+    client.send_all(bad_ciphertext.wire);
+
+    const std::string ciphertext_line = client.recv_line(3000);
+    const nlohmann::json ciphertext_header = nlohmann::json::parse(ciphertext_line);
+    check_error_header(ciphertext_header, node_id, kTestClientId);
+    const nlohmann::json ciphertext_error = decode_payload_json(ciphertext_line);
+    CPPUNIT_ASSERT_EQUAL(bad_ciphertext.msg_id,
+                         ciphertext_error.at("inResponseTo").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(
+        static_cast<int>(dqvn::ERR_SUBMISSION_BAD_FORMAT),
+        ciphertext_error.at("errorNum").get<int>());
+    CPPUNIT_ASSERT(std::string(ciphertext_error.at("errorMsg").get<std::string>())
+                       .find("payload ciphertext") != std::string::npos);
+    CPPUNIT_ASSERT_MESSAGE("a malformed ciphertext must not be stored",
+                           !fs::exists(bucket_path_in(store_root, hash)));
+    CPPUNIT_ASSERT_MESSAGE("the node sent an extra frame after the refusals",
+                           !client.try_recv_line(300));
+
+    client.close();
+    proc.stop(2000);
+}
+
+// A different framing of a revision already stored -- different award data
+// under the same (matchHash, revision, fingerprint) -- is answered
+// NACK/Revision_needed with highestRevision, and the one stored line stays as
+// it was.
+void
+SubmissionStorageSuite::testReframedRevisionNotStored()
+{
+    TempConfigHome home;
+    const std::string config_path = write_t28_config(home);
+    NodeProcess proc = start_node(home, config_path);
+    const std::string store_root = home.path() + "/submissions";
+
+    TcpClient client(AF_INET, kTestPort);
+    const std::string node_id = join_client(client, proc);
+
+    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const std::string fingerprint = signing_key.fingerprint_wire();
+    publish_key(client, proc, signing_key);
+
+    const std::vector<uint8_t> hash = match_hash_for_bucket(0x2d4e, 0x81);
+    const SubmissionFrame first = make_submission_frame(
+        kTestClientId, fingerprint, hash, 0, 0x82);
+    client.send_all(first.wire);
+    const std::string first_line = client.recv_line(3000);
+    check_ack_header(nlohmann::json::parse(first_line), node_id, kTestClientId);
+    const nlohmann::json first_ack = decode_payload_json(first_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("ACK"),
+                         first_ack.at("state").get<std::string>());
+    const int64_t first_stored_at = first_ack.at("storedAt").get<int64_t>();
+
+    const fs::path path = bucket_path_in(store_root, hash);
+    CPPUNIT_ASSERT(wait_for_file_contains(path.string(), hex_of(hash), 3000));
+    const std::string before = read_file(path.string());
+
+    const SubmissionFrame reframed = make_submission_frame(
+        kTestClientId, fingerprint, hash, 0, 0x83);
+    client.send_all(reframed.wire);
+
+    const std::string reply_line = client.recv_line(3000);
+    check_ack_header(nlohmann::json::parse(reply_line), node_id, kTestClientId);
+    const nlohmann::json reply = decode_payload_json(reply_line);
+    CPPUNIT_ASSERT_EQUAL(reframed.msg_id,
+                         reply.at("inResponseTo").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("NACK"),
+                         reply.at("state").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("Revision_needed"),
+                         reply.at("status").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(0, reply.at("highestRevision").get<int>());
+    CPPUNIT_ASSERT_EQUAL(first_stored_at,
+                         reply.at("storedAt").get<int64_t>());
+    CPPUNIT_ASSERT_MESSAGE("a refused re-framing must not change the bucket file",
+                           before == read_file(path.string()));
+    const std::vector<nlohmann::json> entries = read_bucket_entry_lines(path);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), entries.size());
+    CPPUNIT_ASSERT_EQUAL(first.msg_id,
+                         entries[0].at("msg").at("msgId").get<std::string>());
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "re-frames revision 0 with different award data", 3000));
+
+    client.close();
+    proc.stop(2000);
+}
+
+// A second framing of the same award with a later signed issuedAt replaces the
+// stored copy (one line remains), while the ACK is NACK/Refreshed carrying the
+// original receipt time.
+void
+SubmissionStorageSuite::testLaterIssuedAtReplacesStoredCopy()
+{
+    TempConfigHome home;
+    const std::string config_path = write_t28_config(home);
+    NodeProcess proc = start_node(home, config_path);
+    const std::string store_root = home.path() + "/submissions";
+
+    TcpClient client(AF_INET, kTestPort);
+    const std::string node_id = join_client(client, proc);
+
+    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const std::string fingerprint = signing_key.fingerprint_wire();
+    publish_key(client, proc, signing_key);
+
+    const std::vector<uint8_t> hash = match_hash_for_bucket(0x3e5f, 0x91);
+    const SubmissionFrame first = make_submission_frame(
+        kTestClientId, fingerprint, hash, 0, 0x92);
+    const int64_t first_issued_at = frame_issued_at(first);
+    client.send_all(first.wire);
+
+    const std::string first_line = client.recv_line(3000);
+    check_ack_header(nlohmann::json::parse(first_line), node_id, kTestClientId);
+    const nlohmann::json first_ack = decode_payload_json(first_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("ACK"),
+                         first_ack.at("state").get<std::string>());
+    const int64_t first_stored_at = first_ack.at("storedAt").get<int64_t>();
+
+    const fs::path path = bucket_path_in(store_root, hash);
+    CPPUNIT_ASSERT(wait_for_file_contains(path.string(), hex_of(hash), 3000));
+
+    const SubmissionFrame second = make_submission_frame(
+        kTestClientId, fingerprint, hash, 0, 0x92);
+    CPPUNIT_ASSERT(second.msg_id != first.msg_id);
+    const int64_t later = first_issued_at + 10;
+    client.send_all(reissue_submission_at(second, later));
+
+    const std::string reply_line = client.recv_line(3000);
+    check_ack_header(nlohmann::json::parse(reply_line), node_id, kTestClientId);
+    const nlohmann::json reply = decode_payload_json(reply_line);
+    CPPUNIT_ASSERT_EQUAL(second.msg_id,
+                         reply.at("inResponseTo").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("NACK"),
+                         reply.at("state").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("Refreshed"),
+                         reply.at("status").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(0, reply.at("highestRevision").get<int>());
+    CPPUNIT_ASSERT_EQUAL(first_stored_at,
+                         reply.at("storedAt").get<int64_t>());
+
+    const std::vector<nlohmann::json> entries = read_bucket_entry_lines(path);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the replacement must leave exactly one entry line",
+                                 static_cast<std::size_t>(1), entries.size());
+    const nlohmann::json& msg = entries[0].at("msg");
+    CPPUNIT_ASSERT_EQUAL(second.msg_id, msg.at("msgId").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(later, msg.at("issuedAt").get<int64_t>());
+    CPPUNIT_ASSERT_EQUAL(static_cast<uint64_t>(first_stored_at),
+                         entries[0].at("submitted").get<uint64_t>());
+    CPPUNIT_ASSERT(proc.wait_for_output("NACK/Refreshed", 3000));
+
+    client.close();
+    proc.stop(2000);
+}
+
+// A node whose store serves the low half of the tree (depth 1, shard value 0)
+// stores and acknowledges a same-shard submission, while a submission for the
+// high half is relayed to its node peer but not stored and not answered.
+void
+SubmissionStorageSuite::testOtherShardRelayedNotStoredNotAcked()
+{
+    TempConfigHome home;
+    const std::string config_path = write_t28_config(home);
+    const std::string store_root = home.path() + "/submissions";
+    {
+        const dqvn::config::Config cfg(config_path);
+        std::unique_ptr<dqvn::HashTree> store =
+            dqvn::HashTree::open(store_root, cfg);
+        store->move_to_root_depth(1, 0);
+    }
+    NodeProcess proc = start_node(home, config_path);
+
+    TcpClient client(AF_INET, kTestPort);
+    const std::string node_id = join_client(client, proc);
+
+    const auto peer_kp =
+        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::string peer_id = "N_t28relay1";
+    TcpClient peer(AF_INET, kTestPort);
+    join_node_peer(peer, proc, peer_id, peer_kp, 1);
+
+    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const std::string fingerprint = signing_key.fingerprint_wire();
+    publish_key(client, proc, signing_key);
+
+    // Same shard: bucket 0x0111 is in [0000, 7fff].  It is stored, the client
+    // is acknowledged, and the node peer receives the flooded broadcast.
+    const std::vector<uint8_t> stored_hash = match_hash_for_bucket(0x0111, 0xa1);
+    const SubmissionFrame stored = make_submission_frame(
+        kTestClientId, fingerprint, stored_hash, 0, 0xa2);
+    client.send_all(stored.wire);
+
+    const std::string ack_line = client.recv_line(3000);
+    check_ack_header(nlohmann::json::parse(ack_line), node_id, kTestClientId);
+    const nlohmann::json ack = decode_payload_json(ack_line);
+    CPPUNIT_ASSERT_EQUAL(stored.msg_id,
+                         ack.at("inResponseTo").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("ACK"),
+                         ack.at("state").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("Success"),
+                         ack.at("status").get<std::string>());
+
+    const nlohmann::json relayed_stored =
+        recv_relayed_submission(peer, stored.msg_id);
+    CPPUNIT_ASSERT(relayed_stored.at("seenBy").get<std::vector<std::string>>()
+                   == (std::vector<std::string>{kTestClientId, node_id}));
+    CPPUNIT_ASSERT_EQUAL(29, relayed_stored.at("ttl").get<int>());
+
+    const fs::path stored_path = bucket_path_in(store_root, stored_hash);
+    CPPUNIT_ASSERT(wait_for_file_contains(
+        stored_path.string(), hex_of(stored_hash), 3000));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1),
+                         read_bucket_entry_lines(stored_path).size());
+
+    // Other shard: bucket 0x9111 is outside [0000, 7fff].  It is relayed to
+    // the node peer, not stored, and the submitting client gets no answer.
+    const std::vector<uint8_t> other_hash = match_hash_for_bucket(0x9111, 0xb1);
+    const SubmissionFrame other = make_submission_frame(
+        kTestClientId, fingerprint, other_hash, 0, 0xb2);
+    client.send_all(other.wire);
+
+    const nlohmann::json relayed_other =
+        recv_relayed_submission(peer, other.msg_id);
+    CPPUNIT_ASSERT(relayed_other.at("seenBy").get<std::vector<std::string>>()
+                   == (std::vector<std::string>{kTestClientId, node_id}));
+    CPPUNIT_ASSERT(proc.wait_for_output("relayed, not stored", 3000));
+    CPPUNIT_ASSERT_MESSAGE("an out-of-shard submission must not be stored",
+                           !fs::exists(bucket_path_in(store_root, other_hash)));
+    CPPUNIT_ASSERT_MESSAGE("an out-of-shard submission must not be answered",
+                           !client.try_recv_line(500));
+    CPPUNIT_ASSERT_MESSAGE("no ack or error may be routed to the relaying peer",
+                           !peer.try_recv_line(300));
+
+    peer.close();
+    client.close();
+    proc.stop(2000);
+}
+
+// A same-shard submission relayed to this node by a node peer is stored and
+// acknowledged back along the return route to its originating client (DQ12,
+// DQ17): the accepting node stores the record and answers the originator,
+// even though the originator is not directly connected to it.
+void
+SubmissionStorageSuite::testRelayedSameShardStoredAndAcked()
+{
+    TempConfigHome home;
+    const std::string config_path = write_t28_config(home);
+    const std::string store_root = home.path() + "/submissions";
+    NodeProcess proc = start_node(home, config_path);
+
+    const auto relay_kp =
+        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::string relay_id = "N_t28relay2";
+    TcpClient relay(AF_INET, kTestPort);
+    const std::string node_id = join_node_peer(relay, proc, relay_id, relay_kp);
+
+    const auto origin_kp =
+        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::string origin_id = "C_t28remote1";
+    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const std::string fingerprint = signing_key.fingerprint_wire();
+
+    relay.send_all(make_callsign_key_frame_for(
+        origin_id, origin_kp, signing_key, relay_id));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "callsign signing key " + fingerprint + " from " + origin_id
+            + " stored",
+        3000));
+
+    const std::vector<uint8_t> hash = match_hash_for_bucket(0x0b3c, 0xd1);
+    const SubmissionFrame frame = make_submission_frame_as(
+        origin_id, origin_kp, fingerprint, hash, 0, 0xd2, "", relay_id);
+    relay.send_all(frame.wire);
+
+    const std::string ack_line = relay.recv_line(3000);
+    const nlohmann::json ack_header = nlohmann::json::parse(ack_line);
+    check_ack_header(ack_header, node_id, origin_id, {relay_id, origin_id});
+    const nlohmann::json ack = decode_payload_json(ack_line);
+    CPPUNIT_ASSERT_EQUAL(frame.msg_id,
+                         ack.at("inResponseTo").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(frame.match_hash,
+                         ack.at("matchHash").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("ACK"),
+                         ack.at("state").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("Success"),
+                         ack.at("status").get<std::string>());
+
+    const fs::path path = bucket_path_in(store_root, hash);
+    CPPUNIT_ASSERT(wait_for_file_contains(path.string(), hex_of(hash), 3000));
+    const std::vector<nlohmann::json> entries = read_bucket_entry_lines(path);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), entries.size());
+    CPPUNIT_ASSERT_EQUAL(frame.msg_id,
+                         entries[0].at("msg").at("msgId").get<std::string>());
+    CPPUNIT_ASSERT_MESSAGE("the relaying peer received an extra frame after the ack",
+                           !relay.try_recv_line(300));
+
+    relay.close();
+    proc.stop(2000);
+}
+
+// A node killed without its shutdown path (force_terminate) still has the
+// record when restarted: the store recovers it from disk, and a repeat of the
+// same record is answered NACK/Duplicate with the original receipt time.
+void
+SubmissionStorageSuite::testKilledNodeRestartKeepsRecord()
+{
+    TempConfigHome home;
+    const std::string config_path = write_t28_config(home);
+    const std::string store_root = home.path() + "/submissions";
+    NodeProcess proc = start_node(home, config_path);
+
+    TcpClient client(AF_INET, kTestPort);
+    join_client(client, proc);
+
+    const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
+    const std::string fingerprint = signing_key.fingerprint_wire();
+    publish_key(client, proc, signing_key);
+
+    const std::vector<uint8_t> hash = match_hash_for_bucket(0x04d4, 0xc1);
+    const SubmissionFrame first = make_submission_frame(
+        kTestClientId, fingerprint, hash, 0, 0xc2);
+    const int64_t first_issued_at = frame_issued_at(first);
+    client.send_all(first.wire);
+
+    const std::string first_line = client.recv_line(3000);
+    const nlohmann::json first_ack = decode_payload_json(first_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("ACK"),
+                         first_ack.at("state").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("Success"),
+                         first_ack.at("status").get<std::string>());
+    const int64_t first_stored_at = first_ack.at("storedAt").get<int64_t>();
+
+    const fs::path path = bucket_path_in(store_root, hash);
+    CPPUNIT_ASSERT(wait_for_file_contains(path.string(), hex_of(hash), 3000));
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1),
+                         read_bucket_entry_lines(path).size());
+    client.close();
+
+    const long pid = proc.pid();
+    CPPUNIT_ASSERT(dqvn::Platform::instance().force_terminate(pid));
+    CPPUNIT_ASSERT_EQUAL_MESSAGE("the force-terminated node did not report SIGKILL",
+                                 137, proc.wait_exit(5000));
+    CPPUNIT_ASSERT_MESSAGE("the killed node is still running from this process's view",
+                           !proc.running());
+
+    NodeProcess restarted = start_node(home, config_path);
+    TcpClient client2(AF_INET, kTestPort);
+    const std::string node_id = join_client(client2, restarted);
+
+    // The callsign signing key persisted on disk too, so the submission is
+    // validated without republishing it.  A fresh framing of the stored record
+    // at the same issuedAt is a duplicate of what the restarted node loaded.
+    const SubmissionFrame second = make_submission_frame(
+        kTestClientId, fingerprint, hash, 0, 0xc2);
+    CPPUNIT_ASSERT(second.msg_id != first.msg_id);
+    client2.send_all(reissue_submission_at(second, first_issued_at));
+
+    const std::string reply_line = client2.recv_line(3000);
+    check_ack_header(nlohmann::json::parse(reply_line), node_id, kTestClientId);
+    const nlohmann::json reply = decode_payload_json(reply_line);
+    CPPUNIT_ASSERT_EQUAL(second.msg_id,
+                         reply.at("inResponseTo").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("NACK"),
+                         reply.at("state").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("Duplicate"),
+                         reply.at("status").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(first_stored_at,
+                         reply.at("storedAt").get<int64_t>());
+
+    const std::vector<nlohmann::json> entries = read_bucket_entry_lines(path);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), entries.size());
+    CPPUNIT_ASSERT_EQUAL(first.msg_id,
+                         entries[0].at("msg").at("msgId").get<std::string>());
+
+    client2.close();
+    restarted.stop(2000);
 }
