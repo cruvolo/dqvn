@@ -56,7 +56,7 @@ patch.
 | 29 | Medium   | Test           | dqvn-fuzzer reports false failures against the current policy      | Done       |
 | 30 | Medium   | Bug            | A listener answers a forged-key nodeHello_v1 with 107 and goodbye  | Done       |
 | 31 | Low      | Design         | Decide whether a hashProfiles year-coverage difference is a mismatch| Done      |
-| 32 | Low      | Test           | MessageDestRouteSuite misses the "deliver to yourself" route shape |            |
+| 32 | Low      | Test           | MessageDestRouteSuite misses the "deliver to yourself" route shape | Done       |
 | 33 | Low      | Refactor       | Replace concrete Ed25519KeyPair call sites with KeyPair            | Done       |
 | 34 | Low      | Bug+Perf       | Peer public key PEM is re-parsed on every frame                    | Fixed      |
 
@@ -2000,7 +2000,14 @@ too; the fuzzer only asserts that the link survives them.
 
 **Related:** Tasks 17, 18, 29.
 
-***Status:*** Open.
+***Status:*** Done elsewhere:
+
+- DispatchPolicySuite::testSourceRoutedFrameForLocalIsNotForwarded (test_established_handler.cpp:1607)
+  delivers an ack with route [local] and dest == local to the application handler.
+- DispatchPolicySuite::testSourceRoutedErrorForLocalReachesApplicationHandler (:1672) does the same for
+  error_v1.
+- MultiNodeSourceRouteSuite::testIntermediateTtlExhaustionAndLocalDest
+  (node/tests/test_node_source_route.cpp:1321) has N2 receive route [N2] and deliver locally.
 
 ### 33. Concrete Ed25519KeyPair call sites block any algorithm change
 
