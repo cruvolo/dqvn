@@ -43,7 +43,7 @@ libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	EstablishedMessageHandler.cpp \
 	HashProfile.cpp HashTree.cpp Identity.cpp IrcClient.cpp KeepaliveController.cpp KeyCache.cpp Log.cpp \
 	Message.cpp MessageHistory.cpp NetworkParams.cpp OutboundConnectionManager.cpp PeerCache.cpp \
-	Platform.cpp ProtocolErrors.cpp PublicIpAddress.cpp Qso.cpp StoreSpaceGuard.cpp Subscription.cpp \
+	Platform.cpp ProtocolErrors.cpp PublicIpAddress.cpp Qso.cpp QsoRecordStore.cpp StoreSpaceGuard.cpp Subscription.cpp \
 	Timestamp.cpp Util.cpp WriteQueue.cpp
 
 libdqvn_OBJS = $(libdqvn_CFILES:.c=$O) $(libdqvn_CXXFILES:.cpp=$O)
