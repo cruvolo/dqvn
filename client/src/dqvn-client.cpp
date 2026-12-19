@@ -34,7 +34,9 @@
 #include <Platform.h>
 #include <PublicIpAddress.h>
 #include <Qso.h>
+#include <QsoRecordStore.h>
 #include <Subscription.h>
+#include <Timestamp.h>
 #include <Util.h>
 #include <crypto/KeyPair.h>
 #include <libdqvn.h>
@@ -148,6 +150,8 @@ submission_options()
         ("awards", po::value<std::string>(), "JSON object with awards data for the QSO (default {})")
         ("ack-timeout", po::value<int>(),
          "seconds to wait for acknowledgements of the submissions (default client.submitAckTimeout)")
+        ("force-send",
+         "send the submissions even when the local record says they are already submitted")
         ("dry-run", "print every frame the client would send and contact no node");
     return desc;
 }
@@ -194,6 +198,11 @@ print_submission_usage(std::ostream& os)
           "With --dry-run no node is contacted and every frame the client\n"
           "would send is printed instead, the callsignSigningKey_v1 message\n"
           "first and the submissions after it.\n"
+          "\n"
+          "By default a QSO whose local record shows every bucket already\n"
+          "held (an ACK or duplicate/refreshed NACK) is skipped before any\n"
+          "hashing.  --force-send overrides that check and sends the stored\n"
+          "submission frames again.\n"
           "\n"
           "--trace logs every message sent and received in full, which is how\n"
           "the frames are seen as they go on the wire.\n"
@@ -502,6 +511,140 @@ callsign_key_command(const po::variables_map& vm,
 // The peer cache and network profile are the connection the frames are sent on,
 // which --dry-run skips.
 //
+const char*
+decision_kind_name(dqvn::SubmissionDecisionKind kind)
+{
+    switch (kind) {
+    case dqvn::SubmissionDecisionKind::new_record:
+        return "new_record";
+    case dqvn::SubmissionDecisionKind::skip:
+        return "skip";
+    case dqvn::SubmissionDecisionKind::resume:
+        return "resume";
+    case dqvn::SubmissionDecisionKind::revision_needed:
+        return "revision_needed";
+    case dqvn::SubmissionDecisionKind::key_mismatch:
+        return "key_mismatch";
+    }
+    return "unknown";
+}
+
+// The local submission record being updated by one run of the submission
+// command.  The SubmissionRun callbacks call these methods when a frame is
+// written or an ack/error arrives; each catches its own store error, logs it
+// and sets `failed` so the run still finishes and the command exits failure at
+// the end (docs/client-persistence.md IP6).
+struct SubmissionRecordContext
+{
+    dqvn::QsoRecordStore* store = nullptr;
+    std::string qsoRecordId;
+    int revision = 0;
+    // Maps a submission frame's matchHash to its bucket timestamp in the record.
+    std::map<std::string, int64_t> bucketByMatchHash;
+    bool failed = false;
+
+    int64_t bucket_for(const std::string& match_hash) const
+    {
+        const auto it = bucketByMatchHash.find(match_hash);
+        if (it == bucketByMatchHash.end()) {
+            throw std::runtime_error("no bucket recorded for matchHash " + match_hash);
+        }
+        return it->second;
+    }
+
+    void record_frame_written(const dqvn::Message& frame, int64_t sent_at)
+    {
+        if (!store)
+            return;
+        try {
+            const auto& sub =
+                static_cast<const dqvn::QsoSubmissionPayload&>(frame.payload());
+            const int64_t bucket = bucket_for(sub.matchHash);
+            store->record_frame_sent(qsoRecordId, revision, bucket,
+                                     frame.header().msgId,
+                                     frame.header().issuedAt,
+                                     frame.header().expiresAt,
+                                     sent_at);
+            Log::debug() << "submission: local record updated: frame sent qsoRecordId="
+                         << qsoRecordId
+                         << " revision=" << revision
+                         << " bucket=" << bucket
+                         << " msgId=" << frame.header().msgId
+                         << " matchHash=" << sub.matchHash
+                         << " sentAt=" << sent_at;
+        } catch (const std::exception& e) {
+            failed = true;
+            Log::error() << "submission: cannot record sent frame in the local record: "
+                         << e.what();
+        }
+    }
+
+    void record_ack_response(const dqvn::Message& msg,
+                             const dqvn::QsoSubmissionAckPayload& ack,
+                             const std::string& match_hash,
+                             int64_t received_at)
+    {
+        if (!store)
+            return;
+        try {
+            dqvn::SubmissionAck record;
+            record.msgId = msg.header().msgId;
+            record.nodeId = msg.header().src;
+            record.state = ack.state;
+            record.status = ack.status;
+            record.highestRevision = ack.highestRevision;
+            record.storedAt = ack.storedAt;
+            record.receivedAt = received_at;
+            const int64_t bucket = bucket_for(match_hash);
+            store->record_ack(qsoRecordId, revision, bucket, record);
+            Log::debug() << "submission: local record updated: ack qsoRecordId="
+                         << qsoRecordId
+                         << " revision=" << revision
+                         << " bucket=" << bucket
+                         << " nodeId=" << record.nodeId
+                         << " state=" << record.state
+                         << " status=" << record.status
+                         << " receivedAt=" << record.receivedAt;
+        } catch (const std::exception& e) {
+            failed = true;
+            Log::error() << "submission: cannot record ack in the local record: "
+                         << e.what();
+        }
+    }
+
+    void record_error_response(const dqvn::Message& msg,
+                               const dqvn::ErrorPayload& err,
+                               const std::string& match_hash,
+                               int64_t received_at)
+    {
+        if (!store)
+            return;
+        try {
+            dqvn::SubmissionError record;
+            record.msgId = msg.header().msgId;
+            record.nodeId = msg.header().src;
+            record.errorNum = err.errorNum;
+            record.errorName = dqvn::protocol_error_name(err.errorNum);
+            record.errorMsg = dqvn::sanitize_utf8(err.errorMsg);
+            record.receivedAt = received_at;
+            const int64_t bucket = bucket_for(match_hash);
+            store->record_error(qsoRecordId, revision, bucket, record);
+            Log::debug() << "submission: local record updated: error qsoRecordId="
+                         << qsoRecordId
+                         << " revision=" << revision
+                         << " bucket=" << bucket
+                         << " nodeId=" << record.nodeId
+                         << " errorNum=" << record.errorNum
+                         << " errorName=" << record.errorName
+                         << " receivedAt=" << record.receivedAt;
+        } catch (const std::exception& e) {
+            failed = true;
+            Log::error() << "submission: cannot record error in the local record: "
+                         << e.what();
+        }
+    }
+};
+
 // send_submissions() is defined with the other commands that dial a node, below
 // the peer-discovery helpers it uses.
 bool send_submissions(const po::variables_map& vm,
@@ -511,7 +654,8 @@ bool send_submissions(const po::variables_map& vm,
                       const dqvn::crypto::KeyPair& keypair,
                       const std::vector<nlohmann::json>& submissions,
                       int ttl,
-                      int ack_timeout_seconds);
+                      int ack_timeout_seconds,
+                      SubmissionRecordContext& record_ctx);
 
 int
 submission_command(const po::variables_map& vm,
@@ -592,25 +736,30 @@ submission_command(const po::variables_map& vm,
             throw std::runtime_error(
                 "network profile \"" + cfg.network() + "\" not found in configuration");
 
-        // create_submissions() normalizes and validates the QSO, then hashes
-        // (Argon2id), signs, and encrypts it into the wire-format submissions,
-        // one per timestamp bucket.
-        const std::vector<nlohmann::json> submissions = qso.create_submissions(
-            *keypair, static_cast<unsigned>(active->num_buckets),
-            static_cast<unsigned>(active->bucket_size_min), active->hash_profiles);
-
-        // The callsignSigningKey_v1 payload that publishes the key these
-        // submissions are signed under: the public key and its fingerprint, and
-        // nothing else.  Neither the callsign nor its holder appears in the
-        // message (protocol.md, "Callsign signing key distribution").
-        const dqvn::CallsignSigningKeyPayload key_payload =
-            dqvn::CallsignSigningKeyPayload::from_keypair(*keypair);
+        // Normalize and validate before any local record lookup (IP6 step 2).
+        qso.normalize();
+        if (!qso.validate())
+            throw std::invalid_argument("submission: qso data failed validation");
 
         if (vm.count("dry-run")) {
+            // create_submissions() hashes (Argon2id), signs, and encrypts the
+            // QSO into the wire-format submissions, one per timestamp bucket.
+            const std::vector<nlohmann::json> submissions = qso.create_submissions(
+                *keypair, static_cast<unsigned>(active->num_buckets),
+                static_cast<unsigned>(active->bucket_size_min),
+                active->hash_profiles);
+
+            // The callsignSigningKey_v1 payload that publishes the key these
+            // submissions are signed under: the public key and its fingerprint,
+            // and nothing else.  Neither the callsign nor its holder appears in
+            // the message (protocol.md, "Callsign signing key distribution").
+            const dqvn::CallsignSigningKeyPayload key_payload =
+                dqvn::CallsignSigningKeyPayload::from_keypair(*keypair);
+
             // Every frame the client would send, in the order it would send
             // them: the key message first, then one submission per bucket.  The
             // key message is not a submission and has no matchHash, so a reader
-            // tells the two apart by their fields.
+            // tells the two apart by their fields.  --dry-run touches no store.
             nlohmann::json frames = nlohmann::json::array();
             frames.push_back(key_payload.to_json());
             for (const nlohmann::json& submission : submissions)
@@ -631,12 +780,217 @@ submission_command(const po::variables_map& vm,
             throw std::invalid_argument(
                 "client.initialTtlMultihop must be at least 1 to send a submission");
 
+        // The local QSO record store and the pre-hash skip/resume decision
+        // (IP6; docs/client-persistence.md section 6).  A skipped QSO never
+        // reaches create_submissions() and so never pays Argon2id.
+        const dqvn::QsoIdentifier identifier =
+            dqvn::qso_identifier_from_qso(qso, cfg.network());
+        const std::string qso_record_id = dqvn::qso_record_id(identifier);
+        Log::debug() << "submission: QSO record ID " << qso_record_id
+                     << " details: network=" << identifier.network
+                     << " myCall=" << identifier.myCall
+                     << " theirCall=" << identifier.theirCall
+                     << " band=" << identifier.band
+                     << " theirBand=" << identifier.theirBand
+                     << " mode=" << identifier.mode
+                     << " theirMode=" << identifier.theirMode
+                     << " sat=" << identifier.sat
+                     << " qsoTimestamp=" << identifier.qsoTimestamp
+                     << " utcDate=" << identifier.utcDate;
+
+        const std::string store_dir = cfg.client_qsos_dir();
+        dqvn::QsoRecordStore record_store(store_dir);
+        const std::string record_path = record_store.path_for(qso_record_id);
+        Log::debug() << "submission: store lookup: dir=" << store_dir
+                     << " qsoRecordId=" << qso_record_id
+                     << " path=" << record_path;
+
+        const std::string fingerprint = keypair->fingerprint_wire();
+        dqvn::SubmissionDecision decision =
+            record_store.should_skip(qso, cfg.network(), qso.awards(), fingerprint);
+        Log::debug() << "submission: store lookup result: "
+                     << (decision.record ? "record found" : "no record")
+                     << " action=" << decision_kind_name(decision.kind)
+                     << " detail=" << decision.detail;
+        if (decision.record) {
+            const dqvn::QsoRecord& existing = *decision.record;
+            Log::debug() << "submission: existing record " << existing.qsoRecordId
+                         << " recordVersion=" << existing.recordVersion
+                         << " createdAt=" << existing.createdAt
+                         << " updatedAt=" << existing.updatedAt
+                         << " buckets=" << existing.buckets.size()
+                         << " revisions=" << existing.revisions.size()
+                         << " qslRefs=" << existing.qslRefs.size();
+            if (!existing.revisions.empty()) {
+                const dqvn::SubmissionRevision& latest = existing.revisions.back();
+                Log::debug() << "submission: latest revision " << latest.revision
+                             << " callsignSigningKeyFingerprint="
+                             << latest.callsignSigningKeyFingerprint
+                             << " awards=" << latest.awards.dump()
+                             << " submittedAt=" << latest.submittedAt
+                             << " lastSubmittedAt=" << latest.lastSubmittedAt;
+                if (latest.acceptedAt) {
+                    Log::debug() << "submission: latest revision acceptedAt="
+                                 << *latest.acceptedAt;
+                } else {
+                    Log::debug() << "submission: latest revision acceptedAt=null";
+                }
+                for (const dqvn::SubmissionFrame& frame : latest.frames) {
+                    Log::debug() << "submission: record frame revision="
+                                 << latest.revision
+                                 << " bucket=" << frame.bucketTimestamp
+                                 << " matchHash=" << frame.matchHash
+                                 << " held=" << (dqvn::bucket_held(frame) ? "yes" : "no")
+                                 << " revisionNeeded="
+                                 << (dqvn::bucket_revision_needed(frame) ? "yes" : "no")
+                                 << " pending="
+                                 << (dqvn::bucket_pending(frame) ? "yes" : "no")
+                                 << " attempts=" << frame.attempts
+                                 << " msgId=" << frame.msgId
+                                 << " acks=" << frame.acks.size()
+                                 << " errors=" << frame.errors.size();
+                }
+            }
+        }
+        if (decision.nextRevision) {
+            Log::debug() << "submission: decision nextRevision="
+                         << *decision.nextRevision;
+        }
+
+        const bool force_send = vm.count("force-send") > 0;
+        if (decision.kind == dqvn::SubmissionDecisionKind::skip) {
+            if (!force_send) {
+                Log::info() << "submission: skipping QSO " << decision.qsoRecordId
+                            << ": already submitted (" << decision.detail << ")";
+                return EXIT_SUCCESS;
+            }
+            if (!decision.record || decision.record->revisions.empty()) {
+                throw std::runtime_error(
+                    "submission: --force-send with an empty stored record");
+            }
+            const dqvn::SubmissionRevision& latest =
+                decision.record->revisions.back();
+            decision.kind = dqvn::SubmissionDecisionKind::resume;
+            decision.pendingFrames = latest.frames;
+            decision.pendingBuckets.clear();
+            for (const dqvn::SubmissionFrame& frame : latest.frames)
+                decision.pendingBuckets.push_back(frame.bucketTimestamp);
+            decision.detail = "--force-send overrides the already-submitted skip";
+            Log::info() << "submission: --force-send: sending QSO "
+                        << decision.qsoRecordId
+                        << " even though the local record says it was already submitted";
+            Log::debug() << "submission: --force-send decision: action=resume revision="
+                         << latest.revision
+                         << " frames=" << decision.pendingFrames.size();
+        }
+        if (decision.kind == dqvn::SubmissionDecisionKind::revision_needed
+            || decision.kind == dqvn::SubmissionDecisionKind::key_mismatch) {
+            throw std::runtime_error(decision.detail);
+        }
+        for (const int64_t bucket : decision.pendingBuckets) {
+            Log::debug() << "submission: pending bucket " << bucket;
+        }
+
+        std::vector<nlohmann::json> submissions;
+        std::map<std::string, int64_t> bucket_by_match_hash;
+        int revision = 0;
+
+        if (decision.kind == dqvn::SubmissionDecisionKind::new_record) {
+            // Fresh submission: hash, sign and encrypt once, then write the
+            // pending record before the first frame is sent (IP6 step 6/8).
+            submissions = qso.create_submissions(
+                *keypair, static_cast<unsigned>(active->num_buckets),
+                static_cast<unsigned>(active->bucket_size_min), active->hash_profiles);
+            const std::vector<int64_t> bucket_timestamps =
+                dqvn::Timestamp::get_timestamp_buckets(
+                    qso.timestamp(), static_cast<unsigned>(active->num_buckets),
+                    static_cast<unsigned>(active->bucket_size_min));
+            if (bucket_timestamps.size() != submissions.size()) {
+                throw std::runtime_error(
+                    "submission: bucket count does not match the generated submissions");
+            }
+            if (!submissions.empty())
+                revision = submissions[0].value("revision", 0);
+
+            std::vector<dqvn::SubmissionBucket> buckets;
+            std::vector<dqvn::SubmissionFrame> frames;
+            buckets.reserve(submissions.size());
+            frames.reserve(submissions.size());
+            for (std::size_t i = 0; i < submissions.size(); ++i) {
+                const nlohmann::json& sub = submissions[i];
+                const std::string match_hash =
+                    sub.at("matchHash").get<std::string>();
+                dqvn::SubmissionBucket bucket;
+                bucket.bucketTimestamp = bucket_timestamps[i];
+                bucket.matchHash = match_hash;
+                buckets.push_back(bucket);
+
+                dqvn::SubmissionFrame frame;
+                frame.bucketTimestamp = bucket_timestamps[i];
+                frame.matchHash = match_hash;
+                frame.payload = sub.at("payload").get<std::string>();
+                frame.keypart = sub.at("keypart").get<std::string>();
+                frame.signature = sub.at("signature").get<std::string>();
+                frames.push_back(frame);
+
+                bucket_by_match_hash[match_hash] = bucket_timestamps[i];
+            }
+            Log::debug() << "submission: creating local record " << decision.qsoRecordId
+                         << " path=" << record_path
+                         << " revision=" << revision
+                         << " buckets=" << buckets.size()
+                         << " frames=" << frames.size();
+            record_store.begin_submission(
+                qso, cfg.network(), revision, qso.awards(), fingerprint, buckets,
+                frames, dqvn::now());
+            Log::debug() << "submission: local record " << decision.qsoRecordId
+                         << " created with " << frames.size() << " pending frame(s)";
+            // IP8: the one-way linking scan runs here once QslRecordStore lands.
+        } else {
+            // Resume: reuse the stored payload/keypart/signature for every
+            // bucket whose frame is not held, with a fresh wire frame header.
+            if (!decision.record || decision.record->revisions.empty()) {
+                throw std::runtime_error(
+                    "submission: resume decision without a stored revision");
+            }
+            const dqvn::SubmissionRevision& latest =
+                decision.record->revisions.back();
+            revision = latest.revision;
+            Log::debug() << "submission: resuming local record "
+                         << decision.qsoRecordId << " revision=" << revision
+                         << " pendingFrames=" << decision.pendingFrames.size();
+            submissions.reserve(decision.pendingFrames.size());
+            for (const dqvn::SubmissionFrame& frame : decision.pendingFrames) {
+                nlohmann::json sub;
+                sub["matchHash"] = frame.matchHash;
+                sub["revision"] = revision;
+                sub["payload"] = frame.payload;
+                sub["keypart"] = frame.keypart;
+                sub["signature"] = frame.signature;
+                sub["publicKeyFingerprint"] =
+                    latest.callsignSigningKeyFingerprint;
+                submissions.push_back(std::move(sub));
+                bucket_by_match_hash[frame.matchHash] = frame.bucketTimestamp;
+            }
+        }
+
+        SubmissionRecordContext record_ctx;
+        record_ctx.store = &record_store;
+        record_ctx.qsoRecordId = decision.qsoRecordId;
+        record_ctx.revision = revision;
+        record_ctx.bucketByMatchHash = std::move(bucket_by_match_hash);
+
         // The frames go to a node: the key message first, then the submissions
         // that name it by fingerprint (protocol.md, "Callsign signing key
         // distribution").
         if (!send_submissions(vm, peer_cache, cfg, *active, *keypair, submissions, ttl,
-                              ack_timeout_seconds))
+                              ack_timeout_seconds, record_ctx))
             return EXIT_FAILURE;
+        if (record_ctx.failed) {
+            Log::error() << "submission: the submission ran, but the local QSO record "
+                            "could not be updated completely";
+            return EXIT_FAILURE;
+        }
         return EXIT_SUCCESS;
     } catch (const std::exception& e) {
         Log::fatal() << "error: " << e.what();
@@ -1075,10 +1429,12 @@ public:
     SubmissionRun(dqvn::OutboundConnectionManager& manager,
                   boost::asio::io_context& io,
                   std::vector<dqvn::Message> frames,
-                  int ack_timeout_seconds)
+                  int ack_timeout_seconds,
+                  SubmissionRecordContext* record_ctx)
         : manager_(manager),
           frames_(std::move(frames)),
           ack_timeout_seconds_(ack_timeout_seconds),
+          record_ctx_(record_ctx),
           timer_(io)
     {
         for (const dqvn::Message& frame : frames_) {
@@ -1137,6 +1493,7 @@ private:
     std::size_t sent_ = 0;
     std::string failure_;
     int ack_timeout_seconds_ = 0;
+    SubmissionRecordContext* record_ctx_ = nullptr;
     boost::asio::steady_timer timer_;
     bool waiting_ = false;
     // Every msgId the run sent (the key message and the submissions), so an
@@ -1201,6 +1558,8 @@ SubmissionRun::on_written(const boost::system::error_code& ec)
     }
 
     log_sent(frames_[sent_]);
+    if (record_ctx_ && frames_[sent_].header().msgType == "qsoSubmission_v1")
+        record_ctx_->record_frame_written(frames_[sent_], dqvn::now());
     ++sent_;
     send_next();
 }
@@ -1253,10 +1612,14 @@ void
 SubmissionRun::handle_ack(const dqvn::Message& msg)
 {
     const auto& ack = static_cast<const dqvn::QsoSubmissionAckPayload&>(msg.payload());
-    if (submissions_.find(ack.inResponseTo) == submissions_.end()) {
+    const auto submission_it = submissions_.find(ack.inResponseTo);
+    if (submission_it == submissions_.end()) {
         // Not an answer to a submission of this run; report it the usual way.
         handle_inbound_message(msg);
         return;
+    }
+    if (record_ctx_) {
+        record_ctx_->record_ack_response(msg, ack, submission_it->second, dqvn::now());
     }
 
     const std::string& node_id = msg.header().src;
@@ -1297,6 +1660,13 @@ SubmissionRun::handle_error(const dqvn::Message& msg)
     if (sent_ids_.find(err.inResponseTo) == sent_ids_.end()) {
         handle_inbound_message(msg);
         return;
+    }
+    if (record_ctx_) {
+        const auto submission_it = submissions_.find(err.inResponseTo);
+        if (submission_it != submissions_.end()) {
+            record_ctx_->record_error_response(msg, err, submission_it->second,
+                                               dqvn::now());
+        }
     }
 
     ++errors_received_;
@@ -1369,7 +1739,8 @@ send_submissions(const po::variables_map& vm,
                  const dqvn::crypto::KeyPair& keypair,
                  const std::vector<nlohmann::json>& submissions,
                  int ttl,
-                 int ack_timeout_seconds)
+                 int ack_timeout_seconds,
+                 SubmissionRecordContext& record_ctx)
 {
     // -----------------------------------------------------------------------
     // 1. Peer discovery (if needed)
@@ -1418,7 +1789,8 @@ send_submissions(const po::variables_map& vm,
             *mgr,
             io,
             build_submission_frames(client_state, keypair, submissions, ttl),
-            ack_timeout_seconds);
+            ack_timeout_seconds,
+            &record_ctx);
     } catch (const std::exception& e) {
         Log::fatal() << "submission: the frames could not be built: " << e.what();
         return false;

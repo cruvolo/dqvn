@@ -154,7 +154,8 @@ namespace dqvn
         {
             const std::string clean = strip_whitespace(to_lower(band));
             const std::string canonical = canonical_band(clean);
-            Log::debug() << "Normalized " << band << " to " << (canonical.empty() ? clean : canonical);
+            if (band != (canonical.empty() ? clean : canonical))
+                Log::debug() << "Normalized " << band << " to " << (canonical.empty() ? clean : canonical);
             return canonical.empty() ? clean : canonical;
         }
 
@@ -305,17 +306,20 @@ namespace dqvn
             const std::string clean { trim(to_upper(mode)) };
             for (const char* name : kAdifModes) {
                 if (clean == name) {
-                    Log::debug() << "Normalized " << mode << " to " << clean;
+                    if (mode != clean)
+                        Log::debug() << "Normalized " << mode << " to " << clean;
                     return clean;
                 }
             }
             for (const auto& entry : kSubmodeToMode) {
                 if (clean == entry[0]) {
-                    Log::debug() << "Normalized " << mode << " to " << entry[1];
+                    if (mode != entry[1])
+                        Log::debug() << "Normalized " << mode << " to " << entry[1];
                     return entry[1];
                 }
             }
-            Log::debug() << "Normalized " << mode << " to " << clean;
+            if (mode != clean)
+                Log::debug() << "Normalized " << mode << " to " << clean;
             return clean;
         }
 
@@ -337,7 +341,8 @@ namespace dqvn
                     result.push_back(c);
                 }
             }
-            Log::debug() << "Normalized satellite " << sat << " to " << result;
+            if (sat != result)
+                Log::debug() << "Normalized satellite " << sat << " to " << result;
             return result;
         }
 
