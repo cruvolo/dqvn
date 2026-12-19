@@ -486,12 +486,15 @@ namespace dqvn
         int64_t storedAt = 0;
     };
 
-    // One entry in a submissionsSyncReq_v1 "compare" body: the level whose
-    // children are compared, how many levels below it to report, and the
+    // One entry in a submissionsSyncReq_v1 "compare" body: which node at
+    // `level` is compared, how many levels below it to report, and the
     // ascending indexes of the requester's non-empty children at that level.
+    // The node is identified by its `pos` at `level`, in [0, 2^level), within
+    // the requester's shard.
     struct SyncCompareRequest
     {
-        uint16_t level = 0;   // popcount(shardBitmask)..16: the node whose children are compared
+        uint16_t level = 0;   // popcount(shardBitmask)..16: the depth of the node
+        uint32_t pos = 0;     // position of the node at `level`, within the shard
         uint16_t span = 0;    // 0..min(6, 16-level)
         std::vector<uint16_t> children;
 

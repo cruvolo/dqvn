@@ -7,6 +7,7 @@
 #include <boost/program_options.hpp>
 #include <boost/system/error_code.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -1219,6 +1220,560 @@ drain_pending_submissions(dqvn::node::NodeState& node,
     }
 }
 
+// ---------------------------------------------------------------------------
+// Submissions sync responder (T32, gh issue #28)
+// ---------------------------------------------------------------------------
+//
+// The node's answer to submissionsSyncReq_v1 (docs/hash-storage.md 12-13): one
+// request type carries the four phases -- probe, compare, fetch and summary --
+// and the responder answers each from the store's in-memory table and, for a
+// fetch, its bucket files.  Everything runs on the io_context thread, which is
+// the store's single mutator (DQ5), so a sync read never races an append.
+//
+// The response is one hop and one frame.  The per-peer budgets of DQ9
+// (node.syncMaxRecords, node.syncMaxBytes) bound a fetch page, and maxBytes is
+// additionally clamped so the serialized frame fits the protocol's 1 MiB frame
+// limit; a single record over the page budget is still emitted so a large
+// record cannot wedge the walk (DQ7).  A record is the store's stored entry:
+// the responder sends its stored copy once, and the requester merges by the
+// time register of 9.4.
+
+// protocol.md caps a frame at 1 MiB including its LF terminator.
+constexpr std::size_t kSyncMaxFrameBytes = 1 * 1024 * 1024;
+
+// Headroom left for the frame header around the base64-encoded payload: a
+// one-hop node message header is well under this, and keeping the margin
+// generous avoids depending on the exact header length.
+constexpr std::size_t kSyncFrameHeaderReserve = 1024;
+
+// The fetch cursor names the last entry of the previous page: four hex digits
+// of bucket id, a colon, and the 64 hex digits of the entry id.
+constexpr std::size_t kSyncCursorLength = 4 + 1 + dqvn::Hash256::kHexLength;
+
+// The largest response payload JSON (in bytes) whose base64 encoding, which
+// costs (bytes * 4 + 2) / 3 characters without padding, leaves room for the
+// frame header within `frame_budget` frame bytes.
+std::size_t
+sync_payload_budget_for_frame(std::size_t frame_budget)
+{
+    if (frame_budget <= kSyncFrameHeaderReserve)
+        return 0;
+    const std::size_t encoded_budget = frame_budget - kSyncFrameHeaderReserve;
+    return (encoded_budget * 3) / 4;
+}
+
+// The span of 12.2 as a function of the responder's record count: min(6,
+// max(0, floor(log2(max(records, 1) / 65536)))).
+unsigned
+sync_span_for_records(uint64_t records)
+{
+    const uint64_t scaled = std::max<uint64_t>(records, 1) / (uint64_t(1) << 16);
+    unsigned span = 0;
+    while (span < 6 && (uint64_t(1) << (span + 1)) <= scaled)
+        ++span;
+    return span;
+}
+
+std::string
+encode_sync_cursor(uint16_t bucket, const dqvn::Hash256& entry_id)
+{
+    return bucket_text(bucket) + ":" + entry_id.to_hex();
+}
+
+// Decode a fetch cursor.  Returns false for anything that is not one of the
+// tokens encode_sync_cursor() produces, so a peer's malformed cursor is
+// refused rather than silently treated as the start of the range.
+bool
+parse_sync_cursor(const std::string& cursor, uint16_t& bucket, dqvn::Hash256& entry_id)
+{
+    if (cursor.size() != kSyncCursorLength || cursor[4] != ':')
+        return false;
+    uint16_t value = 0;
+    for (std::size_t i = 0; i < 4; ++i) {
+        const char c = cursor[i];
+        int digit = -1;
+        if (c >= '0' && c <= '9')
+            digit = c - '0';
+        else if (c >= 'a' && c <= 'f')
+            digit = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F')
+            digit = c - 'A' + 10;
+        else
+            return false;
+        value = static_cast<uint16_t>((value << 4) | static_cast<uint16_t>(digit));
+    }
+    try {
+        entry_id = dqvn::Hash256::from_hex(cursor.substr(5));
+    } catch (const std::exception&) {
+        return false;
+    }
+    bucket = value;
+    return true;
+}
+
+// Fill the fields every sync response carries: the responder's shard, root
+// and epoch, so a requester can check each round against one consistent state.
+void
+fill_sync_response_base(dqvn::SubmissionsSyncRespPayload& resp,
+                        const dqvn::HashTree& store,
+                        const dqvn::HashTree::ShardMask& shard)
+{
+    resp.shardBitmask = shard.bitmask;
+    resp.shardValue = shard.value;
+    resp.rootHash = store.shard_root().to_base64();
+    resp.rootEpoch = store.epoch();
+}
+
+// Check a fetch or summary bucket range against the responder's shard and its
+// configured per-request bucket cap (node.syncMaxBuckets).  Returns an empty
+// string when the range is valid, otherwise the peer-facing refusal detail.
+std::string
+check_sync_bucket_range(const dqvn::HashTree::ShardMask& shard,
+                        uint16_t bucket_start,
+                        uint16_t bucket_end,
+                        std::size_t max_buckets)
+{
+    if (bucket_start > bucket_end) {
+        return "bucket range " + bucket_text(bucket_start) + ".." + bucket_text(bucket_end)
+            + " is reversed";
+    }
+    const std::size_t count = static_cast<std::size_t>(bucket_end - bucket_start) + 1;
+    if (count > max_buckets) {
+        return "bucket range " + bucket_text(bucket_start) + ".." + bucket_text(bucket_end)
+            + " covers " + std::to_string(count) + " buckets, more than the limit of "
+            + std::to_string(max_buckets);
+    }
+    if (!shard.contains(bucket_start) || !shard.contains(bucket_end)) {
+        return "bucket range " + bucket_text(bucket_start) + ".." + bucket_text(bucket_end)
+            + " is outside the shard this node serves (" + shard_text(shard) + ")";
+    }
+    return "";
+}
+
+void
+send_sync_error(uint64_t conn_id,
+                const dqvn::Message& request,
+                const dqvn::node::TcpServer::ConnectionReply& reply,
+                int error_num,
+                const std::string& detail)
+{
+    Log::warn() << "connection " << conn_id << ": refused submissionsSyncReq_v1 "
+                << request.header().msgId << " from " << request.header().src << ": "
+                << dqvn::sanitize_log_text(detail);
+    if (!reply_error(reply, request.header().msgId, error_num, detail)) {
+        Log::warn() << "connection " << conn_id << ": could not send error_v1 (err="
+                    << error_num << ") for submissionsSyncReq_v1 " << request.header().msgId
+                    << "; dropped";
+    }
+}
+
+void
+send_sync_response(dqvn::node::NodeState& node,
+                   uint64_t conn_id,
+                   const dqvn::Message& request,
+                   const dqvn::node::TcpServer::ConnectionReply& reply,
+                   std::unique_ptr<dqvn::MsgPayload> payload)
+{
+    try {
+        dqvn::Message response(
+            std::move(payload), node, request.header().src, dqvn::now() + 30);
+        if (!reply_send(reply, response)) {
+            Log::warn() << "connection " << conn_id
+                        << ": could not send submissionsSyncResp_v1 for "
+                        << request.header().msgId << " to " << request.header().src
+                        << "; dropped";
+        }
+    } catch (const std::exception& e) {
+        Log::error() << "connection " << conn_id
+                     << ": failed to send submissionsSyncResp_v1 for "
+                     << request.header().msgId << ": "
+                     << dqvn::sanitize_log_text(e.what());
+    }
+}
+
+// The visitor state of one fetch page.  Kept outside the functor because the
+// store copies its visitor into a std::function; the visitor holds a pointer
+// to this, so the page state lives for the whole lookup_range() call.
+struct SyncFetchPageState
+{
+    uint64_t max_records = 0;
+    std::size_t payload_budget = 0;
+    std::size_t hard_payload_budget = 0;
+    std::size_t payload_len = 0;
+    bool have_after = false;
+    uint16_t after_bucket = 0;
+    dqvn::Hash256 after_id;
+    bool have_last = false;
+    uint16_t last_bucket = 0;
+    dqvn::Hash256 last_id;
+    bool have_dedup = false;
+    uint16_t dedup_bucket = 0;
+    dqvn::Hash256 dedup_id;
+    bool stopped = false;
+    bool too_large = false;
+    std::vector<dqvn::SyncRecord> records;
+};
+
+// Collect the entries of a fetch page in the store's fetch order (bucket
+// ascending, then entry id ascending), stopping at the record or byte budget
+// and leaving the last sent entry as the cursor.  A duplicate entry id in the
+// same bucket is skipped (two entries for one id are never both sent).
+struct SyncFetchPageVisitor
+{
+    SyncFetchPageState* state = nullptr;
+
+    bool operator()(const dqvn::Entry& entry);
+};
+
+bool
+SyncFetchPageVisitor::operator()(const dqvn::Entry& entry)
+{
+    SyncFetchPageState& s = *state;
+    const uint16_t bucket = dqvn::HashTree::bucket_of(entry.match_hash);
+    if (s.have_after) {
+        if (bucket < s.after_bucket)
+            return true;
+        if (bucket == s.after_bucket && !(s.after_id < entry.entry_id))
+            return true;
+    }
+    if (s.have_dedup && bucket == s.dedup_bucket && entry.entry_id == s.dedup_id)
+        return true;
+    if (s.records.size() >= s.max_records) {
+        s.stopped = true;
+        return false;
+    }
+
+    dqvn::SyncRecord record;
+    record.hash = entry.match_hash.to_hex();
+    record.submitted = entry.submitted;
+    record.msg = entry.signed_core;
+    const std::size_t record_len = record.to_json().dump().size();
+    const std::size_t delta = s.records.empty() ? record_len : 1 + record_len;
+
+    // One record is emitted even if it alone exceeds the page budget, so a
+    // large record cannot wedge the walk (DQ7); the hard frame limit is still
+    // respected because a frame that cannot fit cannot be sent.
+    if (!s.records.empty() && s.payload_len + delta > s.payload_budget) {
+        s.stopped = true;
+        return false;
+    }
+    if (s.payload_len + delta > s.hard_payload_budget) {
+        if (s.records.empty())
+            s.too_large = true;
+        else
+            s.stopped = true;
+        return false;
+    }
+
+    s.payload_len += delta;
+    s.records.push_back(std::move(record));
+    s.have_last = true;
+    s.last_bucket = bucket;
+    s.last_id = entry.entry_id;
+    s.have_dedup = true;
+    s.dedup_bucket = bucket;
+    s.dedup_id = entry.entry_id;
+    return true;
+}
+
+// Handle one submissionsSyncReq_v1 on the node's application path.  The
+// connection has already validated the payload's shape (including the shard
+// encoding, compare level/pos/span and bucket range order); what remains here
+// is the responder's own rules: the same-shard rule, the M5 policy fields, the
+// span recomputation, the configured limits and the store reads.
+void
+handle_submissions_sync_req(dqvn::node::NodeState& node,
+                            dqvn::HashTree& store,
+                            const dqvn::config::Config& cfg,
+                            uint64_t conn_id,
+                            const dqvn::Message& msg,
+                            const dqvn::node::TcpServer::ConnectionReply& reply)
+{
+    const auto& req =
+        static_cast<const dqvn::SubmissionsSyncReqPayload&>(msg.payload());
+    const dqvn::HashTree::ShardMask shard = store.shard();
+
+    if (req.shardBitmask != shard.bitmask || req.shardValue != shard.value) {
+        send_sync_error(
+            conn_id,
+            msg,
+            reply,
+            dqvn::ERR_SYNC_UNAVAILABLE,
+            "this node serves shard " + shard_text(shard) + ", not mask "
+                + bucket_text(req.shardBitmask) + " value " + bucket_text(req.shardValue));
+        return;
+    }
+
+    // M5 has no eviction cutoff or policy digest (docs/hash-storage.md 13):
+    // a request that carries either is refused rather than misread.
+    if (req.cutoff || !req.policyDigest.empty()) {
+        send_sync_error(conn_id,
+                        msg,
+                        reply,
+                        dqvn::ERR_BAD_FIELD,
+                        "cutoff and policyDigest are not supported by this node yet");
+        return;
+    }
+
+    if (req.syncType == "probe") {
+        auto resp = std::make_unique<dqvn::SubmissionsSyncRespPayload>();
+        resp->syncType = "probe";
+        fill_sync_response_base(*resp, store, shard);
+        const dqvn::Hash256 requester_root = dqvn::Hash256::from_base64(req.rootHash);
+        resp->inSync = (requester_root == store.shard_root());
+        Log::debug() << "connection " << conn_id << ": submissionsSyncReq_v1 "
+                     << msg.header().msgId << " probe from " << msg.header().src
+                     << ": " << (*resp->inSync ? "in sync" : "roots differ")
+                     << " (requester root " << req.rootHash << ", ours "
+                     << resp->rootHash << ")";
+        send_sync_response(node, conn_id, msg, reply, std::move(resp));
+        return;
+    }
+
+    if (req.syncType == "compare") {
+        if (!req.compare) {
+            send_sync_error(conn_id, msg, reply, dqvn::ERR_BAD_FIELD,
+                            "a compare request requires a \"compare\" body");
+            return;
+        }
+        const unsigned level = req.compare->level;
+        unsigned expected_span = sync_span_for_records(store.stats().records);
+        const unsigned max_span = 16u - level;
+        if (expected_span > max_span)
+            expected_span = max_span;
+        if (req.compare->span != expected_span) {
+            send_sync_error(conn_id,
+                            msg,
+                            reply,
+                            dqvn::ERR_SYNC_RANGE_INVALID,
+                            "compare span " + std::to_string(req.compare->span)
+                                + " does not match the responder's span "
+                                + std::to_string(expected_span) + " at level "
+                                + std::to_string(level));
+            return;
+        }
+        std::vector<dqvn::HashTree::ChildValue> values;
+        try {
+            store.child_values(level, req.compare->pos, expected_span, values);
+        } catch (const std::exception& e) {
+            send_sync_error(conn_id, msg, reply, dqvn::ERR_SYNC_RANGE_INVALID,
+                            std::string("compare node is out of range: ") + e.what());
+            return;
+        }
+        auto resp = std::make_unique<dqvn::SubmissionsSyncRespPayload>();
+        resp->syncType = "compare";
+        fill_sync_response_base(*resp, store, shard);
+        resp->childHashes = std::vector<dqvn::SyncChildHash>();
+        resp->childHashes->reserve(values.size());
+        for (const dqvn::HashTree::ChildValue& value : values) {
+            dqvn::SyncChildHash child;
+            child.index = value.index;
+            child.hash = value.value.to_base64();
+            resp->childHashes->push_back(std::move(child));
+        }
+        Log::debug() << "connection " << conn_id << ": submissionsSyncReq_v1 "
+                     << msg.header().msgId << " compare from " << msg.header().src
+                     << " at level " << level << " pos " << req.compare->pos << " span "
+                     << expected_span << ": " << values.size() << " non-empty child(ren)";
+        send_sync_response(node, conn_id, msg, reply, std::move(resp));
+        return;
+    }
+
+    if (req.syncType == "fetch") {
+        if (!req.fetch) {
+            send_sync_error(conn_id, msg, reply, dqvn::ERR_BAD_FIELD,
+                            "a fetch request requires a \"fetch\" body");
+            return;
+        }
+        const std::size_t max_buckets =
+            static_cast<std::size_t>(cfg.node_sync_max_buckets());
+        const std::string range_error =
+            check_sync_bucket_range(shard,
+                                    req.fetch->bucketStart,
+                                    req.fetch->bucketEnd,
+                                    max_buckets);
+        if (!range_error.empty()) {
+            send_sync_error(conn_id, msg, reply, dqvn::ERR_SYNC_RANGE_INVALID,
+                            range_error);
+            return;
+        }
+
+        const uint64_t config_max_records =
+            static_cast<uint64_t>(cfg.node_sync_max_records());
+        const uint64_t config_max_bytes =
+            static_cast<uint64_t>(cfg.node_sync_max_bytes());
+        const uint64_t requested_records =
+            req.maxRecords ? static_cast<uint64_t>(*req.maxRecords) : config_max_records;
+        const uint64_t requested_bytes =
+            req.maxBytes ? static_cast<uint64_t>(*req.maxBytes) : config_max_bytes;
+        const uint64_t applied_records = std::min(requested_records, config_max_records);
+        const uint64_t applied_bytes = std::min(
+            std::min(requested_bytes, config_max_bytes), uint64_t(kSyncMaxFrameBytes));
+        const std::size_t payload_budget = sync_payload_budget_for_frame(applied_bytes);
+        const std::size_t hard_payload_budget =
+            sync_payload_budget_for_frame(kSyncMaxFrameBytes);
+
+        bool have_after = false;
+        uint16_t after_bucket = req.fetch->bucketStart;
+        dqvn::Hash256 after_id;
+        if (!req.fetch->cursor.empty()) {
+            if (!parse_sync_cursor(req.fetch->cursor, after_bucket, after_id)) {
+                send_sync_error(conn_id,
+                                msg,
+                                reply,
+                                dqvn::ERR_BAD_FIELD,
+                                "fetch cursor is not a valid continuation token");
+                return;
+            }
+            if (after_bucket < req.fetch->bucketStart
+                || after_bucket > req.fetch->bucketEnd) {
+                send_sync_error(conn_id,
+                                msg,
+                                reply,
+                                dqvn::ERR_SYNC_RANGE_INVALID,
+                                "fetch cursor bucket " + bucket_text(after_bucket)
+                                    + " is outside the requested range "
+                                    + bucket_text(req.fetch->bucketStart) + ".."
+                                    + bucket_text(req.fetch->bucketEnd));
+                return;
+            }
+            have_after = true;
+        }
+
+        // The response skeleton with an empty records array and a worst-case
+        // cursor gives the fixed payload JSON length the records are added to.
+        dqvn::SubmissionsSyncRespPayload base_resp;
+        base_resp.syncType = "fetch";
+        fill_sync_response_base(base_resp, store, shard);
+        base_resp.records = std::vector<dqvn::SyncRecord>();
+        base_resp.maxRecords = static_cast<uint32_t>(applied_records);
+        base_resp.maxBytes = static_cast<uint32_t>(applied_bytes);
+        base_resp.nextCursor = std::string(kSyncCursorLength, 'x');
+        const std::size_t base_len = base_resp.to_json().dump().size();
+
+        SyncFetchPageState state;
+        state.max_records = applied_records;
+        state.payload_budget = payload_budget;
+        state.hard_payload_budget = hard_payload_budget;
+        state.payload_len = base_len;
+        state.have_after = have_after;
+        state.after_bucket = after_bucket;
+        state.after_id = after_id;
+
+        const uint16_t start_bucket =
+            have_after ? after_bucket : req.fetch->bucketStart;
+        try {
+            SyncFetchPageVisitor visitor{&state};
+            store.lookup_range(start_bucket, req.fetch->bucketEnd, visitor);
+        } catch (const std::exception& e) {
+            send_sync_error(conn_id,
+                            msg,
+                            reply,
+                            dqvn::ERR_SYNC_RANGE_INVALID,
+                            std::string("fetch range could not be read: ") + e.what());
+            return;
+        }
+        if (state.too_large) {
+            send_sync_error(conn_id,
+                            msg,
+                            reply,
+                            dqvn::ERR_INTERNAL,
+                            "a stored entry is too large to fit one sync response frame");
+            return;
+        }
+
+        auto resp = std::make_unique<dqvn::SubmissionsSyncRespPayload>();
+        resp->syncType = "fetch";
+        fill_sync_response_base(*resp, store, shard);
+        resp->records = std::move(state.records);
+        resp->maxRecords = static_cast<uint32_t>(applied_records);
+        resp->maxBytes = static_cast<uint32_t>(applied_bytes);
+        if (state.stopped && state.have_last)
+            resp->nextCursor = encode_sync_cursor(state.last_bucket, state.last_id);
+        Log::debug() << "connection " << conn_id << ": submissionsSyncReq_v1 "
+                     << msg.header().msgId << " fetch from " << msg.header().src
+                     << " buckets " << bucket_text(req.fetch->bucketStart) << ".."
+                     << bucket_text(req.fetch->bucketEnd) << ": "
+                     << resp->records->size() << " record(s), maxRecords "
+                     << applied_records << ", maxBytes " << applied_bytes
+                     << (resp->nextCursor.empty() ? ", done" : ", cursor set");
+        send_sync_response(node, conn_id, msg, reply, std::move(resp));
+        return;
+    }
+
+    if (req.syncType == "summary") {
+        if (!req.summary) {
+            send_sync_error(conn_id, msg, reply, dqvn::ERR_BAD_FIELD,
+                            "a summary request requires a \"summary\" body");
+            return;
+        }
+        const std::size_t max_buckets =
+            static_cast<std::size_t>(cfg.node_sync_max_buckets());
+        const std::string range_error =
+            check_sync_bucket_range(shard,
+                                    req.summary->bucketStart,
+                                    req.summary->bucketEnd,
+                                    max_buckets);
+        if (!range_error.empty()) {
+            send_sync_error(conn_id, msg, reply, dqvn::ERR_SYNC_RANGE_INVALID,
+                            range_error);
+            return;
+        }
+        std::vector<dqvn::HashTree::BucketSummary> rows;
+        try {
+            store.summaries(req.summary->bucketStart, req.summary->bucketEnd, rows);
+        } catch (const std::exception& e) {
+            send_sync_error(conn_id,
+                            msg,
+                            reply,
+                            dqvn::ERR_SYNC_RANGE_INVALID,
+                            std::string("summary range could not be read: ") + e.what());
+            return;
+        }
+        auto resp = std::make_unique<dqvn::SubmissionsSyncRespPayload>();
+        resp->syncType = "summary";
+        fill_sync_response_base(*resp, store, shard);
+        resp->summaries = std::vector<dqvn::SyncBucketSummary>();
+        resp->summaries->reserve(rows.size());
+        for (const dqvn::HashTree::BucketSummary& row : rows) {
+            dqvn::SyncBucketSummary summary;
+            summary.bucket = row.bucket;
+            summary.count = row.count;
+            summary.leafDigest = row.leaf_digest.to_base64();
+            resp->summaries->push_back(std::move(summary));
+        }
+        const std::size_t hard_payload_budget =
+            sync_payload_budget_for_frame(kSyncMaxFrameBytes);
+        const std::size_t body_len = resp->to_json().dump().size();
+        if (body_len > hard_payload_budget) {
+            send_sync_error(conn_id,
+                            msg,
+                            reply,
+                            dqvn::ERR_SYNC_RANGE_INVALID,
+                            "summary response for buckets "
+                                + bucket_text(req.summary->bucketStart) + ".."
+                                + bucket_text(req.summary->bucketEnd)
+                                + " does not fit one frame; request a smaller range");
+            return;
+        }
+        Log::debug() << "connection " << conn_id << ": submissionsSyncReq_v1 "
+                     << msg.header().msgId << " summary from " << msg.header().src
+                     << " buckets " << bucket_text(req.summary->bucketStart) << ".."
+                     << bucket_text(req.summary->bucketEnd) << ": " << rows.size()
+                     << " non-empty bucket(s)";
+        send_sync_response(node, conn_id, msg, reply, std::move(resp));
+        return;
+    }
+
+    // The payload validator has already restricted syncType to the four names,
+    // so this is unreachable defense in depth.
+    send_sync_error(conn_id,
+                    msg,
+                    reply,
+                    dqvn::ERR_BAD_FIELD,
+                    "syncType \"" + req.syncType + "\" is not one this node handles");
+}
+
 // The node's application-message handler: the messages whose meaning belongs to
 // the node rather than to the connection (gh issue #36, T43).  The connection
 // has already validated the frame, applied the by-kind rules, recorded it and
@@ -1237,25 +1792,25 @@ drain_pending_submissions(dqvn::node::NodeState& node,
 // recorded peer type is used only for logging what kind of peer the frame
 // arrived from.
 //
-// The subscription request, the callsign signing key and the submission are
-// implemented here.  The rest belong to the tasks that own them -- the ack for
-// a submission (T26), the sync session (T32/T33), QSL accumulation (M6) -- and
-// until one of those lands, its message is treated as it was before this
-// handler existed: the types the node refused are still refused (with 206,
-// which for the sync pair is a stand-in for "not implemented here yet", since
-// they are valid on a node-to-node connection), and a broadcast, which the
-// connection has already relayed, and an error_v1, which the connection logs,
-// are left alone.  Each of those tasks removes its own types from the refusal.
-// What the connection refuses on its own account -- the by-kind rules of
-// protocol.md, "Message types by connection kind", enforced in
-// EstablishedMessageHandler (gh issue #48, T46) -- never reaches this handler:
-// a sync frame on a client connection is refused out there, so what arrives
-// here as a sync frame is a node peer's, refused only because no sync session
-// answers it yet.
+// The subscription request, the callsign signing key, the submission and the
+// sync responder are implemented here.  The rest belong to the tasks that own
+// them -- the ack for a submission (T26), the sync driver's response side
+// (T33), QSL accumulation (M6) -- and until one of those lands, its message is
+// treated as it was before this handler existed: the types the node refused
+// are still refused (with 206, which for the sync response is a stand-in for
+// "not implemented here yet", since it is valid on a node-to-node connection),
+// and a broadcast, which the connection has already relayed, and an error_v1,
+// which the connection logs, are left alone.  Each of those tasks removes its
+// own types from the refusal.  What the connection refuses on its own account
+// -- the by-kind rules of protocol.md, "Message types by connection kind",
+// enforced in EstablishedMessageHandler (gh issue #48, T46) -- never reaches
+// this handler: a sync frame on a client connection is refused out there, so
+// what arrives here as a sync request is a node peer's.
 void
 handle_application_message(dqvn::node::NodeState& node,
                            dqvn::CallsignPubKeyStore& callsign_keys,
                            dqvn::HashTree& store,
+                           const dqvn::config::Config& cfg,
                            dqvn::node::PendingSubmissionQueue& pending,
                            uint64_t conn_id,
                            const dqvn::Message& msg,
@@ -1332,8 +1887,12 @@ handle_application_message(dqvn::node::NodeState& node,
         return;
     }
 
-    if (msg_type == "submissionsSyncReq_v1" || msg_type == "submissionsSyncResp_v1"
-        || msg_type == "qsoSubmissionAck_v1") {
+    if (msg_type == "submissionsSyncReq_v1") {
+        handle_submissions_sync_req(node, store, cfg, conn_id, msg, reply);
+        return;
+    }
+
+    if (msg_type == "submissionsSyncResp_v1" || msg_type == "qsoSubmissionAck_v1") {
         // Refused until the task that owns the type implements it, exactly as
         // this node answered such a frame before it had an application handler.
         reply_error(reply, msg.header().msgId,
@@ -2179,7 +2738,7 @@ main(int argc, char* argv[])
         server.set_message_handler(
             std::bind(handle_application_message, std::ref(*node_state),
                       std::ref(callsign_keys), std::ref(*submission_store),
-                      std::ref(pending_submissions),
+                      std::cref(cfg), std::ref(pending_submissions),
                       std::placeholders::_1, std::placeholders::_2,
                       std::placeholders::_3));
         // A connection this node dialed supplies the same reply surface from
@@ -2189,7 +2748,7 @@ main(int argc, char* argv[])
         outbound_mgr.set_message_handler(
             std::bind(handle_application_message, std::ref(*node_state),
                       std::ref(callsign_keys), std::ref(*submission_store),
-                      std::ref(pending_submissions),
+                      std::cref(cfg), std::ref(pending_submissions),
                       std::placeholders::_1, std::placeholders::_2,
                       std::placeholders::_3));
 

@@ -831,9 +831,12 @@ is a stream of small frames.  Both messages name the sender's shard with
   * `probe` is the cheap check: the responder compares `rootHash` and answers
     `inSync`.  It is sent after a local commit that changes the root, and on
     reconnect, so a quiet store costs nothing.
-  * `compare` is the descent: the responder answers the children the requester
-    lacks, and recomputes `span` from its own record count rather than trusting
-    the request, refusing a mismatch with `ERR_SYNC_RANGE_INVALID`.
+  * `compare` is the descent: the requester names the node at `compare.level`
+    and `compare.pos`; the responder returns all its non-empty descendants at
+    `level + span` under that node as `childHashes`, and recomputes `span` from
+    its own record count rather than trusting the request, refusing a mismatch
+    with `ERR_SYNC_RANGE_INVALID`.  The requester compares the returned values
+    with its own and descends where they differ.
   * `fetch` streams entries in bucket order and then entry id order, so a
     dropped connection resumes from `cursor` without a repeat or a gap.
   * `summary` reports a count and a leaf digest per bucket
@@ -848,7 +851,8 @@ is a stream of small frames.  Both messages name the sender's shard with
   "treeSizeRecords": 1000000,  // required, u64: records in the requester's shard
 
   "compare": {                 // required iff syncType == "compare"
-    "level": 4,                // required, popcount(shardBitmask)..16: node whose children are compared
+    "level": 4,                // required, popcount(shardBitmask)..16: depth of the node
+    "pos": 2,                  // required, u32: position of the node at that level
     "span": 6,                 // required, 0..min(6, 16-level): children below level
     "children": [ 2, 5, 63 ]   // required: indexes of the requester's non-empty children
   },
@@ -877,7 +881,8 @@ is a stream of small frames.  Both messages name the sender's shard with
 | `rootEpoch`       | yes | The requester's checkpoint epoch; used for logs and loop detection, never for correctness. |
 | `rootHash`        | probe/compare | The requester's root over its shard. |
 | `treeSizeRecords` | yes | Used to derive and check `span` and to size limits; not compared for equality. |
-| `compare.level`   | compare | The node whose `2^span` descendants are compared; `popcount(shardBitmask)..16`. |
+| `compare.level`   | compare | The depth of the node whose `2^span` descendants are compared; `popcount(shardBitmask)..16`. |
+| `compare.pos`     | compare | The position of that node at `compare.level`, within the requester's shard. |
 | `compare.span`    | compare | Levels reported at once; capped by the responder at `16 - level`. |
 | `compare.children`| compare | Ascending indexes of the requester's non-empty children under that node. |
 | `fetch.bucketStart` / `bucketEnd` | fetch | Range of bucket ids to stream, inclusive of both ends. |
@@ -920,7 +925,7 @@ to emptiness.
     { "hash": "a12f...", "submitted": 1765000000, "msg": { } }
   ],
 
-  "childHashes": [             // compare: the children the requester lacks
+  "childHashes": [             // compare: the responder's non-empty children
     { "index": 2, "hash": "<b64 32B>" }
   ],
 
@@ -942,7 +947,7 @@ to emptiness.
 | `rootHash`    | yes   | The responder's root over its shard. |
 | `rootEpoch`   | yes   | The responder's applied epoch at the moment the body was built. |
 | `records`     | fetch | Full stored entries, `msg` stripped to the signed core. |
-| `childHashes` | compare | Ascending indexes and 32-byte node values for the children the requester lacks. |
+| `childHashes` | compare | Ascending indexes and 32-byte node values for all the responder's non-empty descendants at `level + span` under the requested node. |
 | `summaries`   | summary | Per-bucket `count` and `leafDigest`, in ascending bucket order. |
 | `nextCursor`  | fetch   | Continuation token; absent means the requested range is exhausted. |
 | `maxRecords`, `maxBytes` | no | What the responder actually applied, so a requester can adapt its next request. |

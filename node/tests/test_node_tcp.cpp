@@ -88,7 +88,7 @@ class TcpSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testMalformedJsonSendsErrorV1);
     CPPUNIT_TEST(testMissingHeaderSendsErrorV1);
     CPPUNIT_TEST(testSubscribeReqResp);
-    CPPUNIT_TEST(testSyncRequestIsRefusedUntilTheSyncSessionLands);
+    CPPUNIT_TEST(testSyncRequestIsAnsweredByNodeHandler);
     CPPUNIT_TEST(testBadPayloadEncodingSendsErrorV1);
     CPPUNIT_TEST(testUnknownMsgTypeInDeserializeSendsErrorV1);
     CPPUNIT_TEST(testSrcDestLoopbackSendsErrorV1);
@@ -394,20 +394,15 @@ public:
         proc.stop(2000);
     }
 
-    void testSyncRequestIsRefusedUntilTheSyncSessionLands()
+    void testSyncRequestIsAnsweredByNodeHandler()
     {
-        // The node now installs an application-message handler for the
-        // connections it accepts (gh issue #36, T43), and until the sync session
-        // (T32/T33) implements its half of it, a submissionsSyncReq_v1 from a
-        // node peer is answered exactly as the unhandled path answered it
-        // before: error_v1 with ERR_UNEXPECTED_MSG_TYPE (206).  That stand-in is
-        // removed by the task that lands the real handler.  The by-kind rules
-        // (gh issue #48, T46) do not reach this frame: they admit a sync frame
-        // on a node-to-node connection, which is what this is, so the refusal
-        // here is the node handler's own.  The by-kind half is
+        // The node installs an application-message handler for the connections
+        // it accepts (gh issue #36, T43), and the sync responder (T32) answers
+        // a submissionsSyncReq_v1 probe from a node peer with a
+        // submissionsSyncResp_v1 over the same connection.  The by-kind rules
+        // (gh issue #48, T46) admit a sync frame on a node-to-node connection,
+        // which is what this is; the client-connection refusal is
         // test_node_client_cache.cpp::testClientConnectionSyncRequestRefused.
-        // This also drives the node handler's error reply path
-        // (TcpServer::ConnectionReply::send_error), which no other test reaches.
         auto kp = test_keypair();
         TempConfigHome home;
         NodeProcess proc = spawn_node_with_config_home(
@@ -434,7 +429,8 @@ public:
         peer.set_keypair(kp);
 
         // A probe for the all-nodes shard: an empty bitmask (depth 0), with a
-        // 32-byte root hash.
+        // 32-byte root hash.  The empty store's root is not the all-zero hash,
+        // so the answer is a probe response reporting that the roots differ.
         auto req = std::make_unique<dqvn::SubmissionsSyncReqPayload>();
         req->syncType = "probe";
         req->shardBitmask = 0;
@@ -449,15 +445,23 @@ public:
         node.send_all(msg.serialize());
 
         const ::nlohmann::json hdr = ::nlohmann::json::parse(node.recv_line());
-        CPPUNIT_ASSERT_EQUAL(std::string("error_v1"),
+        CPPUNIT_ASSERT_EQUAL(std::string("submissionsSyncResp_v1"),
                              hdr.at("msgType").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(node_id, hdr.at("src").get<::std::string>());
+        CPPUNIT_ASSERT_EQUAL(std::string("N_syncpeer"),
+                             hdr.at("dest").get<::std::string>());
         const std::vector<uint8_t> raw =
             dqvn::Base64::decode(hdr.at("payload").get<std::string>());
         const ::nlohmann::json payload =
             ::nlohmann::json::parse(std::string(raw.begin(), raw.end()));
-        CPPUNIT_ASSERT_EQUAL(206, payload.at("errorNum").get<int>());
-        CPPUNIT_ASSERT_EQUAL(msg.header().msgId,
-                             payload.at("inResponseTo").get<::std::string>());
+        CPPUNIT_ASSERT_EQUAL(std::string("probe"),
+                             payload.at("syncType").get<::std::string>());
+        CPPUNIT_ASSERT(!payload.at("inSync").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(0, payload.at("shardBitmask").get<int>());
+        CPPUNIT_ASSERT_EQUAL(0, payload.at("shardValue").get<int>());
+        CPPUNIT_ASSERT_EQUAL(std::size_t(32),
+                             dqvn::Base64::decode(
+                                 payload.at("rootHash").get<::std::string>()).size());
 
         node.close();
         proc.stop(2000);

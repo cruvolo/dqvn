@@ -1238,9 +1238,11 @@ the responder recomputes it from its own count and refuses a mismatch with
 sharded node uses the smaller of the two counts, i.e. records in its own subtree, not the
 network's.
 
-- The requester sends the indexes of its non-empty children within the span (at most 64
-  numbers, each 0..63); the responder replies with the ones the requester lacks, each with its
-  hash. The requester then descends beneath the children it is missing.
+- The requester names the node to compare by its `level` and `pos`, and sends the indexes of
+  its non-empty children within the span (at most 64 numbers, each 0..63). The responder
+  replies with all of its own non-empty children within the span under that node, each with
+  its hash. The requester compares those values with its own and descends beneath every child
+  whose value differs or that it lacks.
 - For children the *responder* lacks, the requester offers its own subtree over the same
   message pair in the other direction: sync is symmetric, and both sides may fill gaps. That
   is what makes two partially partitioned nodes converge in one session rather than two.
@@ -1342,8 +1344,8 @@ has not negotiated the feature is answered with `ERR_BAD_FIELD`.
   "policyDigest": "<b64 32B>", // optional, M8/M14: over disqualifications + cutoff (16.4)
 
   "compare": {                 // required iff syncType == "compare"
-    "level": 4,                // required, popcount(shardBitmask)..16: node whose
-                               // children are compared
+    "level": 4,                // required, popcount(shardBitmask)..16: depth of the node
+    "pos": 2,                  // required, u32: position of the node at that level
     "span": 6,                 // required, 0..min(6, 16-level): children below level
     "children": [ 2, 5, 63 ]   // required: indexes of the requester's non-empty children
   },
@@ -1374,7 +1376,8 @@ has not negotiated the feature is answered with `ERR_BAD_FIELD`.
 | `treeSizeRecords` | yes | Used to derive and check `span` and to size limits; not compared for equality. |
 | `cutoff` | M8/M14 | The requester's fully applied eviction cutoff. |
 | `policyDigest` | M8/M14 | Digest of the requester's effective policy set. |
-| `compare.level` | compare | The node whose `2^span` descendants are compared; `popcount(shardBitmask)..16`. |
+| `compare.level` | compare | The depth of the node whose `2^span` descendants are compared; `popcount(shardBitmask)..16`. |
+| `compare.pos` | compare | The position of that node at `compare.level`, within the requester's shard. |
 | `compare.span` | compare | Levels reported at once; capped by the responder at `16 - level`. |
 | `compare.children` | compare | Ascending indexes of the requester's non-empty children under that node. |
 | `fetch.bucketStart` / `bucketEnd` | fetch | Half-open range of bucket ids to stream, inclusive of both ends. |
@@ -1386,7 +1389,8 @@ has not negotiated the feature is answered with `ERR_BAD_FIELD`.
 - `probe` is the cheap check: the responder compares `rootHash`, `cutoff` and `policyDigest`
   and answers `inSync`. It is sent after a local commit that changes the root, and on
   reconnect, so a quiet store costs nothing.
-- `compare` is the descent: the responder answers the children the requester lacks, as
+- `compare` is the descent: the requester names the node by `level` and `pos`, and the
+  responder answers with all its non-empty descendants at `level + span` under that node, as
   `childHashes`. It does not trust `span` and recomputes it; a mismatch is
   `ERR_SYNC_RANGE_INVALID`.
 - `fetch` streams entries in bucket order, then entry id order, so a dropped connection resumes
@@ -1411,7 +1415,7 @@ has not negotiated the feature is answered with `ERR_BAD_FIELD`.
     { "hash": "a12f...", "submitted": 1765000000, "msg": { ... } }
   ],
 
-  "childHashes": [             // compare: the children the requester lacks
+  "childHashes": [             // compare: the responder's non-empty children
     { "index": 2, "hash": "<b64 32B>" }
   ],
 
@@ -1435,7 +1439,7 @@ has not negotiated the feature is answered with `ERR_BAD_FIELD`.
 | `cutoff` | M8/M14 | Responder's applied cutoff; a difference is fixed by certificate exchange |
 | `policyDigest` | M8/M14 | The responder's effective policy digest. |
 | `records` | fetch | Full stored entries (7.2), `msg` stripped to the signed core |
-| `childHashes` | compare | Ascending indexes and 32-byte node values for the children the requester lacks. |
+| `childHashes` | compare | Ascending indexes and 32-byte node values for all the responder's non-empty descendants at `level + span` under the requested node. |
 | `summaries` | summary | Per-bucket `count` and `leafDigest`, in ascending bucket order. |
 | `nextCursor` | fetch | Continuation token; absent means the requested range is exhausted. |
 | `maxRecords`, `maxBytes` | no | What the responder actually applied, so a requester can adapt its next request. |

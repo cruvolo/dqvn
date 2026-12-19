@@ -1704,6 +1704,7 @@ SyncCompareRequest::to_json() const
 {
     nlohmann::json j;
     j["level"] = level;
+    j["pos"] = pos;
     j["span"] = span;
     j["children"] = children;
     return j;
@@ -1718,6 +1719,11 @@ SyncCompareRequest::from_json(const nlohmann::json& j)
             j,
             "level",
             "submissionsSyncReq_v1 compare \"level\"",
+            ERR_BAD_PAYLOAD_JSON);
+        c.pos = require_integer<uint32_t>(
+            j,
+            "pos",
+            "submissionsSyncReq_v1 compare \"pos\"",
             ERR_BAD_PAYLOAD_JSON);
         c.span = require_integer<uint16_t>(
             j,
@@ -1946,6 +1952,20 @@ SubmissionsSyncReqPayload::validate() const
             return std::string(type) + ": compare level " + std::to_string(compare->level)
                    + " must be in " + std::to_string(depth) + "..16, the levels at and below "
                    + "the requester's shard root";
+        }
+        const uint32_t level_width = uint32_t(1) << compare->level;
+        if (compare->pos >= level_width) {
+            return std::string(type) + ": compare pos " + std::to_string(compare->pos)
+                   + " is outside 0.." + std::to_string(level_width - 1)
+                   + " at level " + std::to_string(compare->level);
+        }
+        const uint32_t shard_first =
+            static_cast<uint32_t>(shardValue) >> (16u - compare->level);
+        const uint32_t shard_width = uint32_t(1) << (compare->level - depth);
+        if (compare->pos < shard_first || compare->pos - shard_first >= shard_width) {
+            return std::string(type) + ": compare pos " + std::to_string(compare->pos)
+                   + " at level " + std::to_string(compare->level)
+                   + " is outside the requester's shard";
         }
         const unsigned max_span = std::min<unsigned>(6, 16u - compare->level);
         if (compare->span > max_span) {

@@ -227,6 +227,7 @@ compare_request()
     p.treeSizeRecords = 1000000;
     dqvn::SyncCompareRequest body;
     body.level = 4;
+    body.pos = 2;
     body.span = 2;
     body.children = {0, 2, 3};
     p.compare = body;
@@ -733,6 +734,7 @@ MessageAckSyncSuite::testSyncCompareRoundTrip()
         const nlohmann::json sent = sent_payload(msg);
         const nlohmann::json& compare = sent.at("compare");
         CPPUNIT_ASSERT_EQUAL(4, compare.at("level").get<int>());
+        CPPUNIT_ASSERT_EQUAL(2, compare.at("pos").get<int>());
         CPPUNIT_ASSERT_EQUAL(2, compare.at("span").get<int>());
         CPPUNIT_ASSERT_EQUAL(std::size_t(3), compare.at("children").size());
         CPPUNIT_ASSERT_EQUAL(0, compare.at("children").at(0).get<int>());
@@ -744,6 +746,7 @@ MessageAckSyncSuite::testSyncCompareRoundTrip()
         const auto& req = dynamic_cast<const SubmissionsSyncReqPayload&>(parsed.payload());
         CPPUNIT_ASSERT(req.compare.has_value());
         CPPUNIT_ASSERT_EQUAL(uint16_t(4), req.compare->level);
+        CPPUNIT_ASSERT_EQUAL(uint32_t(2), req.compare->pos);
         CPPUNIT_ASSERT_EQUAL(uint16_t(2), req.compare->span);
         CPPUNIT_ASSERT(req.compare->children == std::vector<uint16_t>({0, 2, 3}));
         CPPUNIT_ASSERT(req.validate().empty());
@@ -1140,6 +1143,7 @@ MessageAckSyncSuite::testSyncRequestValidation()
 
         p = compare_request();
         p.compare->level = 12;
+        p.compare->pos = 0;
         p.compare->span = 5;   // 16 - 12 = 4
         CPPUNIT_ASSERT(p.validate().find("span") != std::string::npos);
 
@@ -1149,9 +1153,24 @@ MessageAckSyncSuite::testSyncRequestValidation()
 
         p = compare_request();
         p.compare->level = 3;   // an empty mask is depth 0 here
+        p.compare->pos = 0;
         p.compare->span = 3;
         p.compare->children = {0, 1, 2};
         CPPUNIT_ASSERT_MESSAGE(p.validate(), p.validate().empty());
+
+        // The node position is within the level and within the shard.
+        p = compare_request();
+        p.compare->pos = 16;   // level 4 has positions 0..15
+        CPPUNIT_ASSERT(p.validate().find("pos") != std::string::npos);
+
+        p = compare_request();
+        p.shardBitmask = 0xF000;
+        p.shardValue = 0x4000;
+        p.compare->level = 8;
+        p.compare->pos = 0x4000 >> 8;
+        CPPUNIT_ASSERT_MESSAGE(p.validate(), p.validate().empty());
+        p.compare->pos = 0x5000 >> 8;   // in another shard
+        CPPUNIT_ASSERT(p.validate().find("shard") != std::string::npos);
 
         p = compare_request();
         p.compare->children = {0, 2, 4};   // index 4 is outside span 2
@@ -1175,6 +1194,8 @@ MessageAckSyncSuite::testSyncRequestValidation()
         p.compare->level = 3;
         CPPUNIT_ASSERT(p.validate().find("level") != std::string::npos);
         p.compare->level = 4;
+        CPPUNIT_ASSERT(p.validate().find("pos") != std::string::npos);
+        p.compare->pos = 4;
         CPPUNIT_ASSERT_MESSAGE(p.validate(), p.validate().empty());
     }
 
@@ -1374,7 +1395,7 @@ MessageAckSyncSuite::testSyncWire()
         const std::string float_child =
             R"({"shardBitmask":0,"shardValue":0,"syncType":"compare",)"
             R"("rootEpoch":1,"rootHash":")" + root_hash() + R"(","treeSizeRecords":0,)"
-            R"("compare":{"level":4,"span":2,"children":[0,1.5]}})";
+            R"("compare":{"level":4,"pos":0,"span":2,"children":[0,1.5]}})";
         try {
             Message::deserialize(make_signed_frame(
                 state, "sync-float-child", "submissionsSyncReq_v1", float_child));
