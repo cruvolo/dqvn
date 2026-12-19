@@ -26,6 +26,7 @@
 // record IDs, never QSL content or reverse references.
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -209,6 +210,224 @@ namespace dqvn
     // `revision`: highestRevision + 1 when the ack carried highestRevision,
     // otherwise revision.revision + 1.  std::nullopt when there is no such ack.
     std::optional<int> next_required_revision(const SubmissionRevision& revision);
+
+    // One corrupt record file found by a scan: the path and why it was
+    // rejected.
+    struct QsoRecordScanError
+    {
+        std::string path;
+        std::string message;
+    };
+
+    // The complete result of a scan: every valid record plus every corrupt file
+    // reported separately.
+    struct QsoRecordScanResult
+    {
+        std::vector<QsoRecord> records;
+        std::vector<QsoRecordScanError> corrupt;
+    };
+
+    // The outcome of the pre-hash should_skip() decision for a QSO.
+    enum class SubmissionDecisionKind
+    {
+        new_record,        // no usable record: caller hashes and creates one
+        skip,              // all buckets held, same awards and key
+        resume,            // same awards and key; some buckets are not held
+        revision_needed,   // Revision_needed NACK or awards changed
+        key_mismatch       // callsign signing key fingerprint differs
+    };
+
+    struct SubmissionDecision
+    {
+        SubmissionDecisionKind kind = SubmissionDecisionKind::new_record;
+        std::string qsoRecordId;
+        std::optional<QsoRecord> record;
+        // For resume: the frames in the latest revision that are not held (the
+        // stored payload/keypart/signature/matchHash are reused with a fresh
+        // frame header) and their bucket timestamps.
+        std::vector<SubmissionFrame> pendingFrames;
+        std::vector<int64_t> pendingBuckets;
+        // For revision_needed: the minimum next revision to submit, when one
+        // can be named.
+        std::optional<int> nextRevision;
+        std::string detail;
+    };
+
+    using ShouldSkipResult = SubmissionDecision;
+
+    // The client's local store of QSO submission records: one JSON file per
+    // QSO record under a nibble-sharded directory tree, written atomically and
+    // owner-only (docs/client-persistence.md, section 6 and IP4).
+    //
+    // Readers (exists, load, scan, list, find_pending, find_refresh_candidates)
+    // take no lock because a record file is replaced atomically.  Mutations
+    // (create, update, remove, the record_* helpers, add_revision, and the
+    // qslRefs operations) take the advisory store lock <root>/writer.lock so
+    // concurrent client commands cannot lose an update.  A read on a missing
+    // store root returns "no record" and never creates directories.
+    class QsoRecordStore
+    {
+    public:
+        // A store rooted at `dir`.  An empty directory is a
+        // std::invalid_argument: it would put records in the working directory.
+        explicit QsoRecordStore(const std::string& dir);
+
+        const std::string& directory() const;
+
+        // The file path of record `qsoRecordId` under this store's root.
+        // Throws std::invalid_argument if the ID is not 64 lowercase hex digits.
+        std::string path_for(const std::string& qsoRecordId) const;
+
+        // True when the record file exists.  Never creates the store root.
+        bool exists(const std::string& qsoRecordId) const;
+
+        // Load the record `qsoRecordId`.  Returns std::nullopt when the store
+        // or record is missing.  A corrupt file, unsupported recordVersion, or
+        // a stored qsoRecordId that does not equal the requested ID throws
+        // std::runtime_error naming the path.
+        std::optional<QsoRecord> load(const std::string& qsoRecordId) const;
+
+        // Load the record for `qso` on `network`, verifying that the stored
+        // QSO identifier fields match the requested normalized QSO as well as
+        // the record ID.  A mismatch throws std::runtime_error naming the path.
+        std::optional<QsoRecord> load(const Qso& qso, const std::string& network) const;
+
+        // Insert a new record atomically.  Refuses to overwrite an existing
+        // record, throwing std::runtime_error naming the path.  Holds the store
+        // lock and creates the nibble directories owner-only.
+        void create(const QsoRecord& record);
+
+        using Mutation = std::function<void(QsoRecord&)>;
+
+        // Read-modify-write one existing record under the store lock: load,
+        // apply `mutation`, validate, and replace the file atomically.  The
+        // mutated record must keep the requested qsoRecordId.  Throws
+        // std::runtime_error naming the path when the record is missing,
+        // corrupt, or invalid after the mutation.
+        QsoRecord update(const std::string& qsoRecordId, const Mutation& mutation);
+
+        // Walk the nibble tree and load every record.  `scan()` returns all
+        // valid records and all corrupt paths separately.  The two-callback
+        // form invokes on_record per record and on_corrupt per corrupt file (or
+        // throws the corrupt error when on_corrupt is empty).  Order is the
+        // sorted path order.
+        QsoRecordScanResult scan() const;
+        void scan(const std::function<void(const QsoRecord&)>& on_record,
+                  const std::function<void(const std::string& path,
+                                           const std::string& message)>& on_corrupt) const;
+        // As the two-callback form with no corrupt callback: the first corrupt
+        // file is thrown rather than skipped silently.
+        void scan(const std::function<void(const QsoRecord&)>& on_record) const;
+
+        // Every valid record.  When `corrupt` is non-null it receives the
+        // corrupt files; when it is null and any corrupt file exists, the first
+        // one is thrown rather than silently skipped.
+        std::vector<QsoRecord> list(std::vector<QsoRecordScanError>* corrupt = nullptr) const;
+
+        // Remove the record `qsoRecordId`.  Deleting a missing record is not an
+        // error; returns true when a file was removed.
+        bool remove(const std::string& qsoRecordId);
+
+        // Pre-hash decision for a QSO, before any Argon2id work (section 6).
+        // The QSO is normalized and validated on a copy; `awards` must be a
+        // JSON object.
+        SubmissionDecision should_skip(const Qso& qso,
+                                       const std::string& network,
+                                       const nlohmann::json& awards,
+                                       const std::string& callsignSigningKeyFingerprint) const;
+
+        // Create the initial record (or revision 0) for a fresh submission:
+        // builds the canonical QsoIdentifier, stores `buckets` and one
+        // revision (`revision`, `awards`, `callsignSigningKeyFingerprint`)
+        // carrying `frames`, and writes it with create().  Returns the record.
+        QsoRecord begin_submission(const Qso& qso,
+                                   const std::string& network,
+                                   int revision,
+                                   const nlohmann::json& awards,
+                                   const std::string& callsignSigningKeyFingerprint,
+                                   const std::vector<SubmissionBucket>& buckets,
+                                   const std::vector<SubmissionFrame>& frames,
+                                   int64_t now);
+
+        // Record a freshly framed header for one frame (msgId, issuedAt,
+        // expiresAt), leaving the sent/attempt fields unchanged.
+        QsoRecord record_frame_framed(const std::string& qsoRecordId,
+                                      int revision,
+                                      int64_t bucketTimestamp,
+                                      const std::string& msgId,
+                                      int64_t issuedAt,
+                                      int64_t expiresAt);
+
+        // Record a frame written to the wire: sets its framing fields, sentAt,
+        // increments attempts, and advances the revision's submittedAt (first
+        // send) and lastSubmittedAt.
+        QsoRecord record_frame_sent(const std::string& qsoRecordId,
+                                    int revision,
+                                    int64_t bucketTimestamp,
+                                    const std::string& msgId,
+                                    int64_t issuedAt,
+                                    int64_t expiresAt,
+                                    int64_t sentAt);
+
+        // Append an ack to one frame.  If it is a holding answer and the
+        // revision's acceptedAt is unset, acceptedAt is set to ack.receivedAt.
+        QsoRecord record_ack(const std::string& qsoRecordId,
+                             int revision,
+                             int64_t bucketTimestamp,
+                             const SubmissionAck& ack);
+
+        // Append an error_v1 to one frame.
+        QsoRecord record_error(const std::string& qsoRecordId,
+                               int revision,
+                               int64_t bucketTimestamp,
+                               const SubmissionError& error);
+
+        // Append a revision to an existing record.  Revision numbers must be
+        // greater than any already present.  The revision's frames must pair
+        // with the record's buckets.
+        QsoRecord add_revision(const std::string& qsoRecordId,
+                               const SubmissionRevision& revision);
+
+        // Append a revision with explicit number `revision`.
+        QsoRecord add_revision(const std::string& qsoRecordId,
+                               int revision,
+                               const nlohmann::json& awards,
+                               const std::string& callsignSigningKeyFingerprint,
+                               const std::vector<SubmissionFrame>& frames,
+                               int64_t submittedAt);
+
+        // Append a new revision numbered after the latest existing one (0 when
+        // the record has none), with the given awards, callsign signing key
+        // fingerprint and frames.
+        QsoRecord add_revision(const std::string& qsoRecordId,
+                               const nlohmann::json& awards,
+                               const std::string& callsignSigningKeyFingerprint,
+                               const std::vector<SubmissionFrame>& frames,
+                               int64_t submittedAt);
+
+        // Records whose latest revision has at least one pending frame (a frame
+        // with no acks and no errors).
+        std::vector<QsoRecord> find_pending() const;
+
+        // Fully held records whose last accepted frame's issuedAt is at least
+        // `retention` seconds before `now`, oldest first.  `storedAt` is
+        // advisory and is not used for age.
+        std::vector<QsoRecord> find_refresh_candidates(int64_t now, int64_t retention) const;
+
+        // One-way QSO-to-QSL references: add or update a reference in the
+        // record's qslRefs (deduplicated by qslRecordId; an existing entry's
+        // ambiguous flag is updated, its recordedAt kept), or remove it.
+        QsoRecord upsert_qsl_ref(const std::string& qsoRecordId,
+                                 const std::string& qslRecordId,
+                                 bool ambiguous,
+                                 int64_t recordedAt);
+
+        QsoRecord remove_qsl_ref(const std::string& qsoRecordId,
+                                 const std::string& qslRecordId);
+
+    private:
+        std::string dir_;
+    };
 }
 
 #endif

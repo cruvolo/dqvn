@@ -11,11 +11,17 @@
 #include <climits>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <utility>
 #include <vector>
+
+namespace fs = std::filesystem;
 
 namespace dqvn
 {
@@ -741,5 +747,803 @@ namespace dqvn
             }
         }
         return next;
+    }
+
+    namespace
+    {
+        // Load and validate the record file at `path`, and require its stored
+        // qsoRecordId to equal `expected_id`.
+        QsoRecord
+        load_record_at(const std::string& path, const std::string& expected_id)
+        {
+            const nlohmann::json j = client_record::read_json_file(path);
+            QsoRecord record = QsoRecord::from_json(j, path);
+            if (record.qsoRecordId != expected_id) {
+                throw std::runtime_error(
+                    path + ": qsoRecordId \"" + record.qsoRecordId
+                    + "\" does not match the requested record ID \"" + expected_id + "\"");
+            }
+            return record;
+        }
+
+        bool
+        is_lower_hex_digit(char c)
+        {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        }
+
+        // Reconstruct the record ID a store path encodes:
+        // <root>/<d0>/<d1>/<d2>/<d3..63>.json -> d0+d1+d2+d3..63.  Throws
+        // naming the path when the layout is malformed.
+        std::string
+        id_from_record_path(const std::string& root, const std::string& path)
+        {
+            const fs::path relative = fs::path(path).lexically_relative(fs::path(root));
+            std::vector<std::string> parts;
+            for (const fs::path& part : relative)
+                parts.push_back(part.string());
+            if (parts.size() != 4) {
+                throw std::runtime_error(
+                    path + ": record path has " + std::to_string(parts.size())
+                    + " components, expected 4 (three nibble directories and a .json file)");
+            }
+            for (std::size_t i = 0; i < 3; ++i) {
+                if (parts[i].size() != 1 || !is_lower_hex_digit(parts[i][0])) {
+                    throw std::runtime_error(
+                        path + ": record path component \"" + parts[i]
+                        + "\" is not a single lowercase hex nibble");
+                }
+            }
+            const std::string& name = parts[3];
+            const std::string suffix = ".json";
+            if (name.size() != 61 + suffix.size()
+                || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
+                throw std::runtime_error(
+                    path + ": record file name must be 61 lowercase hex digits plus .json");
+            }
+            const std::string stem = name.substr(0, 61);
+            for (const char c : stem) {
+                if (!is_lower_hex_digit(c)) {
+                    throw std::runtime_error(
+                        path + ": record file name \"" + name
+                        + "\" is not lowercase hexadecimal");
+                }
+            }
+            const std::string id = parts[0] + parts[1] + parts[2] + stem;
+            client_record::require_hex_digest(id);
+            return id;
+        }
+
+        SubmissionRevision&
+        find_revision_mut(QsoRecord& record, int revision, const std::string& path)
+        {
+            for (SubmissionRevision& rev : record.revisions) {
+                if (rev.revision == revision)
+                    return rev;
+            }
+            throw std::runtime_error(
+                path + ": revision " + std::to_string(revision)
+                + " not found in record");
+        }
+
+        SubmissionFrame&
+        find_frame_mut(SubmissionRevision& rev, int64_t bucket_timestamp,
+                       const std::string& path)
+        {
+            for (SubmissionFrame& frame : rev.frames) {
+                if (frame.bucketTimestamp == bucket_timestamp)
+                    return frame;
+            }
+            throw std::runtime_error(
+                path + ": frame for bucket " + std::to_string(bucket_timestamp)
+                + " not found in revision " + std::to_string(rev.revision));
+        }
+
+        struct FrameFramedMutation
+        {
+            std::string path;
+            int revision = 0;
+            int64_t bucketTimestamp = 0;
+            std::string msgId;
+            int64_t issuedAt = 0;
+            int64_t expiresAt = 0;
+
+            void operator()(QsoRecord& record) const
+            {
+                SubmissionRevision& rev =
+                    find_revision_mut(record, revision, path);
+                SubmissionFrame& frame =
+                    find_frame_mut(rev, bucketTimestamp, path);
+                frame.msgId = msgId;
+                frame.issuedAt = issuedAt;
+                frame.expiresAt = expiresAt;
+                if (issuedAt > record.updatedAt)
+                    record.updatedAt = issuedAt;
+            }
+        };
+
+        struct FrameSentMutation
+        {
+            std::string path;
+            int revision = 0;
+            int64_t bucketTimestamp = 0;
+            std::string msgId;
+            int64_t issuedAt = 0;
+            int64_t expiresAt = 0;
+            int64_t sentAt = 0;
+
+            void operator()(QsoRecord& record) const
+            {
+                SubmissionRevision& rev =
+                    find_revision_mut(record, revision, path);
+                SubmissionFrame& frame =
+                    find_frame_mut(rev, bucketTimestamp, path);
+                frame.msgId = msgId;
+                frame.issuedAt = issuedAt;
+                frame.expiresAt = expiresAt;
+                frame.sentAt = sentAt;
+                frame.attempts += 1;
+                if (rev.submittedAt == 0)
+                    rev.submittedAt = sentAt;
+                if (rev.lastSubmittedAt == 0 || sentAt > rev.lastSubmittedAt)
+                    rev.lastSubmittedAt = sentAt;
+                if (sentAt > record.updatedAt)
+                    record.updatedAt = sentAt;
+            }
+        };
+
+        struct RecordAckMutation
+        {
+            std::string path;
+            int revision = 0;
+            int64_t bucketTimestamp = 0;
+            SubmissionAck ack;
+
+            void operator()(QsoRecord& record) const
+            {
+                SubmissionRevision& rev =
+                    find_revision_mut(record, revision, path);
+                SubmissionFrame& frame =
+                    find_frame_mut(rev, bucketTimestamp, path);
+                frame.acks.push_back(ack);
+                if (!rev.acceptedAt && is_holding_ack(ack))
+                    rev.acceptedAt = ack.receivedAt;
+                if (ack.receivedAt > record.updatedAt)
+                    record.updatedAt = ack.receivedAt;
+            }
+        };
+
+        struct RecordErrorMutation
+        {
+            std::string path;
+            int revision = 0;
+            int64_t bucketTimestamp = 0;
+            SubmissionError error;
+
+            void operator()(QsoRecord& record) const
+            {
+                SubmissionRevision& rev =
+                    find_revision_mut(record, revision, path);
+                SubmissionFrame& frame =
+                    find_frame_mut(rev, bucketTimestamp, path);
+                frame.errors.push_back(error);
+                if (error.receivedAt > record.updatedAt)
+                    record.updatedAt = error.receivedAt;
+            }
+        };
+
+        struct AddRevisionMutation
+        {
+            std::string path;
+            SubmissionRevision revision;
+
+            void operator()(QsoRecord& record) const
+            {
+                if (!record.revisions.empty()
+                    && revision.revision <= record.revisions.back().revision) {
+                    throw std::runtime_error(
+                        path + ": new revision " + std::to_string(revision.revision)
+                        + " must be greater than existing revision "
+                        + std::to_string(record.revisions.back().revision));
+                }
+                const int64_t updated = revision.submittedAt;
+                record.revisions.push_back(revision);
+                if (updated > record.updatedAt)
+                    record.updatedAt = updated;
+            }
+        };
+
+        struct AutoAddRevisionMutation
+        {
+            nlohmann::json awards;
+            std::string callsignSigningKeyFingerprint;
+            std::vector<SubmissionFrame> frames;
+            int64_t submittedAt = 0;
+
+            void operator()(QsoRecord& record) const
+            {
+                SubmissionRevision rev;
+                rev.revision =
+                    record.revisions.empty() ? 0 : record.revisions.back().revision + 1;
+                rev.awards = awards;
+                rev.callsignSigningKeyFingerprint = callsignSigningKeyFingerprint;
+                rev.submittedAt = submittedAt;
+                rev.lastSubmittedAt = submittedAt;
+                rev.frames = frames;
+                record.revisions.push_back(rev);
+                if (submittedAt > record.updatedAt)
+                    record.updatedAt = submittedAt;
+            }
+        };
+
+        struct UpsertQslRefMutation
+        {
+            std::string qslRecordId;
+            bool ambiguous = false;
+            int64_t recordedAt = 0;
+
+            void operator()(QsoRecord& record) const
+            {
+                for (QslRef& ref : record.qslRefs) {
+                    if (ref.qslRecordId == qslRecordId) {
+                        ref.ambiguous = ambiguous;
+                        if (recordedAt > record.updatedAt)
+                            record.updatedAt = recordedAt;
+                        return;
+                    }
+                }
+                record.qslRefs.push_back({qslRecordId, recordedAt, ambiguous});
+                if (recordedAt > record.updatedAt)
+                    record.updatedAt = recordedAt;
+            }
+        };
+
+        struct RemoveQslRefMutation
+        {
+            std::string qslRecordId;
+
+            void operator()(QsoRecord& record) const
+            {
+                for (auto it = record.qslRefs.begin(); it != record.qslRefs.end();) {
+                    if (it->qslRecordId == qslRecordId)
+                        it = record.qslRefs.erase(it);
+                    else
+                        ++it;
+                }
+            }
+        };
+
+        bool
+        refresh_less(const std::pair<int64_t, QsoRecord>& a,
+                     const std::pair<int64_t, QsoRecord>& b)
+        {
+            return a.first < b.first;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // QsoRecordStore
+    // -----------------------------------------------------------------------
+
+    QsoRecordStore::QsoRecordStore(const std::string& dir)
+        : dir_(dir)
+    {
+        if (dir_.empty()) {
+            throw std::invalid_argument(
+                "QsoRecordStore: no store directory: an empty directory would put records "
+                "in the working directory");
+        }
+    }
+
+    const std::string&
+    QsoRecordStore::directory() const
+    {
+        return dir_;
+    }
+
+    std::string
+    QsoRecordStore::path_for(const std::string& qsoRecordId) const
+    {
+        try {
+            return client_record::record_path(dir_, qsoRecordId);
+        } catch (const std::invalid_argument& e) {
+            throw std::invalid_argument(std::string("QsoRecordStore: ") + e.what());
+        }
+    }
+
+    bool
+    QsoRecordStore::exists(const std::string& qsoRecordId) const
+    {
+        const std::string path = path_for(qsoRecordId);
+        std::error_code ec;
+        const bool present = fs::exists(path, ec);
+        if (ec) {
+            throw std::runtime_error(
+                "QsoRecordStore: cannot check " + path + ": " + ec.message());
+        }
+        return present;
+    }
+
+    std::optional<QsoRecord>
+    QsoRecordStore::load(const std::string& qsoRecordId) const
+    {
+        const std::string path = path_for(qsoRecordId);
+        std::error_code ec;
+        const fs::file_status status = fs::status(path, ec);
+        if (status.type() == fs::file_type::not_found)
+            return std::nullopt;
+        if (ec) {
+            throw std::runtime_error(
+                "QsoRecordStore: cannot stat " + path + ": " + ec.message());
+        }
+        if (!fs::is_regular_file(status))
+            throw std::runtime_error(path + ": not a regular file");
+        return load_record_at(path, qsoRecordId);
+    }
+
+    std::optional<QsoRecord>
+    QsoRecordStore::load(const Qso& qso, const std::string& network) const
+    {
+        const QsoIdentifier identifier = qso_identifier_from_qso(qso, network);
+        const std::string id = qso_record_id(identifier);
+        std::optional<QsoRecord> loaded = load(id);
+        if (!loaded)
+            return loaded;
+        if (loaded->qso.to_json() != identifier.to_json()) {
+            throw std::runtime_error(
+                path_for(id)
+                + ": stored QSO identifier fields do not match the requested QSO");
+        }
+        return loaded;
+    }
+
+    void
+    QsoRecordStore::create(const QsoRecord& record)
+    {
+        const std::string path = path_for(record.qsoRecordId);
+        nlohmann::json j;
+        try {
+            record.validate();
+            j = record.to_json();
+        } catch (const std::exception& e) {
+            throw std::runtime_error(path + ": " + e.what());
+        }
+
+        client_record::RecordStoreLock lock(dir_);
+        std::error_code ec;
+        const bool present = fs::exists(path, ec);
+        if (ec) {
+            throw std::runtime_error(
+                path + ": cannot check existence: " + ec.message());
+        }
+        if (present)
+            throw std::runtime_error(path + ": record already exists; refusing to overwrite");
+        client_record::write_record_file(dir_, record.qsoRecordId,
+                                         client_record::compact_json(j));
+    }
+
+    QsoRecord
+    QsoRecordStore::update(const std::string& qsoRecordId, const Mutation& mutation)
+    {
+        const std::string path = path_for(qsoRecordId);
+
+        // Refuse a missing record before taking the lock so an update does not
+        // create the store root for a record that is not there.
+        std::error_code ec;
+        const fs::file_status status = fs::status(path, ec);
+        if (status.type() == fs::file_type::not_found)
+            throw std::runtime_error(path + ": record does not exist");
+        if (ec) {
+            throw std::runtime_error(
+                path + ": cannot stat record: " + ec.message());
+        }
+
+        client_record::RecordStoreLock lock(dir_);
+        QsoRecord record = load_record_at(path, qsoRecordId);
+        mutation(record);
+        if (record.qsoRecordId != qsoRecordId) {
+            throw std::runtime_error(
+                path + ": mutation changed qsoRecordId from \"" + qsoRecordId
+                + "\" to \"" + record.qsoRecordId + "\"");
+        }
+        nlohmann::json j;
+        try {
+            record.validate();
+            j = record.to_json();
+        } catch (const std::exception& e) {
+            throw std::runtime_error(path + ": " + e.what());
+        }
+        client_record::write_record_file(dir_, qsoRecordId,
+                                         client_record::compact_json(j));
+        return record;
+    }
+
+    QsoRecordScanResult
+    QsoRecordStore::scan() const
+    {
+        QsoRecordScanResult result;
+        const std::vector<std::string> paths =
+            client_record::scan_record_files(dir_);
+        for (const std::string& path : paths) {
+            try {
+                const std::string expected_id = id_from_record_path(dir_, path);
+                result.records.push_back(load_record_at(path, expected_id));
+            } catch (const std::exception& e) {
+                result.corrupt.push_back({path, e.what()});
+            }
+        }
+        return result;
+    }
+
+    void
+    QsoRecordStore::scan(
+        const std::function<void(const QsoRecord&)>& on_record,
+        const std::function<void(const std::string& path,
+                                 const std::string& message)>& on_corrupt) const
+    {
+        const QsoRecordScanResult result = scan();
+        for (const QsoRecord& record : result.records) {
+            if (on_record)
+                on_record(record);
+        }
+        for (const QsoRecordScanError& error : result.corrupt) {
+            if (on_corrupt)
+                on_corrupt(error.path, error.message);
+            else
+                throw std::runtime_error(error.message);
+        }
+    }
+
+    void
+    QsoRecordStore::scan(
+        const std::function<void(const QsoRecord&)>& on_record) const
+    {
+        scan(on_record, nullptr);
+    }
+
+    std::vector<QsoRecord>
+    QsoRecordStore::list(std::vector<QsoRecordScanError>* corrupt) const
+    {
+        QsoRecordScanResult result = scan();
+        if (corrupt) {
+            *corrupt = result.corrupt;
+        } else if (!result.corrupt.empty()) {
+            throw std::runtime_error(result.corrupt.front().message);
+        }
+        return result.records;
+    }
+
+    bool
+    QsoRecordStore::remove(const std::string& qsoRecordId)
+    {
+        const std::string path = path_for(qsoRecordId);
+        std::error_code ec;
+        const bool present = fs::exists(path, ec);
+        if (ec) {
+            throw std::runtime_error(
+                path + ": cannot check existence: " + ec.message());
+        }
+        if (!present)
+            return false;
+        client_record::RecordStoreLock lock(dir_);
+        return client_record::remove_record_file(dir_, qsoRecordId);
+    }
+
+    SubmissionDecision
+    QsoRecordStore::should_skip(const Qso& qso,
+                                const std::string& network,
+                                const nlohmann::json& awards,
+                                const std::string& callsignSigningKeyFingerprint) const
+    {
+        if (!awards.is_object()) {
+            throw std::invalid_argument(
+                "QsoRecordStore::should_skip: awards must be a JSON object");
+        }
+        const QsoIdentifier identifier = qso_identifier_from_qso(qso, network);
+        SubmissionDecision decision;
+        decision.qsoRecordId = qso_record_id(identifier);
+
+        std::optional<QsoRecord> loaded = load(decision.qsoRecordId);
+        if (!loaded) {
+            decision.kind = SubmissionDecisionKind::new_record;
+            decision.detail = "no existing record for QSO " + decision.qsoRecordId;
+            return decision;
+        }
+        decision.record = loaded;
+        const QsoRecord& record = *loaded;
+
+        if (record.revisions.empty()) {
+            decision.kind = SubmissionDecisionKind::new_record;
+            decision.detail = "record has no revisions";
+            return decision;
+        }
+
+        const SubmissionRevision& latest = record.revisions.back();
+        if (latest.callsignSigningKeyFingerprint != callsignSigningKeyFingerprint) {
+            decision.kind = SubmissionDecisionKind::key_mismatch;
+            decision.detail =
+                "callsign signing key fingerprint differs from the record's revision "
+                + std::to_string(latest.revision);
+            return decision;
+        }
+
+        const std::optional<int> required = next_required_revision(latest);
+        if (required) {
+            decision.kind = SubmissionDecisionKind::revision_needed;
+            decision.nextRevision = required;
+            decision.detail =
+                "revision " + std::to_string(latest.revision)
+                + " was refused with Revision_needed; revision "
+                + std::to_string(*required) + " is required";
+            return decision;
+        }
+
+        if (client_record::compact_json(awards)
+            != client_record::compact_json(latest.awards)) {
+            decision.kind = SubmissionDecisionKind::revision_needed;
+            decision.nextRevision = latest.revision + 1;
+            decision.detail =
+                "awards differ from submitted revision "
+                + std::to_string(latest.revision) + "; a new revision is required";
+            return decision;
+        }
+
+        for (const SubmissionFrame& frame : latest.frames) {
+            if (!bucket_held(frame)) {
+                decision.pendingFrames.push_back(frame);
+                decision.pendingBuckets.push_back(frame.bucketTimestamp);
+            }
+        }
+        if (decision.pendingFrames.empty() && revision_held(latest)) {
+            decision.kind = SubmissionDecisionKind::skip;
+            decision.detail =
+                "all buckets are held for revision " + std::to_string(latest.revision);
+            return decision;
+        }
+        decision.kind = SubmissionDecisionKind::resume;
+        decision.detail =
+            std::to_string(decision.pendingFrames.size()) + " of "
+            + std::to_string(latest.frames.size())
+            + " frames are not held for revision "
+            + std::to_string(latest.revision);
+        return decision;
+    }
+
+    QsoRecord
+    QsoRecordStore::begin_submission(const Qso& qso,
+                                     const std::string& network,
+                                     int revision,
+                                     const nlohmann::json& awards,
+                                     const std::string& callsignSigningKeyFingerprint,
+                                     const std::vector<SubmissionBucket>& buckets,
+                                     const std::vector<SubmissionFrame>& frames,
+                                     int64_t now)
+    {
+        if (!awards.is_object()) {
+            throw std::invalid_argument(
+                "QsoRecordStore::begin_submission: awards must be a JSON object");
+        }
+        QsoRecord record;
+        record.recordVersion = QsoRecord::kCurrentRecordVersion;
+        record.qso = qso_identifier_from_qso(qso, network);
+        record.qsoRecordId = qso_record_id(record.qso);
+        record.createdAt = now;
+        record.updatedAt = now;
+        record.buckets = buckets;
+
+        SubmissionRevision rev;
+        rev.revision = revision;
+        rev.awards = awards;
+        rev.callsignSigningKeyFingerprint = callsignSigningKeyFingerprint;
+        rev.submittedAt = 0;
+        rev.lastSubmittedAt = 0;
+        rev.acceptedAt = std::nullopt;
+        rev.frames = frames;
+        record.revisions.push_back(rev);
+
+        create(record);
+        return record;
+    }
+
+    QsoRecord
+    QsoRecordStore::record_frame_framed(const std::string& qsoRecordId,
+                                        int revision,
+                                        int64_t bucketTimestamp,
+                                        const std::string& msgId,
+                                        int64_t issuedAt,
+                                        int64_t expiresAt)
+    {
+        FrameFramedMutation mutation;
+        mutation.path = path_for(qsoRecordId);
+        mutation.revision = revision;
+        mutation.bucketTimestamp = bucketTimestamp;
+        mutation.msgId = msgId;
+        mutation.issuedAt = issuedAt;
+        mutation.expiresAt = expiresAt;
+        return update(qsoRecordId, mutation);
+    }
+
+    QsoRecord
+    QsoRecordStore::record_frame_sent(const std::string& qsoRecordId,
+                                      int revision,
+                                      int64_t bucketTimestamp,
+                                      const std::string& msgId,
+                                      int64_t issuedAt,
+                                      int64_t expiresAt,
+                                      int64_t sentAt)
+    {
+        FrameSentMutation mutation;
+        mutation.path = path_for(qsoRecordId);
+        mutation.revision = revision;
+        mutation.bucketTimestamp = bucketTimestamp;
+        mutation.msgId = msgId;
+        mutation.issuedAt = issuedAt;
+        mutation.expiresAt = expiresAt;
+        mutation.sentAt = sentAt;
+        return update(qsoRecordId, mutation);
+    }
+
+    QsoRecord
+    QsoRecordStore::record_ack(const std::string& qsoRecordId,
+                               int revision,
+                               int64_t bucketTimestamp,
+                               const SubmissionAck& ack)
+    {
+        RecordAckMutation mutation;
+        mutation.path = path_for(qsoRecordId);
+        mutation.revision = revision;
+        mutation.bucketTimestamp = bucketTimestamp;
+        mutation.ack = ack;
+        return update(qsoRecordId, mutation);
+    }
+
+    QsoRecord
+    QsoRecordStore::record_error(const std::string& qsoRecordId,
+                                 int revision,
+                                 int64_t bucketTimestamp,
+                                 const SubmissionError& error)
+    {
+        RecordErrorMutation mutation;
+        mutation.path = path_for(qsoRecordId);
+        mutation.revision = revision;
+        mutation.bucketTimestamp = bucketTimestamp;
+        mutation.error = error;
+        return update(qsoRecordId, mutation);
+    }
+
+    QsoRecord
+    QsoRecordStore::add_revision(const std::string& qsoRecordId,
+                                 const SubmissionRevision& revision)
+    {
+        AddRevisionMutation mutation;
+        mutation.path = path_for(qsoRecordId);
+        mutation.revision = revision;
+        return update(qsoRecordId, mutation);
+    }
+
+    QsoRecord
+    QsoRecordStore::add_revision(const std::string& qsoRecordId,
+                                 int revision,
+                                 const nlohmann::json& awards,
+                                 const std::string& callsignSigningKeyFingerprint,
+                                 const std::vector<SubmissionFrame>& frames,
+                                 int64_t submittedAt)
+    {
+        SubmissionRevision rev;
+        rev.revision = revision;
+        rev.awards = awards;
+        rev.callsignSigningKeyFingerprint = callsignSigningKeyFingerprint;
+        rev.submittedAt = submittedAt;
+        rev.lastSubmittedAt = submittedAt;
+        rev.acceptedAt = std::nullopt;
+        rev.frames = frames;
+        return add_revision(qsoRecordId, rev);
+    }
+
+    QsoRecord
+    QsoRecordStore::add_revision(const std::string& qsoRecordId,
+                                 const nlohmann::json& awards,
+                                 const std::string& callsignSigningKeyFingerprint,
+                                 const std::vector<SubmissionFrame>& frames,
+                                 int64_t submittedAt)
+    {
+        AutoAddRevisionMutation mutation;
+        mutation.awards = awards;
+        mutation.callsignSigningKeyFingerprint = callsignSigningKeyFingerprint;
+        mutation.frames = frames;
+        mutation.submittedAt = submittedAt;
+        return update(qsoRecordId, mutation);
+    }
+
+    std::vector<QsoRecord>
+    QsoRecordStore::find_pending() const
+    {
+        std::vector<QsoRecord> result;
+        for (const QsoRecord& record : list()) {
+            if (record.revisions.empty())
+                continue;
+            const SubmissionRevision& latest = record.revisions.back();
+            bool any_pending = false;
+            for (const SubmissionFrame& frame : latest.frames) {
+                if (bucket_pending(frame)) {
+                    any_pending = true;
+                    break;
+                }
+            }
+            if (any_pending)
+                result.push_back(record);
+        }
+        return result;
+    }
+
+    std::vector<QsoRecord>
+    QsoRecordStore::find_refresh_candidates(int64_t now, int64_t retention) const
+    {
+        if (retention < 0) {
+            throw std::invalid_argument(
+                "QsoRecordStore::find_refresh_candidates: retention must not be negative");
+        }
+        std::vector<std::pair<int64_t, QsoRecord>> candidates;
+        for (const QsoRecord& record : list()) {
+            if (record.revisions.empty())
+                continue;
+            const SubmissionRevision& latest = record.revisions.back();
+            if (!revision_held(latest))
+                continue;
+            bool have_accepted = false;
+            int64_t last_accepted_issued_at = 0;
+            for (const SubmissionFrame& frame : latest.frames) {
+                if (!bucket_held(frame))
+                    continue;
+                if (!have_accepted || frame.issuedAt > last_accepted_issued_at) {
+                    last_accepted_issued_at = frame.issuedAt;
+                    have_accepted = true;
+                }
+            }
+            if (!have_accepted)
+                continue;
+            if (now >= last_accepted_issued_at
+                && now - last_accepted_issued_at >= retention) {
+                candidates.emplace_back(last_accepted_issued_at, record);
+            }
+        }
+        std::stable_sort(candidates.begin(), candidates.end(), refresh_less);
+        std::vector<QsoRecord> result;
+        result.reserve(candidates.size());
+        for (const auto& candidate : candidates)
+            result.push_back(candidate.second);
+        return result;
+    }
+
+    QsoRecord
+    QsoRecordStore::upsert_qsl_ref(const std::string& qsoRecordId,
+                                   const std::string& qslRecordId,
+                                   bool ambiguous,
+                                   int64_t recordedAt)
+    {
+        if (!client_record::is_hex_digest(qslRecordId)) {
+            throw std::invalid_argument(
+                "QsoRecordStore::upsert_qsl_ref: invalid QSL record ID \"" + qslRecordId
+                + "\": expected exactly 64 lowercase hexadecimal digits");
+        }
+        UpsertQslRefMutation mutation;
+        mutation.qslRecordId = qslRecordId;
+        mutation.ambiguous = ambiguous;
+        mutation.recordedAt = recordedAt;
+        return update(qsoRecordId, mutation);
+    }
+
+    QsoRecord
+    QsoRecordStore::remove_qsl_ref(const std::string& qsoRecordId,
+                                   const std::string& qslRecordId)
+    {
+        if (!client_record::is_hex_digest(qslRecordId)) {
+            throw std::invalid_argument(
+                "QsoRecordStore::remove_qsl_ref: invalid QSL record ID \"" + qslRecordId
+                + "\": expected exactly 64 lowercase hexadecimal digits");
+        }
+        RemoveQslRefMutation mutation;
+        mutation.qslRecordId = qslRecordId;
+        return update(qsoRecordId, mutation);
     }
 }
