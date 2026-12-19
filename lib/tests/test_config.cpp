@@ -100,6 +100,8 @@ assert_store_overrides(const dqvn::config::Config& cfg)
     CPPUNIT_ASSERT_EQUAL(64, cfg.node_callsign_pub_key_cache_size());
     CPPUNIT_ASSERT_EQUAL(45, cfg.node_pending_submission_timeout_sec());
     CPPUNIT_ASSERT_EQUAL(std::string("/home/op/keys"), cfg.client_callsign_key_dir());
+    CPPUNIT_ASSERT_EQUAL(std::string("/home/op/qsos"), cfg.client_qsos_dir());
+    CPPUNIT_ASSERT_EQUAL(std::string("/home/op/qsls"), cfg.client_qsls_dir());
     CPPUNIT_ASSERT_EQUAL(90, cfg.client_submit_ack_timeout());
 }
 
@@ -1856,6 +1858,14 @@ ConfigSuite::testStoreSettingsDefaults()
     CPPUNIT_ASSERT_EQUAL((config_dir / "callsignKeys").string(),
                          cfg.client_callsign_key_dir());
 
+    // The client record stores live under client/ and never share the node's
+    // submissions store.
+    CPPUNIT_ASSERT_EQUAL((config_dir / "client" / "qsos").string(), cfg.client_qsos_dir());
+    CPPUNIT_ASSERT_EQUAL((config_dir / "client" / "qsls").string(), cfg.client_qsls_dir());
+    CPPUNIT_ASSERT(cfg.client_qsos_dir() != cfg.node_submissions_dir());
+    CPPUNIT_ASSERT(cfg.client_qsls_dir() != cfg.node_submissions_dir());
+    CPPUNIT_ASSERT(cfg.client_qsos_dir() != cfg.client_qsls_dir());
+
     // A file that omits every one of these settings still gets the defaults.
     write_text(path, "{ \"network\": \"test\", \"node\": { \"maxNodes\": 12 } }");
     dqvn::config::Config partial(path.string());
@@ -1864,6 +1874,10 @@ ConfigSuite::testStoreSettingsDefaults()
                          partial.node_submissions_dir());
     CPPUNIT_ASSERT_EQUAL((config_dir / "callsignKeys").string(),
                          partial.client_callsign_key_dir());
+    CPPUNIT_ASSERT_EQUAL((config_dir / "client" / "qsos").string(),
+                         partial.client_qsos_dir());
+    CPPUNIT_ASSERT_EQUAL((config_dir / "client" / "qsls").string(),
+                         partial.client_qsls_dir());
 }
 
 // Every setter writes its own key: the value is visible at once, and it
@@ -1892,6 +1906,8 @@ ConfigSuite::testStoreSettingsRoundTrip()
     cfg.set_node_callsign_pub_key_cache_size(64);
     cfg.set_node_pending_submission_timeout_sec(45);
     cfg.set_client_callsign_key_dir("/home/op/keys");
+    cfg.set_client_qsos_dir("/home/op/qsos");
+    cfg.set_client_qsls_dir("/home/op/qsls");
     cfg.set_client_submit_ack_timeout(90);
 
     CPPUNIT_ASSERT_EQUAL(16, cfg.node_tree_cache_mib());
@@ -1915,7 +1931,9 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
         "              \"syncMaxBuckets\": 4, \"submissionsDir\": \"/tmp/dqvn-subs\","
         "              \"compactionThreshold\": 75, \"maxBucketBytes\": 1048576 },"
         "  \"client\": { \"submitAckTimeout\": 5,"
-        "                \"callsignKeyDir\": \"%%CONFIGDIR%%/keys\" } }");
+        "                \"callsignKeyDir\": \"%%CONFIGDIR%%/keys\","
+        "                \"qsosDir\": \"%%CONFIGDIR%%/records/qsos\","
+        "                \"qslsDir\": \"/var/lib/dqvn/qsls\" } }");
     dqvn::config::Config cfg(path.string());
     CPPUNIT_ASSERT_EQUAL(2, cfg.node_tree_cache_mib());
     CPPUNIT_ASSERT_EQUAL(512, cfg.node_store_max_mib());
@@ -1927,6 +1945,10 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
     CPPUNIT_ASSERT_EQUAL(
         (fs::path(dqvn::config::Config::config_dir()) / "keys").string(),
         cfg.client_callsign_key_dir());
+    CPPUNIT_ASSERT_EQUAL(
+        (fs::path(dqvn::config::Config::config_dir()) / "records" / "qsos").string(),
+        cfg.client_qsos_dir());
+    CPPUNIT_ASSERT_EQUAL(std::string("/var/lib/dqvn/qsls"), cfg.client_qsls_dir());
 
     write_text(path,
         "{ \"network\": \"test\","
@@ -2010,6 +2032,20 @@ ConfigSuite::testStoreSettingsInvalid()
           "{ \"network\": \"test\", \"node\": { \"submissionsDir\": 5 } }" },
         { "bad-callsign-key-dir-type.jsonc",
           "{ \"network\": \"test\", \"client\": { \"callsignKeyDir\": 5 } }" },
+        { "bad-qsos-dir-type.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"qsosDir\": 5 } }" },
+        { "bad-qsls-dir-type.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"qslsDir\": [\"x\"] } }" },
+        { "bad-qsos-dir-empty.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"qsosDir\": \"\" } }" },
+        { "bad-qsls-dir-blank.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"qslsDir\": \"   \" } }" },
+        { "bad-qsos-dir-nul.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"qsosDir\": \"a\\u0000b\" } }" },
+        { "bad-qsls-dir-nul.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"qslsDir\": \"a\\u0000b\" } }" },
+        { "bad-qsos-dir-null.jsonc",
+          "{ \"network\": \"test\", \"client\": { \"qsosDir\": null } }" },
     };
 
     for (const BadSetting& bad : cases) {

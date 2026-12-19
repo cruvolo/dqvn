@@ -626,6 +626,26 @@ require_integer_at_least(const nlohmann::json& object, const char* key,
     }
 }
 
+// One client record-directory check from Config::validate(): the key must be a
+// string naming a usable directory.  An empty or all-whitespace path, or one
+// carrying an embedded NUL, cannot be opened as a directory and would either
+// fail later or land in the working directory, so both are refused.  Throws
+// std::runtime_error on a violation, naming the dotted key.
+void
+require_usable_directory(const nlohmann::json& object, const char* key,
+                         const char* dotted_name)
+{
+    if (!object.contains(key) || !object[key].is_string())
+        throw std::runtime_error(std::string("\"") + dotted_name + "\" must be a string");
+    const std::string value = object[key].get<std::string>();
+    if (value.find('\0') != std::string::npos)
+        throw std::runtime_error(std::string("\"") + dotted_name
+                                 + "\" must be a usable directory path (contains NUL)");
+    if (value.find_first_not_of(" \t\r\n") == std::string::npos)
+        throw std::runtime_error(std::string("\"") + dotted_name
+                                 + "\" must be a non-empty directory path");
+}
+
 // True when [begin, end) holds only whitespace and comments: the object has no
 // members there.
 bool
@@ -1738,6 +1758,38 @@ Config::set_client_callsign_key_dir(const std::string& dir)
     document_["client"]["callsignKeyDir"] = dir;
 }
 
+std::string
+Config::client_qsos_dir() const
+{
+    // The "%%CONFIGDIR%%/client/qsos" default lives in config-default.jsonc,
+    // not here.
+    return resolve_path_setting(document_["client"].value(
+        "qsosDir",
+        default_document()["client"].value("qsosDir", std::string())));
+}
+
+void
+Config::set_client_qsos_dir(const std::string& dir)
+{
+    document_["client"]["qsosDir"] = dir;
+}
+
+std::string
+Config::client_qsls_dir() const
+{
+    // The "%%CONFIGDIR%%/client/qsls" default lives in config-default.jsonc,
+    // not here.
+    return resolve_path_setting(document_["client"].value(
+        "qslsDir",
+        default_document()["client"].value("qslsDir", std::string())));
+}
+
+void
+Config::set_client_qsls_dir(const std::string& dir)
+{
+    document_["client"]["qslsDir"] = dir;
+}
+
 int
 Config::client_submit_ack_timeout() const
 {
@@ -2351,6 +2403,11 @@ Config::validate() const
         throw std::runtime_error("\"client.clientKeyPair\" must be a string");
     if (!client.contains("callsignKeyDir") || !client["callsignKeyDir"].is_string())
         throw std::runtime_error("\"client.callsignKeyDir\" must be a string");
+
+    // The client's two record stores must name usable directories.  The check
+    // covers the defaults as well as explicit overrides.
+    require_usable_directory(client, "qsosDir", "client.qsosDir");
+    require_usable_directory(client, "qslsDir", "client.qslsDir");
 
     // Client numeric range checks.  The merged document carries the defaults.  The checks below should only
     // fail on explicit user overrides.  Although the fields will be present in the usual case due to json

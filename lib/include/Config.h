@@ -440,6 +440,17 @@ namespace dqvn::config
         std::string client_callsign_key_dir() const;
         void set_client_callsign_key_dir(const std::string& dir);
 
+        // Root of the client's local QSO submission record store and its
+        // received QSL record store, with any %%CONFIGDIR%% placeholder
+        // expanded to the platform configuration directory, as for
+        // node_log_dir().  Both must be non-empty usable paths; the defaults
+        // live under the client/ level so they never collide with the node's
+        // submissions store.
+        std::string client_qsos_dir() const;
+        void set_client_qsos_dir(const std::string& dir);
+        std::string client_qsls_dir() const;
+        void set_client_qsls_dir(const std::string& dir);
+
         // Seconds to wait for acknowledgements to a submitted QSO before the
         // client gives up waiting.  Must be at least 1.
         int client_submit_ack_timeout() const;

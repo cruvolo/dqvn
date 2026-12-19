@@ -188,6 +188,14 @@
     // node.logDir above.
     "callsignKeyDir": "%%CONFIGDIR%%/callsignKeys",
 
+    // Root directories of the client's local persistence stores: submitted QSO
+    // records and received QSL records, each written owner-only (0700) as a
+    // nibble-sharded tree.  %%CONFIGDIR%% is replaced as described for
+    // node.logDir above.  The client/ level keeps these apart from the node's
+    // submissions store (node.submissionsDir, default %%CONFIGDIR%%/submissions).
+    "qsosDir": "%%CONFIGDIR%%/client/qsos",
+    "qslsDir": "%%CONFIGDIR%%/client/qsls",
+
     // Seconds to wait for acknowledgements to a submitted QSO before the
     // client gives up waiting.
     "submitAckTimeout": 25
