@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -87,7 +88,13 @@ command_line_options()
 {
     po::options_description desc = global_options();
     desc.add_options()
-        ("command", po::value<std::string>(), "the command to run");
+        ("command", po::value<std::string>(), "the command to run")
+        // The callsign argument of callsign-key's --show, --generate and
+        // --send, registered so the second positional maps to it.  The key is
+        // deliberately not "callsign": that would make --callsign a valid
+        // option name, and the command takes the callsign positionally.
+        ("positional_callsign", po::value<std::string>(),
+         "the callsign argument of callsign-key");
     return desc;
 }
 
@@ -101,6 +108,7 @@ print_usage(std::ostream& os)
           "  version          print version information\n"
           "  test-connection  connect to a peer from the cache\n"
           "  submission       build a QSO submission and send it to a node\n"
+          "  callsign-key     list, show, generate or broadcast a callsign signing key\n"
           "  show-peers       report the known peers and where each was learned\n";
 }
 
@@ -193,6 +201,278 @@ submission_option_names()
     for (const auto& opt : desc.options())
         names.insert(opt->long_name());
     return names;
+}
+
+// The options accepted by the "callsign-key" command.  The callsign is the
+// command's positional argument for --show, --generate and --send; --list
+// takes none.  --generate and --send may be combined with one callsign, to
+// generate a new key and publish it at once.
+po::options_description
+callsign_key_options()
+{
+    po::options_description desc("callsign-key options");
+    desc.add_options()
+        ("list", "list the callsign signing keys in the store")
+        ("show", "show the path and fingerprint of CALLSIGN's key")
+        ("generate", "generate and store a new key for CALLSIGN (fatal if one exists)")
+        ("send", "broadcast CALLSIGN's signing key to the network");
+    return desc;
+}
+
+void
+print_callsign_key_usage(std::ostream& os)
+{
+    os << "Usage: dqvn-client callsign-key --list\n"
+          "       dqvn-client callsign-key --show CALLSIGN\n"
+          "       dqvn-client callsign-key --generate CALLSIGN\n"
+          "       dqvn-client callsign-key --send CALLSIGN\n"
+          "       dqvn-client callsign-key --send --generate CALLSIGN\n"
+          "\n"
+          "Manage the client's store of callsign signing keys, one private key\n"
+          "PEM file per callsign in client.callsignKeyDir (by default\n"
+          "callsignKeys in the configuration directory).  A callsign containing\n"
+          "'/' is stored under a name with '_' in its place: W1AW/3 is the file\n"
+          "W1AW_3.pem.\n"
+          "\n"
+          "  --list              list every key in the store as a callsign and\n"
+          "                      its wire fingerprint\n"
+          "  --show CALLSIGN     show the path and fingerprint of CALLSIGN's key\n"
+          "  --generate CALLSIGN generate and store a new key for CALLSIGN; a key\n"
+          "                      already present is a fatal error and is not\n"
+          "                      replaced\n"
+          "  --send CALLSIGN     broadcast CALLSIGN's key in a\n"
+          "                      callsignSigningKey_v1 frame.  The key must already\n"
+          "                      exist unless --generate is given in the same run,\n"
+          "                      in which case the new key is broadcast.  Sending\n"
+          "                      dials a node (running peer discovery unless\n"
+          "                      --no-discovery is given) and uses\n"
+          "                      client.initialTtlMultihop as the frame's ttl.\n"
+          "\n"
+       << callsign_key_options()
+       << "  --help              print this help message and exit\n";
+}
+
+// The option keys the "callsign-key" command accepts, so main can reject an
+// option that belongs to a different command.
+std::set<std::string>
+callsign_key_option_names()
+{
+    std::set<std::string> names;
+    const po::options_description desc = callsign_key_options();
+    for (const auto& opt : desc.options())
+        names.insert(opt->long_name());
+    // The positional callsign argument (see command_line_options()).
+    names.insert("positional_callsign");
+    return names;
+}
+
+// Print the callsign, path and wire fingerprint of one key: the output --show,
+// --generate and --send report, so a caller sees the same fields whichever
+// action produced the key.
+void
+print_callsign_key_record(const std::string& callsign,
+                          const std::string& path,
+                          const std::string& fingerprint)
+{
+    std::cout << "callsign: " << callsign << "\n"
+              << "path: " << path << "\n"
+              << "fingerprint: " << fingerprint << "\n";
+}
+
+// The callsign a ".pem" key file name maps back to: the inverse of
+// CallsignKeyStore::key_file_name(), which replaces each '/' with '_' and adds
+// the extension.  A normalized callsign cannot contain '_' or '.', so the
+// transform is unambiguous.
+std::string
+callsign_from_key_file_name(const std::string& name)
+{
+    std::string callsign = name;
+    if (callsign.size() >= 4 && callsign.compare(callsign.size() - 4, 4, ".pem") == 0)
+        callsign.resize(callsign.size() - 4);
+    for (char& c : callsign) {
+        if (c == '_')
+            c = '/';
+    }
+    return callsign;
+}
+
+// List the store's keys, one line per key file: the callsign derived from the
+// file name and the key's wire fingerprint (the form a qsoSubmission_v1 names).
+// Only files whose name is one the store itself would give that callsign are
+// listed.  A key file that cannot be loaded is reported and makes the command
+// fail, while the remaining keys are still listed.
+int
+list_callsign_keys(const dqvn::CallsignKeyStore& store)
+{
+    const std::string& dir = store.directory();
+
+    std::error_code ec;
+    if (!std::filesystem::exists(dir, ec)) {
+        Log::info() << "callsign-key: no key directory at " << dir
+                    << "; 0 key(s)";
+        return EXIT_SUCCESS;
+    }
+
+    std::vector<std::pair<std::string, std::string>> entries;
+    std::filesystem::directory_iterator it(dir, ec);
+    if (ec) {
+        Log::fatal() << "callsign-key: cannot read the key directory " << dir
+                     << ": " << ec.message();
+        return EXIT_FAILURE;
+    }
+    for (const std::filesystem::directory_entry& entry : it) {
+        std::error_code entry_ec;
+        if (!entry.is_regular_file(entry_ec))
+            continue;
+        const std::string filename = entry.path().filename().string();
+        if (entry.path().extension().string() != ".pem")
+            continue;
+
+        const std::string callsign = callsign_from_key_file_name(filename);
+        std::string canonical;
+        try {
+            canonical = dqvn::CallsignKeyStore::key_file_name(callsign);
+        } catch (const std::exception&) {
+            Log::warn() << "callsign-key: ignoring key file " << entry.path().string()
+                        << ": its name is not a callsign key file name";
+            continue;
+        }
+        if (canonical != filename) {
+            Log::warn() << "callsign-key: ignoring key file " << entry.path().string()
+                        << ": its name is not the canonical name " << canonical;
+            continue;
+        }
+        entries.emplace_back(callsign, entry.path().string());
+    }
+    std::sort(entries.begin(), entries.end());
+
+    bool ok = true;
+    for (const auto& entry : entries) {
+        try {
+            const std::shared_ptr<const dqvn::crypto::KeyPair> key =
+                store.find(entry.first);
+            if (!key) {
+                Log::error() << "callsign-key: key file " << entry.second
+                             << " disappeared while listing";
+                ok = false;
+                continue;
+            }
+            std::cout << entry.first << " " << key->fingerprint_wire() << "\n";
+        } catch (const std::exception& e) {
+            Log::error() << "callsign-key: " << e.what();
+            ok = false;
+        }
+    }
+
+    Log::info() << "callsign-key: " << entries.size() << " key(s) in " << dir;
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+// The "callsign-key" command: --list walks the key store; --show reports a
+// stored key's path and wire fingerprint; --generate makes and stores a new key
+// and refuses to replace one already held for the callsign; --send broadcasts a
+// key to the network, and may be combined with --generate to broadcast a key
+// just made.  The key store's directory comes from client.callsignKeyDir.
+bool send_callsign_key(const po::variables_map& vm,
+                       dqvn::PeerCache& peer_cache,
+                       const dqvn::config::Config& cfg,
+                       const dqvn::config::Network& network,
+                       const dqvn::crypto::KeyPair& keypair,
+                       int ttl);
+
+int
+callsign_key_command(const po::variables_map& vm,
+                     dqvn::PeerCache& peer_cache,
+                     const dqvn::config::Config& cfg,
+                     const std::optional<dqvn::config::Network>& active)
+{
+    const bool list = vm.count("list") > 0;
+    const bool show = vm.count("show") > 0;
+    const bool generate = vm.count("generate") > 0;
+    const bool send = vm.count("send") > 0;
+
+    if (!list && !show && !generate && !send) {
+        Log::fatal() << "error: callsign-key needs one of --list, --show, --generate "
+                        "or --send";
+        return EXIT_FAILURE;
+    }
+    if (list && (show || generate || send || vm.count("positional_callsign"))) {
+        Log::fatal() << "error: --list takes no callsign and cannot be combined with "
+                        "--show, --generate or --send";
+        return EXIT_FAILURE;
+    }
+    if (show && (generate || send)) {
+        Log::fatal() << "error: --show cannot be combined with --generate or --send";
+        return EXIT_FAILURE;
+    }
+    if (!list && !vm.count("positional_callsign")) {
+        Log::fatal() << "error: --show, --generate and --send need a CALLSIGN "
+                        "argument";
+        return EXIT_FAILURE;
+    }
+
+    try {
+        dqvn::CallsignKeyStore key_store(cfg.client_callsign_key_dir());
+        if (list)
+            return list_callsign_keys(key_store);
+
+        const std::string callsign = vm["positional_callsign"].as<std::string>();
+        const std::string normalized = dqvn::normalize_callsign(callsign);
+        const std::string path = key_store.key_path(callsign);
+
+        if (generate && key_store.has(callsign)) {
+            Log::fatal() << "error: a callsign signing key for " << normalized
+                         << " already exists at " << path
+                         << "; refusing to replace an existing key";
+            return EXIT_FAILURE;
+        }
+
+        std::shared_ptr<const dqvn::crypto::KeyPair> key;
+        if (generate) {
+            key = key_store.key_for_callsign(callsign);
+            Log::info() << "callsign-key: generated a new key for " << normalized
+                        << " at " << path;
+            print_callsign_key_record(normalized, path, key->fingerprint_wire());
+        } else if (show) {
+            key = key_store.find(callsign);
+            if (!key) {
+                Log::fatal() << "error: no callsign signing key for " << normalized
+                             << " in " << key_store.directory();
+                return EXIT_FAILURE;
+            }
+            print_callsign_key_record(normalized, path, key->fingerprint_wire());
+            return EXIT_SUCCESS;
+        } else {
+            // --send without --generate: broadcast the key already stored.
+            key = key_store.find(callsign);
+            if (!key) {
+                Log::fatal() << "error: no callsign signing key for " << normalized
+                             << " in " << key_store.directory()
+                             << "; run --generate first";
+                return EXIT_FAILURE;
+            }
+        }
+
+        if (send) {
+            if (!active)
+                throw std::runtime_error(
+                    "network profile \"" + cfg.network()
+                    + "\" not found in configuration");
+            const int ttl = cfg.client_initial_ttl_multihop();
+            if (ttl < 1)
+                throw std::invalid_argument(
+                    "client.initialTtlMultihop must be at least 1 to send the callsign "
+                    "signing key");
+            if (!send_callsign_key(vm, peer_cache, cfg, *active, *key, ttl))
+                return EXIT_FAILURE;
+            if (!generate)
+                print_callsign_key_record(normalized, path, key->fingerprint_wire());
+        }
+        return EXIT_SUCCESS;
+    } catch (const std::exception& e) {
+        Log::fatal() << "error: " << e.what();
+        return EXIT_FAILURE;
+    }
 }
 
 // The "submission" command: build a QSO from the command-line fields, sign and
@@ -1183,6 +1463,205 @@ send_submissions(const po::variables_map& vm,
     return true;
 }
 
+// Sends one callsign signing key broadcast over an established connection and
+// closes the connection with a goodbye once the frame is written.  There is no
+// acknowledgement to wait for: callsignSigningKey_v1 is a one-way broadcast
+// (protocol.md, "Callsign signing key distribution").
+class KeyBroadcastRun
+{
+public:
+    KeyBroadcastRun(dqvn::OutboundConnectionManager& manager,
+                    dqvn::Message frame)
+        : manager_(manager),
+          frame_(std::move(frame))
+    {
+    }
+
+    KeyBroadcastRun(const KeyBroadcastRun&) = delete;
+    KeyBroadcastRun& operator=(const KeyBroadcastRun&) = delete;
+
+    // Send the frame.  The write completion closes the connection with a
+    // goodbye, so the caller runs the io_context until it finishes.
+    void start();
+
+    // The id the peer announced in its hello, used in the send log.
+    void set_remote_id(const std::string& remote_id) { remote_id_ = remote_id; }
+
+    // The connection ended before the frame was written (the peer closed, a
+    // read or keepalive failed, or a protocol error closed it).
+    void on_disconnect(const std::string& reason);
+
+    // True when the frame has been written.
+    bool complete() const { return sent_; }
+
+    // Why the run stopped early, or "" when it did not.
+    const std::string& failure() const { return failure_; }
+
+private:
+    void on_written(const boost::system::error_code& ec);
+
+    dqvn::OutboundConnectionManager& manager_;
+    dqvn::Message frame_;
+    std::string remote_id_;
+    bool sent_ = false;
+    std::string failure_;
+};
+
+void
+KeyBroadcastRun::start()
+{
+    manager_.send_message(frame_,
+                          [this](const boost::system::error_code& ec,
+                                 std::size_t /*written*/) {
+                              on_written(ec);
+                          });
+}
+
+void
+KeyBroadcastRun::on_written(const boost::system::error_code& ec)
+{
+    if (ec) {
+        failure_ = frame_.header().msgType + " " + frame_.header().msgId
+                   + " could not be written: " + ec.message();
+        Log::error() << "callsign-key: " << failure_;
+        return;
+    }
+
+    const auto& key =
+        static_cast<const dqvn::CallsignSigningKeyPayload&>(frame_.payload());
+    sent_ = true;
+    Log::info() << "callsign-key: published the callsign signing key ("
+                << key.publicKeyFingerprint << ") to " << remote_id_;
+    manager_.close_with_goodbye("callsign signing key broadcast", false);
+}
+
+void
+KeyBroadcastRun::on_disconnect(const std::string& reason)
+{
+    if (!sent_ && failure_.empty())
+        failure_ = "connection ended: " + reason;
+}
+
+// Broadcast `keypair`'s callsign signing key to the network in one
+// callsignSigningKey_v1 frame.  The frame is a broadcast (dest "*") carrying
+// `ttl`, so reaching one node is enough; the run is send_submissions' without
+// any submission and without an acknowledgement wait: run peer discovery unless
+// --no-discovery says otherwise, dial a node, write the frame, and close with a
+// goodbye.  Returns true once the frame has been written, false when no node
+// could be reached or the write failed, in which case the reason is logged.
+bool
+send_callsign_key(const po::variables_map& vm,
+                  dqvn::PeerCache& peer_cache,
+                  const dqvn::config::Config& cfg,
+                  const dqvn::config::Network& network,
+                  const dqvn::crypto::KeyPair& keypair,
+                  int ttl)
+{
+    // -----------------------------------------------------------------------
+    // 1. Peer discovery (if needed)
+    // -----------------------------------------------------------------------
+    const bool discovery_disabled = vm.count("no-discovery") > 0;
+    bool has_success = false;
+    for (const auto& entry : peer_cache.peers_with_info(network.name)) {
+        if (entry.second.connectSuccessCount > 0) {
+            has_success = true;
+            break;
+        }
+    }
+
+    if (!discovery_disabled && !has_success) {
+        Log::info() << "callsign-key: no successful connections found, running "
+                       "peer discovery";
+        run_peer_discovery(peer_cache, network);
+    }
+
+    if (peer_cache.peers_with_info(network.name).empty()) {
+        Log::error() << "callsign-key: no peer in the cache for network \""
+                     << network.name << "\" to send the callsign signing key to";
+        return false;
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. Dial a node and send the key frame
+    // -----------------------------------------------------------------------
+    dqvn::ComponentState client_state(cfg.client_id());
+    if (!build_client_state(client_state, cfg, network, "callsign-key"))
+        return false;
+
+    boost::asio::io_context io;
+    auto mgr = std::make_shared<dqvn::OutboundConnectionManager>(
+        io, peer_cache, network.name);
+    mgr->set_write_limits(
+        static_cast<std::size_t>(cfg.client_write_queue_max_bytes()),
+        static_cast<std::size_t>(cfg.client_write_queue_max_frames()));
+
+    std::unique_ptr<KeyBroadcastRun> run;
+    try {
+        dqvn::Message frame(
+            std::make_unique<dqvn::CallsignSigningKeyPayload>(
+                dqvn::CallsignSigningKeyPayload::from_keypair(keypair)),
+            client_state,
+            "*",
+            dqvn::now() + 30);
+        frame.header_mutable().ttl = ttl;
+        run = std::make_unique<KeyBroadcastRun>(*mgr, std::move(frame));
+    } catch (const std::exception& e) {
+        Log::fatal() << "callsign-key: the key frame could not be built: " << e.what();
+        return false;
+    }
+
+    mgr->set_message_handler(handle_inbound_message);
+    mgr->set_disconnect_handler(
+        std::bind(&KeyBroadcastRun::on_disconnect, run.get(), std::placeholders::_1));
+
+    std::string remote_id;
+    std::string failure;
+
+    mgr->start(client_state,
+               dqvn::ConnectionType::client,
+               "dqvn-client-callsign-key",
+               network.to_json(),
+               static_cast<uint32_t>(cfg.client_max_retries()),
+               cfg.client_tcp_timeout(),
+               cfg.client_max_clock_skew(),
+               cfg.client_hello_timeout(),
+               // No periodic discovery: this run sends one frame and closes.
+               0,
+               cfg.client_idle_ping_timeout(),
+               cfg.client_pong_timeout(),
+               [&](std::shared_ptr<boost::asio::ip::tcp::socket> /*socket*/,
+                   std::string peer_id,
+                   std::string error_msg) {
+                   if (!error_msg.empty()) {
+                       failure = error_msg;
+                       return;
+                   }
+
+                   remote_id = peer_id;
+                   Log::info() << "callsign-key: connected to " << peer_id;
+                   run->set_remote_id(peer_id);
+                   run->start();
+               });
+
+    io.run();
+
+    if (!run->complete()) {
+        std::string reason;
+        if (!run->failure().empty())
+            reason = run->failure();
+        else if (!failure.empty())
+            reason = failure;
+        else
+            reason = "no node could be reached";
+        Log::fatal() << "callsign-key: the callsign signing key was not sent: "
+                     << reason;
+        return false;
+    }
+
+    Log::info() << "callsign-key: key frame sent to " << remote_id;
+    return true;
+}
+
 // The "test-connection" command: check the peer cache for a successful
 // connection; if none exists (or --discovery is given), run all three peer
 // discovery sources (DNS, fallback seeds, IRC) to prime the cache, then use
@@ -1966,11 +2445,13 @@ main(int argc, char* argv[])
     // belongs to a different command after dispatch.
     po::options_description opts = command_line_options();
     opts.add(submission_options());
+    opts.add(callsign_key_options());
     opts.add(test_connection_options());
     opts.add(show_peers_options());
 
     po::positional_options_description pos;
     pos.add("command", 1);
+    pos.add("positional_callsign", 1);
 
     po::variables_map vm;
     try {
@@ -2014,6 +2495,8 @@ main(int argc, char* argv[])
             print_test_connection_usage(std::cout);
         else if (command == "submission")
             print_submission_usage(std::cout);
+        else if (command == "callsign-key")
+            print_callsign_key_usage(std::cout);
         else if (command == "show-peers")
             print_show_peers_usage(std::cout);
         else
@@ -2025,6 +2508,7 @@ main(int argc, char* argv[])
     // options, and a submission option passed to another command is a mistake
     // rather than something to silently ignore.
     const std::set<std::string> allowed_sub = submission_option_names();
+    const std::set<std::string> allowed_ck = callsign_key_option_names();
     const std::set<std::string> allowed_tc = test_connection_option_names();
     const std::set<std::string> allowed_sp = show_peers_option_names();
     for (const auto& entry : vm) {
@@ -2036,6 +2520,7 @@ main(int argc, char* argv[])
             continue;
         const bool valid =
             (command == "submission" && allowed_sub.count(key)) ||
+            (command == "callsign-key" && allowed_ck.count(key)) ||
             (command == "test-connection" && allowed_tc.count(key)) ||
             (command == "show-peers" && allowed_sp.count(key));
         if (!valid) {
@@ -2049,7 +2534,8 @@ main(int argc, char* argv[])
     // fast instead of first spending up to the discovery timeout on the
     // network.
     if (command != "version" && command != "submission"
-        && command != "test-connection" && command != "show-peers") {
+        && command != "callsign-key" && command != "test-connection"
+        && command != "show-peers") {
         Log::fatal() << "error: unknown command \"" << command << "\"";
         print_usage(std::cerr);
         return EXIT_FAILURE;
@@ -2118,13 +2604,14 @@ main(int argc, char* argv[])
     // Restore the default logging setup: records at info level and above go to
     // standard output.  The global --trace, --debug, and --quiet options move
     // the floor down to trace, debug, or up to warn respectively.  When
-    // multiple are given, the more restrictive level wins.  show-peers is the
-    // one command whose standard output carries a result of its own (the peer
-    // report, see show_peers_command()): its log goes to standard error, so the
-    // report is never interleaved with it.
+    // multiple are given, the more restrictive level wins.  show-peers and
+    // callsign-key print a result of their own on standard output (the peer
+    // report, and the key records): their logs go to standard error, so the
+    // result is never interleaved with them.
     Log::Config config;
-    config.console = (command == "show-peers") ? Log::Console::Stderr
-                                               : Log::Console::Stdout;
+    config.console = (command == "show-peers" || command == "callsign-key")
+                         ? Log::Console::Stderr
+                         : Log::Console::Stdout;
     if (vm.count("quiet"))
         config.min_severity = dqvn::Severity::warn;
     else if (vm.count("debug"))
@@ -2222,6 +2709,8 @@ main(int argc, char* argv[])
 
     if (command == "test-connection")
         return test_connection_command(vm, peer_cache, *cfg, active);
+    if (command == "callsign-key")
+        return callsign_key_command(vm, peer_cache, *cfg, active);
     if (command == "show-peers")
         return show_peers_command(vm, peer_cache, *cfg, active);
 

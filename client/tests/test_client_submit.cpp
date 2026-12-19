@@ -303,6 +303,8 @@ class ClientSubmitSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testErrorLogsErrorTypeAndDetail);
     CPPUNIT_TEST(testWaitTimesOutWithoutAck);
     CPPUNIT_TEST(testAckTimeoutOptionCanSetWaitAndRejectsZero);
+    CPPUNIT_TEST(testCallsignKeyCommandBroadcastsKey);
+    CPPUNIT_TEST(testCallsignKeyCommandGeneratesAndBroadcasts);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -318,6 +320,8 @@ public:
     void testErrorLogsErrorTypeAndDetail();
     void testWaitTimesOutWithoutAck();
     void testAckTimeoutOptionCanSetWaitAndRejectsZero();
+    void testCallsignKeyCommandBroadcastsKey();
+    void testCallsignKeyCommandGeneratesAndBroadcasts();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ClientSubmitSuite);
@@ -880,4 +884,106 @@ ClientSubmitSuite::testAckTimeoutOptionCanSetWaitAndRejectsZero()
     CPPUNIT_ASSERT_MESSAGE("no diagnostic for --ack-timeout 0: " + r.out + r.err,
                            contains(r.out + r.err,
                                     "ack-timeout must be at least 1 second"));
+}
+
+// The callsign-key command's --send: one callsignSigningKey_v1 frame, carrying
+// the configured ttl, broadcast to a node, followed by the goodbye and nothing
+// else.  The key is the one the store holds for the CALLSIGN argument.
+void
+ClientSubmitSuite::testCallsignKeyCommandBroadcastsKey()
+{
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
+    const std::string fake_node_id = "N_fakenode";
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+
+    RunFrames run;
+    std::thread server(serve_submission_run,
+                       std::ref(listener),
+                       std::cref(fake_node_id),
+                       fake_port,
+                       std::cref(node_key),
+                       std::ref(run));
+
+    const dqvn::crypto::Ed25519KeyPair callsign_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026,
+                                            "{\"initialTtlMultihop\": 12}"));
+    const TempKeyHome home("K1ABC", callsign_key);
+    seed_loopback_peer(home.path(), fake_port);
+
+    const CommandResult r = run_client_in_config_home(
+        home.path(),
+        {"callsign-key", "--no-discovery", "--quiet",
+         "--send", "K1ABC", "--config", cfg.path()});
+    server.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, EXIT_SUCCESS, r.exit_code);
+    CPPUNIT_ASSERT_MESSAGE("the client did not greet the fake node", run.greeted.load());
+    CPPUNIT_ASSERT_EQUAL(std::string("callsignSigningKey_v1, goodbye_v1"),
+                         type_list(run.frames));
+
+    const std::vector<std::string> key_frames = run.of_type("callsignSigningKey_v1");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), key_frames.size());
+    const dqvn::Message msg = dqvn::Message::deserialize(key_frames[0]);
+    CPPUNIT_ASSERT_EQUAL(std::string("*"), msg.header().dest);
+    CPPUNIT_ASSERT_EQUAL(std::string("C_"), msg.header().src.substr(0, 2));
+    CPPUNIT_ASSERT_EQUAL(12, msg.header().ttl);
+
+    const dqvn::CallsignSigningKeyPayload payload = key_payload_of(key_frames[0]);
+    CPPUNIT_ASSERT_EQUAL(callsign_key.public_key_pem(), payload.publicKey);
+    CPPUNIT_ASSERT_EQUAL(callsign_key.fingerprint_wire(),
+                         payload.publicKeyFingerprint);
+    CPPUNIT_ASSERT(payload.validate().empty());
+
+    CPPUNIT_ASSERT(contains(r.out, "callsign: K1ABC"));
+    CPPUNIT_ASSERT(contains(r.out, callsign_key.fingerprint_wire()));
+}
+
+// --generate combined with --send stores a fresh key for the callsign and
+// broadcasts it in the same run: what the node receives is the key the store
+// now holds.
+void
+ClientSubmitSuite::testCallsignKeyCommandGeneratesAndBroadcasts()
+{
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
+    const std::string fake_node_id = "N_fakenode";
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+
+    RunFrames run;
+    std::thread server(serve_submission_run,
+                       std::ref(listener),
+                       std::cref(fake_node_id),
+                       fake_port,
+                       std::cref(node_key),
+                       std::ref(run));
+
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempConfigHome home;
+    seed_loopback_peer(home.path(), fake_port);
+
+    const CommandResult r = run_client_in_config_home(
+        home.path(),
+        {"callsign-key", "--no-discovery", "--quiet",
+         "--send", "--generate", "K1ABC", "--config", cfg.path()});
+    server.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, EXIT_SUCCESS, r.exit_code);
+    CPPUNIT_ASSERT_MESSAGE("the client did not greet the fake node", run.greeted.load());
+    CPPUNIT_ASSERT_EQUAL(std::string("callsignSigningKey_v1, goodbye_v1"),
+                         type_list(run.frames));
+
+    const std::string key_path =
+        (key_store_dir(home.path()) / "K1ABC.pem").string();
+    const std::unique_ptr<dqvn::crypto::KeyPair> stored =
+        dqvn::crypto::KeyPair::load_private_key_pem(read_file(key_path));
+    const std::vector<std::string> key_frames = run.of_type("callsignSigningKey_v1");
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), key_frames.size());
+    const dqvn::CallsignSigningKeyPayload payload = key_payload_of(key_frames[0]);
+    CPPUNIT_ASSERT_EQUAL(stored->fingerprint_wire(), payload.publicKeyFingerprint);
+    CPPUNIT_ASSERT_EQUAL(stored->public_key_pem(), payload.publicKey);
+    CPPUNIT_ASSERT(contains(r.out, stored->fingerprint_wire()));
 }
