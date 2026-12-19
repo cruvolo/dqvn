@@ -38,7 +38,8 @@ libdqvn_CXXFILES_macos = PosixPlatform.cpp MacOSPlatform.cpp
 libdqvn_CXXFILES_windows = WindowsPlatform.cpp WindowsNamedEvent.cpp
 
 libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
-	libdqvn.cpp Base64.cpp Bytes.cpp CallsignKeyStore.cpp CallsignPubKeyStore.cpp ClientCache.cpp ComponentState.cpp \
+	libdqvn.cpp Base64.cpp Bytes.cpp CallsignKeyStore.cpp CallsignPubKeyStore.cpp ClientCache.cpp \
+	ClientRecordFile.cpp ComponentState.cpp \
 	EstablishedMessageHandler.cpp \
 	HashProfile.cpp HashTree.cpp Identity.cpp IrcClient.cpp KeepaliveController.cpp KeyCache.cpp Log.cpp \
 	Message.cpp MessageHistory.cpp NetworkParams.cpp OutboundConnectionManager.cpp PeerCache.cpp \
