@@ -718,6 +718,14 @@ QsoRecordStoreOpsSuite::testRevisionTimestampsAndRefresh()
     CPPUNIT_ASSERT_EQUAL(int64_t(2000), rec.revisions[1].lastSubmittedAt);
     CPPUNIT_ASSERT_EQUAL(std::string("payload-two"), rec.revisions[1].frames[0].payload);
 
+    // An explicit revision number overload appends revision 2.
+    rec = store.add_revision(id, 2, awards1, "fp3", frames2, 3000);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), rec.revisions.size());
+    CPPUNIT_ASSERT_EQUAL(2, rec.revisions[2].revision);
+    CPPUNIT_ASSERT_EQUAL(awards1, rec.revisions[2].awards);
+    CPPUNIT_ASSERT_EQUAL(std::string("fp3"),
+                         rec.revisions[2].callsignSigningKeyFingerprint);
+
     // Out-of-order revision is refused.
     dqvn::SubmissionRevision stale;
     stale.revision = 1;

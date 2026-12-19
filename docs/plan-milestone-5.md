@@ -140,8 +140,9 @@ immediately.
   `callsignSigningKey_v1` message, and sends one `qsoSubmission_v1` frame per
   timestamp bucket after it, every frame a broadcast carrying
   `client.initialTtlMultihop` as its ttl (gh issue #56).  `--dry-run` prints
-  every frame and contacts no node.  Waiting for the acknowledgements, and the
-  local submission record, are the rest of T30 (gh issue #26).
+  every frame and contacts no node.  Acknowledgement waiting and the DQ11 local
+  submission record are implemented (gh issues #73-#76, #78); QSL persistence
+  and linking are M6.
   `test-connection` runs peer discovery, dials a node, sends
   `subscribeReq_v1`.
 - Config: `client.initialTtlMultihop`, network `bucketSize_min`, `numBuckets`,
@@ -166,10 +167,9 @@ immediately.
   `store-export`, `store-import` or `store-restore`.
 - Any of the M8/M14 deletion policy: the `dqnv/` files, eviction certificates,
   disqualifications, or the retention cutoff.
-- Client submission path: the send half is in place (gh issue #56), but nothing
-  waits for an acknowledgement, so a run reports only that its frames were
-  written; there is no local submission record (DQ11) and no way to read a batch
-  of QSOs.
+- Client QSL persistence: no QSL record store, client QSL ingestion or one-way
+  `qslRefs` linking yet (M6); the local QSO submission record (DQ11) is
+  implemented.  There is no batch QSO input.
 - Any way for a client to see an inbound message other than the ones the
   connection manager consumes internally: `OutboundConnectionManager` has
   connect/disconnect/relay/originator-key callbacks only, so an ack has nowhere
@@ -1397,6 +1397,13 @@ remains of T30 is the acknowledgement wait (`client.submitAckTimeout`) and the
 DQ11 local submission record, both of which need the node's ack (T26) to have
 something to wait for; they stay with gh issue #26.
 
+T30 implementation status (gh issues #73-#76, #78): `client.qsosDir` and
+`client.qslsDir` config keys, `ClientRecordFile` helpers, `QsoRecord` /
+`QsoRecordStore` model and operations, and the client `submission` record
+integration (skip before hashing, `--force-send`, resume, ACK/NACK/error
+recording, `--debug` diagnostics) are in place.  QSL ingestion and linking
+(IP5, IP7, IP8) are M6.
+
 T31 -- `client/tests/test_client_submit.cpp` with a fake node socket, in the
 style the existing client tests use (`test_client.cpp` already stands up a fake
 node and reads frames; the harness both files use is in
@@ -1420,6 +1427,11 @@ frames; a re-run after a crash re-sends only the unacknowledged frames; a QSO
 already in the local record is skipped before it is hashed (prove the skip, not
 merely that frames are not re-sent); a match hash already recorded with a
 changed award object is a candidate new revision rather than a silent duplicate.
+
+T31 implementation status: `lib/tests/test_config.cpp`,
+`test_client_record_file.cpp`, `test_qso_record_store.cpp`,
+`test_qso_record_store_ops.cpp` and `client/tests/test_client_persistence.cpp`
+cover the completed M5 persistence work.
 
 ### Phase 5: Node-to-node synchronization
 

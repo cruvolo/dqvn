@@ -159,6 +159,13 @@ duplicates, and create new revisions.  No need for spool?
 If no ACK is received, the QSO may be resubmitted.  The client should expect a
 NACK in return if the QSO was already recorded by the node.
 
+Revised 2026-12-19, per gh issues #73-#76 and #78: the M5 local submission
+record is implemented per `docs/client-persistence.md` (IP1-IP4, IP6):
+`client.qsosDir` holds one nibble-sharded JSON record per QSO, the client skips
+held QSOs before Argon2id (`--force-send` overrides), resumes unheld buckets,
+and records frames, acks and errors.  The QSL store (`client.qslsDir`), client
+QSL ingestion and one-way `qslRefs` linking remain M6 work.
+
 ## DQ12: Should synced records be re-flooded or acknowledged?
 
 If my node is connected to several more nodes, A, B, and C, and A syncs and

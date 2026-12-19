@@ -3,7 +3,8 @@
 File: client-persistence.md
 Author: Chris Ruvolo K2CR
 License: LGPLv3 only (intended for lib/ integration)
-Status: design (proposed DQ11 storage format; no code yet)
+Status: M5 QSO record portions implemented (IP1-IP4, IP6); QSL store and linking
+(IP5, IP7, IP8) are M6 work.
 
 ## 1. Scope and invariants
 
@@ -523,6 +524,12 @@ data and operations they build on.
 | IP7 | Client QSL ingestion | #79 | `client/src/dqvn-client.cpp` | IP1, IP5 |
 | IP8 | One-way QSO-to-QSL refs and linking | #80 | `QslRecordStore.h`, client | IP4, IP5, IP6, IP7 |
 | IP9 | Documentation and verification | #81 | `docs/`, tests | IP1-IP8 |
+
+Status 2026-12-19: IP1-IP4 and IP6 are implemented (gh issues #73-#76, #78).
+The model and store are `QsoRecord` / `QsoRecordStore` in
+`lib/include/QsoRecordStore.h`; the client also supports `--force-send` and
+`--debug` record diagnostics.  IP5 (`QslRecordStore`), IP7 (client QSL
+ingestion), IP8 (`qslRefs` linking) and their tests remain M6 work.
 
 ### IP1: Configuration
 

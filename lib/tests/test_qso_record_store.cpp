@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "ClientRecordFile.h"
 #include "Qso.h"
 #include "QsoRecordStore.h"
 
@@ -253,9 +254,14 @@ QsoRecordStoreSuite::testKnownAnswerRecordId()
 {
     // Literal canonical array:
     // ["dqvn-client-qso-v1","main","K1ABC","W2DEF","20m","","SSB","","",1796918000]
-    CPPUNIT_ASSERT_EQUAL(
-        std::string("cb7128c094a490574a52f6d77d71818dfe60cde3933543ed2ad6d230a0f2dbce"),
-        dqvn::qso_record_id(base_qso(), "main"));
+    const std::string expected_id =
+        "cb7128c094a490574a52f6d77d71818dfe60cde3933543ed2ad6d230a0f2dbce";
+    CPPUNIT_ASSERT_EQUAL(expected_id, dqvn::qso_record_id(base_qso(), "main"));
+    // The path is the nibble sharding of the ID: <n0>/<n1>/<n2>/<rest>.json.
+    const std::string expected_relative =
+        std::string("c") + "/" + "b" + "/" + "7" + "/" + expected_id.substr(3) + ".json";
+    CPPUNIT_ASSERT_EQUAL(expected_relative,
+                         dqvn::client_record::record_relative_path(expected_id));
 
     const dqvn::QsoIdentifier identifier =
         dqvn::qso_identifier_from_qso(base_qso(), "main");

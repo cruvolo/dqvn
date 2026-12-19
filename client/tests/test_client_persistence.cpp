@@ -64,12 +64,17 @@ struct FakePlan
         AckAll,
         AckFirstOnly,
         NackDuplicateAll,
+        UnknownAckAll,
         ErrorAll,
         None,
     };
     Mode mode = Mode::AckAll;
     int highest_revision = 7;
     std::string error_detail = "matchHash is not 32 bytes";
+    // When set, the server overwrites this record file with malformed JSON
+    // after reading the first submission, so the client's next record update
+    // fails (C8).
+    std::string corrupt_record_path;
 };
 
 dqvn::Message
@@ -126,6 +131,7 @@ serve_run(dqvn_test::TcpListener& listener,
     const std::string client_id = dqvn::Message::deserialize(hello).header().src;
 
     int submission_index = 0;
+    std::vector<std::pair<std::string, std::string>> deferred_acks;
     for (int i = 0; i < 16; ++i) {
         const std::optional<std::string> line = listener.try_recv_line(5000);
         if (!line)
@@ -138,6 +144,25 @@ serve_run(dqvn_test::TcpListener& listener,
             const auto& sub =
                 static_cast<const dqvn::QsoSubmissionPayload&>(msg.payload());
             const int ordinal = submission_index++;
+            if (!plan.corrupt_record_path.empty()) {
+                deferred_acks.emplace_back(msg.header().msgId, sub.matchHash);
+                if (ordinal == 2) {
+                    dqvn_test::sleep_ms(100);
+                    {
+                        std::ofstream out(plan.corrupt_record_path, std::ios::binary);
+                        out << "{broken";
+                    }
+                    for (const auto& pending_ack : deferred_acks) {
+                        listener.send_all(
+                            make_ack_frame(server_state, client_id, pending_ack.first,
+                                           pending_ack.second, "ACK", "Success",
+                                           std::nullopt)
+                                .serialize());
+                    }
+                    deferred_acks.clear();
+                }
+                continue;
+            }
             if (plan.mode == FakePlan::Mode::None)
                 continue;
             if (plan.mode == FakePlan::Mode::AckFirstOnly && ordinal != 0)
@@ -153,6 +178,11 @@ serve_run(dqvn_test::TcpListener& listener,
                                                  msg.header().msgId, sub.matchHash,
                                                  "NACK", "Duplicate",
                                                  plan.highest_revision)
+                                      .serialize());
+            } else if (plan.mode == FakePlan::Mode::UnknownAckAll) {
+                listener.send_all(make_ack_frame(server_state, client_id,
+                                                 msg.header().msgId, sub.matchHash,
+                                                 "WAIT", "Pending", std::nullopt)
                                       .serialize());
             } else if (plan.mode == FakePlan::Mode::ErrorAll) {
                 listener.send_all(make_error_frame(server_state, client_id,
@@ -257,6 +287,7 @@ class ClientPersistenceSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testPreconditionFailuresDoNotDial);
     CPPUNIT_TEST(testForceSendOverridesSkip);
     CPPUNIT_TEST(testDebugShowsQsoIdLookupAndDecision);
+    CPPUNIT_TEST(testAckRecordWriteFailureExitsFailure);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -269,6 +300,7 @@ public:
     void testPreconditionFailuresDoNotDial();
     void testForceSendOverridesSkip();
     void testDebugShowsQsoIdLookupAndDecision();
+    void testAckRecordWriteFailureExitsFailure();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ClientPersistenceSuite);
@@ -600,6 +632,42 @@ ClientPersistenceSuite::testAckNackAndErrorRecorded()
             CPPUNIT_ASSERT(error.receivedAt > 0);
         }
     }
+
+    // An unknown ack state/status is recorded verbatim and never treated as
+    // held.
+    {
+        dqvn_test::TcpListener listener(AF_INET);
+        const uint16_t fake_port = listener.port();
+        const std::string fake_node_id = "N_fakenode";
+        const dqvn::crypto::Ed25519KeyPair node_key =
+            dqvn::crypto::Ed25519KeyPair::generate();
+        RunFrames run;
+        FakePlan plan;
+        plan.mode = FakePlan::Mode::UnknownAckAll;
+        std::thread server(serve_run, std::ref(listener), std::cref(fake_node_id),
+                           fake_port, std::cref(node_key), std::ref(run), plan);
+
+        const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+        const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+        seed_loopback_peer(home.path(), fake_port);
+        const CommandResult r = run_client_in_config_home(
+            home.path(), submission_args(cfg.path()));
+        server.join();
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+
+        dqvn::QsoRecordStore store(default_store_root(home.path()).string());
+        const std::optional<dqvn::QsoRecord> loaded = store.load(expected_record_id());
+        CPPUNIT_ASSERT(loaded.has_value());
+        const dqvn::SubmissionRevision& rev = loaded->revisions[0];
+        CPPUNIT_ASSERT(!rev.acceptedAt.has_value());
+        for (const dqvn::SubmissionFrame& frame : rev.frames) {
+            CPPUNIT_ASSERT_EQUAL(std::size_t(1), frame.acks.size());
+            CPPUNIT_ASSERT_EQUAL(std::string("WAIT"), frame.acks[0].state);
+            CPPUNIT_ASSERT_EQUAL(std::string("Pending"), frame.acks[0].status);
+            CPPUNIT_ASSERT(!frame.acks[0].highestRevision.has_value());
+            CPPUNIT_ASSERT(!dqvn::bucket_held(frame));
+        }
+    }
 }
 
 void
@@ -837,4 +905,41 @@ ClientPersistenceSuite::testDebugShowsQsoIdLookupAndDecision()
     CPPUNIT_ASSERT(contains(out2, "latest revision 0"));
     CPPUNIT_ASSERT(contains(out2, "held=yes"));
     CPPUNIT_ASSERT(contains(out2, "already submitted"));
+}
+
+void
+ClientPersistenceSuite::testAckRecordWriteFailureExitsFailure()
+{
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const std::string id = expected_record_id();
+    dqvn::QsoRecordStore store(default_store_root(home.path()).string());
+    const std::string record_path = store.path_for(id);
+
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
+    const std::string fake_node_id = "N_fakenode";
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+    RunFrames run;
+    FakePlan plan;
+    plan.mode = FakePlan::Mode::AckAll;
+    plan.corrupt_record_path = record_path;
+    std::thread server(serve_run, std::ref(listener), std::cref(fake_node_id),
+                       fake_port, std::cref(node_key), std::ref(run), plan);
+    seed_loopback_peer(home.path(), fake_port);
+
+    const CommandResult r = run_client_in_config_home(
+        home.path(), submission_args(cfg.path()));
+    server.join();
+
+    // The frames still went out and the wait ran to its end, but the record
+    // update failure is logged and makes the command exit failure.
+    CPPUNIT_ASSERT(r.exit_code != 0);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), run.of_type("qsoSubmission_v1").size());
+    const std::string output = r.out + r.err;
+    CPPUNIT_ASSERT_MESSAGE("record update failure was not logged: " + output,
+                           contains(output, "cannot record"));
+    CPPUNIT_ASSERT_MESSAGE("final record-failure line missing: " + output,
+                           contains(output, "could not be updated completely"));
 }
