@@ -32,8 +32,12 @@
 #include "test_client_common.h"
 #include "test_support.h"
 
+#include <Base64.h>
+#include <HashProfile.h>
 #include <Message.h>
+#include <Timestamp.h>
 #include <crypto/Ed25519KeyPair.h>
+#include <crypto/Hash.h>
 #include <crypto/KeyPair.h>
 #include <nlohmann/json.hpp>
 
@@ -303,6 +307,95 @@ std::vector<std::string> submission_args(const std::string& mycall = "K1ABC",
     return args;
 }
 
+// The 2026 hash profile network_config() configures for the test network,
+// mirrored here so a test can hash a literal DQ15 match string and compare it
+// with the matchHash the client published.
+dqvn::HashProfile
+standard_2026_profile()
+{
+    dqvn::HashProfile profile;
+    profile.algorithm = "argon2id";
+    profile.version = "1.3";
+    profile.salt = kStandardSalt2026;
+    profile.iterations = 2;
+    profile.memory_mib = 512;
+    profile.parallelism = 4;
+    profile.first_year = 0;
+    profile.last_year = 2026;
+    return profile;
+}
+
+// The URL-safe base64 matchHash of a literal DQ15 match string: the first 32
+// bytes of its Argon2id long hash under the standard 2026 profile, which is
+// what Qso::create_submissions() publishes as matchHash (the second half is
+// the AES key).
+std::string
+expected_match_hash(const std::string& match_string)
+{
+    const std::vector<uint8_t> long_hash =
+        dqvn::crypto::Hash::hash(match_string, standard_2026_profile());
+    return dqvn::Base64::encode_urlsafe(
+        std::vector<uint8_t>(long_hash.begin(), long_hash.begin() + 32));
+}
+
+// The single bucket of a one-bucket, 5-minute test network that contains
+// `utc_time`.
+int64_t
+bucket_for(const std::string& utc_time)
+{
+    const std::vector<int64_t> buckets = dqvn::Timestamp::get_timestamp_buckets(
+        dqvn::Timestamp::parse_iso(utc_time), 1, 5);
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), buckets.size());
+    return buckets.at(0);
+}
+
+// The QSO field options for one dry-run submission at `utctime`, with any
+// optional flags (`--their-band`, `--their-mode`, `--sat`) appended.
+std::vector<std::string>
+one_bucket_qso_args(const std::string& mycall,
+                    const std::string& theircall,
+                    const std::string& band,
+                    const std::string& mode,
+                    const std::string& utctime = "2026-04-10T12:01:00Z",
+                    const std::vector<std::string>& extra = {})
+{
+    std::vector<std::string> args = {
+        "--mycall", mycall,
+        "--theircall", theircall,
+        "--utctime", utctime,
+        "--band", band,
+        "--mode", mode,
+    };
+    args.insert(args.end(), extra.begin(), extra.end());
+    return args;
+}
+
+// Run `submission --dry-run` with a one-bucket test network and return the
+// matchHash of each printed submission.
+std::vector<std::string>
+dry_run_match_hashes(const std::string& home,
+                     const std::string& cfg_path,
+                     const std::vector<std::string>& qso_args)
+{
+    std::vector<std::string> args = {
+        "submission", "--dry-run", "--no-discovery", "--quiet",
+        "--config", cfg_path,
+    };
+    args.insert(args.end(), qso_args.begin(), qso_args.end());
+    const CommandResult r = run_client_in_config_home(home, args);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+    CPPUNIT_ASSERT_MESSAGE(r.err, r.err.empty());
+    const nlohmann::json printed = nlohmann::json::parse(r.out);
+    CPPUNIT_ASSERT(printed.is_array());
+    CPPUNIT_ASSERT(printed.size() >= 2);
+    std::vector<std::string> hashes;
+    for (std::size_t i = 1; i < printed.size(); ++i) {
+        CPPUNIT_ASSERT(printed[i].contains("matchHash"));
+        hashes.push_back(printed[i]["matchHash"].get<std::string>());
+    }
+    return hashes;
+}
+
 } // namespace
 
 // Suite for the frames the client sends when it submits a QSO.
@@ -324,6 +417,10 @@ class ClientSubmitSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testCallsignKeyCommandBroadcastsKey);
     CPPUNIT_TEST(testCallsignKeyCommandGeneratesAndBroadcasts);
     CPPUNIT_TEST(testCallsignKeySendAttemptsEveryPeerOnEachRun);
+    CPPUNIT_TEST(testOptionalFieldsReachMatchString);
+    CPPUNIT_TEST(testSatelliteSpellingsHashAsCanonicalName);
+    CPPUNIT_TEST(testOppositePerspectivesProduceIdenticalHashes);
+    CPPUNIT_TEST(testInvalidOtherStationFieldsAreRejected);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -342,6 +439,10 @@ public:
     void testCallsignKeyCommandBroadcastsKey();
     void testCallsignKeyCommandGeneratesAndBroadcasts();
     void testCallsignKeySendAttemptsEveryPeerOnEachRun();
+    void testOptionalFieldsReachMatchString();
+    void testSatelliteSpellingsHashAsCanonicalName();
+    void testOppositePerspectivesProduceIdenticalHashes();
+    void testInvalidOtherStationFieldsAreRejected();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ClientSubmitSuite);
@@ -1118,5 +1219,136 @@ ClientSubmitSuite::testCallsignKeySendAttemptsEveryPeerOnEachRun()
                 entry.at("connectAttemptCount").get<int>() == expected_attempt_count);
             CPPUNIT_ASSERT(entry.at("lastAttempt").get<int64_t>() > 100);
         }
+    }
+}
+
+// T40: the optional --their-band, --their-mode and --sat options feed the
+// crossband, cross-mode and satellite slots of the DQ15 match string.  Each
+// shape is checked against the hash of its literal eight-field match string,
+// so an option the client dropped would change the hash and fail.
+void
+ClientSubmitSuite::testOptionalFieldsReachMatchString()
+{
+    const TempConfigFile cfg(network_config(5, 1, kStandardSalt2026));
+    const TempConfigHome home;
+    const std::string utc_time = "2026-04-10T12:01:00Z";
+    const int64_t bucket = bucket_for(utc_time);
+    const std::string b = std::to_string(bucket);
+
+    struct Case
+    {
+        const char* label;
+        std::vector<std::string> args;
+        std::string match_string;
+    };
+    const std::vector<Case> cases = {
+        {"ordinary",
+         one_bucket_qso_args("K1ABC", "W2DEF", "20m", "SSB", utc_time),
+         "K1ABC|W2DEF|20m||SSB|||" + b},
+        {"crossband",
+         one_bucket_qso_args("AB1C", "W1AW", "160m", "SSB", utc_time,
+                             {"--their-band", "80m"}),
+         "AB1C|W1AW|160m|80m|SSB|||" + b},
+        {"cross-mode",
+         one_bucket_qso_args("K2CR", "NE1C", "2m", "SSB", utc_time,
+                             {"--their-mode", "CW"}),
+         "K2CR|NE1C|2m||SSB|CW||" + b},
+        {"satellite",
+         one_bucket_qso_args("AB1C", "W1AW", "70cm", "FM", utc_time,
+                             {"--sat", "AO-91"}),
+         "AB1C|W1AW|70cm||FM||AO91|" + b},
+        {"crossband-cross-mode-satellite",
+         one_bucket_qso_args("AB1C", "W1AW", "2m", "SSB", utc_time,
+                             {"--their-band", "70cm", "--their-mode", "FM",
+                              "--sat", "AO 91"}),
+         "AB1C|W1AW|2m|70cm|SSB|FM|AO91|" + b},
+    };
+
+    for (const Case& c : cases) {
+        const std::vector<std::string> hashes =
+            dry_run_match_hashes(home.path(), cfg.path(), c.args);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(c.label, static_cast<std::size_t>(1),
+                                     hashes.size());
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(c.label, expected_match_hash(c.match_string),
+                                     hashes.at(0));
+    }
+}
+
+// DQ15 satellite canonicalization reaches the hash: every M5 spelling of the
+// same satellite name normalizes to AO91 and produces the same matchHash.
+void
+ClientSubmitSuite::testSatelliteSpellingsHashAsCanonicalName()
+{
+    const TempConfigFile cfg(network_config(5, 1, kStandardSalt2026));
+    const TempConfigHome home;
+    const std::string utc_time = "2026-04-10T12:01:00Z";
+    const std::string expected = expected_match_hash(
+        "AB1C|W1AW|70cm||FM||AO91|" + std::to_string(bucket_for(utc_time)));
+
+    for (const char* spelling : {"AO-91", "AO 91", "ao91"}) {
+        const std::vector<std::string> hashes = dry_run_match_hashes(
+            home.path(), cfg.path(),
+            one_bucket_qso_args("AB1C", "W1AW", "70cm", "FM", utc_time,
+                                {"--sat", spelling}));
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), hashes.size());
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(spelling, expected, hashes.at(0));
+    }
+}
+
+// A crossband, cross-mode satellite contact logged from both sides through
+// the CLI produces identical matchHashes: each station's own values and the
+// other station's given values land in the sorted callsign slots (DQ15).
+void
+ClientSubmitSuite::testOppositePerspectivesProduceIdenticalHashes()
+{
+    const TempConfigFile cfg(network_config(5, 1, kStandardSalt2026));
+    const TempConfigHome home;
+    // 12:02 and 12:04 floor to the same 12:00 five-minute bucket.
+    const std::string utc_a = "2026-04-10T12:02:00Z";
+    const std::string utc_b = "2026-04-10T12:04:00Z";
+    const std::string expected = expected_match_hash(
+        "AB1C|W1AW|2m|70cm|SSB|FM|AO91|" + std::to_string(bucket_for(utc_a)));
+
+    const std::vector<std::string> side_a = dry_run_match_hashes(
+        home.path(), cfg.path(),
+        one_bucket_qso_args("AB1C", "W1AW", "2m", "SSB", utc_a,
+                            {"--their-band", "70cm", "--their-mode", "FM",
+                             "--sat", "AO-91"}));
+    const std::vector<std::string> side_b = dry_run_match_hashes(
+        home.path(), cfg.path(),
+        one_bucket_qso_args("W1AW", "AB1C", "70cm", "FM", utc_b,
+                            {"--their-band", "2m", "--their-mode", "SSB",
+                             "--sat", "ao 91"}));
+
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), side_a.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), side_b.size());
+    CPPUNIT_ASSERT_EQUAL(side_a.at(0), side_b.at(0));
+    CPPUNIT_ASSERT_EQUAL(expected, side_a.at(0));
+}
+
+// A --their-band or --their-mode that the ADIF enumerations do not cover is
+// refused by the library's validation before any submission is built.
+void
+ClientSubmitSuite::testInvalidOtherStationFieldsAreRejected()
+{
+    const TempConfigFile cfg(network_config(5, 1, kStandardSalt2026));
+    const TempConfigHome home;
+    const std::vector<std::vector<std::string>> invalid = {
+        {"--their-band", "5MHz"},
+        {"--their-mode", "FOOBAR"},
+    };
+
+    for (const std::vector<std::string>& bad : invalid) {
+        std::vector<std::string> args = {
+            "submission", "--dry-run", "--no-discovery", "--quiet",
+            "--config", cfg.path(),
+        };
+        const std::vector<std::string> qso = one_bucket_qso_args(
+            "K1ABC", "W2DEF", "20m", "SSB", "2026-04-10T12:01:00Z", bad);
+        args.insert(args.end(), qso.begin(), qso.end());
+        const CommandResult r = run_client_in_config_home(home.path(), args);
+        CPPUNIT_ASSERT_MESSAGE(bad.at(1) + " was accepted", r.exit_code != 0);
+        CPPUNIT_ASSERT_MESSAGE("no validation diagnostic: " + r.out + r.err,
+                               contains(r.out + r.err, "failed validation"));
     }
 }

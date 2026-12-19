@@ -217,7 +217,8 @@ public:
         CPPUNIT_ASSERT(contains(r.out, "Usage:"));
         CPPUNIT_ASSERT(contains(r.out, "submission"));
         for (const char* opt : {"--mycall", "--theircall", "--utctime",
-                                "--mode", "--band", "--awards"}) {
+                                "--mode", "--band", "--their-band",
+                                "--their-mode", "--sat", "--awards"}) {
             CPPUNIT_ASSERT_MESSAGE(std::string("help omits ") + opt,
                                    contains(r.out, opt));
         }

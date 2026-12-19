@@ -139,6 +139,12 @@ submission_options()
         ("utctime", po::value<std::string>(), "QSO time in ISO 8601 format (T and Z optional)")
         ("mode", po::value<std::string>(), "radio mode (e.g. CW, FT8, SSB)")
         ("band", po::value<std::string>(), "band (e.g. 20m, 40m)")
+        ("their-band", po::value<std::string>(),
+         "the other station's transmit band for a crossband QSO (default same band)")
+        ("their-mode", po::value<std::string>(),
+         "the other station's transmit mode for a cross-mode QSO (default same mode)")
+        ("sat", po::value<std::string>(),
+         "satellite name for a satellite QSO (default none)")
         ("awards", po::value<std::string>(), "JSON object with awards data for the QSO (default {})")
         ("ack-timeout", po::value<int>(),
          "seconds to wait for acknowledgements of the submissions (default client.submitAckTimeout)")
@@ -176,6 +182,14 @@ print_submission_usage(std::ostream& os)
           "wait (client.submitAckTimeout, 25 seconds by default; --ack-timeout\n"
           "overrides it for this run) expires.  Each answer is logged with the\n"
           "node that sent it.\n"
+          "\n"
+          "The optional --their-band, --their-mode and --sat options supply the\n"
+          "other station's transmit band and mode (a crossband or cross-mode\n"
+          "contact) and the satellite name (a satellite contact).  Omitting\n"
+          "--their-band or --their-mode means the same band or mode as --band\n"
+          "or --mode; omitting --sat means a non-satellite contact.  --sat\n"
+          "accepts any spelling: the name is uppercased and stripped to A-Z\n"
+          "and 0-9, so AO-91, AO 91 and AO91 all become AO91.\n"
           "\n"
           "With --dry-run no node is contacted and every frame the client\n"
           "would send is printed instead, the callsignSigningKey_v1 message\n"
@@ -560,6 +574,12 @@ submission_command(const po::variables_map& vm,
                       vm["band"].as<std::string>(),
                       vm["mode"].as<std::string>(),
                       vm["utctime"].as<std::string>());
+        if (vm.count("their-band"))
+            qso.set_their_band(vm["their-band"].as<std::string>());
+        if (vm.count("their-mode"))
+            qso.set_their_mode(vm["their-mode"].as<std::string>());
+        if (vm.count("sat"))
+            qso.set_sat(vm["sat"].as<std::string>());
         qso.set_awards(awards);
 
         // The hashing context comes from the active network profile: its
