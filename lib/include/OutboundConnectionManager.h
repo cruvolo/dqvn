@@ -17,8 +17,10 @@
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/streambuf.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -182,7 +184,9 @@ public:
     // `maxRetries` bounds the number of connection attempts made in this one
     // selection pass (at least one).  It is not a per-peer retry limit: a peer
     // that fails is skipped only until its nextRetryAt, and the owner may dial
-    // it again on a later pass, so it is never given up on permanently.
+    // it again on a later pass, so it is never given up on permanently.  When
+    // set_client_retry_policy() is in effect, `maxRetries` is instead the
+    // per-peer attempt limit under that policy.
     // `maxClockSkew` is the maximum allowed clock skew in seconds when
     // validating the peer's hello timestamp.  `helloTimeout` is the maximum
     // time in seconds to wait for the peer's hello after the TCP connection
@@ -271,6 +275,22 @@ public:
     // a write is in flight (see WriteQueue).  Frames already queued are
     // unaffected.
     void set_write_limits(std::size_t max_bytes, std::size_t max_frames);
+
+    // Enable the client's interactive retry policy.  In this mode `maxRetries`
+    // from start() is the maximum number of attempts per peer (at least one),
+    // not a budget for the whole pass, and the persisted retry state in the
+    // peer cache (`nextRetryAt` and `connectAttemptCount`) is ignored when
+    // choosing peers.  Every cached non-self peer is attempted up to that many
+    // times: the first attempt is immediate, the next follows a 2 second
+    // interval after failure, and later attempts follow a 4 second interval
+    // (capped so the interactive client does not stall).  Peers are tried
+    // round-robin so all first attempts happen before any retry.  The pass
+    // reports exhaustion through the ConnectHandler once every peer has used
+    // its attempts.  Attempts are still recorded in the peer cache via
+    // record_attempt()/record_connect(), preserving the failure history.
+    // The node does not enable this policy and keeps its persisted-backoff
+    // selection.  Must be set before start().
+    void set_client_retry_policy();
 
     // Dial exactly `peer` instead of selecting one from the cache.  A manager
     // that tracks peers itself (the node's NodeNodeConnectionManager, which
@@ -398,6 +418,32 @@ private:
 
     // Pick the next peer and begin a TCP connect.
     void try_next();
+
+    // Client retry policy support (see set_client_retry_policy()).
+
+    // Per-peer retry state tracked in memory for the current pass only.
+    struct ClientPeerRetry
+    {
+        uint32_t attempts = 0;
+        std::chrono::steady_clock::time_point nextAttempt{};
+    };
+
+    // Pick the next peer under the client retry policy, ignoring the retry
+    // fields persisted in the peer cache.  Returns true with current_candidate_
+    // set, or false after arming the retry timer (nothing due yet) or reporting
+    // exhaustion/refusal.
+    bool select_client_candidate();
+
+    // Arm the retry timer to call try_next() at `when`.  The generation token
+    // retires a completion queued by an earlier arm or cancel.
+    void arm_client_retry_timer(std::chrono::steady_clock::time_point when);
+
+    // Cancel any armed client retry timer and invalidate its completion.
+    void cancel_client_retry_timer();
+
+    // Completion handler for the client retry timer.
+    void on_client_retry_timer(uint64_t token,
+                               const boost::system::error_code& ec);
 
     // Completion handler for async_connect.
     void on_connect(uint64_t gen,
@@ -694,6 +740,18 @@ private:
     boost::asio::steady_timer tcp_timer_;
     boost::asio::steady_timer discovery_timer_;
     boost::asio::steady_timer keepalive_timer_;
+    boost::asio::steady_timer client_retry_timer_;
+
+    // True when set_client_retry_policy() was called: maxRetries_ is a
+    // per-peer attempt limit and selection ignores persisted retry state.
+    bool client_retry_mode_ = false;
+
+    // Per-peer attempts and due times for the current client pass (keyed by
+    // peer).  Cleared by start().  Only used when client_retry_mode_ is true.
+    std::map<Peer, ClientPeerRetry> client_retries_;
+
+    // Generation token for the client retry timer (see arm/cancel).
+    uint64_t client_retry_timer_gen_ = 0;
     boost::asio::streambuf read_buf_ = boost::asio::basic_streambuf(kMaxFrameSize);
     // Whether an async read is currently outstanding on the socket.  Set when a read starts, cleared by its
     // completion; finish_close() checks it before draining the receive queue, because a synchronous read beside an

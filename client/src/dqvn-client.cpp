@@ -1387,6 +1387,7 @@ send_submissions(const po::variables_map& vm,
     mgr->set_write_limits(
         static_cast<std::size_t>(cfg.client_write_queue_max_bytes()),
         static_cast<std::size_t>(cfg.client_write_queue_max_frames()));
+    mgr->set_client_retry_policy();
 
     // The frames are built from the local identity alone, so the run exists
     // before the connection is dialed and can receive the node's answers as
@@ -1594,6 +1595,7 @@ send_callsign_key(const po::variables_map& vm,
     mgr->set_write_limits(
         static_cast<std::size_t>(cfg.client_write_queue_max_bytes()),
         static_cast<std::size_t>(cfg.client_write_queue_max_frames()));
+    mgr->set_client_retry_policy();
 
     std::unique_ptr<KeyBroadcastRun> run;
     try {
@@ -1739,12 +1741,12 @@ test_connection_command(const po::variables_map& vm,
     mgr->set_write_limits(
         static_cast<std::size_t>(cfg.client_write_queue_max_bytes()),
         static_cast<std::size_t>(cfg.client_write_queue_max_frames()));
+    mgr->set_client_retry_policy();
 
     // Inbound application messages (acks, errors, subscription responses) are
     // the client's to act on; the manager delivers them on the io thread.
     mgr->set_message_handler(handle_inbound_message);
 
-    const uint32_t max_retries = static_cast<uint32_t>(cfg.client_max_retries());
     const int tcp_timeout = cfg.client_tcp_timeout();
     const int max_clock_skew = cfg.client_max_clock_skew();
     const int hello_timeout = cfg.client_hello_timeout();
@@ -1756,7 +1758,7 @@ test_connection_command(const po::variables_map& vm,
                dqvn::ConnectionType::client,
                user_agent,
                active->to_json(),
-               max_retries,
+               static_cast<uint32_t>(cfg.client_max_retries()),
                tcp_timeout,
                max_clock_skew,
                hello_timeout,
@@ -2131,10 +2133,8 @@ constexpr std::chrono::seconds kNodeExchangeTimeout(60);
 std::optional<dqvn::Peer>
 next_peer_to_try(const std::map<dqvn::Peer, dqvn::PeerInfo>& remaining)
 {
-    const std::optional<std::pair<dqvn::Peer, dqvn::PeerInfo>> selected =
-        dqvn::PeerSelection::select(remaining, dqvn::now());
-    if (selected)
-        return selected->first;
+    // Try peers in deterministic cache order without consulting the node's
+    // persisted retry state (nextRetryAt): the client ignores that field.
     return first_dialable_peer(remaining);
 }
 
@@ -2306,11 +2306,14 @@ show_peers_command(const po::variables_map& vm,
             Log::info() << "show-peers: trying " << target_str;
 
             mgr->set_target_peer(*target);
+            // The sweep tries each peer once and moves on, so this start is
+            // one attempt; the manager's target-peer retry backoff (which
+            // reads nextRetryAt) is never consulted.
             mgr->start(client_state,
                        dqvn::ConnectionType::client,
                        "dqvn-client-show-peers",
                        active->to_json(),
-                       static_cast<uint32_t>(cfg.client_max_retries()),
+                       1,
                        cfg.client_tcp_timeout(),
                        cfg.client_max_clock_skew(),
                        cfg.client_hello_timeout(),

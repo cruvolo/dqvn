@@ -16,11 +16,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -215,6 +219,20 @@ key_payload_of(const std::string& frame)
     return static_cast<const dqvn::CallsignSigningKeyPayload&>(msg.payload());
 }
 
+// How many lines of `text` contain `needle`.
+std::size_t
+count_lines_containing(const std::string& text, const std::string& needle)
+{
+    std::istringstream in(text);
+    std::string line;
+    std::size_t count = 0;
+    while (std::getline(in, line)) {
+        if (line.find(needle) != std::string::npos)
+            ++count;
+    }
+    return count;
+}
+
 // The message types of a run's frames, in arrival order, as one string: what a
 // test asserts the whole run against, and what a failure prints.
 std::string
@@ -305,6 +323,7 @@ class ClientSubmitSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testAckTimeoutOptionCanSetWaitAndRejectsZero);
     CPPUNIT_TEST(testCallsignKeyCommandBroadcastsKey);
     CPPUNIT_TEST(testCallsignKeyCommandGeneratesAndBroadcasts);
+    CPPUNIT_TEST(testCallsignKeySendAttemptsEveryPeerOnEachRun);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -322,6 +341,7 @@ public:
     void testAckTimeoutOptionCanSetWaitAndRejectsZero();
     void testCallsignKeyCommandBroadcastsKey();
     void testCallsignKeyCommandGeneratesAndBroadcasts();
+    void testCallsignKeySendAttemptsEveryPeerOnEachRun();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ClientSubmitSuite);
@@ -986,4 +1006,117 @@ ClientSubmitSuite::testCallsignKeyCommandGeneratesAndBroadcasts()
     CPPUNIT_ASSERT_EQUAL(stored->fingerprint_wire(), payload.publicKeyFingerprint);
     CPPUNIT_ASSERT_EQUAL(stored->public_key_pem(), payload.publicKey);
     CPPUNIT_ASSERT(contains(r.out, stored->fingerprint_wire()));
+}
+
+// The client's interactive retry policy: every cached peer is tried up to
+// client.maxRetries (3 by default) per run, with a 2 second wait before the
+// second attempt and 4 seconds before the third.  The persisted retry state
+// (nextRetryAt and a high connectAttemptCount) is ignored by the client but
+// failed attempts are still recorded in the peer cache, and a second run makes
+// fresh attempts too.
+void
+ClientSubmitSuite::testCallsignKeySendAttemptsEveryPeerOnEachRun()
+{
+    // Reserve four distinct loopback ports and release them together, so every
+    // peer refuses the connection immediately.
+    std::vector<uint16_t> ports;
+    {
+        std::vector<std::unique_ptr<dqvn_test::TcpListener>> listeners;
+        for (int i = 0; i < 4; ++i) {
+            listeners.push_back(
+                std::make_unique<dqvn_test::TcpListener>(AF_INET));
+            ports.push_back(listeners.back()->port());
+        }
+    }
+
+    // Persisted retry state from the node's point of view: a future nextRetryAt
+    // and a high attempt count.  The client must ignore both when selecting
+    // peers, while still recording the new failed attempts on top.
+    nlohmann::json cache = nlohmann::json::object();
+    cache["test"] = nlohmann::json::array();
+    for (const uint16_t port : ports) {
+        cache["test"].push_back({
+            {"address", "127.0.0.1"},
+            {"port", port},
+            {"connectAttemptCount", 5},
+            {"lastAttempt", 100},
+            {"nextRetryAt", 4102444800LL},
+        });
+    }
+
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    std::filesystem::create_directories(home.path() + "/dqvn");
+    {
+        std::ofstream out(home.path() + "/dqvn/peer-cache.json");
+        out << cache.dump(2) << "\n";
+    }
+
+    const std::vector<std::string> args = {
+        "callsign-key", "--no-discovery", "--send", "K1ABC",
+        "--config", cfg.path()};
+
+    constexpr int kMaxRetries = 3;
+    int expected_attempt_count = 5;
+    for (int run = 0; run < 2; ++run) {
+        const auto started = std::chrono::steady_clock::now();
+        const CommandResult r = run_client_in_config_home(home.path(), args);
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started);
+        const std::string output = r.out + r.err;
+        const std::string run_label = "run " + std::to_string(run + 1);
+
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            run_label + " should fail with no reachable peer: " + output,
+            1, r.exit_code);
+        CPPUNIT_ASSERT_MESSAGE(
+            run_label + " should reach fatal after every peer is exhausted: "
+                + output,
+            output.find("[fatal]") != std::string::npos);
+
+        // Each of the four peers gets all three attempts.
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            run_label + " should make 12 attempts: " + output,
+            static_cast<std::size_t>(4 * kMaxRetries),
+            count_lines_containing(output,
+                                   "outbound connection manager: attempting "));
+        for (const uint16_t port : ports) {
+            const std::string needle =
+                "outbound connection manager: attempting 127.0.0.1:"
+                + std::to_string(port);
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                run_label + " should attempt 127.0.0.1:" + std::to_string(port)
+                    + " three times: " + output,
+                static_cast<std::size_t>(kMaxRetries),
+                count_lines_containing(output, needle));
+        }
+
+        // 2s + 4s of backoff, not one long stall per peer: the run is
+        // interactive (well under the 24s a sequential per-peer retry would
+        // take) but still honours the two waits.
+        CPPUNIT_ASSERT_MESSAGE(
+            run_label + " finished too quickly (" + std::to_string(elapsed.count())
+                + "ms); the client backoff was not honoured",
+            elapsed >= std::chrono::seconds(5));
+        CPPUNIT_ASSERT_MESSAGE(
+            run_label + " took too long (" + std::to_string(elapsed.count())
+                + "ms); peers were not retried in parallel rounds",
+            elapsed < std::chrono::seconds(20));
+
+        // The failed attempts are recorded in the cache rather than cleared:
+        // each peer gained one attempt per try.
+        expected_attempt_count += kMaxRetries;
+        const nlohmann::json persisted =
+            nlohmann::json::parse(read_file(home.path() + "/dqvn/peer-cache.json"));
+        CPPUNIT_ASSERT(persisted["test"].is_array());
+        CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(4),
+                             persisted["test"].size());
+        for (const nlohmann::json& entry : persisted["test"]) {
+            CPPUNIT_ASSERT_MESSAGE(
+                "expected connectAttemptCount " + std::to_string(expected_attempt_count)
+                    + ", got " + entry.dump(),
+                entry.at("connectAttemptCount").get<int>() == expected_attempt_count);
+            CPPUNIT_ASSERT(entry.at("lastAttempt").get<int64_t>() > 100);
+        }
+    }
 }

@@ -90,6 +90,19 @@ safe_in_response_to(const std::string& msg_id)
     return is_valid_msg_id(msg_id) ? msg_id : std::string();
 }
 
+// Client interactive retry delays: the first retry waits 2 seconds and every
+// later retry waits 4 seconds.  Kept short so a human running the client is
+// not left waiting on a stalled network.
+std::chrono::seconds
+client_retry_backoff_seconds(uint32_t failed_attempts)
+{
+    if (failed_attempts <= 0)
+        return std::chrono::seconds(0);
+    if (failed_attempts == 1)
+        return std::chrono::seconds(2);
+    return std::chrono::seconds(4);
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -192,7 +205,14 @@ OutboundConnectionManager::OutboundConnectionManager(
     , tcp_timer_(io)
     , discovery_timer_(io)
     , keepalive_timer_(io)
+    , client_retry_timer_(io)
 {
+}
+
+void
+OutboundConnectionManager::set_client_retry_policy()
+{
+    client_retry_mode_ = true;
 }
 
 void
@@ -265,6 +285,8 @@ OutboundConnectionManager::start(ComponentState& state,
     running_ = true;
     stopped_ = false;
     attempts_made_ = 0;
+    cancel_client_retry_timer();
+    client_retries_.clear();
 
     Log::info() << "outbound connection manager: starting; type="
                 << (type_ == ConnectionType::node ? "node" : "client")
@@ -289,6 +311,7 @@ OutboundConnectionManager::stop()
         disconnect_notified_ = true;
         established_ = false;
         cancel_discovery_timer();
+        cancel_client_retry_timer();
         if (!remote_id_.empty() && socket_) {
             // shouldReconnect is false, as it is in the mid-handshake branch
             // below and in close_with_goodbye(): the owner stops a connection
@@ -321,6 +344,7 @@ OutboundConnectionManager::stop()
     cancel_hello_timer();
     cancel_discovery_timer();
     cancel_keepalive_timer();
+    cancel_client_retry_timer();
 
     if (!remote_id_.empty() && socket_) {
         send_goodbye_and_close("manager stopped", false);
@@ -372,6 +396,7 @@ OutboundConnectionManager::close_with_goodbye(const std::string& reason,
 
     cancel_tcp_timer();
     cancel_hello_timer();
+    cancel_client_retry_timer();
     // send_goodbye_and_close() cancels the discovery and keepalive timers,
     // writes the goodbye synchronously, then closes the socket.
     send_goodbye_and_close(reason, shouldReconnect);
@@ -545,6 +570,7 @@ OutboundConnectionManager::notify_disconnected(const std::string& reason)
     cancel_hello_timer();
     cancel_discovery_timer();
     cancel_keepalive_timer();
+    cancel_client_retry_timer();
 
     Log::info() << "outbound connection manager: connection to "
                 << (remote_id_.empty() ? std::string("(unknown)") : remote_id_)
@@ -608,16 +634,21 @@ OutboundConnectionManager::try_next()
 
     // A single selection pass makes at most maxRetries_ attempts.  This is not
     // a per-peer retry limit: a failed peer is skipped only until its
-    // nextRetryAt, and the owner dials again on a later pass.
+    // nextRetryAt, and the owner dials again on a later pass.  In client retry
+    // mode maxRetries_ is instead a per-peer limit handled by
+    // select_client_candidate().
     const uint32_t max_attempts = std::max<uint32_t>(1, maxRetries_);
-    if (attempts_made_ >= max_attempts) {
+    if (!client_retry_mode_ && attempts_made_ >= max_attempts) {
         report_exhausted();
         return;
     }
 
     const int64_t now = static_cast<int64_t>(std::time(nullptr));
 
-    if (target_peer_) {
+    if (client_retry_mode_) {
+        if (!select_client_candidate())
+            return;
+    } else if (target_peer_) {
         // The caller chose this peer, so dial it and nothing else: it has
         // already filtered the cache (peers that are connected, or still
         // serving a backoff) and its own record of the connection depends on
@@ -675,8 +706,9 @@ OutboundConnectionManager::try_next()
     Log::info() << "outbound connection manager: attempting "
                 << dqvn::format_address_port(addr_str, peer.port);
 
-    // Record the attempt in the cache; this sets the peer's nextRetryAt so it
-    // is skipped until its backoff has elapsed.
+    // Record the attempt in the cache; this sets the peer's nextRetryAt so a
+    // later selection pass (the node's, or another client retry pass) sees the
+    // failure.  The client retry policy itself does not read it back.
     cache_.record_attempt(network_, peer);
     ++attempts_made_;
 
@@ -717,6 +749,125 @@ OutboundConnectionManager::try_next()
         [this, self, gen](const boost::system::error_code& ec) {
             on_connect(gen, ec);
         });
+}
+
+bool
+OutboundConnectionManager::select_client_candidate()
+{
+    const uint32_t max_attempts = std::max<uint32_t>(1, maxRetries_);
+    const auto now = std::chrono::steady_clock::now();
+
+    if (target_peer_) {
+        const std::optional<PeerInfo> info =
+            cache_.peer_info(network_, *target_peer_);
+        if (info && info->self) {
+            Log::info() << "outbound connection manager: refusing self peer "
+                        << dqvn::format_address_port(
+                               target_peer_->address.to_string(),
+                               target_peer_->port);
+            report_failure("refusing to connect to self (peer marked self)");
+            return false;
+        }
+        ClientPeerRetry& state = client_retries_[*target_peer_];
+        if (state.attempts >= max_attempts) {
+            report_exhausted();
+            return false;
+        }
+        if (state.attempts > 0 && state.nextAttempt > now) {
+            arm_client_retry_timer(state.nextAttempt);
+            return false;
+        }
+        current_candidate_ =
+            std::make_pair(*target_peer_, info.value_or(PeerInfo{}));
+        ++state.attempts;
+        return true;
+    }
+
+    const std::map<Peer, PeerInfo> candidates =
+        cache_.peers_with_info(network_);
+    const std::pair<const Peer, PeerInfo>* best = nullptr;
+    uint32_t best_attempts = 0;
+    std::chrono::steady_clock::time_point best_next{};
+    std::optional<std::chrono::steady_clock::time_point> earliest_wait;
+
+    for (const auto& entry : candidates) {
+        if (entry.second.self)
+            continue;
+        const auto it = client_retries_.find(entry.first);
+        const uint32_t attempts =
+            it == client_retries_.end() ? 0 : it->second.attempts;
+        if (attempts >= max_attempts)
+            continue;
+
+        const std::chrono::steady_clock::time_point next =
+            it == client_retries_.end()
+                ? std::chrono::steady_clock::time_point{}
+                : it->second.nextAttempt;
+        if (attempts > 0 && next > now) {
+            if (!earliest_wait || next < *earliest_wait)
+                earliest_wait = next;
+            continue;
+        }
+
+        const bool better =
+            !best || attempts < best_attempts
+            || (attempts == best_attempts
+                && (next < best_next
+                    || (next == best_next && entry.first < best->first)));
+        if (better) {
+            best = &entry;
+            best_attempts = attempts;
+            best_next = next;
+        }
+    }
+
+    if (!best) {
+        if (earliest_wait) {
+            // Every peer still has attempts left, but all are waiting out the
+            // short client backoff.  Wake when the earliest one is due again.
+            arm_client_retry_timer(*earliest_wait);
+            return false;
+        }
+        report_exhausted();
+        return false;
+    }
+
+    current_candidate_ = std::make_pair(best->first, best->second);
+    ++client_retries_[best->first].attempts;
+    return true;
+}
+
+void
+OutboundConnectionManager::arm_client_retry_timer(
+    std::chrono::steady_clock::time_point when)
+{
+    if (stopped_)
+        return;
+
+    const uint64_t token = ++client_retry_timer_gen_;
+    client_retry_timer_.expires_at(when);
+    auto self = shared_from_this();
+    client_retry_timer_.async_wait(
+        [this, self, token](const boost::system::error_code& ec) {
+            on_client_retry_timer(token, ec);
+        });
+}
+
+void
+OutboundConnectionManager::cancel_client_retry_timer()
+{
+    ++client_retry_timer_gen_;
+    client_retry_timer_.cancel();
+}
+
+void
+OutboundConnectionManager::on_client_retry_timer(
+    uint64_t token,
+    const boost::system::error_code& ec)
+{
+    if (stopped_ || ec || token != client_retry_timer_gen_)
+        return;
+    try_next();
 }
 
 void
@@ -2346,6 +2497,19 @@ OutboundConnectionManager::fail_attempt(const std::string& reason)
 
     cancel_keepalive_timer();
 
+    cancel_client_retry_timer();
+
+    // Under the client retry policy, schedule this peer's next attempt after
+    // the short interactive backoff.  The failure is still recorded in the
+    // cache by record_attempt() when the attempt started.
+    if (client_retry_mode_ && current_candidate_) {
+        const auto it = client_retries_.find(current_candidate_->first);
+        if (it != client_retries_.end()) {
+            it->second.nextAttempt = std::chrono::steady_clock::now()
+                + client_retry_backoff_seconds(it->second.attempts);
+        }
+    }
+
     // Close the current socket and release our reference.  The caller may
     // still hold a shared_ptr in their handler; that reference will be the
     // last one to close the socket when they are done.
@@ -2461,6 +2625,7 @@ OutboundConnectionManager::report_failure(const std::string& reason)
     cancel_hello_timer();
     cancel_discovery_timer();
     cancel_keepalive_timer();
+    cancel_client_retry_timer();
 
     // Drop the socket (the placeholder try_next() re-created, or one that is
     // still open after a refused hello).
