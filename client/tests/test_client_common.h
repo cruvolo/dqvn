@@ -234,11 +234,13 @@ namespace dqvn_client_test
     // command reaches it instead of the network's real seeds.  `config_home` is
     // a config home directory (TempConfigHome::path() or TempKeyHome::path()).
     inline void
-    seed_loopback_peer(const std::string& config_home, uint16_t port)
+    seed_loopback_peer(const std::string& config_home, uint16_t port,
+                       const std::string& network_name = "test")
     {
         std::filesystem::create_directories(config_home + "/dqvn");
         std::ofstream cache(config_home + "/dqvn/peer-cache.json");
-        cache << "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
+        cache << "{ \"" << network_name
+              << "\": [ { \"address\": \"127.0.0.1\", \"port\": "
               << port << " } ] }\n";
     }
 
@@ -324,7 +326,8 @@ namespace dqvn_client_test
     greet_client(dqvn_test::TcpListener& listener,
                  dqvn::ComponentState& state,
                  uint16_t node_port,
-                 const dqvn::crypto::Ed25519KeyPair& node_key)
+                 const dqvn::crypto::Ed25519KeyPair& node_key,
+                 const std::string& network_name = "test")
     {
         using namespace dqvn;
 
@@ -339,7 +342,7 @@ namespace dqvn_client_test
         nh->publicKeyFingerprint = node_key.fingerprint_wire();
         nh->listeningOn.push_back("127.0.0.1:" + std::to_string(node_port));
         nh->networkParams = nlohmann::json::object();
-        nh->networkParams["name"] = "test";
+        nh->networkParams["name"] = network_name;
         nh->networkParams["bucketSize_min"] = 5;
         nh->networkParams["numBuckets"] = 3;
         // A nodeHello_v1 must carry at least one hash profile, and the client

@@ -71,6 +71,7 @@ enum class FakeReply
 {
     Ack,
     NackDuplicate,
+    Mixed,
     ErrorBadFormat,
     None,
 };
@@ -144,6 +145,7 @@ serve_submission_run_with_behavior(dqvn_test::TcpListener& listener,
     run.hello = hello;
     const std::string client_id = dqvn::Message::deserialize(hello).header().src;
 
+    int submission_index = 0;
     for (int i = 0; i < 16; ++i) {
         const std::optional<std::string> line = listener.try_recv_line(5000);
         if (!line)
@@ -155,18 +157,28 @@ serve_submission_run_with_behavior(dqvn_test::TcpListener& listener,
                 continue;
             const auto& sub =
                 static_cast<const dqvn::QsoSubmissionPayload&>(msg.payload());
-            if (behavior.reply == FakeReply::Ack) {
+            FakeReply reply = behavior.reply;
+            if (reply == FakeReply::Mixed) {
+                if (submission_index == 0)
+                    reply = FakeReply::Ack;
+                else if (submission_index == 1)
+                    reply = FakeReply::NackDuplicate;
+                else
+                    reply = FakeReply::ErrorBadFormat;
+            }
+            ++submission_index;
+            if (reply == FakeReply::Ack) {
                 listener.send_all(make_ack_frame(server_state, client_id,
                                                  msg.header().msgId, sub.matchHash,
                                                  "ACK", "Success", std::nullopt)
                                       .serialize());
-            } else if (behavior.reply == FakeReply::NackDuplicate) {
+            } else if (reply == FakeReply::NackDuplicate) {
                 listener.send_all(make_ack_frame(server_state, client_id,
                                                  msg.header().msgId, sub.matchHash,
                                                  "NACK", "Duplicate",
                                                  behavior.highest_revision)
                                       .serialize());
-            } else if (behavior.reply == FakeReply::ErrorBadFormat) {
+            } else if (reply == FakeReply::ErrorBadFormat) {
                 listener.send_all(make_error_frame(server_state, client_id,
                                                    msg.header().msgId,
                                                    dqvn::ERR_SUBMISSION_BAD_FORMAT,
@@ -413,6 +425,8 @@ class ClientSubmitSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNackLogsReasonAndHighestRevision);
     CPPUNIT_TEST(testErrorLogsErrorTypeAndDetail);
     CPPUNIT_TEST(testWaitTimesOutWithoutAck);
+    CPPUNIT_TEST(testWaitCompleteSummaryReportsAllAnswered);
+    CPPUNIT_TEST(testMixedAckSummaryCountsAllAnswers);
     CPPUNIT_TEST(testAckTimeoutOptionCanSetWaitAndRejectsZero);
     CPPUNIT_TEST(testCallsignKeyCommandBroadcastsKey);
     CPPUNIT_TEST(testCallsignKeyCommandGeneratesAndBroadcasts);
@@ -435,6 +449,8 @@ public:
     void testNackLogsReasonAndHighestRevision();
     void testErrorLogsErrorTypeAndDetail();
     void testWaitTimesOutWithoutAck();
+    void testWaitCompleteSummaryReportsAllAnswered();
+    void testMixedAckSummaryCountsAllAnswers();
     void testAckTimeoutOptionCanSetWaitAndRejectsZero();
     void testCallsignKeyCommandBroadcastsKey();
     void testCallsignKeyCommandGeneratesAndBroadcasts();
@@ -983,6 +999,88 @@ ClientSubmitSuite::testWaitTimesOutWithoutAck()
                            contains(r.out, "timed out after 1s waiting for acknowledgements"));
     CPPUNIT_ASSERT_MESSAGE("the timeout did not report the unanswered frames: " + r.out,
                            contains(r.out, "0 of 3 submission frame(s) answered"));
+}
+
+// When every submission frame has been answered, the wait reports the
+// complete summary and counts.
+void
+ClientSubmitSuite::testWaitCompleteSummaryReportsAllAnswered()
+{
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
+    const std::string fake_node_id = "N_fakenode";
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+
+    RunFrames run;
+    std::thread server(serve_submission_run,
+                       std::ref(listener),
+                       std::cref(fake_node_id),
+                       fake_port,
+                       std::cref(node_key),
+                       std::ref(run));
+
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    seed_loopback_peer(home.path(), fake_port);
+
+    std::vector<std::string> args = submission_args("K1ABC", "--trace");
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
+    server.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+    CPPUNIT_ASSERT_MESSAGE(
+        "the successful wait summary was not logged: " + r.out,
+        contains(r.out, "wait complete after 1s; all 3 submission frame(s) "
+                        "answered (3 ACK(s), 0 NACK(s), 0 error(s))"));
+}
+
+// A mix of ACK, NACK and error_v1 answers is correlated per frame and counted
+// in the complete summary.
+void
+ClientSubmitSuite::testMixedAckSummaryCountsAllAnswers()
+{
+    dqvn_test::TcpListener listener(AF_INET);
+    const uint16_t fake_port = listener.port();
+    const std::string fake_node_id = "N_fakenode";
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+
+    RunFrames run;
+    FakeNodeBehavior behavior;
+    behavior.reply = FakeReply::Mixed;
+    behavior.highest_revision = 4;
+    std::thread server(serve_submission_run_reply,
+                       std::ref(listener),
+                       std::cref(fake_node_id),
+                       fake_port,
+                       std::cref(node_key),
+                       std::ref(run),
+                       behavior);
+
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    seed_loopback_peer(home.path(), fake_port);
+
+    std::vector<std::string> args = submission_args("K1ABC", "--trace");
+    args.push_back("--config");
+    args.push_back(cfg.path());
+    const CommandResult r = run_client_in_config_home(home.path(), args);
+    server.join();
+
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+    CPPUNIT_ASSERT_MESSAGE("ACK line missing: " + r.out,
+                           contains(r.out, "submission: ACK from N_fakenode"));
+    CPPUNIT_ASSERT_MESSAGE("NACK line missing: " + r.out,
+                           contains(r.out, "submission: NACK from N_fakenode"));
+    CPPUNIT_ASSERT_MESSAGE("ERROR line missing: " + r.out,
+                           contains(r.out, "submission: ERROR from N_fakenode"));
+    CPPUNIT_ASSERT_MESSAGE(
+        "the mixed-answer summary was not logged: " + r.out,
+        contains(r.out, "wait complete after 1s; all 3 submission frame(s) "
+                        "answered (1 ACK(s), 1 NACK(s), 1 error(s))"));
 }
 
 // --ack-timeout sets the wait for one run and must be positive; --dry-run

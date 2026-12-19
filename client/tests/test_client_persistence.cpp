@@ -64,11 +64,14 @@ struct FakePlan
         AckAll,
         AckFirstOnly,
         NackDuplicateAll,
+        NackRefreshedAll,
+        NackRevisionNeededAll,
         UnknownAckAll,
         ErrorAll,
         None,
     };
     Mode mode = Mode::AckAll;
+    std::string network_name = "test";
     int highest_revision = 7;
     std::string error_detail = "matchHash is not 32 bytes";
     // When set, the server overwrites this record file with malformed JSON
@@ -123,7 +126,8 @@ serve_run(dqvn_test::TcpListener& listener,
           FakePlan plan)
 {
     dqvn::ComponentState server_state(fake_node_id);
-    const std::string hello = greet_client(listener, server_state, fake_port, node_key);
+    const std::string hello = greet_client(listener, server_state, fake_port,
+                                          node_key, plan.network_name);
     if (hello.empty())
         return;
     run.greeted.store(true);
@@ -177,6 +181,18 @@ serve_run(dqvn_test::TcpListener& listener,
                 listener.send_all(make_ack_frame(server_state, client_id,
                                                  msg.header().msgId, sub.matchHash,
                                                  "NACK", "Duplicate",
+                                                 plan.highest_revision)
+                                      .serialize());
+            } else if (plan.mode == FakePlan::Mode::NackRefreshedAll) {
+                listener.send_all(make_ack_frame(server_state, client_id,
+                                                 msg.header().msgId, sub.matchHash,
+                                                 "NACK", "Refreshed",
+                                                 plan.highest_revision)
+                                      .serialize());
+            } else if (plan.mode == FakePlan::Mode::NackRevisionNeededAll) {
+                listener.send_all(make_ack_frame(server_state, client_id,
+                                                 msg.header().msgId, sub.matchHash,
+                                                 "NACK", "Revision_needed",
                                                  plan.highest_revision)
                                       .serialize());
             } else if (plan.mode == FakePlan::Mode::UnknownAckAll) {
@@ -263,6 +279,37 @@ write_text(const fs::path& path, const std::string& text)
 }
 
 std::string
+two_network_config(const std::string& active_network)
+{
+    const std::string test_profile =
+        "    { \"name\": \"test\", \"defaultNodePort\": 16230,"
+        " \"bucketSize_min\": 5, \"numBuckets\": 3,\n"
+        "      \"hashProfiles\": [ { \"first_year\": 0, \"last_year\": 2026,"
+        " \"algorithm\": \"argon2id\",\n"
+        "        \"params\": { \"version\": \"1.3\", \"iterations\": 2,"
+        " \"memory_mib\": 512, \"parallelism\": 4,\n"
+        "                     \"salt\": \"" + std::string(kStandardSalt2026)
+        + "\" } } ] },\n";
+    const std::string dev_profile =
+        "    { \"name\": \"dev\", \"defaultNodePort\": 16220,"
+        " \"bucketSize_min\": 5, \"numBuckets\": 3,\n"
+        "      \"hashProfiles\": [ { \"first_year\": 0, \"last_year\": 2026,"
+        " \"algorithm\": \"argon2id\",\n"
+        "        \"params\": { \"version\": \"1.3\", \"iterations\": 2,"
+        " \"memory_mib\": 512, \"parallelism\": 4,\n"
+        "                     \"salt\": \"" + std::string(kStandardSalt2026)
+        + "\" } } ] }\n";
+    std::string s;
+    s += "{\n";
+    s += "  \"network\": \"" + active_network + "\",\n";
+    s += "  \"networks\": [\n";
+    s += test_profile;
+    s += dev_profile;
+    s += "  ]\n}\n";
+    return s;
+}
+
+std::string
 config_without_2026_profile()
 {
     std::string text = network_config(5, 3, kStandardSalt2026);
@@ -288,6 +335,8 @@ class ClientPersistenceSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testForceSendOverridesSkip);
     CPPUNIT_TEST(testDebugShowsQsoIdLookupAndDecision);
     CPPUNIT_TEST(testAckRecordWriteFailureExitsFailure);
+    CPPUNIT_TEST(testRefreshedAndRevisionNeededRecorded);
+    CPPUNIT_TEST(testDifferentNetworkKeepsSeparateRecord);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -301,6 +350,8 @@ public:
     void testForceSendOverridesSkip();
     void testDebugShowsQsoIdLookupAndDecision();
     void testAckRecordWriteFailureExitsFailure();
+    void testRefreshedAndRevisionNeededRecorded();
+    void testDifferentNetworkKeepsSeparateRecord();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(ClientPersistenceSuite);
@@ -942,4 +993,162 @@ ClientPersistenceSuite::testAckRecordWriteFailureExitsFailure()
                            contains(output, "cannot record"));
     CPPUNIT_ASSERT_MESSAGE("final record-failure line missing: " + output,
                            contains(output, "could not be updated completely"));
+}
+
+void
+ClientPersistenceSuite::testRefreshedAndRevisionNeededRecorded()
+{
+    const TempConfigFile cfg(network_config(5, 3, kStandardSalt2026));
+    const std::string id = expected_record_id();
+
+    // NACK/Refreshed records with highestRevision and counts as held.
+    {
+        dqvn_test::TcpListener listener(AF_INET);
+        const uint16_t fake_port = listener.port();
+        const std::string fake_node_id = "N_fakenode";
+        const dqvn::crypto::Ed25519KeyPair node_key =
+            dqvn::crypto::Ed25519KeyPair::generate();
+        RunFrames run;
+        FakePlan plan;
+        plan.mode = FakePlan::Mode::NackRefreshedAll;
+        plan.highest_revision = 7;
+        std::thread server(serve_run, std::ref(listener), std::cref(fake_node_id),
+                           fake_port, std::cref(node_key), std::ref(run), plan);
+        const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+        seed_loopback_peer(home.path(), fake_port);
+        const CommandResult r = run_client_in_config_home(
+            home.path(), submission_args(cfg.path()));
+        server.join();
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+
+        dqvn::QsoRecordStore store(default_store_root(home.path()).string());
+        const std::optional<dqvn::QsoRecord> loaded = store.load(id);
+        CPPUNIT_ASSERT(loaded.has_value());
+        const dqvn::SubmissionRevision& rev = loaded->revisions[0];
+        CPPUNIT_ASSERT(rev.acceptedAt.has_value());
+        for (const dqvn::SubmissionFrame& frame : rev.frames) {
+            CPPUNIT_ASSERT_EQUAL(std::size_t(1), frame.acks.size());
+            CPPUNIT_ASSERT_EQUAL(std::string("NACK"), frame.acks[0].state);
+            CPPUNIT_ASSERT_EQUAL(std::string("Refreshed"), frame.acks[0].status);
+            CPPUNIT_ASSERT(frame.acks[0].highestRevision.has_value());
+            CPPUNIT_ASSERT_EQUAL(7, *frame.acks[0].highestRevision);
+            CPPUNIT_ASSERT(dqvn::bucket_held(frame));
+        }
+        // A repeat is skipped.
+        dqvn_test::TcpListener quiet(AF_INET);
+        seed_loopback_peer(home.path(), quiet.port());
+        const CommandResult again = run_client_in_config_home(
+            home.path(), submission_args(cfg.path()));
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(again.err + again.out, 0, again.exit_code);
+        CPPUNIT_ASSERT(!quiet.accept_one(500));
+    }
+
+    // NACK/Revision_needed records highestRevision, is not held, and blocks
+    // same-revision resubmission with the required next revision.
+    {
+        dqvn_test::TcpListener listener(AF_INET);
+        const uint16_t fake_port = listener.port();
+        const std::string fake_node_id = "N_fakenode";
+        const dqvn::crypto::Ed25519KeyPair node_key =
+            dqvn::crypto::Ed25519KeyPair::generate();
+        RunFrames run;
+        FakePlan plan;
+        plan.mode = FakePlan::Mode::NackRevisionNeededAll;
+        plan.highest_revision = 7;
+        std::thread server(serve_run, std::ref(listener), std::cref(fake_node_id),
+                           fake_port, std::cref(node_key), std::ref(run), plan);
+        const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+        seed_loopback_peer(home.path(), fake_port);
+        const CommandResult r = run_client_in_config_home(
+            home.path(), submission_args(cfg.path()));
+        server.join();
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+
+        dqvn::QsoRecordStore store(default_store_root(home.path()).string());
+        const std::optional<dqvn::QsoRecord> loaded = store.load(id);
+        CPPUNIT_ASSERT(loaded.has_value());
+        const dqvn::SubmissionRevision& rev = loaded->revisions[0];
+        CPPUNIT_ASSERT(!rev.acceptedAt.has_value());
+        for (const dqvn::SubmissionFrame& frame : rev.frames) {
+            CPPUNIT_ASSERT_EQUAL(std::size_t(1), frame.acks.size());
+            CPPUNIT_ASSERT_EQUAL(std::string("NACK"), frame.acks[0].state);
+            CPPUNIT_ASSERT_EQUAL(std::string("Revision_needed"),
+                                 frame.acks[0].status);
+            CPPUNIT_ASSERT(frame.acks[0].highestRevision.has_value());
+            CPPUNIT_ASSERT_EQUAL(7, *frame.acks[0].highestRevision);
+            CPPUNIT_ASSERT(!dqvn::bucket_held(frame));
+            CPPUNIT_ASSERT(dqvn::bucket_revision_needed(frame));
+        }
+
+        dqvn_test::TcpListener quiet(AF_INET);
+        seed_loopback_peer(home.path(), quiet.port());
+        const CommandResult again = run_client_in_config_home(
+            home.path(), submission_args(cfg.path()));
+        CPPUNIT_ASSERT(again.exit_code != 0);
+        const std::string output = again.out + again.err;
+        CPPUNIT_ASSERT_MESSAGE("missing Revision_needed diagnostic: " + output,
+                               contains(output, "Revision_needed"));
+        CPPUNIT_ASSERT_MESSAGE("missing next revision diagnostic: " + output,
+                               contains(output, "revision 8 is required"));
+        CPPUNIT_ASSERT_MESSAGE("Revision_needed precondition dialed a node",
+                               !quiet.accept_one(500));
+    }
+}
+
+void
+ClientPersistenceSuite::testDifferentNetworkKeepsSeparateRecord()
+{
+    const TempKeyHome home("K1ABC", dqvn::crypto::Ed25519KeyPair::generate());
+    const TempConfigFile test_cfg(two_network_config("test"));
+    const TempConfigFile dev_cfg(two_network_config("dev"));
+    const std::string node_id = "N_fakenode";
+    const dqvn::crypto::Ed25519KeyPair node_key =
+        dqvn::crypto::Ed25519KeyPair::generate();
+
+    const std::string test_id = dqvn::qso_record_id(cli_qso(), "test");
+    const std::string dev_id = dqvn::qso_record_id(cli_qso(), "dev");
+    CPPUNIT_ASSERT(test_id != dev_id);
+
+    // First network: held record under the test network.
+    {
+        dqvn_test::TcpListener listener(AF_INET);
+        RunFrames run;
+        std::thread server(serve_run, std::ref(listener), std::cref(node_id),
+                           listener.port(), std::cref(node_key), std::ref(run),
+                           FakePlan());
+        seed_loopback_peer(home.path(), listener.port());
+        const CommandResult r = run_client_in_config_home(
+            home.path(), submission_args(test_cfg.path()));
+        server.join();
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+        CPPUNIT_ASSERT(run.greeted.load());
+    }
+
+    // Same QSO on dev is a different record: not skipped by the test ACK.
+    {
+        dqvn_test::TcpListener listener(AF_INET);
+        RunFrames run;
+        FakePlan plan;
+        plan.network_name = "dev";
+        std::thread server(serve_run, std::ref(listener), std::cref(node_id),
+                           listener.port(), std::cref(node_key), std::ref(run),
+                           plan);
+        seed_loopback_peer(home.path(), listener.port(), "dev");
+        const CommandResult r = run_client_in_config_home(
+            home.path(), submission_args(dev_cfg.path()));
+        server.join();
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err + r.out, 0, r.exit_code);
+        CPPUNIT_ASSERT(run.greeted.load());
+        CPPUNIT_ASSERT_EQUAL(std::size_t(3), run.of_type("qsoSubmission_v1").size());
+    }
+
+    dqvn::QsoRecordStore store(default_store_root(home.path()).string());
+    const std::optional<dqvn::QsoRecord> test_record = store.load(test_id);
+    const std::optional<dqvn::QsoRecord> dev_record = store.load(dev_id);
+    CPPUNIT_ASSERT(test_record.has_value());
+    CPPUNIT_ASSERT(dev_record.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("test"), test_record->qso.network);
+    CPPUNIT_ASSERT_EQUAL(std::string("dev"), dev_record->qso.network);
+    CPPUNIT_ASSERT_EQUAL(1, test_record->revisions[0].frames[0].attempts);
+    CPPUNIT_ASSERT_EQUAL(1, dev_record->revisions[0].frames[0].attempts);
 }
