@@ -501,6 +501,165 @@ namespace
         return dqvn::Platform::instance().request_control(
             submissions_dir, request.dump(), 5000);
     }
+
+    // --- T34 two-node helper functions ---
+
+    bool
+    query_store_info(const std::string& submissions_dir,
+                     std::string& root,
+                     uint64_t& records)
+    {
+        try {
+            const nlohmann::json reply = nlohmann::json::parse(
+                control_call(submissions_dir, "info"));
+            if (!reply.at("ok").get<bool>())
+                return false;
+            const nlohmann::json& result = reply.at("result");
+            root = result.at("root").get<std::string>();
+            records = result.at("records").get<uint64_t>();
+            return true;
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+
+    // Poll both nodes through the control channel (pumping their capture pipes
+    // each round so debug output cannot block a large sync) until they report
+    // the same root and the expected record counts, or timeout_ms elapses.
+    bool
+    wait_for_converged(NodeProcess& proc_a,
+                       const std::string& dir_a,
+                       NodeProcess& proc_b,
+                       const std::string& dir_b,
+                       uint64_t expected_records,
+                       int timeout_ms)
+    {
+        const auto deadline = std::chrono::steady_clock::now()
+            + std::chrono::milliseconds(timeout_ms);
+        while (std::chrono::steady_clock::now() < deadline) {
+            proc_a.pump(25);
+            proc_b.pump(25);
+            std::string root_a;
+            std::string root_b;
+            uint64_t records_a = 0;
+            uint64_t records_b = 0;
+            if (query_store_info(dir_a, root_a, records_a)
+                && query_store_info(dir_b, root_b, records_b)
+                && root_a == root_b
+                && records_a == expected_records
+                && records_b == expected_records) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void
+    write_peer_cache_pointing_at(const TempConfigHome& home, uint16_t port)
+    {
+        std::filesystem::create_directories(home.path() + "/dqvn");
+        write_file(home.path() + "/dqvn/peer-cache.json",
+                   "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
+                       + std::to_string(port) + " } ] }\n");
+    }
+
+    NodeProcess
+    start_node_on_port(const TempConfigHome& home,
+                       const std::string& config_path,
+                       uint16_t port)
+    {
+        NodeProcess proc = spawn_node_with_config_home(
+            {"--config", config_path, "--foreground", "--logstderr", "--debug",
+             "--no-discovery", "--listenPort", std::to_string(port)},
+            home.path());
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            " port " + std::to_string(port), 3000));
+        return proc;
+    }
+
+    std::vector<dqvn::Entry>
+    entries_in_range(uint16_t start_bucket, std::size_t count)
+    {
+        std::vector<dqvn::Entry> entries;
+        entries.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            entries.push_back(entry_in_bucket(
+                static_cast<uint16_t>(start_bucket + i),
+                static_cast<uint8_t>((i % 250) + 1)));
+        }
+        return entries;
+    }
+
+    std::vector<dqvn::Entry>
+    entries_clustered(uint16_t start_bucket,
+                      std::size_t bucket_count,
+                      std::size_t per_bucket)
+    {
+        std::vector<dqvn::Entry> entries;
+        entries.reserve(bucket_count * per_bucket);
+        for (std::size_t b = 0; b < bucket_count; ++b) {
+            const uint16_t bucket = static_cast<uint16_t>(start_bucket + b);
+            for (std::size_t i = 0; i < per_bucket; ++i) {
+                entries.push_back(entry_in_bucket(
+                    bucket, static_cast<uint8_t>(i + 1)));
+            }
+        }
+        return entries;
+    }
+
+    std::size_t
+    count_substring(const std::string& text, const std::string& needle)
+    {
+        std::size_t count = 0;
+        for (std::size_t pos = text.find(needle); pos != std::string::npos;
+             pos = text.find(needle, pos + needle.size())) {
+            ++count;
+        }
+        return count;
+    }
+
+    // Entry lines in one bucket file: every complete line after the header.
+    std::size_t
+    bucket_entry_lines(const std::string& path)
+    {
+        const std::string text = read_file(path);
+        if (text.empty())
+            return 0;
+        const std::size_t newlines =
+            static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n'));
+        return newlines > 0 ? newlines - 1 : 0;
+    }
+
+    std::size_t
+    total_entry_lines(const std::string& store_root,
+                      uint16_t start_bucket,
+                      std::size_t count)
+    {
+        std::size_t total = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            const uint16_t bucket = static_cast<uint16_t>(start_bucket + i);
+            total += bucket_entry_lines(dqvn::HashTree::bucket_file_path(
+                store_root, bucket));
+        }
+        return total;
+    }
+
+    dqvn::Entry
+    later_copy_of(const dqvn::Entry& earlier,
+                  std::uint64_t issued_at,
+                  const std::string& msg_id)
+    {
+        dqvn::Entry later = earlier;
+        later.signed_core = signed_core_of(
+            submission_payload(earlier.match_hash,
+                               earlier.keypart,
+                               earlier.key_fingerprint,
+                               earlier.signature,
+                               earlier.revision),
+            issued_at,
+            msg_id);
+        return later;
+    }
 }
 
 class NodeSyncSuite : public CppUnit::TestFixture
@@ -1390,6 +1549,268 @@ NodeSyncDriverSuite::testTwoNodesConverge()
         dqvn::HashTree::bucket_file_path(
             home_a.path() + "/submissions", bucket_b),
         entry_b.match_hash.to_hex(), 10000));
+
+    proc_b.stop(2000);
+    proc_a.stop(2000);
+}
+
+
+class NodeSyncT34Suite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(NodeSyncT34Suite);
+    CPPUNIT_TEST(testLargeNewNodeSync);
+    CPPUNIT_TEST(testLargeMutualSync);
+    CPPUNIT_TEST(testRestartDoesNotDuplicateRecords);
+    CPPUNIT_TEST(testLostRecordRestoredOnNextPass);
+    CPPUNIT_TEST(testDifferenceLocalizedToOneSubtree);
+    CPPUNIT_TEST(testSameIdMergeKeepsGreaterIssuedAt);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testLargeNewNodeSync();
+    void testLargeMutualSync();
+    void testRestartDoesNotDuplicateRecords();
+    void testLostRecordRestoredOnNextPass();
+    void testDifferenceLocalizedToOneSubtree();
+    void testSameIdMergeKeepsGreaterIssuedAt();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(NodeSyncT34Suite);
+
+// T34: node B starts empty, connects to A, and ends with exactly A's records
+// and root.  The source is a large multi-record store spread across many
+// contiguous buckets, and B's syncMaxRecords forces the fetch into several
+// cursor pages.
+void
+NodeSyncT34Suite::testLargeNewNodeSync()
+{
+    const uint16_t port_b = pick_free_port();
+    TempConfigHome home_a;
+    TempConfigHome home_b;
+    const std::string config_a = write_sync_config(home_a, 250, 20000, 512);
+    const std::string config_b = write_sync_config(home_b, 8, 20000, 512);
+    const uint16_t start_bucket = 0x4000;
+    const std::size_t count = 96;
+    const std::vector<dqvn::Entry> entries = entries_in_range(start_bucket, count);
+    prepare_store(home_a, config_a, entries, false);
+    prepare_store(home_b, config_b, {}, false);
+    write_peer_cache_pointing_at(home_b, kTestPort);
+
+    NodeProcess proc_a = start_node(home_a, config_a);
+    NodeProcess proc_b = start_node_on_port(home_b, config_b, port_b);
+    const std::string dir_a = home_a.path() + "/submissions";
+    const std::string dir_b = home_b.path() + "/submissions";
+    CPPUNIT_ASSERT_MESSAGE("new node did not converge on A's records and root",
+                           wait_for_converged(proc_a, dir_a, proc_b, dir_b,
+                                              count, 20000));
+    CPPUNIT_ASSERT_EQUAL(count, total_entry_lines(dir_b, start_bucket, count));
+
+    proc_b.stop(2000);
+    proc_a.stop(2000);
+}
+
+// T34: the two pre-populated stores model nodes that accepted different
+// submissions while partitioned and then reconnect.  Each holds 96 distinct
+// records across four buckets in its own bucket range; both converge on the
+// 192-record union and one root.
+void
+NodeSyncT34Suite::testLargeMutualSync()
+{
+    const uint16_t port_b = pick_free_port();
+    TempConfigHome home_a;
+    TempConfigHome home_b;
+    const std::string config_a = write_sync_config(home_a, 8, 20000, 512);
+    const std::string config_b = write_sync_config(home_b, 8, 20000, 512);
+    const uint16_t start_a = 0x5000;
+    const uint16_t start_b = 0x6000;
+    const std::size_t buckets_each = 4;
+    const std::size_t per_bucket = 24;
+    const std::size_t each = buckets_each * per_bucket;
+    const std::vector<dqvn::Entry> entries_a =
+        entries_clustered(start_a, buckets_each, per_bucket);
+    const std::vector<dqvn::Entry> entries_b =
+        entries_clustered(start_b, buckets_each, per_bucket);
+    prepare_store(home_a, config_a, entries_a, false);
+    prepare_store(home_b, config_b, entries_b, false);
+    write_peer_cache_pointing_at(home_b, kTestPort);
+
+    NodeProcess proc_a = start_node(home_a, config_a);
+    NodeProcess proc_b = start_node_on_port(home_b, config_b, port_b);
+    const std::string dir_a = home_a.path() + "/submissions";
+    const std::string dir_b = home_b.path() + "/submissions";
+    const std::size_t total = each * 2;
+    CPPUNIT_ASSERT_MESSAGE("partitioned nodes did not converge on the union",
+                           wait_for_converged(proc_a, dir_a, proc_b, dir_b,
+                                              total, 30000));
+    CPPUNIT_ASSERT_EQUAL(each, total_entry_lines(dir_a, start_a, buckets_each));
+    CPPUNIT_ASSERT_EQUAL(each, total_entry_lines(dir_a, start_b, buckets_each));
+    CPPUNIT_ASSERT_EQUAL(each, total_entry_lines(dir_b, start_a, buckets_each));
+    CPPUNIT_ASSERT_EQUAL(each, total_entry_lines(dir_b, start_b, buckets_each));
+
+    proc_b.stop(2000);
+    proc_a.stop(2000);
+}
+
+// T34: after B has synced A's records, stopping and restarting B reconnects and
+// finds equal roots, without duplicating any stored line.
+void
+NodeSyncT34Suite::testRestartDoesNotDuplicateRecords()
+{
+    const uint16_t port_b = pick_free_port();
+    TempConfigHome home_a;
+    TempConfigHome home_b;
+    const std::string config_a = write_sync_config(home_a, 16, 20000, 512);
+    const std::string config_b = write_sync_config(home_b, 16, 20000, 512);
+    const uint16_t start_bucket = 0x4800;
+    const std::size_t count = 32;
+    const std::vector<dqvn::Entry> entries = entries_in_range(start_bucket, count);
+    prepare_store(home_a, config_a, entries, false);
+    prepare_store(home_b, config_b, {}, false);
+    write_peer_cache_pointing_at(home_b, kTestPort);
+
+    NodeProcess proc_a = start_node(home_a, config_a);
+    const std::string dir_a = home_a.path() + "/submissions";
+    const std::string dir_b = home_b.path() + "/submissions";
+    {
+        NodeProcess proc_b = start_node_on_port(home_b, config_b, port_b);
+        CPPUNIT_ASSERT(wait_for_converged(proc_a, dir_a, proc_b, dir_b,
+                                          count, 20000));
+        proc_b.stop(2000);
+    }
+    CPPUNIT_ASSERT_EQUAL(count, total_entry_lines(dir_b, start_bucket, count));
+
+    NodeProcess proc_b2 = start_node_on_port(home_b, config_b, port_b);
+    CPPUNIT_ASSERT(wait_for_converged(proc_a, dir_a, proc_b2, dir_b,
+                                      count, 20000));
+    CPPUNIT_ASSERT_EQUAL(count, total_entry_lines(dir_b, start_bucket, count));
+
+    proc_b2.stop(2000);
+    proc_a.stop(2000);
+}
+
+// T34: a record lost from B's bucket file while B is stopped is repaired by
+// the next sync pass after B restarts and reconnects to A.
+void
+NodeSyncT34Suite::testLostRecordRestoredOnNextPass()
+{
+    const uint16_t port_b = pick_free_port();
+    TempConfigHome home_a;
+    TempConfigHome home_b;
+    const std::string config_a = write_sync_config(home_a, 8, 20000, 512);
+    const std::string config_b = write_sync_config(home_b, 8, 20000, 512);
+    const uint16_t start_bucket = 0x4900;
+    const std::size_t count = 20;
+    const std::vector<dqvn::Entry> entries = entries_in_range(start_bucket, count);
+    prepare_store(home_a, config_a, entries, false);
+    prepare_store(home_b, config_b, {}, false);
+    write_peer_cache_pointing_at(home_b, kTestPort);
+
+    NodeProcess proc_a = start_node(home_a, config_a);
+    const std::string dir_a = home_a.path() + "/submissions";
+    const std::string dir_b = home_b.path() + "/submissions";
+    {
+        NodeProcess proc_b = start_node_on_port(home_b, config_b, port_b);
+        CPPUNIT_ASSERT(wait_for_converged(proc_a, dir_a, proc_b, dir_b,
+                                          count, 20000));
+        proc_b.stop(2000);
+    }
+
+    // Simulate loss of one bucket's record by cutting its file back to the
+    // header line.  On the next open the store rescans the shorter bucket and
+    // recomputes its leaf as empty.
+    const std::size_t lost_index = 7;
+    const uint16_t lost_bucket = static_cast<uint16_t>(start_bucket + lost_index);
+    const std::string lost_path = dqvn::HashTree::bucket_file_path(
+        dir_b, lost_bucket);
+    const std::string before = read_file(lost_path);
+    const std::size_t header_end = before.find('\n');
+    CPPUNIT_ASSERT(header_end != std::string::npos);
+    write_file(lost_path, before.substr(0, header_end + 1));
+    CPPUNIT_ASSERT_EQUAL(std::size_t(0), bucket_entry_lines(lost_path));
+
+    NodeProcess proc_b2 = start_node_on_port(home_b, config_b, port_b);
+    CPPUNIT_ASSERT_MESSAGE("lost record was not restored by sync",
+                           wait_for_converged(proc_a, dir_a, proc_b2, dir_b,
+                                              count, 20000));
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), bucket_entry_lines(lost_path));
+    CPPUNIT_ASSERT(read_file(lost_path).find(entries[lost_index].match_hash.to_hex())
+                   != std::string::npos);
+
+    proc_b2.stop(2000);
+    proc_a.stop(2000);
+}
+
+// T34: a one-record difference in a 100-record store is found by descending
+// only the subtree that contains it, not by walking the rest of the store.
+void
+NodeSyncT34Suite::testDifferenceLocalizedToOneSubtree()
+{
+    const uint16_t port_b = pick_free_port();
+    TempConfigHome home_a;
+    TempConfigHome home_b;
+    const std::string config_a = write_sync_config(home_a, 250, 20000, 512);
+    const std::string config_b = write_sync_config(home_b, 250, 20000, 512);
+    const uint16_t start_bucket = 0x4100;
+    const std::size_t count = 100;
+    const std::vector<dqvn::Entry> entries = entries_in_range(start_bucket, count);
+    std::vector<dqvn::Entry> missing_one = entries;
+    missing_one.erase(missing_one.begin() + 50);
+    prepare_store(home_a, config_a, entries, false);
+    prepare_store(home_b, config_b, missing_one, false);
+    write_peer_cache_pointing_at(home_b, kTestPort);
+
+    NodeProcess proc_a = start_node(home_a, config_a);
+    NodeProcess proc_b = start_node_on_port(home_b, config_b, port_b);
+    const std::string dir_a = home_a.path() + "/submissions";
+    const std::string dir_b = home_b.path() + "/submissions";
+    CPPUNIT_ASSERT(wait_for_converged(proc_a, dir_a, proc_b, dir_b,
+                                      count, 20000));
+    proc_b.stop(2000);
+    proc_a.stop(2000);
+
+    // Each pass descends the single differing path: one compare at the root and
+    // two child compares for each of the 16 levels, so about 33 compares per
+    // side.  A walk over the 100 records would be far larger.
+    const std::size_t compares_a = count_substring(proc_a.err(), "sending compare");
+    const std::size_t compares_b = count_substring(proc_b.err(), "sending compare");
+    CPPUNIT_ASSERT_MESSAGE("localized sync sent no compare requests",
+                           compares_a + compares_b > 0);
+    CPPUNIT_ASSERT_MESSAGE(
+        "a one-record difference walked too much of the tree: "
+            + std::to_string(compares_a) + " + " + std::to_string(compares_b),
+        compares_a + compares_b <= 100);
+}
+
+// T34: two nodes holding the same entry id with different issuedAt values
+// merge to the greater issuedAt and converge on that copy's root.
+void
+NodeSyncT34Suite::testSameIdMergeKeepsGreaterIssuedAt()
+{
+    const uint16_t port_b = pick_free_port();
+    TempConfigHome home_a;
+    TempConfigHome home_b;
+    const std::string config_a = write_sync_config(home_a, 250, 20000, 512);
+    const std::string config_b = write_sync_config(home_b, 250, 20000, 512);
+    const uint16_t bucket = 0x2a00;
+    const dqvn::Entry earlier = entry_in_bucket(bucket, 5, kIssuedAt);
+    const dqvn::Entry later = later_copy_of(earlier, kIssuedAt + 100,
+                                            "msg-merge-later");
+    prepare_store(home_a, config_a, {earlier}, false);
+    prepare_store(home_b, config_b, {later}, false);
+    write_peer_cache_pointing_at(home_b, kTestPort);
+
+    NodeProcess proc_a = start_node(home_a, config_a);
+    NodeProcess proc_b = start_node_on_port(home_b, config_b, port_b);
+    const std::string dir_a = home_a.path() + "/submissions";
+    const std::string dir_b = home_b.path() + "/submissions";
+    CPPUNIT_ASSERT(wait_for_converged(proc_a, dir_a, proc_b, dir_b, 1, 20000));
+
+    for (const std::string& root : {dir_a, dir_b}) {
+        const std::string path = dqvn::HashTree::bucket_file_path(root, bucket);
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), bucket_entry_lines(path));
+        const std::string file = read_file(path);
+        CPPUNIT_ASSERT(file.find("msg-merge-later") != std::string::npos);
+    }
 
     proc_b.stop(2000);
     proc_a.stop(2000);
