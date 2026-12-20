@@ -409,6 +409,55 @@ dry_run_match_hashes(const std::string& home,
     return hashes;
 }
 
+// A loopback listener that accepts every connection and closes it at once, so
+// the client's attempt fails immediately after the TCP connect (on the hello
+// read) rather than at connect.  A refused loopback connect is immediate on
+// POSIX but takes over a second per attempt on Windows while the stack
+// retransmits the SYN, which would swamp the retry-backoff timing a test
+// measures.  The serving thread is stopped and joined on destruction, so an
+// assertion failure cannot leave a joinable thread behind (std::terminate) or
+// block the join waiting for connections that never come.
+class ImmediateCloseServer
+{
+public:
+    ImmediateCloseServer()
+        : listener_(AF_INET)
+    {
+        thread_ = std::thread(&ImmediateCloseServer::serve, this);
+    }
+
+    ~ImmediateCloseServer()
+    {
+        stop_.store(true);
+        if (thread_.joinable())
+            thread_.join();
+    }
+
+    ImmediateCloseServer(const ImmediateCloseServer&) = delete;
+    ImmediateCloseServer& operator=(const ImmediateCloseServer&) = delete;
+
+    uint16_t
+    port() const
+    {
+        return listener_.port();
+    }
+
+private:
+    void
+    serve()
+    {
+        while (!stop_.load()) {
+            if (listener_.accept_one(20))
+                listener_.close_connection();
+        }
+    }
+
+    // Declared before the thread that uses them, so they outlive it.
+    dqvn_test::TcpListener listener_;
+    std::atomic<bool> stop_{false};
+    std::thread thread_;
+};
+
 } // namespace
 
 // Suite for the frames the client sends when it submits a QSO.
@@ -1217,16 +1266,13 @@ ClientSubmitSuite::testCallsignKeyCommandGeneratesAndBroadcasts()
 void
 ClientSubmitSuite::testCallsignKeySendAttemptsEveryPeerOnEachRun()
 {
-    // Reserve four distinct loopback ports and release them together, so every
-    // peer refuses the connection immediately.
+    // Four distinct loopback listeners that close every accepted connection
+    // immediately, so every attempt fails quickly on any platform.
+    std::vector<std::unique_ptr<ImmediateCloseServer>> servers;
     std::vector<uint16_t> ports;
-    {
-        std::vector<std::unique_ptr<dqvn_test::TcpListener>> listeners;
-        for (int i = 0; i < 4; ++i) {
-            listeners.push_back(
-                std::make_unique<dqvn_test::TcpListener>(AF_INET));
-            ports.push_back(listeners.back()->port());
-        }
+    for (int i = 0; i < 4; ++i) {
+        servers.push_back(std::make_unique<ImmediateCloseServer>());
+        ports.push_back(servers.back()->port());
     }
 
     // Persisted retry state from the node's point of view: a future nextRetryAt
