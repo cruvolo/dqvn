@@ -13,9 +13,10 @@
 // and the dqnv/ policy directory when it exists.  It deliberately leaves out
 // runtime and derived files that are not part of the snapshot: journal.dqvn
 // (empty after the quiesce checkpoint), tmp/, writer.lock and control.sock.
-// The destination is built as a store layout -- root, buckets/, tmp/ and an
-// empty writer.lock -- and is locked while it is written so a node cannot start
-// on a half-written export.
+// While the copy runs, the destination is built as a store layout -- root,
+// buckets/, tmp/ and an empty writer.lock -- and locked so a node cannot start
+// on a half-written export; the lock is released and both tmp/ and writer.lock
+// are removed before copy_snapshot() returns on success.
 //
 // Every file is copied through PlatformFile, the same handle the store uses:
 // the source open refuses symbolic links, and the destination open creates

@@ -165,6 +165,28 @@ namespace dqvn::node
             }
         }
 
+        // Remove the destination's runtime files after the copy and its lock
+        // release.  The writer.lock and tmp/ are created to guard the
+        // half-written snapshot while it is built, but they are not part of a
+        // snapshot (22.1, 7.3), so the completed destination must not keep them.
+        void
+        remove_destination_runtime_files(const std::filesystem::path& dest)
+        {
+            std::error_code ec;
+            const std::filesystem::path lock_path = dest / "writer.lock";
+            std::filesystem::remove(lock_path, ec);
+            if (ec) {
+                throw std::runtime_error("StoreSnapshot: cannot remove " + lock_path.string()
+                                         + ": " + ec.message());
+            }
+            const std::filesystem::path tmp_dir = dest / "tmp";
+            std::filesystem::remove(tmp_dir, ec);
+            if (ec) {
+                throw std::runtime_error("StoreSnapshot: cannot remove " + tmp_dir.string()
+                                         + ": " + ec.message());
+            }
+        }
+
         // Copy one optional file at the root of the store (meta.dqvn,
         // nodes.dqvn).  Absence is allowed -- a raw node root or a bucket-only
         // backup is rebuilt from its bucket files -- but a symbolic link is
@@ -280,6 +302,8 @@ namespace dqvn::node
             if (path_exists(source / "dqnv")) {
                 copy_directory_tree(source / "dqnv", dest / "dqnv", result);
             }
+            dest_lock.reset();
+            remove_destination_runtime_files(dest);
         } catch (...) {
             dest_lock.reset();
             if (dest_was_created) {
@@ -288,7 +312,6 @@ namespace dqvn::node
             }
             throw;
         }
-        dest_lock.reset();
 
         dqvn::Log::info() << "StoreSnapshot: copied " << result.files << " files, "
                           << result.bytes << " bytes from " << source_root << " to " << dest_root;

@@ -2499,7 +2499,8 @@ Quiescing for `store-export` uses the same channel:
   leaving out the runtime files (`journal.dqvn`, `tmp/`, `writer.lock`, `control.sock`).  It
   holds the source root's `writer.lock` while it does, so a second node cannot start on the
   same root and a racing `resume` fails until the copy finishes; the destination's
-  `writer.lock` is held for the copy itself.  On success the tool sends `resume`, and prints
+  `writer.lock` is held for the copy itself and removed, with the destination's `tmp/`, when
+  the copy completes.  On success the tool sends `resume`, and prints
   one JSON line with the destination path and the files and bytes copied; on a copy failure
   it resumes the store before reporting the error.  Without PATH, `export` is the bare quiesce
   handshake and `resume` starts the store again.

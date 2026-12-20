@@ -27,6 +27,7 @@
 
 #include "test_node_common.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -877,6 +878,18 @@ public:
                                                / "f.dqvn"));
         CPPUNIT_ASSERT(!std::filesystem::exists(snapshot / "journal.dqvn"));
         CPPUNIT_ASSERT(!std::filesystem::exists(snapshot / "control.sock"));
+        CPPUNIT_ASSERT_MESSAGE("the export snapshot must not keep tmp/",
+                               !std::filesystem::exists(snapshot / "tmp"));
+        CPPUNIT_ASSERT_MESSAGE("the export snapshot must not keep writer.lock",
+                               !std::filesystem::exists(snapshot / "writer.lock"));
+        std::vector<std::string> root_entries;
+        for (const auto& entry : std::filesystem::directory_iterator(snapshot))
+            root_entries.push_back(entry.path().filename().string());
+        std::sort(root_entries.begin(), root_entries.end());
+        CPPUNIT_ASSERT_EQUAL(3, static_cast<int>(root_entries.size()));
+        CPPUNIT_ASSERT_EQUAL(std::string("buckets"), root_entries[0]);
+        CPPUNIT_ASSERT_EQUAL(std::string("meta.dqvn"), root_entries[1]);
+        CPPUNIT_ASSERT_EQUAL(std::string("nodes.dqvn"), root_entries[2]);
 
         // The copied root opens as a store and holds the committed record.
         const dqvn::config::Config cfg(config_path);
