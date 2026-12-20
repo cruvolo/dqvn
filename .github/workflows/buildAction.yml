@@ -41,16 +41,16 @@ jobs:
 #            artifact-name: libdqvn-macos-intel-debug.dylib
 #            artifact-path: lib/src/out/debug-macos/libdqvn.dylib
 #            shell: bash
-          - name: macos-arm64 # this is the fastest
-            runner: macos-26
-            artifact-name: libdqvn-macos-arm64-debug.dylib
-            artifact-path: lib/src/out/debug-macos/libdqvn.dylib
-            shell: bash
-#          - name: windows-win64
-#            runner: windows-2022
-#            artifact-name: libdqvn-win64-amd64-debug.dll
-#            artifact-path: lib/src/out/debug-windows/libdqvn.dll
-#            shell: msys2 {0}
+#          - name: macos-arm64 # this is the fastest
+#            runner: macos-26
+#            artifact-name: libdqvn-macos-arm64-debug.dylib
+#            artifact-path: lib/src/out/debug-macos/libdqvn.dylib
+#            shell: bash
+          - name: windows-win64
+            runner: windows-2022
+            artifact-name: libdqvn-win64-amd64-debug.dll
+            artifact-path: lib/src/out/debug-windows/libdqvn.dll
+            shell: msys2 {0}
       steps:
       - name: checkout
         uses: actions/checkout@v6
@@ -112,26 +112,26 @@ jobs:
       # the fault with a stack.  Enabled only for manual runs because it slows
       # allocation by 10-50x.  The hosted runner is discarded after the job, so
       # there is no disable step.
-      - name: enable full page heap
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          # These are the registry values that
-          # `gflags /p /enable <exe> /full` writes: GlobalFlag is
-          # FLG_HEAP_PAGE_ALLOCS (0x02000000) and PageHeapFlags is 0x3 (full
-          # page heap).  -Force makes the step idempotent.
-          $ifeo = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options'
-          $exes = @(
-            'dqvn-lib-test.exe',
-            'dqvn-client-test.exe',
-            'dqvn-node-test.exe'
-          )
-          foreach ($exe in $exes) {
-            $key = Join-Path $ifeo $exe
-            New-Item -Path $key -Force | Out-Null
-            New-ItemProperty -Path $key -Name GlobalFlag -PropertyType DWord -Value 0x02000000 -Force | Out-Null
-            New-ItemProperty -Path $key -Name PageHeapFlags -PropertyType String -Value '0x3' -Force | Out-Null
-          }
+#      - name: enable full page heap
+#        if: runner.os == 'Windows'
+#        shell: pwsh
+#        run: |
+#          # These are the registry values that
+#          # `gflags /p /enable <exe> /full` writes: GlobalFlag is
+#          # FLG_HEAP_PAGE_ALLOCS (0x02000000) and PageHeapFlags is 0x3 (full
+#          # page heap).  -Force makes the step idempotent.
+#          $ifeo = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options'
+#          $exes = @(
+#            'dqvn-lib-test.exe',
+#            'dqvn-client-test.exe',
+#            'dqvn-node-test.exe'
+#          )
+#          foreach ($exe in $exes) {
+#            $key = Join-Path $ifeo $exe
+#            New-Item -Path $key -Force | Out-Null
+#            New-ItemProperty -Path $key -Name GlobalFlag -PropertyType DWord -Value 0x02000000 -Force | Out-Null
+#            New-ItemProperty -Path $key -Name PageHeapFlags -PropertyType String -Value '0x3' -Force | Out-Null
+#          }
       - name: make test
         run: make test
 #      - name: libdqvn upload
