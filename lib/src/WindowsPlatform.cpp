@@ -531,6 +531,12 @@ namespace dqvn
         }
     }
 
+    bool
+    WindowsPlatform::directory_rename_requires_closed_files() const
+    {
+        return true;
+    }
+
     // Windows has no directory fsync.  The equivalent guarantee comes from
     // rename_file(), whose MOVEFILE_WRITE_THROUGH flushes the directory entry
     // change; a file creation without it is not made durable here, which the

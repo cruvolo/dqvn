@@ -494,6 +494,12 @@ namespace dqvn
         }
     }
 
+    bool
+    PosixPlatform::directory_rename_requires_closed_files() const
+    {
+        return false;
+    }
+
     // A directory is an inode like any other, so fsync() on a descriptor
     // opened on it flushes the entries created, removed, or renamed in it.
     // O_DIRECTORY makes an open of a non-directory fail rather than sync an

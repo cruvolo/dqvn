@@ -369,6 +369,23 @@ namespace
                 throw std::runtime_error("cannot lock the staged root " + staging);
             }
 
+            // On Windows an open file inside a directory blocks renaming the
+            // directory itself, and the two locks just taken are handles on
+            // writer.lock inside the roots being swapped.  Release them across
+            // the renames; below, the new destination's lock is taken again so
+            // it is held for the rest of the restore.  POSIX renames a
+            // directory independently of open files, so there the locks stay
+            // held throughout.
+            const bool release_locks = platform.directory_rename_requires_closed_files();
+            if (release_locks && staging_lock) {
+                staging_lock->unlock();
+                staging_lock.reset();
+            }
+            if (release_locks && dest_lock) {
+                dest_lock->unlock();
+                dest_lock.reset();
+            }
+
             if (dest_exists) {
                 backup = unique_sibling(dest_path, ".restore-old-");
                 std::error_code rename_error;
@@ -392,7 +409,22 @@ namespace
                 staging.clear();
             }
 
-            staging_lock->unlock();
+            if (!staging_lock) {
+                // The staged root is now the destination; take its writer.lock
+                // again so a node cannot open the restored root while the old
+                // root is being removed.  Another process winning the lock in
+                // the moment it was released is only possible if a node was
+                // started against a restore in progress; say so and finish the
+                // cleanup with the lock left to that process.
+                staging_lock = platform.open_for_append(dest + "/writer.lock", false);
+                if (!staging_lock->try_lock()) {
+                    Log::warn() << "dqvn-node-store: restored " << dest
+                                << " but another process holds its writer.lock";
+                    staging_lock.reset();
+                }
+            }
+            if (staging_lock)
+                staging_lock->unlock();
             staging_lock.reset();
             dest_lock.reset();
             if (!backup.empty()) {

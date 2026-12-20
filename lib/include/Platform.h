@@ -262,6 +262,16 @@ namespace dqvn
         virtual void rename_file(const std::string& source,
                                  const std::string& destination) const = 0;
 
+        // Whether renaming a directory requires every file inside it to be
+        // closed first.  POSIX ::rename() only changes the directory entry, so
+        // open files inside it do not block the rename and this is false.
+        // Windows MoveFileEx() on a directory fails with ERROR_ACCESS_DENIED
+        // while a handle to a file inside it is open, so this is true there:
+        // a caller that holds a handle inside a directory it is about to
+        // rename (store restore holds writer.lock inside the root it swaps)
+        // must release it around the rename.
+        virtual bool directory_rename_requires_closed_files() const = 0;
+
         // Flush the directory `path`'s entries to stable storage, so that a
         // rename or a file creation in it survives a power loss.  This pairs
         // with rename_file(): the checkpoint renames nodes.tmp over

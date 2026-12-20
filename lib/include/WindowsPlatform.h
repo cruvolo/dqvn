@@ -30,6 +30,7 @@ namespace dqvn
         open_for_append(const std::string& path, bool allow_symlinks) const override;
         void rename_file(const std::string& source,
                          const std::string& destination) const override;
+        bool directory_rename_requires_closed_files() const override;
         void sync_directory(const std::string& path) const override;
         uint64_t free_space_bytes(const std::string& path) const override;
         void write_file_atomic(const std::string& path,
