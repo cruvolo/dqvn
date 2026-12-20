@@ -1106,14 +1106,19 @@ See [protocol.md](protocol.md).
  * Client subscription to topics: QSL messages by callsign(s)
  * Nodes implement collision detection on QSOs in hash table
  * Nodes validate QSOs cryptographically, generating QSL records
- * Nodes publish broadcast signed QSL records to clients and node peers
+ * Nodes publish/broadcast de-duplicated signed QSL records to clients and node peers
  * Clients receive QSL records and store
+ * Clients receive QSL signatures from nodes and store
  * New nodes synchronize QSLs from existing nodes?
 
 ### Milestone 7: ADIF, LoTW integration, NAT traversal
 
  * Clients to import signed keys from LoTW
  * Nodes to recognize signed LoTW keys as trusted
+   * Nodes have ARRL CA root cert pubkeys
+   * Nodes verify LoTW cert chain
+   * Nodes verify LoTW attestation per callsign
+   * Method to pull secret key from LoTW and use it to sign a callsign key
  * Nodes only sign QSL records when both sides are trusted
  * Nodes to published QSL records as "untrusted" if insufficient trust
  * Clients load ADIF logs for QSO submissions
