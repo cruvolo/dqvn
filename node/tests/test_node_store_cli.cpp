@@ -19,10 +19,11 @@
 // `info` reports the store's format, geometry, counts and space state, and
 // `verify` is the read-only consistency check of 8.4.  The export/resume pair
 // stops the store, releasing writer.lock, and starts it again, so the tests
-// probe the lock itself as well as the reply; the submission path that reads
-// that state is T25's.  `compact` and the rest of the `store-*` vocabulary are
-// T42's and are still refused with ERR_INTERNAL, which is the "not wired yet"
-// case covered below.
+// probe the lock itself as well as the reply; `export PATH` on the remote tool
+// copies a consistent snapshot and resumes in one command.  The offline
+// commands `import` and `restore` belong to the standalone dqvn-node-store tool
+// (T42) and are covered in StoreToolSuite below; `compact` and `evict` remain
+// out of M5 and are refused.
 
 #include "test_node_common.h"
 
@@ -787,6 +788,8 @@ class RemoteToolSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testHelpListsCommands);
     CPPUNIT_TEST(testVersionOption);
     CPPUNIT_TEST(testExportAndResumeAgainstLiveNode);
+    CPPUNIT_TEST(testExportSnapshotToPath);
+    CPPUNIT_TEST(testExportRefusesNonEmptyDestination);
     CPPUNIT_TEST(testVerifyAgainstLiveNode);
     CPPUNIT_TEST(testVerifyReportsADamagedBucket);
     CPPUNIT_TEST(testRefusalReportedAndFails);
@@ -801,8 +804,10 @@ public:
         const CommandResult r = run_remote({"--help"});
         CPPUNIT_ASSERT_EQUAL(kToolOk, r.exit_code);
         CPPUNIT_ASSERT(contains(r.out, "Usage: dqvn-node-remote"));
-        for (const char* cmd : {"info", "verify", "compact", "evict", "export", "resume"})
+        for (const char* cmd : {"info", "verify", "export", "resume"})
             CPPUNIT_ASSERT_MESSAGE(std::string("help omits ") + cmd, contains(r.out, cmd));
+        CPPUNIT_ASSERT_MESSAGE("help should point at the offline store tool",
+                               contains(r.out, "dqvn-node-store"));
         CPPUNIT_ASSERT(r.err.empty());
     }
 
@@ -832,6 +837,83 @@ public:
             run_remote({"--config", config_path, "resume"});
         CPPUNIT_ASSERT_EQUAL(kToolOk, resumed.exit_code);
         CPPUNIT_ASSERT(contains(resumed.out, "\"state\":\"active\""));
+
+        proc.stop();
+    }
+
+    // `export PATH` drives the quiesce/copy/resume handshake in one command:
+    // the snapshot is a complete store root with the committed records, and
+    // the node is active again when the tool returns.
+    void testExportSnapshotToPath()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        const dqvn::Hash256 seeded = seed_store(home.path(), config_path);
+        NodeProcess proc = start_node(home, config_path);
+
+        dqvn_test::TempDir scratch("dqvn-export-");
+        const std::string dest = (scratch.path() / "snapshot").string();
+        const CommandResult r = run_remote({"--config", config_path, "export", dest});
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("export failed: " + r.err, kToolOk, r.exit_code);
+        const nlohmann::json out = nlohmann::json::parse(r.out);
+        CPPUNIT_ASSERT_EQUAL(true, out.at("ok").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(std::string("active"), out.at("state").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(dest, out.at("path").get<std::string>());
+        CPPUNIT_ASSERT(out.at("files").get<std::uint64_t>() >= 3);
+        CPPUNIT_ASSERT(out.at("bytes").get<std::uint64_t>() > 0);
+        CPPUNIT_ASSERT(r.err.empty());
+
+        // The node resumed after the copy.
+        const nlohmann::json info = control_request(home.path(), request_line("info"));
+        CPPUNIT_ASSERT_EQUAL(true, info.at("ok").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(false, info.at("result").at("quiesced").get<bool>());
+
+        // The snapshot is a store root: the metadata, checkpoint and bucket
+        // file are there, and the runtime/derived files are not copied.
+        const std::filesystem::path snapshot(dest);
+        CPPUNIT_ASSERT(std::filesystem::exists(snapshot / "meta.dqvn"));
+        CPPUNIT_ASSERT(std::filesystem::exists(snapshot / "nodes.dqvn"));
+        CPPUNIT_ASSERT(std::filesystem::exists(snapshot / "buckets" / "a" / "1" / "2"
+                                               / "f.dqvn"));
+        CPPUNIT_ASSERT(!std::filesystem::exists(snapshot / "journal.dqvn"));
+        CPPUNIT_ASSERT(!std::filesystem::exists(snapshot / "control.sock"));
+
+        // The copied root opens as a store and holds the committed record.
+        const dqvn::config::Config cfg(config_path);
+        std::unique_ptr<dqvn::HashTree> store = dqvn::HashTree::open(dest, cfg);
+        const dqvn::HashTree::LookupResult found = store->lookup(seeded);
+        CPPUNIT_ASSERT(found.found);
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), found.entries.size());
+        CPPUNIT_ASSERT(store->verify(false).clean());
+        store.reset();
+
+        proc.stop();
+    }
+
+    // A bad destination is refused before the node is quiesced, so the store
+    // keeps running and an existing directory is never written over.
+    void testExportRefusesNonEmptyDestination()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_control_config(home, 600);
+        NodeProcess proc = start_node(home, config_path);
+
+        dqvn_test::TempDir scratch("dqvn-export-");
+        const std::string dest = (scratch.path() / "occupied").string();
+        std::filesystem::create_directories(dest);
+        write_file(dest + "/keep.txt", "keep\n");
+
+        const CommandResult r = run_remote({"--config", config_path, "export", dest});
+        CPPUNIT_ASSERT_EQUAL(kToolRefused, r.exit_code);
+        CPPUNIT_ASSERT_MESSAGE("a local validation failure prints no node reply",
+                               r.out.empty());
+        CPPUNIT_ASSERT(contains(r.err, "not empty"));
+        CPPUNIT_ASSERT_EQUAL(std::string("keep\n"), read_file(dest + "/keep.txt"));
+
+        const nlohmann::json info = control_request(home.path(), request_line("info"));
+        CPPUNIT_ASSERT_EQUAL(true, info.at("ok").get<bool>());
+        CPPUNIT_ASSERT_MESSAGE("a refused export must not leave the store quiesced",
+                               !info.at("result").at("quiesced").get<bool>());
 
         proc.stop();
     }
@@ -897,11 +979,18 @@ public:
         const std::string config_path = write_control_config(home, 600);
         NodeProcess proc = start_node(home, config_path);
 
-        // The store does not serve compact yet (it is T42's), so the command is
-        // refused: the reply is printed for a script, the reason is printed for
-        // a person, and the exit code says the command did not happen.
+        // A resume while another process holds writer.lock is refused by the
+        // node: the reply is printed for a script, the reason is printed for a
+        // person, and the exit code says the command did not happen.
+        const nlohmann::json exported =
+            control_request(home.path(), request_line("export"));
+        CPPUNIT_ASSERT_EQUAL(true, exported.at("ok").get<bool>());
+        std::unique_ptr<dqvn::PlatformFile> held =
+            dqvn::Platform::instance().open_for_append(home.path() + "/writer.lock");
+        CPPUNIT_ASSERT(held->try_lock());
+
         const CommandResult refused =
-            run_remote({"--config", config_path, "compact", "--bucket", "1"});
+            run_remote({"--config", config_path, "resume"});
         CPPUNIT_ASSERT_EQUAL(kToolRefused, refused.exit_code);
         CPPUNIT_ASSERT_MESSAGE("the reply must be printed",
                                contains(refused.out, "\"ok\":false"));
@@ -910,6 +999,11 @@ public:
                                         "\"errorNum\":" + std::to_string(dqvn::ERR_INTERNAL)));
         CPPUNIT_ASSERT(contains(refused.err, "error:"));
 
+        held->unlock();
+        held.reset();
+        const nlohmann::json resumed =
+            control_request(home.path(), request_line("resume"));
+        CPPUNIT_ASSERT_EQUAL(true, resumed.at("ok").get<bool>());
         proc.stop();
     }
 
@@ -971,6 +1065,330 @@ public:
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(RemoteToolSuite);
+
+// ---------------------------------------------------------------------------
+// StoreToolSuite: dqvn-node-store, the offline and stopped-store commands
+// ---------------------------------------------------------------------------
+// `import` builds, repairs and verifies a root from its bucket files with no
+// node on it; `restore` stages, verifies and swaps an export into the served
+// root.  Both refuse a root another process holds writer.lock on.
+class StoreToolSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(StoreToolSuite);
+    CPPUNIT_TEST(testHelpAndVersion);
+    CPPUNIT_TEST(testImportBuildsAndVerifiesInPlace);
+    CPPUNIT_TEST(testImportMergesIntoNewRoot);
+    CPPUNIT_TEST(testImportRefusesWhileNodeHoldsStore);
+    CPPUNIT_TEST(testRestoreReplacesRoot);
+    CPPUNIT_TEST(testRestoreRefusesWhileNodeRunning);
+    CPPUNIT_TEST(testRestoreRefusesDamagedExportAndLeavesDestination);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    // Build a config file at `config_path` for a store rooted at `store_root`.
+    static std::string
+    write_tool_config(const std::string& config_path, const std::string& store_root)
+    {
+        write_file(config_path, store_control_config_text(store_root, 600));
+        return config_path;
+    }
+
+    // Export a seeded store from a live node to `dest` and stop the node.
+    static dqvn::Hash256
+    export_seeded_store(const TempConfigHome& home,
+                        const std::string& config_path,
+                        const std::string& store_root,
+                        const std::string& dest)
+    {
+        const dqvn::Hash256 seeded = seed_store(store_root, config_path);
+        NodeProcess proc = start_node(home, config_path);
+        const CommandResult r = run_remote({"--config", config_path, "export", dest});
+        if (r.exit_code != kToolOk)
+            throw std::runtime_error("test: export failed: " + r.err);
+        proc.stop();
+        return seeded;
+    }
+
+    // Put a distinct record in a store root that is not being served.
+    static void
+    seed_other_entry(const std::string& root, const std::string& config_path)
+    {
+        const dqvn::config::Config cfg(config_path);
+        std::unique_ptr<dqvn::HashTree> store = dqvn::HashTree::open(root, cfg);
+        const dqvn::Entry entry = make_entry(hash_in_bucket(0x0001, 0x51),
+                                             value_with_tag(0x40, 0x52),
+                                             value_with_tag(0x20, 0x53),
+                                             signature_with_tag(0x54),
+                                             0,
+                                             1765000001,
+                                             "msg-other");
+        dqvn::HashTree::InsertOutcome outcome;
+        store->insert_or_append(entry, outcome);
+        if (outcome.kind != dqvn::HashTree::InsertOutcome::kNewHash)
+            throw std::runtime_error("test: the other entry was not stored");
+    }
+
+    void testHelpAndVersion()
+    {
+        const CommandResult help = run_store_tool({"--help"});
+        CPPUNIT_ASSERT_EQUAL(kToolOk, help.exit_code);
+        CPPUNIT_ASSERT(contains(help.out, "Usage: dqvn-node-store"));
+        CPPUNIT_ASSERT(contains(help.out, "import"));
+        CPPUNIT_ASSERT(contains(help.out, "restore"));
+        CPPUNIT_ASSERT(help.err.empty());
+
+        const CommandResult version = run_store_tool({"--version"});
+        CPPUNIT_ASSERT_EQUAL(kToolOk, version.exit_code);
+        CPPUNIT_ASSERT(contains(version.out, "dqvn-node-store"));
+        CPPUNIT_ASSERT(version.err.empty());
+    }
+
+    // A raw bucket backup (no metadata or checkpoint) is rebuilt in place and
+    // verified: the import command creates the derived files and reports the
+    // record clean.
+    void testImportBuildsAndVerifiesInPlace()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_tool_config(home.path() + "/config.jsonc",
+                                                          home.path());
+        dqvn_test::TempDir scratch("dqvn-import-");
+        const std::string export_path = (scratch.path() / "export").string();
+        const dqvn::Hash256 seeded =
+            export_seeded_store(home, config_path, home.path(), export_path);
+
+        // Leave only the authority: the bucket files.
+        CPPUNIT_ASSERT(std::filesystem::remove(std::filesystem::path(export_path)
+                                               / "meta.dqvn"));
+        CPPUNIT_ASSERT(std::filesystem::remove(std::filesystem::path(export_path)
+                                               / "nodes.dqvn"));
+        CPPUNIT_ASSERT(!std::filesystem::exists(std::filesystem::path(export_path)
+                                                / "nodes.dqvn"));
+
+        const CommandResult imported =
+            run_store_tool({"--config", config_path, "import", export_path},
+                           {{"DQVN_CONFIG_HOME", home.path()}});
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("import failed: " + imported.err, kToolOk,
+                                     imported.exit_code);
+        // Rebuilding the table from the bucket files warns about each bucket it
+        // recovers, which is the repair report the command is for; the run
+        // itself succeeded.
+        CPPUNIT_ASSERT_MESSAGE("import reported an error: " + imported.err,
+                               !contains(imported.err, "error:"));
+        const nlohmann::json out = nlohmann::json::parse(imported.out);
+        CPPUNIT_ASSERT_EQUAL(true, out.at("ok").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(std::string("import"), out.at("command").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(export_path, out.at("root").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(true, out.at("clean").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(true, out.at("deep").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(1), out.at("records").get<std::uint64_t>());
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(1),
+                             out.at("bucketsWithRecords").get<std::uint64_t>());
+        CPPUNIT_ASSERT(std::filesystem::exists(std::filesystem::path(export_path)
+                                               / "meta.dqvn"));
+        CPPUNIT_ASSERT(std::filesystem::exists(std::filesystem::path(export_path)
+                                               / "nodes.dqvn"));
+
+        const dqvn::config::Config cfg(config_path);
+        std::unique_ptr<dqvn::HashTree> store = dqvn::HashTree::open(export_path, cfg);
+        const dqvn::HashTree::LookupResult found = store->lookup(seeded);
+        CPPUNIT_ASSERT(found.found);
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), found.entries.size());
+        CPPUNIT_ASSERT(store->verify(true).clean());
+    }
+
+    // `--root DEST` makes PATH the source and DEST the new root: the records
+    // are merged and the new root takes the export's shard and root hash.
+    void testImportMergesIntoNewRoot()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_tool_config(home.path() + "/config.jsonc",
+                                                          home.path());
+        dqvn_test::TempDir scratch("dqvn-import-");
+        const std::string export_path = (scratch.path() / "export").string();
+        const std::string dest = (scratch.path() / "fresh").string();
+        const dqvn::Hash256 seeded =
+            export_seeded_store(home, config_path, home.path(), export_path);
+
+        const CommandResult imported =
+            run_store_tool({"--config", config_path, "--root", dest, "import", export_path},
+                           {{"DQVN_CONFIG_HOME", home.path()}});
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("import --root failed: " + imported.err, kToolOk,
+                                     imported.exit_code);
+        const nlohmann::json out = nlohmann::json::parse(imported.out);
+        CPPUNIT_ASSERT_EQUAL(true, out.at("clean").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(dest, out.at("root").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(export_path, out.at("source").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(1), out.at("records").get<std::uint64_t>());
+
+        const dqvn::config::Config cfg(config_path);
+        std::unique_ptr<dqvn::HashTree> source = dqvn::HashTree::open(export_path, cfg);
+        const std::string source_root = source->root().to_hex();
+        source.reset();
+        std::unique_ptr<dqvn::HashTree> store = dqvn::HashTree::open(dest, cfg);
+        CPPUNIT_ASSERT_EQUAL(source_root, store->root().to_hex());
+        const dqvn::HashTree::LookupResult found = store->lookup(seeded);
+        CPPUNIT_ASSERT(found.found);
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), found.entries.size());
+    }
+
+    // The store's writer.lock is what says a node is running on a root; an
+    // import must refuse rather than open a second store on it.
+    void testImportRefusesWhileNodeHoldsStore()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_tool_config(home.path() + "/config.jsonc",
+                                                          home.path());
+        seed_store(home.path(), config_path);
+        NodeProcess proc = start_node(home, config_path);
+
+        const CommandResult imported =
+            run_store_tool({"--config", config_path, "import", home.path()},
+                           {{"DQVN_CONFIG_HOME", home.path()}});
+        CPPUNIT_ASSERT_EQUAL(kToolRefused, imported.exit_code);
+        CPPUNIT_ASSERT_MESSAGE("the refusal must name writer.lock: " + imported.err,
+                               contains(imported.err, "writer.lock"));
+        CPPUNIT_ASSERT(imported.out.empty());
+
+        // The running node still owns the store and answers its operator.
+        const nlohmann::json info = control_request(home.path(), request_line("info"));
+        CPPUNIT_ASSERT_EQUAL(true, info.at("ok").get<bool>());
+        proc.stop();
+    }
+
+    // A restore swaps the export into the served root, replacing the old
+    // records; the staged copy is verified first and the writer.lock is free
+    // again when the tool exits.
+    void testRestoreReplacesRoot()
+    {
+        TempConfigHome home;
+        const std::string config_path = home.path() + "/config.jsonc";
+        const std::string source_root = home.path() + "/source-store";
+        const std::string dest_root = home.path() + "/dest-store";
+        write_tool_config(config_path, source_root);
+        dqvn_test::TempDir scratch("dqvn-restore-");
+        const std::string export_path = (scratch.path() / "export").string();
+        const dqvn::Hash256 seeded =
+            export_seeded_store(home, config_path, source_root, export_path);
+
+        seed_other_entry(dest_root, config_path);
+        const dqvn::config::Config cfg(config_path);
+        {
+            std::unique_ptr<dqvn::HashTree> old = dqvn::HashTree::open(dest_root, cfg);
+            CPPUNIT_ASSERT(old->lookup(hash_in_bucket(0x0001, 0x51)).found);
+        }
+
+        const CommandResult restored =
+            run_store_tool({"--config", config_path, "--root", dest_root, "restore",
+                            export_path},
+                           {{"DQVN_CONFIG_HOME", home.path()}});
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("restore failed: " + restored.err, kToolOk,
+                                     restored.exit_code);
+        CPPUNIT_ASSERT(restored.err.empty());
+        const nlohmann::json out = nlohmann::json::parse(restored.out);
+        CPPUNIT_ASSERT_EQUAL(true, out.at("ok").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(std::string("restore"), out.at("command").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(dest_root, out.at("root").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(export_path, out.at("source").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(true, out.at("clean").get<bool>());
+        CPPUNIT_ASSERT_EQUAL(std::uint64_t(1), out.at("records").get<std::uint64_t>());
+        CPPUNIT_ASSERT_MESSAGE("restore must not leave the destination locked",
+                               writer_lock_is_free(dest_root));
+
+        std::unique_ptr<dqvn::HashTree> store = dqvn::HashTree::open(dest_root, cfg);
+        CPPUNIT_ASSERT(store->verify(true).clean());
+        const dqvn::HashTree::LookupResult found = store->lookup(seeded);
+        CPPUNIT_ASSERT(found.found);
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), found.entries.size());
+        // The old record is gone: the root was replaced, not merged.
+        CPPUNIT_ASSERT(!store->lookup(hash_in_bucket(0x0001, 0x51)).found);
+
+        // No staging or backup directories are left behind beside the root.
+        for (std::filesystem::directory_iterator it(home.path()), end;
+             it != end; ++it) {
+            const std::string name = it->path().filename().string();
+            CPPUNIT_ASSERT_MESSAGE("leftover restore directory " + name,
+                                   !contains(name, ".restore-"));
+        }
+    }
+
+    // A node running on the destination holds writer.lock, so restore refuses
+    // and the node keeps serving its store.
+    void testRestoreRefusesWhileNodeRunning()
+    {
+        TempConfigHome home;
+        const std::string config_path = write_tool_config(home.path() + "/config.jsonc",
+                                                          home.path());
+        dqvn_test::TempDir scratch("dqvn-restore-");
+        const std::string export_path = (scratch.path() / "export").string();
+        const dqvn::Hash256 seeded =
+            seed_store(home.path(), config_path);
+        NodeProcess proc = start_node(home, config_path);
+
+        const CommandResult exported =
+            run_remote({"--config", config_path, "export", export_path});
+        CPPUNIT_ASSERT_EQUAL_MESSAGE("export failed: " + exported.err, kToolOk,
+                                     exported.exit_code);
+
+        const CommandResult restored =
+            run_store_tool({"--config", config_path, "--root", home.path(), "restore",
+                            export_path},
+                           {{"DQVN_CONFIG_HOME", home.path()}});
+        CPPUNIT_ASSERT_EQUAL(kToolRefused, restored.exit_code);
+        CPPUNIT_ASSERT_MESSAGE("the refusal must name writer.lock: " + restored.err,
+                               contains(restored.err, "writer.lock"));
+        CPPUNIT_ASSERT(restored.out.empty());
+
+        const nlohmann::json info = control_request(home.path(), request_line("info"));
+        CPPUNIT_ASSERT_EQUAL(true, info.at("ok").get<bool>());
+        proc.stop();
+        const dqvn::config::Config cfg(config_path);
+        std::unique_ptr<dqvn::HashTree> still = dqvn::HashTree::open(home.path(), cfg);
+        CPPUNIT_ASSERT(still->lookup(seeded).found);
+    }
+
+    // Restore verifies the staged export before swapping anything: a damaged
+    // export fails the restore and leaves the destination untouched.
+    void testRestoreRefusesDamagedExportAndLeavesDestination()
+    {
+        TempConfigHome home;
+        const std::string config_path = home.path() + "/config.jsonc";
+        const std::string source_root = home.path() + "/source-store";
+        const std::string dest_root = home.path() + "/dest-store";
+        write_tool_config(config_path, source_root);
+        dqvn_test::TempDir scratch("dqvn-restore-");
+        const std::string export_path = (scratch.path() / "export").string();
+        (void)export_seeded_store(home, config_path, source_root, export_path);
+
+        seed_other_entry(dest_root, config_path);
+
+        // Damage the exported bucket file: shorter than the checkpoint says.
+        write_file((std::filesystem::path(export_path) / "buckets" / "a" / "1" / "2"
+                    / "f.dqvn").string(),
+                   "");
+
+        const CommandResult restored =
+            run_store_tool({"--config", config_path, "--root", dest_root, "restore",
+                            export_path},
+                           {{"DQVN_CONFIG_HOME", home.path()}});
+        CPPUNIT_ASSERT_EQUAL(kToolRefused, restored.exit_code);
+        CPPUNIT_ASSERT_MESSAGE("the failure must be reported: " + restored.err,
+                               contains(restored.err, "error:"));
+        CPPUNIT_ASSERT(restored.out.empty());
+
+        // The destination is the old store, untouched.
+        const dqvn::config::Config cfg(config_path);
+        std::unique_ptr<dqvn::HashTree> store = dqvn::HashTree::open(dest_root, cfg);
+        CPPUNIT_ASSERT(store->lookup(hash_in_bucket(0x0001, 0x51)).found);
+        for (std::filesystem::directory_iterator it(home.path()), end;
+             it != end; ++it) {
+            const std::string name = it->path().filename().string();
+            CPPUNIT_ASSERT_MESSAGE("leftover restore directory " + name,
+                                   !contains(name, ".restore-"));
+        }
+    }
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(StoreToolSuite);
 
 // ---------------------------------------------------------------------------
 // StoreStartupSuite: the submission store at a node's startup (T16b,

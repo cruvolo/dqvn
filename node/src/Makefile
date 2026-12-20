@@ -24,7 +24,8 @@ CPPFLAGS += $(LIB_BOOST_PROGRAM_OPTIONS_DEFS)
 # list any subdirectories to be traversed here
 #SUBDIRS =
 
-DERIVEDFILES=$(OUTDIR)/node_version.h $(OUTDIR)/node_remote_version.h
+DERIVEDFILES=$(OUTDIR)/node_version.h $(OUTDIR)/node_remote_version.h \
+	$(OUTDIR)/node_store_version.h
 
 $(OUTDIR)/node_version.h: $(TOPDIR)/$(OUTDIR)/stamp
 	$(PERL) $(TOPDIR)/tools/version.pl $(BUILD) NODE dqvn-node $(TOPDIR)/$(OUTDIR)/stamp > $@
@@ -32,14 +33,18 @@ $(OUTDIR)/node_version.h: $(TOPDIR)/$(OUTDIR)/stamp
 $(OUTDIR)/node_remote_version.h: $(TOPDIR)/$(OUTDIR)/stamp
 	$(PERL) $(TOPDIR)/tools/version.pl $(BUILD) NODE_REMOTE dqvn-node-remote $(TOPDIR)/$(OUTDIR)/stamp > $@
 
+$(OUTDIR)/node_store_version.h: $(TOPDIR)/$(OUTDIR)/stamp
+	$(PERL) $(TOPDIR)/tools/version.pl $(BUILD) NODE_STORE dqvn-node-store $(TOPDIR)/$(OUTDIR)/stamp > $@
+
 
 # C or C++ program
 #
-# Two executables: the daemon and the operator tool that drives its control
-# channel.  They share ControlProtocol.cpp, so the request and response shapes
-# have one definition rather than one per program.
+# Three executables: the daemon, the online operator tool that drives its
+# control channel, and the offline/stopped-store tool.  The two operator tools
+# share ControlProtocol.cpp (the request and response shapes) and
+# StoreSnapshot.cpp (the snapshot copy), so each has one definition.
 #
-EXES = dqvn-node$E dqvn-node-remote$E
+EXES = dqvn-node$E dqvn-node-remote$E dqvn-node-store$E
 
 dqvn-node$E_CXXFILES = dqvn-node.cpp ControlProtocol.cpp StoreControl.cpp \
 	NodeStoreService.cpp TcpServer.cpp PendingSubmissionQueue.cpp \
@@ -49,10 +54,15 @@ dqvn-node$E_OBJS = $(dqvn-node$E_CFILES:.c=$O) $(dqvn-node$E_CXXFILES:.cpp=$O)
 dqvn-node$E_LIBS = $(LIB_DQVN) $(LIB_BOOST_PROGRAM_OPTIONS) $(LIB_BOOST_ASIO)
 dqvn-node$E_DEPS = $(LIB_DQVN_DEP)
 
-dqvn-node-remote$E_CXXFILES = dqvn-node-remote.cpp ControlProtocol.cpp
+dqvn-node-remote$E_CXXFILES = dqvn-node-remote.cpp ControlProtocol.cpp StoreSnapshot.cpp
 dqvn-node-remote$E_OBJS = $(dqvn-node-remote$E_CFILES:.c=$O) $(dqvn-node-remote$E_CXXFILES:.cpp=$O)
 dqvn-node-remote$E_LIBS = $(LIB_DQVN) $(LIB_BOOST_PROGRAM_OPTIONS) $(LIB_BOOST_ASIO)
 dqvn-node-remote$E_DEPS = $(LIB_DQVN_DEP)
+
+dqvn-node-store$E_CXXFILES = dqvn-node-store.cpp StoreSnapshot.cpp
+dqvn-node-store$E_OBJS = $(dqvn-node-store$E_CFILES:.c=$O) $(dqvn-node-store$E_CXXFILES:.cpp=$O)
+dqvn-node-store$E_LIBS = $(LIB_DQVN) $(LIB_BOOST_PROGRAM_OPTIONS) $(LIB_BOOST_ASIO)
+dqvn-node-store$E_DEPS = $(LIB_DQVN_DEP)
 
 # Run the node with the shared library findable.  The loader search path
 # variable is per platform ($(LDPATHVAR)): LD_LIBRARY_PATH on ELF systems,

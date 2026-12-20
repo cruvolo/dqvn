@@ -541,6 +541,13 @@ CommandResult run_node(const std::vector<std::string>& args);
 CommandResult run_remote(const std::vector<std::string>& args,
                          const std::map<std::string, std::string>& env = {});
 
+// Run the offline store tool dqvn-node-store (DQVN_NODE_STORE_BIN) the same
+// way.  It loads configuration and acts on a store root, so every invocation
+// that reaches a command needs a private DQVN_CONFIG_HOME in `env`; an empty
+// map is only safe for --help/--version and argument errors.
+CommandResult run_store_tool(const std::vector<std::string>& args,
+                             const std::map<std::string, std::string>& env = {});
+
 // True if `haystack` contains `needle`.
 bool contains(const std::string& haystack, const std::string& needle);
 

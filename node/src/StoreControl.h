@@ -10,12 +10,12 @@
 // The store itself is a separate object: StoreService below is the seam it
 // plugs into, and the node attaches NodeStoreService over the store it opens.
 // That service serves `info`, `verify` and the export/resume handshake through
-// the store's mutator thread (T16c, T27); `compact` and the rest of the
-// `store-*` vocabulary (T42) refuse themselves with ERR_INTERNAL and a message
-// naming the task.  What is complete here is the channel, the command
-// vocabulary and its validation, the two-step export handshake with the store
-// stopped behind it, the timeout that is its safety net, and the
-// ERR_STORE_PAUSED answer a submission gets while the store is stopped.
+// the store's mutator thread (T16c, T27, T42); `compact` and `evict` are
+// outside M5 and refuse themselves with ERR_INTERNAL.  What is complete here is
+// the channel, the command vocabulary and its validation, the two-step export
+// handshake with the store stopped behind it, the timeout that is its safety
+// net, and the ERR_STORE_PAUSED answer a submission gets while the store is
+// stopped.
 //
 // Threading: every method runs on the node's io_context thread (the handler
 // Platform calls runs there, and so does the quiesce timer), so the state

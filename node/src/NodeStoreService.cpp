@@ -35,15 +35,14 @@ namespace dqvn::node
             return text;
         }
 
-        // The reason a command this release does not wire is refused: the
-        // operator's tool prints the text, so it names the task that owns the
-        // command rather than saying only "not available".
+        // The reason a command outside this release is refused: the operator's
+        // tool prints the text, so it says why rather than only "not available".
         ProtocolException
-        not_wired(const char* command, const char* owner)
+        not_available(const char* command, const char* reason)
         {
             return ProtocolException(ERR_INTERNAL,
-                                     std::string(command) + " is not wired to the store yet (" +
-                                         owner + ")");
+                                     std::string(command) + " is not available in this release ("
+                                         + reason + ")");
         }
     }
 
@@ -182,11 +181,10 @@ namespace dqvn::node
     nlohmann::json
     NodeStoreService::compact(const std::vector<std::uint16_t>& buckets)
     {
-        // T42 owns store-compact: the command's result shape, the bucket
-        // selection and the refusal cases are its design.  The store's own
-        // compaction (16.5) is what it will call.
+        // Compaction is out of scope for M5; the store's own compact() (16.5)
+        // exists for the later operator surface.
         (void)buckets;
-        throw not_wired("compact", "T42");
+        throw not_available("compact", "not part of milestone 5");
     }
 
     nlohmann::json
@@ -197,7 +195,7 @@ namespace dqvn::node
         // and this is the same refusal for a caller that reaches the service
         // directly.
         (void)older_than_days;
-        throw ProtocolException(ERR_INTERNAL, "evict is not available in this release");
+        throw not_available("evict", "M8/M14");
     }
 
     void

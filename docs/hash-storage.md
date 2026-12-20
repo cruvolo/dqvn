@@ -793,7 +793,7 @@ index. Three consequences, all deliberate:
 
 - A lost or corrupt checkpoint/journal is repaired by scanning all bucket files and
   recomputing the table (slow, minutes at 10^8 records, but correct and non-destructive).
-  `dqvn-node store-verify` exposes this as an operator command.
+  `dqvn-node-remote verify` exposes this as an operator command.
 - A missing or shortened bucket file with a non-empty node-table leaf is a detected
   corruption: the leaf digest will not be the empty-leaf constant, and the per-bucket byte
   size recorded in memory (8.1) will not match the file on disk. Lookup therefore reports the
@@ -2417,19 +2417,21 @@ recorded state stale in a way only a re-check can clear.
 
 Every operation below states whether it runs against a live node or needs the store quiesced.
 "Online" means the node keeps accepting submissions and serving peers throughout. Commands
-that act on a running node go through the control channel of 22.1; `store-import`,
-`store-restore` and a format migration run as standalone invocations with no node on that root.
+that act on a running node (`store-info`, `store-verify`, `store-export`) go through the
+control channel of 22.1, driven by `dqvn-node-remote`.  The offline and stopped commands
+(`store-import`, `store-restore`) are not suitable for a remote-control tool: they read and
+write the store root directly, take its `writer.lock` themselves to prove no node is running
+on it, and are implemented by the standalone `dqvn-node-store` executable.  A format
+migration also runs standalone with no node on that root.
 
-| Command | Mode | Notes |
-|---|---|---|
-| `store-info` | online | Reads `meta.dqvn`, checkpoint and directory stats; may be seconds stale |
-| `store-verify [--deep]` | online | Recomputes the path from the table's leaves; `--deep` reads every bucket |
-| `store-compact [--bucket ...]` | online | Queued on the store mutator like an append |
-| `store-evict --older-than-days N` | online | M8/M14: publishes a certificate (16.2), recomputes leaves |
-| `store-export PATH` | **quiesced** | The only consistent-snapshot format; see 22.1 |
-| `store-import PATH` | offline | Builds and verifies a store root from an export; no node on it |
-| `store-restore PATH` | **stopped** | Replaces the configured root from an export; no node running |
-| format migration | **stopped** | Node refuses to start on an un-migrated root |
+| Command | Mode | Tool | Notes |
+|---|---|---|---|
+| `store-info` | online | `dqvn-node-remote info` | Format, geometry, counts, space state |
+| `store-verify [--deep]` | online | `dqvn-node-remote verify [--deep]` | Tree check; `--deep` reads every bucket |
+| `store-export PATH` | **quiesced** | `dqvn-node-remote export PATH` | Snapshot to PATH; see 22.1 |
+| `store-import PATH` | offline | `dqvn-node-store import PATH` | Build/verify PATH; `--root DEST` merges |
+| `store-restore PATH` | **stopped** | `dqvn-node-store restore PATH` | Stage/verify/swap; `--root DEST` picks |
+| format migration | **stopped** | standalone | Node refuses an un-migrated root |
 
 A format migration is the store's (`meta.dqvn`'s) version, and the node refuses to start on a root
 that carries one it does not implement. The checkpoint's own layout is a separate number and needs
@@ -2480,10 +2482,11 @@ mechanism, and this design does not allocate another one. Instead the node expos
   `{"protocol":1,"cmd":"compact","buckets":[4096,4607]}`. The response is
   `{"ok":true,"result":{...}}` or `{"ok":false,"errorNum":...,"errorMsg":...}`. A stale socket
   file from a crash is removed at startup; the Windows pipe name is unique per pid.
-- Commands are `info`, `verify`, `compact`, `evict` (M8/M14), `export` and its `resume`. The
-  handler validates the command (the endpoint's permissions are the authentication), then
-  posts the work to the store mutator; the connection stays open until the work completes, so
-  a result is a real completion, not an enqueue.
+- Commands served in M5 are `info`, `verify`, `export` and its `resume` (the channel also
+  recognizes `compact` and `evict` and refuses them until their work lands; eviction is
+  M8/M14).  The handler validates the command (the endpoint's permissions are the
+  authentication), then posts the work to the store mutator; the connection stays open until
+  the work completes, so a result is a real completion, not an enqueue.
 
 Quiescing for `store-export` uses the same channel:
 
@@ -2491,9 +2494,14 @@ Quiescing for `store-export` uses the same channel:
   compaction finish, take a checkpoint, release `writer.lock`, and reply
   `{"ok":true,"state":"quiesced"}`. New submissions get `ERR_STORE_PAUSED` (13.3) and peers
   retry; the node does not disconnect them.
-- The CLI then copies `meta.dqvn`, `nodes.dqvn` and the bucket and `dqnv/` files to PATH. It
-  holds `writer.lock` while it does, so a second node cannot start on the same root, and a
-  second control command is queued rather than racing.
+- The CLI then copies `meta.dqvn`, `nodes.dqvn` and the bucket and `dqnv/` files to PATH,
+  leaving out the runtime files (`journal.dqvn`, `tmp/`, `writer.lock`, `control.sock`).  It
+  holds the source root's `writer.lock` while it does, so a second node cannot start on the
+  same root and a racing `resume` fails until the copy finishes; the destination's
+  `writer.lock` is held for the copy itself.  On success the tool sends `resume`, and prints
+  one JSON line with the destination path and the files and bytes copied; on a copy failure
+  it resumes the store before reporting the error.  Without PATH, `export` is the bare quiesce
+  handshake and `resume` starts the store again.
 - `resume` reacquires `writer.lock`, reopens the journal, and resumes. If the CLI dies
   mid-copy, the node resumes after `node.quiesceTimeoutSec` (default 600); the timeout is the
   safety net, the reply is the handshake. The copy itself must not be interrupted by a resume,
@@ -2521,8 +2529,15 @@ that have no arguments, which keeps them short-lived and non-blocking: `SIGUSR1`
 once, and `SIGTERM` is a shutdown the process supervisor may repeat. Everything that must wait
 for a result, or carry a value, is a channel command.
 
-`store-import` and `store-restore` do not use the channel: they are standalone, they take
-`writer.lock` themselves, and a node must not be running on the destination.
+`store-import` and `store-restore` do not use the channel: they are standalone in
+`dqvn-node-store`, they take `writer.lock` themselves, and a node must not be running on the
+destination.  `import` in place opens the root, which rebuilds the table and checkpoint from
+the bucket files when they are absent or stale (8.3), verifies it deeply and reports the
+counters; `--root DEST` opens DEST (or creates it) and merges PATH with `import_store()`.  If a
+node holds the root's lock, the open fails and names `writer.lock`.  `restore` validates and
+stages the export beside the destination, opens and verifies the staged copy deeply, refuses
+if it is not clean, then takes the destination's lock (failing if a node is running there),
+renames the old root aside and the staged root into place, and removes the old root.
 
 ## 23. Open questions and future work
 
@@ -2582,7 +2597,7 @@ proposals for review, not edits made to those files:
   were never in `protocol.md`.
 - **New tasks** implied: `qsoEviction_v1` and `qsoDisqualification_v1` payload types, the
   certificate's retention and signature rules (16.2, 16.3; all M8/M14), a CLI exposing
-  `store-info/verify/compact/export/import/restore` (T35 area), and the `dqnv/` policy files
+  `store-info/verify/export/import/restore` (T35 area), and the `dqnv/` policy files
   and their sync. `qsoEviction_v1` is broadcast to nodes (it is small and rare) and is never
   sent to clients; `qsoDisqualification_v1` follows the same rule.
 - **A `Platform` addition for the control channel** (22.1): `install_control_channel()` and

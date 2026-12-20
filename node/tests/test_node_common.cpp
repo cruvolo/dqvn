@@ -209,6 +209,18 @@ run_remote(const std::vector<std::string>& args,
     return finish_command(proc);
 }
 
+// Run the offline store tool dqvn-node-store (DQVN_NODE_STORE_BIN).
+CommandResult
+run_store_tool(const std::vector<std::string>& args,
+               const std::map<std::string, std::string>& env)
+{
+    std::vector<std::string> argv;
+    argv.push_back(DQVN_NODE_STORE_BIN);
+    argv.insert(argv.end(), args.begin(), args.end());
+    NodeProcess proc(argv, env);
+    return finish_command(proc);
+}
+
 bool
 contains(const std::string& haystack, const std::string& needle)
 {
@@ -403,6 +415,11 @@ wait_for_file_contains(const std::string& path,
 {
     const int step_ms = 25;
     for (int elapsed = 0; elapsed < timeout_ms; elapsed += step_ms) {
+        // Drain any child this thread spawned on each poll step: a node running
+        // with --debug --logstderr can otherwise fill its capture pipe while
+        // the test waits for a file it writes, blocking the node's io thread
+        // (the same reason the socket waits drain through drain_active_child()).
+        dqvn_test::drain_active_child();
         if (contains(read_file(path), needle))
             return true;
         dqvn_test::sleep_ms(step_ms);

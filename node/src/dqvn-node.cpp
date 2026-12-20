@@ -2447,11 +2447,10 @@ main(int argc, char* argv[])
         // exception carries the key, the value and the shortfall, and the catch
         // at the end of main() reports it as "node failed to start" and exits.
         //
-        // The submission handler that stores what arrives is T25's, and the
-        // remaining store-backed control commands are T42's; `info`, `verify`
-        // and the export/resume handshake are wired through the service below,
-        // so this store is otherwise written to by nothing but the space guard,
-        // T42's commands once they land, and a sync once T32/T33 do.
+        // The submission handler stores what arrives, and the store-backed
+        // control commands `info`, `verify` and export/resume are wired through
+        // the service below, so this store is otherwise written to by the space
+        // guard and a sync.
         std::unique_ptr<dqvn::HashTree> submission_store;
         try {
             submission_store = dqvn::HashTree::open(submissions_dir, cfg);
@@ -2527,8 +2526,8 @@ main(int argc, char* argv[])
         Log::info() << "control channel listening at "
                     << dqvn::Platform::instance().control_channel_name(submissions_dir);
         Log::debug() << "store-backed commands: info, verify and export/resume are served by the "
-                        "store; compact and the submission path are T42's and T25's, so they "
-                        "report ERR_INTERNAL";
+                        "store; compact and evict are outside milestone 5 and report "
+                        "ERR_INTERNAL";
 
         // The store of callsign signing keys (T45, gh issue #38): the keys a
         // station publishes in a callsignSigningKey_v1 broadcast, kept in memory

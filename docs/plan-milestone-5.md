@@ -1481,7 +1481,7 @@ limiting a peer that asks too often.
 |----|------|---------|------|
 | T35 | Store operator documentation: layout, backup, restore, compaction | T24, T27 | S |
 | T36 | Cross-platform CI: build and run the new tests on macOS and Windows | T15, T16, T17, T28, T34 | M |
-| T42 | `dqvn-node store-*` CLI: info, verify, compact, export, import, restore | T16, T17 | M |
+| T42 | `dqvn-node-remote store-*` CLI: info, verify, export, import, restore | T16, T17 | M |
 | T37 | Update `proposal.md` M5 status, `README.md`, `docs/todo.md` | all | S |
 | T38 | Milestone verification: clean build, full test run, end-to-end manual run | all | M |
 
@@ -1516,13 +1516,24 @@ the second node syncing (and converging on the same root hash), `store-info`,
 `store-verify` and a quiesced `store-export`/`store-import`, and a restart of
 each node to confirm persistence.  ASan/UBSan only if asked.
 
-T42 -- the `dqvn-node store-*` commands of `docs/hash-storage.md` section 22,
+T42 -- the `dqvn-node-remote store-*` commands of `docs/hash-storage.md` section 22,
 using the control channel for the online ones and standalone invocations for
 import/restore.  Each command is small; the value is that an operator can
 diagnose a node without a debugger and can back up or restore a store
 consistently.  Tests are `node/tests/test_node_store_cli.cpp` for the channel
 round trips and refusal cases, with the heavy operations covered by T16's
-tests.
+tests.  -- DONE.  `dqvn-node-remote` serves the online commands (`info`,
+`verify`, `export [PATH]`, `resume`): `export PATH` drives the quiesce, copy,
+resume handshake in one invocation, holding the source root's `writer.lock`
+during the copy and the destination's while writing it, and prints one JSON
+line with the files and bytes copied.  Compaction and eviction are not M5 work
+and are no longer advertised by the remote tool.  The offline and stopped
+commands live in a separate executable, `dqvn-node-store`: `import PATH`
+rebuilds and deeply verifies a root from its bucket files (or with `--root
+DEST` merges PATH into DEST), and `restore PATH` stages and verifies an export
+beside the destination, takes the destination's `writer.lock` to prove the node
+is stopped, swaps it in and removes the old root.  Both tools share
+`StoreSnapshot.cpp` for the snapshot copy through `PlatformFile`.
 
 Deferred, not M5: the deletion policy (eviction certificates, disqualifications,
 their signed messages and the `dqnv/` files) is stated in `docs/hash-storage.md`
