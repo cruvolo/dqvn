@@ -554,11 +554,23 @@ namespace dqvn
             return *override_bytes;
         }
 
+        // GetDiskFreeSpaceExA() accepts only a directory, while statvfs() also
+        // accepts a file.  A file path therefore names its containing
+        // directory's volume; a path that does not exist is left as-is so the
+        // call fails as it does on POSIX.  A bare file name without a parent
+        // names the current directory.
+        std::string query_path = path;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(path, ec) && !ec) {
+            const std::string parent = std::filesystem::path(path).parent_path().string();
+            query_path = parent.empty() ? std::string(".") : parent;
+        }
+
         ULARGE_INTEGER available{};
-        if (::GetDiskFreeSpaceExA(path.c_str(), &available, nullptr, nullptr) == 0) {
+        if (::GetDiskFreeSpaceExA(query_path.c_str(), &available, nullptr, nullptr) == 0) {
             const DWORD error = ::GetLastError();
             throw std::runtime_error(
-                "WindowsPlatform::free_space_bytes: GetDiskFreeSpaceExA " + path
+                "WindowsPlatform::free_space_bytes: GetDiskFreeSpaceExA " + query_path
                 + " failed: error " + std::to_string(static_cast<unsigned long>(error))
                 + ": " + std::system_category().message(static_cast<int>(error)));
         }
