@@ -639,7 +639,7 @@ namespace
         for (std::size_t i = 0; i < count; ++i) {
             const uint16_t bucket = static_cast<uint16_t>(start_bucket + i);
             total += bucket_entry_lines(dqvn::HashTree::bucket_file_path(
-                store_root, bucket));
+                store_root, bucket).string());
         }
         return total;
     }
@@ -1241,7 +1241,7 @@ NodeSyncDriverSuite::testProbeOnConnectAndFetchConverges()
     CPPUNIT_ASSERT(sent_second_page);
     CPPUNIT_ASSERT(proc.wait_for_output("2 record(s) received, 2 change(s) applied", 3000));
     const std::string bucket_path = dqvn::HashTree::bucket_file_path(
-        home.path() + "/submissions", bucket);
+        home.path() + "/submissions", bucket).string();
     const std::string file = read_file(bucket_path);
     CPPUNIT_ASSERT(file.find(entries[0].match_hash.to_hex()) != std::string::npos);
     CPPUNIT_ASSERT(file.find(entries[1].match_hash.to_hex()) != std::string::npos);
@@ -1446,7 +1446,7 @@ NodeSyncDriverSuite::testFetchMergeReplacesOlderCopy()
     }
     CPPUNIT_ASSERT(proc.wait_for_output("1 record(s) received, 1 change(s) applied", 3000));
     const std::string bucket_path = dqvn::HashTree::bucket_file_path(
-        home.path() + "/submissions", bucket);
+        home.path() + "/submissions", bucket).string();
     const std::string file = read_file(bucket_path);
     CPPUNIT_ASSERT(file.find("msg-0x2400-9-later") != std::string::npos);
     // Header line plus exactly one entry line: the update replaced the copy.
@@ -1543,11 +1543,11 @@ NodeSyncDriverSuite::testTwoNodesConverge()
     // fetches B's record (the reverse-sync trigger completes convergence).
     CPPUNIT_ASSERT(wait_for_file_contains(
         dqvn::HashTree::bucket_file_path(
-            home_b.path() + "/submissions", bucket_a),
+            home_b.path() + "/submissions", bucket_a).string(),
         entry_a.match_hash.to_hex(), 10000));
     CPPUNIT_ASSERT(wait_for_file_contains(
         dqvn::HashTree::bucket_file_path(
-            home_a.path() + "/submissions", bucket_b),
+            home_a.path() + "/submissions", bucket_b).string(),
         entry_b.match_hash.to_hex(), 10000));
 
     proc_b.stop(2000);
@@ -1721,7 +1721,7 @@ NodeSyncT34Suite::testLostRecordRestoredOnNextPass()
     const std::size_t lost_index = 7;
     const uint16_t lost_bucket = static_cast<uint16_t>(start_bucket + lost_index);
     const std::string lost_path = dqvn::HashTree::bucket_file_path(
-        dir_b, lost_bucket);
+        dir_b, lost_bucket).string();
     const std::string before = read_file(lost_path);
     const std::size_t header_end = before.find('\n');
     CPPUNIT_ASSERT(header_end != std::string::npos);
@@ -1806,7 +1806,7 @@ NodeSyncT34Suite::testSameIdMergeKeepsGreaterIssuedAt()
     CPPUNIT_ASSERT(wait_for_converged(proc_a, dir_a, proc_b, dir_b, 1, 20000));
 
     for (const std::string& root : {dir_a, dir_b}) {
-        const std::string path = dqvn::HashTree::bucket_file_path(root, bucket);
+        const std::string path = dqvn::HashTree::bucket_file_path(root, bucket).string();
         CPPUNIT_ASSERT_EQUAL(std::size_t(1), bucket_entry_lines(path));
         const std::string file = read_file(path);
         CPPUNIT_ASSERT(file.find("msg-merge-later") != std::string::npos);
