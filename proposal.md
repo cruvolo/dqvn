@@ -1060,41 +1060,55 @@ See [protocol.md](protocol.md).
  * Client caches list of nodes from IRC and from node peers, to be used for
    later connections
 
-### Milestone 5: QSO submissions
+### Milestone 5: QSO submissions -- DONE 2026-12-20
 
- * Add placeholder values for cross-band, cross-mode and satellite support in the match string
+ * Add placeholder values for cross-band, cross-mode and satellite support in the match string -- DONE
+   * Fixed eight-field format: `call1|call2|band1|band2|mode1|mode2|sat|bucket_timestamp`
    * Call1 < Call2, so Call1 is first, so do Call1's perspective: `|80m|40m|`
    * Without cross-band, just one: `|80m||`
    * Without cross-mode, just one: `|SSB||`
    * Satellites are also usually cross-band, but only include the uplink frequency (each station's TX freq).
-       Add a `via sat` field: analog to `SAT_NAME` in adif
+       Add a `via sat` field: analog to `SAT_NAME` in adif, normalized
      * Empty string for terrestrial/ionospheric/EME QSO
-   * Truncate extra |||| at the end of match string?  TBD
-   * This is not yet in the M5 plan document
+   * Trailing `|` characters are stripped before hashing
  * Formalize messages for QSO submission: `qsoSubmission_v1` (renamed from `qso_v1`) -- DONE
- * Client sends QSO submissions to node
-   * Client generates and keeps a per-callsign keypair
-   * Uses initialTtlMultihop from config to set TTL
+   * Plus `qsoSubmissionAck_v1`, `callsignSigningKey_v1`, and the sync pair below
+ * Client sends QSO submissions to node -- DONE (`dqvn-client submission`, one QSO per invocation)
+   * Client generates and keeps a per-callsign keypair -- DONE (`client.callsignKeyDir`, private 0700/0600)
+   * Uses initialTtlMultihop from config to set TTL -- DONE
+   * Publishes the callsign signing key in `callsignSigningKey_v1` before the submissions -- DONE
+   * Waits for ACK/NACK/error answers and keeps a local submission record -- DONE
+   * Batch QSO input file and a `submit` command -- DEFERRED (M7 ADIF/LoTW work)
  * Node:
-   * Accept messages for QSO submission
-   * Should ACK client in some way: `qsoSubmissionAck_v1` perhaps?
-   * Stores submission records on disk (see [docs/hash-storage.md](hash-storage.md) for plan)
-   * Passes submission messages to other peers
- * New nodes synchronize submissions from existing nodes
-   * Merkle Tree for synchronization
-   * Must be consistent across the network -- synchronization and split brain problems
-   * Must allow for network self-correction if a node loses a submission
-   * new messages to support this: `qsoSubmissionsReq_v1`, `qsoSubmissionsResp_v1`
- * IRC Client: add basic TLS support (unauthenticated)
+   * Accept messages for QSO submission -- DONE (structural validation, DQ8)
+   * ACK client with `qsoSubmissionAck_v1` -- DONE (ACK/NACK; rejections as `error_v1`)
+   * Stores submission records on disk (see [docs/hash-storage.md](hash-storage.md)) -- DONE
+     * Sparse Merkle tree over 16-bit buckets, bucket files, checkpoint plus journal, no fsync in
+       the submit path (DQ3), space bounds enforced
+   * Passes submission messages to other peers -- DONE (broadcast flood with TTL and `seenBy`)
+ * New nodes synchronize submissions from existing nodes -- DONE
+   * Merkle Tree for synchronization -- DONE (root probe, subtree compare, paginated bucket fetch)
+   * Must be consistent across the network -- synchronization and split brain problems -- DONE
+   * Must allow for network self-correction if a node loses a submission -- DONE (on-connect,
+     periodic, reverse sync and gap repair)
+   * New messages to support this: `submissionsSyncReq_v1`, `submissionsSyncResp_v1` -- DONE
+ * Operator tooling -- DONE: `dqvn-node-remote` and `dqvn-node-store`;
+   see [docs/store-operations.md](store-operations.md)
+ * IRC Client: add basic TLS support (unauthenticated) -- DEFERRED (not implemented in M5; design in
+   [docs/irc-tls.md](irc-tls.md))
+ * Deferred to later milestones: match validation, QSL generation and client QSL persistence (M6);
+   ADIF/LoTW import, satellite accepted-name alias list and batch submission (M7); trust, rate
+   limiting, eviction/retention and disqualifications (M8/M14); versioned award updates (M10);
+   sharding and shard move/export (Release 2.0); source-route discovery from peers (future work)
 
 ### Milestone 6: Validation
 
  * Client subscription to topics: QSL messages by callsign(s)
  * Nodes implement collision detection on QSOs in hash table
  * Nodes validate QSOs cryptographically, generating QSL records
- * Nodes publish signed QSL records to clients and node peers
+ * Nodes publish broadcast signed QSL records to clients and node peers
  * Clients receive QSL records and store
- * New nodes synchronize QSLs from existing nodes
+ * New nodes synchronize QSLs from existing nodes?
 
 ### Milestone 7: ADIF, LoTW integration, NAT traversal
 
