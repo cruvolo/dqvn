@@ -684,11 +684,11 @@ HashTreeHashSuite::testSetLeafPropagatesToRoot()
 
     // Two buckets that are not siblings land in different subtrees, and a
     // bucket far away leaves the near path's values alone.
-    std::unique_ptr<dqvn::HashTree> far = open_store_at(dir_->path() / "other-submissions");
-    far->set_leaf(0xffff, digest0);
-    CPPUNIT_ASSERT(far->value(16, 0xffff) == digest0);
-    CPPUNIT_ASSERT(far->value(16, 0) == far->empty_leaf());
-    CPPUNIT_ASSERT(far->root() != tree->root());
+    std::unique_ptr<dqvn::HashTree> farTree = open_store_at(dir_->path() / "other-submissions");
+    farTree->set_leaf(0xffff, digest0);
+    CPPUNIT_ASSERT(farTree->value(16, 0xffff) == digest0);
+    CPPUNIT_ASSERT(farTree->value(16, 0) == farTree->empty_leaf());
+    CPPUNIT_ASSERT(farTree->root() != tree->root());
 
     // Clearing both buckets restores the empty tree exactly.
     tree->set_leaf(0x0000, tree->empty_leaf());
