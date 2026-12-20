@@ -149,7 +149,8 @@ submission_options()
          "satellite name for a satellite QSO (default none)")
         ("awards", po::value<std::string>(), "JSON object with awards data for the QSO (default {})")
         ("ack-timeout", po::value<int>(),
-         "seconds to wait for acknowledgements of the submissions (default client.submitAckTimeout)")
+         "seconds to listen for acknowledgements of the submissions from any node (default "
+         "client.submitAckTimeout)")
         ("force-send",
          "send the submissions even when the local record says they are already submitted")
         ("dry-run", "print every frame the client would send and contact no node");
@@ -180,12 +181,15 @@ print_submission_usage(std::ostream& os)
           "client is connected to keeps it and relays it to its peers.  The\n"
           "ttl is client.initialTtlMultihop.\n"
           "\n"
-          "After the frames are sent the client keeps the connection open\n"
-          "until every submission has been answered (an ACK or NACK from a\n"
-          "node, or an error_v1 refusing it), or until the acknowledgement\n"
-          "wait (client.submitAckTimeout, 25 seconds by default; --ack-timeout\n"
-          "overrides it for this run) expires.  Each answer is logged with the\n"
-          "node that sent it.\n"
+          "After the frames are sent the client listens for acknowledgements\n"
+          "for the acknowledgement wait (client.submitAckTimeout, 25 seconds\n"
+          "by default; --ack-timeout overrides it for this run).  The wait\n"
+          "always runs its full length, even after the node this client dialed\n"
+          "has answered every frame: every node that accepts a submission\n"
+          "sends its own ACK or NACK, one per bucket per node, so a single QSO\n"
+          "can collect answers from many nodes (up to 21 ACKs from 7 nodes for\n"
+          "a three-bucket QSO).  Each answer is logged with the node that sent\n"
+          "it, and the client records every answer it receives.\n"
           "\n"
           "The optional --their-band, --their-mode and --sat options supply the\n"
           "other station's transmit band and mode (a crossband or cross-mode\n"
@@ -1418,11 +1422,16 @@ build_submission_frames(const dqvn::ComponentState& state,
 // at all, so stopping is the honest outcome; the frames already written stay
 // written, and the node answers each of them on its own.
 //
-// After the last frame is written the connection stays open for the
-// acknowledgement wait: for `ack_timeout_seconds` every qsoSubmissionAck_v1
-// (ACK or NACK) and error_v1 answering a frame of the run is logged with the
-// node that sent it.  When the wait ends the connection closes with a goodbye,
-// which OutboundConnectionManager writes after the frames.
+// After the last frame is written the connection stays open for the full
+// acknowledgement wait: for all of `ack_timeout_seconds` every
+// qsoSubmissionAck_v1 (ACK or NACK) and error_v1 answering a frame of the run
+// is logged with the node that sent it and recorded in the local QSO record.
+// The wait is deliberately not cut short when the node this client dialed has
+// answered every frame: every node that accepts a submission sends its own ack
+// (one per bucket per node), so a QSO in a multi-node network can collect
+// answers from many nodes, and those later answers are what the window is for.
+// When the wait ends the connection closes with a goodbye, which
+// OutboundConnectionManager writes after the frames.
 class SubmissionRun
 {
 public:
@@ -1540,6 +1549,9 @@ SubmissionRun::start_wait()
                 << "s for acknowledgements of " << pending_.size()
                 << " submission frame(s)";
     waiting_ = true;
+    // The timer is the only thing that ends the wait.  pending_ emptying means
+    // every submission has some answer (ACK, NACK, or error_v1), not that every
+    // node that will answer has done so yet; the full window collects the rest.
     timer_.expires_after(std::chrono::seconds(ack_timeout_seconds_));
     timer_.async_wait(std::bind(&SubmissionRun::on_wait_timeout, this,
                                 std::placeholders::_1));
@@ -1724,10 +1736,11 @@ SubmissionRun::on_disconnect(const std::string& reason)
 // the key and the submissions and relays them to its peers.  The run is
 // test-connection's: run peer discovery unless --no-discovery says otherwise
 // (and unless a peer has already been reached, in which case the cache is
-// enough), dial a node, send the frames on the established connection, wait up
-// to `ack_timeout_seconds` for the answers to the submissions, and close with a
-// goodbye.  `ttl` is the ttl every frame carries; the caller has already held
-// it to the value a frame may carry.
+// enough), dial a node, send the frames on the established connection, listen
+// for `ack_timeout_seconds` -- the full window, not cut short when every frame
+// has an answer -- for the answers any node sends to the submissions, and close
+// with a goodbye.  `ttl` is the ttl every frame carries; the caller has already
+// held it to the value a frame may carry.
 //
 // Returns true once every frame has been written, false when no node could be
 // reached or a write failed, in which case the reason is logged.

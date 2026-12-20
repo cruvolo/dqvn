@@ -252,8 +252,16 @@ Client keys added with the M5 submission and persistence work:
 | `client.callsignKeyDir` | `%%CONFIGDIR%%/callsignKeys` | Per-callsign private PEM keys, 0700/0600 |
 | `client.qsosDir` | `%%CONFIGDIR%%/client/qsos` | Local QSO submission records (skip/resume) |
 | `client.qslsDir` | `%%CONFIGDIR%%/client/qsls` | Reserved for received QSL records in M6 |
-| `client.submitAckTimeout` | 25 | Seconds the client waits for submission acknowledgements |
+| `client.submitAckTimeout` | 25 | Seconds the client listens for submission acknowledgements after sending |
 | `client.initialTtlMultihop` | 30 | TTL of the client's outbound broadcasts |
+
+`client.submitAckTimeout` (with `--ack-timeout` overriding it for one run) sets
+how long the client keeps the connection open after sending to listen for
+answers.  Every node that accepts a submission sends its own ACK or NACK, one
+per bucket per node, so a three-bucket QSO can collect 21 ACKs from 7 nodes.
+The wait always runs its full length; it is not cut short when the node the
+client dialed has answered every frame, because the other nodes' answers arrive
+during the same window.
 
 `node.storeRetentionDays` is deliberately not an M5 key: retention and eviction
 arrive with the M8/M14 deletion policy (`docs/m5-decisions.md` DQ9).

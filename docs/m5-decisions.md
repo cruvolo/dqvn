@@ -8,7 +8,10 @@ Answer: (b) rename to `qsoSubmission_v1` -- DONE
 
 Confirms the submission was received, that it was not duplicative, and that it passed validation.  Sent upon
 valid `qsoSubmission_v1` enqueued for storage or upon rejection as duplicate.  Sent by *each* node
-that accepts the submission.  Is source-routed back to the client.
+that accepts the submission.  Is source-routed back to the client.  Because every accepting node answers
+every frame (one ack per bucket per node), the client keeps the submission connection open for the full
+`client.submitAckTimeout` window to collect answers from all nodes, not only the node it dialed; the wait
+does not end early when that node has answered every frame.
 
 Sub-questions:
 

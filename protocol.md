@@ -786,8 +786,11 @@ A record already held, or a revision conflict, is answered with a `NACK` ack:
 (repeat with an equal or older time), or `Revision_needed` (same revision with
 different award data).
 
-A node outside the submission's shard relays the frame and sends no ack.  A client
-waits for the first successful ack and keeps a record of every ack it receives.
+A node outside the submission's shard relays the frame and sends no ack.  Every
+node that accepts a frame sends its own ack, so a client keeps listening for a
+full acknowledgement window after sending (it does not stop when the node it is
+connected to has answered every frame) and records every ack it receives.  The
+first successful ack confirms the submission.
 
 ```jsonc
 {

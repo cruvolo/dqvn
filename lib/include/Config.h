@@ -451,8 +451,11 @@ namespace dqvn::config
         std::string client_qsls_dir() const;
         void set_client_qsls_dir(const std::string& dir);
 
-        // Seconds to wait for acknowledgements to a submitted QSO before the
-        // client gives up waiting.  Must be at least 1.
+        // Seconds the client listens for acknowledgements after sending a
+        // submission.  Every node that accepts a submission sends its own ack,
+        // so the wait always runs the full interval to collect answers from all
+        // of them, even after the connected node has answered every frame.
+        // Must be at least 1.
         int client_submit_ack_timeout() const;
         void set_client_submit_ack_timeout(int seconds);
 

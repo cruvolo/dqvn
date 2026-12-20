@@ -297,7 +297,8 @@ private:
 // the log (--dry-run shares that stream with the log otherwise); the test that
 // inspects the log asks for --trace instead.
 // Most runs give --ack-timeout 1 so a test does not wait the 25-second default
-// after the node's answer; `ack_timeout` "" leaves the option off.
+// acknowledgement window (the wait runs its full length even after an answer);
+// `ack_timeout` "" leaves the option off.
 std::vector<std::string> submission_args(const std::string& mycall = "K1ABC",
                                          const std::string& verbosity = "--quiet",
                                          const std::string& ack_timeout = "1")

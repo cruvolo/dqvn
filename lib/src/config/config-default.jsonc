@@ -196,8 +196,11 @@
     "qsosDir": "%%CONFIGDIR%%/client/qsos",
     "qslsDir": "%%CONFIGDIR%%/client/qsls",
 
-    // Seconds to wait for acknowledgements to a submitted QSO before the
-    // client gives up waiting.
+    // Seconds the client listens for acknowledgements after sending a
+    // submission.  Every node that accepts a submission sends its own ACK or
+    // NACK (one per bucket per node), so the wait always runs the full
+    // interval to collect answers from the rest of the network, even after the
+    // node the client dialed has answered every frame.
     "submitAckTimeout": 25
   },
 
