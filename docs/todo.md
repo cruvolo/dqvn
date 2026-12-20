@@ -2,27 +2,10 @@
 
 [ ] SIGHUP reload signal handler and corresponding windows named event.
     - also reload mechanism in `dqvn-node-remote`
-[x] command line tool to send events and signals, in node/src/dqvn-node-remote/
-    - [ ] need pid file somewhere
+[ ] need pid file somewhere for dqvn-node-remote ?
 
 [ ] Config class becomes singleton so that we don't have to pass around config values in function calls all over
     the codebase.  Instead anywhere in the code we can call Config::instance().getMaxNodes() or similar.
-
-[x] verify that all remote input data from the network is sanitized before it hits the logs, console,
-    configuration or datastore -- filter in Log class, etc?
-    - done: `Log::Stream` puts every record's text through `sanitize_log_text()` (printable ASCII only,
-      CR/LF and every other control byte replaced, records capped at `Log::kMaxMessageBytes`), so a
-      peer-supplied reason, errorMsg, comment, glob, or nickname cannot forge a log entry or drive a
-      terminal.  The trace pretty-printer opts out of line-break replacement only (its own layout);
-      its values are JSON-escaped.  The node's one direct `std::cerr` write is sanitized explicitly.
-    - verified: peer/client caches and the log files are the only datastores network data reaches; the
-      caches write JSON (control characters escaped by the serializer) under validated ids and parsed
-      addresses, and peer text is never written outside Log.  Configuration files take no network
-      input.  Console output carrying peer data is JSON (`show-peers --json`) or validated ids and
-      canonical addresses (the table).
-    - open: TODO hello `userAgent`/`comment` and discovery `publicKey` have no length bound (up to the
-      frame limit each, persisted and rebroadcast), and subscribe globs are unvalidated (buglist task
-      21).  Neither is an injection risk; both are size/validation items.
 
 [ ] ask peers about hashProfile years this node has not planned, so a node can
     learn future ratchet steps from the network instead of only warning about
@@ -74,8 +57,6 @@
 [ ] clarify versioned QSOs with updated award data -- need to keep all
     previous, and verify signatures match the pubkey for original and all later
     versions
-[ ] document de-duplication on accidental QSO resubmission (only payload will
-    differ, signature should match unless key was lost)
 [ ] decide whether nodes can request a public key from neighbors after a relay
     of an unknown originator; and if so, do we have to keep the message in a
     queue to allow time for request-and-validate before passing on? -- see below
@@ -96,6 +77,14 @@
      replies comes to N2, N3 or N4.  Need to prevent additional requests going
      out, or queue up N messages for processing.
 
+[ ] satellite-name alias table and LoTW accepted-name list -- M7 (DQ15); M5 accepts any spelling and
+    canonicalizes to `AO91`-style names.
+[ ] bucket index cache (`node.bucketIndexCacheMiB`) -- reserved in M5; decide whether to build it from a
+    workload measurement (gh issue #39).
+[ ] deletion policy: eviction certificates, disqualifications and the `dqnv/` files, `node.storeRetentionDays`,
+    periodic compaction and the `degraded` discovery flag -- M8/M14 (DQ9, docs/hash-storage.md 16).
+[ ] submission rate limiting -- buglist item 20, M8/M14; M5 implements no submission rate limiter (DQ9).
+
 [ ] source-route discovery?  A source-routed frame is forwarded only along the route its originator
     built (T47): a return route is the refused frame's `seenBy` reversed, and when that reaches nobody
     the node logs the failure and sends nothing, and a next hop with no connection answers the
@@ -107,6 +96,28 @@
 [ ] consider post-quantum cryptography algorithms -- see
     [post-quantum-crypto.md](post-quantum-crypto.md).
 
+[x] command line tool to send events and signals, in node/src/dqvn-node-remote/
+[x] verify that all remote input data from the network is sanitized before it hits the logs, console,
+    configuration or datastore -- filter in Log class, etc?
+    - done: `Log::Stream` puts every record's text through `sanitize_log_text()` (printable ASCII only,
+      CR/LF and every other control byte replaced, records capped at `Log::kMaxMessageBytes`), so a
+      peer-supplied reason, errorMsg, comment, glob, or nickname cannot forge a log entry or drive a
+      terminal.  The trace pretty-printer opts out of line-break replacement only (its own layout);
+      its values are JSON-escaped.  The node's one direct `std::cerr` write is sanitized explicitly.
+    - verified: peer/client caches and the log files are the only datastores network data reaches; the
+      caches write JSON (control characters escaped by the serializer) under validated ids and parsed
+      addresses, and peer text is never written outside Log.  Configuration files take no network
+      input.  Console output carrying peer data is JSON (`show-peers --json`) or validated ids and
+      canonical addresses (the table).
+    - open: TODO hello `userAgent`/`comment` and discovery `publicKey` have no length bound (up to the
+      frame limit each, persisted and rebroadcast), and subscribe globs are unvalidated (buglist task
+      21).  Neither is an injection risk; both are size/validation items.
+[x] document de-duplication on accidental QSO resubmission (only payload will
+    differ, signature should match unless key was lost)
+[x] decide the operator control channel and quiescing -- M5 answer (DQ16): a local JSON-lines control
+    channel (`control.sock` 0600 on POSIX, current-user named pipe on Windows), `info`/`verify`/`export`/
+    `resume` served by `dqvn-node-remote`, offline `import`/`restore` by `dqvn-node-store`; see
+    docs/store-operations.md.
 [x] decide whether to key a QSO/QSL entry by a key id instead of an embedded
     public key (key by reference) -- see `docs/post-quantum-crypto.md` section
     10, item 3 (`10.3`).  This is the same resolution problem as the unknown-id

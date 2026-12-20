@@ -1491,7 +1491,12 @@ lives, how to inspect it with standard tools, how to back it up consistently
 while the node runs, how to restore, and what compaction does to a file.
 `docs/hash-storage.md` section 22 already covers the commands, their online
 versus quiesced modes, and the control channel; T35 can focus on worked
-examples and the backup/restore runbook.
+examples and the backup/restore runbook.  -- DONE.  `docs/store-operations.md`
+covers the store layout, inspection with standard tools, the `dqvn-node-remote`
+and `dqvn-node-store` command reference, the M5 configuration keys, the
+backup/restore and move/seed runbooks, the space bounds and pause behavior, the
+M5 compaction status, and the hashing throughput figures for large batches.
+`docs/hash-storage.md` section 22 links to it.
 
 T36 -- the local environment is Linux only, so the Windows and macOS work is
 verified by the maintainer running the CI workflow.  Preparation on our side:
@@ -1506,7 +1511,12 @@ round of fixes after the first CI run.
 T37 -- mark the completed M5 items in `proposal.md` "Part 10" the way M1-M4 are
 marked, note anything deferred, refresh the checklists in `docs/todo.md` (several
 open questions there are decided by DQ8, DQ9 and DQ12), and add the new
-config keys to any operator-facing documentation.
+config keys to any operator-facing documentation.  -- DONE.  M5 is marked DONE
+2026-12-20 with each item and its deferrals (IRC TLS, batch submission, later
+milestones); `README.md` lists the new operator tools and store runbook;
+`docs/todo.md` records the DQ8/DQ9/DQ12 answers and new follow-ups (satellite
+alias list, bucket index cache, deletion policy, rate limiting); the M5 config
+keys are documented in `docs/store-operations.md` section 4.
 
 T38 -- `make clean && make -j8` then `make test`, as `CLAUDE.md` requires on
 every task; in addition, a manual end-to-end run against the `test` network

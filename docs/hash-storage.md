@@ -2416,7 +2416,8 @@ recorded state stale in a way only a re-check can clear.
 ## 22. Operator operations
 
 Every operation below states whether it runs against a live node or needs the store quiesced.
-"Online" means the node keeps accepting submissions and serving peers throughout. Commands
+"Online" means the node keeps accepting submissions and serving peers throughout.  Worked examples
+and the backup/restore runbook are in `docs/store-operations.md`.  Commands
 that act on a running node (`store-info`, `store-verify`, `store-export`) go through the
 control channel of 22.1, driven by `dqvn-node-remote`.  The offline and stopped commands
 (`store-import`, `store-restore`) are not suitable for a remote-control tool: they read and
