@@ -1113,13 +1113,13 @@ See [protocol.md](protocol.md).
 
 ### Milestone 7: ADIF, LoTW integration, NAT traversal
 
- * Clients to import signed keys from LoTW
+ * Clients to import signed keys from LoTW?
  * Nodes to recognize signed LoTW keys as trusted
-   * Nodes have ARRL CA root cert pubkeys
+   * Nodes have ARRL CA root cert pubkeys?
    * Nodes verify LoTW cert chain
    * Nodes verify LoTW attestation per callsign
    * Method to pull secret key from LoTW and use it to sign a callsign key
- * Nodes only sign QSL records when both sides are trusted
+ * Nodes only sign QSL records when both sides are trusted?  No, various trust levels.
  * Nodes to published QSL records as "untrusted" if insufficient trust
  * Clients load ADIF logs for QSO submissions
  * NAT traversal: UPnP IGD, NAT PMP, PCP (RFC 6887), TURN relays
