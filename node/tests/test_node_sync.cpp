@@ -493,13 +493,15 @@ namespace
     }
 
     std::string
-    control_call(const std::string& submissions_dir, const std::string& command)
+    control_call(const std::string& submissions_dir,
+                 const std::string& command,
+                 int timeout_ms = 5000)
     {
         nlohmann::json request;
         request["protocol"] = 1;
         request["cmd"] = command;
         return dqvn::Platform::instance().request_control(
-            submissions_dir, request.dump(), 5000);
+            submissions_dir, request.dump(), timeout_ms);
     }
 
     // --- T34 two-node helper functions ---
@@ -507,11 +509,12 @@ namespace
     bool
     query_store_info(const std::string& submissions_dir,
                      std::string& root,
-                     uint64_t& records)
+                     uint64_t& records,
+                     int timeout_ms = 5000)
     {
         try {
             const nlohmann::json reply = nlohmann::json::parse(
-                control_call(submissions_dir, "info"));
+                control_call(submissions_dir, "info", timeout_ms));
             if (!reply.at("ok").get<bool>())
                 return false;
             const nlohmann::json& result = reply.at("result");
@@ -522,6 +525,16 @@ namespace
             return false;
         }
     }
+
+    // How long wait_for_converged() pumps each node's capture pipes, and how
+    // long it allows a control request to wait for an answer.  The nodes run
+    // with --debug, and on Windows the capture pipe is 8 KiB: a node that fills
+    // it blocks inside a log write and cannot answer the control channel until
+    // the test drains it.  A request that crawls while the test is not pumping
+    // therefore times out; the short timeout bounds that stall and returns the
+    // loop to pump(), and the request is retried once the pipes are clear.
+    constexpr int kPumpMs = 100;
+    constexpr int kControlQueryTimeoutMs = 100;
 
     // Poll both nodes through the control channel (pumping their capture pipes
     // each round so debug output cannot block a large sync) until they report
@@ -537,14 +550,20 @@ namespace
         const auto deadline = std::chrono::steady_clock::now()
             + std::chrono::milliseconds(timeout_ms);
         while (std::chrono::steady_clock::now() < deadline) {
-            proc_a.pump(25);
-            proc_b.pump(25);
+            proc_a.pump(kPumpMs);
+            proc_b.pump(kPumpMs);
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now()).count();
+            if (remaining <= 0)
+                break;
+            const int query_timeout_ms = static_cast<int>(
+                std::min<int64_t>(remaining, kControlQueryTimeoutMs));
             std::string root_a;
             std::string root_b;
             uint64_t records_a = 0;
             uint64_t records_b = 0;
-            if (query_store_info(dir_a, root_a, records_a)
-                && query_store_info(dir_b, root_b, records_b)
+            if (query_store_info(dir_a, root_a, records_a, query_timeout_ms)
+                && query_store_info(dir_b, root_b, records_b, query_timeout_ms)
                 && root_a == root_b
                 && records_a == expected_records
                 && records_b == expected_records) {
