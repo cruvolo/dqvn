@@ -271,6 +271,11 @@ PeerConnection::send_hello()
         // The listening addresses tell the peer how to connect back.
         payload->listeningOn = node_.listening_on();
 
+        // The shard this node's store serves, so the peer's sync driver can
+        // tell whether the two serve the same shard (DQ12).
+        payload->shardBitmask = node_.local_shard_bitmask();
+        payload->shardValue = node_.local_shard_value();
+
         // Build the wire-format message.  The ComponentState (NodeState is-a
         // ComponentState) provides the src id, seenBy, and signing key.
         const auto now = dqvn::now();
@@ -847,12 +852,16 @@ PeerConnection::handle_frame(const std::string& line)
                     peer_cache_.set_identity_comment(network, remote_id_, hello.comment);
                 }
 
-                // Record the peer's identity (type and id) so duplicate node
-                // ids are detectable across inbound and outbound connections.
-                // Only reached once the hello has been validated and its key
-                // pinned: an unauthenticated peer must never reach
+                // Capture the shard the peer advertises so the node's sync
+                // driver can skip a peer that serves another shard, and record
+                // the identity (type and id) so duplicate node ids are
+                // detectable across inbound and outbound connections.  Only
+                // reached once the hello has been validated and its key pinned:
+                // an unauthenticated peer must never reach
                 // record_peer_identity(), whose recorded id is what duplicate
                 // resolution acts on.
+                peer_shard_bitmask_ = hello.shardBitmask;
+                peer_shard_value_ = hello.shardValue;
                 record_peer_identity(ConnectionType::node, hello.userAgent, hello.comment);
             } else {
                 // Same capacity gate for clients: a node that is full of
@@ -978,7 +987,10 @@ PeerConnection::handle_frame(const std::string& line)
                 // Only a validated hello is recorded, pinned, and given
                 // runtime state: an unauthenticated peer must never reach
                 // record_peer_identity(), and the client cache must not gain an
-                // entry for a peer that never proved its key.
+                // entry for a peer that never proved its key.  A client does
+                // not serve a shard.
+                peer_shard_bitmask_ = 0;
+                peer_shard_value_ = 0;
                 record_peer_identity(ConnectionType::client, hello.userAgent, hello.comment);
 
                 // Create runtime state for this client immediately so it
@@ -1471,6 +1483,8 @@ PeerConnection::record_peer_identity(ConnectionType type,
         return;
 
     slot->type = type;
+    slot->peer_shard_bitmask = peer_shard_bitmask_;
+    slot->peer_shard_value = peer_shard_value_;
     PeerInfo info;
     info.id = remote_id_;
     info.pubkey = remote_pubkey_pem_;

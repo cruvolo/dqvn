@@ -133,6 +133,21 @@ namespace dqvn::node
         void set_message_handler(MessageHandler cb);
         void set_message_handler(SimpleMessageHandler cb);
 
+        // Callbacks for established outbound node-to-node connections: the
+        // established callback fires once the hello has identified the peer,
+        // with the peer's advertised shard; the closed callback fires when the
+        // connection ends or is closed by this manager.  The dialed half of
+        // TcpServer's node connection callbacks (T33).
+        using NodeEstablishedCallback = std::function<void(
+            uint64_t conn_id,
+            const std::string& id,
+            uint16_t shard_bitmask,
+            uint16_t shard_value)>;
+        using NodeClosedCallback = std::function<void(
+            uint64_t conn_id, const std::string& id)>;
+        void set_node_connection_callbacks(NodeEstablishedCallback established,
+                                           NodeClosedCallback closed);
+
         // Relay `msg` to every established outbound node connection whose
         // remote_id is not in `exclude_ids`.  Every handle here is a node
         // connection (the manager only dials nodes), so unlike the inbound
@@ -279,6 +294,10 @@ namespace dqvn::node
         // Installed on each outbound connection so the application messages it
         // receives reach the node's handler; empty when the owner has none.
         MessageHandler message_handler_;
+
+        // Connection lifecycle callbacks for the node's sync driver (T33).
+        NodeEstablishedCallback node_established_callback_;
+        NodeClosedCallback node_closed_callback_;
 
         std::vector<OutboundHandle> outbound_;
 

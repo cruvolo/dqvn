@@ -31,6 +31,11 @@ namespace node
 
 class PeerConnection;
 
+// The node's callback payload for accepted-connection lifecycle events; defined
+// in TcpServer.cpp.  Held by a shared pointer so a connection's callbacks stay
+// valid even if the server object is gone.
+struct NodeConnectionCallbacks;
+
 // Asynchronous TCP connection handler for the node daemon.
 //
 // Binds the configured listen address (the wildcard by default) on one port
@@ -181,6 +186,22 @@ public:
     // accepted connections (see MessageHandler).
     void set_message_handler(MessageHandler cb);
 
+    // Callbacks for established node-to-node connections this server accepted.
+    // `established` runs once the peer's nodeHello has been validated and the
+    // connection indexed, with the peer's advertised shard; `closed` runs when
+    // the connection leaves `established`.  Intended for the node's sync driver
+    // (T33), which probes a same-shard peer on connect and drops its state on
+    // close.  Set before the io_context runs.
+    using NodeEstablishedCallback = std::function<void(
+        uint64_t conn_id,
+        const std::string& id,
+        uint16_t shard_bitmask,
+        uint16_t shard_value)>;
+    using NodeClosedCallback = std::function<void(
+        uint64_t conn_id, const std::string& id)>;
+    void set_node_connection_callbacks(NodeEstablishedCallback established,
+                                       NodeClosedCallback closed);
+
 private:
     void do_accept();
 
@@ -232,6 +253,10 @@ private:
     // so they keep working even if they run after this server is destroyed.
     std::shared_ptr<ConnectionIndex> index_ =
         std::make_shared<ConnectionIndex>();
+
+    // The connection lifecycle callbacks, shared with each connection's
+    // identity and close handlers (see NodeConnectionCallbacks).
+    std::shared_ptr<NodeConnectionCallbacks> node_callbacks_;
 };
 
 } // namespace node

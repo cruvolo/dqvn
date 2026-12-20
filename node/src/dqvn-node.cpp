@@ -42,6 +42,7 @@
 #include "node_version.h"
 #include "NodeNodeConnectionManager.h"
 #include "NodeState.h"
+#include "NodeSyncDriver.h"
 #include "NodeStoreService.h"
 #include "PendingSubmissionQueue.h"
 #include "StoreControl.h"
@@ -358,6 +359,37 @@ dump_diagnostics(const dqvn::node::NodeState& state,
                 << " bytes, " << space.free_bytes << " free of " << space.min_free_bytes
                 << (store->is_quiesced() ? ", quiesced for export" : "");
 }
+
+// Clear the connection lifecycle callbacks the sync driver installed before
+// the driver object is destroyed.  Main declares this guard after the driver,
+// so it runs first; a connection torn down afterwards cannot then call into a
+// destroyed driver.
+class SyncCallbackGuard
+{
+public:
+    SyncCallbackGuard(dqvn::node::TcpServer& server,
+                      dqvn::node::NodeNodeConnectionManager& outbound)
+        : server_(server)
+        , outbound_(outbound)
+    {
+    }
+
+    SyncCallbackGuard(const SyncCallbackGuard&) = delete;
+    SyncCallbackGuard& operator=(const SyncCallbackGuard&) = delete;
+
+    ~SyncCallbackGuard()
+    {
+        try {
+            server_.set_node_connection_callbacks(nullptr, nullptr);
+            outbound_.set_node_connection_callbacks(nullptr, nullptr);
+        } catch (...) {
+        }
+    }
+
+private:
+    dqvn::node::TcpServer& server_;
+    dqvn::node::NodeNodeConnectionManager& outbound_;
+};
 
 // Answer over the connection a message arrived on.  The reply surface is the
 // one EstablishedMessageHandler supplies, identical for an accepted connection
@@ -1476,6 +1508,18 @@ SyncFetchPageVisitor::operator()(const dqvn::Entry& entry)
     return true;
 }
 
+// Tell the sync driver that a sync request from `peer_id` was answered, so it
+// can run a reverse pass if the peer's tree disagreed with ours once the
+// peer's transaction goes idle (T33).
+void
+notify_sync_peer(dqvn::node::NodeSyncDriver* sync_driver,
+                 const std::string& peer_id,
+                 bool hashes_disagreed)
+{
+    if (sync_driver)
+        sync_driver->on_sync_request_from_peer(peer_id, hashes_disagreed);
+}
+
 // Handle one submissionsSyncReq_v1 on the node's application path.  The
 // connection has already validated the payload's shape (including the shard
 // encoding, compare level/pos/span and bucket range order); what remains here
@@ -1485,6 +1529,7 @@ void
 handle_submissions_sync_req(dqvn::node::NodeState& node,
                             dqvn::HashTree& store,
                             const dqvn::config::Config& cfg,
+                            dqvn::node::NodeSyncDriver* sync_driver,
                             uint64_t conn_id,
                             const dqvn::Message& msg,
                             const dqvn::node::TcpServer::ConnectionReply& reply)
@@ -1526,7 +1571,9 @@ handle_submissions_sync_req(dqvn::node::NodeState& node,
                      << ": " << (*resp->inSync ? "in sync" : "roots differ")
                      << " (requester root " << req.rootHash << ", ours "
                      << resp->rootHash << ")";
+        const bool disagreed = (requester_root != store.shard_root());
         send_sync_response(node, conn_id, msg, reply, std::move(resp));
+        notify_sync_peer(sync_driver, msg.header().src, disagreed);
         return;
     }
 
@@ -1575,7 +1622,10 @@ handle_submissions_sync_req(dqvn::node::NodeState& node,
                      << msg.header().msgId << " compare from " << msg.header().src
                      << " at level " << level << " pos " << req.compare->pos << " span "
                      << expected_span << ": " << values.size() << " non-empty child(ren)";
+        const bool disagreed =
+            (dqvn::Hash256::from_base64(req.rootHash) != store.shard_root());
         send_sync_response(node, conn_id, msg, reply, std::move(resp));
+        notify_sync_peer(sync_driver, msg.header().src, disagreed);
         return;
     }
 
@@ -1690,6 +1740,7 @@ handle_submissions_sync_req(dqvn::node::NodeState& node,
         resp->maxBytes = static_cast<uint32_t>(applied_bytes);
         if (state.stopped && state.have_last)
             resp->nextCursor = encode_sync_cursor(state.last_bucket, state.last_id);
+        const bool sent_records = !resp->records->empty();
         Log::debug() << "connection " << conn_id << ": submissionsSyncReq_v1 "
                      << msg.header().msgId << " fetch from " << msg.header().src
                      << " buckets " << bucket_text(req.fetch->bucketStart) << ".."
@@ -1698,6 +1749,7 @@ handle_submissions_sync_req(dqvn::node::NodeState& node,
                      << applied_records << ", maxBytes " << applied_bytes
                      << (resp->nextCursor.empty() ? ", done" : ", cursor set");
         send_sync_response(node, conn_id, msg, reply, std::move(resp));
+        notify_sync_peer(sync_driver, msg.header().src, sent_records);
         return;
     }
 
@@ -1762,6 +1814,7 @@ handle_submissions_sync_req(dqvn::node::NodeState& node,
                      << bucket_text(req.summary->bucketEnd) << ": " << rows.size()
                      << " non-empty bucket(s)";
         send_sync_response(node, conn_id, msg, reply, std::move(resp));
+        notify_sync_peer(sync_driver, msg.header().src, false);
         return;
     }
 
@@ -1811,12 +1864,36 @@ handle_application_message(dqvn::node::NodeState& node,
                            dqvn::CallsignPubKeyStore& callsign_keys,
                            dqvn::HashTree& store,
                            const dqvn::config::Config& cfg,
+                           dqvn::node::NodeSyncDriver* sync_driver,
                            dqvn::node::PendingSubmissionQueue& pending,
                            uint64_t conn_id,
                            const dqvn::Message& msg,
                            const dqvn::node::TcpServer::ConnectionReply& reply)
 {
     const std::string& msg_type = msg.header().msgType;
+
+    if (msg_type == "error_v1") {
+        // An error_v1 answering one of the sync driver's requests is handed to
+        // it; the connection has already logged the error.  One naming some
+        // other frame is logged and left alone.
+        Log::debug() << "connection " << conn_id << ": application message "
+                     << msg_type << " " << msg.header().msgId;
+        if (sync_driver) {
+            const auto& err =
+                static_cast<const dqvn::ErrorPayload&>(msg.payload());
+            sync_driver->on_sync_error(msg.header().src, err);
+        }
+        return;
+    }
+
+    if (msg_type == "submissionsSyncResp_v1") {
+        if (sync_driver) {
+            const auto& resp =
+                static_cast<const dqvn::SubmissionsSyncRespPayload&>(msg.payload());
+            sync_driver->on_sync_response(msg.header().src, resp);
+        }
+        return;
+    }
 
     if (msg_type == "callsignSigningKey_v1") {
         handle_callsign_signing_key(callsign_keys, conn_id, msg, reply);
@@ -1888,11 +1965,11 @@ handle_application_message(dqvn::node::NodeState& node,
     }
 
     if (msg_type == "submissionsSyncReq_v1") {
-        handle_submissions_sync_req(node, store, cfg, conn_id, msg, reply);
+        handle_submissions_sync_req(node, store, cfg, sync_driver, conn_id, msg, reply);
         return;
     }
 
-    if (msg_type == "submissionsSyncResp_v1" || msg_type == "qsoSubmissionAck_v1") {
+    if (msg_type == "qsoSubmissionAck_v1") {
         // Refused until the task that owns the type implements it, exactly as
         // this node answered such a frame before it had an application handler.
         reply_error(reply, msg.header().msgId,
@@ -2384,6 +2461,14 @@ main(int argc, char* argv[])
         }
         submission_store_ptr = submission_store.get();
 
+        // Advertise the shard this store serves in nodeHello_v1 on both sides
+        // of every node connection, and check a peer's advertised shard against
+        // it in the sync driver (T33).
+        {
+            const dqvn::HashTree::ShardMask store_shard = submission_store->shard();
+            node_state->set_local_shard(store_shard.bitmask, store_shard.value);
+        }
+
         // Commit the table at every clean stop, including the signal path
         // (docs/hash-storage.md 8.2): declared after the store, so it runs
         // before the store is destroyed, and after io.run() returns, so no
@@ -2618,6 +2703,64 @@ main(int argc, char* argv[])
             cfg.node_write_queue_max_frames());
         outbound_mgr_ptr = &outbound_mgr;
 
+        // The submission sync driver (T33): probes same-shard peers on connect,
+        // on quiesce resume, on its periodic timer and in reverse after serving
+        // a peer whose hashes disagreed with ours, and drives the compare and
+        // fetch phases over the established application-message path.
+        dqvn::node::NodeSyncDriver sync_driver(
+            io, *node_state, *submission_store,
+            cfg.node_sync_interval(),
+            static_cast<std::size_t>(cfg.node_sync_max_buckets()));
+
+        // Both halves of the node's connections report established node peers
+        // and their closing to the sync driver.
+        server.set_node_connection_callbacks(
+            std::bind(&dqvn::node::NodeSyncDriver::on_peer_established,
+                      &sync_driver, std::placeholders::_1,
+                      std::placeholders::_2, std::placeholders::_3,
+                      std::placeholders::_4),
+            std::bind(&dqvn::node::NodeSyncDriver::on_peer_closed,
+                      &sync_driver, std::placeholders::_1,
+                      std::placeholders::_2));
+        outbound_mgr.set_node_connection_callbacks(
+            std::bind(&dqvn::node::NodeSyncDriver::on_peer_established,
+                      &sync_driver, std::placeholders::_1,
+                      std::placeholders::_2, std::placeholders::_3,
+                      std::placeholders::_4),
+            std::bind(&dqvn::node::NodeSyncDriver::on_peer_closed,
+                      &sync_driver, std::placeholders::_1,
+                      std::placeholders::_2));
+
+        // The driver's requests travel over the established connection that
+        // reaches the peer, on either half of the node's connections, exactly
+        // as a source-routed forward does.
+        sync_driver.set_send_callback(
+            [&server, &outbound_mgr](const std::string& peer_id,
+                                     const dqvn::Message& msg) -> bool {
+                dqvn::node::ConnectionHandle handle =
+                    server.connection_for_id(peer_id);
+                if (!handle)
+                    handle = outbound_mgr.connection_for_id(peer_id);
+                if (!handle)
+                    return false;
+                try {
+                    handle(msg);
+                } catch (const std::exception& e) {
+                    Log::error() << "sync: error sending "
+                                 << msg.header().msgType << " "
+                                 << msg.header().msgId << " to " << peer_id
+                                 << ": " << dqvn::sanitize_log_text(e.what());
+                    return false;
+                }
+                return true;
+            });
+
+        // A successful quiesce resume asks every same-shard peer for sync.
+        store_control.set_resumed_callback(
+            std::bind(&dqvn::node::NodeSyncDriver::on_store_resumed,
+                      &sync_driver));
+        SyncCallbackGuard sync_callback_guard(server, outbound_mgr);
+
         // Set up the broadcast relay handler so a connection can forward a
         // broadcast message (qsoSubmission_v1, qsl_v1, callsignSigningKey_v1) to the node's other node
         // connections that have not seen it yet, whether the message arrived
@@ -2738,7 +2881,8 @@ main(int argc, char* argv[])
         server.set_message_handler(
             std::bind(handle_application_message, std::ref(*node_state),
                       std::ref(callsign_keys), std::ref(*submission_store),
-                      std::cref(cfg), std::ref(pending_submissions),
+                      std::cref(cfg), &sync_driver,
+                      std::ref(pending_submissions),
                       std::placeholders::_1, std::placeholders::_2,
                       std::placeholders::_3));
         // A connection this node dialed supplies the same reply surface from
@@ -2748,7 +2892,8 @@ main(int argc, char* argv[])
         outbound_mgr.set_message_handler(
             std::bind(handle_application_message, std::ref(*node_state),
                       std::ref(callsign_keys), std::ref(*submission_store),
-                      std::cref(cfg), std::ref(pending_submissions),
+                      std::cref(cfg), &sync_driver,
+                      std::ref(pending_submissions),
                       std::placeholders::_1, std::placeholders::_2,
                       std::placeholders::_3));
 

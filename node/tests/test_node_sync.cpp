@@ -191,7 +191,7 @@ namespace
                    const std::shared_ptr<Ed25519KeyPair>& kp,
                    std::size_t established_before = 0)
     {
-        const std::string hello = peer.recv_line();
+        const std::string hello = peer.recv_line_raw(3000);
         const nlohmann::json header = nlohmann::json::parse(hello);
         CPPUNIT_ASSERT_EQUAL(std::string("nodeHello_v1"),
                              header.at("msgType").get<std::string>());
@@ -199,6 +199,12 @@ namespace
         peer.send_line(make_node_hello_as(id, kp));
         CPPUNIT_ASSERT(wait_for_output_count(
             proc, "hello_wait -> established", established_before + 1, 3000));
+        // The sync driver (T33) sends its own probe immediately on connect;
+        // drain it so the responder tests see only their own exchange.
+        const std::string initial = peer.recv_line_raw(3000);
+        const nlohmann::json initial_header = nlohmann::json::parse(initial);
+        CPPUNIT_ASSERT_EQUAL(std::string("submissionsSyncReq_v1"),
+                             initial_header.at("msgType").get<std::string>());
         return node_id;
     }
 
@@ -239,7 +245,7 @@ namespace
     recv_sync_reply(TcpClient& peer)
     {
         SyncReply reply;
-        reply.raw = peer.recv_line(3000);
+        reply.raw = peer.recv_line_raw(3000);
         const nlohmann::json header = nlohmann::json::parse(reply.raw);
         reply.msg_type = header.at("msgType").get<std::string>();
         reply.payload = decode_payload_json(reply.raw);
@@ -324,6 +330,177 @@ namespace
         return facts;
     }
 
+
+    // --- T33 driver test helpers ---
+
+    std::string
+    make_node_hello_with_shard(const std::string& node_id,
+                               const std::shared_ptr<Ed25519KeyPair>& kp,
+                               uint16_t shard_bitmask,
+                               uint16_t shard_value)
+    {
+        dqvn::ComponentState state(node_id);
+        state.set_keypair(kp);
+        auto nh = std::make_unique<dqvn::NodeHelloPayload>();
+        nh->id = node_id;
+        nh->userAgent = std::string("dqvn-test ") + dqvn::library_version();
+        nh->publicKey = kp->public_key_pem();
+        nh->publicKeyFingerprint = kp->fingerprint_wire();
+        nh->listeningOn.push_back("127.0.0.1:16230");
+        nh->networkParams = test_network_params();
+        nh->shardBitmask = shard_bitmask;
+        nh->shardValue = shard_value;
+        dqvn::Message msg(std::move(nh), state);
+        std::string wire = msg.serialize();
+        if (!wire.empty() && wire.back() == '\n')
+            wire.pop_back();
+        return wire;
+    }
+
+    std::string
+    join_node_peer_raw(TcpClient& peer,
+                       NodeProcess& proc,
+                       const std::string& id,
+                       const std::shared_ptr<Ed25519KeyPair>& kp)
+    {
+        const std::string hello = peer.recv_line_raw(3000);
+        const nlohmann::json header = nlohmann::json::parse(hello);
+        CPPUNIT_ASSERT_EQUAL(std::string("nodeHello_v1"),
+                             header.at("msgType").get<std::string>());
+        const std::string node_id = header.at("src").get<std::string>();
+        peer.send_line(make_node_hello_as(id, kp));
+        CPPUNIT_ASSERT(proc.wait_for_output(
+            "hello_wait -> established", 3000));
+        return node_id;
+    }
+
+    std::string
+    make_sync_response(const std::string& peer_id,
+                       const std::shared_ptr<Ed25519KeyPair>& kp,
+                       const std::string& node_id,
+                       const dqvn::SubmissionsSyncRespPayload& resp)
+    {
+        dqvn::ComponentState peer(peer_id);
+        peer.set_keypair(kp);
+        dqvn::Message msg(
+            std::make_unique<dqvn::SubmissionsSyncRespPayload>(resp), peer, node_id);
+        std::string wire = msg.serialize();
+        if (!wire.empty() && wire.back() == '\n')
+            wire.pop_back();
+        return wire;
+    }
+
+    dqvn::SubmissionsSyncRespPayload
+    sync_response_base(const std::string& root_b64, uint64_t epoch = 1)
+    {
+        dqvn::SubmissionsSyncRespPayload resp;
+        resp.shardBitmask = 0;
+        resp.shardValue = 0;
+        resp.rootHash = root_b64;
+        resp.rootEpoch = epoch;
+        return resp;
+    }
+
+    std::string
+    probe_response_for(const std::string& peer_id,
+                       const std::shared_ptr<Ed25519KeyPair>& kp,
+                       const std::string& node_id,
+                       const nlohmann::json& probe_request)
+    {
+        dqvn::SubmissionsSyncRespPayload resp = sync_response_base(
+            probe_request.at("rootHash").get<std::string>(),
+            probe_request.at("rootEpoch").get<uint64_t>());
+        resp.syncType = "probe";
+        resp.inSync = true;
+        return make_sync_response(peer_id, kp, node_id, resp);
+    }
+
+    struct ScratchFacts
+    {
+        std::string root_b64;
+        std::string leaf_digest_b64;
+    };
+
+    ScratchFacts
+    scratch_store(const TempConfigHome& home,
+                  const std::string& config_path,
+                  const std::string& name,
+                  const std::vector<dqvn::Entry>& entries,
+                  uint16_t leaf_bucket)
+    {
+        dqvn::config::Config cfg(config_path);
+        const std::string root = home.path() + "/" + name;
+        ScratchFacts facts;
+        {
+            std::unique_ptr<dqvn::HashTree> tree =
+                dqvn::HashTree::open(root, cfg);
+            for (const dqvn::Entry& entry : entries) {
+                dqvn::HashTree::InsertOutcome outcome;
+                tree->insert_or_append(entry, outcome);
+            }
+            tree->flush();
+            tree->checkpoint();
+            facts.root_b64 = tree->shard_root().to_base64();
+            std::vector<dqvn::HashTree::ChildValue> leaves;
+            tree->child_values(16, leaf_bucket, 0, leaves);
+            facts.leaf_digest_b64 = leaves.empty()
+                ? dqvn::Hash256().to_base64()
+                : leaves[0].value.to_base64();
+        }
+        return facts;
+    }
+
+    bool
+    subtree_contains_bucket(unsigned level, uint32_t pos, uint16_t bucket)
+    {
+        if (level == 0)
+            return true;
+        if (level >= 16)
+            return pos == bucket;
+        return (static_cast<uint32_t>(bucket) >> (16 - level)) == pos;
+    }
+
+    std::string
+    interior_value_b64()
+    {
+        return dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(32, 0x5a));
+    }
+
+    std::vector<dqvn::SyncChildHash>
+    compare_child_hashes(unsigned level,
+                         uint32_t pos,
+                         uint16_t target_bucket,
+                         const std::string& leaf_b64)
+    {
+        std::vector<dqvn::SyncChildHash> children;
+        if (!subtree_contains_bucket(level, pos, target_bucket))
+            return children;
+        dqvn::SyncChildHash child;
+        child.index = 0;
+        child.hash = level >= 16 ? leaf_b64 : interior_value_b64();
+        children.push_back(child);
+        return children;
+    }
+
+    dqvn::SyncRecord
+    sync_record_of(const dqvn::Entry& entry)
+    {
+        dqvn::SyncRecord record;
+        record.hash = entry.match_hash.to_hex();
+        record.submitted = 1765000000;
+        record.msg = entry.signed_core;
+        return record;
+    }
+
+    std::string
+    control_call(const std::string& submissions_dir, const std::string& command)
+    {
+        nlohmann::json request;
+        request["protocol"] = 1;
+        request["cmd"] = command;
+        return dqvn::Platform::instance().request_control(
+            submissions_dir, request.dump(), 5000);
+    }
 }
 
 class NodeSyncSuite : public CppUnit::TestFixture
@@ -786,4 +963,434 @@ NodeSyncSuite::testSummaryRefusesRangeOverLimit()
 
     peer.close();
     proc.stop(2000);
+}
+
+
+class NodeSyncDriverSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(NodeSyncDriverSuite);
+    CPPUNIT_TEST(testProbeOnConnectAndFetchConverges);
+    CPPUNIT_TEST(testSkipsPeerAdvertisingAnotherShard);
+    CPPUNIT_TEST(testPeriodicProbe);
+    CPPUNIT_TEST(testQuiesceResumeProbesPeers);
+    CPPUNIT_TEST(testReverseSyncAfterServingDisagreeingPeer);
+    CPPUNIT_TEST(testFetchMergeReplacesOlderCopy);
+    CPPUNIT_TEST(testOutboundConnectProbesPeer);
+    CPPUNIT_TEST(testTwoNodesConverge);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testProbeOnConnectAndFetchConverges();
+    void testSkipsPeerAdvertisingAnotherShard();
+    void testPeriodicProbe();
+    void testQuiesceResumeProbesPeers();
+    void testReverseSyncAfterServingDisagreeingPeer();
+    void testFetchMergeReplacesOlderCopy();
+    void testOutboundConnectProbesPeer();
+    void testTwoNodesConverge();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(NodeSyncDriverSuite);
+
+void
+NodeSyncDriverSuite::testProbeOnConnectAndFetchConverges()
+{
+    TempConfigHome home;
+    const std::string config_path = write_sync_config(home, 250, 20000, 512);
+    const uint16_t bucket = 0x2300;
+    const std::vector<dqvn::Entry> entries = {
+        entry_in_bucket(bucket, 1), entry_in_bucket(bucket, 2)};
+    const ScratchFacts facts = scratch_store(
+        home, config_path, "scratch", entries, bucket);
+
+    NodeProcess proc = start_node(home, config_path);
+    TcpClient peer(AF_INET, kTestPort);
+    const std::string node_id = join_node_peer_raw(
+        peer, proc, kPeerId, test_keypair());
+
+    const std::string probe_line = peer.recv_line_raw(3000);
+    const nlohmann::json probe_hdr = nlohmann::json::parse(probe_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("submissionsSyncReq_v1"),
+                         probe_hdr.at("msgType").get<std::string>());
+    const nlohmann::json probe = decode_payload_json(probe_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("probe"),
+                         probe.at("syncType").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(0, probe.at("shardBitmask").get<int>());
+    CPPUNIT_ASSERT_EQUAL(0, probe.at("shardValue").get<int>());
+    CPPUNIT_ASSERT_EQUAL(uint64_t(0), probe.at("treeSizeRecords").get<uint64_t>());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(32),
+                         dqvn::Base64::decode(
+                             probe.at("rootHash").get<std::string>()).size());
+
+    dqvn::SubmissionsSyncRespPayload probe_resp =
+        sync_response_base(facts.root_b64, 2);
+    probe_resp.syncType = "probe";
+    probe_resp.inSync = false;
+    peer.send_line(make_sync_response(
+        kPeerId, test_keypair(), node_id, probe_resp));
+
+    bool sent_second_page = false;
+    for (int step = 0; step < 200; ++step) {
+        const std::string line = peer.recv_line_raw(3000);
+        const nlohmann::json hdr = nlohmann::json::parse(line);
+        CPPUNIT_ASSERT_EQUAL(std::string("submissionsSyncReq_v1"),
+                             hdr.at("msgType").get<std::string>());
+        const nlohmann::json req = decode_payload_json(line);
+        const std::string type = req.at("syncType").get<std::string>();
+        if (type == "compare") {
+            const nlohmann::json& body = req.at("compare");
+            const unsigned level = body.at("level").get<unsigned>();
+            const uint32_t pos = body.at("pos").get<uint32_t>();
+            CPPUNIT_ASSERT_EQUAL(0, body.at("span").get<int>());
+            dqvn::SubmissionsSyncRespPayload resp =
+                sync_response_base(facts.root_b64, 2);
+            resp.syncType = "compare";
+            resp.childHashes = compare_child_hashes(
+                level, pos, bucket, facts.leaf_digest_b64);
+            peer.send_line(make_sync_response(
+                kPeerId, test_keypair(), node_id, resp));
+            continue;
+        }
+        if (type == "fetch") {
+            const nlohmann::json& body = req.at("fetch");
+            const uint16_t start = static_cast<uint16_t>(
+                body.at("bucketStart").get<int>());
+            const uint16_t end = static_cast<uint16_t>(
+                body.at("bucketEnd").get<int>());
+            CPPUNIT_ASSERT(start <= bucket && bucket <= end);
+            dqvn::SubmissionsSyncRespPayload resp =
+                sync_response_base(facts.root_b64, 2);
+            resp.syncType = "fetch";
+            resp.records = std::vector<dqvn::SyncRecord>();
+            if (!body.contains("cursor")) {
+                resp.records->push_back(sync_record_of(entries[0]));
+                resp.nextCursor = "next";
+            } else {
+                CPPUNIT_ASSERT_EQUAL(std::string("next"),
+                                     body.at("cursor").get<std::string>());
+                resp.records->push_back(sync_record_of(entries[1]));
+                sent_second_page = true;
+            }
+            peer.send_line(make_sync_response(
+                kPeerId, test_keypair(), node_id, resp));
+            if (sent_second_page)
+                break;
+            continue;
+        }
+        CPPUNIT_FAIL("unexpected sync request type " + type);
+    }
+    CPPUNIT_ASSERT(sent_second_page);
+    CPPUNIT_ASSERT(proc.wait_for_output("2 record(s) received, 2 change(s) applied", 3000));
+    const std::string bucket_path = dqvn::HashTree::bucket_file_path(
+        home.path() + "/submissions", bucket);
+    const std::string file = read_file(bucket_path);
+    CPPUNIT_ASSERT(file.find(entries[0].match_hash.to_hex()) != std::string::npos);
+    CPPUNIT_ASSERT(file.find(entries[1].match_hash.to_hex()) != std::string::npos);
+
+    peer.close();
+    proc.stop(2000);
+}
+
+void
+NodeSyncDriverSuite::testSkipsPeerAdvertisingAnotherShard()
+{
+    TempConfigHome home;
+    const std::string config_path = write_sync_config(home, 250, 20000, 512);
+    NodeProcess proc = start_node(home, config_path);
+    TcpClient peer(AF_INET, kTestPort);
+    const std::string hello = peer.recv_line_raw(3000);
+    const nlohmann::json hello_hdr = nlohmann::json::parse(hello);
+    CPPUNIT_ASSERT_EQUAL(std::string("nodeHello_v1"),
+                         hello_hdr.at("msgType").get<std::string>());
+    peer.send_line(make_node_hello_with_shard(
+        kPeerId, test_keypair(), 0xF000, 0x4000));
+    CPPUNIT_ASSERT(proc.wait_for_output("hello_wait -> established", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output("does not match ours", 3000));
+    CPPUNIT_ASSERT_MESSAGE("the driver sent a sync request to another shard",
+                           !peer.try_recv_line(400));
+    peer.close();
+    proc.stop(2000);
+}
+
+void
+NodeSyncDriverSuite::testPeriodicProbe()
+{
+    TempConfigHome home;
+    const std::string config_path = write_sync_config(home, 250, 20000, 512);
+    // The config helper does not set syncInterval; rewrite with 1 second.
+    {
+        nlohmann::json config = nlohmann::json::parse(read_file(config_path));
+        config["node"]["syncInterval"] = 1;
+        write_file(config_path, config.dump(2) + "\n");
+    }
+    NodeProcess proc = start_node(home, config_path);
+    TcpClient peer(AF_INET, kTestPort);
+    const std::string node_id = join_node_peer_raw(
+        peer, proc, kPeerId, test_keypair());
+
+    const std::string probe_line = peer.recv_line_raw(3000);
+    const nlohmann::json probe = decode_payload_json(probe_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("probe"),
+                         probe.at("syncType").get<std::string>());
+    peer.send_line(probe_response_for(
+        kPeerId, test_keypair(), node_id, probe));
+    CPPUNIT_ASSERT(proc.wait_for_output("pass complete", 3000));
+
+    const std::string periodic_line = peer.recv_line_raw(4000);
+    const nlohmann::json periodic_hdr = nlohmann::json::parse(periodic_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("submissionsSyncReq_v1"),
+                         periodic_hdr.at("msgType").get<std::string>());
+    const nlohmann::json periodic = decode_payload_json(periodic_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("probe"),
+                         periodic.at("syncType").get<std::string>());
+
+    peer.close();
+    proc.stop(2000);
+}
+
+void
+NodeSyncDriverSuite::testQuiesceResumeProbesPeers()
+{
+    TempConfigHome home;
+    const std::string config_path = write_sync_config(home, 250, 20000, 512);
+    NodeProcess proc = start_node(home, config_path);
+    TcpClient peer(AF_INET, kTestPort);
+    const std::string node_id = join_node_peer_raw(
+        peer, proc, kPeerId, test_keypair());
+
+    const std::string probe_line = peer.recv_line_raw(3000);
+    const nlohmann::json probe = decode_payload_json(probe_line);
+    peer.send_line(probe_response_for(
+        kPeerId, test_keypair(), node_id, probe));
+    CPPUNIT_ASSERT(proc.wait_for_output("pass complete", 3000));
+
+    const std::string submissions_dir = home.path() + "/submissions";
+    const nlohmann::json exported =
+        nlohmann::json::parse(control_call(submissions_dir, "export"));
+    CPPUNIT_ASSERT(exported.at("ok").get<bool>());
+    const nlohmann::json resumed =
+        nlohmann::json::parse(control_call(submissions_dir, "resume"));
+    CPPUNIT_ASSERT(resumed.at("ok").get<bool>());
+    CPPUNIT_ASSERT(proc.wait_for_output("store resumed", 3000));
+
+    const std::string probe_after = peer.recv_line_raw(3000);
+    const nlohmann::json hdr = nlohmann::json::parse(probe_after);
+    CPPUNIT_ASSERT_EQUAL(std::string("submissionsSyncReq_v1"),
+                         hdr.at("msgType").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("probe"),
+                         decode_payload_json(probe_after).at("syncType")
+                             .get<std::string>());
+
+    peer.close();
+    proc.stop(2000);
+}
+
+void
+NodeSyncDriverSuite::testReverseSyncAfterServingDisagreeingPeer()
+{
+    TempConfigHome home;
+    const std::string config_path = write_sync_config(home, 250, 20000, 512);
+    NodeProcess proc = start_node(home, config_path);
+    TcpClient peer(AF_INET, kTestPort);
+    const std::string node_id = join_node_peer_raw(
+        peer, proc, kPeerId, test_keypair());
+
+    const std::string probe_line = peer.recv_line_raw(3000);
+    const nlohmann::json probe = decode_payload_json(probe_line);
+    peer.send_line(probe_response_for(
+        kPeerId, test_keypair(), node_id, probe));
+    CPPUNIT_ASSERT(proc.wait_for_output("pass complete", 3000));
+
+    // The peer probes with another root; the node answers and then, after the
+    // idle debounce, starts its own reverse pass.
+    dqvn::SubmissionsSyncReqPayload req = base_request("probe");
+    req.rootHash = dqvn::Hash256().to_base64();
+    peer.send_line(make_sync_request(kPeerId, test_keypair(), node_id, req));
+    const SyncReply reply = recv_sync_reply(peer);
+    CPPUNIT_ASSERT_EQUAL(std::string("submissionsSyncResp_v1"), reply.msg_type);
+    CPPUNIT_ASSERT(!reply.payload.at("inSync").get<bool>());
+
+    const std::string reverse_line = peer.recv_line_raw(3000);
+    const nlohmann::json hdr = nlohmann::json::parse(reverse_line);
+    CPPUNIT_ASSERT_EQUAL(std::string("submissionsSyncReq_v1"),
+                         hdr.at("msgType").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("probe"),
+                         decode_payload_json(reverse_line).at("syncType")
+                             .get<std::string>());
+
+    peer.close();
+    proc.stop(2000);
+}
+
+void
+NodeSyncDriverSuite::testFetchMergeReplacesOlderCopy()
+{
+    TempConfigHome home;
+    const std::string config_path = write_sync_config(home, 250, 20000, 512);
+    const uint16_t bucket = 0x2400;
+    const dqvn::Entry earlier = entry_in_bucket(bucket, 9, kIssuedAt);
+    dqvn::Entry later = earlier;
+    later.signed_core = signed_core_of(
+        submission_payload(earlier.match_hash,
+                           earlier.keypart,
+                           earlier.key_fingerprint,
+                           earlier.signature,
+                           earlier.revision),
+        kIssuedAt + 25,
+        "msg-0x2400-9-later");
+    const ScratchFacts facts = scratch_store(
+        home, config_path, "scratch", {later}, bucket);
+    prepare_store(home, config_path, {earlier}, false);
+
+    NodeProcess proc = start_node(home, config_path);
+    TcpClient peer(AF_INET, kTestPort);
+    const std::string node_id = join_node_peer_raw(
+        peer, proc, kPeerId, test_keypair());
+
+    const std::string probe_line = peer.recv_line_raw(3000);
+    const nlohmann::json probe = decode_payload_json(probe_line);
+    dqvn::SubmissionsSyncRespPayload probe_resp =
+        sync_response_base(facts.root_b64, 2);
+    probe_resp.syncType = "probe";
+    probe_resp.inSync = false;
+    peer.send_line(make_sync_response(
+        kPeerId, test_keypair(), node_id, probe_resp));
+
+    for (int step = 0; step < 200; ++step) {
+        const std::string line = peer.recv_line_raw(3000);
+        const nlohmann::json req = decode_payload_json(line);
+        const std::string type = req.at("syncType").get<std::string>();
+        if (type == "compare") {
+            const nlohmann::json& body = req.at("compare");
+            dqvn::SubmissionsSyncRespPayload resp =
+                sync_response_base(facts.root_b64, 2);
+            resp.syncType = "compare";
+            resp.childHashes = compare_child_hashes(
+                body.at("level").get<unsigned>(),
+                body.at("pos").get<uint32_t>(),
+                bucket,
+                facts.leaf_digest_b64);
+            peer.send_line(make_sync_response(
+                kPeerId, test_keypair(), node_id, resp));
+            continue;
+        }
+        if (type == "fetch") {
+            dqvn::SubmissionsSyncRespPayload resp =
+                sync_response_base(facts.root_b64, 2);
+            resp.syncType = "fetch";
+            resp.records = std::vector<dqvn::SyncRecord>{sync_record_of(later)};
+            peer.send_line(make_sync_response(
+                kPeerId, test_keypair(), node_id, resp));
+            break;
+        }
+        CPPUNIT_FAIL("unexpected sync request type " + type);
+    }
+    CPPUNIT_ASSERT(proc.wait_for_output("1 record(s) received, 1 change(s) applied", 3000));
+    const std::string bucket_path = dqvn::HashTree::bucket_file_path(
+        home.path() + "/submissions", bucket);
+    const std::string file = read_file(bucket_path);
+    CPPUNIT_ASSERT(file.find("msg-0x2400-9-later") != std::string::npos);
+    // Header line plus exactly one entry line: the update replaced the copy.
+    CPPUNIT_ASSERT_EQUAL(std::ptrdiff_t(2),
+                         std::count(file.begin(), file.end(), '\n'));
+
+    peer.close();
+    proc.stop(2000);
+}
+
+
+void
+NodeSyncDriverSuite::testOutboundConnectProbesPeer()
+{
+    const uint16_t fake_port = pick_free_port();
+    FakePeerServer peer(fake_port);
+
+    TempConfigHome home;
+    const std::string config_path = write_sync_config(home, 250, 20000, 512);
+    std::filesystem::create_directories(home.path() + "/dqvn");
+    write_file(home.path() + "/dqvn/peer-cache.json",
+               "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
+                   + std::to_string(fake_port) + " } ] }\n");
+
+    NodeProcess proc = start_node(home, config_path);
+    CPPUNIT_ASSERT(peer.accept_one(10000));
+
+    // The dialer waits for our hello before sending its own.
+    peer.send_all(make_node_hello_as(kPeerId, test_keypair()) + "\n");
+    const std::string node_hello = peer.recv_line_raw(5000);
+    const nlohmann::json hello_hdr = nlohmann::json::parse(node_hello);
+    CPPUNIT_ASSERT_EQUAL(std::string("nodeHello_v1"),
+                         hello_hdr.at("msgType").get<std::string>());
+    const std::string node_id = hello_hdr.at("src").get<std::string>();
+
+    // The driver's probe travels over the dialed connection (possibly after
+    // the outbound manager's immediate discovery request).
+    nlohmann::json probe;
+    bool got_probe = false;
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        const std::string line = peer.recv_line_raw(5000);
+        const nlohmann::json hdr = nlohmann::json::parse(line);
+        if (hdr.at("msgType").get<std::string>() == "submissionsSyncReq_v1") {
+            probe = decode_payload_json(line);
+            got_probe = true;
+            break;
+        }
+    }
+    CPPUNIT_ASSERT_MESSAGE("no sync probe arrived over the dialed connection",
+                           got_probe);
+    CPPUNIT_ASSERT_EQUAL(std::string("probe"),
+                         probe.at("syncType").get<std::string>());
+
+    peer.send_all(probe_response_for(
+        kPeerId, test_keypair(), node_id, probe) + "\n");
+    CPPUNIT_ASSERT(proc.wait_for_output("pass complete", 3000));
+
+    peer.close();
+    proc.stop(2000);
+}
+
+
+void
+NodeSyncDriverSuite::testTwoNodesConverge()
+{
+    const uint16_t port_b = pick_free_port();
+
+    TempConfigHome home_a;
+    TempConfigHome home_b;
+    const std::string config_a = write_sync_config(home_a, 250, 20000, 512);
+    const std::string config_b = write_sync_config(home_b, 250, 20000, 512);
+    const uint16_t bucket_a = 0x2500;
+    const uint16_t bucket_b = 0x2501;
+    const dqvn::Entry entry_a = entry_in_bucket(bucket_a, 1);
+    const dqvn::Entry entry_b = entry_in_bucket(bucket_b, 2);
+    prepare_store(home_a, config_a, {entry_a}, false);
+    prepare_store(home_b, config_b, {entry_b}, false);
+
+    // B's peer cache points at A, so B dials A as soon as it starts.
+    std::filesystem::create_directories(home_b.path() + "/dqvn");
+    write_file(home_b.path() + "/dqvn/peer-cache.json",
+               "{ \"test\": [ { \"address\": \"127.0.0.1\", \"port\": "
+                   + std::to_string(kTestPort) + " } ] }\n");
+
+    NodeProcess proc_a = start_node(home_a, config_a);
+    NodeProcess proc_b = spawn_node_with_config_home(
+        {"--config", config_b, "--foreground", "--logstderr", "--debug",
+         "--no-discovery", "--listenPort", std::to_string(port_b)},
+        home_b.path());
+    CPPUNIT_ASSERT(proc_b.wait_for_output(
+        " port " + std::to_string(port_b), 3000));
+
+    // Each node should end with both records: B fetches A's record and A
+    // fetches B's record (the reverse-sync trigger completes convergence).
+    CPPUNIT_ASSERT(wait_for_file_contains(
+        dqvn::HashTree::bucket_file_path(
+            home_b.path() + "/submissions", bucket_a),
+        entry_a.match_hash.to_hex(), 10000));
+    CPPUNIT_ASSERT(wait_for_file_contains(
+        dqvn::HashTree::bucket_file_path(
+            home_a.path() + "/submissions", bucket_b),
+        entry_b.match_hash.to_hex(), 10000));
+
+    proc_b.stop(2000);
+    proc_a.stop(2000);
 }

@@ -425,6 +425,11 @@ NodeNodeConnectionManager::select_and_connect_pass()
         // listeningOn, just as we do for its hello.
         ocm->set_listening_on(node_.listening_on());
 
+        // Advertise this node's shard in our nodeHello_v1, exactly as an
+        // accepted connection's PeerConnection does.
+        ocm->set_shard_identity(node_.local_shard_bitmask(),
+                                node_.local_shard_value());
+
         // Track the outbound manager from the moment it is created, before it has connected: until it does it
         // lives only inside its own async handlers, so nothing else could stop it, and an attempt that is still
         // dialing (or waiting for a hello) would keep dialing its candidate list after the manager has been
@@ -572,6 +577,8 @@ NodeNodeConnectionManager::on_connection_result(
         return;
     }
     slot->type = ConnectionType::node;
+    slot->peer_shard_bitmask = ocm->peer_shard_bitmask();
+    slot->peer_shard_value = ocm->peer_shard_value();
     PeerInfo info;
     info.id = remote_id;
     slot->peer_info = std::move(info);
@@ -598,6 +605,12 @@ NodeNodeConnectionManager::on_connection_result(
     // (an inbound connection, or an older outbound one) is now the older one
     // and is torn down; this newly established connection wins.
     node_.close_duplicate_node_connections(remote_id, conn_id);
+
+    if (node_established_callback_) {
+        node_established_callback_(conn_id, remote_id,
+                                   ocm->peer_shard_bitmask(),
+                                   ocm->peer_shard_value());
+    }
 }
 
 void
@@ -615,11 +628,14 @@ NodeNodeConnectionManager::close_outbound(
     // the id index was keyed by, and the slot lookup may no longer resolve once
     // the socket has been closed.
     uint64_t conn_id = 0;
+    std::string remote_id;
     const auto handle = std::find_if(
         outbound_.begin(), outbound_.end(),
         [&ocm](const OutboundHandle& h) { return h.ocm == ocm; });
-    if (handle != outbound_.end())
+    if (handle != outbound_.end()) {
         conn_id = handle->conn_id;
+        remote_id = handle->remote_id;
+    }
     if (conn_id == 0)
         conn_id = node_.find_open_connection_id(peer);
 
@@ -642,6 +658,8 @@ NodeNodeConnectionManager::close_outbound(
     // the teardown callback registration for it).
     if (conn_id != 0)
         node_.remove_connection(conn_id);
+    if (node_closed_callback_)
+        node_closed_callback_(conn_id, remote_id);
 }
 
 void
@@ -660,6 +678,15 @@ void
 NodeNodeConnectionManager::set_message_handler(MessageHandler cb)
 {
     message_handler_ = std::move(cb);
+}
+
+void
+NodeNodeConnectionManager::set_node_connection_callbacks(
+    NodeEstablishedCallback established,
+    NodeClosedCallback closed)
+{
+    node_established_callback_ = std::move(established);
+    node_closed_callback_ = std::move(closed);
 }
 
 void
@@ -751,6 +778,8 @@ NodeNodeConnectionManager::on_outbound_disconnected(
     // connection).
     if (conn_id != 0)
         node_.remove_connection(conn_id);
+    if (node_closed_callback_)
+        node_closed_callback_(conn_id, remote_id);
 
     // The outbound manager has already stopped itself; fill the slot that just
     // freed up rather than waiting for the next periodic selection pass.

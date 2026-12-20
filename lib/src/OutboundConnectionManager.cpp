@@ -265,6 +265,8 @@ OutboundConnectionManager::start(ComponentState& state,
     remote_pubkey_pem_.clear();
     remote_key_.reset();
     remote_type_ = ConnectionType::unknown;
+    peer_shard_bitmask_ = 0x0000;
+    peer_shard_value_ = 0x0000;
 
     state_ = &state;
     type_ = type;
@@ -445,6 +447,13 @@ void
 OutboundConnectionManager::set_listening_on(const std::vector<std::string>& addrs)
 {
     listening_on_ = addrs;
+}
+
+void
+OutboundConnectionManager::set_shard_identity(uint16_t bitmask, uint16_t value)
+{
+    shard_bitmask_ = bitmask;
+    shard_value_ = value;
 }
 
 void
@@ -977,6 +986,10 @@ OutboundConnectionManager::send_hello()
             nh->networkParams = network_params_;
             // The addresses we listen on, so the peer can dial us back.
             nh->listeningOn = listening_on_;
+            // The shard our store serves, so the peer's sync driver knows
+            // whether the two are sync peers (DQ12).
+            nh->shardBitmask = shard_bitmask_;
+            nh->shardValue = shard_value_;
             if (state_->keypair()) {
                 nh->publicKey = state_->keypair()->public_key_pem();
                 nh->publicKeyFingerprint = state_->keypair()->fingerprint_wire();
@@ -2021,6 +2034,8 @@ OutboundConnectionManager::parse_hello_response(const std::string& line)
     // ProtocolException is thrown later in this function (e.g. on pubkey
     // mismatch).  fail_attempt() clears it on cleanup.
     remote_id_ = remote_id;
+    peer_shard_bitmask_ = node_hello ? node_hello->shardBitmask : 0;
+    peer_shard_value_ = node_hello ? node_hello->shardValue : 0;
 
     // A hello carries its identity twice: the payload's "id" and the frame
     // header's "src".  They must name the same component.  A hello that
@@ -2526,6 +2541,8 @@ OutboundConnectionManager::fail_attempt(const std::string& reason)
     remote_pubkey_pem_.clear();
     remote_key_.reset();
     remote_type_ = ConnectionType::unknown;
+    peer_shard_bitmask_ = 0x0000;
+    peer_shard_value_ = 0x0000;
 
     if (stopped_)
         return;

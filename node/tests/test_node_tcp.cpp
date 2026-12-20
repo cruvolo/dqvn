@@ -425,6 +425,13 @@ public:
         CPPUNIT_ASSERT(proc.wait_for_output(
             "hello_wait -> established", 3000));
 
+        // The node's sync driver (T33) sends its own probe on connect; drain
+        // it so the frame read below is the answer to our request.
+        const ::nlohmann::json initial =
+            ::nlohmann::json::parse(node.recv_line_raw(3000));
+        CPPUNIT_ASSERT_EQUAL(std::string("submissionsSyncReq_v1"),
+                             initial.at("msgType").get<::std::string>());
+
         dqvn::ComponentState peer("N_syncpeer");
         peer.set_keypair(kp);
 

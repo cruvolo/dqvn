@@ -101,6 +101,14 @@ namespace dqvn
         // Unix timestamp when nodeDiscoveryResp was received on this
         // connection (or 0 if it has not been received).
         int64_t discovery_resp_received_at = 0;
+
+        // The shard the remote node advertised in its nodeHello_v1, in the
+        // discovery encoding: the high bits its match hashes share.  Zero for
+        // an unsharded node and for a client.  Sync sessions exist only
+        // between nodes advertising the same shard (DQ12), so the driver
+        // reads this rather than probing a peer that serves another shard.
+        uint16_t peer_shard_bitmask = 0x0000;
+        uint16_t peer_shard_value = 0x0000;
     };
 
     // Base class holding identity, keypair, and connection collection for

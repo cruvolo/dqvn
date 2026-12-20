@@ -37,6 +37,12 @@ namespace dqvn
 namespace node
 {
 
+struct NodeConnectionCallbacks
+{
+    TcpServer::NodeEstablishedCallback established;
+    TcpServer::NodeClosedCallback closed;
+};
+
 namespace
 {
 
@@ -138,6 +144,7 @@ void
 index_peer_connection(const std::shared_ptr<ConnectionIndex>& index,
                       uint64_t conn_id,
                       const std::weak_ptr<PeerConnection>& conn,
+                      const std::shared_ptr<NodeConnectionCallbacks>& callbacks,
                       const std::string& id)
 {
     if (id.empty())
@@ -147,18 +154,29 @@ index_peer_connection(const std::shared_ptr<ConnectionIndex>& index,
                             std::placeholders::_1));
     Log::debug() << "connection lookup: indexed " << id << " (conn " << conn_id
                  << ")";
+    if (callbacks && callbacks->established) {
+        const std::shared_ptr<PeerConnection> locked = conn.lock();
+        if (locked && locked->peer_type() == ConnectionType::node) {
+            callbacks->established(conn_id, id, locked->peer_shard_bitmask(),
+                                   locked->peer_shard_value());
+        }
+    }
 }
 
 // Drop an accepted connection from the id index when it leaves `established`,
-// so a lookup never resolves an id to a connection that cannot forward.
+// so a lookup never resolves an id to a connection that cannot forward, and
+// tell the node's connection lifecycle callback.
 void
 unindex_peer_connection(const std::shared_ptr<ConnectionIndex>& index,
-                        uint64_t conn_id)
+                        uint64_t conn_id,
+                        const std::shared_ptr<NodeConnectionCallbacks>& callbacks)
 {
     const std::string dropped = index->erase(conn_id);
     if (!dropped.empty()) {
         Log::debug() << "connection lookup: dropped " << dropped << " (conn "
                      << conn_id << ")";
+        if (callbacks && callbacks->closed)
+            callbacks->closed(conn_id, dropped);
     }
 }
 
@@ -196,6 +214,7 @@ TcpServer::TcpServer(boost::asio::io_context& io,
     , write_queue_max_bytes_(static_cast<std::size_t>(write_queue_max_bytes))
     , write_queue_max_frames_(static_cast<std::size_t>(write_queue_max_frames))
     , port_(port)
+    , node_callbacks_(std::make_shared<NodeConnectionCallbacks>())
 {
     if (bind_addr == "IP_ADDR_ANY") {
         // Dual-stack first: an IPv6 socket with IPV6_V6ONLY cleared accepts
@@ -357,6 +376,14 @@ void
 TcpServer::set_message_handler(MessageHandler cb)
 {
     message_handler_ = std::move(cb);
+}
+
+void
+TcpServer::set_node_connection_callbacks(NodeEstablishedCallback established,
+                                         NodeClosedCallback closed)
+{
+    node_callbacks_->established = std::move(established);
+    node_callbacks_->closed = std::move(closed);
 }
 
 void
@@ -552,11 +579,14 @@ TcpServer::do_accept()
                 // Both callbacks capture the index rather than this server, so
                 // a connection that outlives the server cannot reach it.
                 const std::shared_ptr<ConnectionIndex> index = index_;
+                const std::shared_ptr<NodeConnectionCallbacks> node_callbacks =
+                    node_callbacks_;
                 conn->set_identified_handler(
                     std::bind(&index_peer_connection, index, conn_id, weak_conn,
-                              std::placeholders::_1));
+                              node_callbacks, std::placeholders::_1));
                 conn->set_closed_handler(
-                    std::bind(&unindex_peer_connection, index, conn_id));
+                    std::bind(&unindex_peer_connection, index, conn_id,
+                              node_callbacks));
 
                 // Register the connection for graceful shutdown.  Expired
                 // weak_ptrs from previous closed connections are pruned inline.

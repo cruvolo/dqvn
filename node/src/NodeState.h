@@ -172,6 +172,27 @@ namespace dqvn::node
             network_params_ = params;
         }
 
+        // The shard this node's submission store serves, advertised in
+        // nodeHello_v1 (shardBitmask and shardValue) and used by the node's
+        // sync driver to decide whether a connected peer's advertised shard
+        // matches its own.  Set once at startup from the opened store.
+        void set_local_shard(uint16_t bitmask, uint16_t value)
+        {
+            assert_owner_thread();
+            local_shard_bitmask_ = bitmask;
+            local_shard_value_ = value;
+        }
+        uint16_t local_shard_bitmask() const
+        {
+            assert_owner_thread();
+            return local_shard_bitmask_;
+        }
+        uint16_t local_shard_value() const
+        {
+            assert_owner_thread();
+            return local_shard_value_;
+        }
+
         // --- Client subscription index ---
         // Register a subscription glob for the connection `conn_id`.  That connection's client will receive QSL
         // notices whose callsign matches this glob.  Updates both the forward (glob -> set of conn ids) and
@@ -216,6 +237,8 @@ namespace dqvn::node
     private:
         std::vector<std::string> listening_on_;
         nlohmann::json network_params_;
+        uint16_t local_shard_bitmask_ = 0x0000;
+        uint16_t local_shard_value_ = 0x0000;
 
         // Teardown callbacks keyed by connection id, set by each connection's
         // owner and invoked for duplicate-id resolution.  Ids are never reused,

@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -220,6 +221,14 @@ private:
     std::thread thread_;
 };
 
+// True when `line` is a submissionsSyncReq_v1 frame: the node's sync driver
+// (T33) sends its own probe to every same-shard node peer the moment the
+// connection is established, and the existing tests that drive a neighbouring
+// node connection are about their own frames, not that probe.  The receive
+// helpers skip such a frame; tests that assert on the sync exchange use the
+// *_raw() variants.
+bool is_sync_request_frame(const std::string& line);
+
 // A small blocking TCP client used to poke the node's listener in the
 // connection tests.  The node discards everything, so the client just sends
 // and closes.  Thin wrapper over dqvn_test::TcpClient with the line and
@@ -288,15 +297,54 @@ public:
     // As recv_line(), with an explicit timeout.  The tests that assert a
     // frame did *not* arrive pass a short one: the wait is what the assertion
     // costs, and nothing can make a frame the node never sends appear later.
+    // A submissionsSyncReq_v1 solicitation from the node's sync driver is
+    // skipped; use recv_line_raw() to receive it.
     std::string recv_line(int timeout_ms)
     {
-        return client_->recv_line(timeout_ms);
+        using clock = std::chrono::steady_clock;
+        const clock::time_point deadline =
+            clock::now() + std::chrono::milliseconds(timeout_ms);
+        for (;;) {
+            const long remaining = static_cast<long>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - clock::now()).count());
+            const int wait_ms = remaining > 0 ? static_cast<int>(remaining) : 1;
+            std::string line = client_->recv_line(wait_ms);
+            if (!is_sync_request_frame(line))
+                return line;
+        }
     }
 
     // As recv_line(), returning nullopt instead of throwing when no frame
     // arrives within the timeout (or the peer closes first).  For a test that
     // asserts a frame did not arrive, where a timeout is the expected outcome.
+    // A submissionsSyncReq_v1 solicitation is skipped within the same window.
     std::optional<std::string> try_recv_line(int timeout_ms)
+    {
+        using clock = std::chrono::steady_clock;
+        const clock::time_point deadline =
+            clock::now() + std::chrono::milliseconds(timeout_ms);
+        for (;;) {
+            const long remaining = static_cast<long>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - clock::now()).count());
+            if (remaining <= 0)
+                return std::nullopt;
+            std::optional<std::string> line =
+                client_->try_recv_line(static_cast<int>(remaining));
+            if (!line)
+                return std::nullopt;
+            if (!is_sync_request_frame(*line))
+                return line;
+        }
+    }
+
+    // Receive one frame without skipping the node's sync request.
+    std::string recv_line_raw(int timeout_ms)
+    {
+        return client_->recv_line(timeout_ms);
+    }
+    std::optional<std::string> try_recv_line_raw(int timeout_ms)
     {
         return client_->try_recv_line(timeout_ms);
     }
@@ -331,8 +379,27 @@ public:
     }
 
     // Read one '\n'-terminated frame, waiting up to timeout_ms for data.
-    // Throws on timeout or when the peer closes, as the tests expect.
+    // Throws on timeout or when the peer closes, as the tests expect.  A
+    // submissionsSyncReq_v1 from the node's sync driver is skipped within the
+    // same window.
     std::string recv_line(int timeout_ms)
+    {
+        using clock = std::chrono::steady_clock;
+        const clock::time_point deadline =
+            clock::now() + std::chrono::milliseconds(timeout_ms);
+        for (;;) {
+            const long remaining = static_cast<long>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - clock::now()).count());
+            const int wait_ms = remaining > 0 ? static_cast<int>(remaining) : 1;
+            std::string line = listener_.recv_line(wait_ms);
+            if (!is_sync_request_frame(line))
+                return line;
+        }
+    }
+
+    // Receive one frame without skipping the node's sync request.
+    std::string recv_line_raw(int timeout_ms)
     {
         return listener_.recv_line(timeout_ms);
     }

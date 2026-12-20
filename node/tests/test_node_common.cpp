@@ -101,6 +101,20 @@ rewrite_payload_field(const std::string& frame,
     return forged.dump();
 }
 
+bool
+is_sync_request_frame(const std::string& line)
+{
+    try {
+        const nlohmann::json header = nlohmann::json::parse(line);
+        return header.is_object()
+            && header.contains("msgType")
+            && header.at("msgType").is_string()
+            && header.at("msgType").get<std::string>() == "submissionsSyncReq_v1";
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 NodeProcess::NodeProcess(const std::vector<std::string>& argv,
                          const std::map<std::string, std::string>& env)
     : child_(argv, env)

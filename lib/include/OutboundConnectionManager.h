@@ -312,6 +312,15 @@ public:
     // listeningOn in a nodeHello_v1.
     void set_listening_on(const std::vector<std::string>& addrs);
 
+    // The shard this node's store serves (shardBitmask and shardValue),
+    // advertised in the nodeHello_v1 this manager sends.  Set before start()
+    // for a node; a client leaves it zero.  The peer's own advertised shard,
+    // read from its nodeHello_v1, is available through the two getters after
+    // the handshake completes.
+    void set_shard_identity(uint16_t bitmask, uint16_t value);
+    uint16_t peer_shard_bitmask() const { return peer_shard_bitmask_; }
+    uint16_t peer_shard_value() const { return peer_shard_value_; }
+
     // Set the relay callback.  Invoked from the established dispatch for the
     // broadcast messages the node forwards (qsoSubmission_v1, qsl_v1,
     // callsignSigningKey_v1), exactly as the
@@ -777,6 +786,14 @@ private:
     // Remote peer id extracted from the validated hello, stored between
     // on_message_read() and on_hello_written() (where succeed() is called).
     std::string remote_id_;
+
+    // The shard identity this manager advertises in its nodeHello_v1 (zero
+    // for a client), and the shard the remote advertised in its hello, read
+    // by the node's sync driver once the connection is established.
+    uint16_t shard_bitmask_ = 0x0000;
+    uint16_t shard_value_ = 0x0000;
+    uint16_t peer_shard_bitmask_ = 0x0000;
+    uint16_t peer_shard_value_ = 0x0000;
 
     // The msgId of the hello read for the attempt in progress, from the frame
     // header and set as soon as the frame deserializes.  A refused hello is

@@ -82,6 +82,11 @@ namespace dqvn::node
         // the server to keep client connections out of the node-to-node relay.
         ConnectionType peer_type() const;
 
+        // The shard the peer advertised in its nodeHello_v1 (zero for a client
+        // or an unsharded node), captured when the hello was accepted.
+        uint16_t peer_shard_bitmask() const { return peer_shard_bitmask_; }
+        uint16_t peer_shard_value() const { return peer_shard_value_; }
+
         // The public key (PEM) we hold for the identity `id`, taken from the
         // TOFU client cache for a client or the peer cache for a node, or
         // nullopt when we have never learned it.
@@ -418,6 +423,9 @@ namespace dqvn::node
         std::string remote_host_;
         std::string remote_id_;   // peer's node id, captured from hello
         std::string remote_pubkey_pem_;  // peer's public key PEM, from hello
+        // The shard advertised in the peer's nodeHello_v1; zero for a client.
+        uint16_t peer_shard_bitmask_ = 0x0000;
+        uint16_t peer_shard_value_ = 0x0000;
         // The parsed form of remote_pubkey_pem_, handed to the established
         // handler so no frame re-parses it (task 34).
         std::shared_ptr<const dqvn::crypto::KeyPair> remote_key_;

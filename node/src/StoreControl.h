@@ -32,6 +32,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -92,6 +93,13 @@ namespace dqvn::node
         // empty; the pointer must stay valid until this object is destroyed.
         void set_store_service(StoreService* service);
 
+        // Callback invoked after a successful resume (the resume command or the
+        // quiesce deadline), once the store is active again.  The node uses it
+        // to query peers for sync (T33, issue #29).  An exception it throws is
+        // caught and logged so a failed notification cannot fail the command.
+        using ResumedCallback = std::function<void()>;
+        void set_resumed_callback(ResumedCallback callback);
+
         // Answer one request line, without its LF, with one response line,
         // also without its LF.  This is what the node hands to
         // Platform::install_control_channel().  It never throws: an exception
@@ -130,6 +138,7 @@ namespace dqvn::node
         void on_quiesce_timeout(const boost::system::error_code& error);
 
         StoreService* service_ = nullptr;
+        ResumedCallback resumed_callback_;
         bool quiesced_ = false;
         std::chrono::seconds quiesce_timeout_;
         boost::asio::steady_timer quiesce_deadline_;

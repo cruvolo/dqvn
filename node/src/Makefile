@@ -43,7 +43,8 @@ EXES = dqvn-node$E dqvn-node-remote$E
 
 dqvn-node$E_CXXFILES = dqvn-node.cpp ControlProtocol.cpp StoreControl.cpp \
 	NodeStoreService.cpp TcpServer.cpp PendingSubmissionQueue.cpp \
-	NodeState.cpp PeerConnection.cpp NodeNodeConnectionManager.cpp
+	NodeState.cpp PeerConnection.cpp NodeNodeConnectionManager.cpp \
+	NodeSyncDriver.cpp
 dqvn-node$E_OBJS = $(dqvn-node$E_CFILES:.c=$O) $(dqvn-node$E_CXXFILES:.cpp=$O)
 dqvn-node$E_LIBS = $(LIB_DQVN) $(LIB_BOOST_PROGRAM_OPTIONS) $(LIB_BOOST_ASIO)
 dqvn-node$E_DEPS = $(LIB_DQVN_DEP)

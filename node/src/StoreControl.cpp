@@ -40,6 +40,12 @@ namespace dqvn::node
         service_ = service;
     }
 
+    void
+    StoreControl::set_resumed_callback(ResumedCallback callback)
+    {
+        resumed_callback_ = std::move(callback);
+    }
+
     std::string
     StoreControl::handle_request(const std::string& request_line)
     {
@@ -216,6 +222,14 @@ namespace dqvn::node
         quiesced_ = false;
         quiesce_deadline_.cancel();
         Log::info() << "control channel: store resumed (" << reason << ")";
+        if (resumed_callback_) {
+            try {
+                resumed_callback_();
+            } catch (const std::exception& e) {
+                Log::error() << "control channel: resume notification failed: "
+                             << e.what();
+            }
+        }
     }
 
     void
