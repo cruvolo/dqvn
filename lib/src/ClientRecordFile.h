@@ -55,8 +55,9 @@ namespace dqvn
         std::string sha256_hex(const std::string& data);
 
         // The nibble-sharded relative path of a record:
-        // "<id[0]>/<id[1]>/<id[2]>/<id[3:64]>.json".  Throws
-        // std::invalid_argument if `digest` is not a valid record ID.
+        // "<id[0]>/<id[1]>/<id[2]>/<id[3:64]>.json", with the platform's
+        // separator.  Throws std::invalid_argument if `digest` is not a valid
+        // record ID.
         std::string record_relative_path(const std::string& digest);
 
         // The absolute or relative path of the record `digest` under `root`,

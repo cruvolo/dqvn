@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -259,7 +260,7 @@ QsoRecordStoreSuite::testKnownAnswerRecordId()
     CPPUNIT_ASSERT_EQUAL(expected_id, dqvn::qso_record_id(base_qso(), "main"));
     // The path is the nibble sharding of the ID: <n0>/<n1>/<n2>/<rest>.json.
     const std::string expected_relative =
-        std::string("c") + "/" + "b" + "/" + "7" + "/" + expected_id.substr(3) + ".json";
+        (std::filesystem::path("c") / "b" / "7" / (expected_id.substr(3) + ".json")).string();
     CPPUNIT_ASSERT_EQUAL(expected_relative,
                          dqvn::client_record::record_relative_path(expected_id));
 

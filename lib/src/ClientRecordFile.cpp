@@ -159,10 +159,12 @@ namespace dqvn
         {
             require_hex_digest(digest);
 
-            // The relative path uses '/' on every platform; record_path()
-            // joins it to the root with the platform's separator.
-            return std::string(1, digest[0]) + "/" + digest[1] + "/" + digest[2] + "/"
-                   + record_file_name(digest);
+            fs::path relative;
+            relative /= std::string(1, digest[0]);
+            relative /= std::string(1, digest[1]);
+            relative /= std::string(1, digest[2]);
+            relative /= record_file_name(digest);
+            return relative.string();
         }
 
         std::string
