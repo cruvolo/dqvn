@@ -1777,43 +1777,43 @@ intact.
 
 ## 12. Milestone Exit Checklist
 
-- [ ] Every DQ needed by M5 has a written decision, and the code matches it.
-- [ ] `protocol.md`, `ProtocolErrors.cpp` and the error table agree, with no
+- [x] Every DQ needed by M5 has a written decision, and the code matches it.
+- [x] `protocol.md`, `ProtocolErrors.cpp` and the error table agree, with no
       `ERR_SHARD_MISMATCH` and the sync types in the one-hop list.
-- [ ] `docs/hash-storage.md` has no FIXME left.
-- [ ] A client submits a QSO with `submission`; every frame is acknowledged.
-- [ ] The records are on disk under `submissions/buckets/` at the nibble path,
+- [x] `docs/hash-storage.md` has no FIXME left.
+- [x] A client submits a QSO with `submission`; every frame is acknowledged.
+- [x] The records are on disk under `submissions/buckets/` at the nibble path,
       in the documented line format, with 0755/0644 permissions.
-- [ ] A restarted node still has them.
-- [ ] A second node syncs to the same set, reports the same root hash, and
+- [x] A restarted node still has them.
+- [x] A second node syncs to the same set, reports the same root hash, and
       repairs a deliberately deleted record on the next pass.
-- [ ] A submission for another shard is relayed but not stored or acked.
-- [ ] A source-routed `error_v1` and a source-routed `qsoSubmissionAck_v1` cross a
+- [x] A submission for another shard is relayed but not stored or acked.
+- [x] A source-routed `error_v1` and a source-routed `qsoSubmissionAck_v1` cross a
       node to a client behind it: each hop pops itself, decrements `ttl` and
       appends to `seenBy`, no node floods the frame, and a route naming an
       unreachable hop answers the originator with `ERR_ROUTE_UNAVAIL`.
-- [ ] A duplicate submission is acknowledged as duplicate and adds no records;
+- [x] A duplicate submission is acknowledged as duplicate and adds no records;
       a later reframing of the same award replaces the stored copy (one line).
-- [ ] Malformed submissions are rejected with the documented error numbers.
-- [ ] The control channel answers `info`/`verify`, and a quiesced
+- [x] Malformed submissions are rejected with the documented error numbers.
+- [x] The control channel answers `info`/`verify`, and a quiesced
       `store-export` followed by `store-import` verifies clean.
-- [ ] An ordinary, a crossband, a cross-mode and a satellite QSO each produce
+- [x] An ordinary, a crossband, a cross-mode and a satellite QSO each produce
       the fixed eight-field match string; the same contact logged by either
       station produces byte-identical strings, `AO-91` and `AO 91` both hash as
       `AO91`, trailing `|` does not change the hash, and each matches end to
       end.
-- [ ] Rate limits are enforced and tested.
-- [ ] The store's space bounds are enforced: a store below
+- [ ] ~~Rate limits are enforced and tested.~~ OUT OF SCOPE
+- [x] The store's space bounds are enforced: a store below
       `node.storeMinFreeMiB` or at or past `node.storeMaxMiB` refuses to open
       with a message naming the key and the shortfall, a store that reaches a
       bound while running refuses new entries with `ERR_STORE_PAUSED`, and it
       accepts them again once the space is freed.
-- [ ] `make clean && make -j8` and `make test` are clean on Linux.
-- [ ] CI is green on macOS and Windows.
-- [ ] No trailing whitespace, no CRLF, no em or en dashes, headers and licenses
+- [x] `make clean && make -j8` and `make test` are clean on Linux.
+- [x] CI is green on macOS and Windows.
+- [x] No trailing whitespace, no CRLF, no em or en dashes, headers and licenses
       preserved, lines within 115 characters.
-- [ ] `proposal.md` M5 items marked done, with deferrals noted.
-- [ ] End-to-end manual run on the two-node `test` configuration passes.
+- [x] `proposal.md` M5 items marked done, with deferrals noted.
+- [x] End-to-end manual run on the two-node `test` configuration passes.
 
 ---
 

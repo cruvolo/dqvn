@@ -45,6 +45,7 @@ protocol_error_message(int err)
         {ERR_BAD_PAYLOAD_ENCODING,  "Payload is not valid base64"},
         {ERR_BAD_PAYLOAD_JSON,      "Decoded payload is not valid JSON or is not a JSON object"},
         {ERR_MISSING_HEADER_FIELD,  "Required header field is missing"},
+        {ERR_BAD_FIELD,             "A field does not have the type expected"},
         {ERR_DUPE_JSON_KEY,         "JSON object contains a duplicate key"},
         {ERR_BAD_FRAME,             "Frame cannot be parsed as one JSON object "
                                     "or exceeds the maximum frame size"},
