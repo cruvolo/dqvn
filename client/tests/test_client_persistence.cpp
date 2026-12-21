@@ -80,6 +80,33 @@ struct FakePlan
     std::string corrupt_record_path;
 };
 
+// True when the file at `path` contains `needle`.  A missing or unreadable
+// file is treated as not containing it.
+bool
+file_contains(const std::string& path, const std::string& needle)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return false;
+    const std::string contents((std::istreambuf_iterator<char>(in)),
+                               std::istreambuf_iterator<char>());
+    return contents.find(needle) != std::string::npos;
+}
+
+// Poll until the file at `path` contains `needle`, or `timeout_ms` elapses.
+bool
+wait_for_file_to_contain(const std::string& path,
+                         const std::string& needle,
+                         int timeout_ms)
+{
+    for (int waited = 0; waited < timeout_ms; waited += 10) {
+        if (file_contains(path, needle))
+            return true;
+        dqvn_test::sleep_ms(10);
+    }
+    return file_contains(path, needle);
+}
+
 dqvn::Message
 make_ack_frame(const dqvn::ComponentState& node_state,
                const std::string& client_id,
@@ -151,7 +178,13 @@ serve_run(dqvn_test::TcpListener& listener,
             if (!plan.corrupt_record_path.empty()) {
                 deferred_acks.emplace_back(msg.header().msgId, sub.matchHash);
                 if (ordinal == 2) {
-                    dqvn_test::sleep_ms(100);
+                    // Wait until the client has recorded the last frame it
+                    // sent, so its record write cannot overwrite the
+                    // corruption on a slow filesystem; after this the client
+                    // only waits for the acks below.
+                    wait_for_file_to_contain(plan.corrupt_record_path,
+                                             msg.header().msgId,
+                                             10000);
                     {
                         std::ofstream out(plan.corrupt_record_path, std::ios::binary);
                         out << "{broken";
