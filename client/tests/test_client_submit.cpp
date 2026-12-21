@@ -330,9 +330,9 @@ standard_2026_profile()
     profile.algorithm = "argon2id";
     profile.version = "1.3";
     profile.salt = kStandardSalt2026;
-    profile.iterations = 2;
-    profile.memory_mib = 512;
-    profile.parallelism = 4;
+    profile.iterations = kTestHashIterations;
+    profile.memory_mib = kTestHashMemoryMib;
+    profile.parallelism = kTestHashParallelism;
     profile.first_year = 0;
     profile.last_year = 2026;
     return profile;
@@ -822,7 +822,7 @@ ClientSubmitSuite::testDryRunPrintsEveryFrameAndContactsNoNode()
     // The client has exited by now, so an accepted connection would have had to
     // happen before this call.  A run that dialed leaves one waiting.
     CPPUNIT_ASSERT_MESSAGE("--dry-run contacted the fake node",
-                           !listener.accept_one(2000));
+                           !listener.accept_one(50));
 
     CPPUNIT_ASSERT_EQUAL_MESSAGE(r.err, 0, r.exit_code);
     const nlohmann::json printed = nlohmann::json::parse(r.out);

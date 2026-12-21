@@ -640,7 +640,7 @@ OutboundConnectSuite::testHelloTimeoutDoesNotDropArrivedHello()
     LogCapture log(Severity::warn);
 
     // Drive the loop until the connect completion is processed: that arms the
-    // hello read and the 2s hello timer.  Then let the peer send its hello and
+    // hello read and the 1s hello timer.  Then let the peer send its hello and
     // hold the loop un-run for longer than the timer, so the hello bytes and
     // the expiry are both ready when the loop next runs.  Holding from here
     // rather than sleeping inside a timer handler keeps the handler from
@@ -653,7 +653,7 @@ OutboundConnectSuite::testHelloTimeoutDoesNotDropArrivedHello()
                1,       // maxRetries
                0,       // tcpTimeout (the peer accepts at once)
                60,      // maxClockSkew
-               2,       // helloTimeout (2 seconds)
+               1,       // helloTimeout (1 second)
                0,       // peerDiscoveryInterval (0 = disabled)
                0,       // idlePingTimeout (0 = disabled)
                0,       // pongTimeout (0 = disabled)
@@ -671,7 +671,7 @@ OutboundConnectSuite::testHelloTimeoutDoesNotDropArrivedHello()
     send_hello_now.store(true);
     CPPUNIT_ASSERT_MESSAGE("the peer should have sent its hello",
                            wait_for_flag(hello_sent, 10000));
-    std::this_thread::sleep_for(std::chrono::milliseconds(2200));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
     io.restart();
 
     // Bounded rather than io.run(), for the reason given in the test above.
@@ -685,10 +685,10 @@ OutboundConnectSuite::testHelloTimeoutDoesNotDropArrivedHello()
     // why this is asserted).
     CPPUNIT_ASSERT_MESSAGE(
         "the loop should have been held past the hello timeout",
-        held >= std::chrono::milliseconds(2000));
+        held >= std::chrono::milliseconds(1000));
     CPPUNIT_ASSERT_MESSAGE(
         "the attempt should have taken at least the hold",
-        elapsed >= std::chrono::milliseconds(2000));
+        elapsed >= std::chrono::milliseconds(1000));
 
     CPPUNIT_ASSERT_MESSAGE(
         "the peer that answered in time should have been reached, got: "

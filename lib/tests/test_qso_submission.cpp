@@ -128,7 +128,10 @@ expected_payload(const dqvn::Qso& q)
 // constructed from a throwaway path, never the operator's config home) and
 // the default geometry of 3 buckets of 5 minutes.  Passing them explicitly
 // (create_submissions takes no defaults) keeps the tests independent of any
-// on-disk profile file.
+// on-disk profile file.  The Argon2 costs are detuned the way the shipped dev
+// network is detuned for speed: the tests exercise the algorithm and the
+// submission protocol, while the golden-vector test in test_dqvn_crypto.cpp
+// pins the exact production parameters.
 static const std::vector<HashProfile>&
 default_profiles()
 {
@@ -145,7 +148,13 @@ default_profiles()
         if (!active)
             throw std::runtime_error(
                 "test: default configuration has no active network profile");
-        return active->hash_profiles;
+        std::vector<HashProfile> loaded = active->hash_profiles;
+        for (HashProfile& profile : loaded) {
+            profile.iterations = 1;
+            profile.memory_mib = 32;
+            profile.parallelism = 1;
+        }
+        return loaded;
     }();
     return profiles;
 }

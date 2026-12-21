@@ -2265,6 +2265,7 @@ main(int argc, char* argv[])
             (const std::string& reason) {
                 Log::info() << "shutdown requested by " << reason
                             << "; shutting down";
+                bool flush_queued = false;
                 // Send QUIT on each IRC client, then goodbye_v1 on each TCP
                 // connection with shouldReconnect=false, then stop the loop.
                 // Each step is guarded on its own: a throw in one of them (a
@@ -2273,25 +2274,31 @@ main(int argc, char* argv[])
                 // releases everything they own.
                 try {
                     if (irc_clients_ptr) {
-                        for (const auto& client : *irc_clients_ptr)
+                        for (const auto& client : *irc_clients_ptr) {
                             client->quit("node shutting down");
+                            flush_queued = true;
+                        }
                     }
                 } catch (const std::exception& e) {
                     Log::error() << "error sending IRC QUIT during shutdown: "
                                  << e.what();
                 }
                 try {
-                    if (server_ptr)
-                        server_ptr->close_all(
+                    if (server_ptr) {
+                        const bool had_connections = server_ptr->close_all(
                             "node shutting down (" + reason + ")",
                             false);
+                        flush_queued = flush_queued || had_connections;
+                    }
                 } catch (const std::exception& e) {
                     Log::error() << "error closing connections during "
                                     "shutdown: " << e.what();
                 }
                 try {
-                    if (outbound_mgr_ptr)
-                        outbound_mgr_ptr->stop();
+                    if (outbound_mgr_ptr) {
+                        const bool had_connections = outbound_mgr_ptr->stop();
+                        flush_queued = flush_queued || had_connections;
+                    }
                 } catch (const std::exception& e) {
                     Log::error() << "error stopping the outbound connection "
                                     "manager during shutdown: " << e.what();
@@ -2301,15 +2308,19 @@ main(int argc, char* argv[])
                 // request arrived.  Let the loop run on briefly so the final
                 // frames reach the wire before it is stopped.  The wait is
                 // bounded: a peer that has stopped reading, or any other
-                // operation still outstanding, cannot hold shutdown open.
-                try {
-                    io.run_for(std::chrono::milliseconds(200));
-                } catch (const std::exception& e) {
-                    // A handler that throws must not stop the node from
-                    // shutting down cleanly; the loop is stopped below either
-                    // way.  (Successful-startup exceptions are reported by the
-                    // catch around io.run().)
-                    Log::error() << "error while shutting down: " << e.what();
+                // operation still outstanding, cannot hold shutdown open.  A
+                // node with nothing to flush skips the wait rather than hold
+                // its own shutdown open for the drain bound.
+                if (flush_queued) {
+                    try {
+                        io.run_for(std::chrono::milliseconds(200));
+                    } catch (const std::exception& e) {
+                        // A handler that throws must not stop the node from
+                        // shutting down cleanly; the loop is stopped below either
+                        // way.  (Successful-startup exceptions are reported by the
+                        // catch around io.run().)
+                        Log::error() << "error while shutting down: " << e.what();
+                    }
                 }
                 io.stop();
             };

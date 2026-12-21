@@ -79,7 +79,9 @@ namespace dqvn::node
 
         // Stop all outbound OCMs and the selection timer.  Sends goodbye_v1
         // on each established connection.  Safe to call when not running.
-        void stop();
+        // Returns true when at least one tracked connection was stopped, so a
+        // caller knows whether any goodbye write was queued to flush.
+        bool stop();
 
         // The number of tracked outbound connections: established ones plus dials still in flight.
         std::size_t size() const { return outbound_.size(); }

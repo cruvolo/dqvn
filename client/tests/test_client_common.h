@@ -196,6 +196,15 @@ namespace dqvn_client_test
     // bucket geometry.
     inline constexpr const char* kStandardSalt2026 = "SALT_LTE_2026_OsF28YVFuHHpraRI";
 
+    // Detuned Argon2 costs for the custom test-network configuration.  The
+    // tests exercise the submission protocol and the matching hashes, not the
+    // production cost; the library's known-vector test pins the shipped
+    // parameters.  A profile's parameters must match between the client's
+    // config and the fake node's hello, so they are shared here.
+    inline constexpr int kTestHashIterations = 1;
+    inline constexpr int kTestHashMemoryMib = 32;
+    inline constexpr int kTestHashParallelism = 1;
+
     // A minimal configuration file whose "test" network entry has the given
     // bucket geometry and 2026 profile salt.  The RFC 7396 merge in Config keeps
     // every other default (logDir, IRC, client keys); only the "networks" array
@@ -221,8 +230,11 @@ namespace dqvn_client_test
         s += "      \"numBuckets\": " + std::to_string(num_buckets) + ",\n";
         s += "      \"hashProfiles\": [\n";
         s += "        { \"first_year\": 0, \"last_year\": 2026, \"algorithm\": \"argon2id\",\n";
-        s += "          \"params\": { \"version\": \"1.3\", \"iterations\": 2, \"memory_mib\": 512,\n";
-        s += "                       \"parallelism\": 4, \"salt\": \"" + salt2026 + "\" } }\n";
+        s += "          \"params\": { \"version\": \"1.3\", \"iterations\": "
+             + std::to_string(kTestHashIterations) + ", \"memory_mib\": "
+             + std::to_string(kTestHashMemoryMib) + ",\n";
+        s += "                       \"parallelism\": "
+             + std::to_string(kTestHashParallelism) + ", \"salt\": \"" + salt2026 + "\" } }\n";
         s += "      ]\n";
         s += "    }\n";
         s += "  ]\n";
@@ -353,9 +365,9 @@ namespace dqvn_client_test
         profile["last_year"] = 2026;
         profile["algorithm"] = "argon2id";
         profile["params"] = {{"version", "1.3"},
-                             {"iterations", 2},
-                             {"memory_mib", 512},
-                             {"parallelism", 4},
+                             {"iterations", kTestHashIterations},
+                             {"memory_mib", kTestHashMemoryMib},
+                             {"parallelism", kTestHashParallelism},
                              {"salt", kStandardSalt2026}};
         nh->networkParams["hashProfiles"] = nlohmann::json::array({profile});
 

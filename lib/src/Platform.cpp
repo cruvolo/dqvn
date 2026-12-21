@@ -40,6 +40,15 @@ namespace dqvn
         return static_cast<uint64_t>(value);
     }
 
+    bool
+    Platform::sync_disabled_for_test()
+    {
+        const char* text = std::getenv("DQVN_TEST_DISABLE_FSYNC");
+        if (text == nullptr || *text == '\0')
+            return false;
+        return std::string(text) != "0";
+    }
+
     std::string
     Platform::config_directory_override()
     {

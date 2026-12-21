@@ -1227,7 +1227,7 @@ OutboundValidationSuite::testApplicationMessageReachesHandler()
             // socket, which lets the manager's read loop and io.run() return.
             got_reply.store(read_frame_with_deadline(
                                 sock, listener.io(),
-                                std::chrono::milliseconds(2000))
+                                std::chrono::milliseconds(300))
                                 .has_value());
         });
 

@@ -361,6 +361,8 @@ namespace dqvn
             // retried: the caller cannot tell how much of the sync completed.
             void sync() override
             {
+                if (Platform::sync_disabled_for_test())
+                    return;
                 for (;;) {
                     if (::fsync(fd_) == 0)
                         return;
@@ -512,6 +514,10 @@ namespace dqvn
             throw std::runtime_error(
                 "PosixPlatform::sync_directory: cannot open " + path + ": "
                 + std::strerror(errno));
+        }
+        if (Platform::sync_disabled_for_test()) {
+            (void)::close(fd);
+            return;
         }
 
         int status = 0;

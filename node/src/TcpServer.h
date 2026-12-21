@@ -105,8 +105,10 @@ public:
     // so the caller must keep running the io_context until that work is done
     // rather than stopping it immediately.  `reason` is the disconnection
     // explanation (e.g. "node shutting down (SIGTERM)").  `shouldReconnect`
-    // indicates whether peers should attempt to reconnect.
-    void close_all(const std::string& reason, bool shouldReconnect);
+    // indicates whether peers should attempt to reconnect.  Returns true when
+    // at least one live connection was given a goodbye, so a caller knows
+    // whether any write work was queued for the event loop to flush.
+    bool close_all(const std::string& reason, bool shouldReconnect);
 
     // Relay `msg` to every established inbound *node* connection whose
     // remote_id is not in `exclude_ids`.  Client connections are not relay

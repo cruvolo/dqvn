@@ -307,6 +307,16 @@ namespace dqvn
         // store that cannot open.
         static std::optional<uint64_t> free_space_bytes_override();
 
+        // TEST SEAM: when the environment variable DQVN_TEST_DISABLE_FSYNC is
+        // set to a non-empty value other than "0", PlatformFile::sync() and
+        // sync_directory() return without calling the OS flush.  The tests
+        // create many short-lived stores and nodes, and the durability the
+        // flush buys is against a power loss, which a test cannot stage; the
+        // writes still reach the filesystem's page cache and every test reads
+        // back exactly what it wrote.  Every implementation honors this same
+        // predicate, so the seam has one definition.
+        static bool sync_disabled_for_test();
+
         // Restrict `path` to owner read/write access (mode 0600 on POSIX).
         // Returns true on success and false on failure, leaving errno set on
         // POSIX; this form does not throw, so it is usable where an exception

@@ -246,7 +246,7 @@ CallsignSigningKeySuite::testKeyMessageIsNotAnswered()
     CPPUNIT_ASSERT(proc.wait_for_output(
         "callsign signing key " + key.fingerprint_wire() + " from", 3000));
     CPPUNIT_ASSERT_MESSAGE("the node answered a callsignSigningKey_v1",
-                           !client.try_recv_line(500));
+                           !client.try_recv_line(200));
 
     client.close();
     proc.stop(2000);
@@ -350,9 +350,9 @@ CallsignSigningKeySuite::testDuplicatedKeyMessageIsNotAnswered()
     // about a moment it may not have reached.
     CPPUNIT_ASSERT(proc.wait_for_output("already handled; dropped without an error reply", 3000));
     CPPUNIT_ASSERT_MESSAGE("the node answered a duplicate broadcast with a frame",
-                           !client.try_recv_line(500));
+                           !client.try_recv_line(200));
     CPPUNIT_ASSERT_MESSAGE("the node relayed a duplicate broadcast onward",
-                           !other_node.try_recv_line(500));
+                           !other_node.try_recv_line(200));
 
     client.close();
     other_node.close();

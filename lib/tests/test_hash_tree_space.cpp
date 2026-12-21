@@ -72,10 +72,9 @@ const std::uint64_t kCapBytes = static_cast<std::uint64_t>(kCapMib) * 1024 * 102
 
 // An upper bound on the entries one fill stores, so that a fill whose target the
 // store cannot reach fails the calling test's own assertion rather than looping
-// here.  A line comes to about a kilobyte, which the journal and the bucket file
-// each hold a copy of, so the largest fill here -- twice the 3 MiB cap, of which
-// the store's own checkpoint is the first 2 MiB -- takes about four and a half
-// thousand of them.
+// here.  A line comes to about 32 KiB, so the largest fill here -- twice the
+// 3 MiB cap, of which the store's own checkpoint is the first 2 MiB -- takes
+// about a hundred of them.
 const std::uint32_t kFillLimit = 8192;
 
 // The free-space override, in force for the life of the object and put back
@@ -136,11 +135,18 @@ signature_with_tag(std::uint8_t tag)
     return signature;
 }
 
+// The bytes an entry's opaque ciphertext field carries.  The store treats the
+// field as opaque (DQ8), and the space tests only care about the bytes it
+// occupies on disk; a larger entry reaches a multi-megabyte cap in far fewer
+// inserts (each a bucket-file create and rename), without changing what the
+// cap, the erasure or the guard is tested against.
+constexpr std::size_t kEntryPayloadBytes = 32768;
+
 // One entry, structurally exact and opaque as in test_hash_tree_ops.cpp: the
 // identity fields of a submission payload, a signed core with the same field
-// set, and a callsign signature of the 64 bytes 6.1 hashes.  A line comes to
-// about a kilobyte, which is a real submission's size (18), so filling a store
-// to the smallest cap it can be given, 1 MiB, takes about a thousand of them.
+// set, and a callsign signature of the 64 bytes 6.1 hashes.  The ciphertext
+// field is padded so a line is about 32 KiB, which fills a store to the
+// smallest cap it can be given in a few dozen entries rather than thousands.
 dqvn::Entry
 make_entry(const dqvn::Hash256& match_hash, std::uint8_t tag, std::uint64_t issued_at)
 {
@@ -152,7 +158,8 @@ make_entry(const dqvn::Hash256& match_hash, std::uint8_t tag, std::uint64_t issu
     nlohmann::json payload;
     payload["matchHash"] = match_hash.to_base64();
     payload["revision"] = static_cast<std::int64_t>(revision);
-    payload["payload"] = "AAAAAAAAAAAAAAAA:BBBBBBBB:CCCCCCCCCCCCCCCC";
+    payload["payload"] = "AAAAAAAAAAAAAAAA:BBBBBBBB:CCCCCCCCCCCCCCCC:"
+                         + std::string(kEntryPayloadBytes, 'A');
     payload["keypart"] = keypart.to_base64();
     payload["signature"] =
         dqvn::Base64::encode_urlsafe(std::vector<std::uint8_t>(signature.begin(),

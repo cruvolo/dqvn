@@ -21,8 +21,15 @@ namespace dqvn::crypto
         // Port of sha256_hash() from dqvn-poc/dqvn_generator.cpp: the same
         // one-shot SHA256 call and the same libcrypto error reporting.  As in
         // the POC, an empty buffer is not rejected; it hashes the empty string.
-        std::vector<uint8_t> digest(SHA256_DIGEST_LENGTH);
-        if (SHA256(data.data(), data.size(), digest.data()) == nullptr)
+        const std::array<uint8_t, 32> digest = hash(data.data(), data.size());
+        return std::vector<uint8_t>(digest.begin(), digest.end());
+    }
+
+    std::array<uint8_t, 32>
+    Sha256::hash(const uint8_t* data, std::size_t length)
+    {
+        std::array<uint8_t, 32> digest{};
+        if (SHA256(data, length, digest.data()) == nullptr)
             throw std::runtime_error(std::string("crypto::Sha256::hash: SHA256 failed: ") +
                                      ERR_error_string(ERR_get_error(), nullptr));
         return digest;

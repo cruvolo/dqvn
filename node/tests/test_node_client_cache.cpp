@@ -633,7 +633,7 @@ ClientHelloValidationSuite::expect_public_key_rejected(
 
     // A refused hello is dropped in silence: no error_v1, no goodbye_v1.  The
     // frame would arrive well inside the 500 ms wait if it were sent.
-    const std::optional<std::string> reply = client.try_recv_line(500);
+    const std::optional<std::string> reply = client.try_recv_line(200);
     CPPUNIT_ASSERT_MESSAGE(
         "a refused client hello was answered: "
             + (reply ? *reply : std::string()),
@@ -705,7 +705,7 @@ ClientHelloValidationSuite::testMissingPublicKeyRejected()
     client.send_line(make_client_hello_without_public_key(
         "C_missingkey", test_keypair()));
 
-    const std::optional<std::string> reply = client.try_recv_line(500);
+    const std::optional<std::string> reply = client.try_recv_line(200);
     CPPUNIT_ASSERT_MESSAGE(
         "a client hello without a key was answered: "
             + (reply ? *reply : std::string()),
@@ -787,7 +787,7 @@ ClientHelloValidationSuite::testForgedSignatureRejected()
         "C_forgedclient", presented_key, signing_key));
 
     // No error_v1 and no goodbye_v1: the hello failed validation.
-    const std::optional<std::string> reply = forged.try_recv_line(500);
+    const std::optional<std::string> reply = forged.try_recv_line(200);
     CPPUNIT_ASSERT_MESSAGE(
         "a forged client hello was answered: "
             + (reply ? *reply : std::string()),

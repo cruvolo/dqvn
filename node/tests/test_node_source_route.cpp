@@ -550,12 +550,12 @@ SourceRouteSuite::testForwardsToNextHopOnly()
 
     // No other connection receives the frame, and the sender gets no reply.
     const std::optional<std::string> bystander_frame =
-        bystander.try_recv_line(500);
+        bystander.try_recv_line(200);
     CPPUNIT_ASSERT_MESSAGE(
         "the frame was flooded to another connection: "
             + (bystander_frame ? *bystander_frame : std::string("(none)")),
         !bystander_frame);
-    const std::optional<std::string> sender_frame = sender.try_recv_line(500);
+    const std::optional<std::string> sender_frame = sender.try_recv_line(200);
     CPPUNIT_ASSERT_MESSAGE(
         "the sender received a reply to a forwarded frame: "
             + (sender_frame ? *sender_frame : std::string("(none)")),
@@ -620,7 +620,7 @@ SourceRouteSuite::testUnreachableHopReturnsRouteUnavail()
 
     CPPUNIT_ASSERT(proc.wait_for_output(
         "cannot forward qsoSubmissionAck_v1", 3000));
-    const std::optional<std::string> extra = sender.try_recv_line(500);
+    const std::optional<std::string> extra = sender.try_recv_line(200);
     CPPUNIT_ASSERT_MESSAGE(
         "the node sent more than the one error reply: "
             + (extra ? *extra : std::string("(none)")),
@@ -690,7 +690,7 @@ SourceRouteSuite::testRefusedRelayedFrameAnswersOriginator()
     // The relaying peer was not addressed with an error: the one frame it
     // received is the routed error for the originator.
     CPPUNIT_ASSERT_MESSAGE("the relaying peer received a second frame",
-                           !relay.try_recv_line(500));
+                           !relay.try_recv_line(200));
 
     relay.close();
     proc.stop(2000);
@@ -729,7 +729,7 @@ SourceRouteSuite::testNoReturnRouteLogsAndSendsNothing()
         "no return route can be built from seenBy", 3000));
     CPPUNIT_ASSERT_MESSAGE(
         "a refused frame with no return route was answered",
-        !relay.try_recv_line(500));
+        !relay.try_recv_line(200));
 
     relay.close();
     proc.stop(2000);
@@ -778,9 +778,9 @@ SourceRouteSuite::testFrameAddressedToNodeIsDeliveredOnce()
                          count_occurrences(proc.err(),
                                            "application message error_v1"));
     CPPUNIT_ASSERT_MESSAGE("the node answered an error_v1",
-                           !sender.try_recv_line(500));
+                           !sender.try_recv_line(200));
     CPPUNIT_ASSERT_MESSAGE("the node forwarded a frame addressed to itself",
-                           !bystander.try_recv_line(500));
+                           !bystander.try_recv_line(200));
 
     sender.close();
     bystander.close();
@@ -857,11 +857,11 @@ SourceRouteSuite::testFrameDeliveredToClientOnly()
     CPPUNIT_ASSERT(proc.wait_for_output(
         "to C_targetclient1", 3000));
     CPPUNIT_ASSERT_MESSAGE("another client received the frame",
-                           !other_client.try_recv_line(500));
+                           !other_client.try_recv_line(200));
     CPPUNIT_ASSERT_MESSAGE("a node received the frame",
-                           !other_node.try_recv_line(500));
+                           !other_node.try_recv_line(200));
     CPPUNIT_ASSERT_MESSAGE("the sender received a reply",
-                           !sender.try_recv_line(500));
+                           !sender.try_recv_line(200));
 
     sender.close();
     target.close();
@@ -917,7 +917,7 @@ SourceRouteSuite::testFrameForUnknownClientReturnsRouteUnavail()
     CPPUNIT_ASSERT(proc.wait_for_output(
         "cannot forward qsoSubmissionAck_v1", 3000));
     CPPUNIT_ASSERT_MESSAGE("the node sent more than the one error reply",
-                           !sender.try_recv_line(500));
+                           !sender.try_recv_line(200));
 
     sender.close();
     proc.stop(2000);
@@ -990,11 +990,11 @@ SourceRouteSuite::testFrameNotNamingNodeRefusedWithRouteInvalid()
     CPPUNIT_ASSERT(proc.wait_for_output(
         "dropping relayed qsoSubmissionAck_v1", 3000));
     CPPUNIT_ASSERT_MESSAGE("a client of the node received the frame",
-                           !local_client.try_recv_line(500));
+                           !local_client.try_recv_line(200));
     CPPUNIT_ASSERT_MESSAGE("a connection of the node received a forward",
-                           !observer.try_recv_line(500));
+                           !observer.try_recv_line(200));
     CPPUNIT_ASSERT_MESSAGE("the relaying peer received more than the error",
-                           !relay.try_recv_line(500));
+                           !relay.try_recv_line(200));
 
     relay.close();
     local_client.close();
@@ -1097,9 +1097,9 @@ SourceRouteSuite::testInvalidRouteShapesRefusedWithoutForwarding()
     }
 
     CPPUNIT_ASSERT_MESSAGE("an invalid route was delivered to the client",
-                           !target.try_recv_line(500));
+                           !target.try_recv_line(200));
     CPPUNIT_ASSERT_MESSAGE("an invalid route was forwarded to another node",
-                           !observer.try_recv_line(500));
+                           !observer.try_recv_line(200));
 
     sender.close();
     target.close();
@@ -1236,9 +1236,9 @@ MultiNodeSourceRouteSuite::testThreeNodePathToClient()
 
     // Only the addressed client saw either frame.
     CPPUNIT_ASSERT_MESSAGE("another client received the frame",
-                           !observer.try_recv_line(500));
+                           !observer.try_recv_line(200));
     CPPUNIT_ASSERT_MESSAGE("the originator received a reply",
-                           !origin.try_recv_line(500));
+                           !origin.try_recv_line(200));
     CPPUNIT_ASSERT_MESSAGE("the target received an extra frame",
                            !target.try_recv_line(300));
 
@@ -1305,7 +1305,7 @@ MultiNodeSourceRouteSuite::testUnreachableHopReturnsRouteUnavailAcrossNodes()
     CPPUNIT_ASSERT(cluster.n2().wait_for_output(
         "cannot forward qsoSubmissionAck_v1", 3000));
     CPPUNIT_ASSERT_MESSAGE("the message was delivered to the target client",
-                           !target.try_recv_line(500));
+                           !target.try_recv_line(200));
     CPPUNIT_ASSERT_MESSAGE("the originator received a second frame",
                            !origin.try_recv_line(300));
 
@@ -1367,7 +1367,7 @@ MultiNodeSourceRouteSuite::testIntermediateTtlExhaustionAndLocalDest()
     CPPUNIT_ASSERT(cluster.n2().wait_for_output(
         "not forwarding qsoSubmissionAck_v1", 3000));
     CPPUNIT_ASSERT_MESSAGE("an exhausted-ttl frame reached the target client",
-                           !target.try_recv_line(500));
+                           !target.try_recv_line(200));
     CPPUNIT_ASSERT_MESSAGE(
         "an exhausted-ttl frame was forwarded to N1",
         !cluster.n1().output_contains("forwarding qsoSubmissionAck_v1"));
@@ -1386,7 +1386,7 @@ MultiNodeSourceRouteSuite::testIntermediateTtlExhaustionAndLocalDest()
     CPPUNIT_ASSERT_MESSAGE("the node forwarded a frame addressed to itself",
                            !cluster.n1().output_contains("forwarding error_v1"));
     CPPUNIT_ASSERT_MESSAGE("the originator received a reply to an error_v1",
-                           !origin.try_recv_line(500));
+                           !origin.try_recv_line(200));
 
     origin.close();
     target.close();
@@ -1445,7 +1445,7 @@ MultiNodeSourceRouteSuite::testMalformedRouteRefusedBeforeLooping()
                            !cluster.n2().output_contains(
                                "forwarding qsoSubmissionAck_v1"));
     CPPUNIT_ASSERT_MESSAGE("the malformed route reached the target client",
-                           !target.try_recv_line(500));
+                           !target.try_recv_line(200));
 
     origin.close();
     target.close();

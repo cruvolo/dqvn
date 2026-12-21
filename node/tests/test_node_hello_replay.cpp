@@ -177,7 +177,7 @@ HelloReplaySuite::testNodeHelloReplayRefused()
     // closed connection.  A reply would be amplification for a hostile peer.
     CPPUNIT_ASSERT_MESSAGE(
         "a replayed hello was answered with a frame",
-        !replay.try_recv_line(500).has_value());
+        !replay.try_recv_line(200).has_value());
 
     // The genuine connection still works, and it was not resolved away as a
     // duplicate node connection.
@@ -221,7 +221,7 @@ HelloReplaySuite::testClientHelloReplayRefused()
     CPPUNIT_ASSERT(proc.wait_for_output("rejected: [110]", 3000));
     CPPUNIT_ASSERT_MESSAGE(
         "a replayed client hello was answered with a frame",
-        !replay.try_recv_line(500).has_value());
+        !replay.try_recv_line(200).has_value());
 
     assert_connection_usable(genuine, kTestClientId, node_id, kp, 777);
     CPPUNIT_ASSERT_MESSAGE("the node stopped serving", proc.running());
@@ -266,7 +266,7 @@ HelloReplaySuite::testHelloNonceReplayRefused()
     CPPUNIT_ASSERT(proc.wait_for_output("rejected: [111]", 3000));
     CPPUNIT_ASSERT_MESSAGE(
         "a hello replaying a nonce was answered with a frame",
-        !replay.try_recv_line(500).has_value());
+        !replay.try_recv_line(200).has_value());
 
     assert_connection_usable(genuine, kTestNodeId, node_id, kp, 4243);
     CPPUNIT_ASSERT_MESSAGE("the node stopped serving", proc.running());

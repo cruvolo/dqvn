@@ -156,6 +156,12 @@ main(int argc, char* argv[])
     // keep their own logging settings.
     dqvn::Log::set_preinit_min_severity(dqvn::Severity::warn);
 
+    // Spawned nodes inherit this environment, and the library's test seam
+    // skips the checkpoint fsync; every store write and read-back is still
+    // exercised, and the node tests care about behavior, not power-loss
+    // durability.
+    (void)dqvn_test::env_set("DQVN_TEST_DISABLE_FSYNC", "1");
+
     // A port the kernel assigns and nothing held: kTestPort used to be drawn
     // from a clock-seeded rand() range with no bind check, so two suites that
     // started in the same second could agree on a value already in use.

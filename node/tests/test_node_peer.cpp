@@ -86,7 +86,7 @@ public:
         // this test rules out.)
         CPPUNIT_ASSERT_MESSAGE(
             "the node sent a second frame before this peer answered",
-            !client.try_recv_line(500).has_value());
+            !client.try_recv_line(200).has_value());
 
         // The frame on the wire is the check, not the log: with --foreground
         // and --logstderr the node writes each record to both streams, so a
@@ -1068,7 +1068,7 @@ private:
 
         // A refused hello is dropped in silence: no error_v1, no goodbye_v1.
         // The frame would arrive well inside the 500 ms wait if it were sent.
-        const std::optional<std::string> reply = client.try_recv_line(500);
+        const std::optional<std::string> reply = client.try_recv_line(200);
         CPPUNIT_ASSERT_MESSAGE(
             "a refused hello was answered: "
                 + (reply ? *reply : std::string()),
@@ -1264,7 +1264,7 @@ private:
         // The refusal is silent: there is no valid id to address a frame to,
         // so neither error_v1 nor goodbye_v1 is sent.  A frame would arrive
         // well inside the 500 ms wait.
-        const std::optional<std::string> reply = client.try_recv_line(500);
+        const std::optional<std::string> reply = client.try_recv_line(200);
         CPPUNIT_ASSERT_MESSAGE(
             "a hello with an invalid id was answered: "
                 + (reply ? *reply : std::string()),

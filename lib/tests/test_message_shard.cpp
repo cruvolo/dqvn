@@ -93,17 +93,23 @@ make_shard_node_resp(uint16_t mask, uint16_t value)
 }
 
 // A node hello carrying `mask`/`value`.  The other fields are filled in so that
-// the shard pair is the only thing validate() can object to.
+// the shard pair is the only thing validate() can object to.  The fixed fields
+// come from one template built once, so the exhaustive mask and value sweeps
+// do not rebuild the profile JSON on every iteration.
 static dqvn::NodeHelloPayload
 make_shard_node_hello(uint16_t mask, uint16_t value)
 {
-    dqvn::NodeHelloPayload p;
-    p.id = "N_nodeshardhello";
-    p.userAgent = "dqvn-node v0.0.1";
-    p.listeningOn.push_back("tcp://5.6.7.8:16230");
-    p.publicKey = dqvn_test::test_public_key_pem();
-    p.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
-    p.networkParams = dqvn_test::test_network_params();
+    static const dqvn::NodeHelloPayload base = []() {
+        dqvn::NodeHelloPayload p;
+        p.id = "N_nodeshardhello";
+        p.userAgent = "dqvn-node v0.0.1";
+        p.listeningOn.push_back("tcp://5.6.7.8:16230");
+        p.publicKey = dqvn_test::test_public_key_pem();
+        p.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
+        p.networkParams = dqvn_test::test_network_params();
+        return p;
+    }();
+    dqvn::NodeHelloPayload p = base;
     p.shardBitmask = mask;
     p.shardValue = value;
     return p;

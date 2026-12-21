@@ -301,7 +301,7 @@ TcpServer::start()
     do_accept();
 }
 
-void
+bool
 TcpServer::close_all(const std::string& reason, bool shouldReconnect)
 {
     // Stop accepting: set the closed flag before touching the acceptor and the
@@ -315,12 +315,15 @@ TcpServer::close_all(const std::string& reason, bool shouldReconnect)
     boost::system::error_code accept_ec;
     acceptor_.close(accept_ec);
 
+    bool queued_goodbye = false;
     for (auto& weak : connections_) {
         if (auto conn = weak.lock()) {
             conn->send_goodbye_and_close(reason, shouldReconnect);
+            queued_goodbye = true;
         }
     }
     connections_.clear();
+    return queued_goodbye;
 }
 
 void

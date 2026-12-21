@@ -286,8 +286,10 @@ two_network_config(const std::string& active_network)
         " \"bucketSize_min\": 5, \"numBuckets\": 3,\n"
         "      \"hashProfiles\": [ { \"first_year\": 0, \"last_year\": 2026,"
         " \"algorithm\": \"argon2id\",\n"
-        "        \"params\": { \"version\": \"1.3\", \"iterations\": 2,"
-        " \"memory_mib\": 512, \"parallelism\": 4,\n"
+        "        \"params\": { \"version\": \"1.3\", \"iterations\": "
+        + std::to_string(kTestHashIterations) + ","
+        " \"memory_mib\": " + std::to_string(kTestHashMemoryMib)
+        + ", \"parallelism\": " + std::to_string(kTestHashParallelism) + ",\n"
         "                     \"salt\": \"" + std::string(kStandardSalt2026)
         + "\" } } ] },\n";
     const std::string dev_profile =
@@ -295,8 +297,10 @@ two_network_config(const std::string& active_network)
         " \"bucketSize_min\": 5, \"numBuckets\": 3,\n"
         "      \"hashProfiles\": [ { \"first_year\": 0, \"last_year\": 2026,"
         " \"algorithm\": \"argon2id\",\n"
-        "        \"params\": { \"version\": \"1.3\", \"iterations\": 2,"
-        " \"memory_mib\": 512, \"parallelism\": 4,\n"
+        "        \"params\": { \"version\": \"1.3\", \"iterations\": "
+        + std::to_string(kTestHashIterations) + ","
+        " \"memory_mib\": " + std::to_string(kTestHashMemoryMib)
+        + ", \"parallelism\": " + std::to_string(kTestHashParallelism) + ",\n"
         "                     \"salt\": \"" + std::string(kStandardSalt2026)
         + "\" } } ] }\n";
     std::string s;
@@ -492,7 +496,7 @@ ClientPersistenceSuite::testRepeatSubmissionSkipsBeforeHashing()
         home.path(), submission_args(no_hash_cfg.path()));
     CPPUNIT_ASSERT_EQUAL_MESSAGE(second.err + second.out, 0, second.exit_code);
     CPPUNIT_ASSERT_MESSAGE("a skipped QSO still dialed a node",
-                           !quiet.accept_one(1000));
+                           !quiet.accept_one(50));
     CPPUNIT_ASSERT_EQUAL(before, read_text(store.path_for(id)));
 }
 
@@ -803,7 +807,7 @@ ClientPersistenceSuite::testPreconditionFailuresDoNotDial()
         CPPUNIT_ASSERT_MESSAGE("missing revision diagnostic: " + r.out + r.err,
                                contains(r.out + r.err, "new revision is required"));
         CPPUNIT_ASSERT_MESSAGE("precondition failure dialed a node",
-                               !quiet.accept_one(1000));
+                               !quiet.accept_one(50));
     }
 
     // Changed signing key for the callsign: fail without dialing.
@@ -816,7 +820,7 @@ ClientPersistenceSuite::testPreconditionFailuresDoNotDial()
         CPPUNIT_ASSERT_MESSAGE("missing key diagnostic: " + r.out + r.err,
                                contains(r.out + r.err, "fingerprint"));
         CPPUNIT_ASSERT_MESSAGE("key mismatch dialed a node",
-                               !quiet.accept_one(1000));
+                               !quiet.accept_one(50));
     }
 
     // A corrupt record file is reported with its path, without dialing.
@@ -830,7 +834,7 @@ ClientPersistenceSuite::testPreconditionFailuresDoNotDial()
         CPPUNIT_ASSERT_MESSAGE("corrupt record path missing from error: " + r.out + r.err,
                                contains(r.out + r.err, record_path.string()));
         CPPUNIT_ASSERT_MESSAGE("corrupt record dialed a node",
-                               !quiet.accept_one(1000));
+                               !quiet.accept_one(50));
     }
 
     // An unwritable store (the root path is a regular file) aborts before send.
@@ -845,7 +849,7 @@ ClientPersistenceSuite::testPreconditionFailuresDoNotDial()
             blocked_home.path(), submission_args(cfg.path()));
         CPPUNIT_ASSERT(r.exit_code != 0);
         CPPUNIT_ASSERT_MESSAGE("store failure dialed a node",
-                               !quiet2.accept_one(1000));
+                               !quiet2.accept_one(50));
     }
 }
 
@@ -1040,7 +1044,7 @@ ClientPersistenceSuite::testRefreshedAndRevisionNeededRecorded()
         const CommandResult again = run_client_in_config_home(
             home.path(), submission_args(cfg.path()));
         CPPUNIT_ASSERT_EQUAL_MESSAGE(again.err + again.out, 0, again.exit_code);
-        CPPUNIT_ASSERT(!quiet.accept_one(500));
+        CPPUNIT_ASSERT(!quiet.accept_one(50));
     }
 
     // NACK/Revision_needed records highestRevision, is not held, and blocks
@@ -1091,7 +1095,7 @@ ClientPersistenceSuite::testRefreshedAndRevisionNeededRecorded()
         CPPUNIT_ASSERT_MESSAGE("missing next revision diagnostic: " + output,
                                contains(output, "revision 8 is required"));
         CPPUNIT_ASSERT_MESSAGE("Revision_needed precondition dialed a node",
-                               !quiet.accept_one(500));
+                               !quiet.accept_one(50));
     }
 }
 

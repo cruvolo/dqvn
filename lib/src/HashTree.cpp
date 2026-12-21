@@ -1156,6 +1156,14 @@ Hash256::from_bytes(const std::vector<uint8_t>& bytes)
 }
 
 Hash256
+Hash256::from_bytes(const std::array<uint8_t, kSize>& bytes)
+{
+    Hash256 value;
+    value.bytes_ = bytes;
+    return value;
+}
+
+Hash256
 Hash256::from_hex(const std::string& hex)
 {
     // Bytes::from_hex() rejects an odd length and any non-hex character, and
@@ -1641,14 +1649,17 @@ HashTree::node_hash(unsigned level, const Hash256& left, const Hash256& right)
                                     std::to_string(level) +
                                     " is a leaf, not an interior node");
     }
-    std::vector<uint8_t> input;
-    input.reserve(16 + 1 + 1 + Hash256::kSize * 2);
-    append_literal(input, "dqvn-node-v1");
-    input.push_back(0x01);
-    input.push_back(static_cast<uint8_t>(level));
-    append_hash(input, left);
-    append_hash(input, right);
-    return Hash256::from_bytes(crypto::Sha256::hash(input));
+    static constexpr char kDomain[] = "dqvn-node-v1";
+    static constexpr std::size_t kDomainLength = sizeof(kDomain) - 1;
+    std::array<uint8_t, kDomainLength + 2 + Hash256::kSize * 2> input{};
+    std::memcpy(input.data(), kDomain, kDomainLength);
+    input[kDomainLength] = 0x01;
+    input[kDomainLength + 1] = static_cast<uint8_t>(level);
+    std::memcpy(input.data() + kDomainLength + 2, left.bytes().data(), Hash256::kSize);
+    std::memcpy(input.data() + kDomainLength + 2 + Hash256::kSize,
+                right.bytes().data(),
+                Hash256::kSize);
+    return Hash256::from_bytes(crypto::Sha256::hash(input.data(), input.size()));
 }
 
 const Hash256&

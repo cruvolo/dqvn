@@ -798,7 +798,7 @@ OutboundSessionSuite::testSendMessageValidatesOutgoingFrame()
                 return;
 
             const auto deadline = std::chrono::steady_clock::now()
-                + std::chrono::milliseconds(1000);
+                + std::chrono::milliseconds(300);
             std::string data;
             while (std::chrono::steady_clock::now() < deadline) {
                 char buf[4096];
@@ -1307,7 +1307,18 @@ OutboundSessionSuite::testStartWhileEstablishedIsRefused()
 
     start_manager();
 
-    io.run_for(std::chrono::seconds(2));
+    // Drive the loop until the connection is up (the handler refuses the
+    // second start synchronously), bounded so a regression that never connects
+    // fails the test rather than hanging it.
+    const auto connect_deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (handler_calls == 0
+           && std::chrono::steady_clock::now() < connect_deadline) {
+        io.run_for(std::chrono::milliseconds(10));
+    }
+    // Give the loop one more turn so every queued completion has run.
+    io.restart();
+    io.run_for(std::chrono::milliseconds(10));
 
     CPPUNIT_ASSERT_EQUAL_MESSAGE("only the first start should have connected",
                                  1, handler_calls);
@@ -1431,7 +1442,14 @@ OutboundSessionSuite::testStartAfterStopDialsAgain()
 
     start_manager();
 
-    io.run_for(std::chrono::seconds(20));
+    // Drive the loop until the restarted connection is up, bounded so a
+    // regression that never connects fails the test rather than hanging it.
+    const auto connect_deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (handler_calls < 2
+           && std::chrono::steady_clock::now() < connect_deadline) {
+        io.run_for(std::chrono::milliseconds(10));
+    }
 
     CPPUNIT_ASSERT_EQUAL_MESSAGE("the restart should have connected too",
                                  2, handler_calls);

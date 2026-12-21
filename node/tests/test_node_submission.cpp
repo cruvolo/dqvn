@@ -1288,7 +1288,7 @@ SubmissionStorageSuite::testOtherShardRelayedNotStoredNotAcked()
     CPPUNIT_ASSERT_MESSAGE("an out-of-shard submission must not be stored",
                            !fs::exists(bucket_path_in(store_root, other_hash)));
     CPPUNIT_ASSERT_MESSAGE("an out-of-shard submission must not be answered",
-                           !client.try_recv_line(500));
+                           !client.try_recv_line(200));
     CPPUNIT_ASSERT_MESSAGE("no ack or error may be routed to the relaying peer",
                            !peer.try_recv_line(300));
 

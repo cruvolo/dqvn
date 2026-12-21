@@ -7,6 +7,9 @@
 
 #include "test_node_common.h"
 
+#include <Config.h>
+#include <HashTree.h>
+
 #include <cppunit/extensions/HelperMacros.h>
 
 namespace dqvn_node_test
@@ -43,7 +46,62 @@ namespace
         return result;
     }
 
+    // An empty submission store built once per test process, copied into each
+    // spawned node's default config home before it starts.  A node that opens
+    // a root with no checkpoint builds and writes the 2 MiB empty-tree
+    // checkpoint on every start (about 200 ms at debug optimization); copying a
+    // checkpointed empty store takes a couple of milliseconds and leaves the
+    // node with the same empty store it would have created, so every test still
+    // starts from zero records and the tests that store entries still build
+    // their own state on top.
+    const std::string&
+    empty_store_template()
+    {
+        static const std::unique_ptr<dqvn_test::TempDir> dir =
+            std::make_unique<dqvn_test::TempDir>("dqvn-node-store-template-");
+        static const std::string root = []() -> std::string {
+            const std::string path = (dir->path() / "submissions").string();
+            dqvn::config::Config cfg((dir->path() / "config.jsonc").string());
+            cfg.set_node_store_min_free_mib(0);
+            std::unique_ptr<dqvn::HashTree> store = dqvn::HashTree::open(path, cfg);
+            return path;
+        }();
+        return root;
     }
+
+    // Copy the template store to `dest` when it is not already there.
+    void
+    copy_empty_store_to(const std::filesystem::path& dest)
+    {
+        std::error_code ec;
+        if (std::filesystem::exists(dest, ec))
+            return;
+        std::filesystem::create_directories(dest.parent_path(), ec);
+        if (ec)
+            throw std::runtime_error("preseed_empty_store: cannot create " +
+                                     dest.parent_path().string() + ": " + ec.message());
+        std::filesystem::copy(empty_store_template(),
+                              dest,
+                              std::filesystem::copy_options::recursive,
+                              ec);
+        if (ec)
+            throw std::runtime_error("preseed_empty_store: cannot copy to " +
+                                     dest.string() + ": " + ec.message());
+    }
+
+    // Seed the empty store at the two roots the node tests configure: the
+    // default <config home>/dqvn/submissions and the explicit
+    // <config home>/submissions some suites name in their config file.
+    void
+    preseed_empty_store(const std::string& config_home)
+    {
+        const std::filesystem::path base(config_home);
+        copy_empty_store_to(base / "dqvn" / "submissions");
+        copy_empty_store_to(base / "submissions");
+    }
+
+} // namespace
+
 
 // Strip the frame terminator Message::serialize() appends, so a frame built for
 // send_line() (which appends its own LF) reaches the wire as exactly one line.
@@ -283,6 +341,7 @@ spawn_node_with_config_home(const std::vector<std::string>& args,
                             const std::string& config_home,
                             const std::map<std::string, std::string>& extra_env)
 {
+    preseed_empty_store(config_home);
     std::map<std::string, std::string> env{{"DQVN_CONFIG_HOME", config_home}};
     env.insert(extra_env.begin(), extra_env.end());
     return NodeProcess(node_argv(args), env);

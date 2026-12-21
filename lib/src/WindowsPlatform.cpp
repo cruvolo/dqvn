@@ -292,6 +292,8 @@ namespace dqvn
 
             void sync() override
             {
+                if (Platform::sync_disabled_for_test())
+                    return;
                 if (!::FlushFileBuffers(handle_)) {
                     throw win32_error(
                         "WindowsPlatform::sync: FlushFileBuffers",

@@ -913,6 +913,12 @@ NodeHelloPayload::validate() const
 {
     if (id.empty())
         return "nodeHello_v1: id is empty";
+    // The shard pair's shape is a cheap integer check; reject an invalid pair
+    // before the public-key parse below, which is the expensive step of this
+    // validator.
+    const std::string shard_error = check_shard_state("nodeHello_v1", shardBitmask, shardValue);
+    if (!shard_error.empty())
+        return shard_error;
     const std::string key_error =
         invalid_public_key_pair_detail("nodeHello_v1", publicKey, publicKeyFingerprint);
     if (!key_error.empty())

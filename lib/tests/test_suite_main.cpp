@@ -425,6 +425,12 @@ main(int argc, char *argv[])
     // it back to info for their own runs.
     dqvn::Log::set_preinit_min_severity(dqvn::Severity::warn);
 
+    // Durability against a power loss is not something a test can stage, and
+    // flushing every checkpoint the suites create to the disk costs far more
+    // than the tests themselves; the library's test seam skips the fsync while
+    // every write and read-back still goes through the filesystem.
+    (void)dqvn_test::env_set("DQVN_TEST_DISABLE_FSYNC", "1");
+
     CppUnit::Test *suite = CppUnit::TestFactoryRegistry::getRegistry().makeTest();
     CppUnit::Test *selected = suite;
     if (argc == 2) {

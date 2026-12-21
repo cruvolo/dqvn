@@ -52,6 +52,30 @@ using dqvn::Log;
 namespace
 {
 
+// TEST SEAM: a positive integer in the environment variable named by
+// `variable` replaces `fallback` for that timeout, in milliseconds.  The
+// client's tests run many subprocesses that wait out an acknowledgement or a
+// silent-peer exchange, and their subjects are the frame exchange and the
+// state around it rather than the wall-clock length of the wait; a test sets
+// the variable to keep those waits short.  An unset, empty, zero or
+// unparseable value keeps the production timeout.
+std::chrono::milliseconds
+test_timed_wait_override(const char* variable,
+                         std::chrono::milliseconds fallback)
+{
+    const char* text = std::getenv(variable);
+    if (text == nullptr || *text == '\0')
+        return fallback;
+    for (const char* p = text; *p != '\0'; ++p) {
+        if (*p < '0' || *p > '9')
+            return fallback;
+    }
+    const long long value = std::strtoll(text, nullptr, 10);
+    if (value <= 0)
+        return fallback;
+    return std::chrono::milliseconds(value);
+}
+
 // The options accepted before the command word.  Parsing is intentionally
 // lenient about unrecognized tokens here: anything not consumed by these
 // options is assumed to belong to the command that follows and is re-parsed
@@ -1552,7 +1576,10 @@ SubmissionRun::start_wait()
     // The timer is the only thing that ends the wait.  pending_ emptying means
     // every submission has some answer (ACK, NACK, or error_v1), not that every
     // node that will answer has done so yet; the full window collects the rest.
-    timer_.expires_after(std::chrono::seconds(ack_timeout_seconds_));
+    timer_.expires_after(test_timed_wait_override(
+        "DQVN_TEST_SUBMIT_ACK_TIMEOUT_MS",
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::seconds(ack_timeout_seconds_))));
     timer_.async_wait(std::bind(&SubmissionRun::on_wait_timeout, this,
                                 std::placeholders::_1));
 }
@@ -2774,7 +2801,11 @@ show_peers_command(const po::variables_map& vm,
             // the one context across every peer it tries.
             io.restart();
             const std::chrono::steady_clock::time_point peer_deadline =
-                std::chrono::steady_clock::now() + kPeerExchangeTimeout;
+                std::chrono::steady_clock::now()
+                + test_timed_wait_override(
+                    "DQVN_TEST_PEER_EXCHANGE_TIMEOUT_MS",
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        kPeerExchangeTimeout));
             while (!got_response && !attempt_over
                    && std::chrono::steady_clock::now() < peer_deadline
                    && std::chrono::steady_clock::now() < sweep_deadline) {

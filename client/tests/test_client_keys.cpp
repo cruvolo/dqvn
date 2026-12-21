@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "test_client_common.h"
 #include "test_support.h"
 
 #include <CallsignKeyStore.h>
@@ -65,6 +66,15 @@ private:
 CommandResult
 run_client(const std::string& home, const std::vector<std::string>& args)
 {
+    // A test network with detuned hashing costs: these tests are about which
+    // key the command selects, not about the Argon2id cost that the library's
+    // known-vector test pins.
+    const std::string config_path = home + "/test-config.jsonc";
+    if (!fs::exists(config_path)) {
+        std::ofstream out(config_path);
+        out << dqvn_client_test::network_config(
+            5, 3, dqvn_client_test::kStandardSalt2026);
+    }
     std::vector<std::string> argv;
     argv.push_back(DQVN_CLIENT_BIN);
     argv.push_back("submission");
@@ -73,6 +83,8 @@ run_client(const std::string& home, const std::vector<std::string>& args)
     argv.push_back("--dry-run");
     argv.push_back("--no-discovery");
     argv.push_back("--quiet");
+    argv.push_back("--config");
+    argv.push_back(config_path);
     argv.insert(argv.end(), args.begin(), args.end());
     return dqvn_test::run_command(argv, 30000,
                                   {{"DQVN_CONFIG_HOME", home}});

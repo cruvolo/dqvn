@@ -5,6 +5,8 @@
 #ifndef DQVN_CRYPTO_SHA256_H
 #define DQVN_CRYPTO_SHA256_H
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -29,6 +31,13 @@ namespace dqvn::crypto
         //
         // Throws std::runtime_error if libcrypto reports a failure.
         static std::vector<uint8_t> hash(const std::vector<uint8_t>& data);
+
+        // As hash(), over a caller-owned byte range, returning a fixed-size
+        // digest with no heap allocation.  Used by the hash tree's node hash,
+        // which runs tens of thousands of times while building a checkpoint.
+        //
+        // Throws std::runtime_error if libcrypto reports a failure.
+        static std::array<uint8_t, 32> hash(const uint8_t* data, std::size_t length);
 
         // HMAC-SHA256 of `msg` under `key`.
         //

@@ -136,12 +136,13 @@ NodeNodeConnectionManager::schedule_selection()
         });
 }
 
-void
+bool
 NodeNodeConnectionManager::stop()
 {
     if (!running_ && stopped_)
-        return;
+        return false;
 
+    const bool had_connections = !outbound_.empty();
     Log::info() << "node-to-node connection manager: stopping";
     stopped_ = true;
     running_ = false;
@@ -166,6 +167,7 @@ NodeNodeConnectionManager::stop()
             node_.remove_connection(conn_id);
     }
     outbound_.clear();
+    return had_connections;
 }
 
 void

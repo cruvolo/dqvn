@@ -652,6 +652,7 @@ public:
         const TempConfigFile cfg(
             "{\n"
             "  \"network\": \"test\",\n"
+            "  \"client\": { \"maxRetries\": 1 },\n"
             "  \"networks\": [\n"
             "    { \"name\": \"test\", \"defaultNodePort\": 16231,\n"
             "      \"peerDiscoveryDNS\": \"127.0.0.1\"\n"
@@ -687,6 +688,7 @@ public:
         const TempConfigFile cfg(
             "{\n"
             "  \"network\": \"test\",\n"
+            "  \"client\": { \"maxRetries\": 1 },\n"
             "  \"networks\": [\n"
             "    { \"name\": \"test\", \"defaultNodePort\": 16230,\n"
             "      \"fallbackSeeds\": [ \"127.0.0.1:16231\",\n"
@@ -1317,9 +1319,9 @@ show_peers_node_params()
         {"algorithm", "argon2id"},
         {"params",
          {{"version", "1.3"},
-          {"iterations", 2},
-          {"memory_mib", 512},
-          {"parallelism", 4},
+          {"iterations", kTestHashIterations},
+          {"memory_mib", kTestHashMemoryMib},
+          {"parallelism", kTestHashParallelism},
           {"salt", kStandardSalt2026}}},
     });
     return params;
@@ -2025,6 +2027,15 @@ main(int argc, char* argv[])
     // client's --quiet option sets, so routine info records do not dominate
     // test output.  Spawned client processes keep their own logging settings.
     dqvn::Log::set_preinit_min_severity(dqvn::Severity::warn);
+
+    // Spawned clients inherit this environment, and the library's test seam
+    // skips the checkpoint fsync; the tests still write and read back through
+    // the filesystem.  The waits a client runs after sending a submission or
+    // waiting on a silent peer are shortened to a fraction of a second: the
+    // tests check the exchange around those windows, not the wall-clock time.
+    (void)dqvn_test::env_set("DQVN_TEST_DISABLE_FSYNC", "1");
+    (void)dqvn_test::env_set("DQVN_TEST_SUBMIT_ACK_TIMEOUT_MS", "200");
+    (void)dqvn_test::env_set("DQVN_TEST_PEER_EXCHANGE_TIMEOUT_MS", "200");
 
     CppUnit::Test* suite =
         CppUnit::TestFactoryRegistry::getRegistry().makeTest();

@@ -202,6 +202,10 @@ namespace dqvn
         // for any other length.
         static Hash256 from_bytes(const std::vector<uint8_t>& bytes);
 
+        // As from_bytes(), from a fixed-size array (the digest form the hash
+        // helpers return).
+        static Hash256 from_bytes(const std::array<uint8_t, kSize>& bytes);
+
         // Parse 64 hex digits, upper or lower case.  Throws
         // std::invalid_argument for any other length or a non-hex character.
         static Hash256 from_hex(const std::string& hex);
