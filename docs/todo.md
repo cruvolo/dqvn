@@ -193,9 +193,9 @@
           but not have the keys.
     Idea: clarify `revision` of QSO submission is revision of the QSO award
           data, not a version number of the message or submission format. -- DONE
-    Idea: published QSLs won't have the key ID; will they have matchHash?  can
+    Idea: published QSLs won't have the key ID; will they have matchHash?  NO.  can
           QSLs easily be tied back to submission callsign keys without doing the
-          work of matching?
+          work of matching?  NO
 
 [x] change HashProfile to have nested params everywhere, allows easier changes
     for a future hash algo that is not argon2id.

@@ -1107,9 +1107,16 @@ See [protocol.md](protocol.md).
  * Nodes implement collision detection on QSOs in hash table
  * Nodes validate QSOs cryptographically, generating QSL records
  * Nodes publish/broadcast de-duplicated signed QSL records to clients and node peers
+ * Nodes store QSL records
+ * Node's submission data store must indicate a QSL was produced to prevent unnecessary re-verification.
  * Clients receive QSL records and store
  * Clients receive QSL signatures from nodes and store
- * New nodes synchronize QSLs from existing nodes?
+ * Clients can request new QSL records/signatures after a given time (e.g. the time of their last qsl), to
+   catch what happened while they were offline.  Maybe one hop request to get QSLs from node they are
+   connected to, but broadcast to collect QSL signatures from other nodes?
+ * New nodes synchronize QSLs from existing nodes?  They can accept valid QSLs from other nodes, and all
+   signatures.  But they don't actively seek synchronization. Nodes should generate their own QSLs based on
+   the shared submission merkle tree state.  When they do, they can publish to the network.
 
 ### Milestone 7: ADIF, LoTW integration, NAT traversal
 

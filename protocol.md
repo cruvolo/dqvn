@@ -969,18 +969,40 @@ Signatures are generated against the most-compact form of the JSON object
 The `publicKeyFingerprint` field references a node public key as used in `nodeHello_v1` and
 `nodeDiscoveryResp_v1`.
 
-```json
+```jsonc
 {
+  "advisories": [ // optional, not needed unless there is a problem
+    {
+      "advisory": {
+        "reason": "revision_conflict", // indicates that there were two "revision 0" entries and it should be
+                                       // resolved with a new revision 1 entry
+        "resubmit": [ "K1ABC" ],
+        "revision": [ 0 ],    // revision that showed the conflict; must match revision in qsl record below;
+                              // ordered by the callsigns in 'resubmit' so `revision[0]` is for callsign
+                              // `resubmit[0]`, etc.
+      },
+      "signedBy": [
+        {
+          "id": <nodeId>,
+          "signature": <base64>,    // signature of "advisory" canonical object, plus this QSL's ID
+          "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
+        }, ...
+      ]
+    }
+  ],
+  "id": "J2Aa5EjzzqqxyLPY0j0C7c60UZtbNGSHbej5pOPjR2u", // hash of constant plus `qsl` sub-object only
   "qsl": {
     "qsoDateUtc": "2026-04-10",
-    "band": "20m",
-    "mode": "SSB",
+    "sat": null,          // must be omitted field for canonicalization if null/missing/empty string
     "call1": {
       "callsign": "K1ABC",
+      "band": "80m",      // band and mode this station was transmitting
+      "mode": "SSB",
+      "revision": 0,      // revision that led to this match
       "awards": {
         "dxccName": "United States of America",
         "dxccNum": 291,
-        "state": "CT",
+        "usState": "CT",
         "county": "Fairfield",
         "cqZone": 5,
         "ituZone": 8,
@@ -990,31 +1012,85 @@ The `publicKeyFingerprint` field references a node public key as used in `nodeHe
     },
     "call2": {
       "callsign": "W2DEF",
+      "band": "80m",      // band and mode this station was transmitting
+      "mode": "SSB",
+      "revision": 3,      // revision that led to this match
       "awards":  {
         "dxccName": "United States of America",
         "dxccNum": 291,
-        "state": "NY",
+        "usState": "NY",
         "county": "Hamilton",
         "cqZone": 5,
         "ituZone": 8,
         "grid4": "FN23",
-        "grid6": "FN23tl",
-        "pota": "US-2001"
+        "grid6": "FN23tq",
+        "pota": "US-2001",
+        "sota": "W2/GA-013"
       }
     }
   },
   "signedBy": [
     {
       "id": <nodeId1>,
-      "signature": <base64>
+      "signature": <base64>,
       "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
     },
     {
       "id": <nodeId2>,
-      "signature": <base64>
+      "signature": <base64>,
       "publicKeyFingerprint": "GKRmo4npSz0ZnJu5BV6_E8UWWlC0iMP-K8wlPAAzObm"
     },
     ...
   ]
+}
+```
+
+When cross-band or cross-mode, additional `crossBand` and `crossMode` indicators must appear as follows.  They
+must be absent for a same-band or same-mode QSL.  Present but 'false' is invalid because of canonicalization
+differences.
+
+Cross-band:
+
+```jsonc
+{
+  "id": "kIgmBsJICRlx8nAN0WeIL8dOnAnwmY5TMB3Mr5wndXc",
+  "qsl": {
+    "qsoDateUtc": "2026-04-10",
+    "crossBand": true,
+    "call1": {
+      "callsign": "K1ABC",
+      "band": "80m",      // band and mode this station was transmitting
+      ...
+    },
+    "call2": {
+      "callsign": "G8XYZ",
+      "band": "60m",      // band and mode this station was transmitting
+      ...
+    }
+...
+}
+```
+
+Cross-mode:
+
+```jsonc
+{
+  "id": "J2Aa5EjzzqqxyLPY0j0C7c60UZtbNGSHbej5pO28p4b",
+  "qsl": {
+    "qsoDateUtc": "2026-04-10",
+    "crossMode": true,
+    "call1": {
+      "callsign": "K1ABC",
+      "band": "2m",       // band and mode this station was transmitting
+      "mode": "CW",
+      ...
+    },
+    "call2": {
+      "callsign": "K4XYZ",
+      "band": "2m",       // band and mode this station was transmitting
+      "mode": "SSB",
+      ...
+    }
+...
 }
 ```

@@ -242,7 +242,7 @@ QSL files have their own QSL record ID derived only from the QSL's public conten
 any local QSO record or callsign signing key. Define:
 
 ```
-qsl_content = compact JSON array: ["dqvn-client-qsl-v1", canonical qsl object]
+qsl_content = string "dqvn-qsl-v1|" plus canonical qsl object
 qslRecordId = lowercase hex SHA-256(qsl_content)
 ```
 
