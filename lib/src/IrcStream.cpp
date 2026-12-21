@@ -89,29 +89,67 @@ class TcpIrcStream : public IrcStream,
                      public std::enable_shared_from_this<TcpIrcStream>
 {
 public:
-    explicit TcpIrcStream(boost::asio::io_context& io)
-        : socket_(std::make_shared<tcp::socket>(io))
+    TcpIrcStream(boost::asio::io_context& io, const IrcStreamConfig& config)
+        : io_(io)
+        , config_(config)
+        , socket_(std::make_shared<tcp::socket>(io))
         , writes_(std::make_shared<WriteQueue>())
+        , connect_timer_(io)
     {
+    }
+
+    ~TcpIrcStream() override
+    {
+        close();
     }
 
     void async_connect(const boost::asio::ip::tcp::resolver::results_type& endpoints,
                        ConnectHandler on_connect) override
     {
+        std::shared_ptr<Attempt> attempt = std::make_shared<Attempt>();
+        attempt->on_connect = std::move(on_connect);
+        std::shared_ptr<TcpIrcStream> self = shared_from_this();
+
         if (endpoints.empty()) {
-            const boost::system::error_code ec = boost::asio::error::host_not_found;
-            boost::asio::post(socket_->get_executor(),
-                              [on_connect = std::move(on_connect), ec]() {
-                                  if (on_connect)
-                                      on_connect(ec);
-                              });
+            boost::asio::post(io_, [self, attempt]() {
+                self->finish_attempt(attempt, boost::asio::error::host_not_found);
+            });
             return;
         }
-        std::shared_ptr<TcpIrcStream> self = shared_from_this();
+
+        attempt_ = attempt;
+        connect_timed_out_ = false;
+
+        // Bound the whole attempt, including every endpoint the connect walk
+        // tries, so a stalled SYN or a black-holed route cannot hold the
+        // client for the operating system's connect timeout.  On expiry close
+        // the socket, which aborts the pending connect; its completion then
+        // reports timed_out so the client follows the normal disconnect and
+        // backoff path.  This mirrors TlsIrcStream's connect_deadline bound.
+        const std::chrono::milliseconds bound =
+            config_.connect_deadline > std::chrono::milliseconds(0)
+                ? config_.connect_deadline
+                : std::chrono::milliseconds(1);
+        connect_timer_.expires_after(bound);
+        connect_timer_.async_wait([self, attempt](const boost::system::error_code& ec) {
+            if (ec)
+                return;  // cancelled: the connect completed or close() ran
+            if (attempt->finished)
+                return;
+            Log::warn() << "irc: connect to "
+                        << format_address_port(self->config_.host, self->config_.port)
+                        << " timed out";
+            self->connect_timed_out_ = true;
+            boost::system::error_code ignored;
+            if (self->socket_)
+                self->socket_->lowest_layer().close(ignored);
+        });
+
         boost::asio::async_connect(*socket_, endpoints,
-            [self, on_connect = std::move(on_connect)](
-                const boost::system::error_code& ec,
-                const tcp::endpoint& ep) mutable {
+            [self, attempt](const boost::system::error_code& ec,
+                            const tcp::endpoint& ep) mutable {
+                if (attempt->finished)
+                    return;
                 if (!ec) {
                     // Record the endpoint actually reached for the log line.
                     boost::system::error_code ep_ec;
@@ -125,8 +163,11 @@ public:
                     self->peer_address_ = format_address_port(
                         canonical_address(address).to_string(), port);
                 }
-                if (on_connect)
-                    on_connect(ec);
+                const boost::system::error_code report =
+                    self->connect_timed_out_
+                        ? boost::system::error_code(boost::asio::error::timed_out)
+                        : ec;
+                self->finish_attempt(attempt, report);
             });
     }
 
@@ -169,6 +210,12 @@ public:
     void close() noexcept override
     {
         try {
+            if (attempt_) {
+                attempt_->finished = true;
+                attempt_->on_connect = nullptr;
+                attempt_.reset();
+            }
+            cancel_timer(connect_timer_);
             if (socket_) {
                 boost::system::error_code ec;
                 socket_->close(ec);
@@ -188,9 +235,36 @@ public:
     }
 
 private:
+    // State shared with the connect and timer handlers so the attempt reports
+    // exactly once and a close() cancels it without calling the callback.
+    struct Attempt
+    {
+        ConnectHandler on_connect;
+        bool finished = false;
+    };
+
+    void finish_attempt(const std::shared_ptr<Attempt>& attempt,
+                        const boost::system::error_code& ec)
+    {
+        if (attempt->finished)
+            return;
+        attempt->finished = true;
+        cancel_timer(connect_timer_);
+        if (attempt_ == attempt)
+            attempt_.reset();
+        ConnectHandler handler = std::move(attempt->on_connect);
+        if (handler)
+            handler(ec);
+    }
+
+    boost::asio::io_context& io_;
+    IrcStreamConfig config_;
     std::shared_ptr<tcp::socket> socket_;
     std::shared_ptr<WriteQueue> writes_;
+    boost::asio::steady_timer connect_timer_;
+    std::shared_ptr<Attempt> attempt_;
     std::string peer_address_;
+    bool connect_timed_out_ = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -467,8 +541,10 @@ private:
                     return;  // cancelled: another completion or close handled it
                 if (attempt->finished || attempt->index != index)
                     return;
-                Log::warn() << "irc: tls attempt to " << self->peer_address_
-                            << " timed out";
+                const std::string where = !self->peer_address_.empty()
+                    ? self->peer_address_
+                    : format_address_port(self->config_.host, self->config_.port);
+                Log::warn() << "irc: tls attempt to " << where << " timed out";
                 attempt->last_error = boost::asio::error::timed_out;
                 self->close_current_endpoint(stream);
                 ++attempt->index;
@@ -613,7 +689,7 @@ make_irc_stream(boost::asio::io_context& io, const IrcStreamConfig& config)
 {
     switch (config.tls) {
     case IrcTlsMode::off:
-        return std::make_shared<TcpIrcStream>(io);
+        return std::make_shared<TcpIrcStream>(io, config);
     case IrcTlsMode::noauth:
         return std::make_shared<TlsIrcStream>(io, config);
     }
