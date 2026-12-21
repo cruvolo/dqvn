@@ -126,10 +126,10 @@ make_self_signed_cert(const std::string& common_name,
     if (X509_set_pubkey(cert.get(), pkey.get()) != 1)
         throw std::runtime_error(openssl_detail("test_cert: X509_set_pubkey"));
 
-    X509_NAME* const name = X509_get_subject_name(cert.get());
+    const X509_NAME* const name = X509_get_subject_name(cert.get());
     if (name == nullptr)
         throw std::runtime_error(openssl_detail("test_cert: X509_get_subject_name"));
-    if (X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+    if (X509_NAME_add_entry_by_txt(const_cast<X509_NAME*>(name), "CN", MBSTRING_ASC,
                                    reinterpret_cast<const unsigned char*>(common_name.c_str()),
                                    -1, -1, 0) != 1)
         throw std::runtime_error(openssl_detail("test_cert: X509_NAME_add_entry_by_txt"));
