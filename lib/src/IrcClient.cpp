@@ -248,6 +248,14 @@ IrcClient::validate_config(const Config& config)
         throw std::invalid_argument("IrcClient: user_modes must not contain NUL, CR or LF");
     if (has_line_break(config.version_string))
         throw std::invalid_argument("IrcClient: version_string must not contain NUL, CR or LF");
+    if (config.tls != IrcTlsMode::off && config.tls != IrcTlsMode::noauth)
+        throw std::invalid_argument("IrcClient: tls mode must be \"off\" or \"noauth\"");
+    if (config.tls_handshake_timeout <= std::chrono::milliseconds(0))
+        throw std::invalid_argument("IrcClient: tls_handshake_timeout must be positive");
+    if (config.connect_deadline <= std::chrono::milliseconds(0))
+        throw std::invalid_argument("IrcClient: connect_deadline must be positive");
+    if (config.connect_deadline < config.tls_handshake_timeout)
+        throw std::invalid_argument("IrcClient: connect_deadline must not be shorter than tls_handshake_timeout");
 }
 
 IrcClient::IrcClient(boost::asio::io_context& io, const Config& config)
@@ -290,10 +298,8 @@ IrcClient::~IrcClient()
         cancel_timer(timer_);
         cancel_timer(close_timer_);
         cancel_timer(reclaim_timer_);
-        if (socket_) {
-            boost::system::error_code ec;
-            socket_->close(ec);
-        }
+        if (stream_)
+            stream_->close();
     } catch (...) {
     }
 }
@@ -306,7 +312,8 @@ IrcClient::start()
     started_ = true;
     stopping_ = false;
     Log::info() << "irc: starting client for " << config_.server << ":" << config_.port
-                << " as " << config_.nick;
+                << " as " << config_.nick << " (tls " << irc_tls_mode_to_string(config_.tls)
+                << ")";
     reset_backoff();
     kick_rejoin_backoff_ = config_.kick_rejoin_delay;
     do_resolve();
@@ -322,7 +329,7 @@ IrcClient::stop()
     cancel_timer(timer_);
     cancel_timer(close_timer_);
     cancel_timer(reclaim_timer_);
-    close_socket();
+    close_stream();
     Log::info() << "irc: stopped";
 }
 
@@ -334,7 +341,7 @@ IrcClient::quit(const std::string& reason)
     stopping_ = true;
     started_ = false;
     cancel_timer(timer_);
-    if (state_ != State::disconnected && socket_ && socket_->is_open()) {
+    if (state_ != State::disconnected && stream_ && stream_->is_open()) {
         // The reason is spliced into the trailing parameter of QUIT.  A CR, LF
         // or NUL in it would end the line early and let whoever supplied it
         // append commands of their own.  Such a reason is dropped rather than
@@ -345,17 +352,38 @@ IrcClient::quit(const std::string& reason)
         } else {
             queue_line(reason.empty() ? "QUIT" : "QUIT :" + reason);
         }
-        // Give the queued QUIT a moment to flush before closing the socket.
+        // Give the queued QUIT a moment to flush before beginning the orderly
+        // close.  For TLS that sends close_notify and waits for the peer's;
+        // the close timer bounds the wait so a wedged server cannot delay
+        // shutdown indefinitely.
         close_timer_.expires_after(std::chrono::milliseconds(250));
         std::shared_ptr<Lifetime> life = lifetime_;
-        close_timer_.async_wait([this, life](const boost::system::error_code& ec) {
-            if (!life->alive)
-                return;  // the client was destroyed while this timer waited
-            if (ec)
-                return;
-            Log::info() << "irc: disconnected after quit";
-            close_socket();
-        });
+        std::shared_ptr<IrcStream> stream = stream_;
+        close_timer_.async_wait(
+            [this, life, stream](const boost::system::error_code& ec) {
+                if (!life->alive)
+                    return;  // the client was destroyed while this timer waited
+                if (ec || stream != stream_ || state_ == State::disconnected)
+                    return;
+                Log::info() << "irc: disconnected after quit";
+                close_timer_.expires_after(std::chrono::milliseconds(500));
+                std::shared_ptr<Lifetime> life2 = lifetime_;
+                close_timer_.async_wait(
+                    [this, life2, stream](const boost::system::error_code& ec2) {
+                        if (!life2->alive)
+                            return;
+                        if (ec2 || stream != stream_)
+                            return;
+                        close_stream();
+                    });
+                stream_->async_shutdown([this, life, stream]() {
+                    if (!life->alive)
+                        return;
+                    if (stream != stream_ || state_ == State::disconnected)
+                        return;
+                    close_stream();
+                });
+            });
     } else {
         Log::info() << "irc: quit requested (not connected)";
     }
@@ -364,7 +392,7 @@ IrcClient::quit(const std::string& reason)
 bool
 IrcClient::connected() const
 {
-    return state_ == State::connected && socket_ && socket_->is_open();
+    return state_ == State::connected && stream_ && stream_->is_open();
 }
 
 const std::string&
@@ -448,25 +476,30 @@ IrcClient::do_resolve()
     if (stopping_)
         return;
     state_ = State::connecting;
-    // A fresh socket and write queue for this attempt.  A frame queued for a
-    // connection that has gone is never written to the next one: the previous
-    // socket and queue are released here, and the queue holds its frames (and
-    // the socket each was written to) until the last write to them completes.
-    // See WriteQueue.
-    socket_ = std::make_shared<boost::asio::ip::tcp::socket>(io_);
-    writes_ = std::make_shared<dqvn::WriteQueue>();
-    // Capture this attempt's socket so a resolve that a later attempt has
-    // superseded is ignored rather than connecting the wrong socket.
-    std::shared_ptr<boost::asio::ip::tcp::socket> sock = socket_;
+    // A fresh stream for this attempt.  A frame queued for a connection that
+    // has gone is never written to the next one: the previous stream is
+    // released here, and its queue holds its frames (and the stream each was
+    // written to) until the last write to them completes.  See WriteQueue.
+    try {
+        stream_ = make_irc_stream(io_, make_stream_config());
+    } catch (const std::exception& e) {
+        Log::error() << "irc: cannot build stream for " << config_.server << ":"
+                     << config_.port << ": " << e.what();
+        handle_disconnect();
+        return;
+    }
+    // Capture this attempt's stream so a resolve that a later attempt has
+    // superseded is ignored rather than connecting the wrong stream.
+    std::shared_ptr<IrcStream> stream = stream_;
     std::shared_ptr<Lifetime> life = lifetime_;
     // Resolve the host to every address (IPv4 and IPv6); async_connect() then
     // tries them in order until one succeeds.
     resolver_.async_resolve(config_.server, std::to_string(config_.port),
-        [this, life, sock](const boost::system::error_code& ec,
-                           boost::asio::ip::tcp::resolver::results_type endpoints) {
+        [this, life, stream](const boost::system::error_code& ec,
+                             boost::asio::ip::tcp::resolver::results_type endpoints) {
             if (!life->alive)
                 return;  // the client was destroyed while this resolve ran
-            if (sock != socket_)
+            if (stream != stream_)
                 return;  // a superseded attempt's resolve; not ours to act on
             if (ec) {
                 Log::error() << "irc: resolve " << config_.server << " failed: " << ec.message();
@@ -480,16 +513,15 @@ IrcClient::do_resolve()
 void
 IrcClient::do_connect(const boost::asio::ip::tcp::resolver::results_type& endpoints)
 {
-    if (!socket_)
+    if (!stream_)
         return;
-    std::shared_ptr<boost::asio::ip::tcp::socket> sock = socket_;
+    std::shared_ptr<IrcStream> stream = stream_;
     std::shared_ptr<Lifetime> life = lifetime_;
-    boost::asio::async_connect(*sock, endpoints,
-        [this, life, sock](const boost::system::error_code& ec,
-                           const boost::asio::ip::tcp::endpoint& ep) {
+    stream->async_connect(endpoints,
+        [this, life, stream](const boost::system::error_code& ec) {
             if (!life->alive)
                 return;  // the client was destroyed while this connect ran
-            if (sock != socket_)
+            if (stream != stream_)
                 return;  // a superseded attempt's connect; not ours to act on
             if (ec) {
                 Log::error() << "irc: connect to " << config_.server << ":" << config_.port
@@ -498,7 +530,10 @@ IrcClient::do_connect(const boost::asio::ip::tcp::resolver::results_type& endpoi
                 return;
             }
             Log::info() << "irc: connected to " << config_.server << ":" << config_.port
-                        << " (" << ep.address().to_string() << ")";
+                        << " (" << stream->peer_address() << ")";
+            const std::string detail = stream->description();
+            if (!detail.empty())
+                Log::info() << "irc: tls: " << detail;
             state_ = State::registering;
             alternate_attempt_ = 0;
             displaced_ = false;
@@ -519,20 +554,20 @@ IrcClient::send_nick_and_user()
 void
 IrcClient::do_read()
 {
-    if (!socket_)
+    if (!stream_)
         return;
-    // Capture this attempt's socket: a read left over from a previous
-    // connection completes against a socket this attempt no longer owns, and
+    // Capture this attempt's stream: a read left over from a previous
+    // connection completes against a stream this attempt no longer owns, and
     // must not be allowed to drive this connection's state or touch the read
-    // buffer.  Holding the shared pointer also keeps the socket alive for the
+    // buffer.  Holding the shared pointer also keeps the stream alive for the
     // read in flight.
-    std::shared_ptr<boost::asio::ip::tcp::socket> sock = socket_;
+    std::shared_ptr<IrcStream> stream = stream_;
     std::shared_ptr<Lifetime> life = lifetime_;
-    sock->async_read_some(boost::asio::buffer(read_chunk_),
-        [this, life, sock](const boost::system::error_code& ec, std::size_t n) {
+    stream->async_read_some(boost::asio::buffer(read_chunk_),
+        [this, life, stream](const boost::system::error_code& ec, std::size_t n) {
             if (!life->alive)
                 return;  // the client was destroyed while this read was in flight
-            if (sock != socket_)
+            if (stream != stream_)
                 return;  // a superseded connection's read; not ours to act on
             if (ec) {
                 if (ec == boost::asio::error::eof || ec == boost::asio::error::connection_reset)
@@ -1041,7 +1076,7 @@ IrcClient::try_alternate_nick()
 void
 IrcClient::attempt_nick_reclaim()
 {
-    if (stopping_ || state_ != State::connected || !socket_ || !socket_->is_open() || !displaced_)
+    if (stopping_ || state_ != State::connected || !stream_ || !stream_->is_open() || !displaced_)
         return;
     Log::info() << "irc: attempting to reclaim preferred nick " << original_nick_;
     queue_line("NICK " + original_nick_);
@@ -1067,7 +1102,7 @@ IrcClient::queue_line(const std::string& line)
 {
     if (state_ != State::registering && state_ != State::connected)
         return;
-    if (!socket_ || !writes_)
+    if (!stream_)
         return;
     // Every outbound line goes through here, so the CR/LF invariant is
     // enforced once, at the single choke point: no caller -- including the
@@ -1093,7 +1128,7 @@ IrcClient::queue_line(const std::string& line)
     // frame whose socket has gone is dropped, with this callback invoked,
     // rather than buffered for the next connection.  See WriteQueue.
     std::shared_ptr<Lifetime> life = lifetime_;
-    writes_->send(socket_, std::move(out),
+    stream_->send(std::move(out),
         [this, life](const boost::system::error_code& ec, std::size_t /*n*/) {
             // The queue holds this callback until the frame is written or
             // dropped, and it outlives this client whenever a write is in
@@ -1123,7 +1158,7 @@ IrcClient::handle_disconnect()
     if (state_ == State::disconnected)
         return;
     state_ = State::disconnected;
-    close_socket();
+    close_stream();
     if (stopping_)
         return;
     Log::info() << "irc: disconnected from " << config_.server << "; reconnecting";
@@ -1192,24 +1227,35 @@ IrcClient::cancel_timer(boost::asio::steady_timer& timer) noexcept
     }
 }
 
-void
-IrcClient::close_socket()
+IrcStreamConfig
+IrcClient::make_stream_config() const
 {
-    // Closing the socket aborts the write in flight.  Its completion handler
+    IrcStreamConfig stream_config;
+    stream_config.host = config_.server;
+    stream_config.port = config_.port;
+    stream_config.tls = config_.tls;
+    stream_config.tls_handshake_timeout = config_.tls_handshake_timeout;
+    stream_config.connect_deadline = config_.connect_deadline;
+    return stream_config;
+}
+
+void
+IrcClient::close_stream()
+{
+    // Closing the stream aborts the write in flight.  Its completion handler
     // runs with operation_aborted and only then releases the frame the queue
     // still holds, so the queue never refers to storage that has been freed and
     // never pops a frame it did not write.  The frames still queued behind it
     // are discarded here, so their callbacks run now rather than when a later
-    // connection's socket is written to.  See WriteQueue.
-    if (socket_) {
-        boost::system::error_code ec;
-        socket_->close(ec);
+    // connection's stream is written to.  See WriteQueue.
+    if (stream_) {
+        stream_->clear_writes();
+        stream_->close();
     }
-    if (writes_)
-        writes_->clear();
     state_ = State::disconnected;
     displaced_ = false;
     cancel_timer(reclaim_timer_);
+    cancel_timer(close_timer_);
     line_buffer_.clear();
 }
 

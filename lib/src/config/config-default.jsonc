@@ -214,6 +214,7 @@
       "irc": {  // IRC information for peer discovery
         "server": "irc.oftc.net",
         "serverPort": 6667,
+        "tls": "off",    // "off" (plain TCP) or "noauth" (TLS, cert ignored); others future work
         "channel": "#dqvn-peers-main",
         "nickNodePrefix": "dq__",
         "nickClientPrefix": "dq_"
@@ -238,6 +239,7 @@
       "irc": {
         "server": "irc.geekshed.net",
         "serverPort": 6667,
+        "tls": "off",    // "off" (plain TCP) or "noauth" (TLS, cert ignored); others future work
         "channel": "#dqvn-peers-test",
         "nickNodePrefix": "dq__",
         "nickClientPrefix": "dq_"
@@ -261,7 +263,7 @@
       "irc": {
         "server": "irc.ruvolo.net",
         "serverPort": 6697,
-        "tls": "noauth",                          // "off", "noauth" (ignore certs), "tofu" (pin cert), "ca" (full CA auth) (FUTURE WORK)
+        "tls": "noauth", // "off" (plain TCP) or "noauth" (TLS, cert ignored); others future work
         "channel": "#dqvn-peers-dev",
         "nickNodePrefix": "dq__",
         "nickClientPrefix": "dq_"

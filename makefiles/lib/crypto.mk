@@ -7,7 +7,7 @@
 # use to pull in libcrypto, part of OpenSSL
 #
 
-# TODO: convert below to use .SHELLSTATUS when MacOS gnu make is uodated
+# TODO: convert below to use .SHELLSTATUS when MacOS gnu make is updated
 
 LIB_CRYPTO := $(shell pkgconf --libs libcrypto || echo __PKGCONF_FAILED__)
 ifeq ($(LIB_CRYPTO),__PKGCONF_FAILED__)

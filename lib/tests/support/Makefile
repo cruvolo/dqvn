@@ -9,11 +9,13 @@
 # initialization makefile
 include $(TOPDIR)/makefiles/start.mk
 include $(TOPDIR)/makefiles/lib/boost_process.mk
+include $(TOPDIR)/makefiles/lib/crypto.mk
 
 LIBS=libdqvn_testsupport$A
 
 INCPATH += $(TOPDIR)/lib/include
 INCPATH += $(OUTDIR)
+INCFLAGS += $(INC_CRYPTO)
 
 # BOOST_PROCESS_USE_STD_FS makes Boost.Process use std::filesystem for its path
 # type, which the project already uses, rather than boost::filesystem.
@@ -37,6 +39,7 @@ libdqvn_testsupport_CXXFILES = $(libdqvn_testsupport_$(OS)_CXXFILES) \
                                socket_common.cpp \
                                symlink_common.cpp \
                                temp_dir.cpp \
+                               test_cert.cpp \
                                unique_file_common.cpp
 libdqvn_testsupport_OBJS = $(libdqvn_testsupport_CXXFILES:.cpp=$O)
 

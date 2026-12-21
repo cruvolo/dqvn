@@ -1096,6 +1096,7 @@ build_client_state(dqvn::ComponentState& state,
 void
 discovery_irc_join(const std::string& network, dqvn::PeerCache& cache,
                    const std::string& server, uint16_t server_port,
+                   dqvn::IrcTlsMode tls,
                    const std::string& channel,
                    const std::string& client_prefix,
                    const std::string& node_prefix)
@@ -1106,6 +1107,7 @@ discovery_irc_join(const std::string& network, dqvn::PeerCache& cache,
     dqvn::IrcClient::Config config;
     config.server = server;
     config.port = server_port;
+    config.tls = tls;
     if (!client_prefix.empty())
         config.nick = client_prefix + dqvn::random_alphanumeric(
             // Keep the total nick within IRC limits: prefix + rand(12) is
@@ -1179,6 +1181,7 @@ discovery_irc(dqvn::PeerCache& cache,
         discovery_irc_join(network.name, cache,
                            network.irc.server,
                            static_cast<uint16_t>(network.irc.server_port),
+                           network.irc.tls,
                            network.irc.channel,
                            network.irc.nick_client_prefix,
                            network.irc.nick_node_prefix);

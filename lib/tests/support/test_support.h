@@ -435,6 +435,27 @@ namespace dqvn_test
     // tightens it again.  Returns false on failure.
     bool make_file_shared(const std::filesystem::path& path);
 
+    // -----------------------------------------------------------------
+    // Test certificates
+    // -----------------------------------------------------------------
+
+    // A certificate and its private key, both PEM.
+    struct TestCert
+    {
+        std::string cert_pem;
+        std::string key_pem;
+    };
+
+    // A self-signed certificate for `common_name`, valid for `days`, with the
+    // given DNS and IP subjectAltNames.  A negative `days` produces an
+    // already-expired certificate.  Uses an EC P-256 key: key generation is
+    // fast enough that every TLS test can make its own.  Throws
+    // std::runtime_error if libcrypto fails.
+    TestCert make_self_signed_cert(const std::string& common_name,
+                                   const std::vector<std::string>& dns_sans,
+                                   const std::vector<std::string>& ip_sans,
+                                   int days = 3650);
+
 } // namespace dqvn_test
 
 #endif // DQVN_TEST_SUPPORT_H

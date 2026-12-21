@@ -2142,6 +2142,7 @@ IrcSettings::to_json() const
     nlohmann::json j;
     j["server"] = server;
     j["serverPort"] = server_port;
+    j["tls"] = dqvn::irc_tls_mode_to_string(tls);
     j["channel"] = channel;
     if (!nick_node_prefix.empty())
         j["nickNodePrefix"] = nick_node_prefix;
@@ -2159,6 +2160,16 @@ IrcSettings::from_json(const nlohmann::json& j)
     // config-default.jsonc, not from a hardcoded literal here.
     settings.server_port = j.value("serverPort", default_irc_server_port());
     settings.channel = j.at("channel").get<std::string>();
+    if (j.contains("tls")) {
+        // Only the two modes implemented by the IRC client are valid: "off"
+        // and "noauth".  Anything else (including a boolean or null) is an
+        // invalid configuration.
+        if (!j["tls"].is_string()
+            || !dqvn::irc_tls_mode_from_string(j["tls"].get<std::string>(), settings.tls)) {
+            throw std::invalid_argument(
+                "IrcSettings: \"tls\" must be \"off\" or \"noauth\"");
+        }
+    }
     settings.nick_node_prefix = j.value("nickNodePrefix", default_irc_nick_node_prefix());
     settings.nick_client_prefix = j.value("nickClientPrefix", default_irc_nick_client_prefix());
     if (settings.server.empty() || settings.channel.empty())

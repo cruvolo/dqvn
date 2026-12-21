@@ -17,28 +17,33 @@
 namespace dqvn
 {
 
-WriteQueue::WriteQueue(std::size_t max_bytes, std::size_t max_frames)
+template <typename Stream>
+BasicWriteQueue<Stream>::BasicWriteQueue(std::size_t max_bytes, std::size_t max_frames)
     : max_bytes_(max_bytes)
     , max_frames_(max_frames)
 {
 }
 
+template <typename Stream>
 void
-WriteQueue::set_limits(std::size_t max_bytes, std::size_t max_frames)
+BasicWriteQueue<Stream>::set_limits(std::size_t max_bytes, std::size_t max_frames)
 {
     max_bytes_ = max_bytes;
     max_frames_ = max_frames;
 }
 
+template <typename Stream>
 void
-WriteQueue::send(std::shared_ptr<boost::asio::ip::tcp::socket> socket,
-                 std::string frame,
-                 WriteCallback on_write)
+BasicWriteQueue<Stream>::send(std::shared_ptr<Stream> socket,
+                              std::string frame,
+                              WriteCallback on_write)
 {
     // Nothing to write to: drop the frame rather than queue it behind a socket
     // that is not coming back.  The caller learns through its callback, just
     // as it would from a failed write.
-    if (!socket || !socket->is_open()) {
+    // lowest_layer() gives the underlying socket for both a plain tcp::socket
+    // and an ssl::stream over one; is_open() is the liveness test for both.
+    if (!socket || !socket->lowest_layer().is_open()) {
         Log::info() << "write queue: dropping a frame, the socket is closed";
         if (on_write)
             on_write(boost::asio::error::not_connected, 0);
@@ -70,8 +75,9 @@ WriteQueue::send(std::shared_ptr<boost::asio::ip::tcp::socket> socket,
     start_next();
 }
 
+template <typename Stream>
 void
-WriteQueue::clear()
+BasicWriteQueue<Stream>::clear()
 {
     // The frame being written must stay where it is: its buffer is referenced
     // by the write in flight, and its handler will pop it.  Only the frames
@@ -98,8 +104,9 @@ WriteQueue::clear()
     }
 }
 
+template <typename Stream>
 void
-WriteQueue::start_next()
+BasicWriteQueue<Stream>::start_next()
 {
     if (writing_ || frames_.empty())
         return;
@@ -111,8 +118,8 @@ WriteQueue::start_next()
     // valid, and `self` keeps the queue (and therefore the frame and its
     // socket) alive until the write completes.
     Frame& frame = frames_.front();
-    const std::shared_ptr<boost::asio::ip::tcp::socket> socket = frame.socket;
-    auto self = shared_from_this();
+    const std::shared_ptr<Stream> socket = frame.socket;
+    auto self = this->shared_from_this();
     boost::asio::async_write(
         *socket, boost::asio::buffer(frame.data),
         [self](const boost::system::error_code& ec, std::size_t n) {
@@ -120,8 +127,9 @@ WriteQueue::start_next()
         });
 }
 
+template <typename Stream>
 void
-WriteQueue::on_written(const boost::system::error_code& ec, std::size_t n)
+BasicWriteQueue<Stream>::on_written(const boost::system::error_code& ec, std::size_t n)
 {
     writing_ = false;
 
@@ -165,5 +173,8 @@ WriteQueue::on_written(const boost::system::error_code& ec, std::size_t n)
 
     start_next();
 }
+
+template class BasicWriteQueue<boost::asio::ip::tcp::socket>;
+template class BasicWriteQueue<boost::asio::ssl::stream<boost::asio::ip::tcp::socket>>;
 
 } // namespace dqvn

@@ -3,13 +3,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 // Command-line test harness for dqvn::IrcClient.  Connects to a real IRC
-// server (no TLS, as the client is a plain-TCP RFC 2812 client), joins the
-// configured channel, prints the channel's nick list once it completes, and
-// prints each subsequent user join.  Built by `make` (as an EXE, not a
-// TESTEXE: it needs a live server, so `make test` deliberately does not run
-// it).  Run manually with the library on the loader path, e.g.:
+// server (plain TCP or TLS with --tls noauth), joins the configured channel,
+// prints the channel's nick list once it completes, and prints each subsequent
+// user join.  Built by `make` (as an EXE, not a TESTEXE: it needs a live
+// server, so `make test` deliberately does not run it).  Run manually with the
+// library on the loader path, e.g.:
 //
-//     LD_LIBRARY_PATH=lib/src/out/debug-linux ./lib/tests/out/debug-linux/irc-client-harness --server irc.example.net --channel '#dqvn' --nick mycall
+//     LD_LIBRARY_PATH=lib/src/out/debug-linux ./lib/tests/out/debug-linux/irc-client-harness
+//         --server irc.example.net --port 6697 --tls noauth --channel '#dqvn' --nick mycall
 //
 // Interrupt with Ctrl-C to send QUIT and exit.
 
@@ -38,6 +39,7 @@ const char* kUsage =
     "Options:\n"
     "  --server HOST    IRC server hostname or IP (required)\n"
     "  --port N         server TCP port (default 6667)\n"
+    "  --tls MODE       transport security: off (plain TCP) or noauth (TLS, certs ignored)\n"
     "  --nick NAME      registration nick (default 'dqvn-test')\n"
     "  --username NAME  USER command username (defaults to nick)\n"
     "  --realname NAME  USER command realname (defaults to nick)\n"
@@ -93,6 +95,13 @@ main(int argc, char** argv)
                 cfg.port = static_cast<uint16_t>(port);
             } catch (const std::exception& e) {
                 std::cerr << "error: --port expects a number between 1 and 65535\n";
+                return 2;
+            }
+        } else if (arg == "--tls") {
+            if (!get_value(i, argc, argv, arg, value))
+                return 2;
+            if (!dqvn::irc_tls_mode_from_string(value, cfg.tls)) {
+                std::cerr << "error: --tls expects 'off' or 'noauth'\n";
                 return 2;
             }
         } else if (arg == "--nick") {

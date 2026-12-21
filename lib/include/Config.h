@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include "HashProfile.h"
+#include "IrcStream.h"
 
 namespace dqvn::config
 {
@@ -30,6 +31,9 @@ namespace dqvn::config
         std::string channel;
         std::string nick_node_prefix;    // nick prefix for node identities on the discovery channel
         std::string nick_client_prefix;  // nick prefix for client identities on the discovery channel
+        // Transport security for the discovery connection: "off" (plain TCP)
+        // or "noauth" (TLS, no certificate validation).  Default is off.
+        dqvn::IrcTlsMode tls = dqvn::IrcTlsMode::off;
 
         // JSON serialization of the settings.  Throws std::invalid_argument
         // for structurally invalid settings.

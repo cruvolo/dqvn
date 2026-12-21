@@ -9,7 +9,7 @@
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/steady_timer.hpp>
 
-#include <WriteQueue.h>
+#include <IrcStream.h>
 
 #include <array>
 #include <chrono>
@@ -22,10 +22,15 @@
 
 namespace dqvn
 {
-    // A plain-TCP (no TLS) IRC client, RFC 2812 compliant, for talking to IRC
-    // servers from within the dqvn library.  This is the building block the
-    // project uses for its IRC-based pieces (the node-discovery channel); it
-    // is a client only, never a server.
+    // An IRC client, RFC 2812 compliant, for talking to IRC servers from
+    // within the dqvn library.  This is the building block the project uses
+    // for its IRC-based pieces (the node-discovery channel); it is a client
+    // only, never a server.
+    //
+    // Security: the connection may be plain TCP (`off`) or TLS with no
+    // certificate validation (`noauth`); see IrcStream and docs/irc-tls.md.
+    // A TLS failure is never downgraded to plaintext, and every network
+    // operation remains asynchronous.
     //
     // Every IrcClient instance owns its entire connection state: socket, read
     // and write buffers, timers, current nick, callbacks, and reconnect
@@ -100,6 +105,14 @@ namespace dqvn
             std::string channel;                      // auto-join on connect; empty = none
             std::string user_modes;                   // e.g. "+i", sent after registration
             std::string version_string;               // CTCP VERSION reply; defaults to the library version
+            // Transport security for the IRC connection.  Only `off` and
+            // `noauth` are supported; `off` is the default so an existing
+            // configuration keeps its plain-TCP behaviour.
+            IrcTlsMode tls = IrcTlsMode::off;
+            // Bounds on one attempt: one TLS handshake, and the whole
+            // resolved endpoint list.
+            std::chrono::milliseconds tls_handshake_timeout = std::chrono::milliseconds(15000);
+            std::chrono::milliseconds connect_deadline = std::chrono::milliseconds(30000);
             std::chrono::milliseconds reconnect_delay = std::chrono::milliseconds(2000);
             std::chrono::milliseconds reconnect_max_delay = std::chrono::milliseconds(60000);
             std::chrono::milliseconds kick_rejoin_delay = std::chrono::milliseconds(3000);
@@ -207,7 +220,8 @@ namespace dqvn
         void schedule_reconnect();
         void schedule_rejoin(const std::string& channel);
         void reset_backoff();
-        void close_socket();
+        void close_stream();
+        IrcStreamConfig make_stream_config() const;
 
         // Cancel a timer without reporting failure.  Cancellation is cleanup:
         // the timer may already have completed, and an exception from a
@@ -239,16 +253,13 @@ namespace dqvn
 
         Config config_;
 
-        // The current connection's socket and the queue that serialises its
-        // writes.  Both are replaced when a new connection is dialed, so a
-        // frame queued for one connection can never be written to the next.
-        // A socket and queue from an earlier connection stay alive until the
-        // last frame written to them has completed (the queue holds the frame
-        // and its socket for the life of the write).  Null until a connection
-        // is dialed.  See WriteQueue for why the frames are held there rather
-        // than in a buffer this class owns.
-        std::shared_ptr<boost::asio::ip::tcp::socket> socket_;
-        std::shared_ptr<dqvn::WriteQueue> writes_;
+        // The current connection's byte stream (plain TCP or TLS) and the
+        // queue that serialises its writes (owned by the stream).  The stream
+        // is replaced when a new connection is dialed, so a frame queued for
+        // one connection can never be written to the next.  A stream from an
+        // earlier connection stays alive until the last frame written to it
+        // has completed (see WriteQueue).  Null until a connection is dialed.
+        std::shared_ptr<IrcStream> stream_;
 
         boost::asio::ip::tcp::resolver resolver_;
         boost::asio::steady_timer timer_;         // reconnect / rejoin / join retry

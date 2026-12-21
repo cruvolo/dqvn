@@ -6,6 +6,7 @@ include $(TOPDIR)/makefiles/start.mk
 include $(TOPDIR)/makefiles/libdqvn_config.mk
 include $(TOPDIR)/makefiles/libdqvn_crypto.mk
 include $(TOPDIR)/makefiles/lib/crypto.mk
+include $(TOPDIR)/makefiles/lib/openssl_ssl.mk
 include $(TOPDIR)/makefiles/lib/nl_json.mk
 include $(TOPDIR)/makefiles/lib/argon2.mk
 include $(TOPDIR)/makefiles/lib/boost_asio.mk
@@ -19,6 +20,7 @@ LIBS=libdqvn$D
 INCPATH += ../include
 INCPATH += ../include/$(OUTDIR)
 INCFLAGS += $(INC_CRYPTO)
+INCFLAGS += $(INC_SSL)
 INCFLAGS += $(INC_NLJSON)
 
 # Boost.Log is a shared library; BOOST_LOG_DYN_LINK (from boost_log.mk) selects
@@ -40,7 +42,7 @@ libdqvn_CXXFILES_windows = WindowsPlatform.cpp WindowsNamedEvent.cpp
 libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	libdqvn.cpp Base64.cpp Bytes.cpp CallsignKeyStore.cpp CallsignPubKeyStore.cpp ClientCache.cpp \
 	ClientRecordFile.cpp ComponentState.cpp \
-	EstablishedMessageHandler.cpp \
+	EstablishedMessageHandler.cpp IrcStream.cpp \
 	HashProfile.cpp HashTree.cpp Identity.cpp IrcClient.cpp KeepaliveController.cpp KeyCache.cpp Log.cpp \
 	Message.cpp MessageHistory.cpp NetworkParams.cpp OutboundConnectionManager.cpp PeerCache.cpp \
 	Platform.cpp ProtocolErrors.cpp PublicIpAddress.cpp Qso.cpp QsoRecordStore.cpp StoreSpaceGuard.cpp Subscription.cpp \
@@ -54,7 +56,7 @@ libdqvn_OBJS = $(libdqvn_CFILES:.c=$O) $(libdqvn_CXXFILES:.cpp=$O)
 # the sub-makes that build the archives run first.
 libdqvn_DEPS = $(LIB_DQVN_CONFIG_DEP) $(LIB_DQVN_CRYPTO_DEP)
 libdqvn_LIBS = $(LIB_DQVN_CONFIG) $(LIB_DQVN_CRYPTO) \
-	       $(LIB_CRYPTO) $(LIB_NLJSON) $(LIB_ARGON2) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
+	       $(LIB_SSL) $(LIB_CRYPTO) $(LIB_NLJSON) $(LIB_ARGON2) $(LIB_BOOST_LOG) $(LIB_BOOST_ASIO)
 # The Windows implementation of public_ip_addresses() enumerates interfaces
 # with GetAdaptersAddresses (iphlpapi) and formats addresses with inet_ntop
 # (ws2_32).  ws2_32 comes from LIB_BOOST_ASIO_windows in boost_asio.mk, which

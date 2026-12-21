@@ -116,6 +116,7 @@ class ConfigSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testSettersAndSaveRoundTrip);
     CPPUNIT_TEST(testOptionalFieldClear);
     CPPUNIT_TEST(testNetworkParsing);
+    CPPUNIT_TEST(testIrcTlsConfigParsing);
     CPPUNIT_TEST(testNetworkDefaultsFromDefaultConfig);
     CPPUNIT_TEST(testHashProfilesFromNestedParams);
     CPPUNIT_TEST(testNetworkRoundTrip);
@@ -195,6 +196,7 @@ public:
     void testSettersAndSaveRoundTrip();
     void testOptionalFieldClear();
     void testNetworkParsing();
+    void testIrcTlsConfigParsing();
     void testNetworkDefaultsFromDefaultConfig();
     void testHashProfilesFromNestedParams();
     void testNetworkRoundTrip();
@@ -388,6 +390,7 @@ ConfigSuite::testNetworkParsing()
     CPPUNIT_ASSERT_EQUAL(std::string("irc.geekshed.net"), test.irc.server);
     CPPUNIT_ASSERT_EQUAL(6667, test.irc.server_port);
     CPPUNIT_ASSERT_EQUAL(std::string("#dqvn-peers-test"), test.irc.channel);
+    CPPUNIT_ASSERT(test.irc.tls == dqvn::IrcTlsMode::off);
     CPPUNIT_ASSERT_EQUAL(5, test.bucket_size_min);
     CPPUNIT_ASSERT_EQUAL(3, test.num_buckets);
 
@@ -396,7 +399,75 @@ ConfigSuite::testNetworkParsing()
     CPPUNIT_ASSERT_EQUAL(std::string("main"), main->name);
     CPPUNIT_ASSERT_EQUAL(16240, main->default_node_port);
     CPPUNIT_ASSERT_EQUAL(std::string("irc.oftc.net"), main->irc.server);
+    CPPUNIT_ASSERT(main->irc.tls == dqvn::IrcTlsMode::off);
+    // The dev profile ships TLS in noauth mode on its TLS port.
+    const std::optional<dqvn::config::Network> dev = cfg.network_by_name("dev");
+    CPPUNIT_ASSERT(dev.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("irc.ruvolo.net"), dev->irc.server);
+    CPPUNIT_ASSERT_EQUAL(6697, dev->irc.server_port);
+    CPPUNIT_ASSERT(dev->irc.tls == dqvn::IrcTlsMode::noauth);
     CPPUNIT_ASSERT(!cfg.network_by_name("nosuchnetwork").has_value());
+}
+
+// The irc "tls" key accepts only "off" and "noauth"; any other value (or a
+// non-string) makes the configuration invalid.  Omitting the key defaults to
+// "off", and a save/reload round-trips the chosen mode.
+void
+ConfigSuite::testIrcTlsConfigParsing()
+{
+    const fs::path path = scratch_dir() / "config.jsonc";
+    write_text(path,
+               "{ \"networks\": ["
+               "  { \"name\": \"custom\", \"defaultNodePort\": 16250, "
+               "    \"irc\": { \"server\": \"irc.example.net\", "
+               "               \"channel\": \"#dqvn-custom\" } },"
+               "  { \"name\": \"tls\", \"defaultNodePort\": 16251, "
+               "    \"irc\": { \"server\": \"irc.example.net\", "
+               "               \"channel\": \"#dqvn-tls\", "
+               "               \"tls\": \"noauth\" } }"
+               "] }");
+    dqvn::config::Config cfg(path.string());
+    CPPUNIT_ASSERT(cfg.network_by_name("custom")->irc.tls == dqvn::IrcTlsMode::off);
+    CPPUNIT_ASSERT(cfg.network_by_name("tls")->irc.tls == dqvn::IrcTlsMode::noauth);
+
+    // Serialization writes the mode string and reloads to the same enum.
+    dqvn::config::Config roundtrip(path.string());
+    std::vector<dqvn::config::Network> networks = roundtrip.networks();
+    networks[0].irc.tls = dqvn::IrcTlsMode::noauth;
+    roundtrip.set_networks(networks);
+    roundtrip.save(path.string());
+    dqvn::config::Config loaded(path.string());
+    CPPUNIT_ASSERT(loaded.network_by_name("custom")->irc.tls == dqvn::IrcTlsMode::noauth);
+
+    // Unsupported mode strings and wrong types are rejected.
+    write_text(path,
+               "{ \"networks\": ["
+               "  { \"name\": \"bad\", \"defaultNodePort\": 16250, "
+               "    \"irc\": { \"server\": \"irc.example.net\", "
+               "               \"channel\": \"#dqvn\", \"tls\": \"tofu\" } }"
+               "] }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+    write_text(path,
+               "{ \"networks\": ["
+               "  { \"name\": \"bad\", \"defaultNodePort\": 16250, "
+               "    \"irc\": { \"server\": \"irc.example.net\", "
+               "               \"channel\": \"#dqvn\", \"tls\": \"ca\" } }"
+               "] }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+    write_text(path,
+               "{ \"networks\": ["
+               "  { \"name\": \"bad\", \"defaultNodePort\": 16250, "
+               "    \"irc\": { \"server\": \"irc.example.net\", "
+               "               \"channel\": \"#dqvn\", \"tls\": true } }"
+               "] }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
+    write_text(path,
+               "{ \"networks\": ["
+               "  { \"name\": \"bad\", \"defaultNodePort\": 16250, "
+               "    \"irc\": { \"server\": \"irc.example.net\", "
+               "               \"channel\": \"#dqvn\", \"tls\": null } }"
+               "] }");
+    CPPUNIT_ASSERT_THROW(dqvn::config::Config(path.string()), std::runtime_error);
 }
 
 // A network entry that omits a parameter gets the default from the default

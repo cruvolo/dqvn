@@ -122,6 +122,7 @@ start_irc_discovery(boost::asio::io_context& io,
                     dqvn::PeerCache& cache,
                     const std::string& server,
                     uint16_t server_port,
+                    dqvn::IrcTlsMode tls,
                     const std::string& channel,
                     const std::string& node_prefix,
                     const std::vector<dqvn::Peer>& self_peers)
@@ -134,6 +135,7 @@ start_irc_discovery(boost::asio::io_context& io,
         dqvn::IrcClient::Config config;
         config.server = server;
         config.port = server_port;
+        config.tls = tls;
         config.nick = identity.nick;
         config.username = identity.username;
         config.realname = identity.nick;
@@ -2685,6 +2687,7 @@ main(int argc, char* argv[])
                     irc_clients = start_irc_discovery(
                         io, active->name, peer_cache, active->irc.server,
                         static_cast<uint16_t>(active->irc.server_port),
+                        active->irc.tls,
                         active->irc.channel,
                         active->irc.nick_node_prefix,
                         self_peers);

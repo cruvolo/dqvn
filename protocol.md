@@ -395,6 +395,7 @@ without another wire format change.
     "irc": {
       "server": "irc.geekshed.net",
       "serverPort": 6667,
+      "tls": "off",
       "channel": "#dqvn-peers-test",
       "nickNodePrefix": "dq__",
       "nickClientPrefix": "dq_"
