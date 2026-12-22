@@ -259,10 +259,8 @@ One file per distinct QSL content:
   "qslRecordId": "<64 hex chars>",
   "qsl": {                                     // verbatim/canonical qsl object as received
     "qsoDateUtc": "2026-05-10",
-    "band": "20m",
-    "mode": "SSB",
-    "call1": { "callsign": "K1ABC", "awards": { } },
-    "call2": { "callsign": "W2DEF", "awards": { } }
+    "call1": { "callsign": "K1ABC", "band": "20m", "mode": "SSB", "revision": 0, "awards": { } },
+    "call2": { "callsign": "W2DEF", "band": "20m", "mode": "SSB", "revision": 0, "awards": { } }
   },
   "signedBy": [                                // merged, deduplicated
     {
@@ -284,8 +282,8 @@ One file per distinct QSL content:
 
 The `qsl` object is preserved in the exact form the signatures cover; if the client's JSON
 round-trip cannot guarantee byte-for-byte equality, keep the received serialization alongside the
-parsed form. Present fields are the protocol's QSL object today; future QSL fields (e.g.
-satellite/crossband) are carried as-is without schema changes. The wire `signedBy[].id` maps
+parsed form.  Per-call `band`, `mode` and `revision` are required; optional `sat`, `crossBand` and
+`crossMode` fields are carried as-is.  The wire `signedBy[].id` maps
 to `nodeId`, and wire `signedBy[].publicKeyFingerprint` maps to `nodePublicKeyFingerprint`
 (a node public key fingerprint, never a callsign signing key fingerprint). The file contains
 no QSO record ID, no callsign signing key fingerprint, no `matchHash`, no local QSO

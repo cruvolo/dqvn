@@ -32,6 +32,7 @@
 
 #include <cppunit/extensions/HelperMacros.h>
 
+#include "qsl_fixtures.h"
 #include "test_message_common.h"
 
 using dqvn_test::make_test_state;
@@ -227,8 +228,7 @@ valid_cases()
          }},
         {"qsl", "C_client1", "*", [](const std::string&) {
              auto p = std::make_unique<dqvn::QslPayload>();
-             p->qsl = nlohmann::json{{"qsoDateUtc", "2026-01-01"}};
-             p->signedBy.push_back({"N_node1", "qsl-signature", dqvn_test::test_public_key_fingerprint()});
+             p->from_json(dqvn_test::qsl_fixture_same_band_payload());
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
     };
@@ -294,8 +294,8 @@ invalid_payload_cases()
          }},
         {"qsl-no-qsoDateUtc", "C_client1", "*", [](const std::string&) {
              auto p = std::make_unique<dqvn::QslPayload>();
-             p->qsl = nlohmann::json::object();
-             p->signedBy.push_back({"N_node1", "qsl-signature", "qsl-public-key"});
+             p->from_json(dqvn_test::qsl_fixture_same_band_payload());
+             p->qsl.qsoDateUtc.clear();
              return std::unique_ptr<dqvn::MsgPayload>(std::move(p));
          }},
     };

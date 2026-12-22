@@ -7,15 +7,26 @@ station was using when transmitting.  `sat` may appear at the top-level of qsl o
 
 ```jsonc
 {
-  "id": "Sbqswjy9Bbb0UgFs4lPk0lyos7PgthQupdYn8EAn9wM",
+  "id": "BBQ0TOBY8fINDbNFV5sRwGZOpwshVnWBkJlm0Aec7fM",
   "qsl": {
     "qsoDateUtc": "2026-04-10",
-    "sat": null,          // must be omitted field for canonicalization if null/missing/empty string
+    "sat": null,          // must be omitted from canonical form if null/missing/empty string
     "call1": {
       "callsign": "K1ABC",
       "band": "80m",      // band and mode this station was transmitting
       "mode": "SSB",
-...
+      "revision": 0,
+      "awards": { "usState": "CT" }
+    },
+    "call2": {
+      "callsign": "W2DEF",
+      "band": "80m",
+      "mode": "SSB",
+      "revision": 0,
+      "awards": { "usState": "NY" }
+    }
+  }
+}
 ```
 
 Band and mode are always required.  `sat` is optional.  On single-band and single-mode QSOs, both `call1` and
@@ -31,9 +42,11 @@ Further, when cross-band or cross-mode, the `qsl` object must include a `"crossB
 1. Compact alphabetical UTF-8 qsl json object (same object as in protocol.md, `qsl_v1.qsl`) is the canonical
    form.
 2. Domain-tagged is not necessary, we should not be confusing this with anything else.
-3. ID is SHA256 over the string "dqvn-qsl-v1|" plus the canonical qsl object form, usually expressed as
-   url-safe base64. // TODO FIXME: is the same as qslRecordId which is used in a merkle tree by hex?
-4. Node signature is over just the canonical form qsl object, no prefix.  Id is not part of the signature.
+3. The wire id is SHA256 over the string "dqvn-qsl-v1|" plus the canonical qsl object form, expressed as
+   url-safe base64; the local `qslRecordId` is the lowercase hex rendering of the same 32-byte value.
+4. Node signature is over the exact bytes of the qsl object as transmitted, no prefix.  Receivers do not
+   re-canonicalize before verification; canonical form is used for id generation.  The id is not part of the
+   signature.
 
 
 ## DQ22: How are revisions selected and conflicts handled?
@@ -44,7 +57,7 @@ Further, when cross-band or cross-mode, the `qsl` object must include a `"crossB
    user intention, but we could generate a QSL based on the most recent issuedAt, and indicate which side
    should resubmit.  The implication for awards can be deferred to M12.
 
-   Added `advisories` object to `qsl_v1` message.  Signature on an advisory should be based on the tuple
+   Added `advisories` array to `qsl_v1` message.  Signature on an advisory should be based on the tuple
    (`<qslID>`, `canonical advisory`) to prevent replay.
 
    Conflict will be resolved when the submitter makes a new submission with a new revision.  This will

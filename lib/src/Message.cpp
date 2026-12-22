@@ -2376,40 +2376,46 @@ SubmissionsSyncRespPayload::validate() const
 }
 
 // ---------------------------------------------------------------------------
-// SignedByEntry / QslPayload
+// QslPayload
 // ---------------------------------------------------------------------------
 
-nlohmann::json
-SignedByEntry::to_json() const
+namespace
 {
-    nlohmann::json j;
-    j["id"] = id;
-    j["signature"] = signature;
-    j["publicKeyFingerprint"] = publicKeyFingerprint;
-    return j;
+
+int64_t
+qsl_json_revision(const nlohmann::json& j)
+{
+    if (j.is_number_unsigned())
+        return static_cast<int64_t>(j.get<uint64_t>());
+    return j.get<int64_t>();
 }
 
-SignedByEntry
-SignedByEntry::from_json(const nlohmann::json& j)
+QslCall
+qsl_call_from_json(const nlohmann::json& j)
 {
-    SignedByEntry e;
-    try {
-        e.id = j.at("id").get<std::string>();
-        e.signature = j.at("signature").get<std::string>();
-        e.publicKeyFingerprint = j.at("publicKeyFingerprint").get<std::string>();
-    } catch (const nlohmann::json::type_error& ex) {
-        throw ProtocolException(ERR_BAD_FIELD, std::string("qsl_v1 signedBy entry bad field: ") + ex.what());
-    } catch (const nlohmann::json::exception& ex) {
-        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("qsl_v1 signedBy entry: ") + ex.what());
-    }
-    return e;
+    QslCall call;
+    call.callsign = j.at("callsign").get<std::string>();
+    call.band = j.at("band").get<std::string>();
+    call.mode = j.at("mode").get<std::string>();
+    call.revision = qsl_json_revision(j.at("revision"));
+    call.awards = j.at("awards");
+    return call;
 }
+
+} // namespace
 
 nlohmann::json
 QslPayload::to_json() const
 {
     nlohmann::json j;
-    j["qsl"] = qsl;
+    j["id"] = id;
+    j["qsl"] = qsl.to_json();
+    if (!advisories.empty()) {
+        nlohmann::json adv = nlohmann::json::array();
+        for (const QslAdvisoryEntry& entry : advisories)
+            adv.push_back(entry.to_json());
+        j["advisories"] = adv;
+    }
     nlohmann::json arr = nlohmann::json::array();
     for (const SignedByEntry& e : signedBy)
         arr.push_back(e.to_json());
@@ -2420,15 +2426,51 @@ QslPayload::to_json() const
 void
 QslPayload::from_json(const nlohmann::json& j)
 {
+    const QslValidationResult result = validate_qsl_payload_json(j);
+    if (!result.ok()) {
+        if (result.reason == QslValidationReason::wrong_type)
+            throw ProtocolException(ERR_BAD_FIELD, result.message());
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, result.message());
+    }
     try {
-        qsl = j.at("qsl");
-        const nlohmann::json& arr = j.at("signedBy");
-        if (!arr.is_array())
-            throw ProtocolException(ERR_BAD_PAYLOAD_JSON, "qsl_v1 payload: \"signedBy\" must be an array");
+        id = j.at("id").get<std::string>();
+        const nlohmann::json& qsl_json = j.at("qsl");
+        qsl = QslBody();
+        qsl.qsoDateUtc = qsl_json.at("qsoDateUtc").get<std::string>();
+        const auto sat_it = qsl_json.find("sat");
+        if (sat_it != qsl_json.end() && sat_it->is_string()) {
+            const std::string sat = sat_it->get<std::string>();
+            if (!sat.empty())
+                qsl.sat = sat;
+        }
+        qsl.crossBand = qsl_json.contains("crossBand") && qsl_json.at("crossBand").get<bool>();
+        qsl.crossMode = qsl_json.contains("crossMode") && qsl_json.at("crossMode").get<bool>();
+        qsl.call1 = qsl_call_from_json(qsl_json.at("call1"));
+        qsl.call2 = qsl_call_from_json(qsl_json.at("call2"));
+
+        advisories.clear();
+        const auto advisories_it = j.find("advisories");
+        if (advisories_it != j.end()) {
+            advisories.reserve(advisories_it->size());
+            for (const nlohmann::json& entry_json : *advisories_it) {
+                QslAdvisoryEntry entry;
+                const nlohmann::json& adv_json = entry_json.at("advisory");
+                entry.advisory.reason = adv_json.at("reason").get<std::string>();
+                entry.advisory.resubmit = adv_json.at("resubmit").get<std::vector<std::string>>();
+                for (const nlohmann::json& rev : adv_json.at("revision"))
+                    entry.advisory.revision.push_back(qsl_json_revision(rev));
+                for (const nlohmann::json& signer : entry_json.at("signedBy"))
+                    entry.signedBy.push_back(SignedByEntry::from_json(signer));
+                advisories.push_back(entry);
+            }
+        }
+
         signedBy.clear();
+        const nlohmann::json& arr = j.at("signedBy");
         signedBy.reserve(arr.size());
         for (const nlohmann::json& entry : arr)
             signedBy.push_back(SignedByEntry::from_json(entry));
+        raw_qsl_json.clear();
     } catch (const nlohmann::json::type_error& e) {
         throw ProtocolException(ERR_BAD_FIELD, std::string("qsl_v1 payload bad field: ") + e.what());
     } catch (const nlohmann::json::exception& e) {
@@ -2439,25 +2481,10 @@ QslPayload::from_json(const nlohmann::json& j)
 std::string
 QslPayload::validate() const
 {
-    if (!qsl.is_object())
-        return "qsl_v1: qsl is not a JSON object";
-    const auto it = qsl.find("qsoDateUtc");
-    if (it == qsl.end() || !it->is_string() || it->get<std::string>().empty())
-        return "qsl_v1: qsl.qsoDateUtc is missing or empty";
-    if (signedBy.empty())
-        return "qsl_v1: signedBy array is empty";
-    for (const SignedByEntry& e : signedBy) {
-        if (e.id.empty())
-            return "qsl_v1: signedBy entry has empty id";
-        if (e.signature.empty())
-            return "qsl_v1: signedBy entry has empty signature";
-        const std::string fingerprint_error =
-            invalid_fingerprint_detail("qsl_v1", "signedBy entry publicKeyFingerprint",
-                                       e.publicKeyFingerprint);
-        if (!fingerprint_error.empty())
-            return fingerprint_error;
-    }
-    return "";
+    const QslValidationResult result = validate_qsl_payload_json(to_json());
+    if (result.ok())
+        return "";
+    return "qsl_v1: " + result.message();
 }
 
 // ---------------------------------------------------------------------------

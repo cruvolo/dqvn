@@ -20,6 +20,7 @@
 #include "crypto/KeyPair.h"
 #include "crypto/RsaKeyPair.h"
 
+#include "qsl_fixtures.h"
 #include "test_message_common.h"
 
 using dqvn_test::make_test_state;
@@ -541,12 +542,7 @@ MessageIdentitySuite::testFingerprintRequiredWhereverTheKeyIs()
     }
     {
         QslPayload p;
-        p.qsl = {{"qsoDateUtc", "2026-08-10"}};
-        SignedByEntry e;
-        e.id = "N_node1";
-        e.signature = "node-signature";
-        e.publicKeyFingerprint = fp;
-        p.signedBy.push_back(e);
+        p.from_json(dqvn_test::qsl_fixture_same_band_payload());
         CPPUNIT_ASSERT(p.validate().empty());
         p.signedBy[0].publicKeyFingerprint.clear();
         const std::string error = p.validate();
@@ -607,12 +603,7 @@ MessageIdentitySuite::testFingerprintRequiredWhereverTheKeyIs()
     }
     {
         QslPayload p;
-        p.qsl = {{"qsoDateUtc", "2026-08-10"}};
-        SignedByEntry e;
-        e.id = "N_node1";
-        e.signature = "node-signature";
-        e.publicKeyFingerprint = fp;
-        p.signedBy.push_back(e);
+        p.from_json(dqvn_test::qsl_fixture_same_band_payload());
         nlohmann::json j = p.to_json();
         j["signedBy"][0].erase("publicKeyFingerprint");
         expect_missing_field_refused(state, "qsl_v1", j);

@@ -7,6 +7,7 @@
 
 #include "ComponentState.h"
 #include "MessageHistory.h"
+#include "Qsl.h"
 #include "crypto/KeyPair.h"
 
 #include <cstddef>
@@ -662,19 +663,6 @@ namespace dqvn
         std::optional<uint32_t> maxBytes;
     };
 
-    // One entry in the qsl_v1 payload's "signedBy" array.
-    struct SignedByEntry
-    {
-        std::string id;
-        std::string signature;
-        // The signing node's public key fingerprint, naming the node key it
-        // published in nodeHello_v1 / nodeDiscoveryResp_v1.
-        std::string publicKeyFingerprint;
-
-        nlohmann::json to_json() const;
-        static SignedByEntry from_json(const nlohmann::json& j);
-    };
-
     // qsl_v1: QSL confirmation notice.  Semantics: broadcast.
     class QslPayload : public MsgPayload
     {
@@ -687,8 +675,17 @@ namespace dqvn
         void from_json(const nlohmann::json& j) override;
         std::string validate() const override;
 
-        nlohmann::json qsl;                    // the full qsl object
+        // Top-level qsl_v1 id, outside the signed qsl object.
+        std::string id;
+        // The signed qsl object.
+        QslBody qsl;
+        // Optional advisories attached to the QSL record.
+        std::vector<QslAdvisoryEntry> advisories;
+        // Top-level node signatures over the qsl object.
         std::vector<SignedByEntry> signedBy;
+        // Exact bytes of the qsl sub-object as received on the wire, when the
+        // wire codec retained them (T49).  Empty for locally built payloads.
+        std::string raw_qsl_json;
     };
 
     // A complete message (header + payload) ready for serialization onto the

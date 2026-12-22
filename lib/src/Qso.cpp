@@ -13,6 +13,7 @@
 #include "crypto/Hash.h"
 #include "crypto/Sha256.h"
 
+#include <regex>
 #include <stdexcept>
 #include <utility>
 #include <string>
@@ -385,6 +386,40 @@ namespace dqvn
             }
             return true;
         }
+    }
+
+    bool
+    is_valid_canonical_callsign(const std::string& callsign)
+    {
+        if (callsign.empty() || normalize_callsign(callsign) != callsign)
+            return false;
+        // The normalized callsign is uppercase ASCII with '/' separators.  The
+        // grammar is the adapted form of the callsign regex from T49a:
+        // optional portable prefix, optional leading digit, one or two prefix
+        // letters, one to four call-area digits, one or more suffix letters,
+        // and an optional portable suffix.  Non-ASCII characters (including
+        // the slashed O in the source regex) cannot appear after normalize().
+        static const std::regex pattern(
+            "^([A-Z0-9]+/)?[0-9]?[A-Z]{1,2}[0-9]{1,4}[A-Z]+(/[A-Z0-9]+)?$");
+        return std::regex_match(callsign, pattern);
+    }
+
+    bool
+    is_valid_canonical_band(const std::string& band)
+    {
+        return is_valid_band(band);
+    }
+
+    bool
+    is_valid_canonical_mode(const std::string& mode)
+    {
+        return is_valid_mode(mode);
+    }
+
+    bool
+    is_valid_canonical_satellite(const std::string& sat)
+    {
+        return is_canonical_satellite(sat);
     }
 
     Qso::Qso() = default;

@@ -58,6 +58,7 @@
 #include <utility>
 #include <vector>
 
+#include "qsl_fixtures.h"
 #include "test_support.h"
 
 #include <Base64.h>
@@ -4613,13 +4614,7 @@ random_base_message(const Identity& who, const std::string& node_id)
                 nlohmann::json{ { "callsigns", { "K2CR" } } });
         case 7:
             return build_established_frame("qsl_v1", who, "*",
-                nlohmann::json{
-                    { "qsl", { { "qsoDateUtc", "2026-11-28" } } },
-                    { "signedBy", nlohmann::json::array({
-                        { { "id", "N_fzqsl" + rand_alphanum(6) },
-                          { "signature", "fuzzsignature" },
-                          { "publicKeyFingerprint", who.keypair->fingerprint_wire() } } }) }
-                });
+                dqvn_test::qsl_fixture_same_band_payload());
         default: {
             nlohmann::json p;
             p["matchHash"] = "fuzzhash";

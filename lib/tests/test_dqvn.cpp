@@ -35,6 +35,7 @@
 
 #include <cppunit/extensions/HelperMacros.h>
 
+#include "qsl_fixtures.h"
 #include "test_message_common.h"
 
 // The frame/state helpers live in test_message_common.h so the numeric-field
@@ -1279,22 +1280,22 @@ MessageSuite::testAllPayloadTypes()
     {
         // QslPayload
         auto p = std::make_unique<QslPayload>();
-        p->qsl = {{"qsoDateUtc", "2026-08-10"}, {"call1", "K1ABC"}, {"call2", "W2DEF"}};
-        SignedByEntry e;
-        e.id = "N_node1";
-        e.signature = "node-sig";
-        e.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
-        p->signedBy.push_back(e);
+        p->from_json(dqvn_test::qsl_fixture_same_band_payload());
         const Message msg(std::move(p), state, "*");
         const Message parsed = Message::deserialize(msg.serialize());
         CPPUNIT_ASSERT_EQUAL(std::string("qsl_v1"), parsed.header().msgType);
         const auto& qp = dynamic_cast<const QslPayload&>(parsed.payload());
-        CPPUNIT_ASSERT(qp.qsl.is_object());
-        CPPUNIT_ASSERT_EQUAL(std::string("2026-08-10"), qp.qsl["qsoDateUtc"].get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(dqvn_test::qsl_fixture_same_band_id(), qp.id);
+        CPPUNIT_ASSERT_EQUAL(std::string("2026-04-10"), qp.qsl.qsoDateUtc);
+        CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), qp.qsl.call1.callsign);
+        CPPUNIT_ASSERT_EQUAL(std::string("80m"), qp.qsl.call1.band);
+        CPPUNIT_ASSERT_EQUAL(std::string("SSB"), qp.qsl.call1.mode);
+        CPPUNIT_ASSERT_EQUAL(int64_t(0), qp.qsl.call1.revision);
+        CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), qp.qsl.call2.callsign);
         CPPUNIT_ASSERT_EQUAL(std::size_t(1), qp.signedBy.size());
-        CPPUNIT_ASSERT_EQUAL(std::string("N_node1"), qp.signedBy[0].id);
-        CPPUNIT_ASSERT_EQUAL(std::string("node-sig"), qp.signedBy[0].signature);
-        CPPUNIT_ASSERT_EQUAL(dqvn_test::test_public_key_fingerprint(), qp.signedBy[0].publicKeyFingerprint);
+        CPPUNIT_ASSERT_EQUAL(dqvn_test::qsl_fixture_signer_id1(), qp.signedBy[0].id);
+        CPPUNIT_ASSERT_EQUAL(std::string("c2lnbmF0dXJlMQ"), qp.signedBy[0].signature);
+        CPPUNIT_ASSERT_EQUAL(dqvn_test::qsl_fixture_fingerprint1(), qp.signedBy[0].publicKeyFingerprint);
     }
 }
 
@@ -1826,15 +1827,12 @@ MessageSuite::testValidatePayloads()
     // QslPayload
     {
         QslPayload p;
-        CPPUNIT_ASSERT(!p.validate().empty());   // empty/not an object
-        p.qsl = {{"qsoDateUtc", "2026-08-10"}};
-        CPPUNIT_ASSERT(!p.validate().empty());   // no signedBy entries
-        SignedByEntry e;
-        e.id = "N_node1";
-        e.signature = "sig";
-        e.publicKeyFingerprint = dqvn_test::test_public_key_fingerprint();
-        p.signedBy.push_back(e);
+        CPPUNIT_ASSERT(!p.validate().empty());   // empty
+        p.from_json(dqvn_test::qsl_fixture_same_band_payload());
         CPPUNIT_ASSERT(p.validate().empty());
+        p.id.clear();
+        CPPUNIT_ASSERT(!p.validate().empty());
+        p.from_json(dqvn_test::qsl_fixture_same_band_payload());
         p.signedBy[0].id.clear();
         CPPUNIT_ASSERT(!p.validate().empty());
     }

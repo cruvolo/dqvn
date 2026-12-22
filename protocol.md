@@ -962,35 +962,70 @@ Semantics: sent by node upon validated match, broadcast to all nodes; relayed
 to clients with matching subscriptions.  Nodes and clients will accumulate
 signatures and store them.
 
-Signatures are generated against the most-compact form of the JSON object
-`qsl`.  That is, without whitespace of any kind. e.g.
-`"qsl":{"qsoDateUtc":"2026-04-10","band": ...`
+The `qsl` sub-object is the signed content.  Its `id` is a top-level `qsl_v1`
+field, outside the signed `qsl` object: SHA-256 of the ASCII string
+`"dqvn-qsl-v1|"` followed by the canonical `qsl` bytes, encoded URL-safe base64
+without padding.  Canonical `qsl` bytes are compact alphabetical UTF-8 JSON with
+no whitespace.  Node signatures cover the exact bytes of the `qsl` sub-object as
+transmitted in the wire message, with no prefix; receivers do not re-canonicalize
+before verification, so non-canonical wire JSON is accepted for signatures while
+the id is always computed from canonical bytes.
 
-The `publicKeyFingerprint` field references a node public key as used in `nodeHello_v1` and
-`nodeDiscoveryResp_v1`.
+The `publicKeyFingerprint` field references a node public key.  Unknown fields are
+invalid in the `qsl_v1` payload, `qsl`, call objects, advisory objects, advisory
+envelopes and `signedBy` entries.  The `awards` object is extensible: arbitrary
+keys and values are allowed, except that floating-point values are invalid and
+must be represented as strings.
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `id` | yes | URL-safe base64 SHA-256 of `"dqvn-qsl-v1|"` plus canonical `qsl` bytes. |
+| `qsl` | yes | The signed QSL object. |
+| `signedBy` | yes | Non-empty array of node signature objects over `qsl`. |
+| `advisories` | no | Array of advisory entries, each with its own `signedBy`. |
+
+`qsl` fields:
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `qsoDateUtc` | yes | UTC date `YYYY-MM-DD`. |
+| `sat` | no | Canonical satellite name (`A-Z`, `0-9`).  Absent, null and empty string all mean no satellite and are omitted from canonical form. |
+| `crossBand` | no | Must be `true` when `call1.band` differs from `call2.band`; absent when equal.  Present `false` is invalid. |
+| `crossMode` | no | Must be `true` when `call1.mode` differs from `call2.mode`; absent when equal.  Present `false` is invalid. |
+| `call1`, `call2` | yes | The two stations, ordered by lexicographically sorted normalized callsigns (`call1.callsign < call2.callsign`). |
+
+Each call object requires `callsign` (normalized valid callsign), `band` and
+`mode` (canonical ADIF values this station transmitted), `revision`
+(non-negative integer that led to this match), and `awards` (JSON object).
+
+Each advisory entry has `advisory` and a non-empty `signedBy` array.  The
+`advisory` object requires `reason` (non-empty stable token), `resubmit`
+(non-empty array of callsigns, each equal to `call1.callsign` or
+`call2.callsign` with no repeats), and `revision` (array parallel to `resubmit`
+whose entries are non-negative integers equal to the matching call's `revision`
+in `qsl`).  An advisory signature covers the ASCII bytes of the top-level
+`qsl_v1.id` string, a pipe `|`, and the compact canonical advisory JSON with no
+whitespace or newline.
 
 ```jsonc
 {
   "advisories": [ // optional, not needed unless there is a problem
     {
       "advisory": {
-        "reason": "revision_conflict", // indicates that there were two "revision 0" entries and it should be
-                                       // resolved with a new revision 1 entry
+        "reason": "revision_conflict", // two "revision 0" entries found; resubmit revision 1
         "resubmit": [ "K1ABC" ],
-        "revision": [ 0 ],    // revision that showed the conflict; must match revision in qsl record below;
-                              // ordered by the callsigns in 'resubmit' so `revision[0]` is for callsign
-                              // `resubmit[0]`, etc.
+        "revision": [ 0 ]    // parallel to resubmit; must match qsl.call1/2 revision
       },
       "signedBy": [
         {
-          "id": <nodeId>,
-          "signature": <base64>,    // signature of "advisory" canonical object, plus this QSL's ID
-          "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
-        }, ...
+          "id": "N_examplenode2",
+          "signature": "c2lnbmF0dXJlMg", // over wire qsl_v1.id + "|" + canonical advisory
+          "publicKeyFingerprint": "GKRmo4npSz0ZnJu5BV6_E8UWWlC0iMP-K8wlPAAzObm"
+        }
       ]
     }
   ],
-  "id": "J2Aa5EjzzqqxyLPY0j0C7c60UZtbNGSHbej5pOPjR2u", // hash of constant plus `qsl` sub-object only
+  "id": "MJbBhLLY9WxzzLPlOrZ6tIrE3whaZGzMT0farYv7Rto", // hash of constant plus `qsl` sub-object only
   "qsl": {
     "qsoDateUtc": "2026-04-10",
     "sat": null,          // must be omitted field for canonicalization if null/missing/empty string
@@ -1015,7 +1050,7 @@ The `publicKeyFingerprint` field references a node public key as used in `nodeHe
       "band": "80m",      // band and mode this station was transmitting
       "mode": "SSB",
       "revision": 3,      // revision that led to this match
-      "awards":  {
+      "awards": {
         "dxccName": "United States of America",
         "dxccNum": 291,
         "usState": "NY",
@@ -1031,43 +1066,48 @@ The `publicKeyFingerprint` field references a node public key as used in `nodeHe
   },
   "signedBy": [
     {
-      "id": <nodeId1>,
-      "signature": <base64>,
+      "id": "N_examplenode1",
+      "signature": "c2lnbmF0dXJlMQ",
       "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
-    },
-    {
-      "id": <nodeId2>,
-      "signature": <base64>,
-      "publicKeyFingerprint": "GKRmo4npSz0ZnJu5BV6_E8UWWlC0iMP-K8wlPAAzObm"
-    },
-    ...
+    }
   ]
 }
 ```
 
-When cross-band or cross-mode, additional `crossBand` and `crossMode` indicators must appear as follows.  They
-must be absent for a same-band or same-mode QSL.  Present but 'false' is invalid because of canonicalization
-differences.
+When cross-band or cross-mode, the `qsl` object must include `"crossBand": true`
+or `"crossMode": true`.  They must be absent for a same-band or same-mode QSL.
+Present but `false` is invalid because of canonicalization differences.
 
 Cross-band:
 
 ```jsonc
 {
-  "id": "kIgmBsJICRlx8nAN0WeIL8dOnAnwmY5TMB3Mr5wndXc",
+  "id": "JbqICwbPFM3bHFyjSW3t5lJbol-1nVcFAgQzkJI7vCs",
   "qsl": {
     "qsoDateUtc": "2026-04-10",
     "crossBand": true,
     "call1": {
       "callsign": "K1ABC",
       "band": "80m",      // band and mode this station was transmitting
-      ...
+      "mode": "SSB",
+      "revision": 0,
+      "awards": { "usState": "CT" }
     },
     "call2": {
-      "callsign": "G8XYZ",
+      "callsign": "W2DEF",
       "band": "60m",      // band and mode this station was transmitting
-      ...
+      "mode": "SSB",
+      "revision": 0,
+      "awards": { "usState": "NY" }
     }
-...
+  },
+  "signedBy": [
+    {
+      "id": "N_examplenode1",
+      "signature": "c2lnbmF0dXJlMQ",
+      "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
+    }
+  ]
 }
 ```
 
@@ -1075,22 +1115,65 @@ Cross-mode:
 
 ```jsonc
 {
-  "id": "J2Aa5EjzzqqxyLPY0j0C7c60UZtbNGSHbej5pO28p4b",
+  "id": "tuneuHuUi3ojY_YVgeSM4afNHSdjXWxklLeNS5vOU7s",
   "qsl": {
     "qsoDateUtc": "2026-04-10",
     "crossMode": true,
     "call1": {
       "callsign": "K1ABC",
-      "band": "2m",       // band and mode this station was transmitting
-      "mode": "CW",
-      ...
+      "band": "2m",
+      "mode": "CW",                     // mode this station was transmitting
+      "revision": 0,
+      "awards": { "usState": "CT" }
     },
     "call2": {
       "callsign": "K4XYZ",
-      "band": "2m",       // band and mode this station was transmitting
-      "mode": "SSB",
-      ...
+      "band": "2m",
+      "mode": "SSB",                    // mode this station was transmitting
+      "revision": 0,
+      "awards": { "usState": "VA" }
     }
-...
+  },
+  "signedBy": [
+    {
+      "id": "N_examplenode1",
+      "signature": "c2lnbmF0dXJlMQ",
+      "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
+    }
+  ]
+}
+```
+
+Satellite (note not cross-band since both are transmitting on uplink frequency --
+and not cross-mode since this satellite only does FM).
+
+```json
+{
+  "id": "9Dubm7RH4VBRbNCMfLIjlnOBlUWAYVKQzq6hIiQYVKs",
+  "qsl": {
+    "qsoDateUtc": "2026-04-10",
+    "sat": "AO91",
+    "call1": {
+      "callsign": "K1ABC",
+      "band": "70cm",
+      "mode": "FM",
+      "revision": 0,
+      "awards": { "usState": "CT" }
+    },
+    "call2": {
+      "callsign": "W2DEF",
+      "band": "70cm",
+      "mode": "FM",
+      "revision": 0,
+      "awards": { "usState": "NY" }
+    }
+  },
+  "signedBy": [
+    {
+      "id": "N_examplenode1",
+      "signature": "c2lnbmF0dXJlMQ",
+      "publicKeyFingerprint": "7iM4ut3F2vNS12QoiqJRRfAZsW6s6TI1jxLCINoOha6"
+    }
+  ]
 }
 ```

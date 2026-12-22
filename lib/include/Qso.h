@@ -32,6 +32,23 @@ namespace dqvn
     // keeps one callsign to one signing key.
     std::string normalize_callsign(const std::string& callsign);
 
+    // True when `callsign` is already normalized and matches the callsign
+    // grammar: an optional portable prefix, an optional leading digit, one or
+    // two prefix letters, one to four call-area digits, one or more suffix
+    // letters, and an optional portable suffix.  Lowercase letters, spaces,
+    // and characters outside the normalized A-Z/0-9/'/' set are refused.
+    bool is_valid_canonical_callsign(const std::string& callsign);
+
+    // True when `band` is one of the canonical ADIF band values.
+    bool is_valid_canonical_band(const std::string& band);
+
+    // True when `mode` is one of the canonical ADIF mode values.
+    bool is_valid_canonical_mode(const std::string& mode);
+
+    // True when `sat` is empty or already in canonical satellite form: only
+    // A-Z and 0-9.
+    bool is_valid_canonical_satellite(const std::string& sat);
+
     // A QSO (ham-radio contact) as submitted to the network: the two callsigns,
     // band, mode, and UTC timestamp, plus an arbitrary JSON "awards" object
     // carrying awards data (state, county, DXCC, grid, etc.).
