@@ -82,6 +82,7 @@ void
 assert_store_overrides(const dqvn::config::Config& cfg)
 {
     CPPUNIT_ASSERT_EQUAL(std::string("/srv/dqvn/submissions"), cfg.node_submissions_dir());
+    CPPUNIT_ASSERT_EQUAL(std::string("/srv/dqvn/qsl-state"), cfg.node_qsl_state_dir());
     CPPUNIT_ASSERT_EQUAL(16, cfg.node_tree_cache_mib());
     CPPUNIT_ASSERT_EQUAL(32, cfg.node_bucket_index_cache_mib());
     CPPUNIT_ASSERT_EQUAL(4096, cfg.node_max_entries_per_bucket());
@@ -1926,6 +1927,8 @@ ConfigSuite::testStoreSettingsDefaults()
     // Both directories default to a path under the platform config directory.
     const fs::path config_dir(dqvn::config::Config::config_dir());
     CPPUNIT_ASSERT_EQUAL((config_dir / "submissions").string(), cfg.node_submissions_dir());
+    CPPUNIT_ASSERT_EQUAL((config_dir / "qsl-state").string(), cfg.node_qsl_state_dir());
+    CPPUNIT_ASSERT(cfg.node_qsl_state_dir() != cfg.node_submissions_dir());
     CPPUNIT_ASSERT_EQUAL((config_dir / "callsignKeys").string(),
                          cfg.client_callsign_key_dir());
 
@@ -1943,6 +1946,8 @@ ConfigSuite::testStoreSettingsDefaults()
     assert_store_defaults(partial);
     CPPUNIT_ASSERT_EQUAL((config_dir / "submissions").string(),
                          partial.node_submissions_dir());
+    CPPUNIT_ASSERT_EQUAL((config_dir / "qsl-state").string(),
+                         partial.node_qsl_state_dir());
     CPPUNIT_ASSERT_EQUAL((config_dir / "callsignKeys").string(),
                          partial.client_callsign_key_dir());
     CPPUNIT_ASSERT_EQUAL((config_dir / "client" / "qsos").string(),
@@ -1960,6 +1965,7 @@ ConfigSuite::testStoreSettingsRoundTrip()
     const fs::path path = scratch_dir() / "config.jsonc";
     dqvn::config::Config cfg(path.string());
     cfg.set_node_submissions_dir("/srv/dqvn/submissions");
+    cfg.set_node_qsl_state_dir("/srv/dqvn/qsl-state");
     cfg.set_node_tree_cache_mib(16);
     cfg.set_node_bucket_index_cache_mib(32);
     cfg.set_node_max_entries_per_bucket(4096);
@@ -2000,6 +2006,7 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
         "{ \"network\": \"test\","
         "  \"node\": { \"treeCacheMiB\": 2, \"storeMaxMiB\": 512,"
         "              \"syncMaxBuckets\": 4, \"submissionsDir\": \"/tmp/dqvn-subs\","
+        "              \"qslStateDir\": \"/tmp/dqvn-qsl-state\","
         "              \"compactionThreshold\": 75, \"maxBucketBytes\": 1048576 },"
         "  \"client\": { \"submitAckTimeout\": 5,"
         "                \"callsignKeyDir\": \"%%CONFIGDIR%%/keys\","
@@ -2010,6 +2017,7 @@ ConfigSuite::testStoreSettingsOverrideAndClear()
     CPPUNIT_ASSERT_EQUAL(512, cfg.node_store_max_mib());
     CPPUNIT_ASSERT_EQUAL(4, cfg.node_sync_max_buckets());
     CPPUNIT_ASSERT_EQUAL(std::string("/tmp/dqvn-subs"), cfg.node_submissions_dir());
+    CPPUNIT_ASSERT_EQUAL(std::string("/tmp/dqvn-qsl-state"), cfg.node_qsl_state_dir());
     CPPUNIT_ASSERT_EQUAL(75, cfg.node_compaction_threshold());
     CPPUNIT_ASSERT_EQUAL(static_cast<int64_t>(1048576), cfg.node_max_bucket_bytes());
     CPPUNIT_ASSERT_EQUAL(5, cfg.client_submit_ack_timeout());
@@ -2101,6 +2109,16 @@ ConfigSuite::testStoreSettingsInvalid()
           "{ \"network\": \"test\", \"client\": { \"submitAckTimeout\": 0 } }" },
         { "bad-submissions-dir-type.jsonc",
           "{ \"network\": \"test\", \"node\": { \"submissionsDir\": 5 } }" },
+        { "bad-qsl-state-dir-type.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"qslStateDir\": 5 } }" },
+        { "bad-qsl-state-dir-empty.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"qslStateDir\": \"\" } }" },
+        { "bad-qsl-state-dir-blank.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"qslStateDir\": \"   \" } }" },
+        { "bad-qsl-state-dir-nul.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"qslStateDir\": \"a\\u0000b\" } }" },
+        { "bad-qsl-state-dir-null.jsonc",
+          "{ \"network\": \"test\", \"node\": { \"qslStateDir\": null } }" },
         { "bad-callsign-key-dir-type.jsonc",
           "{ \"network\": \"test\", \"client\": { \"callsignKeyDir\": 5 } }" },
         { "bad-qsos-dir-type.jsonc",

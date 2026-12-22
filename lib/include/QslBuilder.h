@@ -63,11 +63,39 @@ namespace dqvn
         std::string callsign;
     };
 
+    // What the builder did with one ranked combination it tried.  These are
+    // recorded so a caller can cache a result for the exact input pair without
+    // repeating the cryptographic work on a later write.
+    enum class QslBuildAttemptOutcome
+    {
+        invalid = 0,        // pair validation failed with all required keys available
+        key_unavailable,    // a callsign key was not held yet; retryable
+        stale,              // pair validated but its revision is older than previous_qsl
+        selected            // pair validated and was selected for the QSL
+    };
+
+    // Stable lowercase token for an attempt outcome, for logs and tests.
+    const char* qsl_build_attempt_outcome_name(QslBuildAttemptOutcome outcome);
+
+    // One combination tried by build_qsl().  `input_a` and `input_b` are in the
+    // builder's canonical fingerprint order.  For `stale` and `selected`, the
+    // callsigns are filled from the validated plaintexts; for failures that did
+    // not reach both plaintexts they are empty.
+    struct QslBuildAttempt
+    {
+        QslSelectedInput input_a;
+        QslSelectedInput input_b;
+        QslBuildAttemptOutcome outcome = QslBuildAttemptOutcome::invalid;
+        QslPairValidationReason validation_reason = QslPairValidationReason::ok;
+        std::string validation_detail;
+    };
+
     // The result of building one QSL from two fingerprint groups.  On success
     // `qsl` is the validated base object, `advisories` holds the unsigned
     // revision_conflict advisories (one per conflicted revision, or one merged
     // advisory when both sides conflict at the same revision), and `input_a`
-    // and `input_b` are ordered by ascending fingerprint.
+    // and `input_b` are ordered by ascending fingerprint.  `attempts` holds
+    // every ranked combination tried, in order, including the selected one.
     struct QslBuildResult
     {
         QslBuildReason reason = QslBuildReason::ok;
@@ -76,6 +104,7 @@ namespace dqvn
         std::vector<QslAdvisory> advisories;
         QslSelectedInput input_a;
         QslSelectedInput input_b;
+        std::vector<QslBuildAttempt> attempts;
         bool supersedes_previous = false;
         QslPairValidationReason last_validation_reason = QslPairValidationReason::ok;
         std::string last_validation_detail;

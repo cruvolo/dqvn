@@ -149,10 +149,13 @@ an advisory naming the conflicted side(s) to resubmit.  A new conflict entry wit
 the advisory.  Only a strictly higher revision removes the conflict advisory and supersedes
 the old QSL.
 
-A **production record** says that a specific pair of entry ids, at specific revisions,
-produced a specific QSL id.  It is the mechanism requested by the milestone.  It references
-entry ids, not message ids, ciphertexts or arrival times, so a reframing or re-encryption does
-not invalidate it.
+A **production record** says that a specific pair of entry ids, at specific revisions and
+stored greatest `issuedAt` values, produced a specific QSL id.  It is the mechanism requested
+by the milestone.  It references entry ids and their stored `issuedAt` snapshots, not message
+ids, ciphertexts or arrival metadata, so a reframing or re-encryption does not invalidate it;
+an `issuedAt` update changes the input key and costs one harmless recheck.  Callsigns are
+stored only on a successful `qsl` result; no callsign signing key fingerprint is stored in a
+result line.
 
 Invariants:
 
@@ -421,22 +424,44 @@ signature from these records", which differs per node.  Synchronizing it would l
 suppress a local node's independent validation, and new nodes are required to generate their
 own QSLs.
 
-The ledger is an append-only JSON Lines file, sharded by bucket like the submission store so
-one match hash's checks do not grow one unbounded file.  A line is one of:
+The ledger is an append-only JSON Lines file, sharded by the match hash's 16-bit bucket like
+the submission store (`<qslStateDir>/ledger/<b0>/<b1>/<b2>/<b3>.jsonl`, with a versioned
+header line) so one match hash's checks do not grow one unbounded file.  A line is one of:
 
 ```
-work:   {matchHash, changedEntryIds, attempt}
-result: {matchHash, fingerprintA, fingerprintB,
-         inputA {entryId, revision, issuedAt}, inputB {entryId, revision, issuedAt},
-         outcome, qslId?, advisoryDigest?, reason?}
+header: {"format":"dqvn-qsl-ledger","version":1,"bucket":"<4hex>"}
+work:   {"type":"work","matchHash":"<64hex>","attempt":N,
+         "entryIds":["<64hex>",...]}
+done:   {"type":"done","matchHash":"<64hex>","throughAttempt":N}
+result: {"type":"result",
+         "inputA":{"entryId":"<64hex>","revision":0,"issuedAt":123,"callsign":"K1ABC"},
+         "inputB":{"entryId":"<64hex>","revision":3,"issuedAt":456,"callsign":"W2DEF"},
+         "outcome":"qsl","qslId":"<64hex>",
+         "advisoryDigests":["<64hex>",...]}
 ```
 
-Results are keyed by the exact input pair, not only the fingerprint pair, because a conflict
-can have several attempts at one revision.  Results are append-only history until a compaction
-rewrite; a duplicate result is harmless.  A torn trailing line is invisible, as with a bucket
-file, and repaired before the next append.  Since losing a result only costs a recheck, the
-ledger needs no fsync in the submission path.  A pending work line may be fsynced only when
-other durability requires it; recovery and the startup pass still work without it.
+`inputA` and `inputB` are ordered by ascending entry id.  `outcome` is one of `qsl`,
+`invalid`, `key_unavailable` or `stale`.  A `qsl` result carries the lowercase-hex QSL record
+id, the sorted advisory digests (`advisory_digest()`), and the two validated callsigns.  No
+callsign signing key fingerprint and no match hash are stored on a result line: the entry ids
+commit to both, and the file path selects the bucket.  `invalid` and `key_unavailable` carry a
+`reason` token and no callsigns; `key_unavailable` never suppresses a retry.  `stale` carries
+the existing QSL id and no callsigns.  A `qsl` result is written only through the production
+entry point, which checks the `QslRecordStore` record, recomputed QSL id, this node's verified
+QSL signature and every listed advisory signature before appending.
+
+Results are keyed by the exact input pair (entry ids, revisions and stored `issuedAt`), not
+only the fingerprint pair, because a conflict can have several attempts at one revision.
+`work` lines carry a monotonically increasing attempt; a `done` line clears attempts up to
+`throughAttempt`.  Results are append-only history until a compaction rewrite; a duplicate
+result for the same key is harmless and the latest wins.  A torn trailing line is invisible,
+as with a bucket file, and repaired before the next append.  A complete malformed line is
+logged and skipped without discarding later valid lines; a corrupt header makes the bucket
+read as empty and is rewritten on the next append.  Since losing a result only costs a
+recheck, the ledger needs no fsync in the submission path.  A pending work line may be fsynced
+only when other durability requires it; recovery and the startup pass still work without it.
+Compaction rewrites a bucket atomically, keeping the latest result per exact key and one
+coalesced pending work line per match hash; distinct production results are retained in M6.
 
 The result is both the attempt cache and the production record.  On a later write:
 
@@ -702,8 +727,12 @@ task or decision ids in parentheses.  Tasks are grouped into sprint-sized phases
 
 ### Phase 2: Provenance, write hooks and coordinator
 
-- **T53 (#93, T49, T51, DQ23, DQ24, L):** Verification ledger file, per-input-pair result cache,
-  torn-tail repair, production records, pending work and compaction.
+- **T53 (#93, T49, T51, T52, DQ23, DQ24, L):** `QslLedger` in `lib`: bucket-sharded JSON
+  Lines verification/production ledger, exact-input-pair result cache, torn-tail repair,
+  production persistence check against `QslRecordStore`, pending work with `done` attempts,
+  compaction, and unit tests in `lib/tests/test_qsl_ledger.cpp`.
+- **T53a (#105, T53, S):** Compact a completed work line away immediately after the QSL result
+  is durably persisted, preserving other pending work and all distinct results.
 - **T54 (#94, T49, DQ24, M):** `HashTree` change observer API and affected hashes/entries for
   every write, batch, import and recovery path, plus full-store reconciliation iteration at
   startup before network traffic.
@@ -745,8 +774,9 @@ task or decision ids in parentheses.  Tasks are grouped into sprint-sized phases
 - **T61a (#81, T59a, T59b, T61, S):** Client persistence documentation and verification (IP9):
   update `docs/client-persistence.md`, config comments and client tests to the shared QSL id,
   raw bytes, advisories, revisions and per-link supersession.
-- **T62 (#102, T56, T60, S):** Config keys and defaults: `node.qslsDir`, `node.qslStateDir`,
-  signature/advisory and key-query bounds, client skew allowance.
+- **T62 (#102, T56, T60, S):** Remaining M6 config keys and defaults: `node.qslsDir`,
+  signature/advisory and key-query bounds, client skew allowance (`node.qslStateDir` is added
+  with T53).
 - **T63 (#103, all, L):** End-to-end node/client/two-node tests, conflict/advisory/supersession
   tests, key query, catch-up cursor, crash matrix and manual instructions.
 - **T64 (#104, all, M):** Milestone verification: clean build, full test run and CI portability
@@ -796,7 +826,13 @@ validator results; no test calls a function just built to produce the value it t
   `wire_qsl_id + "|" + canonical_advisory`, fails when either is changed or transplanted, and
   the parallel `resubmit` and `revision` arrays must have equal lengths and matching callsigns.
 
-### 12.2 Revision and provenance (`node/tests/test_qsl_provenance.cpp`)
+### 12.2 Revision and provenance (`lib/tests/test_qsl_ledger.cpp`, `node/tests/test_qsl_provenance.cpp`)
+
+The ledger unit tests cover work/done lifecycle and reload, attempt splitting, exact-pair
+lookup and field validation, production persistence refusal and skip, missing QSL/signature,
+key-unavailable retry, advisory-only update, stale result, torn-tail repair, malformed lines,
+corrupt headers, compaction, crash ordering and privacy/no-fingerprint checks.  The node
+provenance tests cover the coordinator behavior:
 
 - A second write that changes only frame time or ciphertext of the same entry id causes no
   validator call and no QSL write.  A new revision produces a new QSL id even with unchanged

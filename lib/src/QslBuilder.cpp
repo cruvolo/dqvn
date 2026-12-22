@@ -208,6 +208,18 @@ build_advisories(const PreparedSide& side_a,
 } // namespace
 
 const char*
+qsl_build_attempt_outcome_name(QslBuildAttemptOutcome outcome)
+{
+    switch (outcome) {
+        case QslBuildAttemptOutcome::invalid: return "invalid";
+        case QslBuildAttemptOutcome::key_unavailable: return "key_unavailable";
+        case QslBuildAttemptOutcome::stale: return "stale";
+        case QslBuildAttemptOutcome::selected: return "selected";
+    }
+    return "unknown";
+}
+
+const char*
 qsl_build_reason_name(QslBuildReason reason)
 {
     switch (reason) {
@@ -315,26 +327,49 @@ build_qsl(const QslSideGroup& first,
                          << candidate_b.entry.entry_id.to_hex() << " (revision "
                          << candidate_b.entry.revision << ", issuedAt "
                          << candidate_b.issued_at << ")";
+            QslBuildAttempt attempt;
+            attempt.input_a.fingerprint = side_a.fingerprint;
+            attempt.input_a.entry_id = candidate_a.entry.entry_id;
+            attempt.input_a.revision = candidate_a.entry.revision;
+            attempt.input_a.issued_at = candidate_a.issued_at;
+            attempt.input_b.fingerprint = side_b.fingerprint;
+            attempt.input_b.entry_id = candidate_b.entry.entry_id;
+            attempt.input_b.revision = candidate_b.entry.revision;
+            attempt.input_b.issued_at = candidate_b.issued_at;
+
             QslPairValidationResult validated =
                 validate_qsl_pair(candidate_a.entry, candidate_b.entry, context.validator);
             if (!validated.ok()) {
                 Log::debug() << "QslBuilder: combination refused: " << validated.message();
-                if (validated.reason == QslPairValidationReason::key_unavailable)
+                if (validated.reason == QslPairValidationReason::key_unavailable) {
                     saw_key_unavailable = true;
+                    attempt.outcome = QslBuildAttemptOutcome::key_unavailable;
+                } else {
+                    attempt.outcome = QslBuildAttemptOutcome::invalid;
+                }
+                attempt.validation_reason = validated.reason;
+                attempt.validation_detail = validated.message();
+                result.attempts.push_back(std::move(attempt));
                 result.last_validation_reason = validated.reason;
                 result.last_validation_detail = validated.message();
                 continue;
             }
+            attempt.input_a.callsign = validated.first_callsign;
+            attempt.input_b.callsign = validated.second_callsign;
             if (context.previous_qsl
                 && candidate_is_stale(validated.qsl, *context.previous_qsl)) {
                 Log::debug() << "QslBuilder: skipping stale combination "
                              << candidate_a.entry.entry_id.to_hex() << " + "
                              << candidate_b.entry.entry_id.to_hex()
                              << ": revision is lower than the existing QSL";
+                attempt.outcome = QslBuildAttemptOutcome::stale;
+                result.attempts.push_back(std::move(attempt));
                 saw_stale = true;
                 continue;
             }
 
+            attempt.outcome = QslBuildAttemptOutcome::selected;
+            result.attempts.push_back(std::move(attempt));
             result.reason = QslBuildReason::ok;
             result.qsl = validated.qsl;
             result.advisories = build_advisories(

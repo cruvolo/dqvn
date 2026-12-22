@@ -253,6 +253,13 @@ namespace dqvn::config
         std::string node_submissions_dir() const;
         void set_node_submissions_dir(const std::string& dir);
 
+        // Root of node-local QSL verification state (the production and
+        // verification ledger and pending work), with any %%CONFIGDIR%%
+        // placeholder expanded as for node_submissions_dir().  Kept apart from
+        // the submission store so export and import never include it.
+        std::string node_qsl_state_dir() const;
+        void set_node_qsl_state_dir(const std::string& dir);
+
         // Memory budget in MiB for the in-memory part of the hash tree.  The
         // whole table is 4 MiB, so 4 or more would cache all of it and less
         // would leave the deepest levels on disk.  M5 holds the whole table

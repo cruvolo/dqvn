@@ -222,6 +222,7 @@ Store and checkpoint:
 | Key | Default | Meaning |
 |---|---:|---|
 | `node.submissionsDir` | `%%CONFIGDIR%%/submissions` | Root of the submission store |
+| `node.qslStateDir` | `%%CONFIGDIR%%/qsl-state` | Root of node-local QSL verification state (production/verification ledger) |
 | `node.treeCacheMiB` | 8 | Validated tree-cache reserve; M5 holds the whole 4 MiB table |
 | `node.bucketIndexCacheMiB` | 64 | Validated reserve for the bucket index cache; not built in M5 |
 | `node.maxEntriesPerBucket` | 1000000 | Refuse more entries to one bucket with `ERR_BUCKET_FULL` |

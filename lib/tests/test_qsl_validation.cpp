@@ -1417,6 +1417,7 @@ class QslBuilderSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNoDowngradeAndSupersession);
     CPPUNIT_TEST(testSameRevisionLaterIssuedAt);
     CPPUNIT_TEST(testStaleKeyUnavailableAndGroupErrors);
+    CPPUNIT_TEST(testAttemptsExposeCombinations);
     CPPUNIT_TEST(testSupersedesHelper);
     CPPUNIT_TEST(testReasonNames);
     CPPUNIT_TEST_SUITE_END();
@@ -1429,6 +1430,7 @@ public:
     void testNoDowngradeAndSupersession();
     void testSameRevisionLaterIssuedAt();
     void testStaleKeyUnavailableAndGroupErrors();
+    void testAttemptsExposeCombinations();
     void testSupersedesHelper();
     void testReasonNames();
 };
@@ -1723,6 +1725,74 @@ QslBuilderSuite::testStaleKeyUnavailableAndGroupErrors()
             build_with_groups(f, {no_issued}, {other});
         CPPUNIT_ASSERT(result.reason == dqvn::QslBuildReason::invalid_entry);
     }
+}
+
+void
+QslBuilderSuite::testAttemptsExposeCombinations()
+{
+    const GroupFixture f = make_group_fixture();
+    const nlohmann::json valid =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}});
+    const nlohmann::json invalid =
+        qso_plaintext("K1ABC", "W2DEF", "20M", "SSB", "", {{"usState", "MA"}});
+    const nlohmann::json other =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
+
+    const dqvn::Entry e_invalid = make_group_entry(f, 1, 0, invalid, 300);
+    const dqvn::Entry e_valid = make_group_entry(f, 1, 0, valid, 200);
+    const dqvn::Entry e_other = make_group_entry(f, 2, 0, other, 100);
+    const dqvn::QslBuildResult result =
+        build_with_groups(f, {e_invalid, e_valid}, {e_other});
+    CPPUNIT_ASSERT_MESSAGE(result.message(), result.ok());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), result.attempts.size());
+    const dqvn::QslBuildAttempt& first_attempt = result.attempts[0];
+    CPPUNIT_ASSERT(first_attempt.outcome == dqvn::QslBuildAttemptOutcome::invalid);
+    CPPUNIT_ASSERT(first_attempt.validation_reason
+                   == dqvn::QslPairValidationReason::invalid_band);
+    CPPUNIT_ASSERT(first_attempt.input_a.callsign.empty());
+    CPPUNIT_ASSERT(first_attempt.input_b.callsign.empty());
+    CPPUNIT_ASSERT(first_attempt.input_a.entry_id == e_invalid.entry_id
+                   || first_attempt.input_a.entry_id == e_other.entry_id);
+    const dqvn::QslBuildAttempt& selected = result.attempts[1];
+    CPPUNIT_ASSERT(selected.outcome == dqvn::QslBuildAttemptOutcome::selected);
+    CPPUNIT_ASSERT(selected.validation_reason == dqvn::QslPairValidationReason::ok);
+    CPPUNIT_ASSERT(!selected.input_a.callsign.empty());
+    CPPUNIT_ASSERT(!selected.input_b.callsign.empty());
+    CPPUNIT_ASSERT(selected.input_a.entry_id == result.input_a.entry_id);
+    CPPUNIT_ASSERT(selected.input_b.entry_id == result.input_b.entry_id);
+
+    // A stale combination and a selected one each appear in order.
+    const nlohmann::json rev1_plain =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "MA"}});
+    const dqvn::Entry e_stale = make_group_entry(f, 1, 0, valid, 100);
+    const dqvn::Entry e_rev1 = make_group_entry(f, 1, 1, rev1_plain, 200);
+    const dqvn::QslBuildResult previous = build_with_groups(f, {e_rev1}, {e_other});
+    CPPUNIT_ASSERT_MESSAGE(previous.message(), previous.ok());
+    const dqvn::QslBuildResult stale =
+        build_with_groups(f, {e_stale}, {e_other}, previous.qsl);
+    CPPUNIT_ASSERT(stale.reason == dqvn::QslBuildReason::stale_revision);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stale.attempts.size());
+    CPPUNIT_ASSERT(stale.attempts[0].outcome
+                   == dqvn::QslBuildAttemptOutcome::stale);
+    CPPUNIT_ASSERT(!stale.attempts[0].input_a.callsign.empty());
+
+    // A missing key is reported as its own retryable attempt.
+    GroupFixture missing = f;
+    TestKeyResolver partial;
+    partial.keys[f.fp1.to_base64()] = f.key1;
+    missing.validator.resolve_key = partial;
+    const dqvn::QslBuildResult unavailable =
+        build_with_groups(missing, {e_valid}, {e_other});
+    CPPUNIT_ASSERT(unavailable.reason == dqvn::QslBuildReason::key_unavailable);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), unavailable.attempts.size());
+    CPPUNIT_ASSERT(unavailable.attempts[0].outcome
+                   == dqvn::QslBuildAttemptOutcome::key_unavailable);
+    CPPUNIT_ASSERT(unavailable.attempts[0].validation_reason
+                   == dqvn::QslPairValidationReason::key_unavailable);
+
+    // Group errors have no attempts.
+    const dqvn::QslBuildResult no_entries = build_with_groups(f, {}, {e_other});
+    CPPUNIT_ASSERT(no_entries.attempts.empty());
 }
 
 void

@@ -71,6 +71,12 @@
     // first startup.
     "submissionsDir": "%%CONFIGDIR%%/submissions",
 
+    // Root of node-local QSL verification state (the QSL production and
+    // verification ledger and its pending work).  It is kept outside
+    // submissionsDir so store export and import never see it, and its files are
+    // owner-only.  %%CONFIGDIR%% is replaced as described for logDir above.
+    "qslStateDir": "%%CONFIGDIR%%/qsl-state",
+
     // MiB of RAM for the in-memory part of the 16-level hash tree.  The whole
     // table is 4 MiB, so 4 or more caches all of it; a smaller value would leave
     // the deepest levels on disk (slower, still correct).  M5 holds the whole
