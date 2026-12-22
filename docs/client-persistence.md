@@ -37,8 +37,10 @@ the following names consistently:
   ID** (`qsoRecordId`) is the lowercase hex SHA-256 of these fields in canonical form
   (section 3); it is a content-derived record identifier and file name, not a key
   fingerprint.
-- **QSL record ID** (`qslRecordId`): the lowercase hex SHA-256 of the canonical QSL object
-  (section 5), a content-derived record identifier and file name, not a key fingerprint.
+- **QSL record ID** (`qslRecordId`): the lowercase hex rendering of the 32-byte SHA-256 of
+  `"dqvn-qsl-v1|"` plus the canonical `qsl` object (section 5), a content-derived record
+  identifier and file name, not a key fingerprint.  The wire `qsl_v1.id` is the URL-safe
+  base64 rendering of the same 32-byte value.
 - **matchHash**: the Argon2id network match hash carried by `qsoSubmission_v1`; distinct
   from every identifier and fingerprint above.
 - The words **fingerprint** and **public key** are always qualified as belonging to either a
@@ -242,11 +244,23 @@ QSL files have their own QSL record ID derived only from the QSL's public conten
 any local QSO record or callsign signing key. Define:
 
 ```
-qsl_content = string "dqvn-qsl-v1|" plus canonical qsl object
-qslRecordId = lowercase hex SHA-256(qsl_content)
+qsl_content = ASCII string "dqvn-qsl-v1|" plus canonical qsl bytes
+qsl_digest = SHA-256(qsl_content)                  // 32 bytes
+qslRecordId = lowercase hex(qsl_digest)            // local files and qslRefs
+qsl_v1.id = URL-safe base64(qsl_digest)            // wire form, no padding
 ```
 
-where the canonical `qsl` object is deterministic JSON (sorted keys, UTF-8, no whitespace).
+The canonical `qsl` bytes are compact alphabetical UTF-8 JSON with no whitespace (nlohmann
+key ordering and escaping).  A null, missing or empty `sat` is omitted; a present false
+`crossBand` or `crossMode` is invalid; floating-point values in `awards` are invalid and must
+be represented as strings.  Receivers accept non-canonical wire JSON for signature
+verification and preserve the exact received `qsl` bytes the signatures cover; the id is
+always computed from canonical bytes regardless of wire formatting.  A node signature covers
+the exact `qsl` bytes as transmitted, with no prefix.  An advisory signature covers the
+ASCII bytes `wire_qsl_id + "|" + canonical_advisory`, where the advisory canonical identity is
+the compact canonical JSON of the advisory object (reason, resubmit, revision) excluding its
+`signedBy` array.
+
 Same qsl re-noticed with additional node signatures hashes to the same file and merges
 `signedBy`; a QSL whose awards changed in a later revision has different content and
 therefore a different QSL record ID.
@@ -640,9 +654,10 @@ higher-level helpers:
 `QslRecordStore` in `lib/include/QslRecordStore.h` and `lib/src/QslRecordStore.cpp` (folded
 into `libdqvn.so`) implements section 5:
 
-- `qsl_record_id(qsl_json)`: parse and canonicalize the `qsl` object (deterministic compact
-  JSON), compute the domain-tagged SHA-256, return the lowercase hex QSL record ID and nibble
-  path under `qslsDir`.
+- `qsl_record_id(qsl_json)`: parse and canonicalize the `qsl` object (compact alphabetical
+  UTF-8 JSON; omit null/missing/empty `sat`; reject present false cross flags and float awards),
+  compute the domain-tagged SHA-256, return the lowercase hex QSL record ID and nibble path
+  under `qslsDir`; the wire URL-safe base64 `qsl_v1.id` is the same 32-byte digest.
 - Public types `QslRecord`, `QslSignedByEntry {nodeId, signature,
   nodePublicKeyFingerprint}`, `QslNotice {msgId, sourceNodeId, issuedAt, receivedAt}`.
   `upsert_notice(payload, msgMeta)` loads or creates the file under the store lock, merges

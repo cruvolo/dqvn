@@ -14,12 +14,15 @@
 #ifndef DQVN_QSL_H
 #define DQVN_QSL_H
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include <nlohmann/json.hpp>
+
+#include "crypto/KeyPair.h"
 
 namespace dqvn
 {
@@ -137,14 +140,92 @@ namespace dqvn
 
     // Validate a complete decoded qsl_v1 payload JSON object against the wire
     // schema: required fields, types, normalized content, cross-flag
-    // consistency, callsign membership and advisory array lengths.  The
-    // cryptographic id recomputation and signature verification are separate
-    // (T49) and are not performed here.
+    // consistency, callsign membership, advisory array lengths, and that the
+    // top-level id equals the computed qsl record id.  Signature verification
+    // is separate and is not performed here.
     QslValidationResult validate_qsl_payload_json(const nlohmann::json& payload);
 
     // Validate only the qsl sub-object (the object the id and node signatures
     // cover).
     QslValidationResult validate_qsl_body_json(const nlohmann::json& qsl);
+
+    // The ASCII domain prefix hashed with the canonical qsl bytes for the QSL
+    // record id.
+    extern const char* const kQslIdDomain;
+
+    // Canonical qsl bytes: compact alphabetical UTF-8 JSON with no whitespace.
+    // Null, missing and empty `sat` are omitted.  Present false cross flags and
+    // floating-point values in awards are rejected, as are other schema errors.
+    // Throws std::invalid_argument for an invalid qsl object.
+    std::string canonical_qsl_bytes(const QslBody& qsl);
+    std::string canonical_qsl_bytes(const nlohmann::json& qsl);
+
+    // The QSL record id: SHA-256 of "dqvn-qsl-v1|" followed by canonical qsl
+    // bytes.  `bytes` is the 32-byte digest; `wire` is the URL-safe base64
+    // rendering used in qsl_v1.id; `hex` is the lowercase hexadecimal rendering
+    // used in local qslRecordId fields and paths.
+    struct QslRecordId
+    {
+        std::array<uint8_t, 32> bytes{};
+        std::string wire;
+        std::string hex;
+    };
+
+    QslRecordId qsl_record_id(const QslBody& qsl);
+    QslRecordId qsl_record_id(const nlohmann::json& qsl);
+
+    // True when `wire_id` equals the URL-safe base64 rendering of the computed
+    // qsl record id.  Throws std::invalid_argument for an invalid qsl object.
+    bool qsl_wire_id_matches(const std::string& wire_id, const QslBody& qsl);
+    bool qsl_wire_id_matches(const std::string& wire_id, const nlohmann::json& qsl);
+
+    // Canonical advisory bytes: compact alphabetical UTF-8 JSON of the advisory
+    // object (reason, resubmit, revision) with no whitespace.  Signatures are
+    // excluded: an advisory entry's signedBy array is not part of its identity.
+    // The json overload rejects unknown fields and accepts only the advisory
+    // fields.  Throws std::invalid_argument for an invalid advisory object.
+    std::string canonical_advisory_bytes(const QslAdvisory& advisory);
+    std::string canonical_advisory_bytes(const QslAdvisoryEntry& entry);
+    std::string canonical_advisory_bytes(const nlohmann::json& advisory);
+
+    // Lowercase hex SHA-256 of canonical advisory bytes.  This is the advisory
+    // identity used for deduplication and gossip suppression.
+    std::string advisory_digest(const QslAdvisory& advisory);
+    std::string advisory_digest(const QslAdvisoryEntry& entry);
+    std::string advisory_digest(const nlohmann::json& advisory);
+
+    // Verify a node signature over the exact bytes of the qsl sub-object as
+    // transmitted in the wire message (no prefix, no re-canonicalization).
+    // The string signature overload decodes wire base64 and returns false for
+    // malformed base64 or a wrong-length signature.
+    bool verify_qsl_signature(const std::string& raw_qsl,
+                              const crypto::KeyPair& node_public_key,
+                              const std::vector<uint8_t>& signature);
+    bool verify_qsl_signature(const std::string& raw_qsl,
+                              const crypto::KeyPair& node_public_key,
+                              const std::string& signature_b64);
+
+    // Verify a node advisory signature over
+    // wire_qsl_id + "|" + canonical_advisory_bytes(advisory), with no domain
+    // prefix.  `wire_qsl_id` is the top-level qsl_v1.id URL-safe base64 string.
+    bool verify_advisory_signature(const std::string& wire_qsl_id,
+                                   const QslAdvisory& advisory,
+                                   const crypto::KeyPair& node_public_key,
+                                   const std::vector<uint8_t>& signature);
+    bool verify_advisory_signature(const std::string& wire_qsl_id,
+                                   const QslAdvisory& advisory,
+                                   const crypto::KeyPair& node_public_key,
+                                   const std::string& signature_b64);
+    bool verify_advisory_signature(const std::string& wire_qsl_id,
+                                   const nlohmann::json& advisory,
+                                   const crypto::KeyPair& node_public_key,
+                                   const std::string& signature_b64);
+
+    // Extract the exact raw bytes of the top-level "qsl" member value from a
+    // valid payload JSON string, preserving key order and whitespace for
+    // signature verification.  Throws std::invalid_argument when the payload
+    // is not a JSON object or has no qsl member.
+    std::string extract_qsl_raw_json(const std::string& payload_json);
 
 }
 #endif // DQVN_QSL_H

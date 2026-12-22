@@ -54,6 +54,13 @@ expect_body_failure(const nlohmann::json& qsl,
     }
 }
 
+// Recompute the top-level id after a valid mutation of the qsl object.
+void
+refresh_payload_id(nlohmann::json& payload)
+{
+    payload["id"] = dqvn::qsl_record_id(payload["qsl"]).wire;
+}
+
 } // namespace
 
 class QslValidationSuite : public CppUnit::TestFixture
@@ -250,6 +257,7 @@ QslValidationSuite::testAwardsExtensibleAndNoFloats()
 {
     nlohmann::json p = dqvn_test::qsl_fixture_same_band_payload();
     p["qsl"]["call1"]["awards"]["custom_award"] = {{"nested", "value"}, {"count", 2}};
+    refresh_payload_id(p);
     CPPUNIT_ASSERT(dqvn::validate_qsl_payload_json(p).ok());
 
     p["qsl"]["call1"]["awards"]["custom_award"] = 1.5;
@@ -267,6 +275,7 @@ QslValidationSuite::testAwardsExtensibleAndNoFloats()
 
     p = dqvn_test::qsl_fixture_same_band_payload();
     p["qsl"]["call1"]["awards"]["float_as_string"] = "1.5";
+    refresh_payload_id(p);
     CPPUNIT_ASSERT(dqvn::validate_qsl_payload_json(p).ok());
 }
 
@@ -303,6 +312,7 @@ QslValidationSuite::testCallsignValidation()
     p = dqvn_test::qsl_fixture_same_band_payload();
     p["qsl"]["call1"]["callsign"] = "KH6/K1ABC";
     p["qsl"]["call2"]["callsign"] = "W1AW/3";
+    refresh_payload_id(p);
     CPPUNIT_ASSERT(dqvn::validate_qsl_payload_json(p).ok());
 
     p = dqvn_test::qsl_fixture_advisory_payload();
@@ -381,6 +391,7 @@ QslValidationSuite::testCrossFlagConsistency()
     p = dqvn_test::qsl_fixture_same_band_payload();
     p["qsl"]["call1"]["mode"] = "CW";
     p["qsl"]["crossMode"] = true;
+    refresh_payload_id(p);
     CPPUNIT_ASSERT(dqvn::validate_qsl_payload_json(p).ok());
 }
 
@@ -501,8 +512,14 @@ QslValidationSuite::testIdShape()
     p["id"] = 123;
     expect_payload_failure(p, dqvn::QslValidationReason::wrong_type, "id");
 
+    // A well-formed 32-byte base64url id that does not equal the computed id is
+    // rejected; changing only the top-level id leaves the qsl bytes unchanged
+    // but is caught by recomputation.
     p = dqvn_test::qsl_fixture_same_band_payload();
     p["id"] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    expect_payload_failure(p, dqvn::QslValidationReason::invalid_id, "id");
+
+    p = dqvn_test::qsl_fixture_same_band_payload();
     CPPUNIT_ASSERT(dqvn::validate_qsl_payload_json(p).ok());
 }
 

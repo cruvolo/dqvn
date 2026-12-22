@@ -969,7 +969,8 @@ without padding.  Canonical `qsl` bytes are compact alphabetical UTF-8 JSON with
 no whitespace.  Node signatures cover the exact bytes of the `qsl` sub-object as
 transmitted in the wire message, with no prefix; receivers do not re-canonicalize
 before verification, so non-canonical wire JSON is accepted for signatures while
-the id is always computed from canonical bytes.
+the id is always computed from canonical bytes.  The transmitted `id` must equal
+the computed id.
 
 The `publicKeyFingerprint` field references a node public key.  Unknown fields are
 invalid in the `qsl_v1` payload, `qsl`, call objects, advisory objects, advisory
@@ -1005,7 +1006,8 @@ Each advisory entry has `advisory` and a non-empty `signedBy` array.  The
 whose entries are non-negative integers equal to the matching call's `revision`
 in `qsl`).  An advisory signature covers the ASCII bytes of the top-level
 `qsl_v1.id` string, a pipe `|`, and the compact canonical advisory JSON with no
-whitespace or newline.
+whitespace or newline.  The advisory's own `signedBy` array is outside the
+advisory canonical identity and is not covered by the signature.
 
 ```jsonc
 {

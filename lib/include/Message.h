@@ -119,6 +119,16 @@ namespace dqvn
         // Serialize the payload fields to a JSON object.
         virtual nlohmann::json to_json() const = 0;
 
+        // The exact payload JSON bytes placed in header.payload.  The default
+        // is to_json().dump().  A payload that retains raw wire bytes (qsl_v1)
+        // overrides this so those bytes are preserved when re-emitted.
+        virtual std::string serialize_payload() const { return to_json().dump(); }
+
+        // Retain any raw sub-object bytes the payload type needs for signature
+        // verification.  Called by deserialize() with the exact decoded payload
+        // JSON bytes.  The default does nothing.
+        virtual void retain_raw_payload(const std::string& payload_json) { (void)payload_json; }
+
         // Populate the payload fields from a parsed JSON object.  Throws
         // std::invalid_argument (or a nlohmann::json exception) on missing or
         // invalid fields.
@@ -672,6 +682,8 @@ namespace dqvn
         std::unique_ptr<MsgPayload> clone() const override { return std::make_unique<QslPayload>(*this); }
 
         nlohmann::json to_json() const override;
+        std::string serialize_payload() const override;
+        void retain_raw_payload(const std::string& payload_json) override;
         void from_json(const nlohmann::json& j) override;
         std::string validate() const override;
 

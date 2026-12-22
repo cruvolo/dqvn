@@ -7,14 +7,17 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "Base64.h"
+#include "Bytes.h"
 #include "Identity.h"
 #include "ProtocolErrors.h"
 #include "Qso.h"
 #include "crypto/KeyPair.h"
+#include "crypto/Sha256.h"
 
 namespace dqvn
 {
@@ -669,6 +672,12 @@ validate_qsl_payload_json(const nlohmann::json& payload)
     if (!body_result.ok())
         return body_result;
 
+    const QslRecordId computed_id = qsl_record_id(qsl_value);
+    if (computed_id.wire != id) {
+        return fail(QslValidationReason::invalid_id, "id",
+                    "id does not equal the computed qsl record id");
+    }
+
     QslValidationResult signed_result = validate_signed_by_array(
         payload.at("signedBy"), "signedBy", QslValidationReason::signed_by_empty);
     if (!signed_result.ok())
@@ -712,6 +721,453 @@ validate_qsl_payload_json(const nlohmann::json& payload)
     }
 
     return ok_result();
+}
+
+
+// ---------------------------------------------------------------------------
+// Canonical QSL bytes, record id and signatures (T49)
+// ---------------------------------------------------------------------------
+
+const char* const kQslIdDomain = "dqvn-qsl-v1|";
+
+namespace
+{
+
+// Advance `pos` past JSON whitespace (space, tab, LF, CR), stopping at the
+// first non-whitespace byte or the end of `text`.
+void
+skip_json_whitespace(const std::string& text, std::size_t& pos)
+{
+    while (pos < text.size()) {
+        const char c = text[pos];
+        if (c != ' ' && c != '\t' && c != '\n' && c != '\r')
+            break;
+        ++pos;
+    }
+}
+
+// Scan one JSON string starting at `pos` (which must point at the opening
+// double quote), leaving `pos` immediately after the closing quote.  Escaped
+// characters are skipped, including the four hex digits of a \u escape.  Returns
+// false when the string is unterminated or malformed.
+bool
+scan_json_string(const std::string& text, std::size_t& pos)
+{
+    if (pos >= text.size() || text[pos] != '"')
+        return false;
+    ++pos;
+    while (pos < text.size()) {
+        const char c = text[pos++];
+        if (c == '"')
+            return true;
+        if (c == '\\') {
+            if (pos >= text.size())
+                return false;
+            const char esc = text[pos++];
+            if (esc == 'u') {
+                if (pos + 4 > text.size())
+                    return false;
+                pos += 4;
+            }
+        }
+    }
+    return false;
+}
+
+// Scan one complete JSON value starting at `pos`, leaving `pos` just after the
+// value.  Handles strings, objects, arrays, true/false/null and numbers, and
+// rejects nesting deeper than 512 levels.  The input has normally already been
+// parsed by nlohmann; this scanner exists only to recover the exact byte span
+// of the value without re-serializing it.  Returns false on malformed input.
+bool
+scan_json_value(const std::string& text, std::size_t& pos, int depth)
+{
+    if (depth > 512)
+        return false;
+    skip_json_whitespace(text, pos);
+    if (pos >= text.size())
+        return false;
+    const char c = text[pos];
+    if (c == '"')
+        return scan_json_string(text, pos);
+    if (c == '{' || c == '[') {
+        const char close = (c == '{') ? '}' : ']';
+        const bool is_object = (c == '{');
+        ++pos;
+        skip_json_whitespace(text, pos);
+        if (pos < text.size() && text[pos] == close) {
+            ++pos;
+            return true;
+        }
+        while (pos < text.size()) {
+            skip_json_whitespace(text, pos);
+            if (is_object) {
+                if (!scan_json_string(text, pos))
+                    return false;
+                skip_json_whitespace(text, pos);
+                if (pos >= text.size() || text[pos] != ':')
+                    return false;
+                ++pos;
+                skip_json_whitespace(text, pos);
+            }
+            if (!scan_json_value(text, pos, depth + 1))
+                return false;
+            skip_json_whitespace(text, pos);
+            if (pos >= text.size())
+                return false;
+            if (text[pos] == ',') {
+                ++pos;
+                continue;
+            }
+            if (text[pos] == close) {
+                ++pos;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+    if (c == 't' && text.compare(pos, 4, "true") == 0) {
+        pos += 4;
+        return true;
+    }
+    if (c == 'f' && text.compare(pos, 5, "false") == 0) {
+        pos += 5;
+        return true;
+    }
+    if (c == 'n' && text.compare(pos, 4, "null") == 0) {
+        pos += 4;
+        return true;
+    }
+    if (c == '-' || (c >= '0' && c <= '9')) {
+        while (pos < text.size()) {
+            const char n = text[pos];
+            if ((n >= '0' && n <= '9') || n == '-' || n == '+' || n == '.'
+                || n == 'e' || n == 'E') {
+                ++pos;
+            } else {
+                break;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+// Validate and convert a parsed advisory JSON object into the typed
+// QslAdvisory used for canonical advisory bytes.  Only the advisory object
+// itself is accepted: reason, resubmit and revision are required, unknown
+// fields and non-integer/negative revisions are rejected, and resubmit must be
+// non-empty with equal-length parallel revision.  Signatures are deliberately
+// outside this object and are not part of the advisory identity.
+QslAdvisory
+advisory_from_canonical_json(const nlohmann::json& advisory)
+{
+    if (!advisory.is_object())
+        throw std::invalid_argument("advisory must be a JSON object");
+    for (auto it = advisory.begin(); it != advisory.end(); ++it) {
+        if (!key_allowed(it.key(), {"reason", "resubmit", "revision"})) {
+            throw std::invalid_argument("advisory has unknown field \"" + it.key() + "\"");
+        }
+    }
+    const char* const required[] = {"reason", "resubmit", "revision"};
+    for (const char* field : required) {
+        if (advisory.find(field) == advisory.end())
+            throw std::invalid_argument(std::string("advisory is missing field \"") + field + "\"");
+    }
+    QslAdvisory result;
+    if (!advisory.at("reason").is_string())
+        throw std::invalid_argument("advisory reason must be a string");
+    result.reason = advisory.at("reason").get<std::string>();
+    if (result.reason.empty())
+        throw std::invalid_argument("advisory reason must not be empty");
+
+    const nlohmann::json& resubmit = advisory.at("resubmit");
+    if (!resubmit.is_array())
+        throw std::invalid_argument("advisory resubmit must be an array");
+    if (resubmit.empty())
+        throw std::invalid_argument("advisory resubmit must not be empty");
+    for (const nlohmann::json& entry : resubmit) {
+        if (!entry.is_string())
+            throw std::invalid_argument("advisory resubmit entries must be strings");
+        result.resubmit.push_back(entry.get<std::string>());
+    }
+
+    const nlohmann::json& revision = advisory.at("revision");
+    if (!revision.is_array())
+        throw std::invalid_argument("advisory revision must be an array");
+    if (revision.size() != result.resubmit.size())
+        throw std::invalid_argument("advisory revision length must equal resubmit length");
+    for (const nlohmann::json& entry : revision) {
+        if (!entry.is_number_integer())
+            throw std::invalid_argument("advisory revision entries must be integers");
+        int64_t value = 0;
+        if (entry.is_number_unsigned()) {
+            const uint64_t v = entry.get<uint64_t>();
+            if (v > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+                throw std::invalid_argument("advisory revision is out of range");
+            value = static_cast<int64_t>(v);
+        } else {
+            value = entry.get<int64_t>();
+        }
+        if (value < 0)
+            throw std::invalid_argument("advisory revision must not be negative");
+        result.revision.push_back(value);
+    }
+    return result;
+}
+
+// Decode a wire base64 signature into `out` and require the 64-byte Ed25519
+// signature length.  Returns false for invalid base64 or a wrong length;
+// callers treat that as a failed signature verification rather than an error.
+bool
+decode_signature_b64(const std::string& signature_b64, std::vector<uint8_t>& out)
+{
+    try {
+        out = Base64::decode(signature_b64);
+    } catch (const std::exception&) {
+        return false;
+    }
+    return out.size() == 64;
+}
+
+// Build the exact advisory signature input:
+//   wire_qsl_id + "|" + canonical_advisory
+// with no domain prefix and no trailing newline.
+std::string
+signature_input_for_advisory(const std::string& wire_qsl_id,
+                             const std::string& canonical_advisory)
+{
+    std::string input;
+    input.reserve(wire_qsl_id.size() + 1 + canonical_advisory.size());
+    input += wire_qsl_id;
+    input += '|';
+    input += canonical_advisory;
+    return input;
+}
+
+} // namespace
+
+std::string
+canonical_qsl_bytes(const QslBody& qsl)
+{
+    return canonical_qsl_bytes(qsl.to_json());
+}
+
+std::string
+canonical_qsl_bytes(const nlohmann::json& qsl)
+{
+    const QslValidationResult result = validate_qsl_body_json(qsl);
+    if (!result.ok())
+        throw std::invalid_argument(std::string("canonical_qsl_bytes: ") + result.message());
+    nlohmann::json canonical = qsl;
+    const auto sat_it = canonical.find("sat");
+    if (sat_it != canonical.end()) {
+        const bool omit_sat = sat_it->is_null()
+            || (sat_it->is_string() && sat_it->get<std::string>().empty());
+        if (omit_sat)
+            canonical.erase(sat_it);
+    }
+    return canonical.dump();
+}
+
+QslRecordId
+qsl_record_id(const QslBody& qsl)
+{
+    return qsl_record_id(qsl.to_json());
+}
+
+QslRecordId
+qsl_record_id(const nlohmann::json& qsl)
+{
+    const std::string canonical = canonical_qsl_bytes(qsl);
+    const std::string input = std::string(kQslIdDomain) + canonical;
+    const std::vector<uint8_t> input_bytes = Bytes::from_string(input);
+    const std::vector<uint8_t> digest = crypto::Sha256::hash(input_bytes);
+    QslRecordId result;
+    for (std::size_t i = 0; i < result.bytes.size(); ++i)
+        result.bytes[i] = digest[i];
+    result.wire = Base64::encode_urlsafe(digest);
+    result.hex = Bytes::to_hex(digest);
+    return result;
+}
+
+bool
+qsl_wire_id_matches(const std::string& wire_id, const QslBody& qsl)
+{
+    return qsl_wire_id_matches(wire_id, qsl.to_json());
+}
+
+bool
+qsl_wire_id_matches(const std::string& wire_id, const nlohmann::json& qsl)
+{
+    return wire_id == qsl_record_id(qsl).wire;
+}
+
+std::string
+canonical_advisory_bytes(const QslAdvisory& advisory)
+{
+    if (advisory.reason.empty())
+        throw std::invalid_argument("canonical_advisory_bytes: advisory reason is empty");
+    if (advisory.resubmit.empty())
+        throw std::invalid_argument("canonical_advisory_bytes: advisory resubmit is empty");
+    if (advisory.resubmit.size() != advisory.revision.size())
+        throw std::invalid_argument("canonical_advisory_bytes: resubmit and revision lengths differ");
+    for (const int64_t rev : advisory.revision) {
+        if (rev < 0)
+            throw std::invalid_argument("canonical_advisory_bytes: revision is negative");
+    }
+    return advisory.to_json().dump();
+}
+
+std::string
+canonical_advisory_bytes(const QslAdvisoryEntry& entry)
+{
+    return canonical_advisory_bytes(entry.advisory);
+}
+
+std::string
+canonical_advisory_bytes(const nlohmann::json& advisory)
+{
+    return canonical_advisory_bytes(advisory_from_canonical_json(advisory));
+}
+
+std::string
+advisory_digest(const QslAdvisory& advisory)
+{
+    const std::string canonical = canonical_advisory_bytes(advisory);
+    return Bytes::to_hex(crypto::Sha256::hash(Bytes::from_string(canonical)));
+}
+
+std::string
+advisory_digest(const QslAdvisoryEntry& entry)
+{
+    return advisory_digest(entry.advisory);
+}
+
+std::string
+advisory_digest(const nlohmann::json& advisory)
+{
+    return Bytes::to_hex(crypto::Sha256::hash(
+        Bytes::from_string(canonical_advisory_bytes(advisory))));
+}
+
+bool
+verify_qsl_signature(const std::string& raw_qsl,
+                     const crypto::KeyPair& node_public_key,
+                     const std::vector<uint8_t>& signature)
+{
+    if (signature.size() != 64)
+        return false;
+    return node_public_key.verify(signature, Bytes::from_string(raw_qsl));
+}
+
+bool
+verify_qsl_signature(const std::string& raw_qsl,
+                     const crypto::KeyPair& node_public_key,
+                     const std::string& signature_b64)
+{
+    std::vector<uint8_t> signature;
+    if (!decode_signature_b64(signature_b64, signature))
+        return false;
+    return verify_qsl_signature(raw_qsl, node_public_key, signature);
+}
+
+bool
+verify_advisory_signature(const std::string& wire_qsl_id,
+                          const QslAdvisory& advisory,
+                          const crypto::KeyPair& node_public_key,
+                          const std::vector<uint8_t>& signature)
+{
+    if (signature.size() != 64)
+        return false;
+    const std::string input = signature_input_for_advisory(
+        wire_qsl_id, canonical_advisory_bytes(advisory));
+    return node_public_key.verify(signature, Bytes::from_string(input));
+}
+
+bool
+verify_advisory_signature(const std::string& wire_qsl_id,
+                          const QslAdvisory& advisory,
+                          const crypto::KeyPair& node_public_key,
+                          const std::string& signature_b64)
+{
+    std::vector<uint8_t> signature;
+    if (!decode_signature_b64(signature_b64, signature))
+        return false;
+    return verify_advisory_signature(wire_qsl_id, advisory, node_public_key, signature);
+}
+
+bool
+verify_advisory_signature(const std::string& wire_qsl_id,
+                          const nlohmann::json& advisory,
+                          const crypto::KeyPair& node_public_key,
+                          const std::string& signature_b64)
+{
+    std::vector<uint8_t> signature;
+    if (!decode_signature_b64(signature_b64, signature))
+        return false;
+    const std::string input = signature_input_for_advisory(
+        wire_qsl_id, canonical_advisory_bytes(advisory));
+    return node_public_key.verify(signature, Bytes::from_string(input));
+}
+
+// Walk the top-level members of `payload_json` and return the exact source
+// substring of the "qsl" member's value, preserving the original key order,
+// whitespace and escaping.  The member name is decoded so an escaped spelling
+// such as "q\u0073l" still finds the qsl value.  Throws std::invalid_argument
+// when the payload is not an object, is malformed, or has no qsl member; the
+// caller has normally already parsed and validated the payload.
+std::string
+extract_qsl_raw_json(const std::string& payload_json)
+{
+    std::size_t pos = 0;
+    skip_json_whitespace(payload_json, pos);
+    if (pos >= payload_json.size() || payload_json[pos] != '{')
+        throw std::invalid_argument("payload is not a JSON object");
+    ++pos;
+    while (pos < payload_json.size()) {
+        skip_json_whitespace(payload_json, pos);
+        if (pos >= payload_json.size())
+            throw std::invalid_argument("payload object is truncated");
+        if (payload_json[pos] == '}')
+            break;
+        if (payload_json[pos] != '"')
+            throw std::invalid_argument("payload object member name is not a string");
+        const std::size_t key_start = pos;
+        if (!scan_json_string(payload_json, pos))
+            throw std::invalid_argument("payload object member name is malformed");
+        const std::size_t key_end = pos;
+        std::string key;
+        try {
+            key = nlohmann::json::parse(
+                payload_json.substr(key_start, key_end - key_start)).get<std::string>();
+        } catch (const std::exception& e) {
+            throw std::invalid_argument(std::string("payload member name is invalid: ") + e.what());
+        }
+        skip_json_whitespace(payload_json, pos);
+        if (pos >= payload_json.size() || payload_json[pos] != ':')
+            throw std::invalid_argument("payload object member is missing ':'");
+        ++pos;
+        skip_json_whitespace(payload_json, pos);
+        const std::size_t value_start = pos;
+        if (!scan_json_value(payload_json, pos, 0))
+            throw std::invalid_argument("payload object member value is malformed");
+        const std::size_t value_end = pos;
+        if (key == "qsl")
+            return payload_json.substr(value_start, value_end - value_start);
+        skip_json_whitespace(payload_json, pos);
+        if (pos >= payload_json.size())
+            throw std::invalid_argument("payload object is truncated");
+        if (payload_json[pos] == ',') {
+            ++pos;
+            continue;
+        }
+        if (payload_json[pos] == '}')
+            break;
+        throw std::invalid_argument("payload object member separator is malformed");
+    }
+    throw std::invalid_argument("payload has no qsl member");
 }
 
 } // namespace dqvn

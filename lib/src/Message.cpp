@@ -2423,6 +2423,42 @@ QslPayload::to_json() const
     return j;
 }
 
+std::string
+QslPayload::serialize_payload() const
+{
+    if (raw_qsl_json.empty())
+        return to_json().dump();
+
+    // Preserve the exact qsl sub-object bytes the node signatures cover while
+    // emitting the rest of the payload compactly.  Field order matches
+    // nlohmann's alphabetical object order.
+    std::string out = "{";
+    if (!advisories.empty()) {
+        nlohmann::json adv = nlohmann::json::array();
+        for (const QslAdvisoryEntry& entry : advisories)
+            adv.push_back(entry.to_json());
+        out += "\"advisories\":" + adv.dump() + ",";
+    }
+    out += "\"id\":" + nlohmann::json(id).dump() + ",";
+    out += "\"qsl\":" + raw_qsl_json + ",";
+    nlohmann::json arr = nlohmann::json::array();
+    for (const SignedByEntry& e : signedBy)
+        arr.push_back(e.to_json());
+    out += "\"signedBy\":" + arr.dump() + "}";
+    return out;
+}
+
+void
+QslPayload::retain_raw_payload(const std::string& payload_json)
+{
+    try {
+        raw_qsl_json = extract_qsl_raw_json(payload_json);
+    } catch (const std::exception& e) {
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON,
+                                std::string("qsl_v1 payload: ") + e.what());
+    }
+}
+
 void
 QslPayload::from_json(const nlohmann::json& j)
 {
@@ -2620,7 +2656,7 @@ Message::Message(std::unique_ptr<MsgPayload> payload,
     // The payload is serialized to JSON, base64-encoded into header.payload.
     // These are the exact bytes that travel on the wire, and the signature
     // below covers them -- not a re-serialization of the payload object.
-    const std::string payload_json = payload_->to_json().dump();
+    const std::string payload_json = payload_->serialize_payload();
     payload_bytes_ = Bytes::from_string(payload_json);
     header_.payload = Base64::encode_urlsafe(payload_bytes_);
 
@@ -2707,6 +2743,7 @@ Message::deserialize(const std::string& frame)
         if (!payload_doc.is_object())
             throw ProtocolException(ERR_BAD_PAYLOAD_JSON, "payload document is not a JSON object");
         payload->from_json(payload_doc);
+        payload->retain_raw_payload(Bytes::to_string(payload_bytes));
     } catch (const nlohmann::json::exception& e) {
         throw ProtocolException(ERR_BAD_PAYLOAD_JSON, std::string("payload is not valid JSON: ") + e.what());
     }
