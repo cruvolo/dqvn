@@ -112,9 +112,6 @@ hash_bytes(const Hash256& value)
 // Read the encrypted QSO-detail payload string from an entry's signed core.
 // The signed core's `payload` is the base64 of the qsoSubmission_v1 payload
 // JSON; the encrypted detail string is that payload's own `payload` field.
-// Read the encrypted QSO-detail payload string from an entry's signed core.
-// The signed core's `payload` is the base64 of the qsoSubmission_v1 payload
-// JSON; the encrypted detail string is that payload's own `payload` field.
 bool
 extract_encrypted_payload(const Entry& entry,
                           const std::string& side,
@@ -567,6 +564,8 @@ validate_qsl_pair_impl(const Entry& first,
     qsl.crossBand = qsl.call1.band != qsl.call2.band;
     qsl.crossMode = qsl.call1.mode != qsl.call2.mode;
     result.qsl = std::move(qsl);
+    result.first_callsign = first_payload.my_call;
+    result.second_callsign = second_payload.my_call;
     return result;
 }
 

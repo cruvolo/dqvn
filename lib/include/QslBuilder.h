@@ -1,0 +1,110 @@
+// (c)2026 Chris Ruvolo K2CR. All rights reserved.
+// License: LGPLv3 only
+// SPDX-License-Identifier: LGPL-3.0-only
+
+// Pure QSL revision selection, conflict policy and builder (docs/m6-plan.md
+// section 8.2, DQ22, T51).
+//
+// Given the stored entries for the two callsign key fingerprints under one
+// match hash, this selects the highest revision on each side, ranks entries at
+// a conflicted revision by each entry's own stored greatest issuedAt with
+// entry id as tie-break, tries the ranked combinations through the pure pair
+// validator until one validates, and builds the QSL base object plus any
+// revision_conflict advisories.  It never writes a store, never logs a payload
+// and does not recompute the Argon2id match hash.
+
+#ifndef DQVN_QSLBUILDER_H
+#define DQVN_QSLBUILDER_H
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "HashTree.h"
+#include "Qsl.h"
+#include "QslValidator.h"
+
+namespace dqvn
+{
+
+    // All stored entries for one callsign key fingerprint under one match hash.
+    struct QslSideGroup
+    {
+        Hash256 fingerprint;
+        std::vector<Entry> entries;
+    };
+
+    // Typed reasons the QSL builder can return.
+    enum class QslBuildReason
+    {
+        ok = 0,
+        no_entries,
+        fingerprint_mismatch,
+        match_hash_mismatch,
+        invalid_entry,
+        no_valid_pair,
+        key_unavailable,
+        stale_revision
+    };
+
+    // Stable lowercase token for a build reason, for logs and tests.
+    const char* qsl_build_reason_name(QslBuildReason reason);
+
+    // The selected input on one side of a built QSL.  `fingerprint` and
+    // `entry_id` identify the entry; `revision` and `issued_at` are its
+    // revision and stored greatest issuedAt.
+    struct QslSelectedInput
+    {
+        Hash256 fingerprint;
+        Hash256 entry_id;
+        uint64_t revision = 0;
+        uint64_t issued_at = 0;
+        std::string callsign;
+    };
+
+    // The result of building one QSL from two fingerprint groups.  On success
+    // `qsl` is the validated base object, `advisories` holds the unsigned
+    // revision_conflict advisories (one per conflicted revision, or one merged
+    // advisory when both sides conflict at the same revision), and `input_a`
+    // and `input_b` are ordered by ascending fingerprint.
+    struct QslBuildResult
+    {
+        QslBuildReason reason = QslBuildReason::ok;
+        std::string detail;
+        QslBody qsl;
+        std::vector<QslAdvisory> advisories;
+        QslSelectedInput input_a;
+        QslSelectedInput input_b;
+        bool supersedes_previous = false;
+        QslPairValidationReason last_validation_reason = QslPairValidationReason::ok;
+        std::string last_validation_detail;
+
+        bool ok() const noexcept { return reason == QslBuildReason::ok; }
+        // Empty when ok; otherwise "<reason>: <detail>".
+        std::string message() const;
+    };
+
+    struct QslBuildContext
+    {
+        QslPairValidatorContext validator;
+        // The QSL currently held for this contact, when one exists.  A
+        // candidate whose per-side revision is lower than the existing QSL's
+        // revision for that side is ignored as old; a strictly higher revision
+        // supersedes it.
+        std::optional<QslBody> previous_qsl;
+    };
+
+    // True when `candidate` is the same contact as `previous` and both per-side
+    // revisions are at least `previous`'s with one strictly higher.  Equal
+    // revisions are provisional conflict selections and do not supersede.
+    bool qsl_supersedes(const QslBody& candidate, const QslBody& previous);
+
+    // Select and validate one pair from two callsign key fingerprint groups and
+    // build the QSL base object and revision-conflict advisories.
+    QslBuildResult build_qsl(const QslSideGroup& first,
+                             const QslSideGroup& second,
+                             const QslBuildContext& context = {});
+
+}
+#endif // DQVN_QSLBUILDER_H

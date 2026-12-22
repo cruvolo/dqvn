@@ -74,6 +74,10 @@ namespace dqvn
         std::string path;
         std::string detail;
         QslBody qsl;
+        // The callsign each validated entry belongs to, in the order the
+        // entries were passed to validate_qsl_pair().
+        std::string first_callsign;
+        std::string second_callsign;
 
         bool ok() const noexcept { return reason == QslPairValidationReason::ok; }
         // Empty when ok; otherwise "<reason>: <path>: <detail>".

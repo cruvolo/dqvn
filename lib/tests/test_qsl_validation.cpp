@@ -19,6 +19,7 @@
 #include "Message.h"
 #include "ProtocolErrors.h"
 #include "Qsl.h"
+#include "QslBuilder.h"
 #include "QslValidator.h"
 #include "Qso.h"
 
@@ -685,7 +686,8 @@ build_entry(const dqvn::Hash256& match_hash,
             const dqvn::Hash256& keypart,
             const std::string& plaintext,
             const dqvn::crypto::KeyPair& signer,
-            const std::string& encrypted)
+            const std::string& encrypted,
+            uint64_t issued_at = 1765000000)
 {
     const std::vector<uint8_t> signature =
         signer.sign(dqvn::Bytes::from_string(plaintext));
@@ -710,7 +712,7 @@ build_entry(const dqvn::Hash256& match_hash,
     entry.signed_core["msgType"] = "qsoSubmission_v1";
     entry.signed_core["src"] = "C_testsender";
     entry.signed_core["dest"] = "*";
-    entry.signed_core["issuedAt"] = int64_t(1765000000);
+    entry.signed_core["issuedAt"] = static_cast<int64_t>(issued_at);
     entry.signed_core["nonce"] = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(16, 0x5a));
     entry.signed_core["payload"] = dqvn::Base64::encode_urlsafe(
         dqvn::Bytes::from_string(submission.dump()));
@@ -1316,4 +1318,474 @@ QslPairValidatorSuite::testReasonNames()
     CPPUNIT_ASSERT_EQUAL(std::string("satellite_mismatch"),
                          std::string(dqvn::qsl_pair_validation_reason_name(
                              dqvn::QslPairValidationReason::satellite_mismatch)));
+}
+
+
+// ---------------------------------------------------------------------------
+// QSL builder, revision selection and conflict policy tests (T51)
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+struct GroupFixture
+{
+    dqvn::Hash256 match_hash;
+    dqvn::Hash256 fp1;
+    dqvn::Hash256 fp2;
+    dqvn::Hash256 kp1;
+    dqvn::Hash256 kp2;
+    std::shared_ptr<const dqvn::crypto::KeyPair> key1;
+    std::shared_ptr<const dqvn::crypto::KeyPair> key2;
+    std::vector<uint8_t> match_key;
+    dqvn::QslPairValidatorContext validator;
+};
+
+GroupFixture
+make_group_fixture()
+{
+    GroupFixture f;
+    f.key1 = make_callsign_key();
+    f.key2 = make_callsign_key();
+    f.match_hash = hash_with_tag(0x5a);
+    f.fp1 = fingerprint_of(*f.key1);
+    f.fp2 = fingerprint_of(*f.key2);
+    f.match_key.resize(32);
+    for (std::size_t i = 0; i < f.match_key.size(); ++i)
+        f.match_key[i] = static_cast<uint8_t>(0x20 + i);
+    std::vector<uint8_t> kp1_bytes(32);
+    for (std::size_t i = 0; i < kp1_bytes.size(); ++i)
+        kp1_bytes[i] = static_cast<uint8_t>(0x60 + i);
+    f.kp1 = dqvn::Hash256::from_bytes(kp1_bytes);
+    f.kp2 = dqvn::Hash256::from_bytes(
+        dqvn::Bytes::xor_bytes(f.match_key, kp1_bytes));
+    TestKeyResolver resolver;
+    resolver.keys[f.fp1.to_base64()] = f.key1;
+    resolver.keys[f.fp2.to_base64()] = f.key2;
+    f.validator.resolve_key = resolver;
+    return f;
+}
+
+dqvn::Entry
+make_group_entry(const GroupFixture& f,
+                 int side,
+                 uint64_t revision,
+                 const nlohmann::json& plaintext,
+                 uint64_t issued_at)
+{
+    const std::string raw = plaintext.dump();
+    const std::string encrypted = dqvn::crypto::AesGcm::encrypt_b64(
+        f.match_key, dqvn::Bytes::from_string(raw));
+    if (side == 1) {
+        return build_entry(f.match_hash, revision, f.fp1, f.kp1, raw,
+                           *f.key1, encrypted, issued_at);
+    }
+    return build_entry(f.match_hash, revision, f.fp2, f.kp2, raw,
+                       *f.key2, encrypted, issued_at);
+}
+
+dqvn::QslBuildResult
+build_with_groups(const GroupFixture& f,
+                  const std::vector<dqvn::Entry>& side1,
+                  const std::vector<dqvn::Entry>& side2,
+                  const std::optional<dqvn::QslBody>& previous = std::nullopt)
+{
+    dqvn::QslBuildContext context;
+    context.validator = f.validator;
+    context.previous_qsl = previous;
+    dqvn::QslSideGroup first{f.fp1, side1};
+    dqvn::QslSideGroup second{f.fp2, side2};
+    return dqvn::build_qsl(first, second, context);
+}
+
+bool
+selected_entry_is(const dqvn::QslBuildResult& result, const dqvn::Entry& entry)
+{
+    return result.input_a.entry_id == entry.entry_id
+        || result.input_b.entry_id == entry.entry_id;
+}
+
+} // namespace
+
+class QslBuilderSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(QslBuilderSuite);
+    CPPUNIT_TEST(testFreshPairAndCrossFields);
+    CPPUNIT_TEST(testConflictedSideRanksByIssuedAt);
+    CPPUNIT_TEST(testBothSidesConflicted);
+    CPPUNIT_TEST(testInvalidCombinationFallsToNextRanked);
+    CPPUNIT_TEST(testNoDowngradeAndSupersession);
+    CPPUNIT_TEST(testSameRevisionLaterIssuedAt);
+    CPPUNIT_TEST(testStaleKeyUnavailableAndGroupErrors);
+    CPPUNIT_TEST(testSupersedesHelper);
+    CPPUNIT_TEST(testReasonNames);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testFreshPairAndCrossFields();
+    void testConflictedSideRanksByIssuedAt();
+    void testBothSidesConflicted();
+    void testInvalidCombinationFallsToNextRanked();
+    void testNoDowngradeAndSupersession();
+    void testSameRevisionLaterIssuedAt();
+    void testStaleKeyUnavailableAndGroupErrors();
+    void testSupersedesHelper();
+    void testReasonNames();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(QslBuilderSuite);
+
+void
+QslBuilderSuite::testFreshPairAndCrossFields()
+{
+    const GroupFixture f = make_group_fixture();
+    const nlohmann::json p1 =
+        qso_plaintext("K1ABC", "W2DEF", "2m", "SSB", "AO91", {{"usState", "CT"}});
+    const nlohmann::json p2 =
+        qso_plaintext("W2DEF", "K1ABC", "70cm", "FM", "AO91", {{"usState", "NY"}});
+    const dqvn::Entry e1 = make_group_entry(f, 1, 0, p1, 100);
+    const dqvn::Entry e2 = make_group_entry(f, 2, 0, p2, 100);
+    const dqvn::QslBuildResult result = build_with_groups(f, {e1}, {e2});
+    CPPUNIT_ASSERT_MESSAGE(result.message(), result.ok());
+    CPPUNIT_ASSERT(result.advisories.empty());
+    CPPUNIT_ASSERT(!result.supersedes_previous);
+    CPPUNIT_ASSERT(result.qsl.sat.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("AO91"), *result.qsl.sat);
+    CPPUNIT_ASSERT(result.qsl.crossBand);
+    CPPUNIT_ASSERT(result.qsl.crossMode);
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), result.qsl.call1.callsign);
+    CPPUNIT_ASSERT_EQUAL(std::string("2m"), result.qsl.call1.band);
+    CPPUNIT_ASSERT_EQUAL(std::string("SSB"), result.qsl.call1.mode);
+    CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), result.qsl.call2.callsign);
+    CPPUNIT_ASSERT_EQUAL(std::string("70cm"), result.qsl.call2.band);
+    CPPUNIT_ASSERT_EQUAL(std::string("FM"), result.qsl.call2.mode);
+    CPPUNIT_ASSERT(selected_entry_is(result, e1));
+    CPPUNIT_ASSERT(selected_entry_is(result, e2));
+}
+
+void
+QslBuilderSuite::testConflictedSideRanksByIssuedAt()
+{
+    const GroupFixture f = make_group_fixture();
+    const nlohmann::json low =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}});
+    const nlohmann::json high =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "MA"}});
+    const nlohmann::json other =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
+    const dqvn::Entry e_low = make_group_entry(f, 1, 0, low, 100);
+    const dqvn::Entry e_high = make_group_entry(f, 1, 0, high, 200);
+    const dqvn::Entry e_other = make_group_entry(f, 2, 0, other, 50);
+
+    const dqvn::QslBuildResult result =
+        build_with_groups(f, {e_low, e_high}, {e_other});
+    CPPUNIT_ASSERT_MESSAGE(result.message(), result.ok());
+    CPPUNIT_ASSERT(selected_entry_is(result, e_high));
+    CPPUNIT_ASSERT_EQUAL(std::string("MA"),
+                         result.qsl.call1.awards.at("usState").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), result.advisories.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("revision_conflict"), result.advisories[0].reason);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), result.advisories[0].resubmit.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), result.advisories[0].resubmit[0]);
+    CPPUNIT_ASSERT_EQUAL(int64_t(0), result.advisories[0].revision[0]);
+
+    // Equal issuedAt uses entry id as the deterministic tie-break.
+    const dqvn::Entry e_a = make_group_entry(f, 1, 0, low, 300);
+    const dqvn::Entry e_b = make_group_entry(f, 1, 0, high, 300);
+    const dqvn::Entry expected =
+        e_a.entry_id < e_b.entry_id ? e_a : e_b;
+    const dqvn::QslBuildResult tie =
+        build_with_groups(f, {e_a, e_b}, {e_other});
+    CPPUNIT_ASSERT_MESSAGE(tie.message(), tie.ok());
+    CPPUNIT_ASSERT(selected_entry_is(tie, expected));
+}
+
+void
+QslBuilderSuite::testBothSidesConflicted()
+{
+    const GroupFixture f = make_group_fixture();
+    const nlohmann::json a1 =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}});
+    const nlohmann::json a2 =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "MA"}});
+    const nlohmann::json b1 =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
+    const nlohmann::json b2 =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "TX"}});
+
+    const dqvn::Entry ea1 = make_group_entry(f, 1, 0, a1, 100);
+    const dqvn::Entry ea2 = make_group_entry(f, 1, 0, a2, 200);
+    const dqvn::Entry eb1 = make_group_entry(f, 2, 0, b1, 100);
+    const dqvn::Entry eb2 = make_group_entry(f, 2, 0, b2, 200);
+
+    const dqvn::QslBuildResult same =
+        build_with_groups(f, {ea1, ea2}, {eb1, eb2});
+    CPPUNIT_ASSERT_MESSAGE(same.message(), same.ok());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), same.advisories.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), same.advisories[0].resubmit.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), same.advisories[0].resubmit[0]);
+    CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), same.advisories[0].resubmit[1]);
+    CPPUNIT_ASSERT_EQUAL(int64_t(0), same.advisories[0].revision[0]);
+    CPPUNIT_ASSERT_EQUAL(int64_t(0), same.advisories[0].revision[1]);
+    CPPUNIT_ASSERT(selected_entry_is(same, ea2));
+    CPPUNIT_ASSERT(selected_entry_is(same, eb2));
+
+    // The same conflict state produces an identical advisory identity.
+    const dqvn::QslBuildResult again =
+        build_with_groups(f, {ea1, ea2}, {eb1, eb2});
+    CPPUNIT_ASSERT_EQUAL(dqvn::canonical_advisory_bytes(same.advisories[0]),
+                         dqvn::canonical_advisory_bytes(again.advisories[0]));
+    CPPUNIT_ASSERT_EQUAL(dqvn::advisory_digest(same.advisories[0]),
+                         dqvn::advisory_digest(again.advisories[0]));
+
+    // Conflicts at different revisions remain separate advisories.
+    const dqvn::Entry ra1 = make_group_entry(f, 1, 1, a1, 100);
+    const dqvn::Entry ra2 = make_group_entry(f, 1, 1, a2, 200);
+    const dqvn::QslBuildResult different =
+        build_with_groups(f, {ra1, ra2}, {eb1, eb2});
+    CPPUNIT_ASSERT_MESSAGE(different.message(), different.ok());
+    CPPUNIT_ASSERT_EQUAL(int64_t(1), different.qsl.call1.revision);
+    CPPUNIT_ASSERT_EQUAL(int64_t(0), different.qsl.call2.revision);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), different.advisories.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), different.advisories[0].resubmit[0]);
+    CPPUNIT_ASSERT_EQUAL(int64_t(1), different.advisories[0].revision[0]);
+    CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), different.advisories[1].resubmit[0]);
+    CPPUNIT_ASSERT_EQUAL(int64_t(0), different.advisories[1].revision[0]);
+    CPPUNIT_ASSERT(dqvn::advisory_digest(different.advisories[0])
+                   != dqvn::advisory_digest(different.advisories[1]));
+}
+
+void
+QslBuilderSuite::testInvalidCombinationFallsToNextRanked()
+{
+    const GroupFixture f = make_group_fixture();
+    const nlohmann::json valid1 =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}});
+    const nlohmann::json invalid1 =
+        qso_plaintext("K1ABC", "W2DEF", "20M", "SSB", "", {{"usState", "MA"}});
+    const nlohmann::json valid2 =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
+
+    const dqvn::Entry e_invalid = make_group_entry(f, 1, 0, invalid1, 300);
+    const dqvn::Entry e_valid = make_group_entry(f, 1, 0, valid1, 200);
+    const dqvn::Entry e_other = make_group_entry(f, 2, 0, valid2, 100);
+
+    const dqvn::QslBuildResult result =
+        build_with_groups(f, {e_invalid, e_valid}, {e_other});
+    CPPUNIT_ASSERT_MESSAGE(result.message(), result.ok());
+    CPPUNIT_ASSERT(selected_entry_is(result, e_valid));
+    CPPUNIT_ASSERT(!selected_entry_is(result, e_invalid));
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), result.advisories.size());
+}
+
+void
+QslBuilderSuite::testNoDowngradeAndSupersession()
+{
+    const GroupFixture f = make_group_fixture();
+    const nlohmann::json a1 =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}});
+    const nlohmann::json a1_bad =
+        qso_plaintext("K1ABC", "W2DEF", "20M", "SSB", "", {{"usState", "MA"}});
+    const nlohmann::json b1 =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
+
+    const dqvn::Entry rev0 = make_group_entry(f, 1, 0, a1, 100);
+    const dqvn::Entry rev0_other = make_group_entry(f, 2, 0, b1, 100);
+    const dqvn::QslBuildResult previous = build_with_groups(f, {rev0}, {rev0_other});
+    CPPUNIT_ASSERT_MESSAGE(previous.message(), previous.ok());
+
+    // An invalid higher revision produces no QSL and does not fall back to
+    // revision 0.
+    const dqvn::Entry rev1_bad = make_group_entry(f, 1, 1, a1_bad, 200);
+    const dqvn::QslBuildResult failed =
+        build_with_groups(f, {rev0, rev1_bad}, {rev0_other}, previous.qsl);
+    CPPUNIT_ASSERT(!failed.ok());
+    CPPUNIT_ASSERT(failed.reason == dqvn::QslBuildReason::no_valid_pair);
+    CPPUNIT_ASSERT(failed.last_validation_reason
+                   == dqvn::QslPairValidationReason::invalid_band);
+    CPPUNIT_ASSERT(!failed.supersedes_previous);
+
+    // A valid higher revision builds a new QSL and supersedes the old one.
+    const nlohmann::json a1_rev1 =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "MA"}});
+    const dqvn::Entry rev1 = make_group_entry(f, 1, 1, a1_rev1, 200);
+    const dqvn::QslBuildResult higher =
+        build_with_groups(f, {rev0, rev1}, {rev0_other}, previous.qsl);
+    CPPUNIT_ASSERT_MESSAGE(higher.message(), higher.ok());
+    CPPUNIT_ASSERT(higher.advisories.empty());
+    CPPUNIT_ASSERT(higher.supersedes_previous);
+    CPPUNIT_ASSERT_EQUAL(int64_t(1), higher.qsl.call1.revision);
+    CPPUNIT_ASSERT(dqvn::qsl_record_id(higher.qsl).hex
+                   != dqvn::qsl_record_id(previous.qsl).hex);
+
+    // Even unchanged awards produce a new QSL id at a higher revision.
+    const dqvn::Entry rev1_same_awards = make_group_entry(f, 1, 1, a1, 200);
+    const dqvn::QslBuildResult same_awards =
+        build_with_groups(f, {rev0, rev1_same_awards}, {rev0_other}, previous.qsl);
+    CPPUNIT_ASSERT_MESSAGE(same_awards.message(), same_awards.ok());
+    CPPUNIT_ASSERT(same_awards.supersedes_previous);
+    CPPUNIT_ASSERT(dqvn::qsl_record_id(same_awards.qsl).hex
+                   != dqvn::qsl_record_id(previous.qsl).hex);
+}
+
+void
+QslBuilderSuite::testSameRevisionLaterIssuedAt()
+{
+    const GroupFixture f = make_group_fixture();
+    const nlohmann::json a1 =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}});
+    const nlohmann::json a2 =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "MA"}});
+    const nlohmann::json b1 =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
+
+    const dqvn::Entry ea_old = make_group_entry(f, 1, 0, a1, 100);
+    const dqvn::Entry ea_new = make_group_entry(f, 1, 0, a2, 200);
+    const dqvn::Entry eb = make_group_entry(f, 2, 0, b1, 100);
+
+    const dqvn::QslBuildResult first = build_with_groups(f, {ea_old}, {eb});
+    CPPUNIT_ASSERT_MESSAGE(first.message(), first.ok());
+    CPPUNIT_ASSERT(first.advisories.empty());
+
+    const dqvn::QslBuildResult second =
+        build_with_groups(f, {ea_old, ea_new}, {eb}, first.qsl);
+    CPPUNIT_ASSERT_MESSAGE(second.message(), second.ok());
+    CPPUNIT_ASSERT(selected_entry_is(second, ea_new));
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), second.advisories.size());
+    CPPUNIT_ASSERT(!second.supersedes_previous);
+    CPPUNIT_ASSERT(dqvn::qsl_record_id(second.qsl).hex
+                   != dqvn::qsl_record_id(first.qsl).hex);
+    CPPUNIT_ASSERT_EQUAL(std::string("MA"),
+                         second.qsl.call1.awards.at("usState").get<std::string>());
+}
+
+void
+QslBuilderSuite::testStaleKeyUnavailableAndGroupErrors()
+{
+    const GroupFixture f = make_group_fixture();
+    const nlohmann::json a1 =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}});
+    const nlohmann::json b1 =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
+    const dqvn::Entry rev0 = make_group_entry(f, 1, 0, a1, 100);
+    const dqvn::Entry rev1 = make_group_entry(f, 1, 1, a1, 200);
+    const dqvn::Entry other = make_group_entry(f, 2, 0, b1, 100);
+
+    const dqvn::QslBuildResult previous = build_with_groups(f, {rev1}, {other});
+    CPPUNIT_ASSERT_MESSAGE(previous.message(), previous.ok());
+    const dqvn::QslBuildResult stale =
+        build_with_groups(f, {rev0}, {other}, previous.qsl);
+    CPPUNIT_ASSERT(!stale.ok());
+    CPPUNIT_ASSERT(stale.reason == dqvn::QslBuildReason::stale_revision);
+
+    // Missing key is retryable, not a final no_valid_pair.
+    {
+        GroupFixture missing = f;
+        TestKeyResolver partial;
+        partial.keys[f.fp1.to_base64()] = f.key1;
+        missing.validator.resolve_key = partial;
+        const dqvn::QslBuildResult result =
+            build_with_groups(missing, {rev0}, {other});
+        CPPUNIT_ASSERT(!result.ok());
+        CPPUNIT_ASSERT(result.reason == dqvn::QslBuildReason::key_unavailable);
+    }
+
+    // Group validation errors.
+    {
+        const dqvn::QslBuildResult result = build_with_groups(f, {}, {other});
+        CPPUNIT_ASSERT(result.reason == dqvn::QslBuildReason::no_entries);
+    }
+    {
+        dqvn::QslSideGroup first{f.fp1, {rev0}};
+        dqvn::QslSideGroup second{f.fp1, {other}};
+        dqvn::QslBuildContext context;
+        context.validator = f.validator;
+        const dqvn::QslBuildResult result = dqvn::build_qsl(first, second, context);
+        CPPUNIT_ASSERT(result.reason == dqvn::QslBuildReason::fingerprint_mismatch);
+    }
+    {
+        dqvn::Entry wrong = rev0;
+        wrong.key_fingerprint = f.fp2;
+        const dqvn::QslBuildResult result = build_with_groups(f, {wrong}, {other});
+        CPPUNIT_ASSERT(result.reason == dqvn::QslBuildReason::fingerprint_mismatch);
+    }
+    {
+        dqvn::Entry other_hash = rev0;
+        other_hash.match_hash = hash_with_tag(0x99);
+        const dqvn::QslBuildResult result =
+            build_with_groups(f, {other_hash}, {other});
+        CPPUNIT_ASSERT(result.reason == dqvn::QslBuildReason::match_hash_mismatch);
+    }
+    {
+        dqvn::Entry no_issued = rev0;
+        no_issued.signed_core.erase("issuedAt");
+        const dqvn::QslBuildResult result =
+            build_with_groups(f, {no_issued}, {other});
+        CPPUNIT_ASSERT(result.reason == dqvn::QslBuildReason::invalid_entry);
+    }
+}
+
+void
+QslBuilderSuite::testSupersedesHelper()
+{
+    dqvn::QslBody base;
+    base.qsoDateUtc = "2026-04-10";
+    base.call1.callsign = "K1ABC";
+    base.call1.band = "80m";
+    base.call1.mode = "SSB";
+    base.call1.revision = 0;
+    base.call2.callsign = "W2DEF";
+    base.call2.band = "80m";
+    base.call2.mode = "SSB";
+    base.call2.revision = 0;
+
+    dqvn::QslBody candidate = base;
+    candidate.call1.revision = 1;
+    CPPUNIT_ASSERT(dqvn::qsl_supersedes(candidate, base));
+
+    candidate = base;
+    candidate.call2.revision = 1;
+    CPPUNIT_ASSERT(dqvn::qsl_supersedes(candidate, base));
+
+    candidate = base;
+    CPPUNIT_ASSERT(!dqvn::qsl_supersedes(candidate, base));
+
+    candidate = base;
+    candidate.call1.revision = 1;
+    candidate.call2.revision = -1;
+    CPPUNIT_ASSERT(!dqvn::qsl_supersedes(candidate, base));
+
+    candidate = base;
+    candidate.call1.revision = 1;
+    candidate.qsoDateUtc = "2026-04-11";
+    CPPUNIT_ASSERT(!dqvn::qsl_supersedes(candidate, base));
+
+    candidate = base;
+    candidate.call1.revision = 1;
+    candidate.call1.callsign = "K4XYZ";
+    CPPUNIT_ASSERT(!dqvn::qsl_supersedes(candidate, base));
+
+    candidate = base;
+    candidate.call1.revision = 1;
+    candidate.call2.band = "40m";
+    CPPUNIT_ASSERT(!dqvn::qsl_supersedes(candidate, base));
+
+    candidate = base;
+    candidate.call1.revision = 1;
+    candidate.sat = "AO91";
+    CPPUNIT_ASSERT(!dqvn::qsl_supersedes(candidate, base));
+}
+
+void
+QslBuilderSuite::testReasonNames()
+{
+    CPPUNIT_ASSERT_EQUAL(std::string("ok"),
+                         std::string(dqvn::qsl_build_reason_name(
+                             dqvn::QslBuildReason::ok)));
+    CPPUNIT_ASSERT_EQUAL(std::string("stale_revision"),
+                         std::string(dqvn::qsl_build_reason_name(
+                             dqvn::QslBuildReason::stale_revision)));
+    CPPUNIT_ASSERT_EQUAL(std::string("key_unavailable"),
+                         std::string(dqvn::qsl_build_reason_name(
+                             dqvn::QslBuildReason::key_unavailable)));
 }
