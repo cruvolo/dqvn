@@ -5,14 +5,25 @@
 // Schema and model tests for the shared qsl_v1 object (T49a).  Fixtures come
 // from qsl_fixtures.h with ids and canonical bytes computed independently.
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "Base64.h"
+#include "Bytes.h"
+#include "HashTree.h"
 #include "Message.h"
 #include "ProtocolErrors.h"
 #include "Qsl.h"
+#include "QslValidator.h"
 #include "Qso.h"
+
+#include "crypto/AesGcm.h"
+#include "crypto/Ed25519KeyPair.h"
 
 #include "qsl_fixtures.h"
 #include "test_message_common.h"
@@ -616,4 +627,693 @@ QslValidationSuite::testReasonNames()
     CPPUNIT_ASSERT_EQUAL(std::string("advisory_revision_mismatch"),
                          std::string(dqvn::qsl_validation_reason_name(
                              dqvn::QslValidationReason::advisory_revision_mismatch)));
+}
+
+
+// ---------------------------------------------------------------------------
+// Pair validator tests (T50)
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+dqvn::Hash256
+hash_with_tag(uint8_t tag)
+{
+    std::vector<uint8_t> bytes(dqvn::Hash256::kSize, 0x55);
+    bytes[0] = tag;
+    return dqvn::Hash256::from_bytes(bytes);
+}
+
+std::shared_ptr<const dqvn::crypto::KeyPair>
+make_callsign_key()
+{
+    return std::make_shared<dqvn::crypto::Ed25519KeyPair>(
+        dqvn::crypto::Ed25519KeyPair::generate());
+}
+
+dqvn::Hash256
+fingerprint_of(const dqvn::crypto::KeyPair& key)
+{
+    return dqvn::Hash256::from_bytes(key.fingerprint_bytes());
+}
+
+nlohmann::json
+qso_plaintext(const std::string& my_call,
+              const std::string& their_call,
+              const std::string& band,
+              const std::string& mode,
+              const std::string& sat,
+              const nlohmann::json& awards,
+              const std::string& date = "2026-04-10")
+{
+    nlohmann::json j;
+    j["my_call"] = my_call;
+    j["their_call"] = their_call;
+    j["utc_date"] = date;
+    j["band"] = band;
+    j["mode"] = mode;
+    j["sat"] = sat;
+    j["awards"] = awards;
+    return j;
+}
+
+dqvn::Entry
+build_entry(const dqvn::Hash256& match_hash,
+            uint64_t revision,
+            const dqvn::Hash256& fingerprint,
+            const dqvn::Hash256& keypart,
+            const std::string& plaintext,
+            const dqvn::crypto::KeyPair& signer,
+            const std::string& encrypted)
+{
+    const std::vector<uint8_t> signature =
+        signer.sign(dqvn::Bytes::from_string(plaintext));
+    dqvn::PayloadSignature payload_signature{};
+    std::copy(signature.begin(), signature.end(), payload_signature.begin());
+
+    nlohmann::json submission;
+    submission["matchHash"] = match_hash.to_base64();
+    submission["revision"] = static_cast<int64_t>(revision);
+    submission["payload"] = encrypted;
+    submission["keypart"] = keypart.to_base64();
+    submission["signature"] = dqvn::Base64::encode_urlsafe(signature);
+    submission["publicKeyFingerprint"] = fingerprint.to_base64();
+
+    dqvn::Entry entry;
+    entry.match_hash = match_hash;
+    entry.revision = revision;
+    entry.key_fingerprint = fingerprint;
+    entry.keypart = keypart;
+    entry.signature = payload_signature;
+    entry.signed_core["msgId"] = "M_pair";
+    entry.signed_core["msgType"] = "qsoSubmission_v1";
+    entry.signed_core["src"] = "C_testsender";
+    entry.signed_core["dest"] = "*";
+    entry.signed_core["issuedAt"] = int64_t(1765000000);
+    entry.signed_core["nonce"] = dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(16, 0x5a));
+    entry.signed_core["payload"] = dqvn::Base64::encode_urlsafe(
+        dqvn::Bytes::from_string(submission.dump()));
+    entry.signed_core["signature"] =
+        dqvn::Base64::encode_urlsafe(std::vector<uint8_t>(64, 0x11));
+    entry.entry_id = dqvn::HashTree::entry_id(
+        match_hash, revision, fingerprint, keypart, payload_signature);
+    return entry;
+}
+
+struct TestKeyResolver
+{
+    std::map<std::string, std::shared_ptr<const dqvn::crypto::KeyPair>> keys;
+
+    std::shared_ptr<const dqvn::crypto::KeyPair>
+    operator()(const std::string& fingerprint_wire) const
+    {
+        const auto it = keys.find(fingerprint_wire);
+        return it == keys.end() ? nullptr : it->second;
+    }
+};
+
+struct PairData
+{
+    std::shared_ptr<const dqvn::crypto::KeyPair> key1;
+    std::shared_ptr<const dqvn::crypto::KeyPair> key2;
+    dqvn::Hash256 match_hash;
+    dqvn::Hash256 fp1;
+    dqvn::Hash256 fp2;
+    dqvn::Hash256 kp1;
+    dqvn::Hash256 kp2;
+    std::vector<uint8_t> match_key;
+    std::string raw1;
+    std::string raw2;
+    std::string encrypted1;
+    std::string encrypted2;
+    dqvn::Entry first;
+    dqvn::Entry second;
+    dqvn::QslPairValidatorContext context;
+};
+
+PairData
+make_pair_raw(const std::string& raw1,
+              const std::string& raw2,
+              uint64_t rev1 = 0,
+              uint64_t rev2 = 0)
+{
+    PairData data;
+    data.key1 = make_callsign_key();
+    data.key2 = make_callsign_key();
+    data.match_hash = hash_with_tag(0xa5);
+    data.fp1 = fingerprint_of(*data.key1);
+    data.fp2 = fingerprint_of(*data.key2);
+    data.raw1 = raw1;
+    data.raw2 = raw2;
+
+    data.match_key.resize(32);
+    for (std::size_t i = 0; i < data.match_key.size(); ++i)
+        data.match_key[i] = static_cast<uint8_t>(i + 1);
+    std::vector<uint8_t> kp1_bytes(32, 0x40);
+    for (std::size_t i = 0; i < kp1_bytes.size(); ++i)
+        kp1_bytes[i] = static_cast<uint8_t>(0x80 + i);
+    const std::vector<uint8_t> kp2_bytes =
+        dqvn::Bytes::xor_bytes(data.match_key, kp1_bytes);
+    data.kp1 = dqvn::Hash256::from_bytes(kp1_bytes);
+    data.kp2 = dqvn::Hash256::from_bytes(kp2_bytes);
+
+    data.encrypted1 = dqvn::crypto::AesGcm::encrypt_b64(
+        data.match_key, dqvn::Bytes::from_string(raw1));
+    data.encrypted2 = dqvn::crypto::AesGcm::encrypt_b64(
+        data.match_key, dqvn::Bytes::from_string(raw2));
+    data.first = build_entry(data.match_hash, rev1, data.fp1, data.kp1,
+                             raw1, *data.key1, data.encrypted1);
+    data.second = build_entry(data.match_hash, rev2, data.fp2, data.kp2,
+                              raw2, *data.key2, data.encrypted2);
+
+    TestKeyResolver resolver;
+    resolver.keys[data.fp1.to_base64()] = data.key1;
+    resolver.keys[data.fp2.to_base64()] = data.key2;
+    data.context.resolve_key = resolver;
+    return data;
+}
+
+PairData
+make_pair_data(const nlohmann::json& first_plaintext,
+          const nlohmann::json& second_plaintext,
+          uint64_t rev1 = 0,
+          uint64_t rev2 = 0)
+{
+    return make_pair_raw(first_plaintext.dump(), second_plaintext.dump(), rev1, rev2);
+}
+
+PairData
+make_default_pair(uint64_t rev1 = 0, uint64_t rev2 = 0)
+{
+    return make_pair_data(
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}}),
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}}),
+        rev1,
+        rev2);
+}
+
+void
+expect_pair_failure(const PairData& data,
+                    dqvn::QslPairValidationReason reason,
+                    const std::string& path_part = std::string())
+{
+    const dqvn::QslPairValidationResult result =
+        dqvn::validate_qsl_pair(data.first, data.second, data.context);
+    CPPUNIT_ASSERT_MESSAGE("pair was accepted", !result.ok());
+    CPPUNIT_ASSERT_MESSAGE(result.message(), result.reason == reason);
+    if (!path_part.empty()) {
+        CPPUNIT_ASSERT_MESSAGE("path \"" + result.path + "\" does not contain \""
+                                   + path_part + "\"",
+                               result.path.find(path_part) != std::string::npos);
+    }
+}
+
+std::string
+tamper_encrypted_field(const std::string& encrypted, int field)
+{
+    const std::size_t first = encrypted.find(':');
+    const std::size_t second = encrypted.find(':', first + 1);
+    std::string parts[3] = {
+        encrypted.substr(0, first),
+        encrypted.substr(first + 1, second - first - 1),
+        encrypted.substr(second + 1)
+    };
+    std::vector<uint8_t> bytes = dqvn::Base64::decode(parts[field]);
+    CPPUNIT_ASSERT(!bytes.empty());
+    bytes[0] ^= 0x01;
+    parts[field] = dqvn::Base64::encode_urlsafe(bytes);
+    return parts[0] + ":" + parts[1] + ":" + parts[2];
+}
+
+void
+replace_entry_signature(dqvn::Entry& entry,
+                        const dqvn::crypto::KeyPair& key,
+                        const std::string& signed_bytes)
+{
+    const std::vector<uint8_t> signature =
+        key.sign(dqvn::Bytes::from_string(signed_bytes));
+    std::copy(signature.begin(), signature.end(), entry.signature.begin());
+}
+
+} // namespace
+
+class QslPairValidatorSuite : public CppUnit::TestFixture
+{
+    CPPUNIT_TEST_SUITE(QslPairValidatorSuite);
+    CPPUNIT_TEST(testAcceptsBasicPairAndBuildsQsl);
+    CPPUNIT_TEST(testCrossBandCrossModeAndSatellite);
+    CPPUNIT_TEST(testPerSideRevisionsAndArbitraryMatchHash);
+    CPPUNIT_TEST(testTamperCrypto);
+    CPPUNIT_TEST(testKeyHandling);
+    CPPUNIT_TEST(testPlaintextSchemaAndValues);
+    CPPUNIT_TEST(testOrientationDateAndSatelliteAgreement);
+    CPPUNIT_TEST(testExactBytesSignatureAndLimits);
+    CPPUNIT_TEST(testReasonNames);
+    CPPUNIT_TEST_SUITE_END();
+
+public:
+    void testAcceptsBasicPairAndBuildsQsl();
+    void testCrossBandCrossModeAndSatellite();
+    void testPerSideRevisionsAndArbitraryMatchHash();
+    void testTamperCrypto();
+    void testKeyHandling();
+    void testPlaintextSchemaAndValues();
+    void testOrientationDateAndSatelliteAgreement();
+    void testExactBytesSignatureAndLimits();
+    void testReasonNames();
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(QslPairValidatorSuite);
+
+void
+QslPairValidatorSuite::testAcceptsBasicPairAndBuildsQsl()
+{
+    const PairData data = make_default_pair();
+    const dqvn::QslPairValidationResult result =
+        dqvn::validate_qsl_pair(data.first, data.second, data.context);
+    CPPUNIT_ASSERT_MESSAGE(result.message(), result.ok());
+    CPPUNIT_ASSERT_EQUAL(std::string("2026-04-10"), result.qsl.qsoDateUtc);
+    CPPUNIT_ASSERT(!result.qsl.sat.has_value());
+    CPPUNIT_ASSERT(!result.qsl.crossBand);
+    CPPUNIT_ASSERT(!result.qsl.crossMode);
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), result.qsl.call1.callsign);
+    CPPUNIT_ASSERT_EQUAL(std::string("80m"), result.qsl.call1.band);
+    CPPUNIT_ASSERT_EQUAL(std::string("SSB"), result.qsl.call1.mode);
+    CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), result.qsl.call2.callsign);
+    CPPUNIT_ASSERT_EQUAL(std::string("80m"), result.qsl.call2.band);
+    CPPUNIT_ASSERT_EQUAL(std::string("SSB"), result.qsl.call2.mode);
+    CPPUNIT_ASSERT_EQUAL(std::string("CT"),
+                         result.qsl.call1.awards.at("usState").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("NY"),
+                         result.qsl.call2.awards.at("usState").get<std::string>());
+}
+
+void
+QslPairValidatorSuite::testCrossBandCrossModeAndSatellite()
+{
+    PairData cross_band = make_pair_data(
+        qso_plaintext("K1ABC", "W2DEF", "2m", "SSB", "", {{"usState", "CT"}}),
+        qso_plaintext("W2DEF", "K1ABC", "70cm", "SSB", "", {{"usState", "NY"}}));
+    dqvn::QslPairValidationResult result =
+        dqvn::validate_qsl_pair(cross_band.first, cross_band.second, cross_band.context);
+    CPPUNIT_ASSERT_MESSAGE(result.message(), result.ok());
+    CPPUNIT_ASSERT(result.qsl.crossBand);
+    CPPUNIT_ASSERT(!result.qsl.crossMode);
+    CPPUNIT_ASSERT_EQUAL(std::string("2m"), result.qsl.call1.band);
+    CPPUNIT_ASSERT_EQUAL(std::string("70cm"), result.qsl.call2.band);
+
+    PairData cross_mode = make_pair_data(
+        qso_plaintext("K1ABC", "W2DEF", "2m", "CW", "", {{"usState", "CT"}}),
+        qso_plaintext("W2DEF", "K1ABC", "2m", "SSB", "", {{"usState", "NY"}}));
+    result = dqvn::validate_qsl_pair(cross_mode.first, cross_mode.second,
+                                     cross_mode.context);
+    CPPUNIT_ASSERT_MESSAGE(result.message(), result.ok());
+    CPPUNIT_ASSERT(!result.qsl.crossBand);
+    CPPUNIT_ASSERT(result.qsl.crossMode);
+    CPPUNIT_ASSERT_EQUAL(std::string("CW"), result.qsl.call1.mode);
+    CPPUNIT_ASSERT_EQUAL(std::string("SSB"), result.qsl.call2.mode);
+
+    PairData satellite = make_pair_data(
+        qso_plaintext("K1ABC", "W2DEF", "2m", "SSB", "AO91", {{"usState", "CT"}}),
+        qso_plaintext("W2DEF", "K1ABC", "70cm", "FM", "AO91", {{"usState", "NY"}}));
+    result = dqvn::validate_qsl_pair(satellite.first, satellite.second,
+                                     satellite.context);
+    CPPUNIT_ASSERT_MESSAGE(result.message(), result.ok());
+    CPPUNIT_ASSERT(result.qsl.sat.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("AO91"), *result.qsl.sat);
+    CPPUNIT_ASSERT(result.qsl.crossBand);
+    CPPUNIT_ASSERT(result.qsl.crossMode);
+}
+
+void
+QslPairValidatorSuite::testPerSideRevisionsAndArbitraryMatchHash()
+{
+    // The first entry is the larger callsign and carries revision 3; call1 is
+    // the sorted-smaller callsign from the second entry at revision 0.
+    PairData data = make_pair_data(
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}}),
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}}),
+        3,
+        0);
+    data.match_hash = hash_with_tag(0x37);
+    data.first = build_entry(data.match_hash, data.first.revision, data.fp1, data.kp1,
+                             data.raw1, *data.key1, data.encrypted1);
+    data.second = build_entry(data.match_hash, data.second.revision, data.fp2, data.kp2,
+                              data.raw2, *data.key2, data.encrypted2);
+
+    const dqvn::QslPairValidationResult result =
+        dqvn::validate_qsl_pair(data.first, data.second, data.context);
+    CPPUNIT_ASSERT_MESSAGE(result.message(), result.ok());
+    CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), result.qsl.call1.callsign);
+    CPPUNIT_ASSERT_EQUAL(int64_t(0), result.qsl.call1.revision);
+    CPPUNIT_ASSERT_EQUAL(std::string("W2DEF"), result.qsl.call2.callsign);
+    CPPUNIT_ASSERT_EQUAL(int64_t(3), result.qsl.call2.revision);
+    CPPUNIT_ASSERT_EQUAL(std::string("CT"),
+                         result.qsl.call1.awards.at("usState").get<std::string>());
+    CPPUNIT_ASSERT_EQUAL(std::string("NY"),
+                         result.qsl.call2.awards.at("usState").get<std::string>());
+}
+
+void
+QslPairValidatorSuite::testTamperCrypto()
+{
+    const PairData base = make_default_pair();
+
+    for (int field = 0; field < 3; ++field) {
+        PairData data = base;
+        const std::string tampered = tamper_encrypted_field(data.encrypted1, field);
+        data.first = build_entry(data.match_hash, data.first.revision, data.fp1,
+                                 data.kp1, data.raw1, *data.key1, tampered);
+        expect_pair_failure(data, dqvn::QslPairValidationReason::decryption_failed,
+                            "first.payload");
+    }
+
+    // Tampering the keypart changes the recovered key.
+    {
+        PairData data = base;
+        std::vector<uint8_t> kp = std::vector<uint8_t>(data.kp1.bytes().begin(),
+                                                       data.kp1.bytes().end());
+        kp[0] ^= 0x01;
+        data.kp1 = dqvn::Hash256::from_bytes(kp);
+        data.first = build_entry(data.match_hash, data.first.revision, data.fp1,
+                                 data.kp1, data.raw1, *data.key1, data.encrypted1);
+        expect_pair_failure(data, dqvn::QslPairValidationReason::decryption_failed,
+                            "first.payload");
+    }
+
+    // Tampering the callsign signature is refused after decryption.
+    {
+        PairData data = base;
+        data.first.signature[0] ^= 0xff;
+        expect_pair_failure(data, dqvn::QslPairValidationReason::signature_invalid,
+                            "first.signature");
+    }
+
+    // Malformed encrypted payload format is distinguished from auth failure.
+    {
+        PairData data = base;
+        data.first = build_entry(data.match_hash, data.first.revision, data.fp1,
+                                 data.kp1, data.raw1, *data.key1, "not-a-valid-payload");
+        expect_pair_failure(data, dqvn::QslPairValidationReason::invalid_encrypted_payload,
+                            "first.payload");
+    }
+
+    // A missing signed-core payload is an invalid entry.
+    {
+        PairData data = base;
+        data.first.signed_core.erase("payload");
+        expect_pair_failure(data, dqvn::QslPairValidationReason::invalid_entry_payload,
+                            "first.signed_core.payload");
+    }
+}
+
+void
+QslPairValidatorSuite::testKeyHandling()
+{
+    const PairData base = make_default_pair();
+
+    {
+        PairData data = base;
+        data.second.match_hash = hash_with_tag(0x99);
+        expect_pair_failure(data, dqvn::QslPairValidationReason::match_hash_mismatch,
+                            "match_hash");
+    }
+
+    {
+        PairData data = base;
+        data.second.key_fingerprint = data.first.key_fingerprint;
+        expect_pair_failure(data, dqvn::QslPairValidationReason::same_key_fingerprint,
+                            "key_fingerprint");
+    }
+
+    // Missing callsign key is retryable and succeeds once the key is supplied.
+    {
+        PairData data = base;
+        TestKeyResolver partial;
+        partial.keys[data.fp1.to_base64()] = data.key1;
+        data.context.resolve_key = partial;
+        expect_pair_failure(data, dqvn::QslPairValidationReason::key_unavailable,
+                            "second.publicKeyFingerprint");
+
+        TestKeyResolver full;
+        full.keys[data.fp1.to_base64()] = data.key1;
+        full.keys[data.fp2.to_base64()] = data.key2;
+        data.context.resolve_key = full;
+        CPPUNIT_ASSERT(dqvn::validate_qsl_pair(data.first, data.second, data.context).ok());
+    }
+
+    {
+        PairData data = base;
+        data.second.keypart = data.first.keypart;
+        expect_pair_failure(data, dqvn::QslPairValidationReason::identical_keyparts,
+                            "keypart");
+    }
+
+    {
+        PairData data = base;
+        const dqvn::Hash256 zero = dqvn::Hash256();
+        data.first.keypart = zero;
+        data.second.keypart = zero;
+        expect_pair_failure(data, dqvn::QslPairValidationReason::zero_match_key,
+                            "keypart");
+    }
+
+    // A non-Ed25519 resolved key is invalid.
+    {
+        PairData data = base;
+        dqvn::crypto::Ed25519KeyPair other =
+            dqvn::crypto::Ed25519KeyPair::generate();
+        (void)other;
+        TestKeyResolver wrong;
+        wrong.keys[data.fp1.to_base64()] = data.key2;
+        wrong.keys[data.fp2.to_base64()] = data.key2;
+        data.context.resolve_key = wrong;
+        // The resolver returns an Ed25519 key for a different fingerprint; the
+        // key is valid but the signature check fails.
+        expect_pair_failure(data, dqvn::QslPairValidationReason::signature_invalid,
+                            "first.signature");
+    }
+}
+
+void
+QslPairValidatorSuite::testPlaintextSchemaAndValues()
+{
+    const nlohmann::json p1 =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}});
+    const nlohmann::json p2 =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
+
+    {
+        nlohmann::json bad = p1;
+        bad.erase("band");
+        expect_pair_failure(make_pair_data(bad, p2),
+                            dqvn::QslPairValidationReason::missing_field,
+                            "first.band");
+    }
+    {
+        nlohmann::json bad = p1;
+        bad["extra"] = 1;
+        expect_pair_failure(make_pair_data(bad, p2),
+                            dqvn::QslPairValidationReason::unknown_field,
+                            "first.extra");
+    }
+    {
+        nlohmann::json bad = p1;
+        bad["band"] = 80;
+        expect_pair_failure(make_pair_data(bad, p2),
+                            dqvn::QslPairValidationReason::wrong_type,
+                            "first.band");
+    }
+    {
+        nlohmann::json bad = p1;
+        bad["my_call"] = "k1abc";
+        expect_pair_failure(make_pair_data(bad, p2),
+                            dqvn::QslPairValidationReason::invalid_callsign,
+                            "first.my_call");
+    }
+    {
+        nlohmann::json bad = p1;
+        bad["their_call"] = "K1";
+        expect_pair_failure(make_pair_data(bad, p2),
+                            dqvn::QslPairValidationReason::invalid_callsign,
+                            "first.their_call");
+    }
+    {
+        nlohmann::json bad = p1;
+        bad["utc_date"] = "2026-4-10";
+        expect_pair_failure(make_pair_data(bad, p2),
+                            dqvn::QslPairValidationReason::invalid_date,
+                            "first.utc_date");
+    }
+    {
+        nlohmann::json bad = p1;
+        bad["band"] = "20M";
+        expect_pair_failure(make_pair_data(bad, p2),
+                            dqvn::QslPairValidationReason::invalid_band,
+                            "first.band");
+    }
+    {
+        nlohmann::json bad = p1;
+        bad["mode"] = "ssb";
+        expect_pair_failure(make_pair_data(bad, p2),
+                            dqvn::QslPairValidationReason::invalid_mode,
+                            "first.mode");
+    }
+    {
+        nlohmann::json bad = p1;
+        bad["awards"] = "not an object";
+        expect_pair_failure(make_pair_data(bad, p2),
+                            dqvn::QslPairValidationReason::invalid_awards,
+                            "first.awards");
+    }
+    {
+        nlohmann::json bad = p1;
+        bad["awards"] = {{"flt", 1.5}};
+        expect_pair_failure(make_pair_data(bad, p2),
+                            dqvn::QslPairValidationReason::invalid_awards,
+                            "first.awards.flt");
+    }
+    {
+        nlohmann::json good = p1;
+        good["awards"] = {{"flt", "1.5"}};
+        const PairData data = make_pair_data(good, p2);
+        CPPUNIT_ASSERT(dqvn::validate_qsl_pair(data.first, data.second, data.context).ok());
+    }
+}
+
+void
+QslPairValidatorSuite::testOrientationDateAndSatelliteAgreement()
+{
+    const nlohmann::json p1 =
+        qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "CT"}});
+    const nlohmann::json p2 =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}});
+
+    // Same orientation on both sides.
+    {
+        const nlohmann::json same_orientation =
+            qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", "", {{"usState", "NY"}});
+        expect_pair_failure(make_pair_data(p1, same_orientation),
+                            dqvn::QslPairValidationReason::orientation_mismatch,
+                            "callsign");
+    }
+    {
+        const nlohmann::json same_call =
+            qso_plaintext("K1ABC", "K1ABC", "80m", "SSB", "", nlohmann::json::object());
+        expect_pair_failure(make_pair_data(same_call, same_call),
+                            dqvn::QslPairValidationReason::same_callsign,
+                            "callsign");
+    }
+    {
+        nlohmann::json other_date = p2;
+        other_date["utc_date"] = "2026-04-11";
+        expect_pair_failure(make_pair_data(p1, other_date),
+                            dqvn::QslPairValidationReason::date_mismatch,
+                            "utc_date");
+    }
+    {
+        nlohmann::json one_sat =
+            qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "AO91", {{"usState", "NY"}});
+        expect_pair_failure(make_pair_data(p1, one_sat),
+                            dqvn::QslPairValidationReason::satellite_mismatch,
+                            "sat");
+    }
+
+    // Non-normalized satellite aliases are rejected, not silently normalized.
+    const char* const aliases[] = {"AO-91", "AO 91", "ao91", "AO_91"};
+    for (const char* alias : aliases) {
+        const nlohmann::json bad =
+            qso_plaintext("K1ABC", "W2DEF", "80m", "SSB", alias, {{"usState", "CT"}});
+        const nlohmann::json bad2 =
+            qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", alias, {{"usState", "NY"}});
+        expect_pair_failure(make_pair_data(bad, bad2),
+                            dqvn::QslPairValidationReason::invalid_satellite,
+                            "first.sat");
+    }
+
+    // Missing, null and empty satellite values all mean a terrestrial contact.
+    {
+        nlohmann::json missing = p1;
+        missing.erase("sat");
+        nlohmann::json null_sat = p2;
+        null_sat["sat"] = nullptr;
+        const PairData data = make_pair_data(missing, null_sat);
+        const dqvn::QslPairValidationResult result =
+            dqvn::validate_qsl_pair(data.first, data.second, data.context);
+        CPPUNIT_ASSERT_MESSAGE(result.message(), result.ok());
+        CPPUNIT_ASSERT(!result.qsl.sat.has_value());
+    }
+    {
+        nlohmann::json empty = p2;
+        empty["sat"] = "";
+        const PairData data = make_pair_data(p1, empty);
+        const dqvn::QslPairValidationResult result =
+            dqvn::validate_qsl_pair(data.first, data.second, data.context);
+        CPPUNIT_ASSERT_MESSAGE(result.message(), result.ok());
+        CPPUNIT_ASSERT(!result.qsl.sat.has_value());
+    }
+}
+
+void
+QslPairValidatorSuite::testExactBytesSignatureAndLimits()
+{
+    const std::string raw1 =
+        "{ \"sat\": \"\", \"awards\": { \"usState\": \"CT\" }, \"mode\": \"SSB\", "
+        "\"band\": \"80m\", \"utc_date\": \"2026-04-10\", "
+        "\"their_call\": \"W2DEF\", \"my_call\": \"K1ABC\" }";
+    const std::string raw2 =
+        qso_plaintext("W2DEF", "K1ABC", "80m", "SSB", "", {{"usState", "NY"}}).dump();
+
+    {
+        const PairData data = make_pair_raw(raw1, raw2);
+        const dqvn::QslPairValidationResult result =
+            dqvn::validate_qsl_pair(data.first, data.second, data.context);
+        CPPUNIT_ASSERT_MESSAGE(result.message(), result.ok());
+        CPPUNIT_ASSERT_EQUAL(std::string("K1ABC"), result.qsl.call1.callsign);
+    }
+
+    // A signature over the re-serialized canonical JSON is not over the exact
+    // received plaintext bytes and is rejected.
+    {
+        PairData data = make_pair_raw(raw1, raw2);
+        const nlohmann::json parsed = nlohmann::json::parse(raw1);
+        replace_entry_signature(data.first, *data.key1, parsed.dump());
+        expect_pair_failure(data, dqvn::QslPairValidationReason::signature_invalid,
+                            "first.signature");
+    }
+
+    // Malformed plaintext JSON and non-object plaintext.
+    {
+        PairData data = make_pair_raw("not json", raw2);
+        expect_pair_failure(data, dqvn::QslPairValidationReason::malformed_plaintext_json,
+                            "first.plaintext");
+    }
+    {
+        PairData data = make_pair_raw("[]", raw2);
+        expect_pair_failure(data, dqvn::QslPairValidationReason::plaintext_not_object,
+                            "first.plaintext");
+    }
+
+    // Bounded plaintext size.
+    {
+        PairData data = make_pair_raw(raw1, raw2);
+        data.context.max_plaintext_bytes = 10;
+        expect_pair_failure(data, dqvn::QslPairValidationReason::plaintext_too_large,
+                            "first.plaintext");
+    }
+}
+
+void
+QslPairValidatorSuite::testReasonNames()
+{
+    CPPUNIT_ASSERT_EQUAL(std::string("ok"),
+                         std::string(dqvn::qsl_pair_validation_reason_name(
+                             dqvn::QslPairValidationReason::ok)));
+    CPPUNIT_ASSERT_EQUAL(std::string("key_unavailable"),
+                         std::string(dqvn::qsl_pair_validation_reason_name(
+                             dqvn::QslPairValidationReason::key_unavailable)));
+    CPPUNIT_ASSERT_EQUAL(std::string("satellite_mismatch"),
+                         std::string(dqvn::qsl_pair_validation_reason_name(
+                             dqvn::QslPairValidationReason::satellite_mismatch)));
 }
