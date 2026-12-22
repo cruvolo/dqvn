@@ -102,11 +102,14 @@ namespace
     // reference is only live while no override is in effect.  So the call under
     // test is bracketed: the variable is unset for a reading immediately before
     // it and immediately after it, and the value the call returned must lie
-    // between the two.  Comparing against a single reference taken earlier
-    // instead is a race, because the volume is shared with everything else on
-    // the machine -- on macOS CI the figure had moved 8 KiB (two blocks) by the
-    // time a later call was compared with it.  This leaves only the one call
-    // inside the window, and a change even there is tolerated, either way.
+    // between the two, within a drift allowance.  Comparing against a single
+    // reference taken earlier instead is a race, because the volume is shared
+    // with everything else on the machine -- on macOS CI the figure had moved
+    // 8 KiB (two blocks) by the time a later call was compared with it.  The
+    // bracket alone is not enough there either: a concurrent write and release
+    // inside the window can move the figure outside both reference reads, so
+    // the allowance absorbs that without admitting the small values a
+    // misparsed invalid override would report.
     //
     // Leaves the variable unset; the caller restores the environment.
     void
@@ -136,8 +139,16 @@ namespace
 
         const uint64_t low = std::min(before, after);
         const uint64_t high = std::max(before, after);
+        const uint64_t drift = reported > high ? reported - high
+                                : low > reported ? low - reported
+                                                 : 0;
+        // 64 MiB is far above the noise on a shared CI volume, and a CI volume
+        // has far more than 64 MiB free, so a misparsed invalid override ("",
+        // "-1", "1 MiB", "12abc", " 12"), which yields zero, a huge value, or a
+        // small integer, is still caught.
+        const uint64_t tolerance = 64ull * 1024 * 1024;
         CPPUNIT_ASSERT_MESSAGE(context + ": the filesystem's own figure must be reported",
-                               reported >= low && reported <= high);
+                               drift <= tolerance);
     }
 }
 
