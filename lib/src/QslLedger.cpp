@@ -1041,15 +1041,30 @@ public:
         Log::debug() << "QslLedger: " << dir_ << ": production result "
                      << match_hash.to_hex() << " qsl " << input.qsl_id << " with "
                      << input.advisory_digests.size() << " advisories";
+
+        const auto work_it = state.works.find(match_hash);
+        if (work_it == state.works.end() || work_it->second.pending.empty())
+            return;
+        try {
+            compact_bucket(bucket, &match_hash);
+            Log::debug() << "QslLedger: " << dir_ << ": compacted completed work for "
+                         << match_hash.to_hex() << " after production result";
+        } catch (const std::exception& e) {
+            Log::error() << "QslLedger: " << dir_ << ": production result for "
+                         << match_hash.to_hex()
+                         << " recorded, but immediate work compaction failed: " << e.what();
+        }
     }
 
-    void compact_bucket(uint16_t bucket)
+    void compact_bucket(uint16_t bucket, const Hash256* drop_work_match = nullptr)
     {
         BucketState& state = load_bucket(bucket);
         if (!state.exists)
             return;
         std::string content = header_line(bucket);
         for (const auto& work_entry : state.works) {
+            if (drop_work_match && work_entry.first == *drop_work_match)
+                continue;
             const WorkState& work = work_entry.second;
             std::set<Hash256> ids;
             for (const auto& pending : work.pending)
@@ -1068,6 +1083,11 @@ public:
         state.exists = true;
         state.needs_rewrite = false;
         state.file_size = content.size();
+        if (drop_work_match) {
+            const auto work_it = state.works.find(*drop_work_match);
+            if (work_it != state.works.end())
+                work_it->second.pending.clear();
+        }
         ++stats_.compacted_buckets;
         Log::debug() << "QslLedger: " << dir_ << ": compacted bucket "
                      << bucket_hex(bucket) << " to " << content.size() << " bytes, "

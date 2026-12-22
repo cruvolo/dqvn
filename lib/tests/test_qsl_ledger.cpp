@@ -179,6 +179,35 @@ count_lines_with_type(const std::string& text, const std::string& type)
     return count;
 }
 
+nlohmann::json
+manual_input_json(const dqvn::QslLedgerInput& input)
+{
+    nlohmann::json j;
+    j["entryId"] = input.entry_id.to_hex();
+    j["revision"] = input.revision;
+    j["issuedAt"] = input.issued_at;
+    if (!input.callsign.empty())
+        j["callsign"] = input.callsign;
+    return j;
+}
+
+std::string
+manual_result_line(const dqvn::QslLedgerResult& result)
+{
+    nlohmann::json j;
+    j["type"] = "result";
+    j["outcome"] = dqvn::qsl_ledger_outcome_name(result.outcome);
+    j["inputA"] = manual_input_json(result.input_a);
+    j["inputB"] = manual_input_json(result.input_b);
+    if (!result.qsl_id.empty())
+        j["qslId"] = result.qsl_id;
+    if (!result.advisory_digests.empty())
+        j["advisoryDigests"] = result.advisory_digests;
+    if (!result.reason.empty())
+        j["reason"] = result.reason;
+    return j.dump() + "\n";
+}
+
 } // namespace
 
 class QslLedgerSuite : public CppUnit::TestFixture
@@ -195,6 +224,9 @@ class QslLedgerSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testCorruptHeader);
     CPPUNIT_TEST(testCompaction);
     CPPUNIT_TEST(testCrashOrdering);
+    CPPUNIT_TEST(testProductionCompactsCompletedWork);
+    CPPUNIT_TEST(testCrashBetweenResultAndCompaction);
+    CPPUNIT_TEST(testCompactionLeavesCompleteFile);
     CPPUNIT_TEST(testPrivacyAndNoFingerprints);
     CPPUNIT_TEST_SUITE_END();
 
@@ -213,6 +245,9 @@ public:
     void testCorruptHeader();
     void testCompaction();
     void testCrashOrdering();
+    void testProductionCompactsCompletedWork();
+    void testCrashBetweenResultAndCompaction();
+    void testCompactionLeavesCompleteFile();
     void testPrivacyAndNoFingerprints();
 
 private:
@@ -732,25 +767,23 @@ QslLedgerSuite::testCrashOrdering()
         CPPUNIT_ASSERT_EQUAL(std::size_t(1), ledger.pending_work().size());
     }
 
-    // Crash after QSL persistence and result append, before work done: the
-    // result skips, work is still pending, and retry does not duplicate the
+    // After QSL persistence and result append, the completed work line is
+    // compacted away immediately (T53a), and retry does not duplicate the
     // node's signature.
     store.create(record);
     {
         dqvn::QslLedger ledger(ledger_dir().string());
         ledger.record_production_result(match, result, store, "N_ledgernode1", key);
-        CPPUNIT_ASSERT_EQUAL(std::size_t(1), ledger.pending_work().size());
+        CPPUNIT_ASSERT(ledger.pending_work().empty());
+        const std::string text = read_text(ledger.path_for(match));
+        CPPUNIT_ASSERT_EQUAL(std::size_t(0), count_lines_with_type(text, "work"));
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), count_lines_with_type(text, "result"));
     }
     {
         dqvn::QslLedger ledger(ledger_dir().string());
         const dqvn::QslLedgerSkipDecision skip = ledger.lookup_skip(
             match, result.input_a, result.input_b, store, "N_ledgernode1", key);
         CPPUNIT_ASSERT(skip.action == dqvn::QslLedgerSkipAction::skip_validation);
-        const std::vector<dqvn::QslLedgerWork> pending = ledger.pending_work();
-        CPPUNIT_ASSERT_EQUAL(std::size_t(1), pending.size());
-        ledger.mark_work_done(match, pending[0].attempt);
-        CPPUNIT_ASSERT(ledger.pending_work().empty());
-        ledger.compact_bucket(match);
         CPPUNIT_ASSERT(ledger.pending_work().empty());
         CPPUNIT_ASSERT(ledger.lookup_result(
                            match, result.input_a, result.input_b).has_value());
@@ -758,6 +791,140 @@ QslLedgerSuite::testCrashOrdering()
     const std::optional<dqvn::QslRecord> stored = store.load(record.qslRecordId);
     CPPUNIT_ASSERT(stored.has_value());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored->signedBy.size());
+}
+
+void
+QslLedgerSuite::testProductionCompactsCompletedWork()
+{
+    dqvn::QslRecordStore store(qsl_dir().string());
+    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::QslRecord record = make_record(key, false, false);
+    const dqvn::QslLedgerResult result = make_qsl_result(record, false);
+    const dqvn::Hash256 match = make_match_hash(14, "a1b2");
+    const dqvn::Hash256 other_match = make_match_hash(15, "a1b2");
+
+    dqvn::QslLedger ledger(ledger_dir().string());
+    ledger.record_work(match, {make_id(141), make_id(142)});
+    ledger.record_work(other_match, {make_id(143)});
+
+    dqvn::QslLedgerResult other_result;
+    other_result.input_a = make_input(143, 0, 100);
+    other_result.input_b = make_input(144, 0, 200);
+    other_result.outcome = dqvn::QslLedgerOutcome::invalid;
+    other_result.reason = "decryption_failed";
+    ledger.record_result(other_match, other_result);
+
+    store.create(record);
+    ledger.record_production_result(match, result, store, "N_ledgernode1", key);
+
+    // The completed work line for `match` is gone; the other pending work
+    // line and both distinct results remain.
+    const std::string text = read_text(ledger.path_for(match));
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), count_lines_with_type(text, "work"));
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), count_lines_with_type(text, "result"));
+    CPPUNIT_ASSERT(text.find(match.to_hex()) == std::string::npos);
+    CPPUNIT_ASSERT(text.find(other_match.to_hex()) != std::string::npos);
+
+    const std::vector<dqvn::QslLedgerWork> pending = ledger.pending_work();
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), pending.size());
+    CPPUNIT_ASSERT(pending[0].match_hash == other_match);
+    CPPUNIT_ASSERT(ledger.lookup_result(match, result.input_a, result.input_b)
+                       .has_value());
+    CPPUNIT_ASSERT(ledger.lookup_result(
+                       other_match, other_result.input_a, other_result.input_b)
+                       .has_value());
+    const dqvn::QslLedgerSkipDecision skip = ledger.lookup_skip(
+        match, result.input_a, result.input_b, store, "N_ledgernode1", key);
+    CPPUNIT_ASSERT(skip.action == dqvn::QslLedgerSkipAction::skip_validation);
+
+    dqvn::QslLedger reloaded(ledger_dir().string());
+    const std::vector<dqvn::QslLedgerWork> reloaded_pending = reloaded.pending_work();
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), reloaded_pending.size());
+    CPPUNIT_ASSERT(reloaded_pending[0].match_hash == other_match);
+    CPPUNIT_ASSERT(reloaded.lookup_result(match, result.input_a, result.input_b)
+                       .has_value());
+}
+
+void
+QslLedgerSuite::testCrashBetweenResultAndCompaction()
+{
+    dqvn::QslRecordStore store(qsl_dir().string());
+    const dqvn::crypto::Ed25519KeyPair key = dqvn::crypto::Ed25519KeyPair::generate();
+    const dqvn::QslRecord record = make_record(key, false, false);
+    const dqvn::QslLedgerResult result = make_qsl_result(record, false);
+    const dqvn::Hash256 match = make_match_hash(16, "a1b2");
+    store.create(record);
+
+    // Build the state a crash between the result append and immediate work
+    // compaction leaves: the work line and the result line both present.
+    std::string path;
+    {
+        dqvn::QslLedger ledger(ledger_dir().string());
+        path = ledger.path_for(match);
+        ledger.record_work(match, {make_id(161), make_id(162)});
+        append_raw(path, manual_result_line(result));
+    }
+
+    {
+        dqvn::QslLedger ledger(ledger_dir().string());
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), ledger.pending_work().size());
+        CPPUNIT_ASSERT(ledger.lookup_result(match, result.input_a, result.input_b)
+                           .has_value());
+        const dqvn::QslLedgerSkipDecision skip = ledger.lookup_skip(
+            match, result.input_a, result.input_b, store, "N_ledgernode1", key);
+        CPPUNIT_ASSERT(skip.action == dqvn::QslLedgerSkipAction::skip_validation);
+
+        // Retrying the production result is idempotent: it records the result
+        // again, then compacts the work line away and collapses the duplicate
+        // result to one.
+        ledger.record_production_result(match, result, store, "N_ledgernode1", key);
+        CPPUNIT_ASSERT(ledger.pending_work().empty());
+        const std::string text = read_text(path);
+        CPPUNIT_ASSERT_EQUAL(std::size_t(0), count_lines_with_type(text, "work"));
+        CPPUNIT_ASSERT_EQUAL(std::size_t(1), count_lines_with_type(text, "result"));
+        CPPUNIT_ASSERT(ledger.lookup_result(match, result.input_a, result.input_b)
+                           .has_value());
+    }
+
+    // The compacted file is complete on reload.
+    dqvn::QslLedger reloaded(ledger_dir().string());
+    CPPUNIT_ASSERT(reloaded.pending_work().empty());
+    CPPUNIT_ASSERT(reloaded.lookup_result(match, result.input_a, result.input_b)
+                       .has_value());
+}
+
+void
+QslLedgerSuite::testCompactionLeavesCompleteFile()
+{
+    const dqvn::Hash256 match = make_match_hash(17, "a1b2");
+    dqvn::QslLedger ledger(ledger_dir().string());
+    ledger.record_work(match, {make_id(171), make_id(172)});
+    dqvn::QslLedgerResult invalid;
+    invalid.input_a = make_input(171, 0, 100);
+    invalid.input_b = make_input(172, 0, 200);
+    invalid.outcome = dqvn::QslLedgerOutcome::invalid;
+    invalid.reason = "decryption_failed";
+    ledger.record_result(match, invalid);
+
+    // A partial temp file left by an interrupted earlier compaction is not a
+    // ledger file and does not affect the rewrite or reload.
+    const fs::path path = ledger.path_for(match);
+    const fs::path stray = path.parent_path() / ".dqvn-partial-tmp";
+    append_raw(stray, "{\"type\":\"work\",\"match");
+    ledger.compact_bucket(match);
+    const std::string text = read_text(path);
+    CPPUNIT_ASSERT(!text.empty());
+    CPPUNIT_ASSERT_EQUAL('\n', text.back());
+    CPPUNIT_ASSERT(text.find("partial") == std::string::npos);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), count_lines_with_type(text, "work"));
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), count_lines_with_type(text, "result"));
+
+    dqvn::QslLedger reloaded(ledger_dir().string());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), reloaded.pending_work().size());
+    CPPUNIT_ASSERT(reloaded.lookup_result(
+                       match, invalid.input_a, invalid.input_b).has_value());
+    std::error_code ec;
+    fs::remove(stray, ec);
 }
 
 void

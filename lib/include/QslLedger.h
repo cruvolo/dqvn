@@ -185,6 +185,13 @@ namespace dqvn
         // this node's verified signature over its exact qsl bytes, and carries
         // this node's verified signature on every advisory digest in the
         // result.  Throws std::runtime_error when that persistence check fails.
+        //
+        // After the result is appended, pending work for `match_hash` is
+        // complete: if the bucket has pending work for it, the bucket is
+        // rewritten atomically (T53a) with that work line removed while other
+        // pending work lines and all distinct results are preserved.  A
+        // compaction failure is logged and leaves the work pending for a later
+        // retry; the production result itself remains recorded.
         void record_production_result(const Hash256& match_hash,
                                       const QslLedgerResult& result,
                                       const QslRecordStore& qsl_store,

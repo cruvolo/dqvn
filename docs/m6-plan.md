@@ -462,6 +462,10 @@ recheck, the ledger needs no fsync in the submission path.  A pending work line 
 only when other durability requires it; recovery and the startup pass still work without it.
 Compaction rewrites a bucket atomically, keeping the latest result per exact key and one
 coalesced pending work line per match hash; distinct production results are retained in M6.
+After a `qsl` production result is appended, pending work for that match hash is removed by an
+immediate atomic bucket compaction (T53a): other pending work and all distinct results are
+preserved, a crash leaves either the old file with the work line or the new compacted file,
+and retrying the production result is idempotent.
 
 The result is both the attempt cache and the production record.  On a later write:
 
