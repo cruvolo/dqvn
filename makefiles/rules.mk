@@ -171,7 +171,7 @@ test: tests
 	@$(foreach t,$(BUILDTESTS),echo "  test: $(t)"; \
 	  lp="$($(t)_LDPATH)"; \
 	  if [ -n "$${$(LDPATHVAR)}" ]; then lp="$$lp$(LDPATHSEP)$${$(LDPATHVAR)}"; fi; \
-	  env "$(LDPATHVAR)=$$lp" $(TEST_ENV) $(OUTDIR)/$(t) || exit 1; )
+	  env "$(LDPATHVAR)=$$lp" $(TEST_ENV) $(OUTDIR)/$(t) $(TEST) || exit 1; )
 
 .PHONY: libs
 libs: subdirs $(BUILDLIBS)
