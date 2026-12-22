@@ -52,6 +52,7 @@ namespace dqvn
         nlohmann::json awards = nlohmann::json::object();
 
         nlohmann::json to_json() const;
+        static QslCall from_json(const nlohmann::json& j);
     };
 
     // The signed qsl sub-object.
@@ -67,6 +68,7 @@ namespace dqvn
         QslCall call2;
 
         nlohmann::json to_json() const;
+        static QslBody from_json(const nlohmann::json& j);
     };
 
     // The advisory object: a stable reason token, the callsigns that should
@@ -78,6 +80,7 @@ namespace dqvn
         std::vector<int64_t> revision;
 
         nlohmann::json to_json() const;
+        static QslAdvisory from_json(const nlohmann::json& j);
     };
 
     // One advisory entry: the advisory and its own signature set.

@@ -480,6 +480,11 @@ validate_advisory(const nlohmann::json& advisory,
 // SignedByEntry and QSL model serialization
 // ---------------------------------------------------------------------------
 
+namespace
+{
+QslAdvisory advisory_from_canonical_json(const nlohmann::json& advisory);
+} // namespace
+
 nlohmann::json
 SignedByEntry::to_json() const
 {
@@ -520,6 +525,22 @@ QslCall::to_json() const
     return j;
 }
 
+QslCall
+QslCall::from_json(const nlohmann::json& j)
+{
+    QslCall call;
+    call.callsign = j.at("callsign").get<std::string>();
+    call.band = j.at("band").get<std::string>();
+    call.mode = j.at("mode").get<std::string>();
+    const nlohmann::json& rev = j.at("revision");
+    if (rev.is_number_unsigned())
+        call.revision = static_cast<int64_t>(rev.get<uint64_t>());
+    else
+        call.revision = rev.get<int64_t>();
+    call.awards = j.at("awards");
+    return call;
+}
+
 nlohmann::json
 QslBody::to_json() const
 {
@@ -536,6 +557,27 @@ QslBody::to_json() const
     return j;
 }
 
+QslBody
+QslBody::from_json(const nlohmann::json& j)
+{
+    const QslValidationResult result = validate_qsl_body_json(j);
+    if (!result.ok())
+        throw std::invalid_argument(std::string("QslBody::from_json: ") + result.message());
+    QslBody body;
+    body.qsoDateUtc = j.at("qsoDateUtc").get<std::string>();
+    const auto sat_it = j.find("sat");
+    if (sat_it != j.end() && sat_it->is_string()) {
+        const std::string sat = sat_it->get<std::string>();
+        if (!sat.empty())
+            body.sat = sat;
+    }
+    body.crossBand = j.contains("crossBand") && j.at("crossBand").get<bool>();
+    body.crossMode = j.contains("crossMode") && j.at("crossMode").get<bool>();
+    body.call1 = QslCall::from_json(j.at("call1"));
+    body.call2 = QslCall::from_json(j.at("call2"));
+    return body;
+}
+
 nlohmann::json
 QslAdvisory::to_json() const
 {
@@ -544,6 +586,12 @@ QslAdvisory::to_json() const
     j["resubmit"] = resubmit;
     j["revision"] = revision;
     return j;
+}
+
+QslAdvisory
+QslAdvisory::from_json(const nlohmann::json& j)
+{
+    return advisory_from_canonical_json(j);
 }
 
 nlohmann::json
