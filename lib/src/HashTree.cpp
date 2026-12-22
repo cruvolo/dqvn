@@ -21,6 +21,7 @@
 #include <openssl/rand.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <set>
@@ -327,6 +328,17 @@ namespace
     plural(std::size_t count, const char* singular, const char* many)
     {
         return std::to_string(count) + " " + (count == 1 ? singular : many);
+    }
+
+    // Monotonic milliseconds since `started`, for the debug timing lines on
+    // potentially long operations.  steady_clock is monotonic, so wall-clock
+    // adjustments cannot make an elapsed time negative.
+    std::int64_t
+    elapsed_milliseconds(std::chrono::steady_clock::time_point started)
+    {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - started)
+            .count();
     }
 
     // The mask of the high bits a shard at `root_depth` sets: bits 15 down to
@@ -1240,6 +1252,7 @@ HashTree::open(const std::string& store_root,
     if (store_root.empty())
         throw std::invalid_argument("HashTree::open: empty store root");
 
+    const auto open_started = std::chrono::steady_clock::now();
     Log::debug() << "HashTree: opening the store at " << store_root;
     create_store_layout(store_root);
     ensure_meta(store_root);
@@ -1317,6 +1330,7 @@ HashTree::open(const std::string& store_root,
 
     // 8.2 and 8.3, in order: the checkpoint, then the journal on top of it, then
     // the bucket files, which are the authority on which entries exist.
+    const auto recovery_started = std::chrono::steady_clock::now();
     const bool checkpoint_loaded = tree->load_checkpoint();
     bool table_stands = false;
     if (checkpoint_loaded) {
@@ -1340,6 +1354,8 @@ HashTree::open(const std::string& store_root,
         }
         tree->truncate_journal();
     }
+    Log::debug() << "HashTree: " << store_root << ": checkpoint load and journal replay took "
+                 << elapsed_milliseconds(recovery_started) << " ms";
     const uint64_t rebuilt = tree->reconcile_bucket_files(!table_stands);
 
     // Report the recovery writes to the observer before a checkpoint can
@@ -1377,6 +1393,8 @@ HashTree::open(const std::string& store_root,
                                                                           tree->shard_value_)
                 << " | root " << tree->root().to_hex() << " | epoch " << tree->epoch_
                 << " | journal " << tree->journal_bytes_ << " bytes";
+    Log::debug() << "HashTree: " << store_root << ": opening the store took "
+                 << elapsed_milliseconds(open_started) << " ms";
     return tree;
 }
 
@@ -2072,11 +2090,13 @@ HashTree::set_bucket_state(uint16_t bucket,
 uint64_t
 HashTree::reconcile_bucket_files(bool read_all)
 {
+    const auto started = std::chrono::steady_clock::now();
     const std::filesystem::path buckets_dir = std::filesystem::path(store_root_) / "buckets";
     std::error_code ec;
     if (!std::filesystem::exists(buckets_dir, ec)) {
         Log::debug() << "HashTree: " << store_root_ << ": there is no "
-                     << buckets_dir.string() << " yet, so the store is empty";
+                     << buckets_dir.string() << " yet, so the store is empty, took "
+                     << elapsed_milliseconds(started) << " ms";
         return 0;
     }
 
@@ -2273,7 +2293,8 @@ HashTree::reconcile_bucket_files(bool read_all)
                  << plural(bucket_count, "bucket", "buckets") << " with the table, "
                  << plural(rebuilt, "row rebuilt", "rows rebuilt") << " around "
                  << plural(record_count, "entry", "entries") << ", "
-                 << plural(damaged_buckets_, "damaged bucket", "damaged buckets");
+                 << plural(damaged_buckets_, "damaged bucket", "damaged buckets")
+                 << ", took " << elapsed_milliseconds(started) << " ms";
     return rebuilt;
 }
 
@@ -2695,6 +2716,7 @@ HashTree::emit_recovery_observations()
     recovery.swap(recovery_entry_ids_);
     if (!change_observer_)
         return;
+    const auto started = std::chrono::steady_clock::now();
 
     for (const std::pair<const uint16_t, std::set<Hash256>>& bucket_ids : recovery) {
         const uint16_t bucket = bucket_ids.first;
@@ -2738,6 +2760,9 @@ HashTree::emit_recovery_observations()
                          << bucket_hex(bucket) << " failed with an unknown exception";
         }
     }
+    Log::debug() << "HashTree: " << store_root_ << ": recovery observations for "
+                 << plural(recovery.size(), "bucket", "buckets") << " took "
+                 << elapsed_milliseconds(started) << " ms";
 }
 
 void
@@ -2745,6 +2770,7 @@ HashTree::for_each_match_hash(const MatchHashVisitor& visitor) const
 {
     if (!visitor)
         return;
+    const auto started = std::chrono::steady_clock::now();
     const ShardMask served = shard();
     const uint16_t first = served.first_bucket();
     const uint32_t count = served.bucket_count();
@@ -2779,7 +2805,8 @@ HashTree::for_each_match_hash(const MatchHashVisitor& visitor) const
                 Log::debug() << "HashTree: " << store_root_
                              << ": the full-store iteration visitor stopped the walk in bucket "
                              << bucket_hex(bucket) << " after "
-                             << plural(match_hashes_visited, "match hash", "match hashes");
+                             << plural(match_hashes_visited, "match hash", "match hashes")
+                             << ", took " << elapsed_milliseconds(started) << " ms";
                 return;
             }
         }
@@ -2787,7 +2814,8 @@ HashTree::for_each_match_hash(const MatchHashVisitor& visitor) const
     Log::debug() << "HashTree: " << store_root_ << ": full-store iteration visited "
                  << plural(match_hashes_visited, "match hash", "match hashes") << " with "
                  << plural(entries_visited, "entry", "entries") << " in "
-                 << plural(buckets_read, "bucket file", "bucket files");
+                 << plural(buckets_read, "bucket file", "bucket files") << ", took "
+                 << elapsed_milliseconds(started) << " ms";
 }
 
 void
@@ -3040,6 +3068,7 @@ HashTree::lookup_range(uint16_t bucket_start,
                        uint16_t bucket_end,
                        const std::function<bool(const Entry&)>& visitor) const
 {
+    const auto started = std::chrono::steady_clock::now();
     if (bucket_start > bucket_end) {
         throw std::invalid_argument("HashTree::lookup_range: bucket " + bucket_hex(bucket_start) +
                                     " is past bucket " + bucket_hex(bucket_end));
@@ -3102,7 +3131,8 @@ HashTree::lookup_range(uint16_t bucket_start,
                              << " in bucket " << bucket_hex(id) << " after "
                              << plural(entries_streamed, "entry", "entries") << " of "
                              << plural(buckets_read, "bucket file", "bucket files")
-                             << ": the last entry sent is " << entry.entry_id.to_hex();
+                             << ": the last entry sent is " << entry.entry_id.to_hex()
+                             << ", took " << elapsed_milliseconds(started) << " ms";
                 return;
             }
         }
@@ -3113,7 +3143,8 @@ HashTree::lookup_range(uint16_t bucket_start,
                  << plural(entries_streamed, "entry", "entries") << " from "
                  << plural(buckets_read, "bucket file", "bucket files") << ", "
                  << plural(buckets_empty, "empty bucket", "empty buckets") << ", "
-                 << plural(buckets_damaged, "damaged bucket", "damaged buckets");
+                 << plural(buckets_damaged, "damaged bucket", "damaged buckets") << ", took "
+                 << elapsed_milliseconds(started) << " ms";
 }
 
 void
@@ -3392,6 +3423,7 @@ HashTree::shard_buckets(const ShardMask& shard) const
 void
 HashTree::export_shard(const std::string& dest_root, const ShardMask& shard)
 {
+    const auto started = std::chrono::steady_clock::now();
     const unsigned depth = shard.depth();
     check_shard_mask(static_cast<uint8_t>(depth), shard.bitmask, shard.value, "export_shard");
     if (dest_root.empty()) {
@@ -3542,11 +3574,14 @@ HashTree::export_shard(const std::string& dest_root, const ShardMask& shard)
                 << plural(buckets.size(), "bucket file", "bucket files") << ", " << copied_bytes
                 << " bytes, checkpoint " << checkpoint.size() << " bytes, shard root "
                 << value(depth, shard_position(shard.value, depth)).to_hex();
+    Log::debug() << "HashTree: " << store_root_ << ": export to " << dest_root << " took "
+                 << elapsed_milliseconds(started) << " ms";
 }
 
 void
 HashTree::import_store(const std::string& src_root)
 {
+    const auto started = std::chrono::steady_clock::now();
     require_active("import_store");
     if (src_root.empty())
         throw std::invalid_argument("HashTree::import_store: the source root is empty");
@@ -3749,6 +3784,8 @@ HashTree::import_store(const std::string& src_root)
                 << plural(static_cast<std::size_t>(duplicates), "duplicate", "duplicates") << ", "
                 << plural(static_cast<std::size_t>(refused), "refused", "refused") << "; shard root "
                 << root().to_hex();
+    Log::debug() << "HashTree: " << store_root_ << ": import from " << src_root << " took "
+                 << elapsed_milliseconds(started) << " ms";
 }
 
 // ---------------------------------------------------------------------------
@@ -3885,6 +3922,7 @@ HashTree::erase(const Hash256& match_hash,
 void
 HashTree::compact(const std::vector<uint16_t>& buckets)
 {
+    const auto started = std::chrono::steady_clock::now();
     require_active("compact");
     for (uint16_t bucket : buckets) {
         if (!in_shard(bucket)) {
@@ -3904,6 +3942,9 @@ HashTree::compact(const std::vector<uint16_t>& buckets)
                  << (buckets.empty() ? ", which the trigger of 16.5 selected" : ", named by the caller");
     for (uint16_t bucket : targets)
         compact_bucket(bucket);
+    Log::debug() << "HashTree: " << store_root_ << ": compacting "
+                 << plural(targets.size(), "bucket", "buckets") << " took "
+                 << elapsed_milliseconds(started) << " ms";
 }
 
 std::vector<uint16_t>
@@ -4340,6 +4381,7 @@ HashTree::resume()
 void
 HashTree::write_checkpoint()
 {
+    const auto started = std::chrono::steady_clock::now();
     // 8.4 invariant 2 first: a table that does not satisfy it is a fault in this
     // store, and a checkpoint must not carry it into the next start.
     verify_interior_nodes();
@@ -4372,6 +4414,8 @@ HashTree::write_checkpoint()
     last_checkpoint_ = static_cast<uint64_t>(now());
     Log::info() << "HashTree: " << store_root_ << ": checkpointed epoch " << epoch_ << " ("
                 << bytes.size() << " bytes) to " << path.string() << " and truncated the journal";
+    Log::debug() << "HashTree: " << store_root_ << ": writing the checkpoint took "
+                 << elapsed_milliseconds(started) << " ms";
 }
 
 std::string
@@ -4615,6 +4659,7 @@ HashTree::load_checkpoint()
 bool
 HashTree::replay_journal(uint64_t checkpoint_epoch)
 {
+    const auto started = std::chrono::steady_clock::now();
     const std::string path = (std::filesystem::path(store_root_) / "journal.dqvn").string();
     const uint64_t size = journal_->size();
     if (size == 0) {
@@ -4744,7 +4789,8 @@ HashTree::replay_journal(uint64_t checkpoint_epoch)
     Log::debug() << "HashTree: " << store_root_ << ": replayed "
                  << plural(applied, "journal record", "journal records") << " ("
                  << skipped << " at or below epoch " << checkpoint_epoch << "), root "
-                 << root().to_hex() << ", epoch " << epoch_;
+                 << root().to_hex() << ", epoch " << epoch_ << ", took "
+                 << elapsed_milliseconds(started) << " ms";
     return true;
 }
 
@@ -4945,6 +4991,7 @@ HashTree::stats() const
 HashTree::VerifyResult
 HashTree::verify(bool deep) const
 {
+    const auto started = std::chrono::steady_clock::now();
     VerifyResult result;
     result.stats = stats();
     result.journal_bytes = journal_bytes_;
@@ -4968,6 +5015,8 @@ HashTree::verify(bool deep) const
                     << (result.interior_consistent ? "every interior node agrees with its children"
                                                    : "the table does not satisfy invariant 2")
                     << "; no bucket file was read";
+        Log::debug() << "HashTree: " << store_root_ << ": shallow verify took "
+                     << elapsed_milliseconds(started) << " ms";
         return result;
     }
 
@@ -5038,6 +5087,8 @@ HashTree::verify(bool deep) const
                 << plural(result.damaged_buckets.size(), "damaged bucket", "damaged buckets")
                 << ", " << plural(result.torn_tails, "torn tail", "torn tails")
                 << " (informational)";
+    Log::debug() << "HashTree: " << store_root_ << ": deep verify took "
+                 << elapsed_milliseconds(started) << " ms";
     return result;
 }
 
