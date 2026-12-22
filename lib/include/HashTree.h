@@ -10,7 +10,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -410,8 +412,39 @@ namespace dqvn
         // after a split comes back as the shard it was moved to, and a fresh
         // root -- one with no checkpoint, or one whose checkpoint this build
         // cannot read -- is the whole tree at depth 0.
+        // One affected full match hash and the entry ids a write added or
+        // updated under it.  A batch or recovery notification coalesces the
+        // changed entries of one match hash into one item, with the entry ids
+        // in ascending order; a duplicate, rejected or no-op write contributes
+        // nothing.
+        struct MatchHashChange
+        {
+            Hash256 match_hash;
+            std::vector<Hash256> entry_ids;
+        };
+
+        // Called after a successful mutation with the affected match hashes
+        // and changed entry ids.  It runs on the store mutator thread, after
+        // the bucket files and node table are updated and before flush() can
+        // checkpoint past the change; it may call lookup() or any const read
+        // method, but must not call a mutating HashTree method.  Whatever it
+        // throws is logged and contained, so an accepted write is not failed.
+        using ChangeObserver = std::function<void(const std::vector<MatchHashChange>&)>;
+
+        // Visitor for the full-store iteration of for_each_match_hash(); it
+        // returns false to stop the walk.
+        using MatchHashVisitor = std::function<bool(const MatchHashChange&)>;
+
+        //
+        // `observer` is called for recovery writes this open performs (journal
+        // replay and baseline rebuild), before the open checkpoints away the
+        // recovery state that identifies them.  An observer installed later
+        // with set_change_observer() sees subsequent writes only; the
+        // full-store iteration of for_each_match_hash() is the startup
+        // reconciliation input for state that predates the observer.
         static std::unique_ptr<HashTree> open(const std::string& store_root,
-                                              const config::Config& cfg);
+                                              const config::Config& cfg,
+                                              const ChangeObserver& observer = ChangeObserver());
 
         // The store is created by open() and destroyed by whoever holds it: the
         // destructor closes the bucket handles and releases `writer.lock`.  Not
@@ -666,6 +699,29 @@ namespace dqvn
         // arrives after it, with no timer or operator action in between.
         void insert_batch(const std::vector<Entry>& entries,
                           std::vector<InsertOutcome>& outcomes);
+
+        // Install the one change observer (T54).  It is called after every
+        // successful insert, append or update, once per insert_batch() call
+        // with the batch's affected entries coalesced, and after an
+        // import_store() batch; duplicate, rejected and no-op writes report
+        // nothing.  An empty function clears it.  Recovery writes observed
+        // during open() are reported only to the observer passed to open().
+        //
+        // The observer runs on the same thread and after the store state has
+        // been updated, so a callback may call lookup().  It must not call a
+        // mutating HashTree method; QSL storage is a different store, so
+        // writing a QSL does not recurse into this one.  An exception thrown
+        // by the observer is logged and contained.
+        void set_change_observer(ChangeObserver observer);
+
+        // Full-store reconciliation input for startup before network traffic
+        // (T54, DQ24): visit every stored match hash of the store's shard with
+        // all of its entry ids, coalesced by match hash and in ascending
+        // bucket, match hash and entry id order.  The visitor returns false to
+        // stop the walk.  A damaged bucket is skipped with an error, as in
+        // lookup_range().  This reads every non-empty bucket, so it is the
+        // expensive startup pass the plan permits.
+        void for_each_match_hash(const MatchHashVisitor& visitor) const;
 
         // --- the sync read paths (9, 12.2, 13, T16e) ---
         //
@@ -1410,6 +1466,26 @@ namespace dqvn
                           const std::vector<Entry>& entries,
                           std::vector<InsertOutcome>& outcomes);
 
+        // Build the observer notification for a batch from the outcomes and
+        // entries that produced them: only kNewHash, kAppendedHash and kUpdated
+        // count, grouped by full match hash with entry ids in ascending order.
+        static std::vector<MatchHashChange> collect_changes(
+            const std::vector<Entry>& entries,
+            const std::vector<InsertOutcome>& outcomes);
+
+        // Deliver one notification to the installed observer, containing any
+        // exception it throws.  No-op when the observer is empty.
+        void notify_observer(const std::vector<MatchHashChange>& changes);
+
+        // Remember one entry id a recovery write (journal replay or baseline
+        // rebuild) touched, to be reported once open() has reconciled the table.
+        void record_recovery_entry(uint16_t bucket, const Hash256& entry_id);
+
+        // Resolve the remembered recovery entry ids to their match hashes and
+        // notify the observer, one coalesced notification per affected bucket.
+        // Clears the remembered set; does nothing more when no observer is set.
+        void emit_recovery_observations();
+
         // --- compaction and erasure (9.6, 16.5, T16d) ---
 
         // Write one bucket file from `survivors`, or delete it when they are
@@ -1764,6 +1840,12 @@ namespace dqvn
         uint64_t repaired_tails_ = 0;
         uint64_t damaged_buckets_ = 0;
         uint64_t repaired_journals_ = 0;
+
+        // The node's single write observer (T54), and the recovery entry ids
+        // collected during open() until they are resolved and reported before
+        // the open checkpoints away the recovery state.
+        ChangeObserver change_observer_;
+        std::map<uint16_t, std::set<Hash256>> recovery_entry_ids_;
     };
 }
 

@@ -1233,7 +1233,9 @@ HashTree::seed_empty(unsigned root_depth)
 }
 
 std::unique_ptr<HashTree>
-HashTree::open(const std::string& store_root, const config::Config& cfg)
+HashTree::open(const std::string& store_root,
+               const config::Config& cfg,
+               const ChangeObserver& observer)
 {
     if (store_root.empty())
         throw std::invalid_argument("HashTree::open: empty store root");
@@ -1256,6 +1258,7 @@ HashTree::open(const std::string& store_root, const config::Config& cfg)
     Log::debug() << "HashTree: " << store_root << ": took " << lock_path.string();
 
     std::unique_ptr<HashTree> tree(new HashTree(store_root));
+    tree->change_observer_ = observer;
     tree->writer_lock_ = std::move(writer_lock);
     tree->max_entries_per_bucket_ =
         static_cast<uint32_t>(cfg.node_max_entries_per_bucket());
@@ -1338,6 +1341,11 @@ HashTree::open(const std::string& store_root, const config::Config& cfg)
         tree->truncate_journal();
     }
     const uint64_t rebuilt = tree->reconcile_bucket_files(!table_stands);
+
+    // Report the recovery writes to the observer before a checkpoint can
+    // forget which buckets the journal or the baseline rebuild recovered; the
+    // table and bucket files are consistent now, so a callback may lookup().
+    tree->emit_recovery_observations();
 
     // A table rebuilt from the files is not what the checkpoint on disk
     // describes, and an open that loaded no checkpoint has none to leave behind,
@@ -2170,7 +2178,69 @@ HashTree::reconcile_bucket_files(bool read_all)
         uint32_t flags = kBucketDirty;
         if (file.raw_bytes > file.usable_bytes)
             flags |= kBucketTornTail;
+        const BucketMeta previous_meta = meta_[bucket];
+        const Hash256 previous_leaf = value(kDepth, bucket);
         set_bucket_state(bucket, file.usable_bytes, file.entries, flags);
+        if (change_observer_) {
+            // Recovery rebuilds the row from the file, so report the entries
+            // the rebuild recovered: all of them when the table had no
+            // baseline, the appended suffix when the old prefix still hashes
+            // to the old leaf, and the whole bucket when a rewrite or an old
+            // update leaves the changed entries indistinguishable.
+            const std::size_t old_count = previous_meta.entry_count;
+            const std::size_t new_count = file.entries.size();
+            bool report_all = false;
+            std::size_t report_from = 0;
+            if (read_all) {
+                report_all = true;
+            } else if (new_count > old_count) {
+                bool prefix_matches = false;
+                if (old_count == 0) {
+                    prefix_matches = (previous_leaf == empty_leaf());
+                } else {
+                    std::vector<LeafEntry> prefix;
+                    prefix.reserve(old_count);
+                    try {
+                        for (std::size_t i = 0; i < old_count; ++i) {
+                            LeafEntry leaf_entry;
+                            leaf_entry.entry_id = file.entries[i].entry_id;
+                            leaf_entry.stored_issued_at = file.entries[i].stored_issued_at();
+                            prefix.push_back(leaf_entry);
+                        }
+                        prefix_matches = (leaf_digest(bucket, prefix) == previous_leaf);
+                    } catch (const std::exception&) {
+                        prefix_matches = false;
+                    }
+                }
+                if (prefix_matches)
+                    report_from = old_count;
+                else
+                    report_all = true;
+            } else if (new_count == old_count) {
+                bool changed = true;
+                try {
+                    const Hash256 new_leaf = new_count == 0
+                                                 ? empty_leaf()
+                                                 : leaf_digest(bucket, leaf_entries_of(file.entries));
+                    changed = (new_leaf != previous_leaf);
+                } catch (const std::exception&) {
+                    changed = true;
+                }
+                report_all = changed;
+            } else {
+                // Fewer entries than the baseline: a compaction or an erasure
+                // whose journal record never landed has no new submission to
+                // report.
+                report_all = false;
+            }
+            if (report_all) {
+                for (const Entry& entry : file.entries)
+                    record_recovery_entry(bucket, entry.entry_id);
+            } else if (report_from < new_count) {
+                for (std::size_t i = report_from; i < new_count; ++i)
+                    record_recovery_entry(bucket, file.entries[i].entry_id);
+            }
+        }
         ++rebuilt;
         ++bucket_count;
         record_count += file.entries.size();
@@ -2512,6 +2582,11 @@ HashTree::insert_batch(const std::vector<Entry>& entries,
     for (const std::pair<const uint16_t, std::vector<std::size_t>>& group : by_bucket)
         apply_bucket(group.first, group.second, entries, outcomes);
 
+    // Report the write before flush(), because flush() can take a checkpoint
+    // past the change and its recovery knowledge (T54, DQ24).  The callback
+    // is isolated: an exception it throws must not fail an accepted write.
+    notify_observer(collect_changes(entries, outcomes));
+
     // The commit: every bucket file of the batch is written before any of the
     // batch's journal records is, and the records go to the journal in one
     // append.  That ordering is what makes a crash mid-batch something the
@@ -2550,6 +2625,169 @@ HashTree::insert_batch(const std::vector<Entry>& entries,
                      << plural(duplicates, "duplicate", "duplicates") << ", "
                      << plural(refused, "refused", "refused");
     }
+}
+
+std::vector<HashTree::MatchHashChange>
+HashTree::collect_changes(const std::vector<Entry>& entries,
+                          const std::vector<InsertOutcome>& outcomes)
+{
+    std::map<Hash256, std::set<Hash256>> by_hash;
+    for (std::size_t index = 0; index < entries.size() && index < outcomes.size(); ++index) {
+        switch (outcomes[index].kind) {
+        case InsertOutcome::kNewHash:
+        case InsertOutcome::kAppendedHash:
+        case InsertOutcome::kUpdated:
+            by_hash[entries[index].match_hash].insert(entries[index].entry_id);
+            break;
+        case InsertOutcome::kDuplicate:
+        case InsertOutcome::kRejected:
+            break;
+        }
+    }
+    std::vector<MatchHashChange> changes;
+    changes.reserve(by_hash.size());
+    for (const std::pair<const Hash256, std::set<Hash256>>& group : by_hash) {
+        MatchHashChange change;
+        change.match_hash = group.first;
+        change.entry_ids.assign(group.second.begin(), group.second.end());
+        changes.push_back(std::move(change));
+    }
+    return changes;
+}
+
+void
+HashTree::notify_observer(const std::vector<MatchHashChange>& changes)
+{
+    if (changes.empty() || !change_observer_)
+        return;
+    try {
+        const ChangeObserver observer = change_observer_;
+        observer(changes);
+    } catch (const std::exception& e) {
+        Log::error() << "HashTree: " << store_root_ << ": the change observer for "
+                     << plural(changes.size(), "match hash", "match hashes")
+                     << " failed: " << e.what();
+    } catch (...) {
+        Log::error() << "HashTree: " << store_root_ << ": the change observer for "
+                     << plural(changes.size(), "match hash", "match hashes")
+                     << " failed with an unknown exception";
+    }
+}
+
+void
+HashTree::set_change_observer(ChangeObserver observer)
+{
+    change_observer_ = std::move(observer);
+}
+
+void
+HashTree::record_recovery_entry(uint16_t bucket, const Hash256& entry_id)
+{
+    recovery_entry_ids_[bucket].insert(entry_id);
+}
+
+void
+HashTree::emit_recovery_observations()
+{
+    if (recovery_entry_ids_.empty())
+        return;
+    std::map<uint16_t, std::set<Hash256>> recovery;
+    recovery.swap(recovery_entry_ids_);
+    if (!change_observer_)
+        return;
+
+    for (const std::pair<const uint16_t, std::set<Hash256>>& bucket_ids : recovery) {
+        const uint16_t bucket = bucket_ids.first;
+        try {
+            const BucketFile file = read_bucket(bucket);
+            if (file.damaged) {
+                Log::warn() << "HashTree: " << store_root_ << ": recovery observer: bucket "
+                            << bucket_hex(bucket) << " is damaged (" << file.why_damaged
+                            << "), so its recovered entries cannot be reported";
+                continue;
+            }
+            const std::string disagreement = bucket_disagreement(bucket, file);
+            if (!disagreement.empty()) {
+                Log::error() << "HashTree: " << store_root_ << ": recovery observer: bucket "
+                             << bucket_hex(bucket) << ": " << disagreement;
+                continue;
+            }
+            std::map<Hash256, std::vector<Hash256>> by_hash;
+            for (const Entry& entry : file.entries) {
+                if (bucket_ids.second.count(entry.entry_id) == 0)
+                    continue;
+                by_hash[entry.match_hash].push_back(entry.entry_id);
+            }
+            if (by_hash.empty())
+                continue;
+            std::vector<MatchHashChange> changes;
+            changes.reserve(by_hash.size());
+            for (const std::pair<const Hash256, std::vector<Hash256>>& group : by_hash) {
+                MatchHashChange change;
+                change.match_hash = group.first;
+                change.entry_ids = group.second;
+                std::sort(change.entry_ids.begin(), change.entry_ids.end());
+                changes.push_back(std::move(change));
+            }
+            notify_observer(changes);
+        } catch (const std::exception& e) {
+            Log::error() << "HashTree: " << store_root_ << ": recovery observer for bucket "
+                         << bucket_hex(bucket) << " failed: " << e.what();
+        } catch (...) {
+            Log::error() << "HashTree: " << store_root_ << ": recovery observer for bucket "
+                         << bucket_hex(bucket) << " failed with an unknown exception";
+        }
+    }
+}
+
+void
+HashTree::for_each_match_hash(const MatchHashVisitor& visitor) const
+{
+    if (!visitor)
+        return;
+    const ShardMask served = shard();
+    const uint16_t first = served.first_bucket();
+    const uint32_t count = served.bucket_count();
+    uint64_t buckets_read = 0;
+    uint64_t entries_visited = 0;
+    uint64_t match_hashes_visited = 0;
+    for (uint32_t offset = 0; offset < count; ++offset) {
+        const uint16_t bucket = static_cast<uint16_t>(first + offset);
+        if (meta_[bucket].entry_count == 0 && meta_[bucket].byte_size == 0)
+            continue;
+        BucketFile file = read_bucket(bucket);
+        const std::string disagreement = bucket_disagreement(bucket, file);
+        if (!disagreement.empty()) {
+            Log::error() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
+                         << ": skipped by the full-store iteration: " << disagreement;
+            continue;
+        }
+        if (!file.exists)
+            continue;
+        ++buckets_read;
+        std::sort(file.entries.begin(), file.entries.end(), entry_id_less);
+        std::map<Hash256, std::vector<Hash256>> by_hash;
+        for (const Entry& entry : file.entries)
+            by_hash[entry.match_hash].push_back(entry.entry_id);
+        for (const std::pair<const Hash256, std::vector<Hash256>>& group : by_hash) {
+            ++match_hashes_visited;
+            entries_visited += group.second.size();
+            MatchHashChange change;
+            change.match_hash = group.first;
+            change.entry_ids = group.second;
+            if (!visitor(change)) {
+                Log::debug() << "HashTree: " << store_root_
+                             << ": the full-store iteration visitor stopped the walk in bucket "
+                             << bucket_hex(bucket) << " after "
+                             << plural(match_hashes_visited, "match hash", "match hashes");
+                return;
+            }
+        }
+    }
+    Log::debug() << "HashTree: " << store_root_ << ": full-store iteration visited "
+                 << plural(match_hashes_visited, "match hash", "match hashes") << " with "
+                 << plural(entries_visited, "entry", "entries") << " in "
+                 << plural(buckets_read, "bucket file", "bucket files");
 }
 
 void
@@ -4454,6 +4692,7 @@ HashTree::replay_journal(uint64_t checkpoint_epoch)
                             "files";
             truncate_journal();
             ++repaired_journals_;
+            recovery_entry_ids_.clear();
             return false;
         }
         values_[table_index(kDepth, bucket)] = record.leaf;
@@ -4474,6 +4713,12 @@ HashTree::replay_journal(uint64_t checkpoint_epoch)
             meta.flags |= kBucketDirty;
         if (record.epoch > epoch_)
             epoch_ = record.epoch;
+        if (change_observer_) {
+            for (const Hash256& entry_id : record.added)
+                record_recovery_entry(bucket, entry_id);
+            for (const Hash256& entry_id : record.updated)
+                record_recovery_entry(bucket, entry_id);
+        }
         ++applied;
         Log::debug() << "HashTree: " << store_root_ << ": bucket " << bucket_hex(bucket)
                      << ": replayed the record of epoch " << record.epoch << ": "

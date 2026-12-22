@@ -41,6 +41,7 @@ dqvn-lib-test$E_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_p
 	test_hash_tree_hash.cpp test_hash_tree_ops.cpp test_hash_tree_crash.cpp \
 	test_hash_tree_evict.cpp test_hash_tree_sync.cpp test_hash_tree_shard.cpp \
 	test_hash_tree_space.cpp test_hash_tree_verify.cpp \
+	test_hash_tree_observer.cpp \
 	test_platform_public_ip.cpp \
 	test_platform_diagnostic.cpp test_timestamp_qso.cpp test_platform_storage.cpp \
 	test_platform_control.cpp \

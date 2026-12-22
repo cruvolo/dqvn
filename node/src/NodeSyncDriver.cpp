@@ -715,21 +715,31 @@ NodeSyncDriver::handle_fetch_response(
         abort_pass(peer, "fetch response has no records array");
         return;
     }
+    // Apply the response as one batch, so the store observer receives one
+    // combined notification for this fetch page rather than one per record.
+    std::vector<dqvn::Entry> entries;
+    entries.reserve(resp.records->size());
     for (const dqvn::SyncRecord& record : *resp.records) {
         ++peer.wave_records_received;
         ++peer.pass_records_received;
-        dqvn::Entry entry;
         try {
-            entry = entry_from_sync_record(record);
+            entries.push_back(entry_from_sync_record(record));
         } catch (const std::exception& e) {
             Log::warn() << "sync: peer " << peer.peer_id
                         << ": skipping malformed fetched record: "
                         << dqvn::sanitize_log_text(e.what());
-            continue;
         }
+    }
+    if (!entries.empty()) {
+        std::vector<dqvn::HashTree::InsertOutcome> outcomes;
         try {
-            dqvn::HashTree::InsertOutcome outcome;
-            store_.insert_or_append(entry, outcome);
+            store_.insert_batch(entries, outcomes);
+        } catch (const std::exception& e) {
+            abort_pass(peer, std::string("storing fetched record failed: ") + e.what());
+            return;
+        }
+        for (std::size_t index = 0; index < outcomes.size(); ++index) {
+            const dqvn::HashTree::InsertOutcome& outcome = outcomes[index];
             if (outcome.kind == dqvn::HashTree::InsertOutcome::kNewHash
                 || outcome.kind == dqvn::HashTree::InsertOutcome::kAppendedHash
                 || outcome.kind == dqvn::HashTree::InsertOutcome::kUpdated) {
@@ -738,11 +748,8 @@ NodeSyncDriver::handle_fetch_response(
             } else if (outcome.kind == dqvn::HashTree::InsertOutcome::kRejected) {
                 Log::warn() << "sync: peer " << peer.peer_id
                             << ": store rejected fetched entry "
-                            << entry.entry_id.to_hex();
+                            << entries[index].entry_id.to_hex();
             }
-        } catch (const std::exception& e) {
-            abort_pass(peer, std::string("storing fetched record failed: ") + e.what());
-            return;
         }
     }
 
