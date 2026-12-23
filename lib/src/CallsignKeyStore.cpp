@@ -213,4 +213,45 @@ namespace dqvn
                     << key->fingerprint() << ")";
         return key;
     }
+
+    std::optional<std::string>
+    CallsignKeyStore::find_public_pem_by_fingerprint(
+        const std::string& fingerprint) const
+    {
+        if (fingerprint.empty())
+            return std::nullopt;
+        std::error_code ec;
+        if (!std::filesystem::exists(dir_, ec) || ec)
+            return std::nullopt;
+        if (!std::filesystem::is_directory(dir_, ec) || ec)
+            return std::nullopt;
+        std::filesystem::directory_iterator it(dir_, ec);
+        if (ec) {
+            Log::warn() << "CallsignKeyStore: cannot read key directory " << dir_
+                        << ": " << ec.message();
+            return std::nullopt;
+        }
+        for (const std::filesystem::directory_entry& entry : it) {
+            std::error_code entry_ec;
+            if (!entry.is_regular_file(entry_ec) || entry_ec)
+                continue;
+            if (entry.path().extension() != kKeyFileExtension)
+                continue;
+            try {
+                const std::shared_ptr<const crypto::KeyPair> key =
+                    load_key_file(entry.path().string());
+                if (key->fingerprint_wire() == fingerprint) {
+                    Log::debug() << "CallsignKeyStore: found public key for fingerprint "
+                                 << fingerprint << " in " << entry.path().string();
+                    return key->public_key_pem();
+                }
+            } catch (const std::exception& e) {
+                Log::warn() << "CallsignKeyStore: skipping unreadable key file "
+                            << entry.path().string() << ": " << e.what();
+            }
+        }
+        Log::debug() << "CallsignKeyStore: no callsign key with fingerprint "
+                     << fingerprint << " in " << dir_;
+        return std::nullopt;
+    }
 }

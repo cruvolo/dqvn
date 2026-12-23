@@ -279,6 +279,11 @@ KeyQueryManager::request_key(uint64_t waiter_id,
             const auto new_deadline = std::chrono::steady_clock::now() + timeout_;
             if (new_deadline > req_it->second.deadline)
                 req_it->second.deadline = new_deadline;
+            Log::debug() << "key query " << self_->id()
+                         << ": coalesced request for " << key.key_string()
+                         << " onto keyReq_v1 " << req_it->second.msg_id
+                         << " (waiter " << waiter_id << ", "
+                         << req_it->second.waiters.size() << " waiter(s))";
             arm_timer();
             return req_it->second.msg_id;
         }
@@ -336,6 +341,9 @@ KeyQueryManager::request_key(uint64_t waiter_id,
         if (!send_(*request)) {
             Log::warn() << "key query " << self_->id()
                         << ": keyReq_v1 " << msg_id << " could not be sent";
+        } else {
+            Log::debug() << "key query " << self_->id()
+                         << ": keyReq_v1 " << msg_id << " handed to transport";
         }
     } catch (const std::exception& e) {
         Log::error() << "key query " << self_->id()
@@ -356,8 +364,15 @@ KeyQueryManager::remove_waiter(uint64_t waiter_id)
         return;
     for (auto& item : requests_) {
         auto& waiters = item.second.waiters;
+        const auto before = waiters.size();
         waiters.erase(std::remove(waiters.begin(), waiters.end(), waiter_id),
                       waiters.end());
+        if (waiters.size() != before) {
+            Log::debug() << "key query " << (self_ ? self_->id() : std::string())
+                         << ": removed waiter " << waiter_id << " from keyReq_v1 "
+                         << item.first << " (" << waiters.size()
+                         << " waiter(s) remain)";
+        }
     }
 }
 
@@ -398,6 +413,12 @@ KeyQueryManager::complete_request(const std::string& msg_id,
     const auto coal = coalesce_.find(request.coalesce_key);
     if (coal != coalesce_.end() && coal->second == msg_id)
         coalesce_.erase(coal);
+    Log::debug() << "key query " << (self_ ? self_->id() : std::string())
+                 << ": completing keyReq_v1 " << msg_id << " for "
+                 << request.key.key_string() << " ("
+                 << (success ? "success" : "failure") << ", "
+                 << request.waiters.size() << " waiter(s))"
+                 << (detail.empty() ? std::string() : " detail: " + detail);
     notify_waiters(request, success, detail);
     return true;
 }
@@ -451,6 +472,10 @@ KeyQueryManager::notify_key_available(const KeyIdentifier& key)
         if (complete_request(msg_id, true, "key available"))
             ++completed;
     }
+    Log::debug() << "key query " << (self_ ? self_->id() : std::string())
+                 << ": key " << key.key_string()
+                 << " became available; completed " << completed
+                 << " matching request(s)";
     return completed;
 }
 

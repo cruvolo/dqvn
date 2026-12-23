@@ -13,6 +13,27 @@
 namespace dqvn
 {
 
+namespace
+{
+
+const char*
+dequeue_reason_text(PendingDequeueReason reason)
+{
+    switch (reason) {
+    case PendingDequeueReason::kKeysResolved:
+        return "keys resolved";
+    case PendingDequeueReason::kKeyError:
+        return "key error";
+    case PendingDequeueReason::kTimeout:
+        return "timeout";
+    case PendingDequeueReason::kEvicted:
+        return "evicted";
+    }
+    return "unknown";
+}
+
+} // namespace
+
 PendingMessageQueue::PendingMessageQueue(
     boost::asio::io_context& io,
     const ComponentState& self,
@@ -44,13 +65,22 @@ PendingMessageQueue::~PendingMessageQueue()
 PendingMessageQueue::EnqueueResult
 PendingMessageQueue::enqueue(QueuedMessage entry)
 {
-    if (max_messages_ == 0 || entry.missing_keys.empty())
+    if (max_messages_ == 0 || entry.missing_keys.empty()) {
+        Log::debug() << "pending message queue: rejected "
+                     << entry.message.header().msgId
+                     << ": max_messages=" << max_messages_
+                     << " missing_keys=" << entry.missing_keys.size();
         return EnqueueResult::kRejected;
+    }
 
     std::vector<KeyIdentifier> keys;
     for (const KeyIdentifier& key : entry.missing_keys) {
-        if (!key.is_valid())
+        if (!key.is_valid()) {
+            Log::warn() << "pending message queue: rejected "
+                        << entry.message.header().msgId
+                        << ": invalid key identifier " << key.key_string();
             return EnqueueResult::kRejected;
+        }
         if (std::find(keys.begin(), keys.end(), key) == keys.end())
             keys.push_back(key);
     }
@@ -66,8 +96,13 @@ PendingMessageQueue::enqueue(QueuedMessage entry)
     if (!entry.dedup_key.empty()) {
         const auto found = dedup_index_.find(entry.dedup_key);
         if (found != dedup_index_.end()) {
-            if (entries_.contains(found->second))
+            if (entries_.contains(found->second)) {
+                Log::debug() << "pending message queue: duplicate "
+                             << entry.message.header().msgId << " dedup_key \""
+                             << entry.dedup_key << "\" already entry "
+                             << found->second;
                 return EnqueueResult::kDuplicate;
+            }
             dedup_index_.erase(found);
         }
     }
@@ -82,16 +117,33 @@ PendingMessageQueue::enqueue(QueuedMessage entry)
 
     Entry stored{entry, keys,
                  std::chrono::steady_clock::now() + timeout_};
-    if (!entries_.insert(entry_id, std::move(stored)))
+    if (!entries_.insert(entry_id, std::move(stored))) {
+        Log::error() << "pending message queue: could not insert entry "
+                     << entry_id << " for " << entry.message.header().msgId;
         return EnqueueResult::kRejected;
+    }
     if (!entry.dedup_key.empty())
         dedup_index_[entry.dedup_key] = entry_id;
+    Log::info() << "pending message queue: queued entry " << entry_id
+                << " message " << entry.message.header().msgId
+                << " (" << entry.message.header().msgType << " from "
+                << entry.message.header().src << ", "
+                << entry.missing_keys.size() << " missing key(s), "
+                << entries_.size() << "/" << max_messages_ << " held)";
+    for (const KeyIdentifier& key : entry.missing_keys) {
+        Log::debug() << "pending message queue: entry " << entry_id
+                     << " requests key " << key.key_string();
+    }
     arm_timer();
 
     for (const KeyIdentifier& key : keys) {
         if (!entries_.contains(entry_id))
             break;
-        (void)key_manager_.request_key(entry_id, key, entry.message);
+        const std::string req_id =
+            key_manager_.request_key(entry_id, key, entry.message);
+        Log::debug() << "pending message queue: entry " << entry_id
+                     << " key " << key.key_string() << " request "
+                     << (req_id.empty() ? std::string("not sent") : req_id);
     }
     return EnqueueResult::kQueued;
 }
@@ -108,14 +160,23 @@ PendingMessageQueue::on_key_result(uint64_t waiter_id,
     if (!success) {
         // No retry or fallback is attempted; #106 (T57b) adds that and should
         // revise this error path.
+        Log::debug() << "pending message queue: entry " << waiter_id
+                     << " key " << key.key_string()
+                     << " failed: " << detail;
         finish_entry(waiter_id, PendingDequeueReason::kKeyError, true, detail);
         return;
     }
     auto& remaining = it->remaining;
     const auto pos = std::find(remaining.begin(), remaining.end(), key);
-    if (pos == remaining.end())
+    if (pos == remaining.end()) {
+        Log::debug() << "pending message queue: entry " << waiter_id
+                     << " already resolved key " << key.key_string();
         return;
+    }
     remaining.erase(pos);
+    Log::debug() << "pending message queue: entry " << waiter_id
+                 << " resolved key " << key.key_string() << " ("
+                 << remaining.size() << " key(s) remain)";
     if (remaining.empty())
         finish_entry(waiter_id, PendingDequeueReason::kKeysResolved, false,
                      std::string());
@@ -149,6 +210,9 @@ PendingMessageQueue::notify_key_available(const KeyIdentifier& key)
         }
     }
     (void)key_manager_.notify_key_available(key);
+    Log::debug() << "pending message queue: notify key available "
+                 << key.key_string() << " resolved " << resolved
+                 << " pending entry(ies)";
     return resolved;
 }
 
@@ -173,6 +237,10 @@ PendingMessageQueue::evict_oldest()
                          PendingDequeueReason::kEvicted,
                          true,
                          "queue limit reached");
+    Log::info() << "pending message queue: evicted entry " << entry_id
+                << " message " << victim.item.message.header().msgId
+                << " (queue limit " << max_messages_ << "); dispatching final "
+                << "processing attempt";
     if (on_dequeue_) {
         try {
             on_dequeue_(event);
@@ -207,6 +275,12 @@ PendingMessageQueue::finish_entry(uint64_t entry_id,
     key_manager_.remove_waiter(entry_id);
 
     PendingDequeue event(entry.item, reason, final_attempt, detail);
+    Log::info() << "pending message queue: dequeued entry " << entry_id
+                << " message " << entry.item.message.header().msgId
+                << " reason " << dequeue_reason_text(reason)
+                << (final_attempt ? " (final attempt)" : "")
+                << (detail.empty() ? std::string() : " detail: " + detail)
+                << "; " << entries_.size() << " entry(ies) remain";
     if (!on_dequeue_)
         return;
     try {
@@ -239,6 +313,8 @@ PendingMessageQueue::expire_due()
         }
         if (expired_id == 0)
             break;
+        Log::debug() << "pending message queue: entry " << expired_id
+                     << " deadline expired";
         finish_entry(expired_id, PendingDequeueReason::kTimeout, true,
                      "timed out");
     }

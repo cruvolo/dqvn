@@ -8,11 +8,13 @@
 #include "Log.h"
 #include "Platform.h"
 #include "Util.h"
+#include "crypto/KeyPair.h"
 
 #include <boost/system/error_code.hpp>
 #include <nlohmann/json.hpp>
 
 #include <filesystem>
+#include <memory>
 #include <stdexcept>
 #include <ctime>
 #include <utility>
@@ -24,6 +26,20 @@ namespace dqvn
 
 namespace
 {
+
+std::string
+fingerprint_of_public_key(const std::string& pem)
+{
+    if (pem.empty())
+        return std::string();
+    try {
+        const std::unique_ptr<crypto::KeyPair> key =
+            crypto::KeyPair::load_public_key_pem(pem);
+        return key ? key->fingerprint_wire() : std::string();
+    } catch (const std::exception&) {
+        return std::string();
+    }
+}
 
 // Deserialize one client entry from JSON.  Missing fields default to
 // zero/empty for backward compatibility.
@@ -198,6 +214,26 @@ ClientCache::has(const std::string& network, const std::string& id) const
     return net_it->second.count(id) != 0;
 }
 
+std::optional<ClientInfo>
+ClientCache::client_by_fingerprint(const std::string& network,
+                                   const std::string& fingerprint) const
+{
+    if (fingerprint.empty())
+        return std::nullopt;
+    for (const auto& entry : clients(network)) {
+        if (entry.first.empty() || entry.second.pubkey.empty())
+            continue;
+        if (fingerprint_of_public_key(entry.second.pubkey) == fingerprint) {
+            Log::debug() << "ClientCache: client " << entry.first
+                         << " found by fingerprint " << fingerprint;
+            return entry.second;
+        }
+    }
+    Log::debug() << "ClientCache: no client found by fingerprint "
+                 << fingerprint;
+    return std::nullopt;
+}
+
 std::map<std::string, ClientInfo>
 ClientCache::clients(const std::string& network) const
 {
@@ -221,6 +257,8 @@ ClientCache::add(const std::string& network, const ClientInfo& info)
     // report, and the persisted cache keeps the text as opaque.
     KeyCache::instance().add_if_valid(info.id, info.pubkey);
     request_save();
+    if (!info.pubkey.empty())
+        notify_key_added(info.id, info.pubkey);
     return true;
 }
 
@@ -243,7 +281,55 @@ ClientCache::set_pubkey(const std::string& network,
     id_it->second.pubkey = pubkey;
     KeyCache::instance().add_if_valid(id, pubkey);
     request_save();
+    notify_key_added(id, pubkey);
     return true;
+}
+
+bool
+ClientCache::clear_pubkey(const std::string& network, const std::string& id)
+{
+    if (id.empty())
+        return false;
+    const auto net_it = clients_.find(network);
+    if (net_it == clients_.end())
+        return false;
+    const auto id_it = net_it->second.find(id);
+    if (id_it == net_it->second.end() || id_it->second.pubkey.empty()) {
+        Log::debug() << "ClientCache: clear_pubkey: no key for " << id;
+        return false;
+    }
+    id_it->second.pubkey.clear();
+    KeyCache::instance().erase(id);
+    request_save();
+    Log::info() << "ClientCache: cleared the public key for " << id;
+    return true;
+}
+
+void
+ClientCache::set_key_added_callback(KeyAddedCallback cb)
+{
+    key_added_callback_ = std::move(cb);
+}
+
+void
+ClientCache::notify_key_added(const std::string& id, const std::string& pubkey)
+{
+    if (!key_added_callback_ || pubkey.empty())
+        return;
+    const std::string fingerprint = fingerprint_of_public_key(pubkey);
+    if (fingerprint.empty())
+        return;
+    Log::debug() << "ClientCache: key added for \"" << id
+                 << "\" fingerprint " << fingerprint;
+    try {
+        key_added_callback_(id, fingerprint);
+    } catch (const std::exception& e) {
+        Log::error() << "ClientCache: key-added callback for " << id
+                     << " failed: " << e.what();
+    } catch (...) {
+        Log::error() << "ClientCache: key-added callback for " << id
+                     << " failed with an unknown exception";
+    }
 }
 
 void

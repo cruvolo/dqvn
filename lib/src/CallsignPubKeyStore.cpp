@@ -430,6 +430,38 @@ namespace dqvn
         return true;
     }
 
+    bool
+    CallsignPubKeyStore::erase(const std::string& fingerprint)
+    {
+        if (!fingerprint_shape_detail(fingerprint).empty())
+            return false;
+        bool removed = cache_.erase(fingerprint) != 0;
+        Log::debug() << "CallsignPubKeyStore: erase requested for " << fingerprint
+                     << (removed ? " (memory entry removed)" : " (no memory entry)");
+        const std::string path = key_path(fingerprint);
+        std::error_code ec;
+        const bool existed = std::filesystem::exists(path, ec);
+        if (ec) {
+            Log::warn() << "CallsignPubKeyStore: cannot check the callsign signing key "
+                        << path << ": " << ec.message();
+        } else if (existed) {
+            if (std::filesystem::remove(path, ec) && !ec) {
+                removed = true;
+            } else if (ec) {
+                Log::warn() << "CallsignPubKeyStore: cannot remove the callsign signing key "
+                            << path << ": " << ec.message();
+            }
+        }
+        if (removed) {
+            Log::info() << "CallsignPubKeyStore: removed callsign signing key "
+                        << fingerprint;
+        } else {
+            Log::debug() << "CallsignPubKeyStore: no callsign signing key "
+                         << fingerprint << " to remove";
+        }
+        return removed;
+    }
+
     void
     CallsignPubKeyStore::set_key_added_callback(KeyAddedCallback cb)
     {

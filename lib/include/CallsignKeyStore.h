@@ -8,6 +8,7 @@
 #include "crypto/KeyPair.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace dqvn
@@ -122,6 +123,12 @@ namespace dqvn
         // cannot be used, and std::invalid_argument for a callsign that cannot
         // be named.
         std::shared_ptr<const crypto::KeyPair> key_for_callsign(const std::string& callsign) const;
+
+        // The public key PEM for the stored callsign key whose wire fingerprint
+        // is `fingerprint`, or nullopt when this store holds no such key.  Only
+        // public material is returned; used to answer keyReq_v1 (T57a3).
+        std::optional<std::string> find_public_pem_by_fingerprint(
+            const std::string& fingerprint) const;
 
     private:
         std::string dir_;

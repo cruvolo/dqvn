@@ -9,12 +9,14 @@
 #include "Platform.h"
 #include "PublicIpAddress.h"
 #include "Util.h"
+#include "crypto/KeyPair.h"
 
 #include <boost/system/error_code.hpp>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <filesystem>
+#include <memory>
 #include <stdexcept>
 #include <ctime>
 #include <utility>
@@ -33,6 +35,21 @@ namespace
 constexpr int64_t kRetryBackoffBaseSeconds = 30;
 constexpr int64_t kRetryBackoffMaxSeconds = 3600;
 constexpr int kRetryBackoffMaxShift = 10;
+
+// The wire fingerprint of a public-key PEM, or "" when it cannot be parsed.
+std::string
+fingerprint_of_public_key(const std::string& pem)
+{
+    if (pem.empty())
+        return std::string();
+    try {
+        const std::unique_ptr<crypto::KeyPair> key =
+            crypto::KeyPair::load_public_key_pem(pem);
+        return key ? key->fingerprint_wire() : std::string();
+    } catch (const std::exception&) {
+        return std::string();
+    }
+}
 }
 
 int64_t
@@ -829,8 +846,10 @@ PeerCache::set_peer_pubkey(const std::string& network, const Peer& peer,
     // Nothing to persist when a cached peer already holds this value.  A peer
     // that is not cached yet is still created, so the entry exists with the
     // key set even when the value is technically unchanged (empty to empty).
-    if (const PeerInfo* info = cached_peer_info(network, peer);
-        info != nullptr && info->pubkey == pubkey)
+    const PeerInfo* existing = cached_peer_info(network, peer);
+    const std::string old_pubkey =
+        existing != nullptr ? existing->pubkey : std::string();
+    if (existing != nullptr && existing->pubkey == pubkey)
         return;
     PeerInfo& info = peer_info_ref(network, peer);
     info.pubkey = pubkey;
@@ -838,6 +857,8 @@ PeerCache::set_peer_pubkey(const std::string& network, const Peer& peer,
     // reuse under the id the address is bound to (none for an anonymous peer).
     KeyCache::instance().add_if_valid(info.id, pubkey);
     request_save();
+    if (!pubkey.empty() && old_pubkey != pubkey)
+        notify_key_added(info.id, pubkey);
 }
 
 void
@@ -921,6 +942,8 @@ PeerCache::add_identity(const std::string& network, const std::string& id,
     result.first->second.comment = comment;
     KeyCache::instance().add_if_valid(id, pubkey);
     request_save();
+    if (!pubkey.empty())
+        notify_key_added(id, pubkey);
     return true;
 }
 
@@ -961,6 +984,26 @@ PeerCache::identity_info(const std::string& network,
     if (entry == pit->second.end())
         return std::nullopt;
     return entry->second;
+}
+
+std::optional<PeerInfo>
+PeerCache::identity_by_fingerprint(const std::string& network,
+                                   const std::string& fingerprint) const
+{
+    if (fingerprint.empty())
+        return std::nullopt;
+    for (const auto& entry : identities(network)) {
+        if (entry.first.empty() || entry.second.pubkey.empty())
+            continue;
+        if (fingerprint_of_public_key(entry.second.pubkey) == fingerprint) {
+            Log::debug() << "peer cache: identity " << entry.first
+                         << " found by fingerprint " << fingerprint;
+            return entry.second;
+        }
+    }
+    Log::debug() << "peer cache: no identity found by fingerprint "
+                 << fingerprint;
+    return std::nullopt;
 }
 
 std::map<std::string, PeerInfo>
@@ -1120,7 +1163,70 @@ PeerCache::set_identity_pubkey(const std::string& network,
     info->pubkey = pubkey;
     KeyCache::instance().add_if_valid(id, pubkey);
     request_save();
+    notify_key_added(id, pubkey);
     return true;
+}
+
+bool
+PeerCache::clear_identity_pubkey(const std::string& network,
+                                 const std::string& id)
+{
+    if (id.empty())
+        return false;
+    bool changed = false;
+    const auto it = identities_.find(network);
+    if (it != identities_.end()) {
+        const auto id_it = it->second.find(id);
+        if (id_it != it->second.end() && !id_it->second.pubkey.empty()) {
+            id_it->second.pubkey.clear();
+            changed = true;
+        }
+    }
+    const auto pit = peers_.find(network);
+    if (pit != peers_.end()) {
+        for (auto& entry : pit->second) {
+            if (entry.second.id == id && !entry.second.pubkey.empty()) {
+                entry.second.pubkey.clear();
+                changed = true;
+            }
+        }
+    }
+    if (!changed) {
+        Log::debug() << "peer cache: clear_identity_pubkey: no key for identity "
+                     << id;
+        return false;
+    }
+    KeyCache::instance().erase(id);
+    request_save();
+    Log::info() << "peer cache: cleared the public key for identity " << id;
+    return true;
+}
+
+void
+PeerCache::set_key_added_callback(KeyAddedCallback cb)
+{
+    key_added_callback_ = std::move(cb);
+}
+
+void
+PeerCache::notify_key_added(const std::string& id, const std::string& pubkey)
+{
+    if (!key_added_callback_ || pubkey.empty())
+        return;
+    const std::string fingerprint = fingerprint_of_public_key(pubkey);
+    if (fingerprint.empty())
+        return;
+    Log::debug() << "peer cache: key added for identity \"" << id
+                 << "\" fingerprint " << fingerprint;
+    try {
+        key_added_callback_(id, fingerprint);
+    } catch (const std::exception& e) {
+        Log::error() << "peer cache: key-added callback for " << id
+                     << " failed: " << e.what();
+    } catch (...) {
+        Log::error() << "peer cache: key-added callback for " << id
+                     << " failed with an unknown exception";
+    }
 }
 
 std::size_t

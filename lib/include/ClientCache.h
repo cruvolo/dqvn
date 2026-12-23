@@ -6,6 +6,7 @@
 #define DQVN_CLIENTCACHE_H
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <map>
 #include <string>
@@ -69,6 +70,13 @@ namespace dqvn
         std::optional<ClientInfo> client_info(const std::string& network,
                                               const std::string& id) const;
 
+        // Return the cached client whose public key has `fingerprint` (the
+        // wire fingerprint of the key), or nullopt.  Entries whose pubkey is
+        // empty or cannot be parsed are skipped.
+        std::optional<ClientInfo> client_by_fingerprint(
+            const std::string& network,
+            const std::string& fingerprint) const;
+
         // True when the client `id` is cached for `network`.
         bool has(const std::string& network, const std::string& id) const;
 
@@ -95,6 +103,18 @@ namespace dqvn
         bool set_pubkey(const std::string& network,
                         const std::string& id,
                         const std::string& pubkey);
+
+        // Clear the pinned public key for `id` while keeping the client entry,
+        // used when a key obtained from a response fails validation (T57a3).
+        // Returns true when a key was present and cleared.
+        bool clear_pubkey(const std::string& network, const std::string& id);
+
+        // Invoked when a public key is newly stored for a client, from a
+        // keyResp_v1, a client hello, or discovery.  Used to wake key queries
+        // waiting on the key.
+        using KeyAddedCallback = std::function<void(const std::string& id,
+                                                    const std::string& fingerprint)>;
+        void set_key_added_callback(KeyAddedCallback cb);
 
         // Update the lastAddress and lastMessage fields on an existing entry
         // for `network` and `id`.  The caller must already have verified that
@@ -143,6 +163,7 @@ namespace dqvn
         // otherwise a dirty mark that the next call past the interval, save(),
         // or the destructor turns into one write.  Never throws.
         void request_save() const;
+        void notify_key_added(const std::string& id, const std::string& pubkey);
 
         std::string path_;
         // Minimum seconds between coalesced writes; 0 writes every change at
@@ -161,6 +182,7 @@ namespace dqvn
         mutable bool save_failed_ = false;
         // network -> id -> ClientInfo
         std::map<std::string, std::map<std::string, ClientInfo>> clients_;
+        KeyAddedCallback key_added_callback_;
     };
 
 } // namespace dqvn

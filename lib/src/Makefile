@@ -44,7 +44,7 @@ libdqvn_CXXFILES = $(libdqvn_CXXFILES_$(OS)) \
 	ClientRecordFile.cpp ComponentState.cpp \
 	EstablishedMessageHandler.cpp IrcStream.cpp \
 	HashProfile.cpp HashTree.cpp Identity.cpp IrcClient.cpp KeepaliveController.cpp KeyCache.cpp \
-	KeyQueryManager.cpp PendingMessageQueue.cpp Log.cpp \
+	KeyQueryHandler.cpp KeyQueryManager.cpp PendingMessageQueue.cpp Log.cpp \
 	MatchCoordinator.cpp QslPublisher.cpp QslReceiver.cpp \
 	Message.cpp MessageHistory.cpp NetworkParams.cpp OutboundConnectionManager.cpp PeerCache.cpp \
 	Platform.cpp ProtocolErrors.cpp PublicIpAddress.cpp Qsl.cpp QslBuilder.cpp QslLedger.cpp QslRecordStore.cpp QslValidator.cpp Qso.cpp QsoRecordStore.cpp StoreSpaceGuard.cpp Subscription.cpp \

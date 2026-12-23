@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -214,6 +215,13 @@ namespace dqvn
         std::optional<PeerInfo> identity_info(const std::string& network,
                                               const std::string& id) const;
 
+        // Return the cached identity whose public key has `fingerprint` (the
+        // wire fingerprint of the key), or nullopt.  Entries whose pubkey is
+        // empty or cannot be parsed are skipped.
+        std::optional<PeerInfo> identity_by_fingerprint(
+            const std::string& network,
+            const std::string& fingerprint) const;
+
         // All identities cached for `network`, keyed by id: the identity-only
         // records plus the address-keyed peers that carry an id.  Each id
         // appears once, reported at its lowest address when the node behind it
@@ -267,6 +275,21 @@ namespace dqvn
         bool set_identity_pubkey(const std::string& network,
                                  const std::string& id,
                                  const std::string& pubkey);
+
+        // Clear the pinned public key for `id` while keeping its id and any
+        // addresses, used when a key obtained from a response fails
+        // validation (T57a3).  Returns true when a key was present and cleared.
+        bool clear_identity_pubkey(const std::string& network,
+                                   const std::string& id);
+
+        // Invoked when a public key is newly stored for an identity, whether
+        // from a keyResp_v1, a hello, or peer discovery.  `id` may be empty for
+        // a key stored on an anonymous peer; `fingerprint` is always the wire
+        // fingerprint of `pubkey`.  Used to wake key queries waiting on the
+        // key.
+        using KeyAddedCallback = std::function<void(const std::string& id,
+                                                    const std::string& fingerprint)>;
+        void set_key_added_callback(KeyAddedCallback cb);
 
     private:
         void load();
@@ -326,6 +349,8 @@ namespace dqvn
         PeerInfo* identity_info_ref(const std::string& network,
                                     const std::string& id);
 
+        void notify_key_added(const std::string& id, const std::string& pubkey);
+
         std::string path_;
         // Minimum seconds between coalesced writes; 0 writes every change at
         // once.  Set once by the constructor and never changed afterwards.
@@ -358,6 +383,7 @@ namespace dqvn
         // non-empty id; a peer's own binding is dropped by remove() and
         // set_peer_id() without disturbing another address carrying the id.
         std::map<std::string, std::map<std::string, std::set<Peer>>> id_to_peer_;
+        KeyAddedCallback key_added_callback_;
     };
 
     // Add the peers encoded by a channel's IRC discovery nick list to `cache`

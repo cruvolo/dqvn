@@ -217,6 +217,11 @@ namespace dqvn
         // at the next restart and a submission naming it would then be refused.
         bool add(const std::string& fingerprint, const std::string& public_key_pem);
 
+        // Remove a stored callsign key from memory and disk, used when a key
+        // obtained from a response fails validation (T57a3).  Returns true
+        // when a key was removed from memory or disk.
+        bool erase(const std::string& fingerprint);
+
         // Callback invoked with a fingerprint when a key the store did not already
         // hold is stored (the case add() returns true for).  This is the change
         // notification a consumer waiting for a key needs: a node that has queued a
