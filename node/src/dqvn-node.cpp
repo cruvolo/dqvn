@@ -35,6 +35,7 @@
 #include <PeerCache.h>
 #include <QslLedger.h>
 #include <QslPublisher.h>
+#include <QslReceiver.h>
 #include <QslRecordStore.h>
 #include <Platform.h>
 #include <PublicIpAddress.h>
@@ -1221,6 +1222,31 @@ notify_expired_queued_submission(dqvn::node::NodeState& node,
 // had just arrived (T44).  The reply is sent over the connection it originally
 // came on when that connection is still there, and dropped otherwise; the
 // record itself is still validated and stored either way.
+std::shared_ptr<const dqvn::crypto::KeyPair>
+resolve_qsl_node_key(const dqvn::node::NodeState& node,
+                     const dqvn::PeerCache& peer_cache,
+                     const std::string& network,
+                     const std::string& node_id)
+{
+    if (node_id == node.id())
+        return node.keypair();
+    if (std::shared_ptr<const dqvn::crypto::KeyPair> cached =
+            dqvn::KeyCache::instance().get(node_id)) {
+        return cached;
+    }
+    const std::optional<dqvn::PeerInfo> info =
+        peer_cache.identity_info(network, node_id);
+    if (!info || info->pubkey.empty())
+        return nullptr;
+    try {
+        return dqvn::KeyCache::instance().load(node_id, info->pubkey);
+    } catch (const std::exception& e) {
+        Log::warn() << "qsl receiver: cannot parse the cached key for " << node_id
+                    << ": " << e.what();
+        return nullptr;
+    }
+}
+
 struct QslBroadcastSender
 {
     dqvn::node::TcpServer* server = nullptr;
@@ -1930,11 +1956,31 @@ handle_application_message(dqvn::node::NodeState& node,
                            const dqvn::config::Config& cfg,
                            dqvn::node::NodeSyncDriver* sync_driver,
                            dqvn::node::PendingSubmissionQueue& pending,
+                           dqvn::QslReceiver* qsl_receiver,
                            uint64_t conn_id,
                            const dqvn::Message& msg,
                            const dqvn::node::TcpServer::ConnectionReply& reply)
 {
     const std::string& msg_type = msg.header().msgType;
+
+    if (msg_type == "qsl_v1") {
+        if (qsl_receiver) {
+            try {
+                const bool new_tuple = qsl_receiver->on_qsl_message(msg);
+                Log::debug() << "connection " << conn_id << ": qsl_v1 "
+                             << msg.header().msgId << " from "
+                             << msg.header().src
+                             << (new_tuple ? ": new gossip tuple"
+                                           : ": duplicate or refused gossip tuple");
+            } catch (const std::exception& e) {
+                Log::error() << "connection " << conn_id
+                             << ": qsl_v1 handler failed for "
+                             << msg.header().msgId << ": "
+                             << dqvn::sanitize_log_text(e.what());
+            }
+        }
+        return;
+    }
 
     if (msg_type == "error_v1") {
         // An error_v1 answering one of the sync driver's requests is handed to
@@ -2706,12 +2752,18 @@ main(int argc, char* argv[])
         const std::string qsls_dir = cfg.node_qsls_dir();
         std::unique_ptr<dqvn::QslRecordStore> qsl_store;
         std::unique_ptr<dqvn::QslLedger> qsl_ledger;
+        std::unique_ptr<dqvn::QslReceiver> qsl_receiver;
         std::unique_ptr<dqvn::QslPublisher> qsl_publisher;
         std::unique_ptr<dqvn::MatchCoordinator> match_coordinator;
         try {
             qsl_store = std::make_unique<dqvn::QslRecordStore>(qsls_dir);
             qsl_ledger =
                 std::make_unique<dqvn::QslLedger>(cfg.node_qsl_state_dir());
+            qsl_receiver = std::make_unique<dqvn::QslReceiver>(
+                *node_state, *qsl_store,
+                std::bind(&resolve_qsl_node_key, std::cref(*node_state),
+                          std::cref(peer_cache), std::cref(active->name),
+                          std::placeholders::_1));
             qsl_publisher = std::make_unique<dqvn::QslPublisher>(
                 io, *node_state, *qsl_store);
             match_coordinator = std::make_unique<dqvn::MatchCoordinator>(
@@ -2995,7 +3047,7 @@ main(int argc, char* argv[])
             std::bind(handle_application_message, std::ref(*node_state),
                       std::ref(callsign_keys), std::ref(*submission_store),
                       std::cref(cfg), &sync_driver,
-                      std::ref(pending_submissions),
+                      std::ref(pending_submissions), qsl_receiver.get(),
                       std::placeholders::_1, std::placeholders::_2,
                       std::placeholders::_3));
         // A connection this node dialed supplies the same reply surface from
@@ -3006,7 +3058,7 @@ main(int argc, char* argv[])
             std::bind(handle_application_message, std::ref(*node_state),
                       std::ref(callsign_keys), std::ref(*submission_store),
                       std::cref(cfg), &sync_driver,
-                      std::ref(pending_submissions),
+                      std::ref(pending_submissions), qsl_receiver.get(),
                       std::placeholders::_1, std::placeholders::_2,
                       std::placeholders::_3));
 
