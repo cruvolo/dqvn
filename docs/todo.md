@@ -57,25 +57,15 @@
 [ ] clarify versioned QSOs with updated award data -- need to keep all
     previous, and verify signatures match the pubkey for original and all later
     versions
-[ ] decide whether nodes can request a public key from neighbors after a relay
-    of an unknown originator; and if so, do we have to keep the message in a
-    queue to allow time for request-and-validate before passing on? -- see below
-[ ] decide whether to ask peer nodes for unknown ids; e.g.:
 
-     C->N1->N2->N3->N4
-
-   N1 knows about C, it's connected directly.  N2 through N4 don't know about
-   C.  So after handling a message from C, N2 can ask peer N1 about C's
-   credentials. Add 1 second delay for each hop.  So N2 can ask immediately.
-   N3 can ask N2 after 1 second; N4 can ask N3 after 2 seonds, and so forth.
-   That gives N2 time to ask N1, receive a response and process it before N3
-   asks N2.
-
-   - Possible issue: flood of new clients results in cascade of messages
-     (amplification attack)
-   - Possible issue: client issues N messages in less than 1 second, before
-     replies comes to N2, N3 or N4.  Need to prevent additional requests going
-     out, or queue up N messages for processing.
+[ ] nodes or clients can ask for keys that are unknown: `keyReq_v1` and
+    `keyResp_v1` -- source routed, go directly to the message origin instead of
+    any complex timing wait per hop.  As usual, relay the message first before
+    local processing.  When the key is unknown, make the key request and queue
+    the original message locally for processing when the key response comes in.
+    Queue limited by size and age.  Make it config values.  Default 256
+    messages, max age 30 seconds after receipt.  Source route is to be inverse
+    of `seenBy` array.
 
 [ ] satellite-name alias table and LoTW accepted-name list -- M7 (DQ15); M5 accepts any spelling and
     canonicalizes to `AO91`-style names.

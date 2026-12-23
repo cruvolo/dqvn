@@ -1179,3 +1179,101 @@ and not cross-mode since this satellite only does FM).
   ]
 }
 ```
+
+
+## Key request `keyReq_v1`
+
+Semantics: source routed.
+
+Sent by client or node upon receipt of a message referencing a key the
+component doesn't have cached.  Both the source and the destination may be a
+client or node.  Any message with unknown keys will be queued waiting for a key
+response.
+
+Any request should target the source of a message with an unknown key ID or
+fingerprint.  That source may be a node or client (this is potentially useful
+beyond the `qsl_v1` messages).  So if Node N3 receives a message from C with an
+unknown ID, N3 can send a `keyReq_v1` to the origin, C, requesting the ID.  It
+does so by reversing the 'seenBy' of the message it received from C.  So it
+might have a source route of `[N2, N1, C]` when being sent.
+
+Empty sourceRoute is not legal.
+
+Keys can be requested by ID or by fingerprint.  To be valid, the message must
+only contain one of the `req*` fields.  `type` indicates the key type: `node`,
+`client`, `callsign`.
+
+Callsign keys only are known by fingerprint.  Requesting a callsign by id is
+not valid.  `reqFingerprint` should be the usual wire-form of a fingerprint,
+base64 url-safe encoded.
+
+Node/Client requests should match the `N_` and `C_` namespaces.
+
+The response will be a `keyResp_v1` message, or an `error_v1` indicating that
+either the key was unknown or unavailable `ERR_KEY_UNAVAILABLE` or another
+error.  If an error is returned (maybe ERR_KEY_UNAVAILABLE, or
+ERR_ROUTE_UNAVAIL), then the queued message may fail validation and the message
+must be processed and handled as usual for any other message that fails
+validation.
+
+The message origin may not be the canonical private key holder/owner.  This is
+fine.  The component should respond with the known public key either way.
+
+```jsonc
+{
+  "type": "node",
+  "reqFingerprint": "kjhsdfhklsjdhf",   // either this field or the one below may be present; not both
+  "reqId": "N_dslksfjd"                 // either this field or the one above may be present; not both
+}
+```
+
+
+## Key response `keyResp_v1`
+
+Semantics: source routed.
+
+Sent by client or node to respond to a `keyReq_v1` message.  Both the source
+and the destination may be a client or node.
+
+The `fingerprint` and `id` fields will be populated to the extent of what is
+known by the sender.  At minimum, the fields will mirror the request in
+`keyReq_v1`.  Likewise, the `type` will correspond to the request.
+
+The `publicKey` field will be populated with the public key PEM string.
+
+When a component receives this message, the key will be cached locally in the
+component.  Then the processing of any message that has been waiting for this
+key can proceed.  If the enqueued message fails because of signature/key
+mismatch, then the key should be immediately dropped/evicted from the local
+cache(s) and the message validation failure should be handled as normal.
+
+The receiver of the response should only process responses that correspond to a
+valid request that was sent by the local component.  Unsolicited responses
+should be logged as warning and dropped.  Responses that attempt to change a
+key for an existing known ID or fingerprint should be logged as warnings and
+dropped.  Responses that do not match the outgoing request (e.g. request was for
+`A` but response is for `B`) should be logged as warnings and dropped. (these
+are all treated as potentially malicious)
+
+A response that contains the originator's id and key should be used to validate
+the frame itself, when the originator was previously a unknown (TOFU applies).
+
+A response for a node will go into the PeerCache as an identity-only record (no
+IPs or ports).
+
+Nodes may disclose client public keys to other nodes or clients.
+
+Clients should not have a reason to request callsign public keys.  If one is
+received in response to a valid request, it should be logged as a warning and
+dropped.
+
+```jsonc
+{
+  "inResponseTo": "<msgId of the keyReq_v1 frame>",  // required
+  "type": "node",                   // required, mirrors request
+  "fingerprint": "<fingerprint>",   // populate the fingerprint when known
+  "id": "<id>",                     // populate the id field when known
+  "publicKey": "<PEM>"              // required
+}
+```
+
