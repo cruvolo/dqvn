@@ -556,7 +556,7 @@ QslLedgerSuite::testAdvisoryOnlyUpdate()
     // Updating the result's advisory digest list for the same exact input key
     // replaces the cached result without affecting the skip.
     ledger.record_production_result(match, result, store, "N_ledgernode1", key);
-    CPPUNIT_ASSERT_EQUAL(std::size_t(1), ledger.stats().results);
+    CPPUNIT_ASSERT_EQUAL(uint64_t(1), ledger.stats().results);
 }
 
 void
