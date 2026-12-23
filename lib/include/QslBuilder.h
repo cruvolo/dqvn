@@ -17,6 +17,7 @@
 #define DQVN_QSLBUILDER_H
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -114,6 +115,28 @@ namespace dqvn
         std::string message() const;
     };
 
+    // One attempt answered from a caller's result cache instead of being
+    // validated again.  `found` false means the builder validates the pair.
+    // For outcome `selected`, `qsl` is the already validated QSL and
+    // `callsign_a`/`callsign_b` are the callsigns of `input_a`/`input_b`.
+    struct QslBuildCachedAttempt
+    {
+        bool found = false;
+        QslBuildAttemptOutcome outcome = QslBuildAttemptOutcome::invalid;
+        QslPairValidationReason validation_reason = QslPairValidationReason::ok;
+        std::string validation_detail;
+        QslBody qsl;
+        std::string callsign_a;
+        std::string callsign_b;
+    };
+
+    // Optional result-cache hook called for each ranked combination before
+    // validate_qsl_pair().  A cached `invalid`, `key_unavailable`, `stale` or
+    // `selected` attempt is recorded without repeating the cryptographic work.
+    using QslBuildAttemptCache =
+        std::function<QslBuildCachedAttempt(const QslSelectedInput& input_a,
+                                            const QslSelectedInput& input_b)>;
+
     struct QslBuildContext
     {
         QslPairValidatorContext validator;
@@ -122,6 +145,8 @@ namespace dqvn
         // revision for that side is ignored as old; a strictly higher revision
         // supersedes it.
         std::optional<QslBody> previous_qsl;
+        // Optional per-combination cache consulted before validation.
+        QslBuildAttemptCache attempt_cache;
     };
 
     // True when `candidate` is the same contact as `previous` and both per-side

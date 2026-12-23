@@ -337,6 +337,82 @@ build_qsl(const QslSideGroup& first,
             attempt.input_b.revision = candidate_b.entry.revision;
             attempt.input_b.issued_at = candidate_b.issued_at;
 
+            if (context.attempt_cache) {
+                const QslBuildCachedAttempt cached =
+                    context.attempt_cache(attempt.input_a, attempt.input_b);
+                if (cached.found) {
+                    attempt.outcome = cached.outcome;
+                    attempt.validation_reason = cached.validation_reason;
+                    attempt.validation_detail = cached.validation_detail;
+                    if (cached.outcome == QslBuildAttemptOutcome::invalid) {
+                        Log::debug() << "QslBuilder: combination refused from result cache: "
+                                     << attempt.input_a.entry_id.to_hex() << " + "
+                                     << attempt.input_b.entry_id.to_hex()
+                                     << (attempt.validation_detail.empty()
+                                             ? std::string()
+                                             : ": " + attempt.validation_detail);
+                        result.last_validation_reason = attempt.validation_reason;
+                        result.last_validation_detail = attempt.validation_detail;
+                        result.attempts.push_back(std::move(attempt));
+                        continue;
+                    }
+                    if (cached.outcome == QslBuildAttemptOutcome::key_unavailable) {
+                        Log::debug() << "QslBuilder: combination key unavailable from result "
+                                        "cache: "
+                                     << attempt.input_a.entry_id.to_hex() << " + "
+                                     << attempt.input_b.entry_id.to_hex();
+                        saw_key_unavailable = true;
+                        result.last_validation_reason = attempt.validation_reason;
+                        result.last_validation_detail = attempt.validation_detail;
+                        result.attempts.push_back(std::move(attempt));
+                        continue;
+                    }
+                    if (cached.outcome == QslBuildAttemptOutcome::stale) {
+                        Log::debug() << "QslBuilder: combination stale from result cache: "
+                                     << attempt.input_a.entry_id.to_hex() << " + "
+                                     << attempt.input_b.entry_id.to_hex();
+                        saw_stale = true;
+                        result.attempts.push_back(std::move(attempt));
+                        continue;
+                    }
+                    if (cached.outcome == QslBuildAttemptOutcome::selected) {
+                        attempt.input_a.callsign = cached.callsign_a;
+                        attempt.input_b.callsign = cached.callsign_b;
+                        if (context.previous_qsl
+                            && candidate_is_stale(cached.qsl, *context.previous_qsl)) {
+                            attempt.outcome = QslBuildAttemptOutcome::stale;
+                            result.attempts.push_back(std::move(attempt));
+                            saw_stale = true;
+                            continue;
+                        }
+                        attempt.outcome = QslBuildAttemptOutcome::selected;
+                        result.attempts.push_back(std::move(attempt));
+                        result.reason = QslBuildReason::ok;
+                        result.qsl = cached.qsl;
+                        result.advisories = build_advisories(
+                            side_a, side_b, cached.callsign_a, cached.callsign_b);
+                        result.input_a.fingerprint = side_a.fingerprint;
+                        result.input_a.entry_id = candidate_a.entry.entry_id;
+                        result.input_a.revision = candidate_a.entry.revision;
+                        result.input_a.issued_at = candidate_a.issued_at;
+                        result.input_a.callsign = cached.callsign_a;
+                        result.input_b.fingerprint = side_b.fingerprint;
+                        result.input_b.entry_id = candidate_b.entry.entry_id;
+                        result.input_b.revision = candidate_b.entry.revision;
+                        result.input_b.issued_at = candidate_b.issued_at;
+                        result.input_b.callsign = cached.callsign_b;
+                        result.supersedes_previous = context.previous_qsl.has_value()
+                            && qsl_supersedes(result.qsl, *context.previous_qsl);
+                        Log::debug() << "QslBuilder: selected cached entries "
+                                     << result.input_a.entry_id.to_hex() << " and "
+                                     << result.input_b.entry_id.to_hex() << ": qslRecordId="
+                                     << qsl_record_id(result.qsl).hex << ", advisories="
+                                     << result.advisories.size();
+                        return result;
+                    }
+                }
+            }
+
             QslPairValidationResult validated =
                 validate_qsl_pair(candidate_a.entry, candidate_b.entry, context.validator);
             if (!validated.ok()) {
