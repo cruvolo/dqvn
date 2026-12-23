@@ -1225,7 +1225,7 @@ repeat of a queued triple is logged and dropped rather than queued twice.  It is
 bounded to 128 frames and 4 MiB overall, and 64 frames and 1 MiB per
 fingerprint; a cap evicts the least recently used entry (or entries) and answers
 each evicted originator `ERR_SUBMISSION_UNKNOWN_KEY` with the eviction reason.
-Each entry's deadline is `node.pendingSubmissionTimeoutSec` (default 20,
+Each entry's deadline is `node.pendingMessageTimeoutSec` (default 30,
 validated at least 1); expiry answers `ERR_SUBMISSION_UNKNOWN_KEY` with the
 timeout reason.  Both eviction and expiry send the `error_v1` along the return
 route over the connection the frame arrived on, using `ConnectionIndex`'s new

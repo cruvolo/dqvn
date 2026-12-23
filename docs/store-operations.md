@@ -234,7 +234,8 @@ Store and checkpoint:
 | `node.storeMaxMiB` | 10240 | Store on-disk cap (10 GiB); fatal at start, pauses while running |
 | `node.quiesceTimeoutSec` | 600 | Safety net that resumes a store left quiesced for an export |
 | `node.callsignPubKeyCacheSize` | 128 | Callsign signing keys cached in memory (0 disables) |
-| `node.pendingSubmissionTimeoutSec` | 20 | Seconds a submission with an unknown callsign key waits |
+| `node.pendingMessageMax` | 256 | Maximum pending messages waiting for missing key material |
+| `node.pendingMessageTimeoutSec` | 30 | Seconds a pending message waits before its final processing attempt |
 
 Sync and transport:
 
@@ -255,6 +256,8 @@ Client keys added with the M5 submission and persistence work:
 | `client.qslsDir` | `%%CONFIGDIR%%/client/qsls` | Reserved for received QSL records in M6 |
 | `client.submitAckTimeout` | 25 | Seconds the client listens for submission acknowledgements after sending |
 | `client.initialTtlMultihop` | 30 | TTL of the client's outbound broadcasts |
+| `client.pendingMessageMax` | 256 | Maximum pending messages waiting for missing key material |
+| `client.pendingMessageTimeoutSec` | 30 | Seconds a pending message waits before its final processing attempt |
 
 `client.submitAckTimeout` (with `--ack-timeout` overriding it for one run) sets
 how long the client keeps the connection open after sending to listen for
