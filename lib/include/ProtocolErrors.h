@@ -88,6 +88,7 @@ enum ProtocolError : int {
     ERR_SUBMISSION_UNKNOWN_KEY = 208, // publicKeyFingerprint names no published callsign signing key
     ERR_SYNC_RANGE_INVALID = 209,     // bucket range, level or span out of bounds for the tree depth
     ERR_SYNC_UNAVAILABLE = 210,       // responder does not serve this shard or has no slot
+    ERR_KEY_UNAVAILABLE = 211,        // the requested key is unknown or otherwise unavailable
 
     // --- Internal / resource errors (300-399) ---
     // The recipient encountered an internal condition (not the sender's

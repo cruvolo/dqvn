@@ -516,6 +516,7 @@ other problem.  Uses source routing.
 | 208 | `ERR_SUBMISSION_UNKNOWN_KEY` | publicKeyFingerprint names no published callsign signing key |
 | 209 | `ERR_SYNC_RANGE_INVALID`     | bucket range, level or span out of bounds for the tree depth |
 | 210 | `ERR_SYNC_UNAVAILABLE`       | responder does not serve this shard or has no slot |
+| 211 | `ERR_KEY_UNAVAILABLE`        | the requested key is unknown or otherwise unavailable |
 | 300 | `ERR_INTERNAL`               | unspecified internal error |
 | 301 | `ERR_RATE_LIMITED`           | too many requests / rate limited |
 | 302 | `ERR_SYNC_BUSY`              | responder is mid-checkpoint or compaction; retry |

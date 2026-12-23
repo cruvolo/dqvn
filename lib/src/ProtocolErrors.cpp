@@ -85,6 +85,7 @@ protocol_error_message(int err)
         {ERR_SUBMISSION_UNKNOWN_KEY, "Submission names an unknown callsign signing key"},
         {ERR_SYNC_RANGE_INVALID,     "Sync bucket range, level or span is out of bounds"},
         {ERR_SYNC_UNAVAILABLE,       "Sync responder does not serve this shard or has no slot"},
+        {ERR_KEY_UNAVAILABLE,        "The requested key is unknown or otherwise unavailable"},
 
         // Internal / resource errors
         {ERR_INTERNAL,              "Internal server error"},
@@ -151,6 +152,7 @@ protocol_error_name(int err)
         {ERR_SUBMISSION_UNKNOWN_KEY, "ERR_SUBMISSION_UNKNOWN_KEY"},
         {ERR_SYNC_RANGE_INVALID,     "ERR_SYNC_RANGE_INVALID"},
         {ERR_SYNC_UNAVAILABLE,       "ERR_SYNC_UNAVAILABLE"},
+        {ERR_KEY_UNAVAILABLE,        "ERR_KEY_UNAVAILABLE"},
 
         // Internal / resource errors
         {ERR_INTERNAL,              "ERR_INTERNAL"},
