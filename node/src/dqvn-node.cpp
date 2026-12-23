@@ -31,7 +31,11 @@
 #include <IrcClient.h>
 #include <KeyCache.h>
 #include <Log.h>
+#include <MatchCoordinator.h>
 #include <PeerCache.h>
+#include <QslLedger.h>
+#include <QslPublisher.h>
+#include <QslRecordStore.h>
 #include <Platform.h>
 #include <PublicIpAddress.h>
 #include <StoreSpaceGuard.h>
@@ -1217,6 +1221,31 @@ notify_expired_queued_submission(dqvn::node::NodeState& node,
 // had just arrived (T44).  The reply is sent over the connection it originally
 // came on when that connection is still there, and dropped otherwise; the
 // record itself is still validated and stored either way.
+struct QslBroadcastSender
+{
+    dqvn::node::TcpServer* server = nullptr;
+    dqvn::node::NodeNodeConnectionManager* outbound = nullptr;
+    dqvn::node::NodeState* node = nullptr;
+
+    dqvn::QslPublisher::BroadcastResult operator()(const dqvn::Message& msg) const
+    {
+        if (!node || node->count_established(dqvn::ConnectionType::node) == 0)
+            return dqvn::QslPublisher::BroadcastResult::no_peers;
+        try {
+            const std::set<std::string> exclude;
+            if (server)
+                server->relay_to_all_inbound_nodes(msg, exclude);
+            if (outbound)
+                outbound->relay_to_all_outbound_nodes(msg, exclude);
+        } catch (const std::exception& e) {
+            Log::error() << "qsl publisher: broadcast failed: "
+                         << dqvn::sanitize_log_text(e.what());
+            return dqvn::QslPublisher::BroadcastResult::failed;
+        }
+        return dqvn::QslPublisher::BroadcastResult::sent;
+    }
+};
+
 void
 drain_pending_submissions(dqvn::node::NodeState& node,
                           dqvn::CallsignPubKeyStore& callsign_keys,
@@ -1252,6 +1281,39 @@ drain_pending_submissions(dqvn::node::NodeState& node,
                          << dqvn::sanitize_log_text(e.what());
         }
     }
+}
+
+void
+enqueue_qsl_publication(dqvn::QslPublisher& publisher,
+                        const dqvn::QslRecord& record)
+{
+    publisher.enqueue(record);
+}
+
+void
+on_callsign_key_added(dqvn::node::NodeState& node,
+                      dqvn::CallsignPubKeyStore& callsign_keys,
+                      dqvn::HashTree& store,
+                      dqvn::node::PendingSubmissionQueue& pending,
+                      const ConnectionLookup& lookup,
+                      dqvn::MatchCoordinator& coordinator,
+                      const std::string& fingerprint)
+{
+    drain_pending_submissions(node, callsign_keys, store, pending, lookup,
+                              fingerprint);
+    coordinator.on_callsign_key_added(fingerprint);
+}
+
+void
+on_node_peer_established(dqvn::node::NodeSyncDriver& sync,
+                         dqvn::QslPublisher& publisher,
+                         uint64_t conn_id,
+                         const std::string& peer_id,
+                         uint16_t shard_bitmask,
+                         uint16_t shard_value)
+{
+    sync.on_peer_established(conn_id, peer_id, shard_bitmask, shard_value);
+    publisher.publish_pending();
 }
 
 // ---------------------------------------------------------------------------
@@ -2636,6 +2698,36 @@ main(int argc, char* argv[])
             return EXIT_FAILURE;
         }
 
+        // The node's QSL record store, verification ledger, publication queue
+        // and match coordinator (T55, T56).  The coordinator is installed as
+        // the submission store's observer and runs its full startup
+        // reconciliation here, before any network traffic; QSLs produced now
+        // are queued for publication until a node peer is available.
+        const std::string qsls_dir = cfg.node_qsls_dir();
+        std::unique_ptr<dqvn::QslRecordStore> qsl_store;
+        std::unique_ptr<dqvn::QslLedger> qsl_ledger;
+        std::unique_ptr<dqvn::QslPublisher> qsl_publisher;
+        std::unique_ptr<dqvn::MatchCoordinator> match_coordinator;
+        try {
+            qsl_store = std::make_unique<dqvn::QslRecordStore>(qsls_dir);
+            qsl_ledger =
+                std::make_unique<dqvn::QslLedger>(cfg.node_qsl_state_dir());
+            qsl_publisher = std::make_unique<dqvn::QslPublisher>(
+                io, *node_state, *qsl_store);
+            match_coordinator = std::make_unique<dqvn::MatchCoordinator>(
+                *submission_store, callsign_keys, *qsl_store, *qsl_ledger,
+                node_state->id(), *node_state->keypair());
+        } catch (const std::exception& e) {
+            throw std::runtime_error("cannot initialize the QSL stores at \"" +
+                                     qsls_dir + "\": " + e.what());
+        }
+        match_coordinator->set_qsl_ready_callback(
+            std::bind(&enqueue_qsl_publication, std::ref(*qsl_publisher),
+                      std::placeholders::_1));
+        Log::info() << "QSL record store " << qsl_store->directory()
+                    << ", verification ledger " << qsl_ledger->directory();
+        match_coordinator->run_startup_reconciliation();
+
         // Seed the peer cache from DNS and fallback seeds before IRC
         // discovery.  Both are best-effort and gated by --no-discovery: DNS
         // and fallback errors are handled internally (logged as warnings,
@@ -2716,6 +2808,13 @@ main(int argc, char* argv[])
             cfg.node_write_queue_max_frames());
         outbound_mgr_ptr = &outbound_mgr;
 
+        QslBroadcastSender qsl_broadcast_sender;
+        qsl_broadcast_sender.server = &server;
+        qsl_broadcast_sender.outbound = &outbound_mgr;
+        qsl_broadcast_sender.node = node_state.get();
+        qsl_publisher->set_broadcast_sender(qsl_broadcast_sender);
+        qsl_publisher->queue_unpublished();
+
         // The submission sync driver (T33): probes same-shard peers on connect,
         // on quiesce resume, on its periodic timer and in reverse after serving
         // a peer whose hashes disagreed with ours, and drives the compare and
@@ -2726,18 +2825,19 @@ main(int argc, char* argv[])
             static_cast<std::size_t>(cfg.node_sync_max_buckets()));
 
         // Both halves of the node's connections report established node peers
-        // and their closing to the sync driver.
+        // and their closing to the sync driver and the QSL publisher, which
+        // sends queued notices as soon as a node peer is available.
         server.set_node_connection_callbacks(
-            std::bind(&dqvn::node::NodeSyncDriver::on_peer_established,
-                      &sync_driver, std::placeholders::_1,
+            std::bind(&on_node_peer_established, std::ref(sync_driver),
+                      std::ref(*qsl_publisher), std::placeholders::_1,
                       std::placeholders::_2, std::placeholders::_3,
                       std::placeholders::_4),
             std::bind(&dqvn::node::NodeSyncDriver::on_peer_closed,
                       &sync_driver, std::placeholders::_1,
                       std::placeholders::_2));
         outbound_mgr.set_node_connection_callbacks(
-            std::bind(&dqvn::node::NodeSyncDriver::on_peer_established,
-                      &sync_driver, std::placeholders::_1,
+            std::bind(&on_node_peer_established, std::ref(sync_driver),
+                      std::ref(*qsl_publisher), std::placeholders::_1,
                       std::placeholders::_2, std::placeholders::_3,
                       std::placeholders::_4),
             std::bind(&dqvn::node::NodeSyncDriver::on_peer_closed,
@@ -2871,10 +2971,10 @@ main(int argc, char* argv[])
         // add() fires it with the key in memory and on disk, so the queued
         // submissions can validate against it at once.
         callsign_keys.set_key_added_callback(
-            std::bind(&drain_pending_submissions, std::ref(*node_state),
+            std::bind(&on_callsign_key_added, std::ref(*node_state),
                       std::ref(callsign_keys), std::ref(*submission_store),
                       std::ref(pending_submissions), std::cref(connection_lookup),
-                      std::placeholders::_1));
+                      std::ref(*match_coordinator), std::placeholders::_1));
         Log::info() << "pending submission queue: up to "
                     << dqvn::node::PendingSubmissionQueue::kMaxFrames
                     << " frames, timeout " << pending_submissions.timeout().count()

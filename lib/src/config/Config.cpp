@@ -1277,6 +1277,21 @@ Config::set_node_qsl_state_dir(const std::string& dir)
     document_["node"]["qslStateDir"] = dir;
 }
 
+std::string
+Config::node_qsls_dir() const
+{
+    // The "%%CONFIGDIR%%/qsls" default lives in config-default.jsonc, not here.
+    return resolve_path_setting(document_["node"].value(
+        "qslsDir",
+        default_document()["node"].value("qslsDir", std::string())));
+}
+
+void
+Config::set_node_qsls_dir(const std::string& dir)
+{
+    document_["node"]["qslsDir"] = dir;
+}
+
 int
 Config::node_tree_cache_mib() const
 {
@@ -2292,6 +2307,7 @@ Config::validate() const
     if (!node.contains("submissionsDir") || !node["submissionsDir"].is_string())
         throw std::runtime_error("\"node.submissionsDir\" must be a string");
     require_usable_directory(node, "qslStateDir", "node.qslStateDir");
+    require_usable_directory(node, "qslsDir", "node.qslsDir");
     if (node.contains("comment") && !node["comment"].is_null()
             && !node["comment"].is_string())
         throw std::runtime_error("\"node.comment\" must be a string");
