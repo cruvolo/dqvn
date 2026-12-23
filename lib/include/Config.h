@@ -358,11 +358,13 @@ namespace dqvn::config
         int node_callsign_pub_key_cache_size() const;
         void set_node_callsign_pub_key_cache_size(int count);
 
-        // Seconds a qsoSubmission_v1 naming an unknown callsign signing key is
-        // held in the node's pending queue before the submitting client is
-        // answered ERR_SUBMISSION_UNKNOWN_KEY.  Must be at least 1.
-        int node_pending_submission_timeout_sec() const;
-        void set_node_pending_submission_timeout_sec(int seconds);
+        // Pending message queue bounds (T57a2): at most this many messages
+        // held while waiting for missing key material, each waiting up to
+        // pendingMessageTimeoutSec seconds.  Both must be at least 1.
+        int node_pending_message_max() const;
+        void set_node_pending_message_max(int messages);
+        int node_pending_message_timeout_sec() const;
+        void set_node_pending_message_timeout_sec(int seconds);
 
         // Node comment, with %%CALLSIGN%% not yet expanded.
         std::string node_comment_raw() const;
@@ -475,6 +477,14 @@ namespace dqvn::config
         // Must be at least 1.
         int client_submit_ack_timeout() const;
         void set_client_submit_ack_timeout(int seconds);
+
+        // Pending message queue bounds on the client: at most this many
+        // messages held while waiting for missing key material, each waiting
+        // up to pendingMessageTimeoutSec seconds.  Both must be at least 1.
+        int client_pending_message_max() const;
+        void set_client_pending_message_max(int messages);
+        int client_pending_message_timeout_sec() const;
+        void set_client_pending_message_timeout_sec(int seconds);
 
         // Client comment, with %%CALLSIGN%% not yet expanded.
         std::string client_comment_raw() const;

@@ -1506,17 +1506,31 @@ Config::set_node_callsign_pub_key_cache_size(int count)
 }
 
 int
-Config::node_pending_submission_timeout_sec() const
+Config::node_pending_message_max() const
 {
     return document_["node"].value(
-        "pendingSubmissionTimeoutSec",
-        default_document()["node"].value("pendingSubmissionTimeoutSec", 20));
+        "pendingMessageMax",
+        default_document()["node"].value("pendingMessageMax", 256));
 }
 
 void
-Config::set_node_pending_submission_timeout_sec(int seconds)
+Config::set_node_pending_message_max(int messages)
 {
-    document_["node"]["pendingSubmissionTimeoutSec"] = seconds;
+    document_["node"]["pendingMessageMax"] = messages;
+}
+
+int
+Config::node_pending_message_timeout_sec() const
+{
+    return document_["node"].value(
+        "pendingMessageTimeoutSec",
+        default_document()["node"].value("pendingMessageTimeoutSec", 30));
+}
+
+void
+Config::set_node_pending_message_timeout_sec(int seconds)
+{
+    document_["node"]["pendingMessageTimeoutSec"] = seconds;
 }
 
 std::string
@@ -1833,6 +1847,34 @@ void
 Config::set_client_submit_ack_timeout(int seconds)
 {
     document_["client"]["submitAckTimeout"] = seconds;
+}
+
+int
+Config::client_pending_message_max() const
+{
+    return document_["client"].value(
+        "pendingMessageMax",
+        default_document()["client"].value("pendingMessageMax", 256));
+}
+
+void
+Config::set_client_pending_message_max(int messages)
+{
+    document_["client"]["pendingMessageMax"] = messages;
+}
+
+int
+Config::client_pending_message_timeout_sec() const
+{
+    return document_["client"].value(
+        "pendingMessageTimeoutSec",
+        default_document()["client"].value("pendingMessageTimeoutSec", 30));
+}
+
+void
+Config::set_client_pending_message_timeout_sec(int seconds)
+{
+    document_["client"]["pendingMessageTimeoutSec"] = seconds;
 }
 
 std::string
@@ -2432,8 +2474,11 @@ Config::validate() const
     require_integer_at_least(node, "callsignPubKeyCacheSize", 0,
                              "node.callsignPubKeyCacheSize",
                              "must be a non-negative integer");
-    require_integer_at_least(node, "pendingSubmissionTimeoutSec", 1,
-                             "node.pendingSubmissionTimeoutSec",
+    require_integer_at_least(node, "pendingMessageMax", 1,
+                             "node.pendingMessageMax",
+                             "must be at least 1");
+    require_integer_at_least(node, "pendingMessageTimeoutSec", 1,
+                             "node.pendingMessageTimeoutSec",
                              "must be a positive number of seconds");
 
     const nlohmann::json& client = document_["client"];
@@ -2517,6 +2562,12 @@ Config::validate() const
     // the client give up before a node could answer.
     require_integer_at_least(client, "submitAckTimeout", 1,
                              "client.submitAckTimeout",
+                             "must be a positive number of seconds");
+    require_integer_at_least(client, "pendingMessageMax", 1,
+                             "client.pendingMessageMax",
+                             "must be at least 1");
+    require_integer_at_least(client, "pendingMessageTimeoutSec", 1,
+                             "client.pendingMessageTimeoutSec",
                              "must be a positive number of seconds");
 
     // Identity ids are namespaced by component kind: a node id begins with
