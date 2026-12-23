@@ -63,6 +63,7 @@ all_protocol_errors()
         dqvn::ERR_SUBMISSION_UNKNOWN_KEY,
         dqvn::ERR_SYNC_RANGE_INVALID,
         dqvn::ERR_SYNC_UNAVAILABLE,
+        dqvn::ERR_KEY_UNAVAILABLE,
 
         dqvn::ERR_INTERNAL,
         dqvn::ERR_RATE_LIMITED,
@@ -98,7 +99,7 @@ void
 ProtocolErrorsSuite::testCanonicalMessagesForAllErrors()
 {
     const std::vector<dqvn::ProtocolError>& errors = all_protocol_errors();
-    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(41), errors.size());
+    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(42), errors.size());
 
     for (const dqvn::ProtocolError err : errors) {
         const int num = static_cast<int>(err);

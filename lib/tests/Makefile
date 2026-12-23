@@ -63,7 +63,8 @@ dqvn-lib-test$E_CXXFILES = test_suite_main.cpp test_base64_bytes.cpp test_hash_p
 	test_lru_map.cpp \
 	test_key_cache.cpp \
 	test_callsign_key_store.cpp test_callsign_pub_key_store.cpp \
-	test_message_identity.cpp test_message_outgoing.cpp test_message_signature.cpp \
+	test_message_identity.cpp test_message_key_query.cpp \
+	test_message_outgoing.cpp test_message_signature.cpp \
 	test_established_handler.cpp \
 	test_connection_manager_common.cpp test_connection_manager_connect.cpp \
 	test_connection_manager_handshake.cpp test_connection_manager_session.cpp \

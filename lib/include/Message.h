@@ -82,13 +82,15 @@ namespace dqvn
     // version.
     bool is_valid_msg_id(const std::string& msg_id);
 
-    // True when `msg_type` names a message that is itself a reply.  An
-    // error_v1 answers a request; answering an error_v1 with another error_v1
-    // would let two components trade replies forever, so the established-state
-    // handler consults this on every failure path that would otherwise send an
-    // error_v1 and drops the frame instead (protocol.md, "Error").  goodbye_v1
-    // is not a reply in this sense: it ends a connection rather than answering
-    // a request.
+    // True when `msg_type` names a message that is itself a reply: error_v1
+    // and every `*Resp_v*` message type (nodeDiscoveryResp_v1,
+    // subscribeResp_v1, submissionsSyncResp_v1, keyResp_v1).  Answering a
+    // reply with another error_v1 would let two components trade replies
+    // forever, so the established-state handler consults this on every failure
+    // path that would otherwise send an error_v1 and drops the frame instead
+    // (protocol.md, "Established connection errors").  goodbye_v1 is not a
+    // reply in this sense: it ends a connection rather than answering a
+    // request.
     bool is_reply_message_type(const std::string& msg_type);
 
     // Abstract base for every message payload type.  Subclasses implement
@@ -700,6 +702,62 @@ namespace dqvn
         std::string raw_qsl_json;
     };
 
+    // keyReq_v1: request for one public key by id or fingerprint.  Semantics:
+    // source route.  Sent by a client or node when a received message names a
+    // key it does not have cached.  The destination is the origin of that
+    // message, reached by reversing the message's seenBy; it may answer for a
+    // third-party key it has cached as well as its own key.
+    class KeyReqPayload : public MsgPayload
+    {
+    public:
+        std::string msg_type() const override { return "keyReq_v1"; }
+        MessageSemantics semantics() const override { return MessageSemantics::source_route; }
+        std::unique_ptr<MsgPayload> clone() const override
+        { return std::make_unique<KeyReqPayload>(*this); }
+
+        nlohmann::json to_json() const override;
+        void from_json(const nlohmann::json& j) override;
+        std::string validate() const override;
+
+        // One of "node", "client", "callsign".  Callsign signing keys have no
+        // component id, so only type=callsign forbids reqId.
+        std::string type;
+        // Exactly one of reqFingerprint and reqId is present and non-empty.
+        // The fingerprint is the usual wire form (URL-safe base64 of the
+        // 32-byte SHA-256 digest).
+        std::string reqFingerprint;
+        std::string reqId;
+    };
+
+    // keyResp_v1: answer to a keyReq_v1 with a public key, or the requester is
+    // sent an error_v1 with ERR_KEY_UNAVAILABLE.  Semantics: source route.
+    class KeyRespPayload : public MsgPayload
+    {
+    public:
+        std::string msg_type() const override { return "keyResp_v1"; }
+        MessageSemantics semantics() const override { return MessageSemantics::source_route; }
+        std::unique_ptr<MsgPayload> clone() const override
+        { return std::make_unique<KeyRespPayload>(*this); }
+
+        nlohmann::json to_json() const override;
+        void from_json(const nlohmann::json& j) override;
+        std::string validate() const override;
+
+        // The msgId of the keyReq_v1 frame this answers.
+        std::string inResponseTo;
+        // Echo of the request's type: "node", "client" or "callsign".
+        std::string type;
+        // Required, and the wire fingerprint of publicKey.  It is always known
+        // once the key is known, so every valid response carries it.
+        std::string fingerprint;
+        // Populated when known.  Required when the request was by id; absent
+        // for a callsign response because callsign keys have no component id.
+        std::string id;
+        // The public key as a SubjectPublicKeyInfo PEM string.  Ed25519 is
+        // the only identity algorithm; RSA is refused.
+        std::string publicKey;
+    };
+
     // A complete message (header + payload) ready for serialization onto the
     // wire, or deserialized from a wire-format frame.  Outgoing messages are
     // constructed with a payload, a ComponentState (for src, seenBy, and
@@ -729,8 +787,9 @@ namespace dqvn
         // (signing).  The default dest ("*") means broadcast.  `sourceRoute`,
         // when given, names the remaining hops next hop first and must end at
         // `dest`; it is meaningful only for a payload whose semantics are
-        // source_route (error_v1, qsoSubmissionAck_v1), and validation refuses
-        // a route on any other semantics.  The ttl is the multihop budget
+        // source_route (error_v1, qsoSubmissionAck_v1, keyReq_v1,
+        // keyResp_v1), and validation refuses a route on any other semantics.
+        // The ttl is the multihop budget
         // (kMultihopTtl); a route longer than that budget cannot be sent, and
         // the sending connection drops it with a warning rather than putting it
         // on the wire.

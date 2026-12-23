@@ -325,12 +325,13 @@ EstablishedMessageHandler::send_routed_application_error(
     int error_num,
     const std::string& error_msg)
 {
-    // An error_v1 is never answered with an error_v1, however it failed.
+    // A reply (error_v1 or any *Resp_v* type) is never answered with an
+    // error_v1, however it failed.
     if (is_reply_message_type(received.header().msgType)) {
         Log::warn() << context_ << ": not answering "
                     << received.header().msgType << " "
                     << received.header().msgId << " with error " << error_num
-                    << ": an error_v1 is never answered with an error_v1";
+                    << ": a reply is never answered with an error_v1";
         return false;
     }
 
@@ -350,8 +351,9 @@ EstablishedMessageHandler::reply_error(const std::string& offending_type,
                                        int error_num,
                                        const std::string& error_msg)
 {
-    // An error_v1 is itself a reply, and answering a reply with another reply
-    // would let two components trade error_v1s forever.  The rule is applied
+    // error_v1 and every *Resp_v* type is a reply, and answering a reply with
+    // another reply would let two components trade error_v1s forever.  The
+    // rule is applied
     // here, in one place, so every failure path obeys it (task 7).  The
     // failure is still logged, at the call site, with full detail.
     if (is_reply_message_type(offending_type)) {
@@ -874,8 +876,8 @@ EstablishedMessageHandler::handle_error(const Message& msg)
     // by dispatch() before reaching here; one whose dest is this component has
     // reached its final recipient.  It is logged here and handed on to the
     // application message handler by deliver_application(), which owns what a
-    // refusal means to this component.  Nothing is answered: an error_v1 is
-    // never answered with an error_v1.
+    // refusal means to this component.  Nothing is answered: a reply is never
+    // answered with an error_v1.
     return FrameDisposition::keep_open;
 }
 
@@ -1020,14 +1022,14 @@ EstablishedMessageHandler::send_routed_error(const Message& prepared,
     // The routed form of send_error_v1(): a source-routed error_v1 addressed
     // to the originator of the refused frame, with the route reversed from
     // seenBy and inResponseTo naming the refused msgId.
-    // An error_v1 is never answered with an error_v1, however it failed
-    // (protocol.md, "Established connection errors").  That applies to an
-    // error_v1 this component cannot forward too: the failure is logged and the
-    // frame dropped.
+    // A reply (error_v1 or any *Resp_v* type) is never answered with an
+    // error_v1, however it failed (protocol.md, "Established connection
+    // errors").  That applies to a reply this component cannot forward too:
+    // the failure is logged and the frame dropped.
     if (is_reply_message_type(prepared.header().msgType)) {
         Log::warn() << context_ << ": not answering " << prepared.header().msgType
                     << " " << prepared.header().msgId << " with error " << error_num
-                    << ": an error_v1 is never answered with an error_v1";
+                    << ": a reply is never answered with an error_v1";
         return false;
     }
 

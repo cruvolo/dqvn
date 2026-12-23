@@ -1257,9 +1257,10 @@ DispatchPolicySuite::testPingIsAnsweredWithPong()
 void
 DispatchPolicySuite::testKnownTypeInWrongContextIsUnexpected()
 {
-    // A type the connection does not handle (a discovery response arriving at
-    // a component with no handler for it) is ERR_UNEXPECTED_MSG_TYPE (206),
-    // and the link is kept (task 12).
+    // A reply the connection does not handle (a discovery response arriving
+    // at a component with no handler for it) is refused, the link is kept
+    // (task 12), and no error_v1 is sent back: all *Resp_v* types are replies
+    // and a reply is never answered with an error_v1.
     Peer peer(kPeerClientId);
     FakeHost host(kLocalNodeId, kPeerClientId);
     host.start(peer.pem());
@@ -1269,9 +1270,7 @@ DispatchPolicySuite::testKnownTypeInWrongContextIsUnexpected()
                                            kLocalNodeId));
 
     CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
-    CPPUNIT_ASSERT_EQUAL(static_cast<std::size_t>(1), host.errors.size());
-    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_UNEXPECTED_MSG_TYPE),
-                         host.errors[0].error_num);
+    CPPUNIT_ASSERT(host.errors.empty());
     CPPUNIT_ASSERT(host.goodbyes.empty());
 }
 
@@ -1764,7 +1763,8 @@ const char* const kSyncRespRule =
 // refusal keeps the link is exactly what lets the next frame arrive at all.
 void
 assert_by_kind_refusal(FakeHost& host, const std::string& frame,
-                       const std::string& rule)
+                       const std::string& rule,
+                       bool expect_error = true)
 {
     const std::size_t errors_before = host.errors.size();
     const std::size_t goodbyes_before = host.goodbyes.size();
@@ -1773,10 +1773,16 @@ assert_by_kind_refusal(FakeHost& host, const std::string& frame,
 
     CPPUNIT_ASSERT_EQUAL(FrameDisposition::keep_open, host.feed(frame));
 
-    CPPUNIT_ASSERT_EQUAL(errors_before + 1, host.errors.size());
-    CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_UNEXPECTED_MSG_TYPE),
-                         host.errors[errors_before].error_num);
-    CPPUNIT_ASSERT_EQUAL(rule, host.errors[errors_before].error_msg);
+    if (expect_error) {
+        CPPUNIT_ASSERT_EQUAL(errors_before + 1, host.errors.size());
+        CPPUNIT_ASSERT_EQUAL(static_cast<int>(dqvn::ERR_UNEXPECTED_MSG_TYPE),
+                             host.errors[errors_before].error_num);
+        CPPUNIT_ASSERT_EQUAL(rule, host.errors[errors_before].error_msg);
+    } else {
+        // A *Resp_v* type is a reply, and a reply is never answered with an
+        // error_v1 even when the connection refuses it.
+        CPPUNIT_ASSERT_EQUAL(errors_before, host.errors.size());
+    }
     CPPUNIT_ASSERT_EQUAL(goodbyes_before, host.goodbyes.size());
     CPPUNIT_ASSERT_EQUAL(delivered_before, host.delivered_types.size());
     CPPUNIT_ASSERT_EQUAL(relayed_before, host.relayed.size());
@@ -1861,7 +1867,7 @@ ByKindPolicySuite::testNodeToNodeRefusesTheSubscribePair()
     assert_by_kind_refusal(host, subscribe_req_frame(peer, kLocalNodeId),
                            kSubscribeReqRule);
     assert_by_kind_refusal(host, subscribe_resp_frame(peer, kLocalNodeId),
-                           kSubscribeRespRule);
+                           kSubscribeRespRule, false);
 }
 
 void
@@ -1879,7 +1885,7 @@ ByKindPolicySuite::testANodeCarriesSubscribeReqAndRefusesSubscribeResp()
     assert_by_kind_delivery(host, subscribe_req_frame(peer, kLocalNodeId),
                             "subscribeReq_v1");
     assert_by_kind_refusal(host, subscribe_resp_frame(peer, kLocalNodeId),
-                           kSubscribeRespRule);
+                           kSubscribeRespRule, false);
 }
 
 void
@@ -1914,7 +1920,8 @@ ByKindPolicySuite::testANodeRefusesTheSyncPair()
     host.install_application_handler();
 
     assert_by_kind_refusal(host, sync_req_frame(peer, kLocalNodeId), kSyncReqRule);
-    assert_by_kind_refusal(host, sync_resp_frame(peer, kLocalNodeId), kSyncRespRule);
+    assert_by_kind_refusal(host, sync_resp_frame(peer, kLocalNodeId), kSyncRespRule,
+                           false);
 }
 
 void
@@ -1930,7 +1937,8 @@ ByKindPolicySuite::testAClientRefusesTheSyncPair()
     host.install_application_handler();
 
     assert_by_kind_refusal(host, sync_req_frame(peer, kLocalClientId), kSyncReqRule);
-    assert_by_kind_refusal(host, sync_resp_frame(peer, kLocalClientId), kSyncRespRule);
+    assert_by_kind_refusal(host, sync_resp_frame(peer, kLocalClientId), kSyncRespRule,
+                           false);
 }
 
 void

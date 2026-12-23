@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -160,8 +161,23 @@ is_valid_msg_id(const std::string& msg_id)
 bool
 is_reply_message_type(const std::string& msg_type)
 {
-    // Only error_v1 answers a request; see the declaration in Message.h.
-    return msg_type == "error_v1";
+    // error_v1 and every `*Resp_v*` message type answer a request; see the
+    // declaration in Message.h.
+    if (msg_type == "error_v1")
+        return true;
+    const std::string marker = "Resp_v";
+    const std::size_t pos = msg_type.find(marker);
+    if (pos == std::string::npos || pos == 0)
+        return false;
+    const std::size_t version_pos = pos + marker.size();
+    if (version_pos >= msg_type.size())
+        return false;
+    for (std::size_t i = version_pos; i < msg_type.size(); ++i) {
+        const char c = msg_type[i];
+        if (c < '0' || c > '9')
+            return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -673,11 +689,13 @@ invalid_msg_id_detail(const std::string& value)
 //
 // Returns an empty string when the pair is consistent.
 std::string
-invalid_public_key_pair_detail(const char* msg_type,
-                               const std::string& pem,
-                               const std::string& fingerprint)
+invalid_public_key_fingerprint_detail(const char* msg_type,
+                                      const char* key_field,
+                                      const char* fingerprint_field,
+                                      const std::string& pem,
+                                      const std::string& fingerprint)
 {
-    const std::string field = std::string(msg_type) + ": publicKey";
+    const std::string field = std::string(msg_type) + ": " + key_field;
     if (pem.empty())
         return field + " is empty";
     const std::string rule = " (Ed25519 is the only identity algorithm; RSA is "
@@ -692,20 +710,31 @@ invalid_public_key_pair_detail(const char* msg_type,
         return field + " is not a valid Ed25519 public key PEM" + rule
                + "the key is a " + key->algorithm() + " key";
 
-    const std::string fp_field = std::string(msg_type) + ": publicKeyFingerprint";
+    const std::string fp_field =
+        std::string(msg_type) + ": " + fingerprint_field;
     if (fingerprint.empty())
         return fp_field + " is empty";
     std::string computed;
     try {
         computed = key->fingerprint_wire();
     } catch (const std::exception& e) {
-        return fp_field + " cannot be computed from the publicKey: " + e.what();
+        return fp_field + " cannot be computed from the " + key_field + ": "
+               + e.what();
     }
     if (computed != fingerprint)
         return fp_field + " \"" + render_untrusted(fingerprint)
-               + "\" does not match the publicKey (its fingerprint is \""
+               + "\" does not match the " + key_field + " (its fingerprint is \""
                + render_untrusted(computed) + "\")";
     return "";
+}
+
+std::string
+invalid_public_key_pair_detail(const char* msg_type,
+                               const std::string& pem,
+                               const std::string& fingerprint)
+{
+    return invalid_public_key_fingerprint_detail(
+        msg_type, "publicKey", "publicKeyFingerprint", pem, fingerprint);
 }
 
 // The detail for a wire `publicKeyFingerprint` field that is not a usable key
@@ -730,6 +759,38 @@ invalid_fingerprint_detail(const char* msg_type,
         return label + " is not a valid key fingerprint: " + e.what();
     }
     return "";
+}
+
+// Reject every field not named in `allowed`.  The key query payloads are
+// closed: an extra field has no meaning and must not be ignored, because a
+// sender and receiver that disagree about the field set can act on different
+// data.  Returns the rejection detail or "" when every field is allowed.
+std::string
+unknown_payload_field_detail(const char* msg_type,
+                             const nlohmann::json& j,
+                             std::initializer_list<const char*> allowed)
+{
+    for (auto it = j.begin(); it != j.end(); ++it) {
+        bool known = false;
+        for (const char* name : allowed) {
+            if (it.key() == name) {
+                known = true;
+                break;
+            }
+        }
+        if (!known) {
+            return std::string(msg_type) + ": unknown field \""
+                   + render_untrusted(it.key()) + "\"";
+        }
+    }
+    return "";
+}
+
+// True for the three key types keyReq_v1/keyResp_v1 carry.
+bool
+is_key_type_token(const std::string& type)
+{
+    return type == "node" || type == "client" || type == "callsign";
 }
 
 // The three field checks the networkParams structure rule is built from.  Each
@@ -2524,6 +2585,151 @@ QslPayload::validate() const
 }
 
 // ---------------------------------------------------------------------------
+// KeyReqPayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+KeyReqPayload::to_json() const
+{
+    nlohmann::json j;
+    j["type"] = type;
+    if (!reqFingerprint.empty())
+        j["reqFingerprint"] = reqFingerprint;
+    if (!reqId.empty())
+        j["reqId"] = reqId;
+    return j;
+}
+
+void
+KeyReqPayload::from_json(const nlohmann::json& j)
+{
+    const std::string unknown = unknown_payload_field_detail(
+        "keyReq_v1", j, {"type", "reqFingerprint", "reqId"});
+    if (!unknown.empty())
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, unknown);
+    try {
+        type = j.at("type").get<std::string>();
+        reqFingerprint = opt_string(j, "reqFingerprint");
+        reqId = opt_string(j, "reqId");
+    } catch (const ProtocolException&) {
+        throw;
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(
+            ERR_BAD_FIELD, std::string("keyReq_v1 payload bad field: ") + e.what());
+    } catch (const nlohmann::json::exception& e) {
+        throw ProtocolException(
+            ERR_BAD_PAYLOAD_JSON, std::string("keyReq_v1 payload: ") + e.what());
+    }
+}
+
+std::string
+KeyReqPayload::validate() const
+{
+    const char* const msg_type = "keyReq_v1";
+    if (!is_key_type_token(type)) {
+        return std::string(msg_type) + ": type \"" + render_untrusted(type)
+               + "\" is not node, client or callsign";
+    }
+    if (reqFingerprint.empty() == reqId.empty()) {
+        return std::string(msg_type)
+               + ": exactly one of reqFingerprint or reqId must be present and non-empty";
+    }
+    if (type == "callsign") {
+        if (!reqId.empty()) {
+            return std::string(msg_type)
+                   + ": a callsign key must be requested by reqFingerprint, not reqId";
+        }
+        return invalid_fingerprint_detail(msg_type, "reqFingerprint", reqFingerprint);
+    }
+    if (!reqId.empty()) {
+        if (type == "node" && !is_valid_node_id(reqId)) {
+            return std::string(msg_type) + ": reqId \"" + render_untrusted(reqId)
+                   + "\" is not a valid node id (\"N_\" then 1-32 alphanumeric characters)";
+        }
+        if (type == "client" && !is_valid_client_id(reqId)) {
+            return std::string(msg_type) + ": reqId \"" + render_untrusted(reqId)
+                   + "\" is not a valid client id (\"C_\" then 1-32 alphanumeric characters)";
+        }
+        return "";
+    }
+    return invalid_fingerprint_detail(msg_type, "reqFingerprint", reqFingerprint);
+}
+
+// ---------------------------------------------------------------------------
+// KeyRespPayload
+// ---------------------------------------------------------------------------
+
+nlohmann::json
+KeyRespPayload::to_json() const
+{
+    nlohmann::json j;
+    j["inResponseTo"] = inResponseTo;
+    j["type"] = type;
+    if (!fingerprint.empty())
+        j["fingerprint"] = fingerprint;
+    if (!id.empty())
+        j["id"] = id;
+    j["publicKey"] = publicKey;
+    return j;
+}
+
+void
+KeyRespPayload::from_json(const nlohmann::json& j)
+{
+    const std::string unknown = unknown_payload_field_detail(
+        "keyResp_v1",
+        j,
+        {"inResponseTo", "type", "fingerprint", "id", "publicKey"});
+    if (!unknown.empty())
+        throw ProtocolException(ERR_BAD_PAYLOAD_JSON, unknown);
+    try {
+        inResponseTo = j.at("inResponseTo").get<std::string>();
+        type = j.at("type").get<std::string>();
+        fingerprint = opt_string(j, "fingerprint");
+        id = opt_string(j, "id");
+        publicKey = j.at("publicKey").get<std::string>();
+    } catch (const ProtocolException&) {
+        throw;
+    } catch (const nlohmann::json::type_error& e) {
+        throw ProtocolException(
+            ERR_BAD_FIELD, std::string("keyResp_v1 payload bad field: ") + e.what());
+    } catch (const nlohmann::json::exception& e) {
+        throw ProtocolException(
+            ERR_BAD_PAYLOAD_JSON, std::string("keyResp_v1 payload: ") + e.what());
+    }
+}
+
+std::string
+KeyRespPayload::validate() const
+{
+    const char* const msg_type = "keyResp_v1";
+    if (inResponseTo.empty())
+        return std::string(msg_type) + ": inResponseTo is empty";
+    if (!is_valid_msg_id(inResponseTo)) {
+        return std::string(msg_type) + ": inResponseTo \""
+               + render_untrusted(inResponseTo) + "\" is not a valid message id";
+    }
+    if (!is_key_type_token(type)) {
+        return std::string(msg_type) + ": type \"" + render_untrusted(type)
+               + "\" is not node, client or callsign";
+    }
+    if (type == "callsign" && !id.empty()) {
+        return std::string(msg_type)
+               + ": a callsign key response must not carry id";
+    }
+    if (type == "node" && !id.empty() && !is_valid_node_id(id)) {
+        return std::string(msg_type) + ": id \"" + render_untrusted(id)
+               + "\" is not a valid node id (\"N_\" then 1-32 alphanumeric characters)";
+    }
+    if (type == "client" && !id.empty() && !is_valid_client_id(id)) {
+        return std::string(msg_type) + ": id \"" + render_untrusted(id)
+               + "\" is not a valid client id (\"C_\" then 1-32 alphanumeric characters)";
+    }
+    return invalid_public_key_fingerprint_detail(
+        msg_type, "publicKey", "fingerprint", publicKey, fingerprint);
+}
+
+// ---------------------------------------------------------------------------
 // Payload factory
 // ---------------------------------------------------------------------------
 
@@ -2567,6 +2773,10 @@ payload_factory(const std::string& msg_type)
         return std::make_unique<SubmissionsSyncRespPayload>();
     if (msg_type == "qsl_v1")
         return std::make_unique<QslPayload>();
+    if (msg_type == "keyReq_v1")
+        return std::make_unique<KeyReqPayload>();
+    if (msg_type == "keyResp_v1")
+        return std::make_unique<KeyRespPayload>();
     throw ProtocolException(ERR_UNKNOWN_MSG_TYPE, std::string("unknown msgType \"") + msg_type + "\"");
 }
 
@@ -3149,6 +3359,17 @@ Message::validate_dest_and_route(const std::string& local_id, bool receiving) co
         throw ProtocolException(ERR_ROUTE_INVALID,
                                 "a source-routed " + payload_->msg_type()
                                     + " message must carry sourceRoute as an array, not null");
+    }
+
+    // The key query messages always travel along a route (protocol.md: an
+    // empty sourceRoute is not legal for keyReq_v1/keyResp_v1), even though a
+    // generic source-routed frame may reach its final recipient with an empty
+    // route.
+    if ((payload_->msg_type() == "keyReq_v1" || payload_->msg_type() == "keyResp_v1")
+        && header_.sourceRoute.empty()) {
+        throw ProtocolException(ERR_ROUTE_INVALID,
+                                "a source-routed " + payload_->msg_type()
+                                    + " message must carry a non-empty sourceRoute");
     }
 
     if (!header_.sourceRoute.empty()) {

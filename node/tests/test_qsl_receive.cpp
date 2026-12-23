@@ -194,6 +194,22 @@ join_node_peer(TcpClient& peer,
     return node_id;
 }
 
+std::optional<dqvn::QslRecord>
+wait_for_stored_qsl(const dqvn::QslRecordStore& store,
+                    const std::string& qsl_record_id)
+{
+    // The connection relays a broadcast before the node's application handler
+    // stores it, so the observer can receive the relayed frame before the
+    // record file exists.  Poll briefly rather than racing the handler.
+    std::optional<dqvn::QslRecord> record;
+    for (int i = 0; i < 100 && !record; ++i) {
+        record = store.load(qsl_record_id);
+        if (!record)
+            dqvn_test::sleep_ms(20);
+    }
+    return record;
+}
+
 std::optional<std::string>
 wait_for_qsl_v1(TcpClient& peer, int timeout_ms)
 {
@@ -621,7 +637,7 @@ NodeQslReceiveSuite::testReceiveRelayMergeAndDedup()
 
     const dqvn::QslRecordStore store(home.path() + "/qsls");
     const dqvn::QslRecordId id = dqvn::qsl_record_id(body);
-    const std::optional<dqvn::QslRecord> stored = store.load(id.hex);
+    const std::optional<dqvn::QslRecord> stored = wait_for_stored_qsl(store, id.hex);
     CPPUNIT_ASSERT(stored.has_value());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored->signedBy.size());
     CPPUNIT_ASSERT_EQUAL(std::string("N_peersender1"),
@@ -702,9 +718,11 @@ NodeQslReceiveSuite::testInvalidDroppedAndUnknownKeyPending()
                      make_payload(body, raw, {{"N_unknown1", unknown_key}}));
     const std::optional<std::string> relayed = wait_for_qsl_v1(observer, 5000);
     CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), relayed.has_value());
-    const dqvn::QslRecord stored = *store.load(dqvn::qsl_record_id(body).hex);
-    CPPUNIT_ASSERT(stored.signedBy.empty());
-    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.pendingSignedBy.size());
+    const std::optional<dqvn::QslRecord> stored =
+        wait_for_stored_qsl(store, dqvn::qsl_record_id(body).hex);
+    CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), stored.has_value());
+    CPPUNIT_ASSERT(stored->signedBy.empty());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored->pendingSignedBy.size());
     proc.stop();
 }
 
