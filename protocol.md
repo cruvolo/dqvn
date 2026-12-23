@@ -228,8 +228,9 @@ consistent with it.  The rules apply to a frame a component receives and to one 
   `ERR_ID_INVALID`, and one must not be sent with `dest` `*`.  The one exception is a hello: a listening node
   sends its hello on accept before it has read the peer's hello, so it does not know the peer's id yet and
   uses `*`.
-* **Source route** (`error_v1`, `qsoSubmissionAck_v1`): `dest` names the final recipient, which may be a node
-  or a client, and must not be `*`.  When `sourceRoute` is non-empty:
+* **Source route** (`error_v1`, `qsoSubmissionAck_v1`, `keyReq_v1`, `keyResp_v1`): `dest` names the final
+  recipient, which may be a node or a client, and must not be `*`.  A `keyReq_v1` or `keyResp_v1` must carry a
+  non-empty `sourceRoute`.  When `sourceRoute` is non-empty:
   * the first entry is the current hop, the following entries are the remaining hops in order, and the last
     entry must equal `dest`;
   * no id may appear more than once.  A repeat is a loop;
@@ -256,8 +257,9 @@ consistent with it.  The rules apply to a frame a component receives and to one 
   `error_v1` with `ERR_ROUTE_UNAVAIL` (116) along the return route described under "Established connection
   errors".  When the `ttl` cannot pay for the remaining route -- including when a relay clamps an oversized
   `ttl` to its configured maximum -- the frame is not forwarded, and the originator is sent an `error_v1` with
-  `ERR_TTL_INVALID` (101) the same way.  A refused `error_v1` is never answered with another `error_v1`; when
-  no return route can be built the failure is logged at error level and nothing is sent.
+  `ERR_TTL_INVALID` (101) the same way.  A refused reply (`error_v1` or any `*Resp_v*` type) is never answered
+  with another `error_v1`; when no return route can be built the failure is logged at error level and nothing
+  is sent.
 
   A `sourceRoute` present on any other routing semantic is `ERR_ROUTE_INVALID`.  A route originates with the
   sender and is never added, extended, or replaced by a relay.
@@ -568,11 +570,12 @@ depends only on the class of failure, never on which end happened to dial:
 * **An internal error while handling** (a key that cannot be loaded, an
   unexpected exception): send an `error_v1` with `ERR_INTERNAL` and keep the
   connection unless its state is no longer usable.
-* **An `error_v1` is never answered with an `error_v1`**, however it failed.
-  An error is itself a reply, and answering a reply with a reply would let two
-  components trade `error_v1`s forever.  The failure is logged and the frame is
-  dropped; the connection policy above still applies (so an `error_v1` whose
-  signature is bad still closes the connection, but without an error reply).
+* **A reply is never answered with an `error_v1`**, however it failed: this
+  covers `error_v1` and every `*Resp_v*` message type.  A reply is itself an
+  answer, and answering a reply with another reply would let two components
+  trade `error_v1`s forever.  The failure is logged and the frame is dropped;
+  the connection policy above still applies (so a reply whose signature is bad
+  still closes the connection, but without an error reply).
 
 A message that has already visited this component (`seenBy` names the local id)
 is a routing loop: it is dropped, and its `msgId`/`nonce` are *not* recorded, so
@@ -1235,6 +1238,8 @@ Semantics: source routed.
 
 Sent by client or node to respond to a `keyReq_v1` message.  Both the source
 and the destination may be a client or node.
+
+Empty sourceRoute is not legal.
 
 The `fingerprint` and `id` fields will be populated to the extent of what is
 known by the sender.  At minimum, the fields will mirror the request in

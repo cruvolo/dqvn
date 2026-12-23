@@ -1258,9 +1258,55 @@ See [protocol.md](protocol.md).
      signing.  It just adds delivery out to a packet interface.
    * KISS port
    * AGWPE port
-   * Data2G support
+   * Data2G/Vara/Mercury support
  * Browser-based client
    * Webassembly (wasm) for fast client-side hashing?
    * Websocket for connection to nodes?  Or just a stub client like packet?
  * Cross-band, cross-mode or via satellite
-
+ * Localization: Spanish, Japanese, German, Italian, Russian, Chinese, Portuguese, Ukrainian, Korean
+   * Counts in lotw csv:
+     * Spanish:
+       * EA:  8411
+       * XE:   720
+       * TG:    76
+       * HR:   104
+       * YS:    55
+       * YN:    65
+       * TI:   259
+       * HP:   161
+       * CM:   428
+       * HI:   202
+       * KP4:  715
+       * LU:  2004
+       * CP:    21
+       * CE:   766
+       * HK:   633
+       * HC:   197
+       * ZP:    73
+       * OA:   127
+       * CX:   221
+       * YV:   879
+       * 3C:    20
+       * +++: 16137
+     * Japanese:
+       * JA: 11665
+     * German:
+       * DL:  9633
+       * OE:  1405
+       * +++: 11038
+     * Italian:
+       * I:   8262
+     * Russian:
+       * UA:  7538
+     * Chinese:
+       * BY:  5579
+       * BV:   235
+       * +++: 5814
+     * Portuguese:
+       * PY:  4073
+       * CT:  1644
+       * +++: 5717
+     * Ukrainian:
+       * UR:  2178
+     * Korean:
+       * HL:   617

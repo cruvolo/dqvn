@@ -83,8 +83,8 @@
 
     I'm not sure this is necessary.
 
-[ ] consider post-quantum cryptography algorithms -- see
-    [post-quantum-crypto.md](post-quantum-crypto.md).
+[ ] consider post-quantum cryptography algorithms and curve P384 -- see
+    [post-quantum-crypto.md](post-quantum-crypto.md) and [p384-migration.md](p384-migration.md).
 
 [x] command line tool to send events and signals, in node/src/dqvn-node-remote/
 [x] verify that all remote input data from the network is sanitized before it hits the logs, console,
