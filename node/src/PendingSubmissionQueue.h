@@ -56,7 +56,7 @@ struct QueuedSubmission
 // fingerprint.  A cap evicts entries (telling each evicted originator
 // ERR_SUBMISSION_UNKNOWN_KEY), and a single frame larger than the per-fingerprint
 // or overall byte bound is rejected outright.  Each entry also has a deadline
-// of the configured pendingSubmissionTimeoutSec; the timer answers an expired
+// of the configured pendingMessageTimeoutSec; the timer answers an expired
 // entry with ERR_SUBMISSION_UNKNOWN_KEY and drops it, so a key that never
 // arrives does not hold a connection's submission forever.
 //

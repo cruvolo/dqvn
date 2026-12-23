@@ -212,7 +212,7 @@ write_qsl_config(const TempConfigHome& home)
     config["node"] = {
         {"advertiseAddr", nlohmann::json::array({"203.0.113.9:16230"})},
         {"storeMinFreeMiB", 0},
-        {"pendingSubmissionTimeoutSec", 60},
+        {"pendingMessageTimeoutSec", 60},
         {"submissionsDir", home.path() + "/submissions"},
         {"qslStateDir", home.path() + "/qsl-state"},
         {"qslsDir", home.path() + "/qsls"},

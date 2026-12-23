@@ -68,7 +68,7 @@ namespace
         config["network"] = "test";
         config["node"] = {
             {"advertiseAddr", nlohmann::json::array({"203.0.113.9:16230"})},
-            {"pendingSubmissionTimeoutSec", timeout_sec},
+            {"pendingMessageTimeoutSec", timeout_sec},
         };
         config["networks"] = nlohmann::json::array({test_network_params()});
         write_file(config_path, config.dump(2) + "\n");
@@ -89,7 +89,7 @@ namespace
         config["network"] = "test";
         config["node"] = {
             {"advertiseAddr", nlohmann::json::array({"203.0.113.9:16230"})},
-            {"pendingSubmissionTimeoutSec", timeout_sec},
+            {"pendingMessageTimeoutSec", timeout_sec},
             {"storeMinFreeMiB", 0},
             {"submissionsDir", home.path() + "/submissions"},
         };

@@ -3015,7 +3015,7 @@ main(int argc, char* argv[])
         connection_lookup.server = &server;
         connection_lookup.outbound = &outbound_mgr;
         dqvn::node::PendingSubmissionQueue pending_submissions(
-            io, std::chrono::seconds(cfg.node_pending_submission_timeout_sec()),
+            io, std::chrono::seconds(cfg.node_pending_message_timeout_sec()),
             std::bind(&notify_expired_queued_submission, std::ref(*node_state),
                       std::cref(connection_lookup), std::placeholders::_1,
                       std::placeholders::_2));
