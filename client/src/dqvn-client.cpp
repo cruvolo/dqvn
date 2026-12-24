@@ -24,6 +24,7 @@
 #include <vector>
 
 #include <CallsignKeyStore.h>
+#include <ClientCache.h>
 #include <Config.h>
 #include <ComponentState.h>
 #include <IrcClient.h>
@@ -43,6 +44,7 @@
 #include <Log.h>
 #include <nlohmann/json.hpp>
 
+#include "ClientKeyRuntime.h"
 #include "client_version.h"
 
 namespace po = boost::program_options;
@@ -74,6 +76,23 @@ test_timed_wait_override(const char* variable,
     if (value <= 0)
         return fallback;
     return std::chrono::milliseconds(value);
+}
+
+// Open the client's callsign signing key store for answering keyReq_v1
+// requests.  A failure here leaves the key query responder without callsign
+// keys rather than stopping a command that does not otherwise need them.
+std::unique_ptr<dqvn::CallsignKeyStore>
+open_key_query_callsign_store(const dqvn::config::Config& cfg,
+                              const std::string& command)
+{
+    try {
+        return std::make_unique<dqvn::CallsignKeyStore>(
+            cfg.client_callsign_key_dir());
+    } catch (const std::exception& e) {
+        Log::warn() << command << ": callsign key store unavailable for key "
+                       "queries: " << e.what();
+        return nullptr;
+    }
 }
 
 // The options accepted before the command word.  Parsing is intentionally
@@ -426,6 +445,7 @@ list_callsign_keys(const dqvn::CallsignKeyStore& store)
 // just made.  The key store's directory comes from client.callsignKeyDir.
 bool send_callsign_key(const po::variables_map& vm,
                        dqvn::PeerCache& peer_cache,
+                       dqvn::ClientCache& client_cache,
                        const dqvn::config::Config& cfg,
                        const dqvn::config::Network& network,
                        const dqvn::crypto::KeyPair& keypair,
@@ -434,6 +454,7 @@ bool send_callsign_key(const po::variables_map& vm,
 int
 callsign_key_command(const po::variables_map& vm,
                      dqvn::PeerCache& peer_cache,
+                     dqvn::ClientCache& client_cache,
                      const dqvn::config::Config& cfg,
                      const std::optional<dqvn::config::Network>& active)
 {
@@ -514,7 +535,7 @@ callsign_key_command(const po::variables_map& vm,
                 throw std::invalid_argument(
                     "client.initialTtlMultihop must be at least 1 to send the callsign "
                     "signing key");
-            if (!send_callsign_key(vm, peer_cache, cfg, *active, *key, ttl))
+            if (!send_callsign_key(vm, peer_cache, client_cache, cfg, *active, *key, ttl))
                 return EXIT_FAILURE;
             if (!generate)
                 print_callsign_key_record(normalized, path, key->fingerprint_wire());
@@ -677,6 +698,7 @@ struct SubmissionRecordContext
 // the peer-discovery helpers it uses.
 bool send_submissions(const po::variables_map& vm,
                       dqvn::PeerCache& peer_cache,
+                      dqvn::ClientCache& client_cache,
                       const dqvn::config::Config& cfg,
                       const dqvn::config::Network& network,
                       const dqvn::crypto::KeyPair& keypair,
@@ -688,6 +710,7 @@ bool send_submissions(const po::variables_map& vm,
 int
 submission_command(const po::variables_map& vm,
                    dqvn::PeerCache& peer_cache,
+                   dqvn::ClientCache& client_cache,
                    const dqvn::config::Config& cfg,
                    const std::optional<dqvn::config::Network>& active)
 {
@@ -1011,7 +1034,8 @@ submission_command(const po::variables_map& vm,
         // The frames go to a node: the key message first, then the submissions
         // that name it by fingerprint (protocol.md, "Callsign signing key
         // distribution").
-        if (!send_submissions(vm, peer_cache, cfg, *active, *keypair, submissions, ttl,
+        if (!send_submissions(vm, peer_cache, client_cache, cfg, *active,
+                              *keypair, submissions, ttl,
                               ack_timeout_seconds, record_ctx))
             return EXIT_FAILURE;
         if (record_ctx.failed) {
@@ -1757,6 +1781,17 @@ SubmissionRun::on_disconnect(const std::string& reason)
         failure_ = "connection ended: " + reason;
 }
 
+// The client connection ended during a submission run: discard any pending
+// key queries and tell the run, so its wait state is cleaned up too.
+void
+on_submission_disconnect(dqvn_client::ClientKeyRuntime& key_runtime,
+                         SubmissionRun& run,
+                         const std::string& reason)
+{
+    key_runtime.on_disconnect(reason);
+    run.on_disconnect(reason);
+}
+
 // Send `submissions` -- the qsoSubmission_v1 payloads for one QSO, one per
 // timestamp bucket -- to a node, after publishing the callsign signing key they
 // are signed under.  This is the "submission" command's caller of
@@ -1777,6 +1812,7 @@ SubmissionRun::on_disconnect(const std::string& reason)
 bool
 send_submissions(const po::variables_map& vm,
                  dqvn::PeerCache& peer_cache,
+                 dqvn::ClientCache& client_cache,
                  const dqvn::config::Config& cfg,
                  const dqvn::config::Network& network,
                  const dqvn::crypto::KeyPair& keypair,
@@ -1839,14 +1875,31 @@ send_submissions(const po::variables_map& vm,
         return false;
     }
 
-    // Inbound application messages are the client's to act on (an ack or
-    // error_v1 answering a submission, say); the manager delivers them on the
-    // io thread.  The answer is matched to the frame it names and logged there.
-    const dqvn::OutboundConnectionManager::MessageHandler handler =
-        std::bind(&SubmissionRun::on_message, run.get(), std::placeholders::_1);
-    mgr->set_message_handler(handler);
+    // Inbound application messages are the client's to act on.  The key query
+    // runtime answers keyReq_v1, consumes keyResp_v1, and queues local
+    // messages that need key material; everything else goes to the submission
+    // run, which matches answers to the frames it sent.
+    auto command_key_store = open_key_query_callsign_store(cfg, "submission");
+    dqvn_client::ClientKeyRuntime key_runtime(
+        io,
+        client_state,
+        network.name,
+        static_cast<std::size_t>(cfg.client_pending_message_max()),
+        std::chrono::seconds(cfg.client_pending_message_timeout_sec()),
+        peer_cache,
+        client_cache,
+        command_key_store.get(),
+        *mgr,
+        std::bind(&SubmissionRun::on_message, run.get(),
+                  std::placeholders::_1));
+    mgr->set_message_handler(
+        std::bind(&dqvn_client::ClientKeyRuntime::handle_message,
+                  &key_runtime,
+                  std::placeholders::_1,
+                  std::placeholders::_2));
     mgr->set_disconnect_handler(
-        std::bind(&SubmissionRun::on_disconnect, run.get(), std::placeholders::_1));
+        std::bind(&on_submission_disconnect, std::ref(key_runtime),
+                  std::ref(*run), std::placeholders::_1));
 
     std::string remote_id;
     std::string failure;
@@ -1978,6 +2031,17 @@ KeyBroadcastRun::on_disconnect(const std::string& reason)
         failure_ = "connection ended: " + reason;
 }
 
+// The client connection ended during a callsign key broadcast.  Discard
+// pending key queries and let the broadcast run report the ended connection.
+void
+on_key_broadcast_disconnect(dqvn_client::ClientKeyRuntime& key_runtime,
+                            KeyBroadcastRun& run,
+                            const std::string& reason)
+{
+    key_runtime.on_disconnect(reason);
+    run.on_disconnect(reason);
+}
+
 // Broadcast `keypair`'s callsign signing key to the network in one
 // callsignSigningKey_v1 frame.  The frame is a broadcast (dest "*") carrying
 // `ttl`, so reaching one node is enough; the run is send_submissions' without
@@ -1988,6 +2052,7 @@ KeyBroadcastRun::on_disconnect(const std::string& reason)
 bool
 send_callsign_key(const po::variables_map& vm,
                   dqvn::PeerCache& peer_cache,
+                  dqvn::ClientCache& client_cache,
                   const dqvn::config::Config& cfg,
                   const dqvn::config::Network& network,
                   const dqvn::crypto::KeyPair& keypair,
@@ -2047,9 +2112,26 @@ send_callsign_key(const po::variables_map& vm,
         return false;
     }
 
-    mgr->set_message_handler(handle_inbound_message);
+    auto command_key_store = open_key_query_callsign_store(cfg, "callsign-key");
+    dqvn_client::ClientKeyRuntime key_runtime(
+        io,
+        client_state,
+        network.name,
+        static_cast<std::size_t>(cfg.client_pending_message_max()),
+        std::chrono::seconds(cfg.client_pending_message_timeout_sec()),
+        peer_cache,
+        client_cache,
+        command_key_store.get(),
+        *mgr,
+        std::bind(handle_inbound_message, std::placeholders::_1));
+    mgr->set_message_handler(
+        std::bind(&dqvn_client::ClientKeyRuntime::handle_message,
+                  &key_runtime,
+                  std::placeholders::_1,
+                  std::placeholders::_2));
     mgr->set_disconnect_handler(
-        std::bind(&KeyBroadcastRun::on_disconnect, run.get(), std::placeholders::_1));
+        std::bind(&on_key_broadcast_disconnect, std::ref(key_runtime),
+                  std::ref(*run), std::placeholders::_1));
 
     std::string remote_id;
     std::string failure;
@@ -2106,6 +2188,7 @@ send_callsign_key(const po::variables_map& vm,
 int
 test_connection_command(const po::variables_map& vm,
                          dqvn::PeerCache& peer_cache,
+                         dqvn::ClientCache& client_cache,
                          const dqvn::config::Config& cfg,
                          const std::optional<dqvn::config::Network>& active)
 {
@@ -2179,8 +2262,29 @@ test_connection_command(const po::variables_map& vm,
     mgr->set_client_retry_policy();
 
     // Inbound application messages (acks, errors, subscription responses) are
-    // the client's to act on; the manager delivers them on the io thread.
-    mgr->set_message_handler(handle_inbound_message);
+    // the client's to act on; the key query runtime handles key control and
+    // pending messages first, then dispatches the rest.
+    auto command_key_store =
+        open_key_query_callsign_store(cfg, "test-connection");
+    dqvn_client::ClientKeyRuntime key_runtime(
+        io,
+        client_state,
+        active->name,
+        static_cast<std::size_t>(cfg.client_pending_message_max()),
+        std::chrono::seconds(cfg.client_pending_message_timeout_sec()),
+        peer_cache,
+        client_cache,
+        command_key_store.get(),
+        *mgr,
+        std::bind(handle_inbound_message, std::placeholders::_1));
+    mgr->set_message_handler(
+        std::bind(&dqvn_client::ClientKeyRuntime::handle_message,
+                  &key_runtime,
+                  std::placeholders::_1,
+                  std::placeholders::_2));
+    mgr->set_disconnect_handler(
+        std::bind(&dqvn_client::ClientKeyRuntime::on_disconnect,
+                  &key_runtime, std::placeholders::_1));
 
     const int tcp_timeout = cfg.client_tcp_timeout();
     const int max_clock_skew = cfg.client_max_clock_skew();
@@ -2598,6 +2702,7 @@ close_and_drain(dqvn::OutboundConnectionManager& mgr,
 int
 show_peers_command(const po::variables_map& vm,
                    dqvn::PeerCache& peer_cache,
+                   dqvn::ClientCache& client_cache,
                    const dqvn::config::Config& cfg,
                    const std::optional<dqvn::config::Network>& active)
 {
@@ -2684,6 +2789,25 @@ show_peers_command(const po::variables_map& vm,
             static_cast<std::size_t>(cfg.client_write_queue_max_bytes()),
             static_cast<std::size_t>(cfg.client_write_queue_max_frames()));
 
+        auto command_key_store =
+            open_key_query_callsign_store(cfg, "show-peers");
+        dqvn_client::ClientKeyRuntime key_runtime(
+            io,
+            client_state,
+            network,
+            static_cast<std::size_t>(cfg.client_pending_message_max()),
+            std::chrono::seconds(cfg.client_pending_message_timeout_sec()),
+            peer_cache,
+            client_cache,
+            command_key_store.get(),
+            *mgr,
+            std::bind(handle_inbound_message, std::placeholders::_1));
+        mgr->set_message_handler(
+            std::bind(&dqvn_client::ClientKeyRuntime::handle_message,
+                      &key_runtime,
+                      std::placeholders::_1,
+                      std::placeholders::_2));
+
         // The manager merges the response into the peer cache before calling
         // this, so everything the cache gained since the last label pass came
         // from the node.  The response also ends the attempt it arrived on.
@@ -2712,6 +2836,7 @@ show_peers_command(const po::variables_map& vm,
         mgr->set_disconnect_handler([&](const std::string& reason) {
             Log::info() << "show-peers: connection to " << target_str
                         << " ended: " << reason;
+            key_runtime.on_disconnect(reason);
             attempt_over = true;
         });
 
@@ -3033,14 +3158,16 @@ main(int argc, char* argv[])
     // (stderr) like the configuration's own, keeping the command's stdout pure
     // for its result.
     dqvn::PeerCache peer_cache;
+    dqvn::ClientCache client_cache;
     if (active) {
         const std::set<dqvn::Peer> cached = peer_cache.peers(active->name);
         Log::info() << "Loaded " << peer_cache.size() << " cached peers, "
                     << cached.size() << " for network \"" << active->name << "\"";
-        // Populate the shared key cache with the peer identities already known,
-        // so the outbound manager can verify a relay without parsing a PEM.
-        // The client has no client cache of its own to load first.
-        dqvn::KeyCache::instance().prime(peer_cache, active->name);
+        // Populate the shared key cache with the client identities and peer
+        // identities already known, so the outbound manager can verify a
+        // relayed frame and answer key queries without parsing a PEM.
+        dqvn::KeyCache::instance().prime(client_cache, peer_cache,
+                                         active->name);
     }
 
     // Restore the default logging setup: records at info level and above go to
@@ -3150,11 +3277,12 @@ main(int argc, char* argv[])
     }
 
     if (command == "test-connection")
-        return test_connection_command(vm, peer_cache, *cfg, active);
+        return test_connection_command(vm, peer_cache, client_cache, *cfg,
+                                       active);
     if (command == "callsign-key")
-        return callsign_key_command(vm, peer_cache, *cfg, active);
+        return callsign_key_command(vm, peer_cache, client_cache, *cfg, active);
     if (command == "show-peers")
-        return show_peers_command(vm, peer_cache, *cfg, active);
+        return show_peers_command(vm, peer_cache, client_cache, *cfg, active);
 
-    return submission_command(vm, peer_cache, *cfg, active);
+    return submission_command(vm, peer_cache, client_cache, *cfg, active);
 }

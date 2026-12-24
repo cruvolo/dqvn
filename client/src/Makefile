@@ -33,7 +33,7 @@ $(OUTDIR)/client_version.h: $(TOPDIR)/$(OUTDIR)/stamp
 #
 EXES = dqvn-client$E
 
-dqvn-client$E_CXXFILES = dqvn-client.cpp
+dqvn-client$E_CXXFILES = dqvn-client.cpp ClientKeyRuntime.cpp
 dqvn-client$E_OBJS = $(dqvn-client$E_CFILES:.c=$O) $(dqvn-client$E_CXXFILES:.cpp=$O)
 dqvn-client$E_LIBS = $(LIB_DQVN) $(LIB_BOOST_PROGRAM_OPTIONS) $(LIB_BOOST_ASIO)
 dqvn-client$E_DEPS = $(LIB_DQVN_DEP)

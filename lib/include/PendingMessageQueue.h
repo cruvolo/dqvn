@@ -136,6 +136,11 @@ namespace dqvn
         KeyQueryManager& key_query_manager();
         const KeyQueryManager& key_query_manager() const;
 
+        // Drop every queued message and cancel all outstanding key requests.
+        // Used when the client connection that carried them has closed and no
+        // response can arrive; returns the number of messages dropped.
+        std::size_t clear(const std::string& reason);
+
         std::size_t size() const;
         bool empty() const;
         std::size_t max_messages() const;

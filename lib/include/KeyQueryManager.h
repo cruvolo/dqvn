@@ -155,6 +155,10 @@ namespace dqvn
         std::size_t outstanding_count() const;
         std::chrono::seconds timeout() const;
 
+        // Drop every outstanding request and cancel the deadline timer, used
+        // when the transport that carried the requests has gone away.
+        void cancel_all();
+
     private:
         struct Outstanding
         {

@@ -273,6 +273,13 @@ PendingMessageQueue::finish_entry(uint64_t entry_id,
     }
     entries_.erase(entry_id);
     key_manager_.remove_waiter(entry_id);
+    // The deadline timer is armed for the earliest queued entry.  Once this
+    // entry leaves, re-arm it for whatever remains, or cancel it when the
+    // queue is empty so an idle io_context with no other work can finish.
+    if (entries_.empty())
+        timer_.cancel();
+    else
+        arm_timer();
 
     PendingDequeue event(entry.item, reason, final_attempt, detail);
     Log::info() << "pending message queue: dequeued entry " << entry_id
@@ -356,6 +363,21 @@ const KeyQueryManager&
 PendingMessageQueue::key_query_manager() const
 {
     return key_manager_;
+}
+
+std::size_t
+PendingMessageQueue::clear(const std::string& reason)
+{
+    const std::size_t dropped = entries_.size();
+    entries_.clear();
+    dedup_index_.clear();
+    key_manager_.cancel_all();
+    timer_.cancel();
+    if (dropped > 0) {
+        Log::info() << "pending message queue: dropped " << dropped
+                    << " pending message(s): " << reason;
+    }
+    return dropped;
 }
 
 std::size_t

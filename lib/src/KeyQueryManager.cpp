@@ -413,6 +413,12 @@ KeyQueryManager::complete_request(const std::string& msg_id,
     const auto coal = coalesce_.find(request.coalesce_key);
     if (coal != coalesce_.end() && coal->second == msg_id)
         coalesce_.erase(coal);
+    // Re-arm the request deadline timer for the requests that remain, or
+    // cancel it when none is outstanding so an idle io_context can finish.
+    if (requests_.empty())
+        timer_.cancel();
+    else
+        arm_timer();
     Log::debug() << "key query " << (self_ ? self_->id() : std::string())
                  << ": completing keyReq_v1 " << msg_id << " for "
                  << request.key.key_string() << " ("
@@ -506,6 +512,20 @@ KeyQueryManager::timeout() const
 }
 
 void
+KeyQueryManager::cancel_all()
+{
+    const std::size_t dropped = requests_.size();
+    requests_.clear();
+    coalesce_.clear();
+    timer_.cancel();
+    if (dropped > 0) {
+        Log::info() << "key query " << (self_ ? self_->id() : std::string())
+                    << ": cancelled " << dropped
+                    << " outstanding key request(s)";
+    }
+}
+
+void
 KeyQueryManager::expire_due()
 {
     // Requests are dropped on timeout with no retry or fallback; #106 (T57b)
@@ -529,6 +549,10 @@ KeyQueryManager::expire_due()
         if (coal != coalesce_.end() && coal->second == msg_id)
             coalesce_.erase(coal);
     }
+    if (requests_.empty())
+        timer_.cancel();
+    else if (!expired.empty())
+        arm_timer();
 }
 
 void
