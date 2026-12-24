@@ -1673,6 +1673,36 @@ evict_invalid_qsl_keys(NodeMessageContext& ctx, const dqvn::Message& msg)
 }
 
 void
+handle_qsl_message(NodeMessageContext& ctx,
+                   uint64_t conn_id,
+                   const dqvn::Message& msg)
+{
+    if (!ctx.qsl_receiver)
+        return;
+    const uint64_t invalid_before = ctx.qsl_receiver->stats().invalid;
+    try {
+        const bool new_tuple = ctx.qsl_receiver->on_qsl_message(msg);
+        Log::debug() << "connection " << conn_id << ": qsl_v1 "
+                     << msg.header().msgId << " from " << msg.header().src
+                     << (new_tuple ? ": new gossip tuple"
+                                   : ": duplicate or refused gossip tuple");
+    } catch (const std::exception& e) {
+        Log::error() << "connection " << conn_id
+                     << ": qsl_v1 handler failed for "
+                     << msg.header().msgId << ": "
+                     << dqvn::sanitize_log_text(e.what());
+    }
+    const uint64_t skipped =
+        ctx.qsl_receiver->stats().invalid - invalid_before;
+    if (skipped > 0) {
+        Log::debug() << "connection " << conn_id << ": qsl_v1 "
+                     << msg.header().msgId << " skipped " << skipped
+                     << " signature(s); checking newly cached keys";
+        evict_invalid_qsl_keys(ctx, msg);
+    }
+}
+
+void
 report_queued_validation_failure(const dqvn::node::TcpServer::ConnectionReply& reply,
                                  const dqvn::Message& msg,
                                  uint64_t conn_id,
@@ -1717,6 +1747,11 @@ process_local_message(NodeMessageContext& ctx,
             scan_local_missing_keys(ctx, msg);
         if (!missing.empty()) {
             enqueue_pending_message(ctx, msg, conn_id, from_client, missing);
+            // A qsl_v1 may carry several signatures: store the valid subset
+            // now while the whole message waits for its missing keys.  The
+            // receiver skips the missing signers without rejecting the frame.
+            if (msg_type == "qsl_v1")
+                handle_qsl_message(ctx, conn_id, msg);
             return;
         }
     }
@@ -1763,26 +1798,7 @@ process_local_message(NodeMessageContext& ctx,
     }
 
     if (msg_type == "qsl_v1") {
-        if (ctx.qsl_receiver) {
-            const uint64_t invalid_before = ctx.qsl_receiver->stats().invalid;
-            try {
-                const bool new_tuple = ctx.qsl_receiver->on_qsl_message(msg);
-                Log::debug() << "connection " << conn_id << ": qsl_v1 "
-                             << msg.header().msgId << " from "
-                             << msg.header().src
-                             << (new_tuple ? ": new gossip tuple"
-                                           : ": duplicate or refused gossip tuple");
-            } catch (const std::exception& e) {
-                Log::error() << "connection " << conn_id
-                             << ": qsl_v1 handler failed for "
-                             << msg.header().msgId << ": "
-                             << dqvn::sanitize_log_text(e.what());
-            }
-            if (from_queue
-                && ctx.qsl_receiver->stats().invalid > invalid_before) {
-                evict_invalid_qsl_keys(ctx, msg);
-            }
-        }
+        handle_qsl_message(ctx, conn_id, msg);
         return;
     }
 

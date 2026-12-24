@@ -58,6 +58,16 @@ contains_tuple(const std::vector<QslSignedByEntry>& entries,
     return false;
 }
 
+bool
+contains_notice(const QslRecord& record, const std::string& msg_id)
+{
+    for (const QslNotice& notice : record.notices) {
+        if (notice.msgId == msg_id)
+            return true;
+    }
+    return false;
+}
+
 std::size_t
 find_advisory_record(const QslRecord& record, const QslAdvisory& advisory)
 {
@@ -150,9 +160,10 @@ public:
 private:
     void remember_recent(const std::string& key);
     void reject(const std::string& qsl_id, const std::string& why);
-    void reject_tuple(const std::string& qsl_id,
-                      const std::string& key,
-                      const std::string& why);
+    void skip_signature(const std::string& qsl_id,
+                        const std::string& key,
+                        bool remember,
+                        const std::string& why);
 };
 
 void
@@ -170,12 +181,18 @@ QslReceiver::Impl::reject(const std::string& qsl_id, const std::string& why)
 }
 
 void
-QslReceiver::Impl::reject_tuple(const std::string& qsl_id,
-                                const std::string& key,
-                                const std::string& why)
+QslReceiver::Impl::skip_signature(const std::string& qsl_id,
+                                  const std::string& key,
+                                  bool remember,
+                                  const std::string& why)
 {
-    remember_recent(key);
-    reject(qsl_id, why);
+    if (remember)
+        remember_recent(key);
+    stats_.invalid++;
+    Log::warn() << "QslReceiver: " << node_.id()
+                << ": skipping signature in qsl_v1"
+                << (qsl_id.empty() ? std::string() : " " + qsl_id)
+                << ": " << why;
 }
 
 bool
@@ -255,6 +272,10 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
         return false;
     }
 
+    // Counts only signature-level failures from here on, for partial merge
+    // logging; whole-frame rejection paths above return before this point.
+    const uint64_t invalid_before_signatures = stats_.invalid;
+
     struct QslOp
     {
         QslSignedByEntry entry;
@@ -271,7 +292,6 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
     std::vector<QslOp> qsl_ops;
     std::vector<AdvisoryOp> advisory_ops;
     bool any_new_tuple = false;
-    bool any_verified_change = false;
     std::set<std::string> frame_seen;
 
     for (const SignedByEntry& wire : payload.signedBy) {
@@ -283,8 +303,6 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
         }
         const bool was_verified = existing
             && contains_tuple(existing->signedBy, entry);
-        const bool was_pending = existing
-            && contains_tuple(existing->pendingSignedBy, entry);
         if (was_verified) {
             stats_.duplicates++;
             continue;
@@ -298,30 +316,34 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
             key_pair = nullptr;
         }
         if (!key_pair) {
-            reject(computed.hex,
-                   "unknown node key for signer " + entry.nodeId
-                       + " (fingerprint " + entry.nodePublicKeyFingerprint + ")");
-            return false;
+            skip_signature(computed.hex, key, false,
+                           "unknown node key for signer " + entry.nodeId
+                               + " (fingerprint "
+                               + entry.nodePublicKeyFingerprint + ")");
+            continue;
         }
         if (key_pair->fingerprint_wire() != entry.nodePublicKeyFingerprint) {
-            reject_tuple(computed.hex, key,
-                         "node " + entry.nodeId
-                             + " signature fingerprint does not match the resolved key");
-            return false;
+            skip_signature(computed.hex, key, true,
+                           "node " + entry.nodeId + " (fingerprint "
+                               + entry.nodePublicKeyFingerprint
+                               + ") signature fingerprint does not match the "
+                                 "resolved key");
+            continue;
         }
         if (!verify_qsl_signature(raw_qsl, *key_pair, entry.signature)) {
-            reject_tuple(computed.hex, key,
-                         "invalid QSL signature from node " + entry.nodeId);
-            return false;
+            skip_signature(computed.hex, key, true,
+                           "invalid QSL signature from node " + entry.nodeId
+                               + " (fingerprint "
+                               + entry.nodePublicKeyFingerprint + ")");
+            continue;
         }
         QslOp op;
         op.entry = entry;
         op.verified = true;
-        op.new_tuple = !was_pending && recent_tuples_.contains(key) == false;
+        op.new_tuple = !recent_tuples_.contains(key);
         qsl_ops.push_back(op);
         if (op.new_tuple)
             any_new_tuple = true;
-        any_verified_change = true;
         stats_.signatures_verified++;
     }
 
@@ -355,8 +377,6 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
             }
             const bool was_verified = existing_advisory
                 && contains_tuple(existing_advisory->signedBy, entry);
-            const bool was_pending = existing_advisory
-                && contains_tuple(existing_advisory->pendingSignedBy, entry);
             if (was_verified) {
                 stats_.duplicates++;
                 continue;
@@ -370,44 +390,43 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
                 key_pair = nullptr;
             }
             if (!key_pair) {
-                reject(computed.hex,
-                       "unknown node key for advisory signer " + entry.nodeId
-                           + " (fingerprint " + entry.nodePublicKeyFingerprint
-                           + ")");
-                return false;
+                skip_signature(computed.hex, key, false,
+                               "unknown node key for advisory signer "
+                                   + entry.nodeId + " (fingerprint "
+                                   + entry.nodePublicKeyFingerprint + ")");
+                continue;
             }
             if (key_pair->fingerprint_wire() != entry.nodePublicKeyFingerprint) {
-                reject_tuple(computed.hex, key,
-                             "node " + entry.nodeId
-                                 + " advisory signature fingerprint does not match "
-                                   "the resolved key");
-                return false;
+                skip_signature(computed.hex, key, true,
+                               "node " + entry.nodeId + " (fingerprint "
+                                   + entry.nodePublicKeyFingerprint
+                                   + ") advisory signature fingerprint does not "
+                                     "match the resolved key");
+                continue;
             }
             if (!verify_advisory_signature(
                     computed.wire, advisory, *key_pair, entry.signature)) {
-                reject_tuple(computed.hex, key,
-                             "invalid advisory signature from node " + entry.nodeId);
-                return false;
+                skip_signature(computed.hex, key, true,
+                               "invalid advisory signature from node "
+                                   + entry.nodeId + " (fingerprint "
+                                   + entry.nodePublicKeyFingerprint + ")");
+                continue;
             }
             AdvisoryOp op;
             op.advisory = advisory;
             op.entry = entry;
             op.verified = true;
-            op.new_tuple = !was_pending && recent_tuples_.contains(key) == false;
+            op.new_tuple = !recent_tuples_.contains(key);
             advisory_ops.push_back(op);
             if (op.new_tuple)
                 any_new_tuple = true;
-            any_verified_change = true;
             stats_.advisories_verified++;
         }
     }
 
     if (qsl_ops.empty() && advisory_ops.empty()) {
-        if (any_new_tuple) {
-            // Unreachable today; keep the relay decision consistent.
-            stats_.new_tuple_frames++;
-            return true;
-        }
+        // Nothing new verified: all entries were duplicates, invalid, or had
+        // missing keys.  Do not create or update a record.
         return false;
     }
 
@@ -442,13 +461,17 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
                        op.entry);
     }
 
-    QslNotice notice;
-    notice.msgId = msg.header().msgId;
-    notice.sourceNodeId = msg.header().src;
-    notice.issuedAt = msg.header().issuedAt;
-    notice.receivedAt = received_at;
-    record.notices.push_back(notice);
-    if (any_verified_change && received_at > record.updatedAt)
+    const bool notice_present = existing
+        && contains_notice(*existing, msg.header().msgId);
+    if (!notice_present) {
+        QslNotice notice;
+        notice.msgId = msg.header().msgId;
+        notice.sourceNodeId = msg.header().src;
+        notice.issuedAt = msg.header().issuedAt;
+        notice.receivedAt = received_at;
+        record.notices.push_back(notice);
+    }
+    if (received_at > record.updatedAt)
         record.updatedAt = received_at;
 
     try {
@@ -463,7 +486,22 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
         return false;
     }
 
-    stats_.notices_stored++;
+    if (!notice_present)
+        stats_.notices_stored++;
+    const uint64_t skipped =
+        stats_.invalid - invalid_before_signatures;
+    if (skipped > 0) {
+        Log::info() << "QslReceiver: " << node_.id()
+                    << ": stored partial qsl " << computed.hex << " ("
+                    << qsl_ops.size() << " QSL signature(s), "
+                    << advisory_ops.size() << " advisory signature(s); skipped "
+                    << skipped << " invalid/missing signature(s))";
+    } else {
+        Log::debug() << "QslReceiver: " << node_.id() << ": stored qsl "
+                     << computed.hex << " (" << qsl_ops.size()
+                     << " QSL signature(s), " << advisory_ops.size()
+                     << " advisory signature(s))";
+    }
     if (any_new_tuple) {
         stats_.new_tuple_frames++;
         return true;

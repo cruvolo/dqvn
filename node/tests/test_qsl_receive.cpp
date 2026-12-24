@@ -27,6 +27,7 @@
 #include <Qsl.h>
 #include <QslReceiver.h>
 #include <QslRecordStore.h>
+#include <Util.h>
 #include <crypto/Ed25519KeyPair.h>
 
 #include <nlohmann/json.hpp>
@@ -159,7 +160,8 @@ send_qsl_message(TcpClient& sender,
 }
 
 std::string
-write_qsl_receive_config(const TempConfigHome& home)
+write_qsl_receive_config(const TempConfigHome& home,
+                         int pending_timeout_sec = 0)
 {
     const std::string config_path = home.path() + "/qsl-receive-config.jsonc";
     nlohmann::json config;
@@ -171,6 +173,8 @@ write_qsl_receive_config(const TempConfigHome& home)
         {"qslStateDir", home.path() + "/qsl-state"},
         {"qslsDir", home.path() + "/qsls"},
     };
+    if (pending_timeout_sec > 0)
+        config["node"]["pendingMessageTimeoutSec"] = pending_timeout_sec;
     config["networks"] = nlohmann::json::array({test_network_params()});
     write_file(config_path, config.dump(2) + "\n");
     return config_path;
@@ -210,6 +214,94 @@ wait_for_stored_qsl(const dqvn::QslRecordStore& store,
     return record;
 }
 
+std::optional<dqvn::QslRecord>
+wait_for_stored_signed_count(const dqvn::QslRecordStore& store,
+                             const std::string& qsl_record_id,
+                             std::size_t count,
+                             int timeout_ms = 5000)
+{
+    dqvn::QslRecord record;
+    bool found = false;
+    const auto deadline = std::chrono::steady_clock::now()
+        + std::chrono::milliseconds(timeout_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const std::optional<dqvn::QslRecord> loaded = store.load(qsl_record_id);
+        if (loaded) {
+            record = *loaded;
+            found = true;
+            if (record.signedBy.size() >= count)
+                return record;
+        }
+        dqvn_test::sleep_ms(20);
+    }
+    return found ? std::optional<dqvn::QslRecord>(record) : std::nullopt;
+}
+
+struct KeyReqFrame
+{
+    std::string msg_id;
+    std::string type;
+    std::string req_id;
+    std::string req_fingerprint;
+};
+
+std::optional<KeyReqFrame>
+wait_for_key_req(TcpClient& peer, int timeout_ms)
+{
+    const auto deadline = std::chrono::steady_clock::now()
+        + std::chrono::milliseconds(timeout_ms);
+    for (;;) {
+        const long remaining = static_cast<long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now()).count());
+        if (remaining <= 0)
+            return std::nullopt;
+        const std::optional<std::string> line =
+            peer.try_recv_line_raw(static_cast<int>(remaining));
+        if (!line)
+            return std::nullopt;
+        try {
+            const nlohmann::json header = nlohmann::json::parse(*line);
+            if (header.value("msgType", std::string()) != "keyReq_v1")
+                continue;
+            const nlohmann::json payload =
+                nlohmann::json::parse(decode_payload(*line));
+            KeyReqFrame req;
+            req.msg_id = header.at("msgId").get<std::string>();
+            req.type = payload.at("type").get<std::string>();
+            req.req_id = payload.value("reqId", std::string());
+            req.req_fingerprint =
+                payload.value("reqFingerprint", std::string());
+            return req;
+        } catch (const std::exception&) {
+            continue;
+        }
+    }
+}
+
+void
+send_key_resp(TcpClient& peer,
+              const std::string& sender_id,
+              const std::shared_ptr<Ed25519KeyPair>& sender_key,
+              const std::string& node_id,
+              const KeyReqFrame& req,
+              const std::shared_ptr<const dqvn::crypto::KeyPair>& key)
+{
+    dqvn::ComponentState sender_state(sender_id);
+    std::shared_ptr<dqvn::crypto::KeyPair> mutable_sender = sender_key;
+    sender_state.set_keypair(mutable_sender);
+    auto resp = std::make_unique<dqvn::KeyRespPayload>();
+    resp->inResponseTo = req.msg_id;
+    resp->type = req.type;
+    resp->fingerprint = key->fingerprint_wire();
+    if (req.type != "callsign")
+        resp->id = req.req_id;
+    resp->publicKey = key->public_key_pem();
+    dqvn::Message msg(std::move(resp), sender_state, node_id,
+                      dqvn::now() + 30, {node_id});
+    peer.send_all(msg.serialize());
+}
+
 std::optional<std::string>
 wait_for_qsl_v1(TcpClient& peer, int timeout_ms)
 {
@@ -242,7 +334,11 @@ class QslReceiverSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testGossipTupleDedupAndNewSignatureMerge);
     CPPUNIT_TEST(testAdvisoryMergeAndUnknownReason);
     CPPUNIT_TEST(testUnknownNodeKeyQueuedPending);
-    CPPUNIT_TEST(testAdvisoryUnknownKeyQueuedPending);
+    CPPUNIT_TEST(testAdvisoryUnknownKeySkippedPartialStored);
+    CPPUNIT_TEST(testPartialValidAndInvalidSignaturesStored);
+    CPPUNIT_TEST(testPartialMissingKeyThenKeyArrivesAddsToSameRecord);
+    CPPUNIT_TEST(testAllInvalidOrMissingNoRecord);
+    CPPUNIT_TEST(testAdvisoryPartialAndZeroValidSigners);
     CPPUNIT_TEST(testMalformedAndSignatureBound);
     CPPUNIT_TEST(testRecentTupleSetIsBounded);
     CPPUNIT_TEST_SUITE_END();
@@ -257,7 +353,11 @@ public:
     void testGossipTupleDedupAndNewSignatureMerge();
     void testAdvisoryMergeAndUnknownReason();
     void testUnknownNodeKeyQueuedPending();
-    void testAdvisoryUnknownKeyQueuedPending();
+    void testAdvisoryUnknownKeySkippedPartialStored();
+    void testPartialValidAndInvalidSignaturesStored();
+    void testPartialMissingKeyThenKeyArrivesAddsToSameRecord();
+    void testAllInvalidOrMissingNoRecord();
+    void testAdvisoryPartialAndZeroValidSigners();
     void testMalformedAndSignatureBound();
     void testRecentTupleSetIsBounded();
 
@@ -496,7 +596,7 @@ QslReceiverSuite::testUnknownNodeKeyQueuedPending()
 }
 
 void
-QslReceiverSuite::testAdvisoryUnknownKeyQueuedPending()
+QslReceiverSuite::testAdvisoryUnknownKeySkippedPartialStored()
 {
     const std::shared_ptr<const dqvn::crypto::KeyPair> known = generate_key();
     const std::shared_ptr<const dqvn::crypto::KeyPair> unknown_key = generate_key();
@@ -516,11 +616,212 @@ QslReceiverSuite::testAdvisoryUnknownKeyQueuedPending()
         make_payload(body, raw, {{"N_known1", known}},
                      {{advisory, {{"N_unknown1", unknown_key}}}}),
         sender);
-    CPPUNIT_ASSERT(!qsl_receiver.on_qsl_message(msg));
+    // The top-level known signature is stored immediately; the advisory
+    // signer with a missing key is skipped and creates no advisory record.
+    CPPUNIT_ASSERT(qsl_receiver.on_qsl_message(msg));
     const dqvn::QslRecordId id = dqvn::qsl_record_id(body);
-    CPPUNIT_ASSERT(!store.exists(id.hex));
+    dqvn::QslRecord stored = *store.load(id.hex);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_known1"), stored.signedBy[0].nodeId);
+    CPPUNIT_ASSERT(stored.advisories.empty());
+    CPPUNIT_ASSERT(stored.pendingSignedBy.empty());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.notices.size());
     CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().invalid);
     CPPUNIT_ASSERT_EQUAL(uint64_t(0), qsl_receiver.stats().advisories_pending);
+
+    // Once the key arrives, reprocessing the same queued message adds the
+    // advisory signature without duplicating the verified signature or notice.
+    keys.keys["N_unknown1"] = unknown_key;
+    CPPUNIT_ASSERT(qsl_receiver.on_qsl_message(msg));
+    stored = *store.load(id.hex);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.advisories.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1),
+                         stored.advisories[0].signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_unknown1"),
+                         stored.advisories[0].signedBy[0].nodeId);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.notices.size());
+    CPPUNIT_ASSERT_EQUAL(uint64_t(1),
+                         qsl_receiver.stats().advisories_verified);
+}
+
+void
+QslReceiverSuite::testPartialValidAndInvalidSignaturesStored()
+{
+    const std::shared_ptr<const dqvn::crypto::KeyPair> signer1 = generate_key();
+    const std::shared_ptr<const dqvn::crypto::KeyPair> signer2 = generate_key();
+    const std::shared_ptr<const dqvn::crypto::KeyPair> signer3 = generate_key();
+    const dqvn::QslBody body = make_body();
+    const std::string raw = dqvn::canonical_qsl_bytes(body);
+    KeyTable keys;
+    keys.keys["N_signer1"] = signer1;
+    keys.keys["N_signer2"] = signer2;
+    keys.keys["N_signer3"] = signer3;
+    dqvn::QslRecordStore store(qsls_dir().string());
+    dqvn::ComponentState receiver("N_receiver1");
+    receiver.set_keypair(generate_key());
+    dqvn::QslReceiver qsl_receiver(receiver, store, std::ref(keys));
+    dqvn::ComponentState sender("N_sender1");
+    sender.set_keypair(generate_key());
+
+    std::unique_ptr<dqvn::QslPayload> payload =
+        make_payload(body, raw, {{"N_signer1", signer1},
+                                 {"N_signer2", signer2},
+                                 {"N_signer3", signer3}});
+    payload->signedBy[1].signature = sign_text(*signer2, raw + "bad");
+    dqvn::Message msg(std::move(payload), sender);
+    CPPUNIT_ASSERT(qsl_receiver.on_qsl_message(msg));
+
+    const dqvn::QslRecordId id = dqvn::qsl_record_id(body);
+    const dqvn::QslRecord stored = *store.load(id.hex);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), stored.signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_signer1"), stored.signedBy[0].nodeId);
+    CPPUNIT_ASSERT_EQUAL(std::string("N_signer3"), stored.signedBy[1].nodeId);
+    CPPUNIT_ASSERT(stored.pendingSignedBy.empty());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.notices.size());
+    CPPUNIT_ASSERT_EQUAL(uint64_t(2), qsl_receiver.stats().signatures_verified);
+    CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().invalid);
+}
+
+void
+QslReceiverSuite::testPartialMissingKeyThenKeyArrivesAddsToSameRecord()
+{
+    const std::shared_ptr<const dqvn::crypto::KeyPair> signer1 = generate_key();
+    const std::shared_ptr<const dqvn::crypto::KeyPair> signer2 = generate_key();
+    const std::shared_ptr<const dqvn::crypto::KeyPair> signer3 = generate_key();
+    const dqvn::QslBody body = make_body();
+    const std::string raw = dqvn::canonical_qsl_bytes(body);
+    KeyTable keys;
+    keys.keys["N_signer1"] = signer1;
+    keys.keys["N_signer2"] = signer2;
+    dqvn::QslRecordStore store(qsls_dir().string());
+    dqvn::ComponentState receiver("N_receiver1");
+    receiver.set_keypair(generate_key());
+    dqvn::QslReceiver qsl_receiver(receiver, store, std::ref(keys));
+    dqvn::ComponentState sender("N_sender1");
+    sender.set_keypair(generate_key());
+
+    dqvn::Message msg(
+        make_payload(body, raw, {{"N_signer1", signer1},
+                                 {"N_signer2", signer2},
+                                 {"N_unknown3", signer3}}),
+        sender);
+    CPPUNIT_ASSERT(qsl_receiver.on_qsl_message(msg));
+    const dqvn::QslRecordId id = dqvn::qsl_record_id(body);
+    dqvn::QslRecord stored = *store.load(id.hex);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), stored.signedBy.size());
+    CPPUNIT_ASSERT(stored.pendingSignedBy.empty());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.notices.size());
+    CPPUNIT_ASSERT_EQUAL(uint64_t(2), qsl_receiver.stats().signatures_verified);
+    CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().invalid);
+    CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().notices_stored);
+
+    keys.keys["N_unknown3"] = signer3;
+    CPPUNIT_ASSERT(qsl_receiver.on_qsl_message(msg));
+    stored = *store.load(id.hex);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), stored.signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_unknown3"),
+                         stored.signedBy[2].nodeId);
+    CPPUNIT_ASSERT(stored.pendingSignedBy.empty());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.notices.size());
+    CPPUNIT_ASSERT_EQUAL(uint64_t(3), qsl_receiver.stats().signatures_verified);
+    CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().invalid);
+    CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().notices_stored);
+
+    // Reprocessing the same message again adds nothing and keeps one notice.
+    CPPUNIT_ASSERT(!qsl_receiver.on_qsl_message(msg));
+    stored = *store.load(id.hex);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), stored.signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.notices.size());
+}
+
+void
+QslReceiverSuite::testAllInvalidOrMissingNoRecord()
+{
+    const std::shared_ptr<const dqvn::crypto::KeyPair> known = generate_key();
+    const std::shared_ptr<const dqvn::crypto::KeyPair> unknown_key = generate_key();
+    const dqvn::QslBody body = make_body();
+    const std::string raw = dqvn::canonical_qsl_bytes(body);
+    KeyTable keys;
+    keys.keys["N_known1"] = known;
+    dqvn::QslRecordStore store(qsls_dir().string());
+    dqvn::ComponentState receiver("N_receiver1");
+    receiver.set_keypair(generate_key());
+    dqvn::QslReceiver qsl_receiver(receiver, store, std::ref(keys));
+    dqvn::ComponentState sender("N_sender1");
+    sender.set_keypair(generate_key());
+
+    std::unique_ptr<dqvn::QslPayload> payload =
+        make_payload(body, raw, {{"N_known1", known},
+                                 {"N_unknown1", unknown_key}});
+    payload->signedBy[0].signature = sign_text(*known, raw + "bad");
+    dqvn::Message msg(std::move(payload), sender);
+    CPPUNIT_ASSERT(!qsl_receiver.on_qsl_message(msg));
+    CPPUNIT_ASSERT(!store.exists(dqvn::qsl_record_id(body).hex));
+    CPPUNIT_ASSERT_EQUAL(uint64_t(2), qsl_receiver.stats().invalid);
+    CPPUNIT_ASSERT_EQUAL(uint64_t(0), qsl_receiver.stats().notices_stored);
+}
+
+void
+QslReceiverSuite::testAdvisoryPartialAndZeroValidSigners()
+{
+    const std::shared_ptr<const dqvn::crypto::KeyPair> known1 = generate_key();
+    const std::shared_ptr<const dqvn::crypto::KeyPair> known2 = generate_key();
+    const std::shared_ptr<const dqvn::crypto::KeyPair> unknown3 = generate_key();
+    const dqvn::QslBody body = make_body();
+    const std::string raw = dqvn::canonical_qsl_bytes(body);
+    KeyTable keys;
+    keys.keys["N_known1"] = known1;
+    keys.keys["N_known2"] = known2;
+    dqvn::QslRecordStore store(qsls_dir().string());
+    dqvn::ComponentState receiver("N_receiver1");
+    receiver.set_keypair(generate_key());
+    dqvn::QslReceiver qsl_receiver(receiver, store, std::ref(keys));
+    dqvn::ComponentState sender("N_sender1");
+    sender.set_keypair(generate_key());
+
+    const dqvn::QslAdvisory advisory_a =
+        make_advisory("revision_conflict", "K1ABC", 0);
+    const dqvn::QslAdvisory advisory_b =
+        make_advisory("revision_conflict", "W2DEF", 0);
+    std::unique_ptr<dqvn::QslPayload> payload = make_payload(
+        body, raw, {{"N_known1", known1}},
+        {{advisory_a,
+          {{"N_known1", known1},
+           {"N_known2", known2},
+           {"N_unknown3", unknown3}}},
+         {advisory_b, {{"N_unknown3", unknown3}}}});
+    // Invalidate the known2 advisory signature.
+    payload->advisories[0].signedBy[1].signature =
+        sign_text(*known2, "bad");
+    dqvn::Message msg(std::move(payload), sender);
+    CPPUNIT_ASSERT(qsl_receiver.on_qsl_message(msg));
+
+    const dqvn::QslRecordId id = dqvn::qsl_record_id(body);
+    dqvn::QslRecord stored = *store.load(id.hex);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.advisories.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.advisories[0].signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_known1"),
+                         stored.advisories[0].signedBy[0].nodeId);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.notices.size());
+    // known2 invalid, unknown3 missing in advisory_a, unknown3 missing in
+    // advisory_b: three skipped signers.
+    CPPUNIT_ASSERT_EQUAL(uint64_t(3), qsl_receiver.stats().invalid);
+
+    // With the key known, reprocessing adds the advisory signatures; the
+    // zero-valid advisory_b is now created with that valid signer.
+    keys.keys["N_unknown3"] = unknown3;
+    CPPUNIT_ASSERT(qsl_receiver.on_qsl_message(msg));
+    stored = *store.load(id.hex);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), stored.advisories.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), stored.advisories[0].signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.advisories[1].signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.notices.size());
+    CPPUNIT_ASSERT_EQUAL(uint64_t(3), qsl_receiver.stats().advisories_verified);
+    // The known2 invalid signature is skipped again on reprocessing.
+    CPPUNIT_ASSERT_EQUAL(uint64_t(4), qsl_receiver.stats().invalid);
 }
 
 void
@@ -590,12 +891,18 @@ class NodeQslReceiveSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testReceiveRelayMergeAndDedup);
     CPPUNIT_TEST(testInvalidDroppedAndUnknownKeyPending);
     CPPUNIT_TEST(testAllShardAndAdvisoryWarning);
+    CPPUNIT_TEST(testPartialStoredImmediatelyThenKeyAddsSignature);
+    CPPUNIT_TEST(testInvalidSkippedValidStoredAndKeyEvicted);
+    CPPUNIT_TEST(testQueuedPartialTimeoutKeepsValidSubset);
     CPPUNIT_TEST_SUITE_END();
 
 public:
     void testReceiveRelayMergeAndDedup();
     void testInvalidDroppedAndUnknownKeyPending();
     void testAllShardAndAdvisoryWarning();
+    void testPartialStoredImmediatelyThenKeyAddsSignature();
+    void testInvalidSkippedValidStoredAndKeyEvicted();
+    void testQueuedPartialTimeoutKeepsValidSubset();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(NodeQslReceiveSuite);
@@ -769,5 +1076,202 @@ NodeQslReceiveSuite::testAllShardAndAdvisoryWarning()
     }
     CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), stored.has_value());
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored->advisories.size());
+    proc.stop();
+}
+
+void
+NodeQslReceiveSuite::testPartialStoredImmediatelyThenKeyAddsSignature()
+{
+    TempConfigHome home;
+    const std::string config_path = write_qsl_receive_config(home);
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--config", config_path, "--foreground", "--logstderr", "--debug",
+         "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        " port " + std::to_string(kTestPort), 3000));
+
+    const std::shared_ptr<Ed25519KeyPair> sender_key =
+        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::shared_ptr<Ed25519KeyPair> observer_key =
+        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::shared_ptr<Ed25519KeyPair> unknown_key =
+        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    TcpClient sender(AF_INET, kTestPort);
+    const std::string node_id =
+        join_node_peer(sender, proc, "N_peersender1", sender_key, 0);
+    TcpClient observer(AF_INET, kTestPort);
+    join_node_peer(observer, proc, "N_peerobserver1", observer_key, 1);
+
+    const dqvn::QslBody body = make_body();
+    const std::string raw = dqvn::canonical_qsl_bytes(body);
+    send_qsl_message(
+        sender, "N_peersender1", sender_key,
+        make_payload(body, raw, {{"N_peersender1", sender_key},
+                                 {"N_peerobserver1", observer_key},
+                                 {"N_unknown1", unknown_key}}));
+    CPPUNIT_ASSERT(proc.wait_for_output("queued qsl_v1 ", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output("stored partial qsl", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "unknown node key for signer N_unknown1", 3000));
+
+    const dqvn::QslRecordStore store(home.path() + "/qsls");
+    const dqvn::QslRecordId id = dqvn::qsl_record_id(body);
+    dqvn::QslRecord stored = *wait_for_stored_qsl(store, id.hex);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), stored.signedBy.size());
+    CPPUNIT_ASSERT(stored.pendingSignedBy.empty());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.notices.size());
+
+    const std::optional<KeyReqFrame> req = wait_for_key_req(sender, 5000);
+    CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), req.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("node"), req->type);
+    CPPUNIT_ASSERT_EQUAL(std::string("N_unknown1"), req->req_id);
+    send_key_resp(sender, "N_peersender1", sender_key, node_id, *req,
+                  unknown_key);
+
+    const std::optional<dqvn::QslRecord> updated =
+        wait_for_stored_signed_count(store, id.hex, 3);
+    CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), updated.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), updated->signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), updated->notices.size());
+    CPPUNIT_ASSERT(updated->pendingSignedBy.empty());
+    bool saw_unknown = false;
+    for (const dqvn::QslSignedByEntry& entry : updated->signedBy) {
+        if (entry.nodeId == "N_unknown1")
+            saw_unknown = true;
+    }
+    CPPUNIT_ASSERT(saw_unknown);
+    proc.stop();
+}
+
+void
+NodeQslReceiveSuite::testInvalidSkippedValidStoredAndKeyEvicted()
+{
+    TempConfigHome home;
+    const std::string config_path = write_qsl_receive_config(home);
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--config", config_path, "--foreground", "--logstderr", "--debug",
+         "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        " port " + std::to_string(kTestPort), 3000));
+
+    const std::shared_ptr<Ed25519KeyPair> sender_key =
+        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::shared_ptr<Ed25519KeyPair> observer_key =
+        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::shared_ptr<Ed25519KeyPair> bad_key =
+        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    TcpClient sender(AF_INET, kTestPort);
+    const std::string node_id =
+        join_node_peer(sender, proc, "N_peersender1", sender_key, 0);
+    TcpClient observer(AF_INET, kTestPort);
+    join_node_peer(observer, proc, "N_peerobserver1", observer_key, 1);
+
+    const dqvn::QslBody body = make_body();
+    const std::string raw = dqvn::canonical_qsl_bytes(body);
+    const dqvn::QslRecordId id = dqvn::qsl_record_id(body);
+    const dqvn::QslRecordStore store(home.path() + "/qsls");
+
+    // First learn bad_key from a keyResp_v1 so the receipt tracks it.
+    send_qsl_message(
+        sender, "N_peersender1", sender_key,
+        make_payload(body, raw, {{"N_peersender1", sender_key},
+                                 {"N_badsigner1", bad_key}}));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "unknown node key for signer N_badsigner1", 3000));
+    const std::optional<KeyReqFrame> req = wait_for_key_req(sender, 5000);
+    CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), req.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_badsigner1"), req->req_id);
+    send_key_resp(sender, "N_peersender1", sender_key, node_id, *req,
+                  bad_key);
+    CPPUNIT_ASSERT(wait_for_stored_signed_count(store, id.hex, 2)
+                       .has_value());
+
+    // A later frame carries a valid new observer signature and an invalid
+    // signature under the newly cached bad key.  The valid signature is
+    // stored, the invalid one is skipped, and the bad key is evicted.
+    std::unique_ptr<dqvn::QslPayload> mixed =
+        make_payload(body, raw, {{"N_peersender1", sender_key},
+                                 {"N_peerobserver1", observer_key},
+                                 {"N_badsigner1", bad_key}});
+    for (dqvn::SignedByEntry& entry : mixed->signedBy) {
+        if (entry.id == "N_badsigner1")
+            entry.signature = sign_text(*bad_key, raw + "bad");
+    }
+    send_qsl_message(sender, "N_peersender1", sender_key, std::move(mixed));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "invalid QSL signature from node N_badsigner1", 3000));
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "evicted newly cached key for N_badsigner1", 3000));
+
+    const std::optional<dqvn::QslRecord> stored =
+        wait_for_stored_signed_count(store, id.hex, 3);
+    CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), stored.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(3), stored->signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), stored->notices.size());
+    CPPUNIT_ASSERT(stored->pendingSignedBy.empty());
+
+    // Because the bad key was evicted, another qsl_v1 naming it requests the
+    // key again.
+    send_qsl_message(
+        sender, "N_peersender1", sender_key,
+        make_payload(body, raw, {{"N_badsigner1", bad_key}}));
+    const std::optional<KeyReqFrame> again = wait_for_key_req(sender, 5000);
+    CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), again.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_badsigner1"), again->req_id);
+    proc.stop();
+}
+
+void
+NodeQslReceiveSuite::testQueuedPartialTimeoutKeepsValidSubset()
+{
+    TempConfigHome home;
+    const std::string config_path = write_qsl_receive_config(home, 1);
+    NodeProcess proc = spawn_node_with_config_home(
+        {"--config", config_path, "--foreground", "--logstderr", "--debug",
+         "--no-discovery", "--listenPort", std::to_string(kTestPort)},
+        home.path());
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        " port " + std::to_string(kTestPort), 3000));
+
+    const std::shared_ptr<Ed25519KeyPair> sender_key =
+        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::shared_ptr<Ed25519KeyPair> observer_key =
+        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::shared_ptr<Ed25519KeyPair> missing_key =
+        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    TcpClient sender(AF_INET, kTestPort);
+    join_node_peer(sender, proc, "N_peersender1", sender_key, 0);
+    TcpClient observer(AF_INET, kTestPort);
+    join_node_peer(observer, proc, "N_peerobserver1", observer_key, 1);
+
+    const dqvn::QslBody body = make_body();
+    const std::string raw = dqvn::canonical_qsl_bytes(body);
+    const dqvn::QslRecordId id = dqvn::qsl_record_id(body);
+    const dqvn::QslRecordStore store(home.path() + "/qsls");
+    send_qsl_message(
+        sender, "N_peersender1", sender_key,
+        make_payload(body, raw, {{"N_peersender1", sender_key},
+                                 {"N_peerobserver1", observer_key},
+                                 {"N_never1", missing_key}}));
+    CPPUNIT_ASSERT(proc.wait_for_output("queued qsl_v1 ", 3000));
+    const std::optional<dqvn::QslRecord> partial =
+        wait_for_stored_qsl(store, id.hex);
+    CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), partial.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), partial->signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), partial->notices.size());
+    CPPUNIT_ASSERT(partial->pendingSignedBy.empty());
+
+    const std::optional<KeyReqFrame> req = wait_for_key_req(sender, 5000);
+    CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), req.has_value());
+    CPPUNIT_ASSERT_EQUAL(std::string("N_never1"), req->req_id);
+
+    CPPUNIT_ASSERT(proc.wait_for_output("reason timeout", 4000));
+    dqvn_test::sleep_ms(100);
+    const dqvn::QslRecord after = *store.load(id.hex);
+    CPPUNIT_ASSERT_EQUAL(std::size_t(2), after.signedBy.size());
+    CPPUNIT_ASSERT_EQUAL(std::size_t(1), after.notices.size());
+    CPPUNIT_ASSERT(after.pendingSignedBy.empty());
     proc.stop();
 }

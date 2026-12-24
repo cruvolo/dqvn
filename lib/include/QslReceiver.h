@@ -3,20 +3,21 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 // Node inbound qsl_v1 handling (docs/m6-plan.md section 9.2, DQ25, DQ28,
-// T57): structural validation, canonical id recomputation, exact raw QSL
+// T57, T57c): structural validation, canonical id recomputation, exact raw QSL
 // signature verification, advisory signature verification, all-shard QSL
 // storage, signature/advisory accumulation and merging, unknown-reason
-// warnings, gossip-tuple deduplication and rejection of messages whose node
-// signing keys are unknown (the node queues such messages before reaching this
-// receiver; a missing key at this layer is a validation failure and is never
-// stored as pending).
+// warnings and gossip-tuple deduplication.  Signatures are handled
+// independently: a missing node key or invalid signature skips only that
+// signer, leaving other valid signatures in the same frame to be stored.  The
+// node queues the original message for the missing keys before/alongside this
+// receiver; pending signatures are never persisted in QslRecordStore.
 //
 // The receiver runs in the node application layer after the connection has
 // relayed the broadcast, the same order as the other broadcast handlers.  Its
-// on_qsl_message() return value reports whether the frame contained a new
-// signature or advisory gossip tuple (true) or was malformed/invalid or held
-// only already-seen tuples (false).  Invalid content is dropped and logged
-// without modifying the store.
+// on_qsl_message() return value reports whether the frame produced at least
+// one new verified signature or advisory gossip tuple (true), or produced none
+// / was whole-frame malformed or invalid (false).  Skipped signers are logged
+// at warn level.
 
 #ifndef DQVN_QSLRECEIVER_H
 #define DQVN_QSLRECEIVER_H
@@ -41,8 +42,9 @@ namespace dqvn
     {
     public:
         // Resolve a node identity's public key.  Returns nullptr when the key
-        // is not known; a message naming an unknown key is dropped as invalid
-        // and is not stored as pending.
+        // is not known; that signer's signature is skipped (counted invalid and
+        // logged) without rejecting the other signatures in the frame, and is
+        // not stored as pending.
         using NodeKeyResolver = std::function<std::shared_ptr<const crypto::KeyPair>(
             const std::string& node_id)>;
 
@@ -79,14 +81,15 @@ namespace dqvn
         QslReceiver& operator=(const QslReceiver&) = delete;
 
         // Process one validated incoming qsl_v1 message.  Returns true when
-        // the frame contained at least one new signature or advisory gossip
-        // tuple; false when it was malformed or invalid, or all its tuples
-        // were already seen.
+        // the frame produced at least one new verified signature or advisory
+        // gossip tuple; false when it was wholly malformed or invalid, or its
+        // valid entries were all duplicates.  Valid signatures are stored even
+        // when other signers in the same frame are skipped.
         bool on_qsl_message(const Message& msg);
 
         const Stats& stats() const;
 
-        // Number of recent invalid/pending gossip tuples currently held.
+        // Number of recent invalid gossip tuples currently held.
         std::size_t recent_tuple_count() const;
 
         // True for advisory reasons this version understands.  An unknown
