@@ -511,8 +511,9 @@ regardless of its submission shard (DQ25, DQ26).  It adds the node-required fiel
   a verified signature or advisory;
 - a local `published` state for a signature or advisory this node originated, set after the
   notice is handed to the transport (section 9.2);
-- a pending state for a signature or advisory naming a node key not yet held, with the
-  unverified bytes kept apart from the verified sets;
+- legacy pending signature/advisory fields, kept readable for older records but no longer
+  populated by the receiver; missing-key messages wait in the in-memory key query queue, not
+  in the record store (T57c, #112);
 - the highest revision seen for each callsign, so a newer QSL can mark an older QSL record for
   the same contact as superseded without deleting it.
 
@@ -542,24 +543,38 @@ single-signature notice; flooding carries those notices.  What a node relays is 
 `(qslId, nodeId, fingerprint, signature)` it has not seen.  The tuple is the gossip identity.
 Message-id dedup and `seenBy` alone are insufficient because an attacker can reframe the same
 QSL under a new message id without changing its content or signature.  The seen set is kept
-in the node QSL store for verified signatures and in a bounded recent set for invalid or
-pending ones, so a restart does not lose the dedup identity for a signature already stored.
+in the node QSL store for verified signatures and in a bounded recent set for invalid tuples,
+so a restart does not lose the dedup identity for a signature already stored.
 
 An incoming notice is structurally checked, its QSL id recomputed and its transmitted id
-compared, and every QSL signature and advisory signature checked against the named node key
-when that key is known.  A valid QSL signature is merged into the record.  A valid advisory is
-merged separately: an identical canonical advisory preserves and merges its signature objects,
-while a differing advisory remains a separate entry; neither changes the QSL id.  Advisories
-are retained forever.  An unknown advisory `reason` is logged at warn level and kept without
-triggering resubmit action.  An unknown node key queues the signature or advisory as pending
-and asks peer nodes for the key through the DQ28 direct key query (T57a).  No delivery or
-trust decision counts it until the key is learned and the signature verifies.  An invalid
-signature, a mismatched node id/fingerprint, an oversized or malformed QSL, and a signature
-count above the configured bound are dropped and logged, and the frame is not forwarded.  A
-valid new signature or advisory updates `updatedAt` and is delivered to matching subscribers,
-so a client that already has the QSL still acquires the new attestation.  A repeated signature
-or advisory produces no write, no delivery and no relay.  The gossip dedup tuple for
-advisories includes `(qslId, nodeId, fingerprint, advisory digest, signature)`.
+compared, and each QSL signature and advisory signature checked against the named node key
+when that key is known.  Signatures are handled independently (T57c, #112): a missing node
+key, a mismatched node id/fingerprint, or an invalid signature skips only that signer, logs a
+warning with the node id and fingerprint, and counts it invalid; it is never stored as pending
+or allowed to discard other valid signatures in the same frame.  A valid QSL signature is
+merged into the record.  A valid advisory is merged separately: an identical canonical
+advisory preserves and merges its signature objects, while a differing advisory remains a
+separate entry; neither changes the QSL id.  An advisory with no verified signatures in the
+frame is not created, and an existing advisory with the same canonical identity is left
+untouched.  Advisories are retained forever.  An unknown advisory `reason` is logged at warn
+level and kept without triggering resubmit action.
+
+When a `qsl_v1` names a node key the node does not hold, the valid subset already in the frame
+is stored immediately, the whole original message is queued in the in-memory pending message
+queue, and a `keyReq_v1` is sent through the DQ28 direct key query (T57a).  On key arrival the
+queued original message is reprocessed through the receiver: previously verified signatures
+are deduplicated, newly resolvable signatures are added, and still-missing or invalid signers
+are skipped; the message is not re-relayed and does not re-enter the queue.  Error, timeout or
+queue eviction makes the same final local processing attempt, retaining the valid subset.
+A stored record's notice is appended only when no notice with the same `msgId` is already
+present, so reprocessing the same queued message does not duplicate the notice.  Only
+whole-frame structural failures (malformed payload or advisory structure, bad id or raw bytes,
+signature count above the configured bound, or store I/O errors) reject the entire frame;
+they are logged.  A valid new signature or advisory updates `updatedAt` and is delivered to
+matching subscribers, so a client that already has the QSL still acquires the new attestation.
+A repeated signature or advisory produces no write or delivery.  Relaying of incoming
+broadcasts remains relay-first as decided for T57a.  The gossip dedup tuple for advisories
+includes `(qslId, nodeId, fingerprint, advisory digest, signature)`.
 
 A locally originated signature not yet marked published is queued on startup and after a
 transport failure.  Re-broadcasting it is safe because peers suppress the tuple; losing the
@@ -618,9 +633,12 @@ The client implements `docs/client-persistence.md` IP5, IP7 and IP8:
   bytes, and verify QSL signatures against the exact `qsl` bytes received in the wire message.
   Non-canonical wire JSON is accepted for signature verification and its raw bytes are kept
   with the record.  Verify node QSL signatures and each advisory's signatures for keys the
-  client knows; queue unknown-key ones as pending, as on a node.  A frame with no QSL
-  signature verified from the connected node is logged and not accepted as a QSL the client
-  claims to hold.
+  client knows.  Signatures are handled per signer as on a node (T57c, #112): valid
+  signatures on a subset are accepted and stored, while missing-key or invalid signatures are
+  skipped individually and never stored as pending.  The client key query runtime may hold
+  the whole original message until missing keys arrive; reprocessing is idempotent and
+  deduplicates notices.  A frame with no QSL signature verified from the connected node is
+  logged and not accepted as a QSL the client claims to hold.
 - Merge by QSL id under the per-record lock, preserving the exact received `qsl` bytes that
   the signatures cover, concatenating unseen verified signatures, merging identical advisories
   while preserving their signature objects, keeping differing advisories separate, and
@@ -693,16 +711,26 @@ that depend on it are implemented.
   node wraps its stored record in a locally originated frame for its client connection.
 - **DQ26: What is stored at a node and how does catch-up work?** Shared `QslRecordStore`
   records with exact qsl bytes, per-side revisions, all verified signatures, signed
-  advisories retained forever, pending unknown-key items, monotonic `updatedAt` and publish
-  state.  Catch-up returns superseded QSLs too, inclusive at `after`, with all records queued
-  rather than meted out.
+  advisories retained forever, monotonic `updatedAt` and publish state.  Pending signatures
+  are not persisted: valid signatures on a subset are stored and missing/invalid signers are
+  skipped (legacy pending fields remain readable only, T57c #112).  Catch-up returns
+  superseded QSLs too, inclusive at `after`, with all records queued rather than meted out.
 - **DQ27: How does a client avoid missing QSLs across node clock differences?** Use the
   greatest received `qsl_v1` frame `issuedAt` minus a configurable skew overlap, deduplicate,
   and offer `--since`/`after=0` for a full resync.
-- **DQ28: How do unknown node keys affect signatures?** Queue signatures and advisories
-  whose node key is unknown, request the key directly node-to-node or client-to-node, and
-  verify and deliver when it arrives.  A changed node key is a new node id, not a replacement;
-  invalid signatures are dropped.
+- **DQ28: How do unknown node keys affect signatures?** Direct source-routed key queries:
+  `keyReq_v1` targets the message origin by reversing `seenBy` (or the owner suffix ending at
+  the key owner's id when present), supports node, client and callsign keys, and is answered
+  by `keyResp_v1` or `error_v1` `ERR_KEY_UNAVAILABLE` (T57a #98, #107-#111).  Missing-key
+  messages are queued whole in memory, bounded by `pendingMessageMax` (256) and
+  `pendingMessageTimeoutSec` (30) for node and client; all key requests are sent immediately
+  and coalesced per key and route; all responses or any error, timeout or LRU eviction make
+  one final local processing attempt with no re-enqueue.  Responses pin keys in the
+  appropriate cache, enforce TOFU/no key replacement, self-validate when the originator was
+  unknown, and evict newly obtained keys that fail validation.  Clients never request callsign
+  keys and drop callsign responses.  A changed node key remains a new node id; invalid
+  signatures are skipped per signer while valid signatures on a subset are stored (T57c
+  #112).  Fallback/retry and rate/size limits are T57b (#106), deferred until after M6.
 
 Task list.  Each task includes its unit tests; task size is S, M or L.  Dependencies are the
 task or decision ids in parentheses.  Tasks are grouped into sprint-sized phases.
@@ -726,8 +754,9 @@ task or decision ids in parentheses.  Tasks are grouped into sprint-sized phases
   other combinations until a valid pair is found, advisory resubmit/revision arrays and
   supersession policy; pure tests.
 - **T52 (#77, T49, L):** `QslRecordStore` record codec, atomic per-record merge, per-side
-  revisions, raw qsl bytes, verified and pending QSL signatures, separately signed advisories
-  merged by identity and retained forever, indexes and rebuild; client format IP5.
+  revisions, raw qsl bytes, verified QSL signatures and legacy pending fields (readable only,
+  no longer populated by T57c), separately signed advisories merged by identity and retained
+  forever, indexes and rebuild; client format IP5.
 
 ### Phase 2: Provenance, write hooks and coordinator
 
@@ -749,11 +778,19 @@ task or decision ids in parentheses.  Tasks are grouped into sprint-sized phases
 - **T56 (#96, T52, T55, L):** Node QSL generation, per-side revisions, own-key QSL and advisory
   signing, persistence ordering, durable publish state and startup queue.
 - **T57 (#97, T52, DQ25, DQ28, M):** Node `qsl_v1` receive validation, raw-byte signature check,
-  all-shard QSL storage, QSL signature and advisory accumulation/merging, unknown-reason warn,
-  gossip tuple suppression, no bad-frame relay and pending unknown-key queues.
-- **T57a (#98, T57, DQ28, M):** Define and implement direct node key query messages for node-to-node
-  and client-to-node lookup, request/response limits, pending retry/expiry, rejection of a
-  changed key for an existing node id, and verify/deliver/relay when the key arrives.
+  all-shard QSL storage, per-signature partial acceptance and QSL/advisory accumulation and
+  merging (T57c), unknown-reason warn, gossip tuple suppression and no bad-frame relay.
+- **T57a (#98, T57, DQ28, M, completed):** Direct key query for unknown keys: `keyReq_v1` /
+  `keyResp_v1` codec and reply rules (#107); generic `PendingMessageQueue` and
+  `KeyQueryManager`, routing, coalescing, expiry and generic pending config names (#108);
+  lookup matrix, cache pinning, TOFU validation and eviction (#109); node wiring (#110);
+  client wiring (#111).
+- **T57b (#106, T57a, post-M6):** Key query fallback and retry against alternate routes and
+  connected peers, request coalescing rate/size limits, and fallback tests; deferred until
+  after M6.
+- **T57c (#112, T57, DQ28, M, completed):** Partial acceptance of `qsl_v1` signatures:
+  per-signer skip/store behavior in `QslReceiver`, no persisted pending signatures, notice
+  dedup for queued reprocessing, and eviction of newly cached keys that fail validation.
 
 ### Phase 4: Subscriptions, catch-up and client
 
@@ -761,8 +798,8 @@ task or decision ids in parentheses.  Tasks are grouped into sprint-sized phases
   records with revisions/signatures/advisories, snapshot/live ordering, inclusive `after`
   catch-up returning superseded QSLs, queuing all frames and frame-`issuedAt` cursor rules.
 - **T59a (#79, T52, T57a, M):** Client QSL ingestion and storage (IP7): raw qsl bytes, canonical
-  id check, signature/advisory verification, pending unknown keys, notice merge and unknown
-  reason logging.
+  id check, per-signature signature/advisory verification with partial acceptance and skipped
+  signer logging (matching T57c), notice merge and unknown reason logging.
 - **T59b (#80, T59a, M):** Client linking and supersession (IP8): callsign/date/band/mode/sat and
   exact awards matching against any QSO revision, multiple-QSO links, per-link supersession,
   resubmit state from advisory arrays and idempotent relinking.
@@ -891,20 +928,23 @@ provenance tests cover the coordinator behavior:
   carrying merged signatures.
 - Re-framing the same QSL with a new message id does not cause a second relay.  A second node's
   own signature is merged, updates `updatedAt` and is delivered once to subscribers; a third
-  copy of that signature is ignored.  An invalid signature or unknown key is never forwarded;
-  learning the key later verifies the pending one and then delivers it.
+  copy of that signature is ignored.  An invalid inner signature is skipped and not stored
+  while valid signatures in the same frame are stored; a missing-key signer queues the whole
+  original message while the valid subset is stored immediately.
 - Two nodes on separate stores both import the submissions and each originates its own
   signature.  A client connected to one node receives both, and a new node importing only the
   submissions produces its own signature.  No test path carries a QSL between node stores.
 - A node whose submission shard excludes a QSL still stores that QSL and every valid signature
   and advisory it receives, and serves it on catch-up.  An advisory arrives after the QSL and
   merges without changing the QSL id or invalidating existing QSL signatures.
-- An unknown node key queues the QSL or advisory signature; a peer key lookup resolves it,
-  verifies it, delivers it once and relays it once.  A failed lookup leaves it pending without
-  forwarding.
-- Close and reopen preserves the QSL, revisions, signatures, advisories, index and pending
-  signature state.  A stored but unpublished own signature or advisory is transmitted after
-  restart.
+- An unknown node key queues the whole original `qsl_v1` message for direct key query while
+  any valid signatures are stored immediately.  A key response reprocesses the original
+  message, verifies and merges the newly resolvable signatures once, deduplicates the notice
+  and does not re-relay; a timeout, error or eviction final attempt keeps the valid subset and
+  skips still-missing signers.
+- Close and reopen preserves the QSL, revisions, signatures, advisories and index.  Pending
+  signature fields are not persisted, and in-memory pending key queries are lost on restart.
+  A stored but unpublished own signature or advisory is transmitted after restart.
 
 ### 12.5 Subscriptions and catch-up (`node/tests/test_qsl_catchup.cpp`)
 
@@ -940,9 +980,9 @@ provenance tests cover the coordinator behavior:
   advisory merges into one record and preserves advisory signatures; differing advisories
   remain separate and an unknown reason logs a warning without resubmit action.
 - An advisory naming the client's callsign with its parallel revision marks the linked QSO as
-  needing a higher revision; a higher-revision QSL clears it.  An invalid signature is not
-  stored as verified and does not create a reference; an unknown-key signature can later
-  become verified.
+  needing a higher revision; a higher-revision QSL clears it.  Signatures are handled per
+  signer: valid signatures on a subset are stored, while invalid or missing-key signatures are
+  skipped, logged and create no reference; an unknown-key signature can later become verified.
 - The subscription command sends the configured patterns and computed cursor, consumes all
   delivered frames rather than stopping at the response, persists them, and reports "no new"
   distinctly from connection or subscription failure.

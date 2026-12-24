@@ -95,7 +95,11 @@ Nodes must accumulate all QSLs, regardless of shard.
 
 ## DQ26: What is stored at a node and how does catch-up work?
 
-Node stores each verified QSL, all valid signatures, last update timestamp.
+Node stores each verified QSL, all valid signatures, signed advisories retained forever, last update
+timestamp and publish state.  Pending signatures are never persisted: a frame with multiple signers stores
+the valid subset and skips missing-key or invalid signers individually (T57c, #112); legacy pending fields
+remain readable but are not populated.  Catch-up returns the stored record, including superseded QSLs,
+inclusive at `after`.
 
 
 ## DQ27: How does a client avoid missing QSLs across node clock differences?
@@ -107,7 +111,36 @@ If needed, a full sync can be done with after=0.
 
 ## DQ28: How do unknown node keys affect signatures?
 
-Queue them up, ask peer nodes for keys.  Mechanism TBD.  See todo.md
+Direct source-routed key query.  `keyReq_v1` requests a node, client or callsign public key by id or
+fingerprint and is routed to the message origin by reversing `seenBy`, or to the key owner by reversing the
+`seenBy` suffix ending at that owner when the owner appears in `seenBy`.  `keyResp_v1` answers with the key
+and mirrors the request; a responder returns `error_v1` with `ERR_KEY_UNAVAILABLE` when it does not know the
+key.  The request destination may answer for third-party cached keys as well as its own.  Node and client
+source and destination combinations and all three key types are supported (#107-#111).
+
+A component answers from its own identity key, `PeerCache` node identities, `ClientCache` client keys and,
+for a client, its own callsign public keys from `CallsignKeyStore` (nodes use `CallsignPubKeyStore`).
+Responses pin keys in the appropriate cache (creating identity-only records for unknown node/client ids),
+enforce TOFU with no key replacement for an existing id, self-validate the response frame when the
+originator was unknown, update `KeyCache`, and evict a newly obtained key that fails validation of a
+dequeued message.  Clients never request callsign keys and log/drop callsign key responses.
+
+Missing-key local messages are queued whole in memory, lost on restart, with one total-message bound per
+component: `node.pendingMessageMax` / `client.pendingMessageMax` default 256 and
+`node.pendingMessageTimeoutSec` / `client.pendingMessageTimeoutSec` default 30 seconds.  On enqueue, all
+required `keyReq_v1` requests are sent immediately and coalesced per key identifier and route.  An entry is
+dequeued when all keys resolve or on any error, timeout or LRU eviction; the dequeue makes one final local
+processing attempt with the keys available and never re-enqueues.  Broadcasts are relayed first and a
+dequeued message is not relayed again; clients never forward source-route messages.  `keyReq_v1` and
+`keyResp_v1` themselves are not queued recursively waiting on an unknown originator key.
+
+`qsl_v1` signatures and advisory signatures are handled per signer (T57c, #112): missing-key or invalid
+signatures are skipped, logged with node id and fingerprint, counted invalid and never stored as pending,
+while valid signatures on a subset of signers are still accepted and stored.  The whole original message is
+queued for the missing keys while the valid subset is stored immediately; reprocessing on key arrival
+deduplicates verified signatures and notices.  A changed node key is a new node id, not a replacement.
+Fallback/retry against alternate routes or peers and rate/size limits are T57b (#106), deferred until after
+M6.
 
 
 ---
@@ -172,10 +205,10 @@ and then the compact canonical JSON of the advisory.  No whitespace, no newlines
      queue bounds, retry/expiry, whether clients can ask their connected node for other nodes' keys, and what happens if a node key changes or
      two keys claim the same node id.
 
-Answer: Yes, will have to ask peers.  Direct key query, node to node, client to node.  See todo.md
-
-If a node's key changes, signatures will fail.  This is by design.  The node will have to start over with a
-new Id.
+Answer: Resolved as direct key query, node to node and client to node, with all key types and responder
+caching; see DQ28 for the full decision.  Fallback/retry against alternate routes or peers and rate/size
+limits are T57b (#106), deferred until after M6.  If a node's key changes, signatures will fail.  This is
+by design.  The node will have to start over with a new Id.
 
   5. Startup check scope.
      DQ24 says checks should run at startup. A full scan of every submission can be expensive. The plan currently proposes a startup pass plus
