@@ -108,6 +108,9 @@ namespace dqvn::node
         // Call before start() so the first connections get it too.
         void set_forward_callback(ForwardCallback cb);
 
+        using SourceRouteForwardedCallback = std::function<void(const Message& msg)>;
+        void set_source_route_forwarded_callback(SourceRouteForwardedCallback cb);
+
         // Callback invoked for a validated application message received on a
         // connection this node dialed, with the tracked connection id that keys
         // the node's per-connection state (0 when the connection has gone) and
@@ -292,6 +295,7 @@ namespace dqvn::node
         // receives can be forwarded to its one next hop; empty when the owner
         // does not forward.
         ForwardCallback forward_callback_;
+        SourceRouteForwardedCallback source_route_forwarded_callback_;
 
         // Installed on each outbound connection so the application messages it
         // receives reach the node's handler; empty when the owner has none.

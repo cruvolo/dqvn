@@ -267,6 +267,24 @@ namespace
             header.at("ttl").get<int>());
     }
 
+    // Seed the node's persisted client cache with a client identity key so a
+    // relayed frame from a client not directly connected is accepted without a
+    // key query.
+    void
+    seed_cached_client(const TempConfigHome& home,
+                       const std::string& client_id,
+                       const std::shared_ptr<Ed25519KeyPair>& kp)
+    {
+        const std::string dir = home.path() + "/dqvn";
+        std::filesystem::create_directories(dir);
+        nlohmann::json entry;
+        entry["id"] = client_id;
+        entry["pubkey"] = kp->public_key_pem();
+        nlohmann::json doc;
+        doc["test"] = nlohmann::json::array({entry});
+        write_file(dir + "/client-info.json", doc.dump(2) + "\n");
+    }
+
     // Connect as a node peer, answer the greeting with nodeHello_v1 presenting
     // `id` and `kp`, and return the node under test's own id.
     std::string
@@ -603,8 +621,13 @@ SubmissionAckSuite::testRejectedSubmissionGetsErrorV1()
         0, 0x41);
     client.send_all(unknown.wire);
 
+    const std::string rejected_key_req = client.recv_line(3000);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        "the node sends one keyReq_v1 for the unknown callsign key",
+        std::string("keyReq_v1"),
+        nlohmann::json::parse(rejected_key_req).at("msgType").get<std::string>());
     CPPUNIT_ASSERT_MESSAGE("the node refused a submission before its key arrived",
-                           !client.try_recv_line(300));
+                           !client.try_recv_line(200));
 
     publish_callsign_key(client, proc, unknown_key);
 
@@ -634,6 +657,10 @@ void
 SubmissionAckSuite::testRelayedSubmissionOverInboundNodeLinkIsAcked()
 {
     TempConfigHome home;
+    const auto origin_kp =
+        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::string origin_id = "C_remoteclientinbound1";
+    seed_cached_client(home, origin_id, origin_kp);
     NodeProcess proc = start_node(home);
     CPPUNIT_ASSERT(proc.wait_for_output(
         " port " + std::to_string(kTestPort), 3000));
@@ -645,9 +672,6 @@ SubmissionAckSuite::testRelayedSubmissionOverInboundNodeLinkIsAcked()
     const std::string node_id =
         join_node(relay, proc, relay_id, relay_kp);
 
-    const auto origin_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
-    const std::string origin_id = "C_remoteclientinbound1";
     const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
 
@@ -734,6 +758,7 @@ SubmissionAckSuite::testRelayedSubmissionOverOutboundNodeLinkIsAcked()
     const std::string origin_id = "C_remoteclientoutbound1";
     const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
+    seed_cached_client(home, origin_id, origin_kp);
 
     // Filled by the fake peer thread and read only after it joins.
     std::string node_hello_line;

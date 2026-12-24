@@ -1080,6 +1080,9 @@ PeerConnection::create_established_handler()
     callbacks.forward =
         std::bind(&PeerConnection::forward_prepared, this,
                   std::placeholders::_1, std::placeholders::_2);
+    callbacks.source_route_forwarded =
+        std::bind(&PeerConnection::notify_source_route_forwarded, this,
+                  std::placeholders::_1);
     callbacks.send_message =
         std::bind(&PeerConnection::send_message_bound, this,
                   std::placeholders::_1);
@@ -1267,6 +1270,20 @@ void
 PeerConnection::set_forward_callback(ForwardCallback cb)
 {
     forward_callback_ = std::move(cb);
+}
+
+void
+PeerConnection::set_source_route_forwarded_callback(
+    SourceRouteForwardedCallback cb)
+{
+    source_route_forwarded_callback_ = std::move(cb);
+}
+
+void
+PeerConnection::notify_source_route_forwarded(const Message& msg)
+{
+    if (source_route_forwarded_callback_)
+        source_route_forwarded_callback_(msg);
 }
 
 void

@@ -47,7 +47,7 @@ $(OUTDIR)/node_store_version.h: $(TOPDIR)/$(OUTDIR)/stamp
 EXES = dqvn-node$E dqvn-node-remote$E dqvn-node-store$E
 
 dqvn-node$E_CXXFILES = dqvn-node.cpp ControlProtocol.cpp StoreControl.cpp \
-	NodeStoreService.cpp TcpServer.cpp PendingSubmissionQueue.cpp \
+	NodeStoreService.cpp TcpServer.cpp \
 	NodeState.cpp PeerConnection.cpp NodeNodeConnectionManager.cpp \
 	NodeSyncDriver.cpp
 dqvn-node$E_OBJS = $(dqvn-node$E_CFILES:.c=$O) $(dqvn-node$E_CXXFILES:.cpp=$O)

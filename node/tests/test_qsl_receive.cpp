@@ -481,19 +481,18 @@ QslReceiverSuite::testUnknownNodeKeyQueuedPending()
 
     dqvn::Message msg(
         make_payload(body, raw, {{"N_unknown1", unknown_key}}), sender);
-    CPPUNIT_ASSERT(qsl_receiver.on_qsl_message(msg));
+    CPPUNIT_ASSERT(!qsl_receiver.on_qsl_message(msg));
     const dqvn::QslRecordId id = dqvn::qsl_record_id(body);
-    const dqvn::QslRecord stored = *store.load(id.hex);
-    CPPUNIT_ASSERT(stored.signedBy.empty());
-    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.pendingSignedBy.size());
-    CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().signatures_pending);
+    CPPUNIT_ASSERT(!store.exists(id.hex));
+    CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().invalid);
+    CPPUNIT_ASSERT_EQUAL(uint64_t(0), qsl_receiver.stats().signatures_pending);
+    CPPUNIT_ASSERT_EQUAL(uint64_t(0), qsl_receiver.stats().notices_stored);
 
     dqvn::Message repeated(
         make_payload(body, raw, {{"N_unknown1", unknown_key}}), sender);
     CPPUNIT_ASSERT(!qsl_receiver.on_qsl_message(repeated));
-    CPPUNIT_ASSERT_EQUAL(std::size_t(1),
-                         store.load(id.hex)->pendingSignedBy.size());
-    CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().notices_stored);
+    CPPUNIT_ASSERT(!store.exists(id.hex));
+    CPPUNIT_ASSERT_EQUAL(uint64_t(2), qsl_receiver.stats().invalid);
 }
 
 void
@@ -517,14 +516,11 @@ QslReceiverSuite::testAdvisoryUnknownKeyQueuedPending()
         make_payload(body, raw, {{"N_known1", known}},
                      {{advisory, {{"N_unknown1", unknown_key}}}}),
         sender);
-    CPPUNIT_ASSERT(qsl_receiver.on_qsl_message(msg));
+    CPPUNIT_ASSERT(!qsl_receiver.on_qsl_message(msg));
     const dqvn::QslRecordId id = dqvn::qsl_record_id(body);
-    const dqvn::QslRecord stored = *store.load(id.hex);
-    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.signedBy.size());
-    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored.advisories.size());
-    CPPUNIT_ASSERT(stored.advisories[0].signedBy.empty());
-    CPPUNIT_ASSERT_EQUAL(std::size_t(1),
-                         stored.advisories[0].pendingSignedBy.size());
+    CPPUNIT_ASSERT(!store.exists(id.hex));
+    CPPUNIT_ASSERT_EQUAL(uint64_t(1), qsl_receiver.stats().invalid);
+    CPPUNIT_ASSERT_EQUAL(uint64_t(0), qsl_receiver.stats().advisories_pending);
 }
 
 void
@@ -711,18 +707,17 @@ NodeQslReceiveSuite::testInvalidDroppedAndUnknownKeyPending()
     const dqvn::QslRecordStore store(home.path() + "/qsls");
     CPPUNIT_ASSERT(!store.exists(dqvn::qsl_record_id(body).hex));
 
-    // Unknown node key: queued pending in its own set, separate from verified.
+    // Unknown node key: the message is queued pending a key query, never
+    // stored with an unverified pending signature.
     const std::shared_ptr<Ed25519KeyPair> unknown_key =
         std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
     send_qsl_message(sender, "N_peersender1", sender_key,
                      make_payload(body, raw, {{"N_unknown1", unknown_key}}));
     const std::optional<std::string> relayed = wait_for_qsl_v1(observer, 5000);
     CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), relayed.has_value());
-    const std::optional<dqvn::QslRecord> stored =
-        wait_for_stored_qsl(store, dqvn::qsl_record_id(body).hex);
-    CPPUNIT_ASSERT_MESSAGE(proc.out() + proc.err(), stored.has_value());
-    CPPUNIT_ASSERT(stored->signedBy.empty());
-    CPPUNIT_ASSERT_EQUAL(std::size_t(1), stored->pendingSignedBy.size());
+    CPPUNIT_ASSERT(proc.wait_for_output("queued qsl_v1 ", 3000));
+    dqvn_test::sleep_ms(100);
+    CPPUNIT_ASSERT(!store.exists(dqvn::qsl_record_id(body).hex));
     proc.stop();
 }
 

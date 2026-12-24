@@ -162,6 +162,11 @@ public:
     // passed through to each new PeerConnection.
     void set_forward_callback(ForwardCallback cb);
 
+    // Callback invoked for a source-routed frame forwarded onward whose dest
+    // is another component.  Used by the node to request missing keys.
+    using SourceRouteForwardedCallback = std::function<void(const Message& msg)>;
+    void set_source_route_forwarded_callback(SourceRouteForwardedCallback cb);
+
     // The reply surface handed to an application-message handler: the same
     // EstablishedMessageHandler::Reply the dialing side provides, so an
     // application message is answered identically on accepted and dialed
@@ -241,6 +246,7 @@ private:
 
     RelayCallback relay_callback_;
     ForwardCallback forward_callback_;
+    SourceRouteForwardedCallback source_route_forwarded_callback_;
     MessageHandler message_handler_;
 
     // Weak references to all active PeerConnection objects.  Each entry is

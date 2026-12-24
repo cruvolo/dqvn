@@ -682,8 +682,23 @@ EstablishedMessageHandler::dispatch(const Message& msg, const std::string& /*fra
     // elsewhere never reaches the per-type handlers or the application handler
     // here.
     if (msg.payload().semantics() == MessageSemantics::source_route
-        && msg.header().dest != state_.id())
-        return handle_source_route_forward(msg);
+        && msg.header().dest != state_.id()) {
+        const FrameDisposition disposition = handle_source_route_forward(msg);
+        if (callbacks_.source_route_forwarded) {
+            try {
+                callbacks_.source_route_forwarded(msg);
+            } catch (const std::exception& e) {
+                Log::error() << context_ << ": source-route forwarded callback for "
+                             << msg.header().msgType << " " << msg.header().msgId
+                             << " failed: " << sanitize_utf8(e.what());
+            } catch (...) {
+                Log::error() << context_ << ": source-route forwarded callback for "
+                             << msg.header().msgType << " " << msg.header().msgId
+                             << " failed with an unknown exception";
+            }
+        }
+        return disposition;
+    }
 
     if (msg_type == "ping_v1")
         return handle_ping(msg);
@@ -711,6 +726,7 @@ EstablishedMessageHandler::dispatch(const Message& msg, const std::string& /*fra
     // it is for any type this connection cannot deliver.
     if (msg_type == "subscribeReq_v1" || msg_type == "subscribeResp_v1"
         || msg_type == "qsoSubmissionAck_v1"
+        || msg_type == "keyReq_v1" || msg_type == "keyResp_v1"
         || msg_type == "submissionsSyncReq_v1"
         || msg_type == "submissionsSyncResp_v1")
         return run_application(msg, msg_type);

@@ -336,6 +336,12 @@ public:
     // handler treats the next hop as unreachable.
     void set_forward_callback(ForwardCallback cb);
 
+    // Set the callback invoked for source-routed messages forwarded onward
+    // whose dest is another component.  Used by the node to request missing
+    // originator/seenBy keys without queueing the forwarded frame.
+    using SourceRouteForwardedHandler = std::function<void(const Message& msg)>;
+    void set_source_route_forwarded_handler(SourceRouteForwardedHandler handler);
+
     // Set the ceiling on the ttl of a relayed message (the node's configured
     // node.maxTtl).  The shared established handler reduces an inbound ttl
     // above this to `ttl - 1` before the message leaves, so a peer running a
@@ -532,6 +538,9 @@ private:
     // as the EstablishedMessageHandler forward callback.
     bool forward_prepared(const std::string& next_hop, const Message& msg);
 
+    // Invoke the owner's source-route-forwarded callback, if installed.
+    void notify_source_route_forwarded(const Message& msg);
+
     // Hand an application message the shared handler accepted to the owner's
     // message handler (see MessageHandler).  Used as the
     // EstablishedMessageHandler application message callback; contains whatever
@@ -673,6 +682,7 @@ private:
     DisconnectHandler disconnect_handler_;
     RelayCallback relay_callback_;
     ForwardCallback forward_callback_;
+    SourceRouteForwardedHandler source_route_forwarded_handler_;
     ReplyMessageHandler message_handler_;
     NodeDiscoveryRespHandler node_discovery_resp_handler_;
     OriginatorKeyLookup originator_key_lookup_;

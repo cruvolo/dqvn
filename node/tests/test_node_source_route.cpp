@@ -460,6 +460,22 @@ namespace
     };
 } // namespace
 
+// Key-query frames may legitimately arrive on a client connection when a
+// forwarded source-route frame names an originator or seenBy hop whose key the
+// node does not know.  Assert that nothing except keyReq_v1 arrives.
+void
+assert_no_non_key_req(TcpClient& client, int timeout_ms = 200)
+{
+    while (const std::optional<std::string> line =
+               client.try_recv_line(timeout_ms)) {
+        const nlohmann::json header = nlohmann::json::parse(*line);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            "unexpected non-keyReq frame: " + *line,
+            std::string("keyReq_v1"),
+            header.at("msgType").get<std::string>());
+    }
+}
+
 class SourceRouteSuite : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(SourceRouteSuite);
@@ -620,11 +636,7 @@ SourceRouteSuite::testUnreachableHopReturnsRouteUnavail()
 
     CPPUNIT_ASSERT(proc.wait_for_output(
         "cannot forward qsoSubmissionAck_v1", 3000));
-    const std::optional<std::string> extra = sender.try_recv_line(200);
-    CPPUNIT_ASSERT_MESSAGE(
-        "the node sent more than the one error reply: "
-            + (extra ? *extra : std::string("(none)")),
-        !extra);
+    assert_no_non_key_req(sender, 200);
 
     sender.close();
     proc.stop(2000);
@@ -1234,13 +1246,11 @@ MultiNodeSourceRouteSuite::testThreeNodePathToClient()
     CPPUNIT_ASSERT(cluster.n1().wait_for_output(
         "forwarding error_v1", 3000));
 
-    // Only the addressed client saw either frame.
-    CPPUNIT_ASSERT_MESSAGE("another client received the frame",
-                           !observer.try_recv_line(200));
-    CPPUNIT_ASSERT_MESSAGE("the originator received a reply",
-                           !origin.try_recv_line(200));
-    CPPUNIT_ASSERT_MESSAGE("the target received an extra frame",
-                           !target.try_recv_line(300));
+    // Only the addressed client saw either frame; any keyReq_v1 traffic on a
+    // client connection is the node populating keys for the forwarded frame.
+    assert_no_non_key_req(observer, 200);
+    assert_no_non_key_req(origin, 200);
+    assert_no_non_key_req(target, 300);
 
     origin.close();
     target.close();
@@ -1304,10 +1314,8 @@ MultiNodeSourceRouteSuite::testUnreachableHopReturnsRouteUnavailAcrossNodes()
 
     CPPUNIT_ASSERT(cluster.n2().wait_for_output(
         "cannot forward qsoSubmissionAck_v1", 3000));
-    CPPUNIT_ASSERT_MESSAGE("the message was delivered to the target client",
-                           !target.try_recv_line(200));
-    CPPUNIT_ASSERT_MESSAGE("the originator received a second frame",
-                           !origin.try_recv_line(300));
+    assert_no_non_key_req(target, 200);
+    assert_no_non_key_req(origin, 300);
 
     origin.close();
     target.close();
@@ -1385,8 +1393,7 @@ MultiNodeSourceRouteSuite::testIntermediateTtlExhaustionAndLocalDest()
         "application message error_v1", 3000));
     CPPUNIT_ASSERT_MESSAGE("the node forwarded a frame addressed to itself",
                            !cluster.n1().output_contains("forwarding error_v1"));
-    CPPUNIT_ASSERT_MESSAGE("the originator received a reply to an error_v1",
-                           !origin.try_recv_line(200));
+    assert_no_non_key_req(origin, 200);
 
     origin.close();
     target.close();

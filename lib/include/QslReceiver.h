@@ -6,7 +6,10 @@
 // T57): structural validation, canonical id recomputation, exact raw QSL
 // signature verification, advisory signature verification, all-shard QSL
 // storage, signature/advisory accumulation and merging, unknown-reason
-// warnings, gossip-tuple deduplication and pending unknown-key separation.
+// warnings, gossip-tuple deduplication and rejection of messages whose node
+// signing keys are unknown (the node queues such messages before reaching this
+// receiver; a missing key at this layer is a validation failure and is never
+// stored as pending).
 //
 // The receiver runs in the node application layer after the connection has
 // relayed the broadcast, the same order as the other broadcast handlers.  Its
@@ -38,7 +41,8 @@ namespace dqvn
     {
     public:
         // Resolve a node identity's public key.  Returns nullptr when the key
-        // is not known yet (the signature is queued pending).
+        // is not known; a message naming an unknown key is dropped as invalid
+        // and is not stored as pending.
         using NodeKeyResolver = std::function<std::shared_ptr<const crypto::KeyPair>(
             const std::string& node_id)>;
 
@@ -63,7 +67,7 @@ namespace dqvn
         // resolver), `store` receives every verified record and must outlive
         // this object.  `max_signatures` bounds one payload's total signature
         // count; `max_recent_tuples` bounds the in-memory seen set for invalid
-        // and pending tuples (verified signatures are persisted in the store).
+        // tuples (verified signatures are persisted in the store).
         QslReceiver(const ComponentState& node,
                     QslRecordStore& store,
                     NodeKeyResolver resolve_node_key,

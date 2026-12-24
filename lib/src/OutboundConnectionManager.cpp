@@ -469,6 +469,20 @@ OutboundConnectionManager::set_forward_callback(ForwardCallback cb)
 }
 
 void
+OutboundConnectionManager::set_source_route_forwarded_handler(
+    SourceRouteForwardedHandler handler)
+{
+    source_route_forwarded_handler_ = std::move(handler);
+}
+
+void
+OutboundConnectionManager::notify_source_route_forwarded(const Message& msg)
+{
+    if (source_route_forwarded_handler_)
+        source_route_forwarded_handler_(msg);
+}
+
+void
 OutboundConnectionManager::set_max_ttl(int ttl)
 {
     max_ttl_ = ttl;
@@ -1457,6 +1471,9 @@ OutboundConnectionManager::create_established_handler()
     callbacks.forward =
         std::bind(&OutboundConnectionManager::forward_prepared, this,
                   std::placeholders::_1, std::placeholders::_2);
+    callbacks.source_route_forwarded =
+        std::bind(&OutboundConnectionManager::notify_source_route_forwarded, this,
+                  std::placeholders::_1);
     callbacks.send_message =
         std::bind(&OutboundConnectionManager::send_message_bound, this,
                   std::placeholders::_1);

@@ -398,6 +398,9 @@ NodeNodeConnectionManager::select_and_connect_pass()
         // accepted connection (T47c).
         if (forward_callback_)
             ocm->set_forward_callback(forward_callback_);
+        if (source_route_forwarded_callback_)
+            ocm->set_source_route_forwarded_handler(
+                source_route_forwarded_callback_);
 
         // Hand the application messages this connection receives to the node's
         // handler, exactly as a connection this node accepted does, so a
@@ -674,6 +677,13 @@ void
 NodeNodeConnectionManager::set_forward_callback(ForwardCallback cb)
 {
     forward_callback_ = std::move(cb);
+}
+
+void
+NodeNodeConnectionManager::set_source_route_forwarded_callback(
+    SourceRouteForwardedCallback cb)
+{
+    source_route_forwarded_callback_ = std::move(cb);
 }
 
 void

@@ -92,16 +92,6 @@ merge_verified(std::vector<QslSignedByEntry>& verified,
         verified.push_back(entry);
 }
 
-void
-merge_pending(std::vector<QslSignedByEntry>& verified,
-              std::vector<QslSignedByEntry>& pending,
-              const QslSignedByEntry& entry)
-{
-    if (contains_tuple(verified, entry) || contains_tuple(pending, entry))
-        return;
-    pending.push_back(entry);
-}
-
 std::string
 qsl_tuple_key(const QslSignedByEntry& entry)
 {
@@ -308,18 +298,10 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
             key_pair = nullptr;
         }
         if (!key_pair) {
-            if (was_pending) {
-                stats_.duplicates++;
-                continue;
-            }
-            QslOp op;
-            op.entry = entry;
-            op.verified = false;
-            op.new_tuple = true;
-            qsl_ops.push_back(op);
-            any_new_tuple = true;
-            stats_.signatures_pending++;
-            continue;
+            reject(computed.hex,
+                   "unknown node key for signer " + entry.nodeId
+                       + " (fingerprint " + entry.nodePublicKeyFingerprint + ")");
+            return false;
         }
         if (key_pair->fingerprint_wire() != entry.nodePublicKeyFingerprint) {
             reject_tuple(computed.hex, key,
@@ -388,19 +370,11 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
                 key_pair = nullptr;
             }
             if (!key_pair) {
-                if (was_pending) {
-                    stats_.duplicates++;
-                    continue;
-                }
-                AdvisoryOp op;
-                op.advisory = advisory;
-                op.entry = entry;
-                op.verified = false;
-                op.new_tuple = true;
-                advisory_ops.push_back(op);
-                any_new_tuple = true;
-                stats_.advisories_pending++;
-                continue;
+                reject(computed.hex,
+                       "unknown node key for advisory signer " + entry.nodeId
+                           + " (fingerprint " + entry.nodePublicKeyFingerprint
+                           + ")");
+                return false;
             }
             if (key_pair->fingerprint_wire() != entry.nodePublicKeyFingerprint) {
                 reject_tuple(computed.hex, key,
@@ -452,10 +426,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
     }
 
     for (const QslOp& op : qsl_ops) {
-        if (op.verified)
-            merge_verified(record.signedBy, record.pendingSignedBy, op.entry);
-        else
-            merge_pending(record.signedBy, record.pendingSignedBy, op.entry);
+        merge_verified(record.signedBy, record.pendingSignedBy, op.entry);
     }
     for (const AdvisoryOp& op : advisory_ops) {
         std::size_t index = find_advisory_record(record, op.advisory);
@@ -466,15 +437,9 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
             index = record.advisories.size() - 1;
         }
         QslAdvisoryRecord& advisory_record = record.advisories[index];
-        if (op.verified) {
-            merge_verified(advisory_record.signedBy,
-                           advisory_record.pendingSignedBy,
-                           op.entry);
-        } else {
-            merge_pending(advisory_record.signedBy,
-                          advisory_record.pendingSignedBy,
-                          op.entry);
-        }
+        merge_verified(advisory_record.signedBy,
+                       advisory_record.pendingSignedBy,
+                       op.entry);
     }
 
     QslNotice notice;
@@ -498,16 +463,6 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
         return false;
     }
 
-    for (const QslOp& op : qsl_ops) {
-        if (!op.verified)
-            remember_recent(qsl_tuple_key(op.entry));
-    }
-    for (const AdvisoryOp& op : advisory_ops) {
-        if (!op.verified) {
-            remember_recent(advisory_tuple_key(
-                advisory_digest(op.advisory), op.entry));
-        }
-    }
     stats_.notices_stored++;
     if (any_new_tuple) {
         stats_.new_tuple_frames++;

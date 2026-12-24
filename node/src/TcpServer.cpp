@@ -376,6 +376,12 @@ TcpServer::set_forward_callback(ForwardCallback cb)
 }
 
 void
+TcpServer::set_source_route_forwarded_callback(SourceRouteForwardedCallback cb)
+{
+    source_route_forwarded_callback_ = std::move(cb);
+}
+
+void
 TcpServer::set_message_handler(MessageHandler cb)
 {
     message_handler_ = std::move(cb);
@@ -550,6 +556,10 @@ TcpServer::do_accept()
                 // forward a source-routed frame to its one next hop (T47c).
                 if (forward_callback_)
                     conn->set_forward_callback(forward_callback_);
+
+                if (source_route_forwarded_callback_)
+                    conn->set_source_route_forwarded_callback(
+                        source_route_forwarded_callback_);
 
                 // Register the teardown callback for this connection so duplicate-id
                 // resolution -- decided in NodeState, possibly for a connection

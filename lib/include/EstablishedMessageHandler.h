@@ -160,6 +160,14 @@ public:
     using KeyResolver =
         std::function<std::shared_ptr<const crypto::KeyPair>(const std::string& id)>;
 
+    // Notified for a source-routed message this component received whose dest
+    // is elsewhere, after the forwarding attempt.  The component is not
+    // expected to process the frame locally; the node uses this to request
+    // missing key material (originator and seenBy identifiers) for cache
+    // population without queueing the forwarded frame.  Exceptions are caught
+    // and logged by the dispatcher.
+    using ForwardedMessageCallback = std::function<void(const Message& msg)>;
+
     // Relay a prepared broadcast/source-routed message to the component's
     // other connections.  The message has already been copied and had its
     // header adjusted for the next hop (ttl decremented, this component
@@ -246,6 +254,7 @@ public:
     struct Callbacks
     {
         KeyResolver key_resolver;
+        ForwardedMessageCallback source_route_forwarded;
         RelayCallback relay;
         ForwardCallback forward;
         SendMessageCallback send_message;

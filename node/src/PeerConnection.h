@@ -143,6 +143,9 @@ namespace dqvn::node
         // Set the forward callback for this connection.
         void set_forward_callback(ForwardCallback cb);
 
+        using SourceRouteForwardedCallback = std::function<void(const Message& msg)>;
+        void set_source_route_forwarded_callback(SourceRouteForwardedCallback cb);
+
         // Callback invoked for a validated application message this connection
         // received that the connection itself has no further use for.  The
         // types delivered are the ones EstablishedMessageHandler lists as
@@ -408,6 +411,8 @@ namespace dqvn::node
         // installed.  Used as the EstablishedMessageHandler forward callback.
         bool forward_prepared(const std::string& next_hop, const Message& msg);
 
+        void notify_source_route_forwarded(const Message& msg);
+
         // Shared so a queued frame can hold the socket it was written to.
         std::shared_ptr<boost::asio::ip::tcp::socket> socket_;
 
@@ -450,6 +455,7 @@ namespace dqvn::node
         uint64_t total_bytes_ = 0;
         RelayCallback relay_callback_;
         ForwardCallback forward_callback_;
+        SourceRouteForwardedCallback source_route_forwarded_callback_;
         MessageHandler message_handler_;
         // Identity and close notifications for the owner's id index; see
         // IdentifiedHandler and ClosedHandler.

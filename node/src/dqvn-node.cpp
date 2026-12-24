@@ -28,14 +28,18 @@
 #include <ClientCache.h>
 #include <Config.h>
 #include <HashTree.h>
+#include <Identity.h>
 #include <IrcClient.h>
 #include <KeyCache.h>
+#include <KeyQueryHandler.h>
+#include <KeyQueryManager.h>
 #include <Log.h>
 #include <MatchCoordinator.h>
 #include <PeerCache.h>
 #include <QslLedger.h>
 #include <QslPublisher.h>
 #include <QslReceiver.h>
+#include <Qsl.h>
 #include <QslRecordStore.h>
 #include <Platform.h>
 #include <PublicIpAddress.h>
@@ -49,7 +53,7 @@
 #include "NodeState.h"
 #include "NodeSyncDriver.h"
 #include "NodeStoreService.h"
-#include "PendingSubmissionQueue.h"
+#include <PendingMessageQueue.h>
 #include "StoreControl.h"
 #include "TcpServer.h"
 
@@ -485,6 +489,12 @@ public:
     dqvn::node::TcpServer::ConnectionReply reply()
     {
         dqvn::node::TcpServer::ConnectionReply surface;
+        surface.send = std::bind(&QueuedReplySender::send_direct_message,
+                                 this, std::placeholders::_1);
+        surface.send_error = std::bind(&QueuedReplySender::send_direct_error,
+                                       this, std::placeholders::_1,
+                                       std::placeholders::_2,
+                                       std::placeholders::_3);
         surface.send_routed = std::bind(&QueuedReplySender::send_routed_payload,
                                         this, std::placeholders::_1,
                                         std::placeholders::_2);
@@ -501,6 +511,65 @@ public:
         return send_payload(std::move(payload));
     }
 
+    bool send_direct_message(const dqvn::Message& msg)
+    {
+        const dqvn::node::ConnectionHandle handle = lookup_(conn_id_);
+        if (!handle) {
+            Log::warn() << "connection " << conn_id_
+                        << ": queued message " << original_.header().msgId
+                        << " cannot be answered: the connection is gone";
+            return false;
+        }
+        try {
+            handle(msg);
+            return true;
+        } catch (const std::exception& e) {
+            Log::error() << "connection " << conn_id_
+                         << ": failed to send direct reply for queued message "
+                         << original_.header().msgId << ": "
+                         << dqvn::sanitize_log_text(e.what());
+            return false;
+        }
+    }
+
+    bool send_direct_error(const std::string& in_response_to,
+                           int error_num,
+                           const std::string& error_msg)
+    {
+        if (dqvn::is_reply_message_type(original_.header().msgType)) {
+            Log::warn() << "connection " << conn_id_ << ": not answering "
+                        << original_.header().msgType << " "
+                        << original_.header().msgId << " with error "
+                        << error_num << ": a reply is never answered with an error_v1";
+            return false;
+        }
+        if (original_.header().seenBy.empty()) {
+            Log::error() << "connection " << conn_id_
+                         << ": cannot address a direct error for queued message "
+                         << original_.header().msgId << ": seenBy is empty";
+            return false;
+        }
+        auto payload = std::make_unique<dqvn::ErrorPayload>();
+        payload->origin = node_.id();
+        payload->inResponseTo = dqvn::is_valid_msg_id(in_response_to)
+            ? in_response_to
+            : std::string();
+        payload->errorNum = error_num;
+        payload->errorMsg = dqvn::sanitize_utf8(error_msg);
+        try {
+            const auto now = dqvn::now();
+            dqvn::Message response(std::move(payload), node_,
+                                   original_.header().seenBy.back(), now + 30);
+            return send_direct_message(response);
+        } catch (const std::exception& e) {
+            Log::error() << "connection " << conn_id_
+                         << ": failed to build direct error for queued message "
+                         << original_.header().msgId << ": "
+                         << dqvn::sanitize_log_text(e.what());
+            return false;
+        }
+    }
+
     bool send_routed_error(const dqvn::Message& /*received*/,
                            int error_num,
                            const std::string& error_msg)
@@ -510,7 +579,7 @@ public:
                         << original_.header().msgType << " "
                         << original_.header().msgId << " with error "
                         << error_num
-                        << ": an error_v1 is never answered with an error_v1";
+                        << ": a reply is never answered with an error_v1";
             return false;
         }
         auto payload = std::make_unique<dqvn::ErrorPayload>();
@@ -607,6 +676,7 @@ private:
 // about the station behind it beyond "this is the key that fingerprint names".
 void
 handle_callsign_signing_key(dqvn::CallsignPubKeyStore& store,
+                            dqvn::PendingMessageQueue* pending,
                             uint64_t conn_id,
                             const dqvn::Message& msg,
                             const dqvn::node::TcpServer::ConnectionReply& reply)
@@ -649,6 +719,20 @@ handle_callsign_signing_key(dqvn::CallsignPubKeyStore& store,
     } else {
         Log::debug() << "connection " << conn_id << ": callsign signing key " << fingerprint
                      << " from " << msg.header().src << " already held";
+    }
+    if (pending != nullptr) {
+        dqvn::KeyIdentifier key;
+        key.type = dqvn::KeyIdentifier::Type::callsign;
+        key.fingerprint = fingerprint;
+        const std::size_t resolved = pending->notify_key_available(key);
+        if (resolved > 0) {
+            Log::info() << "callsign signing key " << fingerprint << " arrived; "
+                        << "re-activating " << resolved
+                        << " queued qsoSubmission_v1 frame(s)";
+        } else {
+            Log::debug() << "connection " << conn_id << ": callsign signing key "
+                         << fingerprint << " released 0 pending message(s)";
+        }
     }
 }
 
@@ -787,10 +871,10 @@ submission_result_name(SubmissionVerdict::Result result)
 SubmissionVerdict
 handle_qso_submission(dqvn::HashTree& store,
                       dqvn::CallsignPubKeyStore& callsign_keys,
-                      dqvn::node::PendingSubmissionQueue* pending,
                       uint64_t conn_id,
                       bool from_client,
-                      const dqvn::Message& msg)
+                      const dqvn::Message& msg,
+                      const char* final_reason = nullptr)
 {
     SubmissionVerdict verdict;
     verdict.from_client = from_client;
@@ -853,67 +937,27 @@ handle_qso_submission(dqvn::HashTree& store,
     // The key's presence is the one check only the receiver can make, and the
     // only rule left once the shape is right: a fingerprint that is not a
     // fingerprint has already been refused above, so the store is only ever
-    // asked about a well-formed one.  A key that is not known yet queues the
-    // frame (T44) instead of refusing it at once: the callsignSigningKey_v1
-    // that publishes it may still arrive, perhaps by another path, and the
-    // frame is re-activated when it does.  Only an entry that expires or is
-    // evicted by a queue cap is answered ERR_SUBMISSION_UNKNOWN_KEY.
+    // asked about a well-formed one.  The node's application layer queues a
+    // message with a missing key before reaching this function; a missing key
+    // here is the final attempt (timeout, eviction, key error) and is answered
+    // with ERR_SUBMISSION_UNKNOWN_KEY like any other validation failure.
     if (!callsign_keys.has(payload.publicKeyFingerprint)) {
-        if (pending == nullptr) {
-            verdict.error_num = dqvn::ERR_SUBMISSION_UNKNOWN_KEY;
+        verdict.error_num = dqvn::ERR_SUBMISSION_UNKNOWN_KEY;
+        if (final_reason != nullptr) {
+            verdict.detail = unknown_key_detail(payload.publicKeyFingerprint,
+                                                final_reason);
+            Log::warn() << "connection " << conn_id << ": queued qsoSubmission_v1 "
+                        << msg.header().msgId << " from " << msg.header().src
+                        << " for callsign signing key "
+                        << payload.publicKeyFingerprint << " " << final_reason
+                        << "; answering error_v1 (err="
+                        << dqvn::ERR_SUBMISSION_UNKNOWN_KEY << ")";
+        } else {
             verdict.detail = unknown_key_detail(payload.publicKeyFingerprint);
             Log::warn() << "connection " << conn_id << ": refused qsoSubmission_v1 "
                         << msg.header().msgId << " from " << msg.header().src << ": "
                         << dqvn::sanitize_log_text(verdict.detail);
-            return verdict;
         }
-
-        std::size_t frame_bytes = 0;
-        try {
-            frame_bytes = msg.serialize().size();
-        } catch (const std::exception& e) {
-            verdict.error_num = dqvn::ERR_INTERNAL;
-            verdict.detail = "the submission could not be queued";
-            Log::error() << "connection " << conn_id << ": cannot size qsoSubmission_v1 "
-                         << msg.header().msgId << " for the pending queue: "
-                         << dqvn::sanitize_log_text(e.what());
-            return verdict;
-        }
-        const std::string dedup_key =
-            dqvn::node::PendingSubmissionQueue::dedup_key(
-                payload.publicKeyFingerprint, payload.matchHash, payload.revision);
-        dqvn::node::QueuedSubmission queued{
-            msg, conn_id, from_client, payload.publicKeyFingerprint, dedup_key,
-            frame_bytes};
-        const dqvn::node::PendingSubmissionQueue::EnqueueResult queued_result =
-            pending->enqueue(std::move(queued));
-        if (queued_result
-            == dqvn::node::PendingSubmissionQueue::EnqueueResult::kDuplicate) {
-            verdict.result = SubmissionVerdict::Result::kQueued;
-            Log::debug() << "connection " << conn_id << ": qsoSubmission_v1 "
-                         << msg.header().msgId << " from " << msg.header().src
-                         << " repeats a queued (matchHash, revision, fingerprint); "
-                            "not queued twice";
-            return verdict;
-        }
-        if (queued_result
-            == dqvn::node::PendingSubmissionQueue::EnqueueResult::kRejected) {
-            verdict.error_num = dqvn::ERR_SUBMISSION_UNKNOWN_KEY;
-            verdict.detail = unknown_key_detail(payload.publicKeyFingerprint,
-                                                "queued submission exceeds queue bounds");
-            Log::warn() << "connection " << conn_id << ": refused qsoSubmission_v1 "
-                        << msg.header().msgId << " from " << msg.header().src << ": "
-                        << dqvn::sanitize_log_text(verdict.detail);
-            return verdict;
-        }
-        verdict.result = SubmissionVerdict::Result::kQueued;
-        Log::info() << "connection " << conn_id << ": queued qsoSubmission_v1 "
-                    << msg.header().msgId << " from " << msg.header().src
-                    << (from_client ? " (client)" : " (node peer)")
-                    << " naming unknown callsign signing key "
-                    << payload.publicKeyFingerprint << " in bucket "
-                    << bucket_text(bucket) << " (revision " << entry.revision
-                    << "); " << pending->size() << " frame(s) pending";
         return verdict;
     }
 
@@ -1186,37 +1230,6 @@ answer_qso_submission(const SubmissionVerdict& verdict,
     }
 }
 
-// A queued submission whose key never arrived, or that a queue cap pushed out
-// (T44): answer its originator ERR_SUBMISSION_UNKNOWN_KEY over the connection
-// it arrived on, along the return route, or drop the error when that connection
-// has gone.  The detail carries the reason the wait ended, so the client can
-// tell a timeout from a queue bound.
-void
-notify_expired_queued_submission(dqvn::node::NodeState& node,
-                                 const ConnectionLookup& lookup,
-                                 const dqvn::node::QueuedSubmission& entry,
-                                 const std::string& reason)
-{
-    QueuedReplySender sender(node, entry.message, entry.conn_id, lookup);
-    const std::string detail =
-        unknown_key_detail(entry.fingerprint, reason.c_str());
-    Log::warn() << "connection " << entry.conn_id << ": queued qsoSubmission_v1 "
-                << entry.message.header().msgId << " from "
-                << entry.message.header().src << " for callsign signing key "
-                << entry.fingerprint << " " << reason
-                << "; answering error_v1 (err="
-                << dqvn::ERR_SUBMISSION_UNKNOWN_KEY << ")";
-    if (!sender.send_routed_error(entry.message, dqvn::ERR_SUBMISSION_UNKNOWN_KEY,
-                                  detail)) {
-        Log::warn() << "connection " << entry.conn_id << ": could not send "
-                       "error_v1 (err="
-                    << dqvn::ERR_SUBMISSION_UNKNOWN_KEY
-                    << ") for queued qsoSubmission_v1 "
-                    << entry.message.header().msgId << " to "
-                    << entry.message.header().src << "; dropped";
-    }
-}
-
 // A callsign signing key was stored: take every queued submission naming its
 // fingerprint and run it through the normal submission path, as if the frame
 // had just arrived (T44).  The reply is sent over the connection it originally
@@ -1272,41 +1285,664 @@ struct QslBroadcastSender
     }
 };
 
-void
-drain_pending_submissions(dqvn::node::NodeState& node,
-                          dqvn::CallsignPubKeyStore& callsign_keys,
-                          dqvn::HashTree& store,
-                          dqvn::node::PendingSubmissionQueue& pending,
-                          const ConnectionLookup& lookup,
-                          const std::string& fingerprint)
+// State shared by the node's key-query and pending-message callbacks.  One
+// instance lives in main; pointers are set once the objects they name exist,
+// before the io_context runs.
+struct StoreKeyNotifier
 {
-    const std::vector<dqvn::node::QueuedSubmission> waiting =
-        pending.take_for_fingerprint(fingerprint);
-    if (waiting.empty())
-        return;
-    Log::info() << "callsign signing key " << fingerprint << " arrived; "
-                << "re-activating " << waiting.size()
-                << " queued qsoSubmission_v1 frame(s)";
-    for (const dqvn::node::QueuedSubmission& entry : waiting) {
-        try {
-            Log::info() << "connection " << entry.conn_id
-                        << ": re-activating queued qsoSubmission_v1 "
-                        << entry.message.header().msgId << " from "
-                        << entry.message.header().src << " for callsign signing key "
-                        << fingerprint;
-            QueuedReplySender sender(node, entry.message, entry.conn_id, lookup);
-            const dqvn::node::TcpServer::ConnectionReply reply = sender.reply();
-            const SubmissionVerdict verdict = handle_qso_submission(
-                store, callsign_keys, &pending, entry.conn_id, entry.from_client,
-                entry.message);
-            answer_qso_submission(verdict, entry.message, entry.conn_id, reply);
-        } catch (const std::exception& e) {
-            Log::error() << "connection " << entry.conn_id
-                         << ": failed to re-activate queued qsoSubmission_v1 "
-                         << entry.message.header().msgId << ": "
-                         << dqvn::sanitize_log_text(e.what());
+    dqvn::PendingMessageQueue* pending = nullptr;
+    bool suppress = false;
+
+    void notify(const std::string& type_name,
+                const std::string& id,
+                const std::string& fingerprint)
+    {
+        const std::optional<dqvn::KeyIdentifier::Type> type =
+            dqvn::KeyIdentifier::type_from_token(type_name);
+        if (!type)
+            return;
+        dqvn::KeyIdentifier key;
+        key.type = *type;
+        key.id = id;
+        key.fingerprint = fingerprint;
+        if (!key.is_valid())
+            return;
+        Log::debug() << "key availability: " << type_name << " key "
+                     << key.key_string() << " added from a cache";
+        if (suppress || pending == nullptr)
+            return;
+        const std::size_t resolved = pending->notify_key_available(key);
+        if (resolved > 0) {
+            Log::info() << "key availability: " << type_name << " key "
+                        << key.key_string() << " released " << resolved
+                        << " pending message(s)";
         }
     }
+
+    void on_node_key_added(const std::string& id, const std::string& fingerprint)
+    {
+        notify("node", id, fingerprint);
+    }
+
+    void on_client_key_added(const std::string& id, const std::string& fingerprint)
+    {
+        notify("client", id, fingerprint);
+    }
+};
+
+struct NodeMessageContext
+{
+    dqvn::node::NodeState* node = nullptr;
+    dqvn::CallsignPubKeyStore* callsign_keys = nullptr;
+    dqvn::HashTree* store = nullptr;
+    const dqvn::config::Config* cfg = nullptr;
+    dqvn::node::NodeSyncDriver* sync_driver = nullptr;
+    dqvn::PendingMessageQueue* pending = nullptr;
+    dqvn::QslReceiver* qsl_receiver = nullptr;
+    dqvn::KeyQueryHandler* key_handler = nullptr;
+    dqvn::PeerCache* peer_cache = nullptr;
+    dqvn::ClientCache* client_cache = nullptr;
+    const ConnectionLookup* lookup = nullptr;
+    StoreKeyNotifier* store_notifier = nullptr;
+    std::string network;
+};
+
+struct DirectionalSender
+{
+    dqvn::node::TcpServer* server = nullptr;
+    dqvn::node::NodeNodeConnectionManager* outbound = nullptr;
+
+    bool send(const dqvn::Message& msg) const
+    {
+        if (msg.header().sourceRoute.empty()) {
+            Log::warn() << "key query: cannot send " << msg.header().msgType << " "
+                        << msg.header().msgId << ": sourceRoute is empty";
+            return false;
+        }
+        const std::string& next_hop = msg.header().sourceRoute.front();
+        dqvn::node::ConnectionHandle handle;
+        if (server)
+            handle = server->connection_for_id(next_hop);
+        if (!handle && outbound)
+            handle = outbound->connection_for_id(next_hop);
+        if (!handle) {
+            Log::warn() << "key query: no established connection to next hop "
+                        << next_hop << " for " << msg.header().msgType << " "
+                        << msg.header().msgId;
+            return false;
+        }
+        try {
+            handle(msg);
+            return true;
+        } catch (const std::exception& e) {
+            Log::error() << "key query: error sending " << msg.header().msgType
+                         << " " << msg.header().msgId << " to " << next_hop
+                         << ": " << dqvn::sanitize_log_text(e.what());
+            return false;
+        }
+    }
+};
+
+std::shared_ptr<const dqvn::crypto::KeyPair>
+resolve_identity_key(const NodeMessageContext& ctx, const std::string& id)
+{
+    if (!ctx.node || id.empty())
+        return nullptr;
+    if (id == ctx.node->id())
+        return ctx.node->keypair();
+    if (std::shared_ptr<const dqvn::crypto::KeyPair> cached =
+            dqvn::KeyCache::instance().get(id)) {
+        return cached;
+    }
+    const std::optional<dqvn::ConnectionType> type = dqvn::identity_type(id);
+    if (!type)
+        return nullptr;
+    std::string pem;
+    if (*type == dqvn::ConnectionType::client) {
+        if (ctx.client_cache) {
+            const std::optional<dqvn::ClientInfo> info =
+                ctx.client_cache->client_info(ctx.network, id);
+            if (info)
+                pem = info->pubkey;
+        }
+    } else if (ctx.peer_cache) {
+        const std::optional<dqvn::PeerInfo> info =
+            ctx.peer_cache->identity_info(ctx.network, id);
+        if (info)
+            pem = info->pubkey;
+    }
+    if (pem.empty())
+        return nullptr;
+    try {
+        return dqvn::KeyCache::instance().load(id, pem);
+    } catch (const std::exception& e) {
+        Log::warn() << "key query resolver: cannot parse the cached key for "
+                    << id << ": " << e.what();
+        return nullptr;
+    }
+}
+
+void
+append_missing_key(std::vector<dqvn::KeyIdentifier>& missing,
+                   const dqvn::KeyIdentifier& key)
+{
+    if (!key.is_valid())
+        return;
+    if (std::find(missing.begin(), missing.end(), key) != missing.end())
+        return;
+    missing.push_back(key);
+}
+
+void
+add_missing_identity_key(std::vector<dqvn::KeyIdentifier>& missing,
+                         const NodeMessageContext& ctx,
+                         const std::string& id,
+                         const std::string& expected_fingerprint)
+{
+    if (id.empty() || !ctx.node || id == ctx.node->id())
+        return;
+    if (resolve_identity_key(ctx, id) != nullptr)
+        return;
+    const std::optional<dqvn::ConnectionType> type = dqvn::identity_type(id);
+    if (!type)
+        return;
+    dqvn::KeyIdentifier key;
+    key.type = *type == dqvn::ConnectionType::client
+        ? dqvn::KeyIdentifier::Type::client
+        : dqvn::KeyIdentifier::Type::node;
+    key.id = id;
+    key.fingerprint = expected_fingerprint;
+    append_missing_key(missing, key);
+}
+
+bool
+qso_submission_queueable(const NodeMessageContext& ctx, const dqvn::Message& msg)
+{
+    const auto& payload =
+        static_cast<const dqvn::QsoSubmissionPayload&>(msg.payload());
+    const std::string shape_error =
+        dqvn::validate_qso_submission_payload(payload, every_key_known);
+    if (!shape_error.empty())
+        return false;
+    dqvn::Entry entry;
+    try {
+        entry = dqvn::Entry::from_submission(msg, payload);
+    } catch (const std::exception&) {
+        return false;
+    }
+    const uint16_t bucket = dqvn::HashTree::bucket_of(entry.match_hash);
+    return ctx.store && ctx.store->shard().contains(bucket);
+}
+
+std::vector<dqvn::KeyIdentifier>
+scan_local_missing_keys(const NodeMessageContext& ctx, const dqvn::Message& msg)
+{
+    std::vector<dqvn::KeyIdentifier> missing;
+    const std::string& msg_type = msg.header().msgType;
+    if (msg_type == "qsoSubmission_v1") {
+        if (!qso_submission_queueable(ctx, msg))
+            return missing;
+        const auto& payload =
+            static_cast<const dqvn::QsoSubmissionPayload&>(msg.payload());
+        if (!ctx.callsign_keys->has(payload.publicKeyFingerprint)) {
+            dqvn::KeyIdentifier key;
+            key.type = dqvn::KeyIdentifier::Type::callsign;
+            key.fingerprint = payload.publicKeyFingerprint;
+            append_missing_key(missing, key);
+        }
+    } else if (msg_type == "qsl_v1") {
+        const auto& payload =
+            static_cast<const dqvn::QslPayload&>(msg.payload());
+        for (const dqvn::SignedByEntry& entry : payload.signedBy)
+            add_missing_identity_key(missing, ctx, entry.id,
+                                     entry.publicKeyFingerprint);
+        for (const dqvn::QslAdvisoryEntry& advisory : payload.advisories) {
+            for (const dqvn::SignedByEntry& entry : advisory.signedBy)
+                add_missing_identity_key(missing, ctx, entry.id,
+                                         entry.publicKeyFingerprint);
+        }
+    }
+    return missing;
+}
+
+void
+request_seenby_keys(NodeMessageContext& ctx, const dqvn::Message& msg)
+{
+    if (!ctx.pending)
+        return;
+    std::vector<dqvn::KeyIdentifier> missing;
+    for (const std::string& id : msg.header().seenBy) {
+        if (id == msg.header().src)
+            continue;
+        add_missing_identity_key(missing, ctx, id, std::string());
+    }
+    for (const dqvn::KeyIdentifier& key : missing) {
+        Log::debug() << "local " << msg.header().msgType << " "
+                     << msg.header().msgId << ": requesting seenBy "
+                     << key.type_token() << " key " << key.key_string()
+                     << " (unassociated)";
+        (void)ctx.pending->key_query_manager().request_key(0, key, msg);
+    }
+}
+
+std::vector<dqvn::KeyIdentifier>
+scan_forwarded_missing_keys(const NodeMessageContext& ctx,
+                            const dqvn::Message& msg)
+{
+    std::vector<dqvn::KeyIdentifier> missing;
+    add_missing_identity_key(missing, ctx, msg.header().src, std::string());
+    for (const std::string& id : msg.header().seenBy)
+        add_missing_identity_key(missing, ctx, id, std::string());
+    return missing;
+}
+
+std::string
+submission_queue_dedup_key(const dqvn::QsoSubmissionPayload& payload)
+{
+    return payload.publicKeyFingerprint + "|"
+        + std::to_string(payload.revision) + "|" + payload.matchHash;
+}
+
+void
+enqueue_pending_message(NodeMessageContext& ctx,
+                        const dqvn::Message& msg,
+                        uint64_t conn_id,
+                        bool from_client,
+                        const std::vector<dqvn::KeyIdentifier>& missing)
+{
+    if (!ctx.pending) {
+        Log::error() << "pending message: no pending queue for "
+                     << msg.header().msgType << " " << msg.header().msgId;
+        return;
+    }
+    std::string dedup_key;
+    if (msg.header().msgType == "qsoSubmission_v1") {
+        const auto& payload =
+            static_cast<const dqvn::QsoSubmissionPayload&>(msg.payload());
+        dedup_key = submission_queue_dedup_key(payload);
+    }
+    dqvn::QueuedMessage queued(msg, conn_id, from_client, dedup_key, missing);
+    const dqvn::PendingMessageQueue::EnqueueResult result =
+        ctx.pending->enqueue(std::move(queued));
+    if (result == dqvn::PendingMessageQueue::EnqueueResult::kDuplicate) {
+        if (msg.header().msgType == "qsoSubmission_v1") {
+            Log::debug() << "connection " << conn_id << ": qsoSubmission_v1 "
+                         << msg.header().msgId << " from " << msg.header().src
+                         << " repeats a queued (matchHash, revision, fingerprint); "
+                            "not queued twice";
+        } else {
+            Log::debug() << "connection " << conn_id << ": "
+                         << msg.header().msgType << " " << msg.header().msgId
+                         << " repeats a queued message; not queued twice";
+        }
+        return;
+    }
+    if (result == dqvn::PendingMessageQueue::EnqueueResult::kRejected) {
+        Log::warn() << "connection " << conn_id << ": rejected queued "
+                    << msg.header().msgType << " " << msg.header().msgId
+                    << " from " << msg.header().src;
+        return;
+    }
+    if (msg.header().msgType == "qsoSubmission_v1") {
+        const auto& payload =
+            static_cast<const dqvn::QsoSubmissionPayload&>(msg.payload());
+        Log::info() << "connection " << conn_id << ": queued qsoSubmission_v1 "
+                    << msg.header().msgId << " from " << msg.header().src
+                    << (from_client ? " (client)" : " (node peer)")
+                    << " naming unknown callsign signing key "
+                    << payload.publicKeyFingerprint
+                    << " (revision " << payload.revision << "); "
+                    << ctx.pending->size() << " frame(s) pending";
+    } else {
+        Log::info() << "connection " << conn_id << ": queued "
+                    << msg.header().msgType << " " << msg.header().msgId
+                    << " from " << msg.header().src << " awaiting "
+                    << missing.size() << " key(s); "
+                    << ctx.pending->size() << " message(s) pending";
+        for (const dqvn::KeyIdentifier& key : missing) {
+            Log::debug() << "connection " << conn_id << ": queued "
+                         << msg.header().msgType << " " << msg.header().msgId
+                         << " needs " << key.type_token() << " key "
+                         << key.key_string();
+        }
+    }
+}
+
+void
+evict_key_for_identity(NodeMessageContext& ctx,
+                       const std::string& id,
+                       const std::string& fingerprint)
+{
+    if (!ctx.key_handler || id.empty())
+        return;
+    const std::optional<dqvn::ConnectionType> type = dqvn::identity_type(id);
+    if (!type)
+        return;
+    dqvn::KeyIdentifier key;
+    key.type = *type == dqvn::ConnectionType::client
+        ? dqvn::KeyIdentifier::Type::client
+        : dqvn::KeyIdentifier::Type::node;
+    key.id = id;
+    key.fingerprint = fingerprint;
+    if (ctx.key_handler->evict_key(key)) {
+        Log::warn() << "key query: evicted newly cached key for " << id
+                    << " after message validation failed";
+    }
+}
+
+void
+evict_invalid_qsl_keys(NodeMessageContext& ctx, const dqvn::Message& msg)
+{
+    if (!ctx.key_handler)
+        return;
+    const auto& payload = static_cast<const dqvn::QslPayload&>(msg.payload());
+    std::string raw_qsl = payload.raw_qsl_json;
+    if (raw_qsl.empty()) {
+        const std::vector<uint8_t>& bytes = msg.payload_bytes();
+        try {
+            raw_qsl = dqvn::extract_qsl_raw_json(
+                std::string(bytes.begin(), bytes.end()));
+        } catch (const std::exception&) {
+            return;
+        }
+    }
+    for (const dqvn::SignedByEntry& entry : payload.signedBy) {
+        const auto key = resolve_identity_key(ctx, entry.id);
+        if (!key)
+            continue;
+        if (key->fingerprint_wire() != entry.publicKeyFingerprint
+            || !dqvn::verify_qsl_signature(raw_qsl, *key, entry.signature)) {
+            evict_key_for_identity(ctx, entry.id, entry.publicKeyFingerprint);
+        }
+    }
+    for (const dqvn::QslAdvisoryEntry& advisory_entry : payload.advisories) {
+        for (const dqvn::SignedByEntry& entry : advisory_entry.signedBy) {
+            const auto key = resolve_identity_key(ctx, entry.id);
+            if (!key)
+                continue;
+            if (key->fingerprint_wire() != entry.publicKeyFingerprint
+                || !dqvn::verify_advisory_signature(payload.id,
+                                                    advisory_entry.advisory,
+                                                    *key,
+                                                    entry.signature)) {
+                evict_key_for_identity(ctx, entry.id,
+                                       entry.publicKeyFingerprint);
+            }
+        }
+    }
+}
+
+void
+report_queued_validation_failure(const dqvn::node::TcpServer::ConnectionReply& reply,
+                                 const dqvn::Message& msg,
+                                 uint64_t conn_id,
+                                 int error_num,
+                                 const std::string& detail)
+{
+    if (reply.send_routed_error) {
+        if (!reply.send_routed_error(msg, error_num, detail)) {
+            Log::warn() << "connection " << conn_id
+                        << ": could not send error_v1 (err=" << error_num
+                        << ") for invalid queued " << msg.header().msgType << " "
+                        << msg.header().msgId << "; dropped";
+        }
+    } else if (reply.send_error) {
+        if (!reply.send_error(msg.header().msgId, error_num, detail)) {
+            Log::warn() << "connection " << conn_id
+                        << ": could not send direct error_v1 (err=" << error_num
+                        << ") for invalid queued " << msg.header().msgType << " "
+                        << msg.header().msgId << "; dropped";
+        }
+    }
+}
+
+void
+process_local_message(NodeMessageContext& ctx,
+                      const dqvn::Message& msg,
+                      uint64_t conn_id,
+                      bool from_client,
+                      const dqvn::node::TcpServer::ConnectionReply& reply,
+                      bool from_queue,
+                      bool final_attempt,
+                      const std::string& final_detail)
+{
+    const std::string& msg_type = msg.header().msgType;
+    const bool key_queued_type =
+        msg_type == "qsoSubmission_v1" || msg_type == "qsl_v1"
+        || msg_type == "callsignSigningKey_v1";
+
+    if (key_queued_type && !from_queue && !final_attempt) {
+        request_seenby_keys(ctx, msg);
+        const std::vector<dqvn::KeyIdentifier> missing =
+            scan_local_missing_keys(ctx, msg);
+        if (!missing.empty()) {
+            enqueue_pending_message(ctx, msg, conn_id, from_client, missing);
+            return;
+        }
+    }
+
+    if (key_queued_type && from_queue) {
+        const std::shared_ptr<const dqvn::crypto::KeyPair> origin_key =
+            resolve_identity_key(ctx, msg.header().src);
+        if (!origin_key) {
+            // The connection accepted this frame structurally when it arrived
+            // (a relayed broadcast from an originator whose key was unknown);
+            // local processing does not need the frame key when the payload
+            // keys it did wait for are now available.
+            Log::debug() << "connection " << conn_id << ": queued " << msg_type
+                         << " " << msg.header().msgId << " from "
+                         << msg.header().src
+                         << ": originator key unknown; processing with payload "
+                            "validation only";
+        } else {
+            bool verified = false;
+            try {
+                verified = msg.verify(*origin_key);
+            } catch (const std::exception& e) {
+                Log::warn() << "connection " << conn_id << ": verifying queued "
+                            << msg_type << " " << msg.header().msgId
+                            << " threw: " << dqvn::sanitize_log_text(e.what());
+                verified = false;
+            }
+            if (!verified) {
+                Log::warn() << "connection " << conn_id << ": queued " << msg_type
+                            << " " << msg.header().msgId << " from "
+                            << msg.header().src
+                            << " failed frame signature validation";
+                evict_key_for_identity(ctx, msg.header().src,
+                                       origin_key->fingerprint_wire());
+                report_queued_validation_failure(
+                    reply, msg, conn_id, dqvn::ERR_SIGNATURE_MISMATCH,
+                    "signature does not match source key");
+                return;
+            }
+            Log::debug() << "connection " << conn_id << ": verified frame "
+                         << "signature of queued " << msg_type << " "
+                         << msg.header().msgId << " from " << msg.header().src;
+        }
+    }
+
+    if (msg_type == "qsl_v1") {
+        if (ctx.qsl_receiver) {
+            const uint64_t invalid_before = ctx.qsl_receiver->stats().invalid;
+            try {
+                const bool new_tuple = ctx.qsl_receiver->on_qsl_message(msg);
+                Log::debug() << "connection " << conn_id << ": qsl_v1 "
+                             << msg.header().msgId << " from "
+                             << msg.header().src
+                             << (new_tuple ? ": new gossip tuple"
+                                           : ": duplicate or refused gossip tuple");
+            } catch (const std::exception& e) {
+                Log::error() << "connection " << conn_id
+                             << ": qsl_v1 handler failed for "
+                             << msg.header().msgId << ": "
+                             << dqvn::sanitize_log_text(e.what());
+            }
+            if (from_queue
+                && ctx.qsl_receiver->stats().invalid > invalid_before) {
+                evict_invalid_qsl_keys(ctx, msg);
+            }
+        }
+        return;
+    }
+
+    if (msg_type == "callsignSigningKey_v1") {
+        handle_callsign_signing_key(*ctx.callsign_keys, ctx.pending, conn_id,
+                                    msg, reply);
+        return;
+    }
+
+    if (msg_type == "qsoSubmission_v1") {
+        if (from_queue && !final_attempt) {
+            const auto& payload =
+                static_cast<const dqvn::QsoSubmissionPayload&>(msg.payload());
+            Log::info() << "connection " << conn_id
+                        << ": re-activating queued qsoSubmission_v1 "
+                        << msg.header().msgId << " from " << msg.header().src
+                        << " for callsign signing key "
+                        << payload.publicKeyFingerprint;
+        }
+        const SubmissionVerdict verdict = handle_qso_submission(
+            *ctx.store, *ctx.callsign_keys, conn_id, from_client, msg,
+            final_attempt && !final_detail.empty() ? final_detail.c_str()
+                                                   : nullptr);
+        answer_qso_submission(verdict, msg, conn_id, reply);
+        return;
+    }
+}
+
+void
+handle_key_req_message(NodeMessageContext& ctx,
+                       uint64_t conn_id,
+                       const dqvn::Message& msg,
+                       const dqvn::node::TcpServer::ConnectionReply& reply)
+{
+    const auto& request = static_cast<const dqvn::KeyReqPayload&>(msg.payload());
+    dqvn::KeyQueryHandler::LookupResult result;
+    if (ctx.key_handler) {
+        result = ctx.key_handler->build_key_response(msg.header().msgId,
+                                                     request);
+    } else {
+        result.error_num = dqvn::ERR_INTERNAL;
+        result.reason = "key query handler is not configured";
+    }
+    if (result.found) {
+        auto payload = std::make_unique<dqvn::KeyRespPayload>(result.payload);
+        if (!reply.send_routed
+            || !reply.send_routed(msg, std::move(payload))) {
+            Log::warn() << "connection " << conn_id
+                        << ": could not send keyResp_v1 for keyReq_v1 "
+                        << msg.header().msgId << " from " << msg.header().src;
+        } else {
+            Log::info() << "connection " << conn_id << ": answered keyReq_v1 "
+                        << msg.header().msgId << " from " << msg.header().src;
+        }
+    } else {
+        const int error_num = result.error_num != 0
+            ? result.error_num
+            : dqvn::ERR_KEY_UNAVAILABLE;
+        if (!reply.send_routed_error
+            || !reply.send_routed_error(msg, error_num, result.reason)) {
+            Log::warn() << "connection " << conn_id
+                        << ": could not send error_v1 (err=" << error_num
+                        << ") for keyReq_v1 " << msg.header().msgId << " from "
+                        << msg.header().src;
+        } else {
+            Log::info() << "connection " << conn_id << ": keyReq_v1 "
+                        << msg.header().msgId << " unavailable (err="
+                        << error_num << "): " << result.reason;
+        }
+    }
+}
+
+void
+handle_key_resp_message(NodeMessageContext& ctx,
+                        uint64_t conn_id,
+                        const dqvn::Message& msg)
+{
+    if (!ctx.key_handler || !ctx.pending) {
+        Log::warn() << "connection " << conn_id
+                    << ": keyResp_v1 " << msg.header().msgId
+                    << " cannot be handled: key query runtime is incomplete";
+        return;
+    }
+    const bool old_suppress =
+        ctx.store_notifier != nullptr && ctx.store_notifier->suppress;
+    if (ctx.store_notifier)
+        ctx.store_notifier->suppress = true;
+    const dqvn::KeyQueryHandler::ResponseResult result =
+        ctx.key_handler->handle_key_response(msg, ctx.pending->key_query_manager());
+    if (ctx.store_notifier)
+        ctx.store_notifier->suppress = old_suppress;
+    if (result.status != dqvn::KeyQueryHandler::ResponseStatus::kAccepted)
+        return;
+    Log::debug() << "connection " << conn_id << ": handled keyResp_v1 "
+                 << msg.header().msgId << " from " << msg.header().src
+                 << " for " << result.key.type_token() << " key "
+                 << result.key.key_string();
+}
+
+void
+handle_error_v1_message(NodeMessageContext& ctx,
+                        uint64_t conn_id,
+                        const dqvn::Message& msg)
+{
+    const auto& err = static_cast<const dqvn::ErrorPayload&>(msg.payload());
+    Log::debug() << "connection " << conn_id << ": application message error_v1 "
+                 << msg.header().msgId << " from " << msg.header().src;
+    if (ctx.sync_driver)
+        ctx.sync_driver->on_sync_error(msg.header().src, err);
+    if (ctx.pending) {
+        if (ctx.pending->key_query_manager().on_error(
+                err.inResponseTo, err.errorNum, err.errorMsg)) {
+            Log::info() << "connection " << conn_id << ": error_v1 "
+                        << err.inResponseTo
+                        << " matched an outstanding keyReq_v1";
+        }
+    }
+}
+
+void
+handle_source_route_forwarded(NodeMessageContext& ctx, const dqvn::Message& msg)
+{
+    if (!ctx.pending)
+        return;
+    const std::vector<dqvn::KeyIdentifier> missing =
+        scan_forwarded_missing_keys(ctx, msg);
+    for (const dqvn::KeyIdentifier& key : missing) {
+        Log::debug() << "forwarded source-route " << msg.header().msgType << " "
+                     << msg.header().msgId << ": requesting "
+                     << key.type_token() << " key " << key.key_string()
+                     << " (not queued locally)";
+        const std::string request_id =
+            ctx.pending->key_query_manager().request_key(0, key, msg);
+        Log::debug() << "forwarded source-route " << msg.header().msgId
+                     << ": key request "
+                     << (request_id.empty() ? std::string("not sent") : request_id);
+    }
+}
+
+void
+handle_pending_dequeue(NodeMessageContext& ctx,
+                       const dqvn::PendingDequeue& event)
+{
+    if (!ctx.node || !ctx.lookup) {
+        Log::error() << "pending message: missing node context for dequeued "
+                     << event.entry.message.header().msgType << " "
+                     << event.entry.message.header().msgId;
+        return;
+    }
+    const dqvn::QueuedMessage& entry = event.entry;
+    const dqvn::Message& msg = entry.message;
+    Log::info() << "connection " << entry.conn_id << ": dequeued "
+                << msg.header().msgType << " " << msg.header().msgId
+                << " from " << msg.header().src
+                << (event.final_attempt ? " (final attempt: " + event.detail + ")"
+                                        : std::string());
+    QueuedReplySender sender(*ctx.node, msg, entry.conn_id, *ctx.lookup);
+    const dqvn::node::TcpServer::ConnectionReply reply = sender.reply();
+    process_local_message(ctx, msg, entry.conn_id, entry.from_client, reply,
+                          true, event.final_attempt, event.detail);
 }
 
 void
@@ -1317,16 +1953,9 @@ enqueue_qsl_publication(dqvn::QslPublisher& publisher,
 }
 
 void
-on_callsign_key_added(dqvn::node::NodeState& node,
-                      dqvn::CallsignPubKeyStore& callsign_keys,
-                      dqvn::HashTree& store,
-                      dqvn::node::PendingSubmissionQueue& pending,
-                      const ConnectionLookup& lookup,
-                      dqvn::MatchCoordinator& coordinator,
+on_callsign_key_added(dqvn::MatchCoordinator& coordinator,
                       const std::string& fingerprint)
 {
-    drain_pending_submissions(node, callsign_keys, store, pending, lookup,
-                              fingerprint);
     coordinator.on_callsign_key_added(fingerprint);
 }
 
@@ -1950,118 +2579,67 @@ handle_submissions_sync_req(dqvn::node::NodeState& node,
 // this handler: a sync frame on a client connection is refused out there, so
 // what arrives here as a sync request is a node peer's.
 void
-handle_application_message(dqvn::node::NodeState& node,
-                           dqvn::CallsignPubKeyStore& callsign_keys,
-                           dqvn::HashTree& store,
-                           const dqvn::config::Config& cfg,
-                           dqvn::node::NodeSyncDriver* sync_driver,
-                           dqvn::node::PendingSubmissionQueue& pending,
-                           dqvn::QslReceiver* qsl_receiver,
+handle_application_message(NodeMessageContext& ctx,
                            uint64_t conn_id,
                            const dqvn::Message& msg,
                            const dqvn::node::TcpServer::ConnectionReply& reply)
 {
+    if (!ctx.node)
+        return;
     const std::string& msg_type = msg.header().msgType;
 
-    if (msg_type == "qsl_v1") {
-        if (qsl_receiver) {
-            try {
-                const bool new_tuple = qsl_receiver->on_qsl_message(msg);
-                Log::debug() << "connection " << conn_id << ": qsl_v1 "
-                             << msg.header().msgId << " from "
-                             << msg.header().src
-                             << (new_tuple ? ": new gossip tuple"
-                                           : ": duplicate or refused gossip tuple");
-            } catch (const std::exception& e) {
-                Log::error() << "connection " << conn_id
-                             << ": qsl_v1 handler failed for "
-                             << msg.header().msgId << ": "
-                             << dqvn::sanitize_log_text(e.what());
-            }
-        }
+    if (msg_type == "keyReq_v1") {
+        handle_key_req_message(ctx, conn_id, msg, reply);
+        return;
+    }
+
+    if (msg_type == "keyResp_v1") {
+        handle_key_resp_message(ctx, conn_id, msg);
         return;
     }
 
     if (msg_type == "error_v1") {
-        // An error_v1 answering one of the sync driver's requests is handed to
-        // it; the connection has already logged the error.  One naming some
-        // other frame is logged and left alone.
-        Log::debug() << "connection " << conn_id << ": application message "
-                     << msg_type << " " << msg.header().msgId;
-        if (sync_driver) {
-            const auto& err =
-                static_cast<const dqvn::ErrorPayload&>(msg.payload());
-            sync_driver->on_sync_error(msg.header().src, err);
-        }
+        handle_error_v1_message(ctx, conn_id, msg);
+        return;
+    }
+
+    if (msg_type == "qsl_v1" || msg_type == "qsoSubmission_v1"
+        || msg_type == "callsignSigningKey_v1") {
+        const dqvn::Connection* slot = ctx.node->connection_by_id(conn_id);
+        const bool from_client =
+            slot != nullptr && slot->type == dqvn::ConnectionType::client;
+        process_local_message(ctx, msg, conn_id, from_client, reply, false,
+                              false, std::string());
         return;
     }
 
     if (msg_type == "submissionsSyncResp_v1") {
-        if (sync_driver) {
+        if (ctx.sync_driver) {
             const auto& resp =
                 static_cast<const dqvn::SubmissionsSyncRespPayload&>(msg.payload());
-            sync_driver->on_sync_response(msg.header().src, resp);
+            ctx.sync_driver->on_sync_response(msg.header().src, resp);
         }
-        return;
-    }
-
-    if (msg_type == "callsignSigningKey_v1") {
-        handle_callsign_signing_key(callsign_keys, conn_id, msg, reply);
-        return;
-    }
-
-    if (msg_type == "qsoSubmission_v1") {
-        // The peer's type is read from the tracked connection, which is where
-        // the hello recorded it; a connection that is no longer tracked is not
-        // a client, which is the strict reading and the safe one (nothing is
-        // acked on a guess).
-        const dqvn::Connection* slot = node.connection_by_id(conn_id);
-        const bool from_client =
-            slot != nullptr && slot->type == dqvn::ConnectionType::client;
-
-        // The verdict carries what T26 answers the submitting client with: an
-        // ack for a record this node now holds, or a NACK carrying
-        // highest_revision for a repeat of one already stored.  A refusal is an
-        // error_v1, and a submission for another shard is answered by nobody
-        // here (DQ17).
-        const SubmissionVerdict verdict =
-            handle_qso_submission(store, callsign_keys, &pending, conn_id,
-                                  from_client, msg);
-        answer_qso_submission(verdict, msg, conn_id, reply);
         return;
     }
 
     if (msg_type == "subscribeReq_v1") {
-        // A subscription belongs to the client that asked for it, on the
-        // connection the request arrived on: the node's subscription index is
-        // keyed by the connection id, so a second connection presenting the
-        // same client id keeps its own set, and this connection's teardown
-        // removes this one's.  The connection layer has already refused a
-        // subscribeReq_v1 from a node peer, so the peer here is a client.
         const auto& sub_req = static_cast<const dqvn::SubscribeReqPayload&>(msg.payload());
         const std::string& subscriber = msg.header().src;
 
-        // Replace this connection's subscription set: clear the old globs
-        // first, then add each new pattern.
-        node.remove_all_client_subscriptions(conn_id);
+        ctx.node->remove_all_client_subscriptions(conn_id);
         for (const std::string& glob : sub_req.callsigns)
-            node.add_client_subscription(conn_id, glob);
+            ctx.node->add_client_subscription(conn_id, glob);
 
-        // Refresh the runtime state of the connected client.  This cannot
-        // normally fail: a message is only handled when its src is the identity
-        // this connection established at hello, so the branch is defense in
-        // depth, and the subscription is recorded in the index above either way.
-        if (!node.set_client_subscriptions(conn_id, sub_req.callsigns)) {
+        if (!ctx.node->set_client_subscriptions(conn_id, sub_req.callsigns)) {
             Log::warn() << "connection " << conn_id << ": subscribeReq_v1 src \""
                         << subscriber << "\" is not the connected client";
         }
 
-        // Confirm to the client over the connection the request arrived on.
-        // subscribeResp_v1 is one hop, node to client (gh issue #50, T48).
         try {
             auto resp = std::make_unique<dqvn::SubscribeRespPayload>();
             resp->callsigns = sub_req.callsigns;
-            dqvn::Message response(std::move(resp), node, subscriber, dqvn::now() + 30);
+            dqvn::Message response(std::move(resp), *ctx.node, subscriber,
+                                   dqvn::now() + 30);
             reply_send(reply, response);
         } catch (const std::exception& e) {
             Log::error() << "connection " << conn_id
@@ -2075,13 +2653,12 @@ handle_application_message(dqvn::node::NodeState& node,
     }
 
     if (msg_type == "submissionsSyncReq_v1") {
-        handle_submissions_sync_req(node, store, cfg, sync_driver, conn_id, msg, reply);
+        handle_submissions_sync_req(*ctx.node, *ctx.store, *ctx.cfg,
+                                    ctx.sync_driver, conn_id, msg, reply);
         return;
     }
 
     if (msg_type == "qsoSubmissionAck_v1") {
-        // Refused until the task that owns the type implements it, exactly as
-        // this node answered such a frame before it had an application handler.
         reply_error(reply, msg.header().msgId,
                     dqvn::ERR_UNEXPECTED_MSG_TYPE,
                     "message type " + msg_type + " is not handled by this node yet");
@@ -2091,7 +2668,6 @@ handle_application_message(dqvn::node::NodeState& node,
     Log::debug() << "connection " << conn_id << ": application message " << msg_type
                  << " " << msg.header().msgId << " has no node handler yet";
 }
-
 } // namespace
 
 int
@@ -2661,6 +3237,14 @@ main(int argc, char* argv[])
         dqvn::CallsignPubKeyStore callsign_keys(
             dqvn::CallsignPubKeyStore::default_directory(),
             static_cast<std::size_t>(cfg.node_callsign_pub_key_cache_size()));
+        dqvn::KeyQueryHandler key_query_handler(
+            dqvn::KeyQueryHandler::Role::node,
+            *node_state,
+            active->name,
+            peer_cache,
+            client_cache,
+            &callsign_keys,
+            nullptr);
         Log::info() << "callsign signing key store " << callsign_keys.directory()
                     << " (node.callsignPubKeyCacheSize = " << callsign_keys.capacity() << ")";
 
@@ -3014,51 +3598,74 @@ main(int argc, char* argv[])
         ConnectionLookup connection_lookup;
         connection_lookup.server = &server;
         connection_lookup.outbound = &outbound_mgr;
-        dqvn::node::PendingSubmissionQueue pending_submissions(
-            io, std::chrono::seconds(cfg.node_pending_message_timeout_sec()),
-            std::bind(&notify_expired_queued_submission, std::ref(*node_state),
-                      std::cref(connection_lookup), std::placeholders::_1,
+
+        StoreKeyNotifier store_key_notifier;
+        NodeMessageContext message_ctx;
+        message_ctx.node = node_state.get();
+        message_ctx.callsign_keys = &callsign_keys;
+        message_ctx.store = submission_store.get();
+        message_ctx.cfg = &cfg;
+        message_ctx.sync_driver = &sync_driver;
+        message_ctx.qsl_receiver = qsl_receiver.get();
+        message_ctx.key_handler = &key_query_handler;
+        message_ctx.peer_cache = &peer_cache;
+        message_ctx.client_cache = &client_cache;
+        message_ctx.lookup = &connection_lookup;
+        message_ctx.store_notifier = &store_key_notifier;
+        message_ctx.network = active->name;
+
+        DirectionalSender key_req_sender;
+        key_req_sender.server = &server;
+        key_req_sender.outbound = &outbound_mgr;
+        dqvn::PendingMessageQueue pending_messages(
+            io,
+            *node_state,
+            std::bind(&DirectionalSender::send, &key_req_sender,
+                      std::placeholders::_1),
+            static_cast<std::size_t>(cfg.node_pending_message_max()),
+            std::chrono::seconds(cfg.node_pending_message_timeout_sec()),
+            std::bind(&handle_pending_dequeue, std::ref(message_ctx),
+                      std::placeholders::_1));
+        message_ctx.pending = &pending_messages;
+        store_key_notifier.pending = &pending_messages;
+
+        peer_cache.set_key_added_callback(
+            std::bind(&StoreKeyNotifier::on_node_key_added, &store_key_notifier,
+                      std::placeholders::_1, std::placeholders::_2));
+        client_cache.set_key_added_callback(
+            std::bind(&StoreKeyNotifier::on_client_key_added,
+                      &store_key_notifier, std::placeholders::_1,
                       std::placeholders::_2));
-        // The key store's change notification (T45) is what drains the queue:
-        // add() fires it with the key in memory and on disk, so the queued
-        // submissions can validate against it at once.
+        // The callsign key store's notification feeds the match coordinator;
+        // pending messages waiting on a callsign key are woken explicitly by
+        // the broadcast handler and by keyResp_v1 handling so the store
+        // callback cannot race the response's cache receipt.
         callsign_keys.set_key_added_callback(
-            std::bind(&on_callsign_key_added, std::ref(*node_state),
-                      std::ref(callsign_keys), std::ref(*submission_store),
-                      std::ref(pending_submissions), std::cref(connection_lookup),
-                      std::ref(*match_coordinator), std::placeholders::_1));
-        Log::info() << "pending submission queue: up to "
-                    << dqvn::node::PendingSubmissionQueue::kMaxFrames
-                    << " frames, timeout " << pending_submissions.timeout().count()
+            std::bind(&on_callsign_key_added, std::ref(*match_coordinator),
+                      std::placeholders::_1));
+        Log::info() << "pending message queue: up to "
+                    << pending_messages.max_messages()
+                    << " messages, timeout " << pending_messages.timeout().count()
                     << "s";
+
+        server.set_source_route_forwarded_callback(
+            std::bind(&handle_source_route_forwarded, std::ref(message_ctx),
+                      std::placeholders::_1));
+        outbound_mgr.set_source_route_forwarded_callback(
+            std::bind(&handle_source_route_forwarded, std::ref(message_ctx),
+                      std::placeholders::_1));
 
         // Install the node's application-message handler on both halves of the
         // node's connections: the connections it accepts and the ones it dials.
-        // The connection carries such a message and relays it when it is a
-        // broadcast; what it means is the node's business (gh issue #36, T43).
-        // One handler serves both, so a qsoSubmission_v1 is handled in one place
-        // whether it came from a client, from a node on an accepted connection,
-        // or from a node on a dialed one (T25, gh issue #20).
-        //
-        // Set before the io_context runs, like the relay callback, so no
-        // accepted connection is created without it; the outbound manager must
-        // have it before start(), so its first connection is dialed with it.
+        // One handler serves both, so an application message is handled in one
+        // place whether it came from a client, from a node on an accepted
+        // connection, or from a node on a dialed one.
         server.set_message_handler(
-            std::bind(handle_application_message, std::ref(*node_state),
-                      std::ref(callsign_keys), std::ref(*submission_store),
-                      std::cref(cfg), &sync_driver,
-                      std::ref(pending_submissions), qsl_receiver.get(),
+            std::bind(handle_application_message, std::ref(message_ctx),
                       std::placeholders::_1, std::placeholders::_2,
                       std::placeholders::_3));
-        // A connection this node dialed supplies the same reply surface from
-        // its shared EstablishedMessageHandler, so a submission arriving over a
-        // node-to-node link is answered exactly as one arriving on an accepted
-        // connection (T26).
         outbound_mgr.set_message_handler(
-            std::bind(handle_application_message, std::ref(*node_state),
-                      std::ref(callsign_keys), std::ref(*submission_store),
-                      std::cref(cfg), &sync_driver,
-                      std::ref(pending_submissions), qsl_receiver.get(),
+            std::bind(handle_application_message, std::ref(message_ctx),
                       std::placeholders::_1, std::placeholders::_2,
                       std::placeholders::_3));
 

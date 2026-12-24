@@ -61,7 +61,9 @@ namespace
     // built-in "test" network profile, an advertised address so startup does not
     // probe the host, and the pending queue's timeout.
     std::string
-    write_queue_config(const TempConfigHome& home, int timeout_sec)
+    write_queue_config(const TempConfigHome& home,
+                       int timeout_sec,
+                       int max_messages = 0)
     {
         const std::string config_path = home.path() + "/pending-submission-config.jsonc";
         nlohmann::json config;
@@ -70,6 +72,8 @@ namespace
             {"advertiseAddr", nlohmann::json::array({"203.0.113.9:16230"})},
             {"pendingMessageTimeoutSec", timeout_sec},
         };
+        if (max_messages > 0)
+            config["node"]["pendingMessageMax"] = max_messages;
         config["networks"] = nlohmann::json::array({test_network_params()});
         write_file(config_path, config.dump(2) + "\n");
         return config_path;
@@ -296,6 +300,53 @@ namespace
                        == std::vector<std::string>{client_id});
     }
 
+    void
+    seed_cached_client(const TempConfigHome& home,
+                       const std::string& client_id,
+                       const std::shared_ptr<Ed25519KeyPair>& kp)
+    {
+        const std::string dir = home.path() + "/dqvn";
+        std::filesystem::create_directories(dir);
+        nlohmann::json entry;
+        entry["id"] = client_id;
+        entry["pubkey"] = kp->public_key_pem();
+        nlohmann::json doc;
+        doc["test"] = nlohmann::json::array({entry});
+        write_file(dir + "/client-info.json", doc.dump(2) + "\n");
+    }
+
+    void
+    check_key_req_for_callsign(const std::string& line,
+                               const std::string& client_id,
+                               const std::string& fingerprint)
+    {
+        const nlohmann::json header = nlohmann::json::parse(line);
+        CPPUNIT_ASSERT_EQUAL(std::string("keyReq_v1"),
+                             header.at("msgType").get<std::string>());
+        const nlohmann::json payload = decode_payload_json(line);
+        CPPUNIT_ASSERT_EQUAL(std::string("callsign"),
+                             payload.at("type").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(fingerprint,
+                             payload.at("reqFingerprint").get<std::string>());
+        CPPUNIT_ASSERT_EQUAL(client_id,
+                             header.at("dest").get<std::string>());
+    }
+
+    // Read the next frame that is not a keyReq_v1.  A queued submission sends
+    // a keyReq_v1 to its origin while it waits; tests that assert the ack or
+    // error answer skip those key-query frames.
+    std::string
+    recv_non_key_req(TcpClient& client, int timeout_ms = 3000)
+    {
+        for (;;) {
+            const std::string line = client.recv_line(timeout_ms);
+            if (nlohmann::json::parse(line).value("msgType", std::string())
+                != "keyReq_v1") {
+                return line;
+            }
+        }
+    }
+
     // The store path of a bucket under `store_root`:
     // buckets/<n>/<n>/<n>/<n>.dqvn.
     fs::path
@@ -468,8 +519,10 @@ SubmissionQueueSuite::testSubmissionQueuedUntilKeyArrives()
     CPPUNIT_ASSERT(proc.wait_for_output(
         "queued qsoSubmission_v1 " + frame.msg_id, 3000));
 
+    const std::string key_req = client.recv_line(3000);
+    check_key_req_for_callsign(key_req, kTestClientId, fingerprint);
     CPPUNIT_ASSERT_MESSAGE("the node answered a queued submission before its key arrived",
-                           !client.try_recv_line(300));
+                           !client.try_recv_line(200));
 
     client.send_all(make_callsign_key_frame(signing_key));
     CPPUNIT_ASSERT(proc.wait_for_output(
@@ -527,6 +580,8 @@ SubmissionQueueSuite::testDuplicateWhileQueuedNotQueuedTwice()
     client.send_all(first.wire);
     CPPUNIT_ASSERT(proc.wait_for_output(
         "queued qsoSubmission_v1 " + first.msg_id, 3000));
+    const std::string duplicate_key_req = client.recv_line(3000);
+    check_key_req_for_callsign(duplicate_key_req, kTestClientId, fingerprint);
     client.send_all(second.wire);
     CPPUNIT_ASSERT(proc.wait_for_output(
         "qsoSubmission_v1 " + second.msg_id, 3000));
@@ -536,7 +591,7 @@ SubmissionQueueSuite::testDuplicateWhileQueuedNotQueuedTwice()
 
     publish_key(client, proc, signing_key);
 
-    const std::string line = client.recv_line(3000);
+    const std::string line = recv_non_key_req(client);
     check_ack_header(nlohmann::json::parse(line), node_id, kTestClientId);
     const nlohmann::json payload = decode_payload_json(line);
     CPPUNIT_ASSERT_EQUAL(first.msg_id,
@@ -576,10 +631,12 @@ SubmissionQueueSuite::testTimeoutAnswersUnknownKey()
     client.send_all(frame.wire);
     CPPUNIT_ASSERT(proc.wait_for_output(
         "queued qsoSubmission_v1 " + frame.msg_id, 3000));
+    const std::string timeout_key_req = client.recv_line(3000);
+    check_key_req_for_callsign(timeout_key_req, kTestClientId, fingerprint);
     CPPUNIT_ASSERT_MESSAGE("the node answered before the timeout expired",
                            !client.try_recv_line(300));
 
-    const std::string line = client.recv_line(3000);
+    const std::string line = recv_non_key_req(client);
     const nlohmann::json header = nlohmann::json::parse(line);
     check_error_header(header, node_id, kTestClientId);
     const nlohmann::json payload = decode_payload_json(line);
@@ -602,21 +659,21 @@ SubmissionQueueSuite::testTimeoutAnswersUnknownKey()
     proc.stop(2000);
 }
 
-// The queue holds 128 frames: the 129th evicts the least recently used (the
-// first) and answers that originator ERR_SUBMISSION_UNKNOWN_KEY with the queue
-// cap reason, while the second entry remains queued and is stored once its key
-// arrives.
+// The queue is configured here to hold two messages: the third evicts the
+// least recently used (the first) and answers that originator
+// ERR_SUBMISSION_UNKNOWN_KEY with the queue cap reason, while the second entry
+// remains queued and is stored once its key arrives.
 void
 SubmissionQueueSuite::testQueueCapEvictsLeastRecentlyUsed()
 {
     TempConfigHome home;
-    const std::string config_path = write_queue_config(home, 60);
+    const std::string config_path = write_queue_config(home, 60, 2);
     NodeProcess proc = start_node(home, config_path);
 
     TcpClient client(AF_INET, kTestPort);
     const std::string node_id = join_client(client, proc);
 
-    const std::size_t count = 129;
+    const std::size_t count = 3;
     std::vector<Ed25519KeyPair> keys;
     keys.reserve(count);
     std::vector<SubmissionFrame> frames;
@@ -632,7 +689,7 @@ SubmissionQueueSuite::testQueueCapEvictsLeastRecentlyUsed()
         client.send_all(frames.back().wire);
     }
 
-    const std::string line = client.recv_line(3000);
+    const std::string line = recv_non_key_req(client);
     const nlohmann::json header = nlohmann::json::parse(line);
     check_error_header(header, node_id, kTestClientId);
     const nlohmann::json payload = decode_payload_json(line);
@@ -650,7 +707,7 @@ SubmissionQueueSuite::testQueueCapEvictsLeastRecentlyUsed()
 
     // The second entry was not evicted: publishing its key gets its ack.
     publish_key(client, proc, keys[1]);
-    const std::string ack_line = client.recv_line(3000);
+    const std::string ack_line = recv_non_key_req(client);
     check_ack_header(nlohmann::json::parse(ack_line), node_id, kTestClientId);
     const nlohmann::json ack = decode_payload_json(ack_line);
     CPPUNIT_ASSERT_EQUAL(frames[1].msg_id,
@@ -664,18 +721,18 @@ SubmissionQueueSuite::testQueueCapEvictsLeastRecentlyUsed()
     proc.stop(2000);
 }
 
-// The per-fingerprint bound holds 64 frames: a 65th for the same unknown key
-// evicts that fingerprint's least recently used entry (the first) with the same
-// ERR_SUBMISSION_UNKNOWN_KEY answer, even though the overall queue is not full.
+// There is no per-fingerprint cap: 65 messages naming the same unknown key are
+// all queued under the total message-count bound, and one coalesced keyReq_v1
+// goes out for them.
 void
 SubmissionQueueSuite::testPerFingerprintCapEvictsLeastRecentlyUsed()
 {
     TempConfigHome home;
-    const std::string config_path = write_queue_config(home, 60);
+    const std::string config_path = write_queue_config(home, 60, 100);
     NodeProcess proc = start_node(home, config_path);
 
     TcpClient client(AF_INET, kTestPort);
-    const std::string node_id = join_client(client, proc);
+    join_client(client, proc);
 
     const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
@@ -689,18 +746,13 @@ SubmissionQueueSuite::testPerFingerprintCapEvictsLeastRecentlyUsed()
             static_cast<uint8_t>(0x60 + (i & 0x1f))));
         client.send_all(frames.back().wire);
     }
-
-    const std::string line = client.recv_line(3000);
-    const nlohmann::json header = nlohmann::json::parse(line);
-    check_error_header(header, node_id, kTestClientId);
-    const nlohmann::json payload = decode_payload_json(line);
-    CPPUNIT_ASSERT_EQUAL(frames[0].msg_id,
-                         payload.at("inResponseTo").get<std::string>());
-    CPPUNIT_ASSERT_EQUAL(
-        static_cast<int>(dqvn::ERR_SUBMISSION_UNKNOWN_KEY),
-        payload.at("errorNum").get<int>());
-    CPPUNIT_ASSERT(std::string(payload.at("errorMsg").get<std::string>())
-                       .find("queue limit reached") != std::string::npos);
+    // There is no per-fingerprint cap: all 65 frames remain queued, and only
+    // one coalesced keyReq_v1 goes out for their shared unknown key.
+    CPPUNIT_ASSERT(proc.wait_for_output(
+        "65 frame(s) pending", 3000));
+    const std::string key_req = client.recv_line(3000);
+    check_key_req_for_callsign(key_req, kTestClientId, fingerprint);
+    CPPUNIT_ASSERT(!client.try_recv_line(200));
 
     client.close();
     proc.stop(2000);
@@ -789,8 +841,10 @@ SubmissionQueueSuite::testQueuedSubmissionStillRelayedToNodePeer()
     CPPUNIT_ASSERT(header.at("seenBy").get<std::vector<std::string>>()
                    == (std::vector<std::string>{kTestClientId, node_id}));
     CPPUNIT_ASSERT_EQUAL(29, header.at("ttl").get<int>());
+    const std::string queued_key_req = client.recv_line(3000);
+    check_key_req_for_callsign(queued_key_req, kTestClientId, fingerprint);
     CPPUNIT_ASSERT_MESSAGE("the submitting client was answered while the frame was queued",
-                           !client.try_recv_line(300));
+                           !client.try_recv_line(200));
 
     peer.close();
     client.close();
@@ -1307,6 +1361,10 @@ SubmissionStorageSuite::testRelayedSameShardStoredAndAcked()
     TempConfigHome home;
     const std::string config_path = write_t28_config(home);
     const std::string store_root = home.path() + "/submissions";
+    const auto origin_kp =
+        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
+    const std::string origin_id = "C_t28remote1";
+    seed_cached_client(home, origin_id, origin_kp);
     NodeProcess proc = start_node(home, config_path);
 
     const auto relay_kp =
@@ -1315,9 +1373,6 @@ SubmissionStorageSuite::testRelayedSameShardStoredAndAcked()
     TcpClient relay(AF_INET, kTestPort);
     const std::string node_id = join_node_peer(relay, proc, relay_id, relay_kp);
 
-    const auto origin_kp =
-        std::make_shared<Ed25519KeyPair>(Ed25519KeyPair::generate());
-    const std::string origin_id = "C_t28remote1";
     const Ed25519KeyPair signing_key = Ed25519KeyPair::generate();
     const std::string fingerprint = signing_key.fingerprint_wire();
 
