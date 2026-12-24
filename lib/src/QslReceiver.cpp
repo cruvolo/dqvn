@@ -139,27 +139,36 @@ public:
          QslRecordStore& store,
          QslReceiver::NodeKeyResolver resolve_node_key,
          std::size_t max_signatures,
-         std::size_t max_recent_tuples)
+         std::size_t max_recent_tuples,
+         bool require_qsl_signature)
         : node_(node)
         , store_(store)
         , resolve_key_(std::move(resolve_node_key))
         , max_signatures_(max_signatures)
+        , require_qsl_signature_(require_qsl_signature)
         , recent_tuples_(max_recent_tuples)
     {
     }
 
-    bool on_qsl_message(const Message& msg);
+    bool on_qsl_message(const Message& msg, QslReceiver::ReceiveReport* report);
 
     const ComponentState& node_;
     QslRecordStore& store_;
     QslReceiver::NodeKeyResolver resolve_key_;
     std::size_t max_signatures_;
+    bool require_qsl_signature_;
     LruMap<std::string, uint8_t> recent_tuples_;
     QslReceiver::Stats stats_;
 
 private:
     void remember_recent(const std::string& key);
-    void reject(const std::string& qsl_id, const std::string& why);
+    bool finish(QslReceiver::ReceiveReport& local,
+                QslReceiver::ReceiveReport* report,
+                uint64_t invalid_before,
+                bool result);
+    void reject(QslReceiver::ReceiveReport& local,
+                const std::string& qsl_id,
+                const std::string& why);
     void skip_signature(const std::string& qsl_id,
                         const std::string& key,
                         bool remember,
@@ -172,9 +181,26 @@ QslReceiver::Impl::remember_recent(const std::string& key)
     recent_tuples_.insert_or_assign(key, 1);
 }
 
-void
-QslReceiver::Impl::reject(const std::string& qsl_id, const std::string& why)
+bool
+QslReceiver::Impl::finish(QslReceiver::ReceiveReport& local,
+                          QslReceiver::ReceiveReport* report,
+                          uint64_t invalid_before,
+                          bool result)
 {
+    local.new_tuple = result;
+    local.invalid_signatures =
+        local.whole_frame_rejected ? 0 : stats_.invalid - invalid_before;
+    if (report)
+        *report = local;
+    return result;
+}
+
+void
+QslReceiver::Impl::reject(QslReceiver::ReceiveReport& local,
+                          const std::string& qsl_id,
+                          const std::string& why)
+{
+    local.whole_frame_rejected = true;
     stats_.invalid++;
     Log::warn() << "QslReceiver: " << node_.id() << ": dropping qsl_v1"
                 << (qsl_id.empty() ? std::string() : " " + qsl_id) << ": " << why;
@@ -196,36 +222,40 @@ QslReceiver::Impl::skip_signature(const std::string& qsl_id,
 }
 
 bool
-QslReceiver::Impl::on_qsl_message(const Message& msg)
+QslReceiver::Impl::on_qsl_message(const Message& msg,
+                                  QslReceiver::ReceiveReport* report)
 {
+    const uint64_t invalid_before = stats_.invalid;
+    QslReceiver::ReceiveReport local;
     stats_.notices_received++;
     if (msg.header().msgType != "qsl_v1") {
-        reject(std::string(), "message type is " + msg.header().msgType);
-        return false;
+        reject(local, std::string(), "message type is " + msg.header().msgType);
+        return finish(local, report, invalid_before, false);
     }
     const auto* typed = dynamic_cast<const QslPayload*>(&msg.payload());
     if (!typed) {
-        reject(std::string(), "payload is not a QslPayload");
-        return false;
+        reject(local, std::string(), "payload is not a QslPayload");
+        return finish(local, report, invalid_before, false);
     }
     const QslPayload& payload = *typed;
 
     const QslValidationResult validation =
         validate_qsl_payload_json(payload.to_json());
     if (!validation.ok()) {
-        reject(std::string(), "invalid payload: " + validation.message());
-        return false;
+        reject(local, std::string(), "invalid payload: " + validation.message());
+        return finish(local, report, invalid_before, false);
     }
     QslRecordId computed;
     try {
         computed = qsl_record_id(payload.qsl);
     } catch (const std::exception& e) {
-        reject(std::string(), std::string("cannot compute QSL id: ") + e.what());
-        return false;
+        reject(local, std::string(), std::string("cannot compute QSL id: ") + e.what());
+        return finish(local, report, invalid_before, false);
     }
     if (payload.id != computed.wire) {
-        reject(computed.hex, "transmitted id does not equal the canonical QSL id");
-        return false;
+        reject(local, computed.hex,
+               "transmitted id does not equal the canonical QSL id");
+        return finish(local, report, invalid_before, false);
     }
 
     std::string raw_qsl = payload.raw_qsl_json;
@@ -235,46 +265,48 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
         try {
             raw_qsl = extract_qsl_raw_json(text);
         } catch (const std::exception& e) {
-            reject(computed.hex, std::string("cannot extract raw qsl bytes: ") + e.what());
-            return false;
+            reject(local, computed.hex,
+                   std::string("cannot extract raw qsl bytes: ") + e.what());
+            return finish(local, report, invalid_before, false);
         }
     }
     try {
         const nlohmann::json raw_json = nlohmann::json::parse(raw_qsl);
         if (canonical_qsl_bytes(raw_json) != canonical_qsl_bytes(payload.qsl)) {
-            reject(computed.hex, "raw qsl bytes do not describe the parsed qsl object");
-            return false;
+            reject(local, computed.hex,
+                   "raw qsl bytes do not describe the parsed qsl object");
+            return finish(local, report, invalid_before, false);
         }
     } catch (const std::exception& e) {
-        reject(computed.hex, std::string("raw qsl bytes are invalid: ") + e.what());
-        return false;
+        reject(local, computed.hex,
+               std::string("raw qsl bytes are invalid: ") + e.what());
+        return finish(local, report, invalid_before, false);
     }
 
     std::size_t signature_count = payload.signedBy.size();
     for (const QslAdvisoryEntry& advisory : payload.advisories)
         signature_count += advisory.signedBy.size();
     if (signature_count > max_signatures_) {
-        reject(computed.hex, "payload carries " + std::to_string(signature_count)
-                                 + " signatures, above the bound of "
-                                 + std::to_string(max_signatures_));
-        return false;
+        reject(local, computed.hex,
+               "payload carries " + std::to_string(signature_count)
+                   + " signatures, above the bound of "
+                   + std::to_string(max_signatures_));
+        return finish(local, report, invalid_before, false);
     }
 
     std::optional<QslRecord> existing;
     try {
         existing = store_.load(computed.hex);
     } catch (const std::exception& e) {
-        reject(computed.hex, std::string("cannot load stored record: ") + e.what());
-        return false;
+        reject(local, computed.hex,
+               std::string("cannot load stored record: ") + e.what());
+        return finish(local, report, invalid_before, false);
     }
     if (existing && existing->rawQsl != raw_qsl) {
-        reject(computed.hex, "raw qsl bytes differ from the stored record's raw bytes");
-        return false;
+        reject(local, computed.hex,
+               "raw qsl bytes differ from the stored record's raw bytes");
+        return finish(local, report, invalid_before, false);
     }
-
-    // Counts only signature-level failures from here on, for partial merge
-    // logging; whole-frame rejection paths above return before this point.
-    const uint64_t invalid_before_signatures = stats_.invalid;
 
     struct QslOp
     {
@@ -292,6 +324,8 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
     std::vector<QslOp> qsl_ops;
     std::vector<AdvisoryOp> advisory_ops;
     bool any_new_tuple = false;
+    bool top_level_verified = false;
+    bool advisory_verified = false;
     std::set<std::string> frame_seen;
 
     for (const SignedByEntry& wire : payload.signedBy) {
@@ -304,6 +338,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
         const bool was_verified = existing
             && contains_tuple(existing->signedBy, entry);
         if (was_verified) {
+            top_level_verified = true;
             stats_.duplicates++;
             continue;
         }
@@ -337,6 +372,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
                                + entry.nodePublicKeyFingerprint + ")");
             continue;
         }
+        top_level_verified = true;
         QslOp op;
         op.entry = entry;
         op.verified = true;
@@ -359,8 +395,9 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
         try {
             advisory_digest_text = advisory_digest(advisory);
         } catch (const std::exception& e) {
-            reject(computed.hex, std::string("invalid advisory: ") + e.what());
-            return false;
+            reject(local, computed.hex,
+                   std::string("invalid advisory: ") + e.what());
+            return finish(local, report, invalid_before, false);
         }
         const QslAdvisoryRecord* existing_advisory = nullptr;
         if (existing) {
@@ -378,6 +415,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
             const bool was_verified = existing_advisory
                 && contains_tuple(existing_advisory->signedBy, entry);
             if (was_verified) {
+                advisory_verified = true;
                 stats_.duplicates++;
                 continue;
             }
@@ -412,6 +450,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
                                    + entry.nodePublicKeyFingerprint + ")");
                 continue;
             }
+            advisory_verified = true;
             AdvisoryOp op;
             op.advisory = advisory;
             op.entry = entry;
@@ -424,10 +463,18 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
         }
     }
 
+    local.qsl_signature_verified = top_level_verified;
+    local.advisory_signature_verified = advisory_verified;
+    if (require_qsl_signature_ && !top_level_verified) {
+        Log::warn() << "QslReceiver: " << node_.id() << ": not accepting qsl_v1 "
+                    << msg.header().msgId << " (" << computed.hex
+                    << "): no verified QSL signature";
+        return finish(local, report, invalid_before, false);
+    }
     if (qsl_ops.empty() && advisory_ops.empty()) {
         // Nothing new verified: all entries were duplicates, invalid, or had
         // missing keys.  Do not create or update a record.
-        return false;
+        return finish(local, report, invalid_before, false);
     }
 
     const int64_t received_at = now();
@@ -480,16 +527,17 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
         else
             store_.update(computed.hex, RecordAssigner{&record});
     } catch (const std::exception& e) {
+        local.whole_frame_rejected = true;
         Log::error() << "QslReceiver: cannot store qsl " << computed.hex << ": "
                      << e.what();
         stats_.invalid++;
-        return false;
+        return finish(local, report, invalid_before, false);
     }
+    local.stored = true;
 
     if (!notice_present)
         stats_.notices_stored++;
-    const uint64_t skipped =
-        stats_.invalid - invalid_before_signatures;
+    const uint64_t skipped = stats_.invalid - invalid_before;
     if (skipped > 0) {
         Log::info() << "QslReceiver: " << node_.id()
                     << ": stored partial qsl " << computed.hex << " ("
@@ -504,9 +552,9 @@ QslReceiver::Impl::on_qsl_message(const Message& msg)
     }
     if (any_new_tuple) {
         stats_.new_tuple_frames++;
-        return true;
+        return finish(local, report, invalid_before, true);
     }
-    return false;
+    return finish(local, report, invalid_before, false);
 }
 
 bool
@@ -519,12 +567,14 @@ QslReceiver::QslReceiver(const ComponentState& node,
                          QslRecordStore& store,
                          NodeKeyResolver resolve_node_key,
                          std::size_t max_signatures,
-                         std::size_t max_recent_tuples)
+                         std::size_t max_recent_tuples,
+                         bool require_qsl_signature)
     : impl_(std::make_unique<Impl>(node,
                                    store,
                                    std::move(resolve_node_key),
                                    max_signatures,
-                                   max_recent_tuples))
+                                   max_recent_tuples,
+                                   require_qsl_signature))
 {
 }
 
@@ -533,7 +583,13 @@ QslReceiver::~QslReceiver() = default;
 bool
 QslReceiver::on_qsl_message(const Message& msg)
 {
-    return impl_->on_qsl_message(msg);
+    return impl_->on_qsl_message(msg, nullptr);
+}
+
+bool
+QslReceiver::on_qsl_message(const Message& msg, ReceiveReport* report)
+{
+    return impl_->on_qsl_message(msg, report);
 }
 
 const QslReceiver::Stats&

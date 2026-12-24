@@ -31,6 +31,8 @@ namespace dqvn
     class ComponentState;
     class Message;
     class PeerCache;
+    class QslReceiver;
+    class QslRecordStore;
     struct QslAdvisory;
     struct SignedByEntry;
     namespace crypto
@@ -53,6 +55,7 @@ public:
     ClientKeyRuntime(boost::asio::io_context& io,
                      const dqvn::ComponentState& self,
                      const std::string& network,
+                     const std::string& qsls_dir,
                      std::size_t max_messages,
                      std::chrono::seconds timeout,
                      dqvn::PeerCache& peer_cache,
@@ -118,11 +121,8 @@ private:
     resolve_identity_key(const std::string& id) const;
 
     bool verify_originator(const dqvn::Message& msg);
-    bool verify_qsl_message(const dqvn::Message& msg);
-    bool verify_qsl_signer(const dqvn::Message& msg,
-                           const std::string& raw_qsl,
-                           const dqvn::QslAdvisory* advisory,
-                           const dqvn::SignedByEntry& entry);
+    bool ingest_qsl_message(const dqvn::Message& msg);
+    void evict_invalid_qsl_keys(const dqvn::Message& msg);
     void evict_identity_key(const std::string& id,
                             const std::string& fingerprint);
 
@@ -136,6 +136,8 @@ private:
     dqvn::KeyQueryHandler key_handler_;
     KeyNotifier notifier_;
     dqvn::PendingMessageQueue pending_;
+    std::unique_ptr<dqvn::QslRecordStore> qsl_store_;
+    std::unique_ptr<dqvn::QslReceiver> qsl_receiver_;
 };
 
 }

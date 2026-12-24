@@ -37,7 +37,8 @@ CPPFLAGS += $(LIB_BOOST_ASIO_DEFS) $(LIB_BOOST_PROCESS_DEFS)
 
 dqvn-client-test$E_CXXFILES = test_client.cpp test_client_keys.cpp \
 	test_client_submit.cpp test_client_persistence.cpp \
-	test_client_key_query.cpp test_harness_selftest.cpp
+	test_client_key_query.cpp test_client_qsl_ingestion.cpp \
+	test_harness_selftest.cpp
 dqvn-client-test$E_OBJS = $(dqvn-client-test$E_CXXFILES:.cpp=$O)
 # $(LIB_DQVN_TESTSUPPORT) comes before $(LIB_DQVN): the support archive depends
 # on libdqvn, and GNU ld scans an archive only once on windows (see the note in

@@ -1366,9 +1366,10 @@ handle_subscribe_resp(const dqvn::Message& msg)
     }
 }
 
-// TODO: a qsl_v1 is the match notice the subscription exists for.  Decode it,
-// verify it against the callsign signing key it names, and record or display
-// the QSL.
+// A qsl_v1 is the match notice the subscription exists for.  The client key
+// runtime has already validated and stored any verified signatures and
+// advisories through QslRecordStore before dispatching here; this handler logs
+// the accepted notice.
 void
 handle_qsl(const dqvn::Message& msg)
 {
@@ -1884,6 +1885,7 @@ send_submissions(const po::variables_map& vm,
         io,
         client_state,
         network.name,
+        cfg.client_qsls_dir(),
         static_cast<std::size_t>(cfg.client_pending_message_max()),
         std::chrono::seconds(cfg.client_pending_message_timeout_sec()),
         peer_cache,
@@ -2117,6 +2119,7 @@ send_callsign_key(const po::variables_map& vm,
         io,
         client_state,
         network.name,
+        cfg.client_qsls_dir(),
         static_cast<std::size_t>(cfg.client_pending_message_max()),
         std::chrono::seconds(cfg.client_pending_message_timeout_sec()),
         peer_cache,
@@ -2270,6 +2273,7 @@ test_connection_command(const po::variables_map& vm,
         io,
         client_state,
         active->name,
+        cfg.client_qsls_dir(),
         static_cast<std::size_t>(cfg.client_pending_message_max()),
         std::chrono::seconds(cfg.client_pending_message_timeout_sec()),
         peer_cache,
@@ -2795,6 +2799,7 @@ show_peers_command(const po::variables_map& vm,
             io,
             client_state,
             network,
+            cfg.client_qsls_dir(),
             static_cast<std::size_t>(cfg.client_pending_message_max()),
             std::chrono::seconds(cfg.client_pending_message_timeout_sec()),
             peer_cache,

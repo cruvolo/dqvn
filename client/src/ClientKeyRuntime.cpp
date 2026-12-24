@@ -14,6 +14,8 @@
 #include <PeerCache.h>
 #include <ProtocolErrors.h>
 #include <Qsl.h>
+#include <QslReceiver.h>
+#include <QslRecordStore.h>
 #include <Util.h>
 
 #include <crypto/KeyPair.h>
@@ -119,6 +121,7 @@ ClientKeyRuntime::ClientKeyRuntime(
     boost::asio::io_context& io,
     const dqvn::ComponentState& self,
     const std::string& network,
+    const std::string& qsls_dir,
     std::size_t max_messages,
     std::chrono::seconds timeout,
     dqvn::PeerCache& peer_cache,
@@ -151,6 +154,17 @@ ClientKeyRuntime::ClientKeyRuntime(
                          this,
                          std::placeholders::_1))
 {
+    qsl_store_ = std::make_unique<dqvn::QslRecordStore>(qsls_dir);
+    qsl_receiver_ = std::make_unique<dqvn::QslReceiver>(
+        self_,
+        *qsl_store_,
+        std::bind(&ClientKeyRuntime::resolve_identity_key,
+                  this,
+                  std::placeholders::_1),
+        dqvn::QslReceiver::kDefaultMaxSignatures,
+        dqvn::QslReceiver::kDefaultMaxRecentTuples,
+        true);
+
     notifier_.pending = &pending_;
     peer_cache_.set_key_added_callback(
         std::bind(&KeyNotifier::on_node_key_added,
@@ -337,26 +351,66 @@ ClientKeyRuntime::process_local_message(const dqvn::Message& msg,
     }
 
     const std::vector<dqvn::KeyIdentifier> missing = scan_missing_keys(msg);
-    if (!missing.empty()) {
-        if (!final_attempt) {
-            enqueue_local_message(msg, missing);
+    if (type != "qsl_v1") {
+        if (!missing.empty()) {
+            if (!final_attempt) {
+                enqueue_local_message(msg, missing);
+                return;
+            }
+            std::string why = "missing key(s) " + join_keys(missing);
+            if (!detail.empty())
+                why += " (" + detail + ")";
+            dqvn::Log::warn() << "client: " << type << " "
+                              << msg.header().msgId << " from "
+                              << msg.header().src
+                              << " failed validation: " << why << "; dropped";
             return;
         }
-        std::string why = "missing key(s) " + join_keys(missing);
-        if (!detail.empty())
-            why += " (" + detail + ")";
-        dqvn::Log::warn() << "client: " << type << " "
-                          << msg.header().msgId << " from "
-                          << msg.header().src
-                          << " failed validation: " << why << "; dropped";
+        if (!verify_originator(msg))
+            return;
+        local_handler_(msg);
         return;
     }
 
+    // A qsl_v1 is handled per signer (T57c, #112).  With missing keys the
+    // whole original message is queued for key queries while any signatures
+    // already verifiable are stored immediately; the missing signers are
+    // skipped and the valid subset stays.  The frame envelope still has to
+    // authenticate against its originator before its QSL is ingested.
+    const std::string& src = msg.header().src;
+    const bool origin_missing = !src.empty() && src != self_.id()
+        && resolve_identity_key(src) == nullptr;
+    const bool has_missing = !missing.empty();
+    if (has_missing && !final_attempt) {
+        enqueue_local_message(msg, missing);
+        if (origin_missing)
+            return;
+    }
+
+    if (origin_missing) {
+        std::string why = "missing key(s) " + join_keys(missing);
+        if (!detail.empty())
+            why += " (" + detail + ")";
+        dqvn::Log::warn() << "client: qsl_v1 " << msg.header().msgId
+                          << " from " << src << " failed validation: " << why
+                          << "; dropped";
+        return;
+    }
     if (!verify_originator(msg))
         return;
-    if (type == "qsl_v1" && !verify_qsl_message(msg))
+
+    const bool accepted = ingest_qsl_message(msg);
+    if (has_missing && final_attempt && !accepted) {
+        std::string why = "missing key(s) " + join_keys(missing);
+        if (!detail.empty())
+            why += " (" + detail + ")";
+        dqvn::Log::warn() << "client: qsl_v1 " << msg.header().msgId
+                          << " from " << src << " failed validation: " << why
+                          << "; dropped";
         return;
-    local_handler_(msg);
+    }
+    if (accepted)
+        local_handler_(msg);
 }
 
 void
@@ -510,92 +564,84 @@ ClientKeyRuntime::verify_originator(const dqvn::Message& msg)
 }
 
 bool
-ClientKeyRuntime::verify_qsl_message(const dqvn::Message& msg)
+ClientKeyRuntime::ingest_qsl_message(const dqvn::Message& msg)
+{
+    dqvn::QslReceiver::ReceiveReport report;
+    try {
+        (void)qsl_receiver_->on_qsl_message(msg, &report);
+    } catch (const std::exception& e) {
+        dqvn::Log::error() << "client: qsl_v1 " << msg.header().msgId
+                           << " ingestion failed: "
+                           << dqvn::sanitize_utf8(e.what());
+        return false;
+    }
+    if (report.invalid_signatures > 0)
+        evict_invalid_qsl_keys(msg);
+    if (report.whole_frame_rejected)
+        return false;
+    if (!report.qsl_signature_verified)
+        return false;
+    if (report.stored) {
+        dqvn::Log::debug() << "client: stored qsl_v1 " << msg.header().msgId
+                           << " from " << msg.header().src;
+        // IP8 linking runs here once the QSO-to-QSL reference store is wired.
+    }
+    return true;
+}
+
+void
+ClientKeyRuntime::evict_invalid_qsl_keys(const dqvn::Message& msg)
 {
     const auto* payload =
         dynamic_cast<const dqvn::QslPayload*>(&msg.payload());
-    if (!payload) {
-        dqvn::Log::warn() << "client: qsl_v1 " << msg.header().msgId
-                          << " failed validation: payload is not a QslPayload";
-        return false;
-    }
+    if (!payload)
+        return;
     std::string raw_qsl = payload->raw_qsl_json;
     if (raw_qsl.empty()) {
         const std::vector<uint8_t>& bytes = msg.payload_bytes();
         try {
             raw_qsl = dqvn::extract_qsl_raw_json(
                 std::string(bytes.begin(), bytes.end()));
-        } catch (const std::exception& e) {
-            dqvn::Log::warn() << "client: qsl_v1 " << msg.header().msgId
-                              << " failed validation: cannot extract raw qsl "
-                                 "bytes: " << e.what();
-            return false;
+        } catch (const std::exception&) {
+            return;
         }
     }
     for (const dqvn::SignedByEntry& entry : payload->signedBy) {
-        if (!verify_qsl_signer(msg, raw_qsl, nullptr, entry))
-            return false;
+        const std::shared_ptr<const dqvn::crypto::KeyPair> key =
+            resolve_identity_key(entry.id);
+        if (!key)
+            continue;
+        bool verified = false;
+        try {
+            verified = key->fingerprint_wire() == entry.publicKeyFingerprint
+                && dqvn::verify_qsl_signature(raw_qsl, *key, entry.signature);
+        } catch (const std::exception&) {
+            verified = false;
+        }
+        if (!verified)
+            evict_identity_key(entry.id, entry.publicKeyFingerprint);
     }
     for (const dqvn::QslAdvisoryEntry& advisory_entry : payload->advisories) {
         for (const dqvn::SignedByEntry& entry : advisory_entry.signedBy) {
-            if (!verify_qsl_signer(msg, raw_qsl, &advisory_entry.advisory,
-                                   entry))
-                return false;
+            const std::shared_ptr<const dqvn::crypto::KeyPair> key =
+                resolve_identity_key(entry.id);
+            if (!key)
+                continue;
+            bool verified = false;
+            try {
+                verified = key->fingerprint_wire() == entry.publicKeyFingerprint
+                    && dqvn::verify_advisory_signature(
+                        payload->id,
+                        advisory_entry.advisory,
+                        *key,
+                        entry.signature);
+            } catch (const std::exception&) {
+                verified = false;
+            }
+            if (!verified)
+                evict_identity_key(entry.id, entry.publicKeyFingerprint);
         }
     }
-    return true;
-}
-
-bool
-ClientKeyRuntime::verify_qsl_signer(const dqvn::Message& msg,
-                                    const std::string& raw_qsl,
-                                    const dqvn::QslAdvisory* advisory,
-                                    const dqvn::SignedByEntry& entry)
-{
-    const auto* payload =
-        static_cast<const dqvn::QslPayload*>(&msg.payload());
-    const std::shared_ptr<const dqvn::crypto::KeyPair> key =
-        resolve_identity_key(entry.id);
-    if (!key) {
-        dqvn::Log::warn() << "client: qsl_v1 " << msg.header().msgId
-                          << " failed validation: unknown node key for signer "
-                          << entry.id << " (fingerprint "
-                          << entry.publicKeyFingerprint << "); dropped";
-        return false;
-    }
-    if (key->fingerprint_wire() != entry.publicKeyFingerprint) {
-        evict_identity_key(entry.id, entry.publicKeyFingerprint);
-        dqvn::Log::warn() << "client: qsl_v1 " << msg.header().msgId
-                          << " failed validation: node " << entry.id
-                          << " signature fingerprint does not match the "
-                             "resolved key; dropped";
-        return false;
-    }
-    bool verified = false;
-    try {
-        if (advisory) {
-            verified = dqvn::verify_advisory_signature(payload->id,
-                                                        *advisory,
-                                                        *key,
-                                                        entry.signature);
-        } else {
-            verified = dqvn::verify_qsl_signature(raw_qsl,
-                                                   *key,
-                                                   entry.signature);
-        }
-    } catch (const std::exception& e) {
-        dqvn::Log::warn() << "client: verifying qsl_v1 " << msg.header().msgId
-                          << " signature from " << entry.id << " threw: "
-                          << e.what();
-        verified = false;
-    }
-    if (verified)
-        return true;
-    evict_identity_key(entry.id, entry.publicKeyFingerprint);
-    dqvn::Log::warn() << "client: qsl_v1 " << msg.header().msgId
-                      << " failed validation: invalid QSL signature from node "
-                      << entry.id << "; dropped";
-    return false;
 }
 
 void

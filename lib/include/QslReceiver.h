@@ -2,18 +2,20 @@
 // License: LGPLv3 only
 // SPDX-License-Identifier: LGPL-3.0-only
 
-// Node inbound qsl_v1 handling (docs/m6-plan.md section 9.2, DQ25, DQ28,
-// T57, T57c): structural validation, canonical id recomputation, exact raw QSL
-// signature verification, advisory signature verification, all-shard QSL
-// storage, signature/advisory accumulation and merging, unknown-reason
-// warnings and gossip-tuple deduplication.  Signatures are handled
-// independently: a missing node key or invalid signature skips only that
-// signer, leaving other valid signatures in the same frame to be stored.  The
-// node queues the original message for the missing keys before/alongside this
-// receiver; pending signatures are never persisted in QslRecordStore.
+// qsl_v1 inbound handling for nodes and clients (docs/m6-plan.md sections
+// 9.2 and 10, DQ25, DQ28, T57, T57c, T59a): structural validation, canonical
+// id recomputation, exact raw QSL signature verification, advisory signature
+// verification, all-shard QSL storage, signature/advisory accumulation and
+// merging, unknown-reason warnings and gossip-tuple deduplication.  Signatures
+// are handled independently: a missing node key or invalid signature skips
+// only that signer, leaving other valid signatures in the same frame to be
+// stored.  The component queues the original message for the missing keys
+// before/alongside this receiver; pending signatures are never persisted in
+// QslRecordStore.  A client also requires at least one verified top-level QSL
+// signature before accepting a frame into its record store.
 //
-// The receiver runs in the node application layer after the connection has
-// relayed the broadcast, the same order as the other broadcast handlers.  Its
+// The receiver runs in the application layer after the connection has relayed
+// the broadcast, the same order as the other broadcast handlers.  Its
 // on_qsl_message() return value reports whether the frame produced at least
 // one new verified signature or advisory gossip tuple (true), or produced none
 // / was whole-frame malformed or invalid (false).  Skipped signers are logged
@@ -62,6 +64,29 @@ namespace dqvn
             uint64_t unknown_reason_warnings = 0;
         };
 
+        // Detail about one on_qsl_message() call, for callers that need more
+        // than the gossip-tuple return value (the client acceptance decision).
+        struct ReceiveReport
+        {
+            // True when at least one new verified signature or advisory tuple
+            // was produced.
+            bool new_tuple = false;
+            // True when this call created or updated the record.
+            bool stored = false;
+            // True for a whole-frame failure: malformed payload or advisory,
+            // bad id or raw bytes, signature bound exceeded, corrupt stored
+            // record, or store I/O error.
+            bool whole_frame_rejected = false;
+            // True when at least one top-level QSL signature verified (newly
+            // or as an already-stored duplicate) during this call.
+            bool qsl_signature_verified = false;
+            // True when at least one advisory signature verified (newly or as
+            // an already-stored duplicate) during this call.
+            bool advisory_signature_verified = false;
+            // Signers skipped during this call (missing key or bad signature).
+            uint64_t invalid_signatures = 0;
+        };
+
         static constexpr std::size_t kDefaultMaxSignatures = 256;
         static constexpr std::size_t kDefaultMaxRecentTuples = 4096;
 
@@ -70,11 +95,14 @@ namespace dqvn
         // this object.  `max_signatures` bounds one payload's total signature
         // count; `max_recent_tuples` bounds the in-memory seen set for invalid
         // tuples (verified signatures are persisted in the store).
+        // `require_qsl_signature` rejects a frame that has no verified
+        // top-level QSL signature (client acceptance rule).
         QslReceiver(const ComponentState& node,
                     QslRecordStore& store,
                     NodeKeyResolver resolve_node_key,
                     std::size_t max_signatures = kDefaultMaxSignatures,
-                    std::size_t max_recent_tuples = kDefaultMaxRecentTuples);
+                    std::size_t max_recent_tuples = kDefaultMaxRecentTuples,
+                    bool require_qsl_signature = false);
         ~QslReceiver();
 
         QslReceiver(const QslReceiver&) = delete;
@@ -84,8 +112,10 @@ namespace dqvn
         // the frame produced at least one new verified signature or advisory
         // gossip tuple; false when it was wholly malformed or invalid, or its
         // valid entries were all duplicates.  Valid signatures are stored even
-        // when other signers in the same frame are skipped.
+        // when other signers in the same frame are skipped.  When `report` is
+        // non-null it receives the details of this call.
         bool on_qsl_message(const Message& msg);
+        bool on_qsl_message(const Message& msg, ReceiveReport* report);
 
         const Stats& stats() const;
 
