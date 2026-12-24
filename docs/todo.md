@@ -58,15 +58,6 @@
     previous, and verify signatures match the pubkey for original and all later
     versions
 
-[ ] nodes or clients can ask for keys that are unknown: `keyReq_v1` and
-    `keyResp_v1` -- source routed, go directly to the message origin instead of
-    any complex timing wait per hop.  As usual, relay the message first before
-    local processing.  When the key is unknown, make the key request and queue
-    the original message locally for processing when the key response comes in.
-    Queue limited by size and age.  Make it config values.  Default 256
-    messages, max age 30 seconds after receipt.  Source route is to be inverse
-    of `seenBy` array.
-
 [ ] satellite-name alias table and LoTW accepted-name list -- M7 (DQ15); M5 accepts any spelling and
     canonicalizes to `AO91`-style names.
 [ ] bucket index cache (`node.bucketIndexCacheMiB`) -- reserved in M5; decide whether to build it from a
@@ -86,6 +77,14 @@
 [ ] consider post-quantum cryptography algorithms and curve P384 -- see
     [post-quantum-crypto.md](post-quantum-crypto.md) and [p384-migration.md](p384-migration.md).
 
+[x] nodes or clients can ask for keys that are unknown: `keyReq_v1` and
+    `keyResp_v1` -- source routed, go directly to the message origin instead of
+    any complex timing wait per hop.  As usual, relay the message first before
+    local processing.  When the key is unknown, make the key request and queue
+    the original message locally for processing when the key response comes in.
+    Queue limited by size and age.  Make it config values.  Default 256
+    messages, max age 30 seconds after receipt.  Source route is to be inverse
+    of `seenBy` array.
 [x] command line tool to send events and signals, in node/src/dqvn-node-remote/
 [x] verify that all remote input data from the network is sanitized before it hits the logs, console,
     configuration or datastore -- filter in Log class, etc?
