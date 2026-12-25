@@ -15,6 +15,11 @@
 // identity and retained forever, and the notice metadata for each delivery.
 // The record file contains no callsign signing key fingerprint, no match hash,
 // no QSO record ID, no QSO timestamp, and no reverse submission reference.
+//
+// The store assigns record update times from a persisted store-wide monotonic
+// clock (<root>/qsl-clock): every new or merged record gets
+// updatedAt = max(requested time, last assigned), so update times never
+// regress across records when the system clock steps backward.
 
 #include <cstdint>
 #include <functional>
@@ -173,12 +178,15 @@ namespace dqvn
         // mismatch throws std::runtime_error naming the path.
         std::optional<QslRecord> load(const std::string& qslRecordId) const;
 
-        // Insert a new record atomically, refusing to overwrite an existing one.
+        // Insert a new record atomically, refusing to overwrite an existing
+        // one.  Its updatedAt is clamped to the store-wide monotonic clock.
         void create(const QslRecord& record);
 
         using Mutation = std::function<void(QslRecord&)>;
 
-        // Read-modify-write one existing record under the store lock.
+        // Read-modify-write one existing record under the store lock.  A
+        // content change or updatedAt change advances the clamp clock; a local
+        // metadata-only change such as marking a signature published does not.
         QslRecord update(const std::string& qslRecordId, const Mutation& mutation);
 
         // Walk the nibble tree and load every record.
@@ -197,8 +205,9 @@ namespace dqvn
         // top-level signedBy entries and advisory signatures are merged as
         // verified; identical signatures and identical advisories merge,
         // differing advisories stay separate, and the exact qsl bytes are
-        // preserved.  Repeated signatures/advisories are deduplicated.  Returns
-        // the resulting record.
+        // preserved.  Repeated signatures/advisories are deduplicated.  A new
+        // record or a new verified signature/advisory assigns updatedAt through
+        // the store-wide monotonic clock.  Returns the resulting record.
         QslRecord upsert_notice(const QslPayload& payload, const QslNotice& notice);
 
         // Signature state for merge operations below.
@@ -210,14 +219,17 @@ namespace dqvn
 
         // Merge one QSL signature into the verified or pending set.  The
         // record must already exist.  A new verified signature advances
-        // updatedAt monotonically to at least `updatedAt`.
+        // updatedAt to `max(updatedAt, store clock)`; a pending signature does
+        // not change updatedAt.
         QslRecord add_signature(const std::string& qslRecordId,
                                 const QslSignedByEntry& entry,
                                 SignatureState state,
                                 int64_t updatedAt);
 
         // Merge one signature into the advisory entry identified by the
-        // canonical advisory bytes, creating the advisory if it is new.
+        // canonical advisory bytes, creating the advisory if it is new.  A new
+        // verified advisory signature advances updatedAt through the store-wide
+        // monotonic clock; a pending signature does not change updatedAt.
         QslRecord add_advisory_signature(const std::string& qslRecordId,
                                          const QslAdvisory& advisory,
                                          const QslSignedByEntry& entry,

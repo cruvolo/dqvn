@@ -8,6 +8,7 @@
 #include "Identity.h"
 #include "Log.h"
 #include "Message.h"
+#include "Platform.h"
 #include "Qso.h"
 #include "crypto/KeyPair.h"
 
@@ -343,6 +344,131 @@ load_record_at(const std::string& path, const std::string& expected_id)
                  << record.advisories.size() << " advisories, "
                  << record.notices.size() << " notices)";
     return record;
+}
+
+// The store's persisted store-wide monotonic updatedAt clock.  The file is
+// not a record: its name does not end in ".json", so the record scan ignores
+// it.  A missing clock file is initialized from the greatest updatedAt among
+// existing valid records, so an older store never regresses on upgrade.
+constexpr const char* kClockFileName = "qsl-clock";
+constexpr std::size_t kMaxClockFileBytes = 4096;
+
+std::string
+clock_file_path(const std::string& dir)
+{
+    return (fs::path(dir) / kClockFileName).string();
+}
+
+struct StoreClockState
+{
+    int64_t lastAssigned = 0;
+    bool persisted = false;
+};
+
+StoreClockState
+load_store_clock_locked(const std::string& dir)
+{
+    const std::string path = clock_file_path(dir);
+    std::error_code ec;
+    const fs::file_status status = fs::status(path, ec);
+    if (status.type() == fs::file_type::not_found) {
+        StoreClockState state;
+        for (const std::string& record_path : client_record::scan_record_files(dir)) {
+            try {
+                const std::string id = id_from_record_path(dir, record_path);
+                const QslRecord record = load_record_at(record_path, id);
+                state.lastAssigned = std::max(state.lastAssigned, record.updatedAt);
+            } catch (const std::exception&) {
+                // A corrupt record is reported when it is loaded or written;
+                // it contributes nothing to the clock baseline.
+            }
+        }
+        return state;
+    }
+    if (ec)
+        throw std::runtime_error("QslRecordStore: cannot stat " + path + ": " + ec.message());
+    if (!fs::is_regular_file(status))
+        throw std::runtime_error(path + ": not a regular file");
+    const nlohmann::json j = client_record::read_json_file(path, kMaxClockFileBytes);
+    if (!j.is_object())
+        throw std::runtime_error(path + ": expected a JSON object");
+    const int64_t value =
+        client_record::require_integer_field(j, "lastAssignedUpdatedAt", path);
+    if (value < 0)
+        throw std::runtime_error(path + ": field \"lastAssignedUpdatedAt\" must not be negative");
+    StoreClockState state;
+    state.lastAssigned = value;
+    state.persisted = true;
+    return state;
+}
+
+void
+write_store_clock_locked(const std::string& dir, int64_t value)
+{
+    const std::string path = clock_file_path(dir);
+    Platform::instance().create_private_directory(dir);
+    nlohmann::json j;
+    j["lastAssignedUpdatedAt"] = value;
+    Platform::instance().write_file_atomic(path, client_record::compact_json(j));
+}
+
+int64_t
+assign_store_updated_at_locked(const std::string& dir, int64_t requested)
+{
+    if (requested < 0)
+        return requested;
+    const StoreClockState clock = load_store_clock_locked(dir);
+    const int64_t assigned = std::max(requested, clock.lastAssigned);
+    if (!clock.persisted || assigned != clock.lastAssigned)
+        write_store_clock_locked(dir, assigned);
+    return assigned;
+}
+
+bool
+same_signer_sequence(const std::vector<QslSignedByEntry>& a,
+                     const std::vector<QslSignedByEntry>& b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (!same_signer(a[i], b[i]))
+            return false;
+    }
+    return true;
+}
+
+// Compare record content while ignoring local-only flags and notice metadata.
+// A content change advances updatedAt; marking a signature published does not.
+bool
+record_content_changed(const QslRecord& before, const QslRecord& after)
+{
+    if (before.qslRecordId != after.qslRecordId || before.rawQsl != after.rawQsl)
+        return true;
+    if (!same_signer_sequence(before.signedBy, after.signedBy))
+        return true;
+    if (!same_signer_sequence(before.pendingSignedBy, after.pendingSignedBy))
+        return true;
+    if (before.advisories.size() != after.advisories.size())
+        return true;
+    for (std::size_t i = 0; i < before.advisories.size(); ++i) {
+        std::string before_identity;
+        std::string after_identity;
+        try {
+            before_identity = canonical_advisory_bytes(before.advisories[i].advisory);
+            after_identity = canonical_advisory_bytes(after.advisories[i].advisory);
+        } catch (const std::exception&) {
+            return true;
+        }
+        if (before_identity != after_identity)
+            return true;
+        if (!same_signer_sequence(before.advisories[i].signedBy,
+                                  after.advisories[i].signedBy))
+            return true;
+        if (!same_signer_sequence(before.advisories[i].pendingSignedBy,
+                                  after.advisories[i].pendingSignedBy))
+            return true;
+    }
+    return false;
 }
 
 // Append one member to a compact JSON object string, preserving key order.
@@ -846,6 +972,15 @@ QslRecordStore::create(const QslRecord& input)
     }
     if (present)
         throw std::runtime_error(path + ": record already exists; refusing to overwrite");
+    const int64_t assigned = assign_store_updated_at_locked(dir_, record.updatedAt);
+    if (assigned != record.updatedAt) {
+        record.updatedAt = assigned;
+        try {
+            text = serialize_record_text(record);
+        } catch (const std::exception& e) {
+            throw std::runtime_error(path + ": " + e.what());
+        }
+    }
     client_record::write_record_file(dir_, record.qslRecordId, text);
     update_index_record(record);
     Log::debug() << "QslRecordStore: created " << record.qslRecordId << " at " << path
@@ -867,11 +1002,15 @@ QslRecordStore::update(const std::string& qslRecordId, const Mutation& mutation)
 
     client_record::RecordStoreLock lock(dir_);
     QslRecord record = load_record_at(path, qslRecordId);
+    const QslRecord before = record;
     mutation(record);
     if (record.qslRecordId != qslRecordId) {
         throw std::runtime_error(
             path + ": mutation changed qslRecordId from \"" + qslRecordId
             + "\" to \"" + record.qslRecordId + "\"");
+    }
+    if (record_content_changed(before, record) || record.updatedAt != before.updatedAt) {
+        record.updatedAt = assign_store_updated_at_locked(dir_, record.updatedAt);
     }
     std::string text;
     try {
@@ -1032,9 +1171,11 @@ QslRecordStore::upsert_notice(const QslPayload& payload, const QslNotice& notice
     if (!notice_present)
         record.notices.push_back(notice);
 
-    if (!new_record && (added_signature || added_advisory)) {
-        if (notice.receivedAt > record.updatedAt)
-            record.updatedAt = notice.receivedAt;
+    if (new_record) {
+        record.updatedAt = assign_store_updated_at_locked(dir_, record.updatedAt);
+    } else if (added_signature || added_advisory) {
+        const int64_t requested = std::max(notice.receivedAt, record.updatedAt);
+        record.updatedAt = assign_store_updated_at_locked(dir_, requested);
     }
 
     std::string text;
@@ -1070,8 +1211,9 @@ QslRecordStore::add_signature(const std::string& qslRecordId,
     bool added = false;
     if (state == SignatureState::verified) {
         merge_verified_signer(record, entry, added);
-        if (added && updatedAt > record.updatedAt)
-            record.updatedAt = updatedAt;
+        if (added)
+            record.updatedAt = assign_store_updated_at_locked(
+                dir_, std::max(updatedAt, record.updatedAt));
     } else {
         if (!contains_signer(record.signedBy, entry)
             && !contains_signer(record.pendingSignedBy, entry)) {
@@ -1116,8 +1258,9 @@ QslRecordStore::add_advisory_signature(const std::string& qslRecordId,
     bool added = false;
     if (state == SignatureState::verified) {
         merge_verified_advisory_signer(advisory_record, entry, added);
-        if (added && updatedAt > record.updatedAt)
-            record.updatedAt = updatedAt;
+        if (added)
+            record.updatedAt = assign_store_updated_at_locked(
+                dir_, std::max(updatedAt, record.updatedAt));
     } else {
         if (!contains_signer(advisory_record.signedBy, entry)
             && !contains_signer(advisory_record.pendingSignedBy, entry)) {
@@ -1164,8 +1307,9 @@ QslRecordStore::resolve_pending_signature(const std::string& qslRecordId,
     if (verified) {
         bool added = false;
         merge_verified_signer(record, entry, added);
-        if (added && updatedAt > record.updatedAt)
-            record.updatedAt = updatedAt;
+        if (added)
+            record.updatedAt = assign_store_updated_at_locked(
+                dir_, std::max(updatedAt, record.updatedAt));
     }
     Log::debug() << "QslRecordStore: resolved pending signature " << entry.nodeId
                  << " on " << qslRecordId << ": "
@@ -1213,8 +1357,9 @@ QslRecordStore::resolve_pending_advisory_signature(
     if (verified) {
         bool added = false;
         merge_verified_advisory_signer(advisory_record, entry, added);
-        if (added && updatedAt > record.updatedAt)
-            record.updatedAt = updatedAt;
+        if (added)
+            record.updatedAt = assign_store_updated_at_locked(
+                dir_, std::max(updatedAt, record.updatedAt));
     }
     Log::debug() << "QslRecordStore: resolved pending advisory signature "
                  << entry.nodeId << " on " << qslRecordId << " reason " << advisory.reason

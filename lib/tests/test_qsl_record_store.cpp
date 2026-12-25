@@ -85,6 +85,24 @@ fixture_payload()
     return payload;
 }
 
+dqvn::QslRecord
+record_from_payload(const dqvn::QslPayload& payload)
+{
+    dqvn::QslRecord record;
+    record.recordVersion = dqvn::QslRecord::kCurrentRecordVersion;
+    record.qslRecordId = dqvn::qsl_record_id(payload.qsl).hex;
+    record.qsl = payload.qsl;
+    record.rawQsl = dqvn::canonical_qsl_bytes(payload.qsl);
+    for (const dqvn::SignedByEntry& entry : payload.signedBy) {
+        dqvn::QslSignedByEntry stored;
+        stored.nodeId = entry.id;
+        stored.signature = entry.signature;
+        stored.nodePublicKeyFingerprint = entry.publicKeyFingerprint;
+        record.signedBy.push_back(stored);
+    }
+    return record;
+}
+
 std::string
 raw_noncanonical_qsl()
 {
@@ -111,6 +129,7 @@ class QslRecordStoreSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testCorruptionAndPermissions);
     CPPUNIT_TEST(testPendingSignaturesAndAdvisories);
     CPPUNIT_TEST(testRevisionsAndIndex);
+    CPPUNIT_TEST(testMonotonicUpdatedAtClock);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -125,6 +144,7 @@ public:
     void testCorruptionAndPermissions();
     void testPendingSignaturesAndAdvisories();
     void testRevisionsAndIndex();
+    void testMonotonicUpdatedAtClock();
 
 private:
     std::unique_ptr<dqvn_test::TempDir> dir_;
@@ -556,4 +576,167 @@ QslRecordStoreSuite::testRevisionsAndIndex()
     CPPUNIT_ASSERT(!store.exists(id));
     CPPUNIT_ASSERT_EQUAL(std::size_t(1), store.qsl_ids_for_callsign("K1ABC").size());
     CPPUNIT_ASSERT(!store.remove(id));
+}
+
+void
+QslRecordStoreSuite::testMonotonicUpdatedAtClock()
+{
+    const fs::path root = scratch_dir() / "qsls";
+    const std::string clock_path = (root / "qsl-clock").string();
+
+    dqvn::QslPayload same = fixture_payload();
+    const std::string same_id = dqvn::qsl_record_id(same.qsl).hex;
+    dqvn::QslPayload revisions;
+    revisions.from_json(dqvn_test::qsl_fixture_revisions_payload());
+    const std::string rev_id = dqvn::qsl_record_id(revisions.qsl).hex;
+
+    dqvn::QslRecord record;
+    {
+        dqvn::QslRecordStore store(root.string());
+        record = store.upsert_notice(
+            same, make_notice("M_clock1", dqvn_test::qsl_fixture_signer_id1(), 100, 200));
+        CPPUNIT_ASSERT_EQUAL(int64_t(200), record.updatedAt);
+        CPPUNIT_ASSERT(fs::exists(clock_path));
+        if (dqvn_test::has_posix_file_modes()) {
+            CPPUNIT_ASSERT_EQUAL(static_cast<unsigned long>(0600),
+                                 dqvn_test::file_mode_bits(clock_path));
+        }
+
+        // A backward clock on a merge never lowers updatedAt.
+        same.signedBy.push_back({
+            dqvn_test::qsl_fixture_signer_id2(),
+            "c2lnbmF0dXJlMg",
+            dqvn_test::qsl_fixture_fingerprint2()
+        });
+        record = store.upsert_notice(
+            same, make_notice("M_clock2", dqvn_test::qsl_fixture_signer_id2(), 50, 100));
+        CPPUNIT_ASSERT_EQUAL(std::size_t(2), record.signedBy.size());
+        CPPUNIT_ASSERT_EQUAL(int64_t(200), record.updatedAt);
+
+        // A second record created with a lower requested time is clamped to the
+        // store-wide clock.
+        record = store.upsert_notice(
+            revisions,
+            make_notice("M_clock3", dqvn_test::qsl_fixture_signer_id1(), 60, 150));
+        CPPUNIT_ASSERT_EQUAL(int64_t(200), record.updatedAt);
+
+        // A pending signature does not advance the clock or updatedAt.
+        dqvn::QslSignedByEntry pending;
+        pending.nodeId = "N_examplenode3";
+        pending.signature = "c2lnbmF0dXJlMw";
+        pending.nodePublicKeyFingerprint = dqvn_test::qsl_fixture_fingerprint1();
+        record = store.add_signature(
+            rev_id, pending, dqvn::QslRecordStore::SignatureState::pending, 500);
+        CPPUNIT_ASSERT_EQUAL(int64_t(200), record.updatedAt);
+
+        // Resolving it to verified at a lower requested time advances only to
+        // the store-wide clock.
+        record = store.resolve_pending_signature(rev_id, pending, true, 250);
+        CPPUNIT_ASSERT_EQUAL(int64_t(250), record.updatedAt);
+
+        // Verified signature and advisory merges with lower requested times are
+        // clamped to the store-wide clock.
+        dqvn::QslSignedByEntry extra;
+        extra.nodeId = "N_examplenode4";
+        extra.signature = "c2lnbmF0dXJlNA";
+        extra.nodePublicKeyFingerprint = dqvn_test::qsl_fixture_fingerprint1();
+        record = store.add_signature(
+            same_id, extra, dqvn::QslRecordStore::SignatureState::verified, 10);
+        CPPUNIT_ASSERT_EQUAL(int64_t(250), record.updatedAt);
+
+        dqvn::QslAdvisory advisory;
+        advisory.reason = "revision_conflict";
+        advisory.resubmit = {"K1ABC"};
+        advisory.revision = {0};
+        record = store.add_advisory_signature(
+            same_id, advisory, extra, dqvn::QslRecordStore::SignatureState::verified, 10);
+        CPPUNIT_ASSERT_EQUAL(int64_t(250), record.updatedAt);
+
+        // A generic update that changes content and sets a lower time is
+        // clamped; the record keeps the store-wide clock value.
+        dqvn::QslSignedByEntry updated;
+        updated.nodeId = "N_examplenode5";
+        updated.signature = "c2lnbmF0dXJlNQ";
+        updated.nodePublicKeyFingerprint = dqvn_test::qsl_fixture_fingerprint2();
+        record = store.update(rev_id, [&updated](dqvn::QslRecord& value) {
+            value.signedBy.push_back(updated);
+            value.updatedAt = 5;
+        });
+        CPPUNIT_ASSERT_EQUAL(int64_t(250), record.updatedAt);
+
+        // A newly created record is clamped too.
+        dqvn::QslPayload satellite;
+        satellite.from_json(dqvn_test::qsl_fixture_satellite_payload());
+        const std::string sat_id = dqvn::qsl_record_id(satellite.qsl).hex;
+        dqvn::QslRecord created = record_from_payload(satellite);
+        created.firstSeenAt = 100;
+        created.updatedAt = 100;
+        store.create(created);
+        const std::optional<dqvn::QslRecord> stored_sat = store.load(sat_id);
+        CPPUNIT_ASSERT(stored_sat.has_value());
+        CPPUNIT_ASSERT_EQUAL(int64_t(250), stored_sat->updatedAt);
+
+        // Advance the clock to 400 with another record.
+        dqvn::QslPayload cross_band;
+        cross_band.from_json(dqvn_test::qsl_fixture_cross_band_payload());
+        record = store.upsert_notice(
+            cross_band,
+            make_notice("M_clock4", dqvn_test::qsl_fixture_signer_id1(), 400, 400));
+        CPPUNIT_ASSERT_EQUAL(int64_t(400), record.updatedAt);
+
+        // Marking local/published flags does not change content or advance
+        // updatedAt even when the store clock is ahead of that record.
+        store.update(sat_id, [](dqvn::QslRecord& value) {
+            value.signedBy[0].local = true;
+        });
+        record = store.update(sat_id, [](dqvn::QslRecord& value) {
+            value.signedBy[0].published = true;
+        });
+        CPPUNIT_ASSERT_EQUAL(int64_t(250), record.updatedAt);
+    }
+
+    // The clock survives a store restart.
+    {
+        dqvn::QslRecordStore restarted(root.string());
+        dqvn::QslPayload cross_mode;
+        cross_mode.from_json(dqvn_test::qsl_fixture_cross_mode_payload());
+        const dqvn::QslRecord record = restarted.upsert_notice(
+            cross_mode,
+            make_notice("M_clock5", dqvn_test::qsl_fixture_signer_id1(), 100, 100));
+        CPPUNIT_ASSERT_EQUAL(int64_t(400), record.updatedAt);
+    }
+
+    // A legacy store with records but no clock file initializes from the
+    // greatest stored updatedAt, and recreates the clock file.
+    CPPUNIT_ASSERT(fs::remove(clock_path));
+    {
+        dqvn::QslRecordStore legacy(root.string());
+        nlohmann::json legacy_qsl = dqvn_test::qsl_fixture_same_band_qsl();
+        legacy_qsl["call1"]["awards"]["usState"] = "MA";
+        dqvn::QslPayload legacy_payload = payload_from_qsl(legacy_qsl);
+        const dqvn::QslRecord record = legacy.upsert_notice(
+            legacy_payload,
+            make_notice("M_clock6", dqvn_test::qsl_fixture_signer_id1(), 50, 50));
+        CPPUNIT_ASSERT_EQUAL(int64_t(400), record.updatedAt);
+        CPPUNIT_ASSERT(fs::exists(clock_path));
+
+        // A corrupt clock file is refused instead of silently restarting at 0.
+        {
+            std::ofstream out(clock_path, std::ios::binary | std::ios::trunc);
+            out << "{";
+        }
+        nlohmann::json next_qsl = dqvn_test::qsl_fixture_same_band_qsl();
+        next_qsl["call2"]["awards"]["grid6"] = "FN23xx";
+        dqvn::QslPayload next_payload = payload_from_qsl(next_qsl);
+        const std::string next_id = dqvn::qsl_record_id(next_payload.qsl).hex;
+        try {
+            legacy.upsert_notice(
+                next_payload,
+                make_notice("M_clock7", dqvn_test::qsl_fixture_signer_id1(), 60, 60));
+            CPPUNIT_FAIL("corrupt QSL clock file was accepted");
+        } catch (const std::runtime_error& e) {
+            CPPUNIT_ASSERT(std::string(e.what()).find(clock_path) != std::string::npos);
+        }
+        CPPUNIT_ASSERT(!legacy.exists(next_id));
+    }
 }
