@@ -73,6 +73,9 @@ namespace dqvn
             bool new_tuple = false;
             // True when this call created or updated the record.
             bool stored = false;
+            // Canonical QSL record id (64 lowercase hex digits) of the record
+            // this frame names, when the payload and id were valid.
+            std::string qslRecordId;
             // True for a whole-frame failure: malformed payload or advisory,
             // bad id or raw bytes, signature bound exceeded, corrupt stored
             // record, or store I/O error.

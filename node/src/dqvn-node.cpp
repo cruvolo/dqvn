@@ -36,6 +36,7 @@
 #include <Log.h>
 #include <MatchCoordinator.h>
 #include <PeerCache.h>
+#include <QslDelivery.h>
 #include <QslLedger.h>
 #include <QslPublisher.h>
 #include <QslReceiver.h>
@@ -1285,6 +1286,36 @@ struct QslBroadcastSender
     }
 };
 
+struct QslConnectionLookup
+{
+    const dqvn::node::NodeState* node = nullptr;
+
+    std::set<uint64_t> operator()(const std::string& callsign) const
+    {
+        if (!node)
+            return std::set<uint64_t>();
+        return node->connections_for_callsign(callsign);
+    }
+};
+
+struct QslDeliverySender
+{
+    dqvn::node::TcpServer* server = nullptr;
+
+    bool operator()(uint64_t conn_id,
+                    const dqvn::Message& msg,
+                    dqvn::WriteQueue::WriteCallback on_write) const
+    {
+        if (!server)
+            return false;
+        const dqvn::node::TcpServer::SendWithCallback send =
+            server->connection_sender_for_conn_id(conn_id);
+        if (!send)
+            return false;
+        return send(msg, std::move(on_write));
+    }
+};
+
 // State shared by the node's key-query and pending-message callbacks.  One
 // instance lives in main; pointers are set once the objects they name exist,
 // before the io_context runs.
@@ -1339,6 +1370,7 @@ struct NodeMessageContext
     dqvn::node::NodeSyncDriver* sync_driver = nullptr;
     dqvn::PendingMessageQueue* pending = nullptr;
     dqvn::QslReceiver* qsl_receiver = nullptr;
+    dqvn::QslDelivery* qsl_delivery = nullptr;
     dqvn::KeyQueryHandler* key_handler = nullptr;
     dqvn::PeerCache* peer_cache = nullptr;
     dqvn::ClientCache* client_cache = nullptr;
@@ -1680,12 +1712,21 @@ handle_qsl_message(NodeMessageContext& ctx,
     if (!ctx.qsl_receiver)
         return;
     const uint64_t invalid_before = ctx.qsl_receiver->stats().invalid;
+    dqvn::QslReceiver::ReceiveReport report;
     try {
-        const bool new_tuple = ctx.qsl_receiver->on_qsl_message(msg);
+        const bool new_tuple = ctx.qsl_receiver->on_qsl_message(msg, &report);
         Log::debug() << "connection " << conn_id << ": qsl_v1 "
                      << msg.header().msgId << " from " << msg.header().src
                      << (new_tuple ? ": new gossip tuple"
                                    : ": duplicate or refused gossip tuple");
+        if (report.stored && ctx.qsl_delivery && !report.qslRecordId.empty()) {
+            try {
+                ctx.qsl_delivery->on_record_changed(report.qslRecordId);
+            } catch (const std::exception& e) {
+                Log::error() << "qsl delivery after storing " << report.qslRecordId
+                             << " failed: " << dqvn::sanitize_log_text(e.what());
+            }
+        }
     } catch (const std::exception& e) {
         Log::error() << "connection " << conn_id
                      << ": qsl_v1 handler failed for "
@@ -1963,8 +2004,17 @@ handle_pending_dequeue(NodeMessageContext& ctx,
 
 void
 enqueue_qsl_publication(dqvn::QslPublisher& publisher,
+                        dqvn::QslDelivery* delivery,
                         const dqvn::QslRecord& record)
 {
+    if (delivery) {
+        try {
+            delivery->on_record_changed(record.qslRecordId);
+        } catch (const std::exception& e) {
+            Log::error() << "qsl delivery for " << record.qslRecordId
+                         << " failed: " << dqvn::sanitize_log_text(e.what());
+        }
+    }
     publisher.enqueue(record);
 }
 
@@ -2642,6 +2692,8 @@ handle_application_message(NodeMessageContext& ctx,
         const auto& sub_req = static_cast<const dqvn::SubscribeReqPayload&>(msg.payload());
         const std::string& subscriber = msg.header().src;
 
+        if (ctx.qsl_delivery)
+            ctx.qsl_delivery->drop_connection(conn_id);
         ctx.node->remove_all_client_subscriptions(conn_id);
         for (const std::string& glob : sub_req.callsigns)
             ctx.node->add_client_subscription(conn_id, glob);
@@ -2661,6 +2713,17 @@ handle_application_message(NodeMessageContext& ctx,
             Log::error() << "connection " << conn_id
                          << ": failed to answer subscribeReq_v1 " << msg.header().msgId
                          << ": " << dqvn::sanitize_log_text(e.what());
+        }
+
+        if (ctx.qsl_delivery) {
+            try {
+                ctx.qsl_delivery->start_catchup(conn_id, sub_req.callsigns,
+                                                sub_req.after);
+            } catch (const std::exception& e) {
+                Log::error() << "connection " << conn_id
+                             << ": QSL catch-up failed for " << subscriber
+                             << ": " << dqvn::sanitize_log_text(e.what());
+            }
         }
 
         Log::info() << "connection " << conn_id << ": client " << subscriber
@@ -3353,6 +3416,7 @@ main(int argc, char* argv[])
         std::unique_ptr<dqvn::QslRecordStore> qsl_store;
         std::unique_ptr<dqvn::QslLedger> qsl_ledger;
         std::unique_ptr<dqvn::QslReceiver> qsl_receiver;
+        std::unique_ptr<dqvn::QslDelivery> qsl_delivery;
         std::unique_ptr<dqvn::QslPublisher> qsl_publisher;
         std::unique_ptr<dqvn::MatchCoordinator> match_coordinator;
         try {
@@ -3364,6 +3428,13 @@ main(int argc, char* argv[])
                 std::bind(&resolve_qsl_node_key, std::cref(*node_state),
                           std::cref(peer_cache), std::cref(active->name),
                           std::placeholders::_1));
+            QslConnectionLookup qsl_connection_lookup;
+            qsl_connection_lookup.node = node_state.get();
+            qsl_delivery = std::make_unique<dqvn::QslDelivery>(
+                io, *node_state, *qsl_store, qsl_connection_lookup);
+            node_state->set_client_disconnect_callback(
+                std::bind(&dqvn::QslDelivery::drop_connection,
+                          qsl_delivery.get(), std::placeholders::_1));
             qsl_publisher = std::make_unique<dqvn::QslPublisher>(
                 io, *node_state, *qsl_store);
             match_coordinator = std::make_unique<dqvn::MatchCoordinator>(
@@ -3375,7 +3446,7 @@ main(int argc, char* argv[])
         }
         match_coordinator->set_qsl_ready_callback(
             std::bind(&enqueue_qsl_publication, std::ref(*qsl_publisher),
-                      std::placeholders::_1));
+                      qsl_delivery.get(), std::placeholders::_1));
         Log::info() << "QSL record store " << qsl_store->directory()
                     << ", verification ledger " << qsl_ledger->directory();
         match_coordinator->run_startup_reconciliation();
@@ -3466,6 +3537,10 @@ main(int argc, char* argv[])
         qsl_broadcast_sender.node = node_state.get();
         qsl_publisher->set_broadcast_sender(qsl_broadcast_sender);
         qsl_publisher->queue_unpublished();
+
+        QslDeliverySender qsl_delivery_sender;
+        qsl_delivery_sender.server = &server;
+        qsl_delivery->set_sender(qsl_delivery_sender);
 
         // The submission sync driver (T33): probes same-shard peers on connect,
         // on quiesce resume, on its periodic timer and in reverse after serving
@@ -3643,6 +3718,7 @@ main(int argc, char* argv[])
             std::bind(&handle_pending_dequeue, std::ref(message_ctx),
                       std::placeholders::_1));
         message_ctx.pending = &pending_messages;
+        message_ctx.qsl_delivery = qsl_delivery.get();
         store_key_notifier.pending = &pending_messages;
 
         peer_cache.set_key_added_callback(

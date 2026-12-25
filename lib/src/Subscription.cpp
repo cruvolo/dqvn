@@ -6,11 +6,59 @@
 
 #include <algorithm>
 #include <set>
+#include <vector>
 
 #include "Qso.h"
 
 namespace dqvn
 {
+
+namespace
+{
+
+std::vector<std::string>
+split_segments(const std::string& text)
+{
+    std::vector<std::string> segments;
+    std::size_t start = 0;
+    while (start <= text.size()) {
+        const std::size_t slash = text.find('/', start);
+        const std::size_t end = slash == std::string::npos ? text.size() : slash;
+        segments.push_back(text.substr(start, end - start));
+        if (slash == std::string::npos)
+            break;
+        start = slash + 1;
+    }
+    return segments;
+}
+
+bool
+segment_matches(const std::string& pattern, const std::string& text)
+{
+    std::size_t pi = 0;
+    std::size_t ti = 0;
+    std::size_t star = std::string::npos;
+    std::size_t star_text = 0;
+    while (ti < text.size()) {
+        if (pi < pattern.size() && pattern[pi] == text[ti]) {
+            ++pi;
+            ++ti;
+        } else if (pi < pattern.size() && pattern[pi] == '*') {
+            star = pi++;
+            star_text = ti;
+        } else if (star != std::string::npos) {
+            pi = star + 1;
+            ti = ++star_text;
+        } else {
+            return false;
+        }
+    }
+    while (pi < pattern.size() && pattern[pi] == '*')
+        ++pi;
+    return pi == pattern.size();
+}
+
+} // namespace
 
 SubscriptionComparison
 compare_subscriptions(const std::vector<std::string>& requested,
@@ -94,6 +142,23 @@ bool
 is_valid_callsign_pattern(const std::string& pattern)
 {
     return callsign_pattern_error(pattern).empty();
+}
+
+bool
+callsign_matches_pattern(const std::string& pattern,
+                         const std::string& callsign)
+{
+    if (pattern.empty() || callsign.empty())
+        return false;
+    const std::vector<std::string> pattern_segments = split_segments(pattern);
+    const std::vector<std::string> call_segments = split_segments(callsign);
+    if (pattern_segments.size() != call_segments.size())
+        return false;
+    for (std::size_t i = 0; i < pattern_segments.size(); ++i) {
+        if (!segment_matches(pattern_segments[i], call_segments[i]))
+            return false;
+    }
+    return true;
 }
 
 std::string

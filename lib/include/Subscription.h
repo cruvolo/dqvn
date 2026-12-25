@@ -81,6 +81,14 @@ bool is_valid_callsign_pattern(const std::string& pattern);
 // reason naming what is wrong with it.
 std::string callsign_pattern_error(const std::string& pattern);
 
+// True when normalized `callsign` matches subscription `pattern`.  A pattern
+// is matched segment by segment on '/': both must have the same number of
+// segments, and '*' in a segment matches any sequence of characters within
+// that segment (including none).  Matching is case-sensitive; callers pass
+// normalized uppercase callsigns and validated uppercase patterns.
+bool callsign_matches_pattern(const std::string& pattern,
+                              const std::string& callsign);
+
 // Validate a whole callsign pattern list: at most kMaxSubscriptionPatterns
 // entries, each valid.  Returns an empty string when the list is valid,
 // otherwise a descriptive reason naming the offending index.  An empty list is

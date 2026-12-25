@@ -363,6 +363,27 @@ TcpServer::connection_for_conn_id(uint64_t conn_id) const
     return index_->find_by_conn(conn_id);
 }
 
+TcpServer::SendWithCallback
+TcpServer::connection_sender_for_conn_id(uint64_t conn_id) const
+{
+    const auto it = connection_by_conn_.find(conn_id);
+    if (it == connection_by_conn_.end())
+        return SendWithCallback();
+    const std::weak_ptr<PeerConnection> weak = it->second;
+    if (weak.expired()) {
+        connection_by_conn_.erase(it);
+        return SendWithCallback();
+    }
+    return [weak](const dqvn::Message& msg,
+                  dqvn::WriteQueue::WriteCallback on_write) -> bool {
+        const std::shared_ptr<PeerConnection> conn = weak.lock();
+        if (!conn)
+            return false;
+        conn->send_message(msg, std::move(on_write));
+        return true;
+    };
+}
+
 void
 TcpServer::set_relay_callback(RelayCallback cb)
 {
@@ -610,6 +631,14 @@ TcpServer::do_accept()
                                    }),
                     connections_.end());
                 connections_.push_back(conn);
+                for (auto it = connection_by_conn_.begin();
+                     it != connection_by_conn_.end();) {
+                    if (it->second.expired())
+                        it = connection_by_conn_.erase(it);
+                    else
+                        ++it;
+                }
+                connection_by_conn_[conn_id] = conn;
 
                 conn->start();
             } catch (const std::exception& e) {

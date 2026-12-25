@@ -53,6 +53,7 @@ class SubscriptionSuite : public CppUnit::TestFixture
     CPPUNIT_TEST(testNoRequestOnRecordReportsConfirmedAsExtra);
     CPPUNIT_TEST(testEmptyResponseReportsEveryRequestedPattern);
     CPPUNIT_TEST(testJoinPatternsRendersTheList);
+    CPPUNIT_TEST(testPatternMatching);
     CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -64,6 +65,7 @@ public:
     void testNoRequestOnRecordReportsConfirmedAsExtra();
     void testEmptyResponseReportsEveryRequestedPattern();
     void testJoinPatternsRendersTheList();
+    void testPatternMatching();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(SubscriptionSuite);
@@ -165,4 +167,25 @@ SubscriptionSuite::testJoinPatternsRendersTheList()
     CPPUNIT_ASSERT_EQUAL(std::string("K2CR"), dqvn::join_patterns(patterns({"K2CR"})));
     CPPUNIT_ASSERT_EQUAL(std::string("K2CR, K2CR/*, W1AW"),
                          dqvn::join_patterns(patterns({"K2CR", "K2CR/*", "W1AW"})));
+}
+
+void
+SubscriptionSuite::testPatternMatching()
+{
+    CPPUNIT_ASSERT(dqvn::callsign_matches_pattern("K2CR", "K2CR"));
+    CPPUNIT_ASSERT(!dqvn::callsign_matches_pattern("K2CR", "K2CR/7"));
+    CPPUNIT_ASSERT(dqvn::callsign_matches_pattern("K2CR/*", "K2CR/7"));
+    CPPUNIT_ASSERT(dqvn::callsign_matches_pattern("*/K1ABC", "KH6/K1ABC"));
+    CPPUNIT_ASSERT(dqvn::callsign_matches_pattern("*/K1ABC/*", "KH6/K1ABC/M"));
+    CPPUNIT_ASSERT(dqvn::callsign_matches_pattern("*/*", "KH6/K1ABC"));
+    CPPUNIT_ASSERT(dqvn::callsign_matches_pattern("K2*", "K2CR"));
+    CPPUNIT_ASSERT(dqvn::callsign_matches_pattern("*CR", "K2CR"));
+    CPPUNIT_ASSERT(dqvn::callsign_matches_pattern("K*R", "K2CR"));
+    CPPUNIT_ASSERT(dqvn::callsign_matches_pattern("K***R", "K2CR"));
+    CPPUNIT_ASSERT(!dqvn::callsign_matches_pattern("K*Z", "K2CR"));
+    CPPUNIT_ASSERT(!dqvn::callsign_matches_pattern("K2CR", "K2CRX"));
+    CPPUNIT_ASSERT(!dqvn::callsign_matches_pattern("K2CR", "W1AW"));
+    CPPUNIT_ASSERT(!dqvn::callsign_matches_pattern("", "K2CR"));
+    CPPUNIT_ASSERT(!dqvn::callsign_matches_pattern("K2CR", ""));
+    CPPUNIT_ASSERT(!dqvn::callsign_matches_pattern("K2CR/X", "K2CR"));
 }

@@ -212,6 +212,16 @@ namespace dqvn::node
         // client_runtime_state().
         std::set<uint64_t> connections_for_glob(const std::string& glob) const;
 
+        // The set of connection ids whose subscription patterns match `callsign`, in either
+        // call position.  Used to deliver live QSL notices to matching subscribers.
+        std::set<uint64_t> connections_for_callsign(const std::string& callsign) const;
+
+        // Callback invoked when a client's runtime state is removed on disconnect.  QSL
+        // delivery uses it to drop frames queued for that connection.  Set before the
+        // io_context runs.
+        using ClientDisconnectCallback = std::function<void(uint64_t conn_id)>;
+        void set_client_disconnect_callback(ClientDisconnectCallback cb);
+
         // --- Client runtime state lifecycle ---
         // Create a runtime state entry for a newly connected client, keyed by its connection id and recording the
         // client id it presented.  Must be called during clientHello processing, before any subscribeReq
@@ -256,6 +266,7 @@ namespace dqvn::node
         // Per-connected-client runtime state.  Entry exists from clientHello until disconnect.  Keyed by conn_id;
         // the client id the connection presented is recorded inside the entry.
         std::map<uint64_t, ClientRuntimeState> client_runtime_states_;
+        ClientDisconnectCallback client_disconnect_callback_;
 
         // Debug-only assertion of the single-thread contract described in the class comment: every method runs on
         // the thread that constructed this object.  Inlined, and compiled out entirely under NDEBUG, so a ship

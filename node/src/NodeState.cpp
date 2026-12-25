@@ -6,6 +6,7 @@
 
 #include <Log.h>
 #include <PublicIpAddress.h>
+#include <Subscription.h>
 #include <Util.h>
 
 #include <boost/asio/ip/address.hpp>
@@ -243,6 +244,27 @@ NodeState::connections_for_glob(const std::string& glob) const
     return it->second;
 }
 
+std::set<uint64_t>
+NodeState::connections_for_callsign(const std::string& callsign) const
+{
+    assert_owner_thread();
+    std::set<uint64_t> matched;
+    if (callsign.empty())
+        return matched;
+    for (const auto& entry : glob_to_connections_) {
+        if (callsign_matches_pattern(entry.first, callsign))
+            matched.insert(entry.second.begin(), entry.second.end());
+    }
+    return matched;
+}
+
+void
+NodeState::set_client_disconnect_callback(ClientDisconnectCallback cb)
+{
+    assert_owner_thread();
+    client_disconnect_callback_ = std::move(cb);
+}
+
 // ---------------------------------------------------------------------------
 // Client runtime state lifecycle
 // ---------------------------------------------------------------------------
@@ -278,6 +300,14 @@ NodeState::remove_client_runtime_state(uint64_t conn_id)
     const std::string client_id = it->second.client_id;
     client_runtime_states_.erase(it);
     Log::debug() << "node: removed runtime state for client " << client_id << " on connection " << conn_id;
+    if (client_disconnect_callback_) {
+        try {
+            client_disconnect_callback_(conn_id);
+        } catch (const std::exception& e) {
+            Log::warn() << "node: client disconnect callback failed for connection "
+                        << conn_id << ": " << e.what();
+        }
+    }
 }
 
 std::optional<NodeState::ClientRuntimeState>

@@ -257,6 +257,7 @@ QslReceiver::Impl::on_qsl_message(const Message& msg,
                "transmitted id does not equal the canonical QSL id");
         return finish(local, report, invalid_before, false);
     }
+    local.qslRecordId = computed.hex;
 
     std::string raw_qsl = payload.raw_qsl_json;
     if (raw_qsl.empty()) {

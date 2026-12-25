@@ -20,6 +20,9 @@
 #include <EstablishedMessageHandler.h>
 #include <Message.h>
 #include <PeerCache.h>
+#include <WriteQueue.h>
+
+#include <map>
 
 #include "ConnectionIndex.h"
 #include "NodeState.h"
@@ -139,6 +142,14 @@ public:
     // T44), where the original connection -- not whichever connection currently
     // presents the same id -- is the one the reply must leave by.
     ConnectionHandle connection_for_conn_id(uint64_t conn_id) const;
+
+    // Send one message on the established connection `conn_id` and report the
+    // write result through `on_write`, or return an empty function when that
+    // connection is gone.  Used by QSL delivery to pace catch-up frames and
+    // apply backpressure without dropping middle records.
+    using SendWithCallback =
+        std::function<bool(const dqvn::Message&, dqvn::WriteQueue::WriteCallback)>;
+    SendWithCallback connection_sender_for_conn_id(uint64_t conn_id) const;
 
     // Type for relaying broadcast messages to other peers.  The callback is
     // invoked from PeerConnection's established dispatch for messages that
@@ -261,6 +272,11 @@ private:
     // so they keep working even if they run after this server is destroyed.
     std::shared_ptr<ConnectionIndex> index_ =
         std::make_shared<ConnectionIndex>();
+
+    // Accepted connections by conn_id, for sends that need the write result
+    // callback (QSL client delivery).  Weak references only; expired entries
+    // are pruned when the map is touched.
+    mutable std::map<uint64_t, std::weak_ptr<PeerConnection>> connection_by_conn_;
 
     // The connection lifecycle callbacks, shared with each connection's
     // identity and close handlers (see NodeConnectionCallbacks).
